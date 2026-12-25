@@ -1,0 +1,1325 @@
+package com.modporter.rules.neoforge2612tofabric2612
+
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.RuleExecution
+import com.modporter.routes.MigrationContext
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+
+/**
+ * Generates clean, side-isolated Fabric 26.1.2 entrypoint bootstraps (`ModInitializer`,
+ * `ClientModInitializer`, optional `DedicatedServerModInitializer`) and minimal runtime bridges
+ * (`ModporterFabricBus`, `ModporterFabricModContainer`, `ModporterFabricRegistry`,
+ * `ModporterFabricEvents`, `ModporterFabricClientEvents`) in `<basePkg>.modporter_fabric`.
+ */
+internal class NeoToFabric2612EntrypointAndBridgePass(
+    private val sdk: NeoToFabric2612SdkContext,
+) : Pass {
+    override val name = "NeoForge 26.1.2 -> Fabric 26.1.2 Entrypoints & Runtime Bridges"
+    override val order = 20
+
+    override val registeredRuleIds = setOf(
+        NeoToFabric2612RuleIds.ENTRYPOINT_BOOTSTRAP,
+        NeoToFabric2612RuleIds.ENTRYPOINT_CLIENT_BOOTSTRAP,
+        NeoToFabric2612RuleIds.ENTRYPOINT_RUNTIME_BRIDGE,
+    )
+
+    override fun isApplicable(projectDir: Path): Boolean = NeoToFabric2612ProjectLayout.isNeoForgeProject(projectDir)
+
+    override fun isApplicable(projectDir: Path, context: MigrationContext): Boolean =
+        context.source.platform == "neoforge@26.1.2" &&
+            context.target.platform == "fabric@26.1.2" &&
+            isApplicable(projectDir)
+
+    override fun analyze(projectDir: Path): PassResult = execute(projectDir, write = false)
+    override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
+
+    private fun execute(projectDir: Path, write: Boolean): PassResult {
+        val root = projectDir.toAbsolutePath().normalize()
+        val info = NeoToFabric2612ProjectLayout.inspect(root)
+        val state = sdk.state(root)
+        val changes = mutableListOf<Change>()
+        val exec = RuleExecution()
+
+        val modsToml = info.modsTomlFile
+        val meta = info.metadata
+        if (modsToml == null || meta == null) {
+            exec.match(
+                NeoToFabric2612RuleIds.ENTRYPOINT_BOOTSTRAP,
+                modsToml ?: root.resolve("src/main/resources/META-INF/neoforge.mods.toml"),
+                1,
+            ).refuse(
+                RefusalCategory.NON_LOSSLESS_FEATURE,
+                info.modsTomlParseError ?: "Missing META-INF/neoforge.mods.toml; cannot synthesize Fabric entrypoints.",
+            )
+            return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        }
+
+        val modId = meta.modId.trim()
+        if (meta.modsBlockCount > 1 || modId.isBlank() || meta.version.isBlank() || meta.license.isBlank()) {
+            // Refused fail-closed by BuildAndMetadataPass / ApiPass; do not emit files
+            return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        }
+        if (!FABRIC_MOD_ID_RX.matches(modId)) {
+            exec.match(NeoToFabric2612RuleIds.ENTRYPOINT_BOOTSTRAP, modsToml, 1).refuse(
+                RefusalCategory.NON_LOSSLESS_FEATURE,
+                "Mod id '$modId' does not match Fabric modId contract (${FABRIC_MOD_ID_RX.pattern}); renaming would break namespaces/saves.",
+            )
+            return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        }
+
+        val basePkg = state.basePackage.ifBlank {
+            NeoToFabric2612ApiPass.deriveBasePackage(info, emptyMap(), modId)
+        }
+        state.basePackage = basePkg
+        val bridgePkg = "$basePkg.modporter_fabric"
+        val bridgeDirRel = bridgePkg.replace('.', '/')
+
+        fun emitFile(ruleId: String, relPath: String, description: String, content: String) {
+            val target = info.primaryJavaRoot.resolve(relPath)
+            val m = exec.match(ruleId, target, 1)
+            if (Files.exists(target) && (!target.isRegularFile() || target.readText() != content)) {
+                m.refuse(
+                    RefusalCategory.AMBIGUOUS_TARGET,
+                    "Generated Fabric support file '$relPath' collides with existing project file; refusing to overwrite.",
+                )
+                return
+            }
+            m.accept()
+            changes.add(Change(target, 1, description, "(generated)", relPath, Confidence.HIGH, ruleId))
+            if (write) {
+                Files.createDirectories(target.parent)
+                target.writeText(content)
+            }
+        }
+
+        val mainMods = state.modEntrypoints.filter { it.side == NeoToFabric2612SdkContext.TargetSide.BOTH }
+        val clientMods = state.modEntrypoints.filter { it.side == NeoToFabric2612SdkContext.TargetSide.CLIENT }
+        val serverMods = state.modEntrypoints.filter { it.side == NeoToFabric2612SdkContext.TargetSide.SERVER }
+
+        val mainSubs = state.subscriberMethods.filter { it.side == NeoToFabric2612SdkContext.TargetSide.BOTH }
+        val clientSubs = state.subscriberMethods.filter { it.side == NeoToFabric2612SdkContext.TargetSide.CLIENT }
+        val serverSubs = state.subscriberMethods.filter { it.side == NeoToFabric2612SdkContext.TargetSide.SERVER }
+
+        val needMainBootstrap = mainMods.isNotEmpty() || mainSubs.isNotEmpty() || state.biomeSpawns.isNotEmpty()
+        val needClientBootstrap = state.needsClientBootstrap || clientMods.isNotEmpty() || clientSubs.isNotEmpty() || state.needsClientEventsBridge
+        val needServerBootstrap = state.needsServerBootstrap || serverMods.isNotEmpty() || serverSubs.isNotEmpty()
+
+        val needBus = state.needsBusBridge || state.needsRegistryBridge || mainSubs.any { it.isModBusEvent }
+        val needEvents = state.needsEventsBridge || needBus || mainSubs.any { !it.isModBusEvent } || serverSubs.isNotEmpty()
+        val needClientEvents = state.needsClientEventsBridge || clientSubs.isNotEmpty()
+
+        if (needEvents) {
+            emitFile(
+                NeoToFabric2612RuleIds.ENTRYPOINT_RUNTIME_BRIDGE,
+                "$bridgeDirRel/ModporterFabricEvents.java",
+                "Generate server-safe Fabric 26.1.2 common event bridge",
+                generateCommonEventsBridge(bridgePkg),
+            )
+        }
+        if (needBus) {
+            emitFile(
+                NeoToFabric2612RuleIds.ENTRYPOINT_RUNTIME_BRIDGE,
+                "$bridgeDirRel/ModporterFabricBus.java",
+                "Generate Fabric 26.1.2 mod-lifecycle bus bridge",
+                generateBusBridge(bridgePkg),
+            )
+            emitFile(
+                NeoToFabric2612RuleIds.ENTRYPOINT_RUNTIME_BRIDGE,
+                "$bridgeDirRel/ModporterFabricModContainer.java",
+                "Generate Fabric 26.1.2 ModContainer bridge",
+                generateModContainerBridge(bridgePkg),
+            )
+        }
+        if (state.needsRegistryBridge) {
+            emitFile(
+                NeoToFabric2612RuleIds.ENTRYPOINT_RUNTIME_BRIDGE,
+                "$bridgeDirRel/ModporterFabricRegistry.java",
+                "Generate Fabric 26.1.2 DeferredRegister / DeferredHolder registry bridge",
+                generateRegistryBridge(bridgePkg),
+            )
+        }
+        if (needClientEvents) {
+            emitFile(
+                NeoToFabric2612RuleIds.ENTRYPOINT_RUNTIME_BRIDGE,
+                "$bridgeDirRel/ModporterFabricClientEvents.java",
+                "Generate client-isolated Fabric 26.1.2 client event bridge",
+                generateClientEventsBridge(bridgePkg),
+            )
+        }
+
+        if (needMainBootstrap) {
+            val fqn = "$bridgePkg.ModporterFabricBootstrap"
+            state.generatedMainEntrypointFqn.add(fqn)
+            emitFile(
+                NeoToFabric2612RuleIds.ENTRYPOINT_BOOTSTRAP,
+                "$bridgeDirRel/ModporterFabricBootstrap.java",
+                "Generate Fabric ModInitializer bootstrap for '$modId'",
+                generateMainBootstrap(bridgePkg, modId, mainMods, mainSubs, state.biomeSpawns, needBus),
+            )
+        }
+        if (needClientBootstrap) {
+            val fqn = "$bridgePkg.ModporterFabricClientBootstrap"
+            state.generatedClientEntrypointFqn.add(fqn)
+            emitFile(
+                NeoToFabric2612RuleIds.ENTRYPOINT_CLIENT_BOOTSTRAP,
+                "$bridgeDirRel/ModporterFabricClientBootstrap.java",
+                "Generate Fabric ClientModInitializer bootstrap for '$modId'",
+                generateClientBootstrap(bridgePkg, modId, clientMods, clientSubs, needBus, needClientEvents),
+            )
+        }
+        if (needServerBootstrap) {
+            val fqn = "$bridgePkg.ModporterFabricServerBootstrap"
+            state.generatedServerEntrypointFqn.add(fqn)
+            emitFile(
+                NeoToFabric2612RuleIds.ENTRYPOINT_BOOTSTRAP,
+                "$bridgeDirRel/ModporterFabricServerBootstrap.java",
+                "Generate Fabric DedicatedServerModInitializer bootstrap for '$modId'",
+                generateServerBootstrap(bridgePkg, modId, serverMods, serverSubs, needBus),
+            )
+        }
+
+        return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+    }
+
+    private fun instantiateModStmt(spec: NeoToFabric2612SdkContext.ModEntrypointSpec): String = when (spec.ctorKind) {
+        NeoToFabric2612SdkContext.ModCtorKind.NONE -> "new ${spec.classFqn}();"
+        NeoToFabric2612SdkContext.ModCtorKind.BUS -> "new ${spec.classFqn}(modBus);"
+        NeoToFabric2612SdkContext.ModCtorKind.CONTAINER -> "new ${spec.classFqn}(modContainer);"
+        NeoToFabric2612SdkContext.ModCtorKind.BUS_CONTAINER -> "new ${spec.classFqn}(modBus, modContainer);"
+        NeoToFabric2612SdkContext.ModCtorKind.CONTAINER_BUS -> "new ${spec.classFqn}(modContainer, modBus);"
+    }
+
+    private fun generateMainBootstrap(
+        bridgePkg: String,
+        modId: String,
+        mods: List<NeoToFabric2612SdkContext.ModEntrypointSpec>,
+        subs: List<NeoToFabric2612SdkContext.SubscriberMethodSpec>,
+        biomeSpawns: List<NeoToFabric2612SdkContext.BiomeSpawnEntry>,
+        needBus: Boolean,
+    ): String {
+        val sb = StringBuilder()
+        sb.appendLine("package $bridgePkg;")
+        sb.appendLine()
+        sb.appendLine("import net.fabricmc.api.ModInitializer;")
+        sb.appendLine()
+        sb.appendLine("public final class ModporterFabricBootstrap implements ModInitializer {")
+        sb.appendLine("    public static final String MOD_ID = \"$modId\";")
+        sb.appendLine()
+        sb.appendLine("    @Override")
+        sb.appendLine("    public void onInitialize() {")
+        if (needBus) {
+            sb.appendLine("        ModporterFabricBus modBus = new ModporterFabricBus();")
+            sb.appendLine("        ModporterFabricModContainer modContainer = new ModporterFabricModContainer(MOD_ID);")
+        }
+        for (m in mods) {
+            sb.appendLine("        ${instantiateModStmt(m)}")
+        }
+        for (sub in subs) {
+            val evSpec = NeoToFabric2612ApiPass.SUPPORTED_EVENTS[sub.eventFqn] ?: continue
+            val wrapperFqn = "$bridgePkg.ModporterFabricEvents.${evSpec.wrapperSimpleName}"
+            if (sub.isModBusEvent) {
+                sb.appendLine("        modBus.addListener($wrapperFqn.class, ${sub.classFqn}::${sub.methodName});")
+            } else {
+                sb.appendLine("        ModporterFabricEvents.EVENT_BUS.addListener($wrapperFqn.class, ${sub.classFqn}::${sub.methodName});")
+            }
+        }
+        if (needBus) {
+            sb.appendLine("        modBus.dispatchInit();")
+        }
+        for (sp in biomeSpawns) {
+            sb.appendLine("        {")
+            sb.appendLine("            net.minecraft.world.entity.EntityType<?> _mpType = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getValue(net.minecraft.resources.Identifier.parse(\"${sp.entityTypeId}\"));")
+            sb.appendLine("            if (_mpType != null) {")
+            sb.appendLine("                net.fabricmc.fabric.api.biome.v1.BiomeModifications.addSpawn(${sp.biomeSelectorExpr}, _mpType.getCategory(), _mpType, ${sp.weight}, ${sp.minCount}, ${sp.maxCount});")
+            sb.appendLine("            }")
+            sb.appendLine("        }")
+        }
+        sb.appendLine("    }")
+        sb.appendLine("}")
+        return sb.toString()
+    }
+
+    private fun generateClientBootstrap(
+        bridgePkg: String,
+        modId: String,
+        mods: List<NeoToFabric2612SdkContext.ModEntrypointSpec>,
+        subs: List<NeoToFabric2612SdkContext.SubscriberMethodSpec>,
+        needBus: Boolean,
+        needClientEvents: Boolean,
+    ): String {
+        val sb = StringBuilder()
+        sb.appendLine("package $bridgePkg;")
+        sb.appendLine()
+        sb.appendLine("import net.fabricmc.api.ClientModInitializer;")
+        sb.appendLine()
+        sb.appendLine("public final class ModporterFabricClientBootstrap implements ClientModInitializer {")
+        sb.appendLine("    @Override")
+        sb.appendLine("    public void onInitializeClient() {")
+        if (needBus && mods.any { it.ctorKind != NeoToFabric2612SdkContext.ModCtorKind.NONE }) {
+            sb.appendLine("        ModporterFabricBus modBus = new ModporterFabricBus();")
+            sb.appendLine("        ModporterFabricModContainer modContainer = new ModporterFabricModContainer(\"$modId\");")
+        }
+        for (m in mods) {
+            sb.appendLine("        ${instantiateModStmt(m)}")
+        }
+        for (sub in subs) {
+            val evSpec = NeoToFabric2612ApiPass.SUPPORTED_EVENTS[sub.eventFqn] ?: continue
+            val owner = if (evSpec.isClientOnly) "$bridgePkg.ModporterFabricClientEvents" else "$bridgePkg.ModporterFabricEvents"
+            val wrapperFqn = "$owner.${evSpec.wrapperSimpleName}"
+            if (evSpec.isClientOnly && sub.isModBusEvent) {
+                sb.appendLine("        ModporterFabricClientEvents.addModListener($wrapperFqn.class, ${sub.classFqn}::${sub.methodName});")
+            } else if (evSpec.isClientOnly) {
+                sb.appendLine("        ModporterFabricClientEvents.EVENT_BUS.addListener($wrapperFqn.class, ${sub.classFqn}::${sub.methodName});")
+            } else if (sub.isModBusEvent && needBus) {
+                sb.appendLine("        ModporterFabricBus _mpClientBus = new ModporterFabricBus();")
+                sb.appendLine("        _mpClientBus.addListener($wrapperFqn.class, ${sub.classFqn}::${sub.methodName});")
+                sb.appendLine("        _mpClientBus.dispatchInit();")
+            } else {
+                sb.appendLine("        ModporterFabricEvents.EVENT_BUS.addListener($wrapperFqn.class, ${sub.classFqn}::${sub.methodName});")
+            }
+        }
+        if (needBus && mods.any { it.ctorKind != NeoToFabric2612SdkContext.ModCtorKind.NONE }) {
+            sb.appendLine("        modBus.dispatchInit();")
+        }
+        if (needClientEvents) {
+            sb.appendLine("        ModporterFabricClientEvents.dispatchClientInit();")
+        }
+        sb.appendLine("    }")
+        sb.appendLine("}")
+        return sb.toString()
+    }
+
+    private fun generateServerBootstrap(
+        bridgePkg: String,
+        modId: String,
+        mods: List<NeoToFabric2612SdkContext.ModEntrypointSpec>,
+        subs: List<NeoToFabric2612SdkContext.SubscriberMethodSpec>,
+        needBus: Boolean,
+    ): String {
+        val sb = StringBuilder()
+        sb.appendLine("package $bridgePkg;")
+        sb.appendLine()
+        sb.appendLine("import net.fabricmc.api.DedicatedServerModInitializer;")
+        sb.appendLine()
+        sb.appendLine("public final class ModporterFabricServerBootstrap implements DedicatedServerModInitializer {")
+        sb.appendLine("    @Override")
+        sb.appendLine("    public void onInitializeServer() {")
+        if (needBus && mods.any { it.ctorKind != NeoToFabric2612SdkContext.ModCtorKind.NONE }) {
+            sb.appendLine("        ModporterFabricBus modBus = new ModporterFabricBus();")
+            sb.appendLine("        ModporterFabricModContainer modContainer = new ModporterFabricModContainer(\"$modId\");")
+        }
+        for (m in mods) {
+            sb.appendLine("        ${instantiateModStmt(m)}")
+        }
+        for (sub in subs) {
+            val evSpec = NeoToFabric2612ApiPass.SUPPORTED_EVENTS[sub.eventFqn] ?: continue
+            val wrapperFqn = "$bridgePkg.ModporterFabricEvents.${evSpec.wrapperSimpleName}"
+            sb.appendLine("        ModporterFabricEvents.EVENT_BUS.addListener($wrapperFqn.class, ${sub.classFqn}::${sub.methodName});")
+        }
+        if (needBus && mods.any { it.ctorKind != NeoToFabric2612SdkContext.ModCtorKind.NONE }) {
+            sb.appendLine("        modBus.dispatchInit();")
+        }
+        sb.appendLine("    }")
+        sb.appendLine("}")
+        return sb.toString()
+    }
+
+    private fun generateModContainerBridge(bridgePkg: String): String = """package $bridgePkg;
+
+import net.fabricmc.loader.api.FabricLoader;
+import net.fabricmc.loader.api.ModContainer;
+
+public final class ModporterFabricModContainer {
+    private final String modId;
+
+    public ModporterFabricModContainer(String modId) {
+        this.modId = modId;
+    }
+
+    public String getModId() {
+        return this.modId;
+    }
+
+    public String getNamespace() {
+        return this.modId;
+    }
+
+    public ModContainer getFabricContainer() {
+        return FabricLoader.getInstance().getModContainer(this.modId).orElse(null);
+    }
+}
+"""
+
+    private fun generateBusBridge(bridgePkg: String): String = """package $bridgePkg;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
+import net.fabricmc.fabric.api.creativetab.v1.CreativeModeTabEvents;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceKey;
+
+public final class ModporterFabricBus {
+    private final List<Runnable> deferredRegisters = new ArrayList<>();
+    private final List<Consumer<ModporterFabricEvents.RegisterEvent>> registerListeners = new ArrayList<>();
+    private final List<Consumer<ModporterFabricEvents.EntityAttributeCreationEvent>> attributeListeners = new ArrayList<>();
+    private final List<Consumer<ModporterFabricEvents.RegisterSpawnPlacementsEvent>> spawnPlacementListeners = new ArrayList<>();
+    private final List<Consumer<ModporterFabricEvents.BuildCreativeModeTabContentsEvent>> tabListeners = new ArrayList<>();
+    private final List<Consumer<ModporterFabricEvents.FMLCommonSetupEvent>> commonSetupListeners = new ArrayList<>();
+    private boolean dispatched = false;
+
+    public void addDeferredRegister(Runnable action) {
+        if (dispatched) {
+            action.run();
+        } else {
+            deferredRegisters.add(action);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    public <E> void addListener(Class<E> cls, Consumer<E> listener) {
+        if (cls == ModporterFabricEvents.RegisterEvent.class) {
+            registerListeners.add((Consumer<ModporterFabricEvents.RegisterEvent>) listener);
+        } else if (cls == ModporterFabricEvents.EntityAttributeCreationEvent.class) {
+            attributeListeners.add((Consumer<ModporterFabricEvents.EntityAttributeCreationEvent>) listener);
+        } else if (cls == ModporterFabricEvents.RegisterSpawnPlacementsEvent.class) {
+            spawnPlacementListeners.add((Consumer<ModporterFabricEvents.RegisterSpawnPlacementsEvent>) listener);
+        } else if (cls == ModporterFabricEvents.BuildCreativeModeTabContentsEvent.class) {
+            tabListeners.add((Consumer<ModporterFabricEvents.BuildCreativeModeTabContentsEvent>) listener);
+        } else if (cls == ModporterFabricEvents.FMLCommonSetupEvent.class) {
+            commonSetupListeners.add((Consumer<ModporterFabricEvents.FMLCommonSetupEvent>) listener);
+        } else {
+            throw new IllegalArgumentException("Unsupported Fabric mod-bus event class: " + cls.getName());
+        }
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public void dispatchInit() {
+        if (dispatched) return;
+        dispatched = true;
+
+        for (Runnable r : deferredRegisters) {
+            r.run();
+        }
+
+        if (!registerListeners.isEmpty()) {
+            for (ResourceKey<? extends Registry<?>> key : BuiltInRegistries.REGISTRY.registryKeySet()) {
+                Registry<?> reg = BuiltInRegistries.REGISTRY.getValue((ResourceKey) key);
+                if (reg == null) continue;
+                ModporterFabricEvents.RegisterEvent ev = new ModporterFabricEvents.RegisterEvent(key, reg);
+                for (Consumer<ModporterFabricEvents.RegisterEvent> listener : registerListeners) {
+                    listener.accept(ev);
+                }
+            }
+        }
+
+        if (!attributeListeners.isEmpty()) {
+            ModporterFabricEvents.EntityAttributeCreationEvent ev = new ModporterFabricEvents.EntityAttributeCreationEvent();
+            for (Consumer<ModporterFabricEvents.EntityAttributeCreationEvent> listener : attributeListeners) {
+                listener.accept(ev);
+            }
+        }
+
+        if (!spawnPlacementListeners.isEmpty()) {
+            ModporterFabricEvents.RegisterSpawnPlacementsEvent ev = new ModporterFabricEvents.RegisterSpawnPlacementsEvent();
+            for (Consumer<ModporterFabricEvents.RegisterSpawnPlacementsEvent> listener : spawnPlacementListeners) {
+                listener.accept(ev);
+            }
+        }
+
+        if (!tabListeners.isEmpty()) {
+            CreativeModeTabEvents.MODIFY_OUTPUT_ALL.register((tab, output) -> {
+                ResourceKey<net.minecraft.world.item.CreativeModeTab> tabKey = BuiltInRegistries.CREATIVE_MODE_TAB.getResourceKey(tab).orElse(null);
+                if (tabKey == null) return;
+                ModporterFabricEvents.BuildCreativeModeTabContentsEvent ev =
+                    new ModporterFabricEvents.BuildCreativeModeTabContentsEvent(tabKey, tab, output);
+                for (Consumer<ModporterFabricEvents.BuildCreativeModeTabContentsEvent> listener : tabListeners) {
+                    listener.accept(ev);
+                }
+            });
+        }
+
+        if (!commonSetupListeners.isEmpty()) {
+            ModporterFabricEvents.FMLCommonSetupEvent ev = new ModporterFabricEvents.FMLCommonSetupEvent();
+            for (Consumer<ModporterFabricEvents.FMLCommonSetupEvent> listener : commonSetupListeners) {
+                listener.accept(ev);
+            }
+            ev.flushWork();
+        }
+    }
+}
+"""
+
+    private fun generateRegistryBridge(bridgePkg: String): String = """package $bridgePkg;
+
+import com.mojang.datafixers.util.Either;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
+import java.util.stream.Stream;
+import net.minecraft.core.Holder;
+import net.minecraft.core.HolderOwner;
+import net.minecraft.core.Registry;
+import net.minecraft.core.component.DataComponentMap;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.tags.TagKey;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.level.ItemLike;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockBehaviour;
+
+public final class ModporterFabricRegistry {
+    private ModporterFabricRegistry() {}
+
+    public static class DeferredHolder<R, T extends R> implements Holder<R>, Supplier<T> {
+        protected final ResourceKey<R> key;
+        protected volatile Holder.Reference<R> bound;
+        protected volatile T value;
+
+        public DeferredHolder(ResourceKey<R> key) {
+            this.key = key;
+        }
+
+        @SuppressWarnings("unchecked")
+        void bind(Holder.Reference<R> ref, T val) {
+            this.bound = ref;
+            this.value = val;
+        }
+
+        public ResourceKey<R> getKey() {
+            return this.key;
+        }
+
+        public Identifier getId() {
+            return this.key.identifier();
+        }
+
+        @Override
+        public T get() {
+            T v = this.value;
+            if (v == null) {
+                throw new IllegalStateException("Registry Object not present: " + this.key.identifier());
+            }
+            return v;
+        }
+
+        @Override
+        public R value() {
+            return get();
+        }
+
+        @Override
+        public boolean isBound() {
+            return this.bound != null;
+        }
+
+        @Override
+        public boolean areComponentsBound() {
+            return this.bound != null && this.bound.areComponentsBound();
+        }
+
+        @Override
+        public DataComponentMap components() {
+            return this.bound != null ? this.bound.components() : DataComponentMap.EMPTY;
+        }
+
+        @Override
+        public boolean is(Identifier id) {
+            return this.key.identifier().equals(id);
+        }
+
+        @Override
+        public boolean is(ResourceKey<R> other) {
+            return this.key.equals(other);
+        }
+
+        @Override
+        public boolean is(Predicate<ResourceKey<R>> pred) {
+            return pred.test(this.key);
+        }
+
+        @Override
+        public boolean is(TagKey<R> tag) {
+            return this.bound != null && this.bound.is(tag);
+        }
+
+        @Override
+        public boolean is(Holder<R> other) {
+            return this.bound != null ? this.bound.is(other) : other.unwrapKey().map(this.key::equals).orElse(false);
+        }
+
+        @Override
+        public Stream<TagKey<R>> tags() {
+            return this.bound != null ? this.bound.tags() : Stream.empty();
+        }
+
+        @Override
+        public Either<ResourceKey<R>, R> unwrap() {
+            return Either.left(this.key);
+        }
+
+        @Override
+        public Optional<ResourceKey<R>> unwrapKey() {
+            return Optional.of(this.key);
+        }
+
+        @Override
+        public Holder.Kind kind() {
+            return Holder.Kind.REFERENCE;
+        }
+
+        @Override
+        public boolean canSerializeIn(HolderOwner<R> owner) {
+            return this.bound == null || this.bound.canSerializeIn(owner);
+        }
+
+        @Override
+        public String getRegisteredName() {
+            return this.key.identifier().toString();
+        }
+    }
+
+    public static final class DeferredItem<T extends Item> extends DeferredHolder<Item, T> implements ItemLike {
+        public DeferredItem(ResourceKey<Item> key) {
+            super(key);
+        }
+
+        @Override
+        public Item asItem() {
+            return get();
+        }
+    }
+
+    public static final class DeferredBlock<T extends Block> extends DeferredHolder<Block, T> implements ItemLike {
+        public DeferredBlock(ResourceKey<Block> key) {
+            super(key);
+        }
+
+        @Override
+        public Item asItem() {
+            return get().asItem();
+        }
+    }
+
+    public static class DeferredRegister<T> {
+        protected final ResourceKey<? extends Registry<T>> registryKey;
+        protected final Registry<T> directRegistry;
+        protected final String namespace;
+        protected final Map<DeferredHolder<T, ? extends T>, Function<Identifier, ? extends T>> entries = new LinkedHashMap<>();
+        private boolean registered = false;
+
+        protected DeferredRegister(ResourceKey<? extends Registry<T>> registryKey, Registry<T> directRegistry, String namespace) {
+            this.registryKey = registryKey;
+            this.directRegistry = directRegistry;
+            this.namespace = namespace;
+        }
+
+        public static <T> DeferredRegister<T> create(ResourceKey<? extends Registry<T>> key, String namespace) {
+            return new DeferredRegister<>(key, null, namespace);
+        }
+
+        public static <T> DeferredRegister<T> create(Registry<T> registry, String namespace) {
+            return new DeferredRegister<>(registry.key(), registry, namespace);
+        }
+
+        public static Items createItems(String namespace) {
+            return new Items(namespace);
+        }
+
+        public static Blocks createBlocks(String namespace) {
+            return new Blocks(namespace);
+        }
+
+        public String getNamespace() {
+            return this.namespace;
+        }
+
+        public ResourceKey<? extends Registry<T>> getRegistryKey() {
+            return this.registryKey;
+        }
+
+        public Collection<DeferredHolder<T, ? extends T>> getEntries() {
+            return Collections.unmodifiableSet(this.entries.keySet());
+        }
+
+        public <I extends T> DeferredHolder<T, I> register(String name, Supplier<? extends I> sup) {
+            return register(name, id -> sup.get());
+        }
+
+        public <I extends T> DeferredHolder<T, I> register(String name, Function<Identifier, ? extends I> func) {
+            ResourceKey<T> key = ResourceKey.create(this.registryKey, Identifier.fromNamespaceAndPath(this.namespace, name));
+            DeferredHolder<T, I> holder = new DeferredHolder<>(key);
+            this.entries.put(holder, func);
+            return holder;
+        }
+
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        public void register(ModporterFabricBus bus) {
+            if (registered) return;
+            registered = true;
+            bus.addDeferredRegister(() -> {
+                Registry<T> reg = this.directRegistry != null
+                    ? this.directRegistry
+                    : (Registry<T>) BuiltInRegistries.REGISTRY.getValue((ResourceKey) this.registryKey);
+                if (reg == null) {
+                    throw new IllegalStateException("Unknown built-in registry for DeferredRegister: " + this.registryKey);
+                }
+                for (Map.Entry<DeferredHolder<T, ? extends T>, Function<Identifier, ? extends T>> e : this.entries.entrySet()) {
+                    DeferredHolder holder = e.getKey();
+                    T val = e.getValue().apply(holder.getId());
+                    Holder.Reference<T> ref = Registry.registerForHolder(reg, holder.getId(), val);
+                    holder.bind(ref, val);
+                }
+            });
+        }
+
+        public static final class Items extends DeferredRegister<Item> {
+            private Items(String namespace) {
+                super(Registries.ITEM, BuiltInRegistries.ITEM, namespace);
+            }
+
+            public <I extends Item> DeferredItem<I> registerItem(String name, Function<Item.Properties, ? extends I> factory) {
+                return registerItem(name, factory, UnaryOperator.identity());
+            }
+
+            public <I extends Item> DeferredItem<I> registerItem(String name, Function<Item.Properties, ? extends I> factory, UnaryOperator<Item.Properties> propsOp) {
+                ResourceKey<Item> key = ResourceKey.create(Registries.ITEM, Identifier.fromNamespaceAndPath(this.namespace, name));
+                DeferredItem<I> holder = new DeferredItem<>(key);
+                this.entries.put(holder, id -> factory.apply(propsOp.apply(new Item.Properties().setId(key))));
+                return holder;
+            }
+
+            public <I extends Item> DeferredItem<I> registerItem(String name, Function<Item.Properties, ? extends I> factory, Item.Properties props) {
+                ResourceKey<Item> key = ResourceKey.create(Registries.ITEM, Identifier.fromNamespaceAndPath(this.namespace, name));
+                DeferredItem<I> holder = new DeferredItem<>(key);
+                this.entries.put(holder, id -> factory.apply(props.setId(key)));
+                return holder;
+            }
+
+            public DeferredItem<Item> registerSimpleItem(String name) {
+                return registerItem(name, Item::new);
+            }
+
+            public DeferredItem<Item> registerSimpleItem(String name, Item.Properties props) {
+                return registerItem(name, Item::new, props);
+            }
+
+            public DeferredItem<Item> registerSimpleItem(String name, UnaryOperator<Item.Properties> propsOp) {
+                return registerItem(name, Item::new, propsOp);
+            }
+
+            public DeferredItem<BlockItem> registerSimpleBlockItem(String name, Supplier<? extends Block> block) {
+                return registerItem(name, props -> new BlockItem(block.get(), props.useBlockDescriptionPrefix()));
+            }
+
+            public DeferredItem<BlockItem> registerSimpleBlockItem(String name, Supplier<? extends Block> block, Item.Properties props) {
+                return registerItem(name, p -> new BlockItem(block.get(), p.useBlockDescriptionPrefix()), props);
+            }
+
+            public DeferredItem<BlockItem> registerSimpleBlockItem(DeferredBlock<?> block) {
+                return registerSimpleBlockItem(block.getId().getPath(), block);
+            }
+
+            public DeferredItem<BlockItem> registerSimpleBlockItem(DeferredBlock<?> block, Item.Properties props) {
+                return registerSimpleBlockItem(block.getId().getPath(), block, props);
+            }
+        }
+
+        public static final class Blocks extends DeferredRegister<Block> {
+            private Blocks(String namespace) {
+                super(Registries.BLOCK, BuiltInRegistries.BLOCK, namespace);
+            }
+
+            public <B extends Block> DeferredBlock<B> registerBlock(String name, Function<BlockBehaviour.Properties, ? extends B> factory) {
+                return registerBlock(name, factory, UnaryOperator.identity());
+            }
+
+            public <B extends Block> DeferredBlock<B> registerBlock(String name, Function<BlockBehaviour.Properties, ? extends B> factory, UnaryOperator<BlockBehaviour.Properties> propsOp) {
+                ResourceKey<Block> key = ResourceKey.create(Registries.BLOCK, Identifier.fromNamespaceAndPath(this.namespace, name));
+                DeferredBlock<B> holder = new DeferredBlock<>(key);
+                this.entries.put(holder, id -> factory.apply(propsOp.apply(BlockBehaviour.Properties.of().setId(key))));
+                return holder;
+            }
+
+            public <B extends Block> DeferredBlock<B> registerBlock(String name, Function<BlockBehaviour.Properties, ? extends B> factory, BlockBehaviour.Properties props) {
+                ResourceKey<Block> key = ResourceKey.create(Registries.BLOCK, Identifier.fromNamespaceAndPath(this.namespace, name));
+                DeferredBlock<B> holder = new DeferredBlock<>(key);
+                this.entries.put(holder, id -> factory.apply(props.setId(key)));
+                return holder;
+            }
+
+            public DeferredBlock<Block> registerSimpleBlock(String name) {
+                return registerBlock(name, Block::new);
+            }
+
+            public DeferredBlock<Block> registerSimpleBlock(String name, BlockBehaviour.Properties props) {
+                return registerBlock(name, Block::new, props);
+            }
+
+            public DeferredBlock<Block> registerSimpleBlock(String name, UnaryOperator<BlockBehaviour.Properties> propsOp) {
+                return registerBlock(name, Block::new, propsOp);
+            }
+        }
+    }
+}
+"""
+
+    private fun generateCommonEventsBridge(bridgePkg: String): String = """package $bridgePkg;
+
+import com.mojang.brigadier.CommandDispatcher;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.creativetab.v1.FabricCreativeModeTabOutput;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLevelEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.event.player.AttackBlockCallback;
+import net.fabricmc.fabric.api.event.player.UseBlockCallback;
+import net.fabricmc.fabric.api.event.player.UseItemCallback;
+import net.fabricmc.fabric.api.loot.v3.LootTableEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+import net.fabricmc.fabric.api.object.builder.v1.entity.FabricDefaultAttributeRegistry;
+import net.fabricmc.fabric.api.resource.v1.ResourceLoader;
+import net.minecraft.commands.CommandBuildContext;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.Registry;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.resources.PreparableReloadListener;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.SpawnPlacementType;
+import net.minecraft.world.entity.SpawnPlacements;
+import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.CreativeModeTab;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.ItemLike;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.storage.loot.LootTable;
+import net.minecraft.world.phys.BlockHitResult;
+
+public final class ModporterFabricEvents {
+    private ModporterFabricEvents() {}
+
+    public static final GameBus EVENT_BUS = new GameBus();
+
+    public static final class FMLCommonSetupEvent {
+        private final List<Runnable> work = new ArrayList<>();
+        public void enqueueWork(Runnable r) { work.add(r); }
+        void flushWork() { for (Runnable r : work) r.run(); }
+    }
+
+    public static final class RegisterEvent {
+        private final ResourceKey<? extends Registry<?>> registryKey;
+        private final Registry<?> registry;
+        public RegisterEvent(ResourceKey<? extends Registry<?>> registryKey, Registry<?> registry) {
+            this.registryKey = registryKey;
+            this.registry = registry;
+        }
+        public ResourceKey<? extends Registry<?>> getRegistryKey() { return registryKey; }
+        @SuppressWarnings("unchecked")
+        public <T> void register(ResourceKey<? extends Registry<T>> key, Consumer<RegisterHelper<T>> consumer) {
+            if (this.registryKey.equals(key)) {
+                Registry<T> reg = (Registry<T>) this.registry;
+                consumer.accept((id, value) -> Registry.register(reg, id, value));
+            }
+        }
+        @SuppressWarnings("unchecked")
+        public <T> void register(ResourceKey<? extends Registry<T>> key, Identifier id, Supplier<T> sup) {
+            if (this.registryKey.equals(key)) {
+                Registry<T> reg = (Registry<T>) this.registry;
+                Registry.register(reg, id, sup.get());
+            }
+        }
+        @FunctionalInterface
+        public interface RegisterHelper<T> {
+            void register(Identifier id, T value);
+        }
+    }
+
+    public static final class BuildCreativeModeTabContentsEvent {
+        private final ResourceKey<CreativeModeTab> tabKey;
+        private final CreativeModeTab tab;
+        private final FabricCreativeModeTabOutput output;
+        public BuildCreativeModeTabContentsEvent(ResourceKey<CreativeModeTab> tabKey, CreativeModeTab tab, FabricCreativeModeTabOutput output) {
+            this.tabKey = tabKey;
+            this.tab = tab;
+            this.output = output;
+        }
+        public ResourceKey<CreativeModeTab> getTabKey() { return tabKey; }
+        public CreativeModeTab getTab() { return tab; }
+        public void accept(ItemLike item) { output.accept(item); }
+        public void accept(ItemStack stack) { output.accept(stack); }
+    }
+
+    public static final class EntityAttributeCreationEvent {
+        public void put(EntityType<? extends LivingEntity> type, AttributeSupplier supplier) {
+            FabricDefaultAttributeRegistry.register(type, supplier);
+        }
+    }
+
+    public static final class RegisterSpawnPlacementsEvent {
+        public enum Operation { AND, OR, REPLACE }
+        public <T extends Mob> void register(
+            EntityType<T> type,
+            SpawnPlacementType placementType,
+            Heightmap.Types heightmap,
+            SpawnPlacements.SpawnPredicate<T> predicate,
+            Operation operation
+        ) {
+            SpawnPlacements.register(type, placementType, heightmap, predicate);
+        }
+    }
+
+    public static final class ServerStartingEvent {
+        private final MinecraftServer server;
+        public ServerStartingEvent(MinecraftServer server) { this.server = server; }
+        public MinecraftServer getServer() { return server; }
+    }
+
+    public static final class ServerStartedEvent {
+        private final MinecraftServer server;
+        public ServerStartedEvent(MinecraftServer server) { this.server = server; }
+        public MinecraftServer getServer() { return server; }
+    }
+
+    public static final class ServerStoppingEvent {
+        private final MinecraftServer server;
+        public ServerStoppingEvent(MinecraftServer server) { this.server = server; }
+        public MinecraftServer getServer() { return server; }
+    }
+
+    public static final class ServerStoppedEvent {
+        private final MinecraftServer server;
+        public ServerStoppedEvent(MinecraftServer server) { this.server = server; }
+        public MinecraftServer getServer() { return server; }
+    }
+
+    public static final class ServerTickPreEvent {
+        private final MinecraftServer server;
+        public ServerTickPreEvent(MinecraftServer server) { this.server = server; }
+        public MinecraftServer getServer() { return server; }
+    }
+
+    public static final class ServerTickPostEvent {
+        private final MinecraftServer server;
+        public ServerTickPostEvent(MinecraftServer server) { this.server = server; }
+        public MinecraftServer getServer() { return server; }
+    }
+
+    public static final class LevelTickPreEvent {
+        private final Level level;
+        public LevelTickPreEvent(Level level) { this.level = level; }
+        public Level getLevel() { return level; }
+    }
+
+    public static final class LevelTickPostEvent {
+        private final Level level;
+        public LevelTickPostEvent(Level level) { this.level = level; }
+        public Level getLevel() { return level; }
+    }
+
+    public static final class LevelLoadEvent {
+        private final ServerLevel level;
+        public LevelLoadEvent(ServerLevel level) { this.level = level; }
+        public ServerLevel getLevel() { return level; }
+    }
+
+    public static final class LevelUnloadEvent {
+        private final ServerLevel level;
+        public LevelUnloadEvent(ServerLevel level) { this.level = level; }
+        public ServerLevel getLevel() { return level; }
+    }
+
+    public static final class RegisterCommandsEvent {
+        private final CommandDispatcher<CommandSourceStack> dispatcher;
+        private final CommandBuildContext buildContext;
+        private final Commands.CommandSelection selection;
+        public RegisterCommandsEvent(CommandDispatcher<CommandSourceStack> d, CommandBuildContext b, Commands.CommandSelection s) {
+            this.dispatcher = d;
+            this.buildContext = b;
+            this.selection = s;
+        }
+        public CommandDispatcher<CommandSourceStack> getDispatcher() { return dispatcher; }
+        public CommandBuildContext getBuildContext() { return buildContext; }
+        public Commands.CommandSelection getCommandSelection() { return selection; }
+    }
+
+    public static final class AddServerReloadListenersEvent {
+        public void addListener(Identifier id, PreparableReloadListener listener) {
+            ResourceLoader.get(PackType.SERVER_DATA).registerReloadListener(id, listener);
+        }
+    }
+
+    public static final class LootTableLoadEvent {
+        private final Identifier name;
+        private LootTable table;
+        public LootTableLoadEvent(Identifier name, LootTable table) { this.name = name; this.table = table; }
+        public Identifier getName() { return name; }
+        public LootTable getTable() { return table; }
+        public void setTable(LootTable table) { this.table = table; }
+    }
+
+    public static final class LeftClickBlockEvent {
+        private final Player player;
+        private final Level level;
+        private final InteractionHand hand;
+        private final BlockPos pos;
+        private final Direction face;
+        private boolean canceled = false;
+        private InteractionResult result = InteractionResult.PASS;
+        public LeftClickBlockEvent(Player player, Level level, InteractionHand hand, BlockPos pos, Direction face) {
+            this.player = player; this.level = level; this.hand = hand; this.pos = pos; this.face = face;
+        }
+        public Player getEntity() { return player; }
+        public Level getLevel() { return level; }
+        public InteractionHand getHand() { return hand; }
+        public BlockPos getPos() { return pos; }
+        public Direction getFace() { return face; }
+        public boolean isCanceled() { return canceled; }
+        public void setCanceled(boolean c) { this.canceled = c; }
+        public InteractionResult getCancellationResult() { return result; }
+        public void setCancellationResult(InteractionResult r) { this.result = r; }
+    }
+
+    public static final class RightClickBlockEvent {
+        private final Player player;
+        private final Level level;
+        private final InteractionHand hand;
+        private final BlockHitResult hitVec;
+        private boolean canceled = false;
+        private InteractionResult result = InteractionResult.PASS;
+        public RightClickBlockEvent(Player player, Level level, InteractionHand hand, BlockHitResult hitVec) {
+            this.player = player; this.level = level; this.hand = hand; this.hitVec = hitVec;
+        }
+        public Player getEntity() { return player; }
+        public Level getLevel() { return level; }
+        public InteractionHand getHand() { return hand; }
+        public BlockPos getPos() { return hitVec.getBlockPos(); }
+        public Direction getFace() { return hitVec.getDirection(); }
+        public BlockHitResult getHitVec() { return hitVec; }
+        public boolean isCanceled() { return canceled; }
+        public void setCanceled(boolean c) { this.canceled = c; }
+        public InteractionResult getCancellationResult() { return result; }
+        public void setCancellationResult(InteractionResult r) { this.result = r; }
+    }
+
+    public static final class RightClickItemEvent {
+        private final Player player;
+        private final Level level;
+        private final InteractionHand hand;
+        private boolean canceled = false;
+        private InteractionResult result = InteractionResult.PASS;
+        public RightClickItemEvent(Player player, Level level, InteractionHand hand) {
+            this.player = player; this.level = level; this.hand = hand;
+        }
+        public Player getEntity() { return player; }
+        public Level getLevel() { return level; }
+        public InteractionHand getHand() { return hand; }
+        public boolean isCanceled() { return canceled; }
+        public void setCanceled(boolean c) { this.canceled = c; }
+        public InteractionResult getCancellationResult() { return result; }
+        public void setCancellationResult(InteractionResult r) { this.result = r; }
+    }
+
+    public static final class PlayerLoggedInEvent {
+        private final Player player;
+        public PlayerLoggedInEvent(Player player) { this.player = player; }
+        public Player getEntity() { return player; }
+    }
+
+    public static final class PlayerLoggedOutEvent {
+        private final Player player;
+        public PlayerLoggedOutEvent(Player player) { this.player = player; }
+        public Player getEntity() { return player; }
+    }
+
+    public static final class EntityJoinLevelEvent {
+        private final Entity entity;
+        private final ServerLevel level;
+        public EntityJoinLevelEvent(Entity entity, ServerLevel level) { this.entity = entity; this.level = level; }
+        public Entity getEntity() { return entity; }
+        public ServerLevel getLevel() { return level; }
+    }
+
+    public static final class EntityLeaveLevelEvent {
+        private final Entity entity;
+        private final ServerLevel level;
+        public EntityLeaveLevelEvent(Entity entity, ServerLevel level) { this.entity = entity; this.level = level; }
+        public Entity getEntity() { return entity; }
+        public ServerLevel getLevel() { return level; }
+    }
+
+    public static final class GameBus {
+        @SuppressWarnings("unchecked")
+        public <E> void addListener(Class<E> cls, Consumer<E> listener) {
+            if (cls == ServerStartingEvent.class) {
+                Consumer<ServerStartingEvent> l = (Consumer<ServerStartingEvent>) listener;
+                ServerLifecycleEvents.SERVER_STARTING.register(s -> l.accept(new ServerStartingEvent(s)));
+            } else if (cls == ServerStartedEvent.class) {
+                Consumer<ServerStartedEvent> l = (Consumer<ServerStartedEvent>) listener;
+                ServerLifecycleEvents.SERVER_STARTED.register(s -> l.accept(new ServerStartedEvent(s)));
+            } else if (cls == ServerStoppingEvent.class) {
+                Consumer<ServerStoppingEvent> l = (Consumer<ServerStoppingEvent>) listener;
+                ServerLifecycleEvents.SERVER_STOPPING.register(s -> l.accept(new ServerStoppingEvent(s)));
+            } else if (cls == ServerStoppedEvent.class) {
+                Consumer<ServerStoppedEvent> l = (Consumer<ServerStoppedEvent>) listener;
+                ServerLifecycleEvents.SERVER_STOPPED.register(s -> l.accept(new ServerStoppedEvent(s)));
+            } else if (cls == ServerTickPreEvent.class) {
+                Consumer<ServerTickPreEvent> l = (Consumer<ServerTickPreEvent>) listener;
+                ServerTickEvents.START_SERVER_TICK.register(s -> l.accept(new ServerTickPreEvent(s)));
+            } else if (cls == ServerTickPostEvent.class) {
+                Consumer<ServerTickPostEvent> l = (Consumer<ServerTickPostEvent>) listener;
+                ServerTickEvents.END_SERVER_TICK.register(s -> l.accept(new ServerTickPostEvent(s)));
+            } else if (cls == LevelTickPreEvent.class) {
+                Consumer<LevelTickPreEvent> l = (Consumer<LevelTickPreEvent>) listener;
+                ServerTickEvents.START_LEVEL_TICK.register(lvl -> l.accept(new LevelTickPreEvent(lvl)));
+            } else if (cls == LevelTickPostEvent.class) {
+                Consumer<LevelTickPostEvent> l = (Consumer<LevelTickPostEvent>) listener;
+                ServerTickEvents.END_LEVEL_TICK.register(lvl -> l.accept(new LevelTickPostEvent(lvl)));
+            } else if (cls == LevelLoadEvent.class) {
+                Consumer<LevelLoadEvent> l = (Consumer<LevelLoadEvent>) listener;
+                ServerLevelEvents.LOAD.register((s, lvl) -> l.accept(new LevelLoadEvent(lvl)));
+            } else if (cls == LevelUnloadEvent.class) {
+                Consumer<LevelUnloadEvent> l = (Consumer<LevelUnloadEvent>) listener;
+                ServerLevelEvents.UNLOAD.register((s, lvl) -> l.accept(new LevelUnloadEvent(lvl)));
+            } else if (cls == RegisterCommandsEvent.class) {
+                Consumer<RegisterCommandsEvent> l = (Consumer<RegisterCommandsEvent>) listener;
+                CommandRegistrationCallback.EVENT.register((d, b, s) -> l.accept(new RegisterCommandsEvent(d, b, s)));
+            } else if (cls == AddServerReloadListenersEvent.class) {
+                Consumer<AddServerReloadListenersEvent> l = (Consumer<AddServerReloadListenersEvent>) listener;
+                l.accept(new AddServerReloadListenersEvent());
+            } else if (cls == LootTableLoadEvent.class) {
+                Consumer<LootTableLoadEvent> l = (Consumer<LootTableLoadEvent>) listener;
+                LootTableEvents.REPLACE.register((key, orig, source, regs) -> {
+                    LootTableLoadEvent ev = new LootTableLoadEvent(key.identifier(), orig);
+                    l.accept(ev);
+                    return ev.getTable() == orig ? null : ev.getTable();
+                });
+            } else if (cls == LeftClickBlockEvent.class) {
+                Consumer<LeftClickBlockEvent> l = (Consumer<LeftClickBlockEvent>) listener;
+                AttackBlockCallback.EVENT.register((player, world, hand, pos, dir) -> {
+                    LeftClickBlockEvent ev = new LeftClickBlockEvent(player, world, hand, pos, dir);
+                    l.accept(ev);
+                    if (ev.isCanceled()) return ev.getCancellationResult() == InteractionResult.PASS ? InteractionResult.FAIL : ev.getCancellationResult();
+                    return ev.getCancellationResult();
+                });
+            } else if (cls == RightClickBlockEvent.class) {
+                Consumer<RightClickBlockEvent> l = (Consumer<RightClickBlockEvent>) listener;
+                UseBlockCallback.EVENT.register((player, world, hand, hit) -> {
+                    RightClickBlockEvent ev = new RightClickBlockEvent(player, world, hand, hit);
+                    l.accept(ev);
+                    if (ev.isCanceled()) return ev.getCancellationResult() == InteractionResult.PASS ? InteractionResult.FAIL : ev.getCancellationResult();
+                    return ev.getCancellationResult();
+                });
+            } else if (cls == RightClickItemEvent.class) {
+                Consumer<RightClickItemEvent> l = (Consumer<RightClickItemEvent>) listener;
+                UseItemCallback.EVENT.register((player, world, hand) -> {
+                    RightClickItemEvent ev = new RightClickItemEvent(player, world, hand);
+                    l.accept(ev);
+                    if (ev.isCanceled()) return ev.getCancellationResult() == InteractionResult.PASS ? InteractionResult.FAIL : ev.getCancellationResult();
+                    return ev.getCancellationResult();
+                });
+            } else if (cls == PlayerLoggedInEvent.class) {
+                Consumer<PlayerLoggedInEvent> l = (Consumer<PlayerLoggedInEvent>) listener;
+                ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> l.accept(new PlayerLoggedInEvent(handler.getPlayer())));
+            } else if (cls == PlayerLoggedOutEvent.class) {
+                Consumer<PlayerLoggedOutEvent> l = (Consumer<PlayerLoggedOutEvent>) listener;
+                ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> l.accept(new PlayerLoggedOutEvent(handler.getPlayer())));
+            } else if (cls == EntityJoinLevelEvent.class) {
+                Consumer<EntityJoinLevelEvent> l = (Consumer<EntityJoinLevelEvent>) listener;
+                ServerEntityEvents.ENTITY_LOAD.register((entity, world) -> l.accept(new EntityJoinLevelEvent(entity, world)));
+            } else if (cls == EntityLeaveLevelEvent.class) {
+                Consumer<EntityLeaveLevelEvent> l = (Consumer<EntityLeaveLevelEvent>) listener;
+                ServerEntityEvents.ENTITY_UNLOAD.register((entity, world) -> l.accept(new EntityLeaveLevelEvent(entity, world)));
+            } else {
+                throw new IllegalArgumentException("Unsupported Fabric game-bus event class: " + cls.getName());
+            }
+        }
+    }
+}
+"""
+
+    private fun generateClientEventsBridge(bridgePkg: String): String = """package $bridgePkg;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback;
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry;
+import net.fabricmc.fabric.api.client.rendering.v1.ModelLayerRegistry;
+import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+import net.fabricmc.fabric.api.resource.v1.ResourceLoader;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.model.geom.ModelLayerLocation;
+import net.minecraft.client.model.geom.builders.LayerDefinition;
+import net.minecraft.client.renderer.entity.EntityRendererProvider;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.resources.PreparableReloadListener;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.TooltipFlag;
+
+public final class ModporterFabricClientEvents {
+    private ModporterFabricClientEvents() {}
+
+    public static final ClientGameBus EVENT_BUS = new ClientGameBus();
+    private static final List<Runnable> CLIENT_INIT_ACTIONS = new ArrayList<>();
+    private static boolean clientDispatched = false;
+
+    public static final class FMLClientSetupEvent {
+        private final List<Runnable> work = new ArrayList<>();
+        public void enqueueWork(Runnable r) { work.add(r); }
+        void flushWork() { for (Runnable r : work) r.run(); }
+    }
+
+    public static final class RegisterKeyMappingsEvent {
+        public void register(KeyMapping mapping) {
+            KeyMappingHelper.registerKeyMapping(mapping);
+        }
+    }
+
+    public static final class RegisterRenderers {
+        public <T extends Entity> void registerEntityRenderer(EntityType<? extends T> type, EntityRendererProvider<T> provider) {
+            EntityRendererRegistry.register(type, provider);
+        }
+    }
+
+    public static final class RegisterLayerDefinitions {
+        public void registerLayerDefinition(ModelLayerLocation location, Supplier<LayerDefinition> supplier) {
+            ModelLayerRegistry.registerModelLayer(location, supplier::get);
+        }
+    }
+
+    public static final class AddClientReloadListenersEvent {
+        public void addListener(Identifier id, PreparableReloadListener listener) {
+            ResourceLoader.get(PackType.CLIENT_RESOURCES).registerReloadListener(id, listener);
+        }
+    }
+
+    public static final class ClientTickPreEvent {}
+    public static final class ClientTickPostEvent {}
+
+    public static final class ItemTooltipEvent {
+        private final ItemStack stack;
+        private final Item.TooltipContext context;
+        private final TooltipFlag flags;
+        private final List<Component> tooltip;
+        public ItemTooltipEvent(ItemStack stack, Item.TooltipContext context, TooltipFlag flags, List<Component> tooltip) {
+            this.stack = stack; this.context = context; this.flags = flags; this.tooltip = tooltip;
+        }
+        public ItemStack getItemStack() { return stack; }
+        public Item.TooltipContext getContext() { return context; }
+        public TooltipFlag getFlags() { return flags; }
+        public List<Component> getToolTip() { return tooltip; }
+    }
+
+    public static final class ScreenInitPostEvent {
+        private final Screen screen;
+        public ScreenInitPostEvent(Screen screen) { this.screen = screen; }
+        public Screen getScreen() { return screen; }
+    }
+
+    private static void queueOrRun(Runnable r) {
+        if (clientDispatched) r.run(); else CLIENT_INIT_ACTIONS.add(r);
+    }
+
+    @SuppressWarnings("unchecked")
+    public static <E> void addModListener(Class<E> cls, Consumer<E> listener) {
+        if (cls == FMLClientSetupEvent.class) {
+            Consumer<FMLClientSetupEvent> l = (Consumer<FMLClientSetupEvent>) listener;
+            queueOrRun(() -> { FMLClientSetupEvent ev = new FMLClientSetupEvent(); l.accept(ev); ev.flushWork(); });
+        } else if (cls == RegisterKeyMappingsEvent.class) {
+            Consumer<RegisterKeyMappingsEvent> l = (Consumer<RegisterKeyMappingsEvent>) listener;
+            queueOrRun(() -> l.accept(new RegisterKeyMappingsEvent()));
+        } else if (cls == RegisterRenderers.class) {
+            Consumer<RegisterRenderers> l = (Consumer<RegisterRenderers>) listener;
+            queueOrRun(() -> l.accept(new RegisterRenderers()));
+        } else if (cls == RegisterLayerDefinitions.class) {
+            Consumer<RegisterLayerDefinitions> l = (Consumer<RegisterLayerDefinitions>) listener;
+            queueOrRun(() -> l.accept(new RegisterLayerDefinitions()));
+        } else if (cls == AddClientReloadListenersEvent.class) {
+            Consumer<AddClientReloadListenersEvent> l = (Consumer<AddClientReloadListenersEvent>) listener;
+            queueOrRun(() -> l.accept(new AddClientReloadListenersEvent()));
+        } else {
+            throw new IllegalArgumentException("Unsupported Fabric client mod-bus event class: " + cls.getName());
+        }
+    }
+
+    public static void dispatchClientInit() {
+        if (clientDispatched) return;
+        clientDispatched = true;
+        for (Runnable r : CLIENT_INIT_ACTIONS) r.run();
+    }
+
+    public static final class ClientGameBus {
+        @SuppressWarnings("unchecked")
+        public <E> void addListener(Class<E> cls, Consumer<E> listener) {
+            if (cls == ClientTickPreEvent.class) {
+                Consumer<ClientTickPreEvent> l = (Consumer<ClientTickPreEvent>) listener;
+                ClientTickEvents.START_CLIENT_TICK.register(c -> l.accept(new ClientTickPreEvent()));
+            } else if (cls == ClientTickPostEvent.class) {
+                Consumer<ClientTickPostEvent> l = (Consumer<ClientTickPostEvent>) listener;
+                ClientTickEvents.END_CLIENT_TICK.register(c -> l.accept(new ClientTickPostEvent()));
+            } else if (cls == ItemTooltipEvent.class) {
+                Consumer<ItemTooltipEvent> l = (Consumer<ItemTooltipEvent>) listener;
+                ItemTooltipCallback.EVENT.register((stack, ctx, type, lines) -> l.accept(new ItemTooltipEvent(stack, ctx, type, lines)));
+            } else if (cls == ScreenInitPostEvent.class) {
+                Consumer<ScreenInitPostEvent> l = (Consumer<ScreenInitPostEvent>) listener;
+                ScreenEvents.AFTER_INIT.register((client, screen, w, h) -> l.accept(new ScreenInitPostEvent(screen)));
+            } else {
+                throw new IllegalArgumentException("Unsupported Fabric client game-bus event class: " + cls.getName());
+            }
+        }
+    }
+}
+"""
+
+    companion object {
+        private val FABRIC_MOD_ID_RX = Regex("^[a-z][a-z0-9-_]{1,63}$")
+    }
+}

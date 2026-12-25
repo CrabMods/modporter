@@ -1,0 +1,1131 @@
+package com.modporter.rules.neoforge2612tofabric2612
+
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.ConstructorDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.ArrayInitializerExpr
+import com.github.javaparser.ast.expr.BinaryExpr
+import com.github.javaparser.ast.expr.ClassExpr
+import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.LambdaExpr
+import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.MethodReferenceExpr
+import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.NormalAnnotationExpr
+import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
+import com.github.javaparser.ast.expr.StringLiteralExpr
+import com.github.javaparser.ast.stmt.Statement
+import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.symbolsolver.JavaSymbolSolver
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.RuleExecution
+import com.modporter.routes.MigrationContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+
+/**
+ * AST + SymbolSolver-backed NeoForge 26.1.2 -> Fabric 26.1.2 migration pass.
+ * Handles `@Mod`, `@EventBusSubscriber`/`@SubscribeEvent`, `FMLLoader`/`FMLEnvironment`/`ModList`/
+ * `FMLPaths`/`Dist`, `DeferredRegister`/`DeferredHolder`/`DeferredItem`/`DeferredBlock`,
+ * `RegisterEvent`, `NeoForge.EVENT_BUS`, `IEventBus` listeners, and `neoforge:add_spawns` JSON
+ * biome modifiers — while leaving shadowed user types untouched and refusing non-lossless APIs.
+ */
+internal class NeoToFabric2612ApiPass(
+    private val sdk: NeoToFabric2612SdkContext,
+) : Pass {
+    override val name = "NeoForge 26.1.2 -> Fabric 26.1.2 Loader, Registry & Event APIs"
+    override val order = 10
+
+    override val registeredRuleIds = setOf(
+        NeoToFabric2612RuleIds.ENTRYPOINT_MOD_ANNOTATION,
+        NeoToFabric2612RuleIds.ENTRYPOINT_EVENT_SUBSCRIBER,
+        NeoToFabric2612RuleIds.LOADER_FML_LOADER,
+        NeoToFabric2612RuleIds.LOADER_DIST,
+        NeoToFabric2612RuleIds.API_DEFERRED_REGISTER,
+        NeoToFabric2612RuleIds.API_REGISTER_EVENT,
+        NeoToFabric2612RuleIds.API_SERVER_LIFECYCLE,
+        NeoToFabric2612RuleIds.API_TICK_EVENTS,
+        NeoToFabric2612RuleIds.API_WORLD_ENTITY_EVENTS,
+        NeoToFabric2612RuleIds.API_CONNECTION_EVENTS,
+        NeoToFabric2612RuleIds.API_COMMANDS,
+        NeoToFabric2612RuleIds.API_CREATIVE_TABS,
+        NeoToFabric2612RuleIds.API_TOOLTIPS,
+        NeoToFabric2612RuleIds.API_KEY_MAPPINGS,
+        NeoToFabric2612RuleIds.API_RESOURCE_RELOAD,
+        NeoToFabric2612RuleIds.API_SCREEN_EVENTS,
+        NeoToFabric2612RuleIds.API_INTERACT_EVENTS,
+        NeoToFabric2612RuleIds.API_LOOT_TABLES,
+        NeoToFabric2612RuleIds.API_ENTITIES,
+        NeoToFabric2612RuleIds.API_BIOME_MODIFIERS,
+        NeoToFabric2612RuleIds.API_MOD_LIFECYCLE,
+    )
+
+    internal data class EventBridgeSpec(
+        val neoFqn: String,
+        val wrapperSimpleName: String,
+        val isModBus: Boolean,
+        val isClientOnly: Boolean,
+        val ruleId: String,
+    )
+
+    override fun isApplicable(projectDir: Path): Boolean = NeoToFabric2612ProjectLayout.isNeoForgeProject(projectDir)
+
+    override fun isApplicable(projectDir: Path, context: MigrationContext): Boolean =
+        context.source.platform == "neoforge@26.1.2" &&
+            context.target.platform == "fabric@26.1.2" &&
+            isApplicable(projectDir)
+
+    override fun analyze(projectDir: Path): PassResult = execute(projectDir, write = false)
+    override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
+
+    private fun execute(projectDir: Path, write: Boolean): PassResult {
+        val root = projectDir.toAbsolutePath().normalize()
+        val info = NeoToFabric2612ProjectLayout.inspect(root)
+        val state = sdk.state(root)
+        val changes = mutableListOf<Change>()
+        val exec = RuleExecution()
+
+        // Fail-closed metadata gate BEFORE mutating any Java files
+        val modsToml = info.modsTomlFile
+        val meta = info.metadata
+        val modId = meta?.modId?.trim().orEmpty()
+        if (modsToml == null || meta == null || modId.isBlank()) {
+            exec.match(
+                NeoToFabric2612RuleIds.ENTRYPOINT_MOD_ANNOTATION,
+                modsToml ?: root.resolve("src/main/resources/META-INF/neoforge.mods.toml"),
+                1,
+            ).refuse(
+                RefusalCategory.NON_LOSSLESS_FEATURE,
+                info.modsTomlParseError
+                    ?: "META-INF/neoforge.mods.toml is missing or omits required non-blank 'modId'; refusing without guessing a modId.",
+            )
+            return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        }
+        if (meta.modsBlockCount > 1) {
+            exec.match(NeoToFabric2612RuleIds.ENTRYPOINT_MOD_ANNOTATION, modsToml, 1).refuse(
+                RefusalCategory.AMBIGUOUS_TARGET,
+                "META-INF/neoforge.mods.toml declares ${meta.modsBlockCount} [[mods]] entries; refusing ambiguous mod migration.",
+            )
+            return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        }
+        if (meta.version.isBlank() || meta.license.isBlank()) {
+            // Defer refusal reporting cleanly to BuildAndMetadataPass without mutating Java files here
+            return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        }
+
+        val parserCfg = ParserConfiguration()
+            .setCharacterEncoding(UTF_8)
+            .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+        val sourceSolver = sdk.createSourceSolver(info)
+        if (sourceSolver != null) parserCfg.setSymbolResolver(JavaSymbolSolver(sourceSolver))
+        val parser = JavaParser(parserCfg)
+        fun parseExpr(src: String): Expression =
+            parser.parseExpression<Expression>(src).result.orElseThrow { IllegalStateException("Failed to parse expression: $src") }
+        fun parseType(src: String): ClassOrInterfaceType =
+            parser.parseClassOrInterfaceType(src).result.orElseThrow { IllegalStateException("Failed to parse type: $src") }
+
+        val parsed = linkedMapOf<Path, CompilationUnit>()
+        for (file in info.allJavaFiles) {
+            val res = parser.parse(file)
+            if (!res.isSuccessful || res.result.isEmpty) {
+                val msg = res.problems.joinToString("; ") { it.message }
+                exec.match(NeoToFabric2612RuleIds.ENTRYPOINT_MOD_ANNOTATION, file, 1)
+                    .refuse(RefusalCategory.NON_LOSSLESS_FEATURE, "Failed to parse Java AST: $msg")
+                continue
+            }
+            parsed[file] = res.result.get()
+        }
+
+        val allTypes = NeoToFabric2612AstResolver.collectProjectTypes(parsed)
+        state.modId = modId
+        state.basePackage = deriveBasePackage(info, parsed, modId)
+        val bridgePkg = "${state.basePackage}.modporter_fabric"
+
+        // Step 0: Migrate NeoForge JSON biome modifiers (neoforge:add_spawns -> Fabric BiomeModifications)
+        migrateBiomeModifierJsons(info, state, write, changes, exec)
+
+        // Step 1: Migrate each Java CompilationUnit
+        for ((file, cu) in parsed) {
+            val resolver = NeoToFabric2612AstResolver(
+                cu = cu,
+                allTypes = allTypes,
+                symbolSolverActive = sourceSolver != null,
+                knownTypeFqns = KNOWN_NEOFORGE_TYPES,
+                typeSolver = sourceSolver,
+            )
+
+            var modified = false
+            val neededImports = linkedSetOf<String>()
+            val removableNeoImports = linkedSetOf<String>()
+
+            fun recordEdit(ruleId: String, line: Int, desc: String, before: String, after: String) {
+                exec.match(ruleId, file, line).accept()
+                changes.add(Change(file, line, desc, before, after, Confidence.HIGH, ruleId))
+                modified = true
+            }
+
+            // 1a. Detect shadowed NeoForge owners when explicit/wildcard NeoForge import is also present
+            for (t in cu.findAll(ClassOrInterfaceType::class.java)) {
+                if (t.scope.isPresent) continue
+                val simple = t.nameAsString
+                val expectedNeo = SHADOW_CHECK_TYPES[simple] ?: continue
+                if (resolver.isShadowedNeoForgeType(simple, t, expectedNeo)) {
+                    val line = t.begin.map { it.line }.orElse(1)
+                    exec.match(NeoToFabric2612RuleIds.LOADER_FML_LOADER, file, line).refuse(
+                        RefusalCategory.SHADOWED_OWNER,
+                        "Type '$simple' is shadowed by a local/nested/same-package declaration while NeoForge '$expectedNeo' is also imported; refusing ambiguous rewrite.",
+                    )
+                }
+            }
+
+            // 1b. Process @Mod and @EventBusSubscriber annotations
+            for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                val clsFqn = resolver.typeDeclFqn(cls)
+
+                // @Mod
+                val modAnns = cls.annotations.filter { resolveAnnotationFqn(it, resolver) == "net.neoforged.fml.common.Mod" }
+                for (ann in modAnns) {
+                    val line = ann.begin.map { it.line }.orElse(1)
+                    val (declaredId, side) = parseModAnnotation(ann, cls, resolver)
+                    if (declaredId != null && declaredId != modId) {
+                        exec.match(NeoToFabric2612RuleIds.ENTRYPOINT_MOD_ANNOTATION, file, line).refuse(
+                            RefusalCategory.AMBIGUOUS_TARGET,
+                            "@Mod on '${cls.nameAsString}' declares modId '$declaredId' which does not match neoforge.mods.toml modId '$modId'.",
+                        )
+                        continue
+                    }
+                    val ctorKind = detectModConstructorKind(cls, resolver)
+                    if (ctorKind == null) {
+                        exec.match(NeoToFabric2612RuleIds.ENTRYPOINT_MOD_ANNOTATION, file, line).refuse(
+                            RefusalCategory.UNSUPPORTED_LOADER_API,
+                            "@Mod class '${cls.nameAsString}' has unsupported constructor parameters (supported: (), (IEventBus), (ModContainer), (IEventBus, ModContainer)).",
+                        )
+                        continue
+                    }
+                    val before = ann.toString()
+                    ann.remove()
+                    state.modEntrypoints.add(NeoToFabric2612SdkContext.ModEntrypointSpec(clsFqn, ctorKind, side))
+                    if (ctorKind != NeoToFabric2612SdkContext.ModCtorKind.NONE) state.needsBusBridge = true
+                    if (side == NeoToFabric2612SdkContext.TargetSide.CLIENT) state.needsClientBootstrap = true
+                    if (side == NeoToFabric2612SdkContext.TargetSide.SERVER) state.needsServerBootstrap = true
+                    removableNeoImports.add("net.neoforged.fml.common.Mod")
+                    removableNeoImports.add("net.neoforged.api.distmarker.Dist")
+                    recordEdit(
+                        NeoToFabric2612RuleIds.ENTRYPOINT_MOD_ANNOTATION,
+                        line,
+                        "Convert @Mod entrypoint '${cls.nameAsString}' ($side) for Fabric bootstrap",
+                        before,
+                        "(registered via ModporterFabricBootstrap)",
+                    )
+                }
+
+                // @EventBusSubscriber
+                val subAnns = cls.annotations.filter {
+                    resolveAnnotationFqn(it, resolver) == "net.neoforged.fml.common.EventBusSubscriber"
+                }
+                for (ann in subAnns) {
+                    val line = ann.begin.map { it.line }.orElse(1)
+                    val (declaredModId, side) = parseEventBusSubscriberAnnotation(ann, cls, resolver)
+                    if (declaredModId != null && declaredModId != modId) {
+                        exec.match(NeoToFabric2612RuleIds.ENTRYPOINT_EVENT_SUBSCRIBER, file, line).refuse(
+                            RefusalCategory.AMBIGUOUS_TARGET,
+                            "@EventBusSubscriber on '${cls.nameAsString}' targets modId '$declaredModId' != '$modId'.",
+                        )
+                        continue
+                    }
+                    var subscriberOk = true
+                    for (m in cls.methods) {
+                        val subMethodAnns = m.annotations.filter {
+                            resolveAnnotationFqn(it, resolver) == "net.neoforged.bus.api.SubscribeEvent"
+                        }
+                        if (subMethodAnns.isEmpty()) continue
+                        val mLine = m.begin.map { it.line }.orElse(line)
+                        if (!m.isStatic || m.parameters.size != 1) {
+                            exec.match(NeoToFabric2612RuleIds.ENTRYPOINT_EVENT_SUBSCRIBER, file, mLine).refuse(
+                                RefusalCategory.NON_LOSSLESS_FEATURE,
+                                "@SubscribeEvent method '${cls.nameAsString}#${m.nameAsString}' must be static with 1 event parameter.",
+                            )
+                            subscriberOk = false
+                            continue
+                        }
+                        val paramFqn = resolver.resolveTypeFqn(m.parameters[0].type)?.replace('$', '.')
+                        val evSpec = paramFqn?.let { SUPPORTED_EVENTS[it] }
+                        if (evSpec == null) {
+                            exec.match(NeoToFabric2612RuleIds.ENTRYPOINT_EVENT_SUBSCRIBER, file, mLine).refuse(
+                                RefusalCategory.UNSUPPORTED_LOADER_API,
+                                "@SubscribeEvent method '${cls.nameAsString}#${m.nameAsString}' uses unsupported NeoForge event '${paramFqn ?: m.parameters[0].type}'.",
+                            )
+                            subscriberOk = false
+                            continue
+                        }
+                        val effectiveSide = if (evSpec.isClientOnly) NeoToFabric2612SdkContext.TargetSide.CLIENT else side
+                        state.subscriberMethods.add(
+                            NeoToFabric2612SdkContext.SubscriberMethodSpec(
+                                classFqn = clsFqn,
+                                methodName = m.nameAsString,
+                                eventFqn = evSpec.neoFqn,
+                                isModBusEvent = evSpec.isModBus,
+                                side = effectiveSide,
+                            )
+                        )
+                        if (evSpec.isModBus) state.needsBusBridge = true
+                        if (evSpec.isClientOnly) {
+                            state.needsClientEventsBridge = true
+                            state.needsClientBootstrap = true
+                        } else {
+                            state.needsEventsBridge = true
+                            if (effectiveSide == NeoToFabric2612SdkContext.TargetSide.CLIENT) state.needsClientBootstrap = true
+                            if (effectiveSide == NeoToFabric2612SdkContext.TargetSide.SERVER) state.needsServerBootstrap = true
+                        }
+                        for (ma in subMethodAnns) ma.remove()
+                        removableNeoImports.add("net.neoforged.bus.api.SubscribeEvent")
+                        recordEdit(
+                            NeoToFabric2612RuleIds.ENTRYPOINT_EVENT_SUBSCRIBER,
+                            mLine,
+                            "Register @SubscribeEvent '${cls.nameAsString}#${m.nameAsString}' on Fabric bridge",
+                            "@SubscribeEvent ${m.nameAsString}",
+                            "(wired in Fabric bootstrap)",
+                        )
+                    }
+                    if (subscriberOk) {
+                        val before = ann.toString()
+                        ann.remove()
+                        removableNeoImports.add("net.neoforged.fml.common.EventBusSubscriber")
+                        removableNeoImports.add("net.neoforged.api.distmarker.Dist")
+                        recordEdit(
+                            NeoToFabric2612RuleIds.ENTRYPOINT_EVENT_SUBSCRIBER,
+                            line,
+                            "Remove @EventBusSubscriber on '${cls.nameAsString}'",
+                            before,
+                            "(wired in Fabric bootstrap)",
+                        )
+                    }
+                }
+            }
+
+            // 1c. BinaryExpr: FMLLoader.getCurrent().getLoadingModList().getModFileById(x) != null / == null
+            for (bin in cu.findAll(BinaryExpr::class.java).toList()) {
+                if (bin.operator != BinaryExpr.Operator.NOT_EQUALS && bin.operator != BinaryExpr.Operator.EQUALS) continue
+                val (callExpr, isNullCheck) = when {
+                    bin.left is MethodCallExpr && bin.right.isNullLiteralExpr -> bin.left as MethodCallExpr to true
+                    bin.right is MethodCallExpr && bin.left.isNullLiteralExpr -> bin.right as MethodCallExpr to true
+                    else -> continue
+                }
+                if (!isNullCheck) continue
+                if (isLoadingModListGetModFileById(callExpr, resolver)) {
+                    val line = bin.begin.map { it.line }.orElse(1)
+                    val before = bin.toString()
+                    val arg = callExpr.getArgument(0).toString()
+                    val after = if (bin.operator == BinaryExpr.Operator.NOT_EQUALS) {
+                        "FabricLoader.getInstance().isModLoaded($arg)"
+                    } else {
+                        "(!FabricLoader.getInstance().isModLoaded($arg))"
+                    }
+                    bin.replace(parseExpr(after))
+                    neededImports.add("net.fabricmc.loader.api.FabricLoader")
+                    removableNeoImports.add("net.neoforged.fml.loading.FMLLoader")
+                    recordEdit(NeoToFabric2612RuleIds.LOADER_FML_LOADER, line, "FMLLoader loading mod check -> FabricLoader.isModLoaded", before, after)
+                }
+            }
+
+            // 1d. MethodCallExpr rewrites (deepest-first)
+            val calls = cu.findAll(MethodCallExpr::class.java).sortedByDescending { nodeDepth(it) }
+            for (call in calls) {
+                if (call.findAncestor(CompilationUnit::class.java).isEmpty) continue
+                val line = call.begin.map { it.line }.orElse(1)
+                val scope = call.scope.orElse(null)
+
+                // FMLLoader.getCurrent().getDist() / FMLEnvironment.getDist()
+                if (call.nameAsString == "getDist" && call.arguments.isEmpty() && scope != null) {
+                    if (isFmlLoaderCurrentOrEnv(scope, resolver)) {
+                        val before = call.toString()
+                        val after = "FabricLoader.getInstance().getEnvironmentType()"
+                        call.replace(parseExpr(after))
+                        neededImports.add("net.fabricmc.loader.api.FabricLoader")
+                        removableNeoImports.add("net.neoforged.fml.loading.FMLLoader")
+                        removableNeoImports.add("net.neoforged.fml.loading.FMLEnvironment")
+                        recordEdit(NeoToFabric2612RuleIds.LOADER_FML_LOADER, line, "FMLLoader/FMLEnvironment.getDist() -> FabricLoader.getEnvironmentType()", before, after)
+                        continue
+                    }
+                }
+
+                // FMLLoader.getCurrent().isProduction() / FMLEnvironment.isProduction()
+                if (call.nameAsString == "isProduction" && call.arguments.isEmpty() && scope != null) {
+                    if (isFmlLoaderCurrentOrEnv(scope, resolver)) {
+                        val before = call.toString()
+                        val after = "(!FabricLoader.getInstance().isDevelopmentEnvironment())"
+                        call.replace(parseExpr(after))
+                        neededImports.add("net.fabricmc.loader.api.FabricLoader")
+                        removableNeoImports.add("net.neoforged.fml.loading.FMLLoader")
+                        removableNeoImports.add("net.neoforged.fml.loading.FMLEnvironment")
+                        recordEdit(NeoToFabric2612RuleIds.LOADER_FML_LOADER, line, "FMLLoader/FMLEnvironment.isProduction() -> !FabricLoader.isDevelopmentEnvironment()", before, after)
+                        continue
+                    }
+                }
+
+                // ModList.get().isLoaded(id) / ModList.get().getModContainerById(id)
+                if ((call.nameAsString == "isLoaded" || call.nameAsString == "getModContainerById") &&
+                    call.arguments.size == 1 && scope is MethodCallExpr && scope.nameAsString == "get" && scope.arguments.isEmpty()
+                ) {
+                    val mlOwner = scope.scope.map { resolver.resolveStaticTypeExpr(it)?.replace('$', '.') }.orElse(null)
+                    if (mlOwner == "net.neoforged.fml.ModList") {
+                        val before = call.toString()
+                        val arg = call.getArgument(0).toString()
+                        val after = if (call.nameAsString == "isLoaded") {
+                            "FabricLoader.getInstance().isModLoaded($arg)"
+                        } else {
+                            "FabricLoader.getInstance().getModContainer($arg)"
+                        }
+                        call.replace(parseExpr(after))
+                        neededImports.add("net.fabricmc.loader.api.FabricLoader")
+                        removableNeoImports.add("net.neoforged.fml.ModList")
+                        recordEdit(NeoToFabric2612RuleIds.LOADER_FML_LOADER, line, "ModList.${call.nameAsString} -> FabricLoader", before, after)
+                        continue
+                    }
+                }
+
+                // FMLPaths.CONFIGDIR.get() / FMLPaths.GAMEDIR.get()
+                if (call.nameAsString == "get" && call.arguments.isEmpty() && scope is FieldAccessExpr) {
+                    val pathOwner = resolver.resolveStaticTypeExpr(scope.scope)?.replace('$', '.')
+                    if (pathOwner == "net.neoforged.fml.loading.FMLPaths") {
+                        val targetMethod = when (scope.nameAsString) {
+                            "CONFIGDIR" -> "getConfigDir"
+                            "GAMEDIR" -> "getGameDir"
+                            else -> null
+                        }
+                        if (targetMethod != null) {
+                            val before = call.toString()
+                            val after = "FabricLoader.getInstance().$targetMethod()"
+                            call.replace(parseExpr(after))
+                            neededImports.add("net.fabricmc.loader.api.FabricLoader")
+                            removableNeoImports.add("net.neoforged.fml.loading.FMLPaths")
+                            recordEdit(NeoToFabric2612RuleIds.LOADER_FML_LOADER, line, "FMLPaths.${scope.nameAsString}.get() -> FabricLoader.$targetMethod()", before, after)
+                            continue
+                        }
+                    }
+                }
+
+                // Dist.isClient() / Dist.isDedicatedServer()
+                if ((call.nameAsString == "isClient" || call.nameAsString == "isDedicatedServer") &&
+                    call.arguments.isEmpty() && scope != null
+                ) {
+                    val scopeType = resolver.resolveExprType(scope)?.replace('$', '.')
+                    if (scopeType == "net.neoforged.api.distmarker.Dist") {
+                        val before = call.toString()
+                        val envConst = if (call.nameAsString == "isClient") "EnvType.CLIENT" else "EnvType.SERVER"
+                        val after = "(($scope) == $envConst)"
+                        call.replace(parseExpr(after))
+                        neededImports.add("net.fabricmc.api.EnvType")
+                        removableNeoImports.add("net.neoforged.api.distmarker.Dist")
+                        recordEdit(NeoToFabric2612RuleIds.LOADER_DIST, line, "Dist.${call.nameAsString}() -> == $envConst", before, after)
+                        continue
+                    }
+                }
+
+                // Refuse ModContainer.registerConfig / registerExtensionPoint
+                if ((call.nameAsString == "registerConfig" || call.nameAsString == "registerExtensionPoint") && scope != null) {
+                    val scopeType = resolver.resolveExprType(scope)?.replace('$', '.')
+                    if (scopeType == "net.neoforged.fml.ModContainer") {
+                        exec.match(NeoToFabric2612RuleIds.LOADER_FML_LOADER, file, line).refuse(
+                            RefusalCategory.UNSUPPORTED_LOADER_API,
+                            "ModContainer.${call.nameAsString} uses NeoForge config/extension-point APIs with no lossless Fabric 26.1.2 equivalent.",
+                        )
+                        continue
+                    }
+                }
+
+                // Refuse dynamic reflection NeoForge.EVENT_BUS.register(...)
+                if (call.nameAsString == "register" && scope != null && isNeoForgeEventBus(scope, resolver)) {
+                    exec.match(NeoToFabric2612RuleIds.ENTRYPOINT_EVENT_SUBSCRIBER, file, line).refuse(
+                        RefusalCategory.NON_LOSSLESS_FEATURE,
+                        "Dynamic NeoForge.EVENT_BUS.register(...) reflection registration cannot be proven lossless; use explicit addListener(...) or @EventBusSubscriber.",
+                    )
+                    continue
+                }
+
+                // Bus addListener(...) routing: inspect event type so client-only events route to ModporterFabricClientEvents!
+                if (call.nameAsString == "addListener" && scope != null && call.arguments.isNotEmpty()) {
+                    val isGameBus = isNeoForgeEventBus(scope, resolver)
+                    val isModBus = !isGameBus && resolver.resolveExprType(scope)?.replace('$', '.') == "net.neoforged.bus.api.IEventBus"
+                    if (isGameBus || isModBus) {
+                        if (call.arguments.size >= 2) {
+                            val firstArg = call.getArgument(0)
+                            if (firstArg !is ClassExpr && !NeoToFabric2612AstResolver.isEvaluationOrderPure(firstArg)) {
+                                exec.match(NeoToFabric2612RuleIds.API_MOD_LIFECYCLE, file, line).refuse(
+                                    RefusalCategory.EVALUATION_ORDER_UNSAFE,
+                                    "addListener argument '$firstArg' is non-pure and cannot be safely reordered/bridged.",
+                                )
+                                continue
+                            }
+                        }
+                        val detectedEventFqn = detectListenerEventFqn(call, resolver, cu, allTypes)
+                        val evSpec = detectedEventFqn?.let { SUPPORTED_EVENTS[it] }
+                        if (evSpec != null && evSpec.isClientOnly) {
+                            val before = call.toString()
+                            val wrapperClassExpr = "$bridgePkg.ModporterFabricClientEvents.${evSpec.wrapperSimpleName}.class"
+                            val argsStr = if (call.arguments.size == 1) {
+                                "$wrapperClassExpr, ${call.getArgument(0)}"
+                            } else {
+                                call.arguments.joinToString(", ") { it.toString() }
+                            }
+                            val after = if (isModBus) {
+                                "$bridgePkg.ModporterFabricClientEvents.addModListener($argsStr)"
+                            } else {
+                                "$bridgePkg.ModporterFabricClientEvents.EVENT_BUS.addListener($argsStr)"
+                            }
+                            call.replace(parseExpr(after))
+                            state.needsClientEventsBridge = true
+                            state.needsClientBootstrap = true
+                            removableNeoImports.add("net.neoforged.neoforge.common.NeoForge")
+                            recordEdit(evSpec.ruleId, line, "Route client event ${evSpec.neoFqn.substringAfterLast('.')} to Fabric client bridge", before, after)
+                            continue
+                        } else if (evSpec != null) {
+                            if (isGameBus) state.needsEventsBridge = true else state.needsBusBridge = true
+                            if (call.arguments.size == 1) {
+                                val before = call.toString()
+                                val wrapperClassExpr = "$bridgePkg.ModporterFabricEvents.${evSpec.wrapperSimpleName}.class"
+                                call.arguments.add(0, parseExpr(wrapperClassExpr))
+                                recordEdit(evSpec.ruleId, line, "Bind explicit event token ${evSpec.wrapperSimpleName}.class in addListener", before, call.toString())
+                            }
+                        } else if (detectedEventFqn != null && detectedEventFqn.startsWith("net.neoforged.")) {
+                            exec.match(NeoToFabric2612RuleIds.API_MOD_LIFECYCLE, file, line).refuse(
+                                RefusalCategory.UNSUPPORTED_LOADER_API,
+                                "Unsupported NeoForge event '$detectedEventFqn' in addListener has no lossless Fabric 26.1.2 equivalent.",
+                            )
+                            continue
+                        } else if (call.arguments.size == 1) {
+                            exec.match(NeoToFabric2612RuleIds.API_MOD_LIFECYCLE, file, line).refuse(
+                                RefusalCategory.AMBIGUOUS_TARGET,
+                                "Cannot statically resolve event type for 1-argument addListener call '$call'.",
+                            )
+                            continue
+                        }
+                    }
+                }
+            }
+
+            // 1e. FieldAccessExpr rewrites (Dist.CLIENT/DEDICATED_SERVER, NeoForge.EVENT_BUS, DeferredRegister.*)
+            for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+                if (fa.findAncestor(CompilationUnit::class.java).isEmpty) continue
+                val line = fa.begin.map { it.line }.orElse(1)
+                val owner = resolver.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') ?: continue
+                if (owner == "net.neoforged.api.distmarker.Dist") {
+                    val rep = when (fa.nameAsString) {
+                        "CLIENT" -> "EnvType.CLIENT"
+                        "DEDICATED_SERVER" -> "EnvType.SERVER"
+                        else -> null
+                    }
+                    if (rep != null) {
+                        val before = fa.toString()
+                        fa.replace(parseExpr(rep))
+                        neededImports.add("net.fabricmc.api.EnvType")
+                        removableNeoImports.add("net.neoforged.api.distmarker.Dist")
+                        recordEdit(NeoToFabric2612RuleIds.LOADER_DIST, line, "$before -> $rep", before, rep)
+                    }
+                } else if (owner == "net.neoforged.neoforge.common.NeoForge" && fa.nameAsString == "EVENT_BUS") {
+                    val before = fa.toString()
+                    val rep = "$bridgePkg.ModporterFabricEvents.EVENT_BUS"
+                    fa.replace(parseExpr(rep))
+                    state.needsEventsBridge = true
+                    removableNeoImports.add("net.neoforged.neoforge.common.NeoForge")
+                    recordEdit(NeoToFabric2612RuleIds.API_SERVER_LIFECYCLE, line, "NeoForge.EVENT_BUS -> Fabric event bridge", before, rep)
+                }
+            }
+
+            // 1f. Static NameExpr owner rewrites (DeferredRegister.*, RegisterSpawnPlacementsEvent.Operation.*)
+            for (ne in cu.findAll(NameExpr::class.java).toList()) {
+                if (ne.findAncestor(CompilationUnit::class.java).isEmpty) continue
+                val parent = ne.parentNode.orElse(null)
+                if (parent !is MethodCallExpr && parent !is FieldAccessExpr) continue
+                val resolved = resolver.resolveStaticTypeExpr(ne)?.replace('$', '.') ?: continue
+                when (resolved) {
+                    "net.neoforged.neoforge.registries.DeferredRegister" -> {
+                        val line = ne.begin.map { it.line }.orElse(1)
+                        val before = ne.toString()
+                        val rep = "$bridgePkg.ModporterFabricRegistry.DeferredRegister"
+                        ne.replace(parseExpr(rep))
+                        state.needsRegistryBridge = true
+                        state.needsBusBridge = true
+                        removableNeoImports.add("net.neoforged.neoforge.registries.DeferredRegister")
+                        recordEdit(NeoToFabric2612RuleIds.API_DEFERRED_REGISTER, line, "DeferredRegister -> Fabric registry bridge", before, rep)
+                    }
+                    "net.neoforged.neoforge.event.entity.RegisterSpawnPlacementsEvent" -> {
+                        val line = ne.begin.map { it.line }.orElse(1)
+                        val before = ne.toString()
+                        val rep = "$bridgePkg.ModporterFabricEvents.RegisterSpawnPlacementsEvent"
+                        ne.replace(parseExpr(rep))
+                        state.needsEventsBridge = true
+                        state.needsBusBridge = true
+                        removableNeoImports.add("net.neoforged.neoforge.event.entity.RegisterSpawnPlacementsEvent")
+                        recordEdit(NeoToFabric2612RuleIds.API_ENTITIES, line, "RegisterSpawnPlacementsEvent -> Fabric bridge", before, rep)
+                    }
+                }
+            }
+
+            // 1g. ClassOrInterfaceType rewrites (outermost-first so nested event names like ServerTickEvent.Post rewrite atomically!)
+            val typeNodes = cu.findAll(ClassOrInterfaceType::class.java).sortedBy { nodeDepth(it) }
+            for (t in typeNodes) {
+                if (t.findAncestor(CompilationUnit::class.java).isEmpty) continue
+                // Skip if part of a larger ClassOrInterfaceType already waiting as parent
+                if (t.parentNode.map { it is ClassOrInterfaceType }.orElse(false)) continue
+                val fqn = resolver.resolveTypeFqn(t)?.replace('$', '.') ?: continue
+                if (!fqn.startsWith("net.neoforged.")) continue
+                val line = t.begin.map { it.line }.orElse(1)
+                val typeArgs = t.typeArguments.orElse(null)
+
+                fun replaceTypeWith(newTypeName: String, ruleId: String, desc: String, importToAdd: String? = null) {
+                    val before = t.toString()
+                    val parsedNew = parseType(newTypeName)
+                    if (typeArgs != null && typeArgs.isNonEmpty) {
+                        parsedNew.setTypeArguments(typeArgs)
+                    }
+                    t.replace(parsedNew)
+                    if (importToAdd != null) neededImports.add(importToAdd)
+                    recordEdit(ruleId, line, desc, before, parsedNew.toString())
+                }
+
+                when (fqn) {
+                    "net.neoforged.api.distmarker.Dist" -> {
+                        removableNeoImports.add(fqn)
+                        replaceTypeWith("EnvType", NeoToFabric2612RuleIds.LOADER_DIST, "Dist -> EnvType", "net.fabricmc.api.EnvType")
+                    }
+                    "net.neoforged.bus.api.IEventBus" -> {
+                        state.needsBusBridge = true
+                        removableNeoImports.add(fqn)
+                        replaceTypeWith("$bridgePkg.ModporterFabricBus", NeoToFabric2612RuleIds.API_MOD_LIFECYCLE, "IEventBus -> ModporterFabricBus")
+                    }
+                    "net.neoforged.fml.ModContainer" -> {
+                        state.needsBusBridge = true
+                        removableNeoImports.add(fqn)
+                        replaceTypeWith("$bridgePkg.ModporterFabricModContainer", NeoToFabric2612RuleIds.LOADER_FML_LOADER, "ModContainer -> ModporterFabricModContainer")
+                    }
+                    "net.neoforged.neoforge.registries.DeferredRegister" -> {
+                        state.needsRegistryBridge = true
+                        state.needsBusBridge = true
+                        removableNeoImports.add(fqn)
+                        replaceTypeWith("$bridgePkg.ModporterFabricRegistry.DeferredRegister", NeoToFabric2612RuleIds.API_DEFERRED_REGISTER, "DeferredRegister -> Fabric bridge")
+                    }
+                    "net.neoforged.neoforge.registries.DeferredRegister.Items" -> {
+                        state.needsRegistryBridge = true
+                        state.needsBusBridge = true
+                        removableNeoImports.add("net.neoforged.neoforge.registries.DeferredRegister")
+                        removableNeoImports.add(fqn)
+                        replaceTypeWith("$bridgePkg.ModporterFabricRegistry.DeferredRegister.Items", NeoToFabric2612RuleIds.API_DEFERRED_REGISTER, "DeferredRegister.Items -> Fabric bridge")
+                    }
+                    "net.neoforged.neoforge.registries.DeferredRegister.Blocks" -> {
+                        state.needsRegistryBridge = true
+                        state.needsBusBridge = true
+                        removableNeoImports.add("net.neoforged.neoforge.registries.DeferredRegister")
+                        removableNeoImports.add(fqn)
+                        replaceTypeWith("$bridgePkg.ModporterFabricRegistry.DeferredRegister.Blocks", NeoToFabric2612RuleIds.API_DEFERRED_REGISTER, "DeferredRegister.Blocks -> Fabric bridge")
+                    }
+                    "net.neoforged.neoforge.registries.DeferredHolder" -> {
+                        state.needsRegistryBridge = true
+                        removableNeoImports.add(fqn)
+                        replaceTypeWith("$bridgePkg.ModporterFabricRegistry.DeferredHolder", NeoToFabric2612RuleIds.API_DEFERRED_REGISTER, "DeferredHolder -> Fabric bridge")
+                    }
+                    "net.neoforged.neoforge.registries.DeferredItem" -> {
+                        state.needsRegistryBridge = true
+                        removableNeoImports.add(fqn)
+                        replaceTypeWith("$bridgePkg.ModporterFabricRegistry.DeferredItem", NeoToFabric2612RuleIds.API_DEFERRED_REGISTER, "DeferredItem -> Fabric bridge")
+                    }
+                    "net.neoforged.neoforge.registries.DeferredBlock" -> {
+                        state.needsRegistryBridge = true
+                        removableNeoImports.add(fqn)
+                        replaceTypeWith("$bridgePkg.ModporterFabricRegistry.DeferredBlock", NeoToFabric2612RuleIds.API_DEFERRED_REGISTER, "DeferredBlock -> Fabric bridge")
+                    }
+                    "net.neoforged.neoforge.registries.RegisterEvent.RegisterHelper" -> {
+                        state.needsEventsBridge = true
+                        state.needsBusBridge = true
+                        removableNeoImports.add("net.neoforged.neoforge.registries.RegisterEvent")
+                        removableNeoImports.add(fqn)
+                        replaceTypeWith("$bridgePkg.ModporterFabricEvents.RegisterEvent.RegisterHelper", NeoToFabric2612RuleIds.API_REGISTER_EVENT, "RegisterEvent.RegisterHelper -> Fabric bridge")
+                    }
+                    "net.neoforged.neoforge.event.entity.RegisterSpawnPlacementsEvent.Operation" -> {
+                        state.needsEventsBridge = true
+                        state.needsBusBridge = true
+                        removableNeoImports.add("net.neoforged.neoforge.event.entity.RegisterSpawnPlacementsEvent")
+                        removableNeoImports.add(fqn)
+                        replaceTypeWith("$bridgePkg.ModporterFabricEvents.RegisterSpawnPlacementsEvent.Operation", NeoToFabric2612RuleIds.API_ENTITIES, "RegisterSpawnPlacementsEvent.Operation -> Fabric bridge")
+                    }
+                    else -> {
+                        val evSpec = SUPPORTED_EVENTS[fqn]
+                        if (evSpec != null) {
+                            val bridgeClass = if (evSpec.isClientOnly) {
+                                state.needsClientEventsBridge = true
+                                state.needsClientBootstrap = true
+                                "$bridgePkg.ModporterFabricClientEvents"
+                            } else {
+                                if (evSpec.isModBus) state.needsBusBridge = true
+                                state.needsEventsBridge = true
+                                "$bridgePkg.ModporterFabricEvents"
+                            }
+                            removableNeoImports.add(fqn)
+                            // Also mark outer event class import removable (e.g. ServerTickEvent, PlayerInteractEvent, ScreenEvent)
+                            val outerFqn = outerEventImport(fqn)
+                            if (outerFqn != null) removableNeoImports.add(outerFqn)
+                            replaceTypeWith(
+                                "$bridgeClass.${evSpec.wrapperSimpleName}",
+                                evSpec.ruleId,
+                                "${evSpec.neoFqn.substringAfterLast('.')} -> Fabric event wrapper",
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 1h. Import hygiene
+            for (impFqn in neededImports) {
+                if (cu.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == impFqn }) {
+                    cu.addImport(impFqn)
+                }
+            }
+            if (removableNeoImports.isNotEmpty()) {
+                val postResolver = NeoToFabric2612AstResolver(cu, allTypes, false, KNOWN_NEOFORGE_TYPES, sourceSolver)
+                val toRemove = cu.imports.filter { imp ->
+                    !imp.isStatic && !imp.isAsterisk &&
+                        imp.nameAsString in removableNeoImports &&
+                        !isSimpleNameStillUsedAsNeo(cu, imp.nameAsString, postResolver)
+                }
+                for (imp in toRemove) imp.remove()
+            }
+
+            if (modified && write) {
+                file.writeText(cu.toString())
+            }
+        }
+
+        return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+    }
+
+    private fun migrateBiomeModifierJsons(
+        info: NeoToFabric2612ProjectLayout.ProjectInfo,
+        state: NeoToFabric2612SdkContext.ProjectState,
+        write: Boolean,
+        changes: MutableList<Change>,
+        exec: RuleExecution,
+    ) {
+        for (bmFile in info.biomeModifierFiles) {
+            val parsed = runCatching { Json.parseToJsonElement(bmFile.readText()).jsonObject }.getOrNull()
+            if (parsed == null) {
+                exec.match(NeoToFabric2612RuleIds.API_BIOME_MODIFIERS, bmFile, 1).refuse(
+                    RefusalCategory.NON_LOSSLESS_FEATURE,
+                    "Malformed NeoForge biome modifier JSON '${bmFile.fileName}'.",
+                )
+                continue
+            }
+            val typeStr = (parsed["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
+            if (typeStr != "neoforge:add_spawns") {
+                exec.match(NeoToFabric2612RuleIds.API_BIOME_MODIFIERS, bmFile, 1).refuse(
+                    RefusalCategory.UNSUPPORTED_LOADER_API,
+                    "NeoForge biome modifier '${bmFile.fileName}' with type '$typeStr' has no lossless Fabric 26.1.2 equivalent.",
+                )
+                continue
+            }
+            val biomeSelector = parseBiomeSelectorExpr(parsed["biomes"])
+            if (biomeSelector == null) {
+                exec.match(NeoToFabric2612RuleIds.API_BIOME_MODIFIERS, bmFile, 1).refuse(
+                    RefusalCategory.NON_LOSSLESS_FEATURE,
+                    "NeoForge biome modifier '${bmFile.fileName}' has unsupported 'biomes' selector: ${parsed["biomes"]}.",
+                )
+                continue
+            }
+            val spawnersEl = parsed["spawners"]
+            val spawnerObjs = when (spawnersEl) {
+                is JsonObject -> listOf(spawnersEl)
+                is JsonArray -> spawnersEl.mapNotNull { it as? JsonObject }
+                else -> emptyList()
+            }
+            if (spawnerObjs.isEmpty()) {
+                exec.match(NeoToFabric2612RuleIds.API_BIOME_MODIFIERS, bmFile, 1).refuse(
+                    RefusalCategory.NON_LOSSLESS_FEATURE,
+                    "NeoForge biome modifier '${bmFile.fileName}' omits valid 'spawners' entries.",
+                )
+                continue
+            }
+            var allValid = true
+            val entries = mutableListOf<NeoToFabric2612SdkContext.BiomeSpawnEntry>()
+            for (sp in spawnerObjs) {
+                val entType = (sp["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
+                val weight = (sp["weight"] as? JsonPrimitive)?.intOrNull
+                val minC = (sp["minCount"] as? JsonPrimitive)?.intOrNull
+                val maxC = (sp["maxCount"] as? JsonPrimitive)?.intOrNull
+                if (entType.isEmpty() || weight == null || minC == null || maxC == null) {
+                    allValid = false
+                    break
+                }
+                entries.add(NeoToFabric2612SdkContext.BiomeSpawnEntry(biomeSelector, entType, weight, minC, maxC))
+            }
+            if (!allValid) {
+                exec.match(NeoToFabric2612RuleIds.API_BIOME_MODIFIERS, bmFile, 1).refuse(
+                    RefusalCategory.NON_LOSSLESS_FEATURE,
+                    "NeoForge biome modifier '${bmFile.fileName}' has invalid spawner fields.",
+                )
+                continue
+            }
+            state.biomeSpawns.addAll(entries)
+            exec.match(NeoToFabric2612RuleIds.API_BIOME_MODIFIERS, bmFile, 1).accept()
+            changes.add(
+                Change(
+                    bmFile,
+                    1,
+                    "Convert NeoForge neoforge:add_spawns JSON '${bmFile.fileName}' to Fabric BiomeModifications.addSpawn",
+                    bmFile.fileName.toString(),
+                    "BiomeModifications.addSpawn (${entries.size} entries)",
+                    Confidence.HIGH,
+                    NeoToFabric2612RuleIds.API_BIOME_MODIFIERS,
+                )
+            )
+            if (write) Files.deleteIfExists(bmFile)
+        }
+    }
+
+    private fun parseBiomeSelectorExpr(el: kotlinx.serialization.json.JsonElement?): String? {
+        return when (el) {
+            is JsonPrimitive -> {
+                if (!el.isString) return null
+                val raw = el.content.trim()
+                when {
+                    raw.startsWith("#") -> {
+                        val tagId = raw.removePrefix("#")
+                        """net.fabricmc.fabric.api.biome.v1.BiomeSelectors.tag(net.minecraft.tags.TagKey.create(net.minecraft.core.registries.Registries.BIOME, net.minecraft.resources.Identifier.parse("$tagId")))"""
+                    }
+                    raw.contains(':') -> {
+                        """net.fabricmc.fabric.api.biome.v1.BiomeSelectors.includeByKey(net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.BIOME, net.minecraft.resources.Identifier.parse("$raw")))"""
+                    }
+                    else -> null
+                }
+            }
+            is JsonArray -> {
+                val ids = el.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.trim() }
+                if (ids.size != el.size || ids.isEmpty() || ids.any { it.startsWith("#") || !it.contains(':') }) null
+                else {
+                    val keys = ids.joinToString(", ") {
+                        """net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.BIOME, net.minecraft.resources.Identifier.parse("$it"))"""
+                    }
+                    "net.fabricmc.fabric.api.biome.v1.BiomeSelectors.includeByKey($keys)"
+                }
+            }
+            else -> null
+        }
+    }
+
+    private fun resolveAnnotationFqn(ann: AnnotationExpr, resolver: NeoToFabric2612AstResolver): String? =
+        resolver.resolveQualifiedTypeFqn(ann.nameAsString, ann)?.replace('$', '.')
+
+    private fun parseModAnnotation(
+        ann: AnnotationExpr,
+        cls: ClassOrInterfaceDeclaration,
+        resolver: NeoToFabric2612AstResolver,
+    ): Pair<String?, NeoToFabric2612SdkContext.TargetSide> {
+        var modIdVal: String? = null
+        var side = NeoToFabric2612SdkContext.TargetSide.BOTH
+        when (ann) {
+            is SingleMemberAnnotationExpr -> {
+                modIdVal = resolveStringConstant(ann.memberValue, cls)
+            }
+            is NormalAnnotationExpr -> {
+                for (pair in ann.pairs) {
+                    when (pair.nameAsString) {
+                        "value" -> modIdVal = resolveStringConstant(pair.value, cls)
+                        "dist" -> side = parseDistExpr(pair.value)
+                    }
+                }
+            }
+        }
+        return modIdVal to side
+    }
+
+    private fun parseEventBusSubscriberAnnotation(
+        ann: AnnotationExpr,
+        cls: ClassOrInterfaceDeclaration,
+        resolver: NeoToFabric2612AstResolver,
+    ): Pair<String?, NeoToFabric2612SdkContext.TargetSide> {
+        var modIdVal: String? = null
+        var side = NeoToFabric2612SdkContext.TargetSide.BOTH
+        when (ann) {
+            is SingleMemberAnnotationExpr -> {
+                val s = resolveStringConstant(ann.memberValue, cls)
+                if (s != null) modIdVal = s else side = parseDistExpr(ann.memberValue)
+            }
+            is NormalAnnotationExpr -> {
+                for (pair in ann.pairs) {
+                    when (pair.nameAsString) {
+                        "modid" -> modIdVal = resolveStringConstant(pair.value, cls)
+                        "value", "dist" -> side = parseDistExpr(pair.value)
+                    }
+                }
+            }
+        }
+        return modIdVal to side
+    }
+
+    private fun parseDistExpr(expr: Expression): NeoToFabric2612SdkContext.TargetSide {
+        val tokens = when (expr) {
+            is ArrayInitializerExpr -> expr.values.map { it.toString() }
+            else -> listOf(expr.toString())
+        }
+        val hasClient = tokens.any { it.endsWith("CLIENT") }
+        val hasServer = tokens.any { it.endsWith("DEDICATED_SERVER") }
+        return when {
+            hasClient && !hasServer -> NeoToFabric2612SdkContext.TargetSide.CLIENT
+            hasServer && !hasClient -> NeoToFabric2612SdkContext.TargetSide.SERVER
+            else -> NeoToFabric2612SdkContext.TargetSide.BOTH
+        }
+    }
+
+    private fun resolveStringConstant(expr: Expression, cls: ClassOrInterfaceDeclaration): String? = when (expr) {
+        is StringLiteralExpr -> expr.value
+        is NameExpr -> cls.fields.flatMap { it.variables }
+            .firstOrNull { it.nameAsString == expr.nameAsString }
+            ?.initializer?.orElse(null)?.let { (it as? StringLiteralExpr)?.value }
+        is FieldAccessExpr -> {
+            if (expr.scope.toString() == cls.nameAsString) {
+                cls.fields.flatMap { it.variables }
+                    .firstOrNull { it.nameAsString == expr.nameAsString }
+                    ?.initializer?.orElse(null)?.let { (it as? StringLiteralExpr)?.value }
+            } else null
+        }
+        else -> null
+    }
+
+    private fun detectModConstructorKind(
+        cls: ClassOrInterfaceDeclaration,
+        resolver: NeoToFabric2612AstResolver,
+    ): NeoToFabric2612SdkContext.ModCtorKind? {
+        val ctors = cls.constructors
+        if (ctors.isEmpty()) return NeoToFabric2612SdkContext.ModCtorKind.NONE
+        for (ctor in ctors) {
+            val paramFqns = ctor.parameters.map { resolver.resolveTypeFqn(it.type)?.replace('$', '.') }
+            when (paramFqns) {
+                emptyList<String?>() -> return NeoToFabric2612SdkContext.ModCtorKind.NONE
+                listOf("net.neoforged.bus.api.IEventBus") -> return NeoToFabric2612SdkContext.ModCtorKind.BUS
+                listOf("net.neoforged.fml.ModContainer") -> return NeoToFabric2612SdkContext.ModCtorKind.CONTAINER
+                listOf("net.neoforged.bus.api.IEventBus", "net.neoforged.fml.ModContainer") ->
+                    return NeoToFabric2612SdkContext.ModCtorKind.BUS_CONTAINER
+                listOf("net.neoforged.fml.ModContainer", "net.neoforged.bus.api.IEventBus") ->
+                    return NeoToFabric2612SdkContext.ModCtorKind.CONTAINER_BUS
+            }
+        }
+        return null
+    }
+
+    private fun detectListenerEventFqn(
+        call: MethodCallExpr,
+        resolver: NeoToFabric2612AstResolver,
+        cu: CompilationUnit,
+        allTypes: Map<String, com.github.javaparser.ast.body.TypeDeclaration<*>>,
+    ): String? {
+        for (arg in call.arguments) {
+            when (arg) {
+                is ClassExpr -> resolver.resolveTypeFqn(arg.type)?.replace('$', '.')?.let { return it }
+                is LambdaExpr -> {
+                    val p = arg.parameters.firstOrNull()
+                    if (p != null && !p.type.isUnknownType) {
+                        resolver.resolveTypeFqn(p.type)?.replace('$', '.')?.let { return it }
+                    }
+                }
+                is MethodReferenceExpr -> {
+                    val methodName = arg.identifier
+                    val ownerFqn = resolver.resolveStaticTypeExpr(arg.scope)?.replace('$', '.')
+                        ?: resolver.resolveExprType(arg.scope)?.replace('$', '.')
+                    val matchingMethod = cu.findAll(MethodDeclaration::class.java).firstOrNull { m ->
+                        m.nameAsString == methodName && m.parameters.size == 1 &&
+                            (ownerFqn == null || m.findAncestor(ClassOrInterfaceDeclaration::class.java)
+                                .map { resolver.typeDeclFqn(it) == ownerFqn }.orElse(true))
+                    }
+                    if (matchingMethod != null) {
+                        resolver.resolveTypeFqn(matchingMethod.parameters[0].type)?.replace('$', '.')?.let { return it }
+                    }
+                    if (ownerFqn != null) {
+                        val otherTd = allTypes[ownerFqn]
+                        val otherCu = otherTd?.findCompilationUnit()?.orElse(null)
+                        if (otherTd != null && otherCu != null) {
+                            val otherResolver = NeoToFabric2612AstResolver(otherCu, allTypes, false, KNOWN_NEOFORGE_TYPES)
+                            val otherM = otherTd.methods.firstOrNull { it.nameAsString == methodName && it.parameters.size == 1 }
+                            if (otherM != null) {
+                                otherResolver.resolveTypeFqn(otherM.parameters[0].type)?.replace('$', '.')?.let { return it }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun isLoadingModListGetModFileById(call: MethodCallExpr, resolver: NeoToFabric2612AstResolver): Boolean {
+        if (call.nameAsString != "getModFileById" || call.arguments.size != 1) return false
+        val lmlCall = call.scope.orElse(null) as? MethodCallExpr ?: return false
+        if (lmlCall.nameAsString != "getLoadingModList" || lmlCall.arguments.isNotEmpty()) return false
+        val fmlScope = lmlCall.scope.orElse(null) ?: return false
+        return isFmlLoaderCurrentOrEnv(fmlScope, resolver)
+    }
+
+    private fun isFmlLoaderCurrentOrEnv(expr: Expression, resolver: NeoToFabric2612AstResolver): Boolean {
+        val staticFqn = resolver.resolveStaticTypeExpr(expr)?.replace('$', '.')
+        if (staticFqn == "net.neoforged.fml.loading.FMLLoader" || staticFqn == "net.neoforged.fml.loading.FMLEnvironment") {
+            return true
+        }
+        if (expr is MethodCallExpr && expr.nameAsString == "getCurrent" && expr.arguments.isEmpty()) {
+            val owner = expr.scope.map { resolver.resolveStaticTypeExpr(it)?.replace('$', '.') }.orElse(null)
+            return owner == "net.neoforged.fml.loading.FMLLoader"
+        }
+        return false
+    }
+
+    private fun isNeoForgeEventBus(expr: Expression, resolver: NeoToFabric2612AstResolver): Boolean {
+        if (expr !is FieldAccessExpr || expr.nameAsString != "EVENT_BUS") return false
+        return resolver.resolveStaticTypeExpr(expr.scope)?.replace('$', '.') == "net.neoforged.neoforge.common.NeoForge"
+    }
+
+    private fun outerEventImport(fqn: String): String? {
+        val parts = fqn.split('.')
+        val firstCap = parts.indexOfFirst { it.isNotEmpty() && it[0].isUpperCase() }
+        if (firstCap < 0 || firstCap == parts.lastIndex) return null
+        return parts.subList(0, firstCap + 1).joinToString(".")
+    }
+
+    private fun nodeDepth(node: Node): Int {
+        var d = 0
+        var cur = node.parentNode.orElse(null)
+        while (cur != null) { d++; cur = cur.parentNode.orElse(null) }
+        return d
+    }
+
+    private fun isSimpleNameStillUsedAsNeo(cu: CompilationUnit, fqn: String, resolver: NeoToFabric2612AstResolver): Boolean {
+        val simple = fqn.substringAfterLast('.')
+        for (t in cu.findAll(ClassOrInterfaceType::class.java)) {
+            if (t.nameAsString == simple && resolver.resolveTypeFqn(t)?.replace('$', '.') == fqn) return true
+        }
+        for (ne in cu.findAll(NameExpr::class.java)) {
+            if (ne.nameAsString == simple && resolver.resolveStaticTypeExpr(ne)?.replace('$', '.') == fqn) return true
+        }
+        for (ann in cu.findAll(AnnotationExpr::class.java)) {
+            if (ann.nameAsString == simple && resolveAnnotationFqn(ann, resolver) == fqn) return true
+        }
+        return false
+    }
+
+    companion object {
+        private val SHADOW_CHECK_TYPES = mapOf(
+            "Mod" to "net.neoforged.fml.common.Mod",
+            "EventBusSubscriber" to "net.neoforged.fml.common.EventBusSubscriber",
+            "FMLLoader" to "net.neoforged.fml.loading.FMLLoader",
+            "FMLEnvironment" to "net.neoforged.fml.loading.FMLEnvironment",
+            "ModList" to "net.neoforged.fml.ModList",
+            "FMLPaths" to "net.neoforged.fml.loading.FMLPaths",
+            "NeoForge" to "net.neoforged.neoforge.common.NeoForge",
+            "Dist" to "net.neoforged.api.distmarker.Dist",
+            "DeferredRegister" to "net.neoforged.neoforge.registries.DeferredRegister",
+        )
+
+        internal val SUPPORTED_EVENTS: Map<String, EventBridgeSpec> = listOf(
+            // Mod-bus common events
+            EventBridgeSpec("net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent", "FMLCommonSetupEvent", true, false, NeoToFabric2612RuleIds.API_MOD_LIFECYCLE),
+            EventBridgeSpec("net.neoforged.neoforge.registries.RegisterEvent", "RegisterEvent", true, false, NeoToFabric2612RuleIds.API_REGISTER_EVENT),
+            EventBridgeSpec("net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent", "BuildCreativeModeTabContentsEvent", true, false, NeoToFabric2612RuleIds.API_CREATIVE_TABS),
+            EventBridgeSpec("net.neoforged.neoforge.event.entity.EntityAttributeCreationEvent", "EntityAttributeCreationEvent", true, false, NeoToFabric2612RuleIds.API_ENTITIES),
+            EventBridgeSpec("net.neoforged.neoforge.event.entity.RegisterSpawnPlacementsEvent", "RegisterSpawnPlacementsEvent", true, false, NeoToFabric2612RuleIds.API_ENTITIES),
+            // Mod-bus client events
+            EventBridgeSpec("net.neoforged.fml.event.lifecycle.FMLClientSetupEvent", "FMLClientSetupEvent", true, true, NeoToFabric2612RuleIds.API_MOD_LIFECYCLE),
+            EventBridgeSpec("net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent", "RegisterKeyMappingsEvent", true, true, NeoToFabric2612RuleIds.API_KEY_MAPPINGS),
+            EventBridgeSpec("net.neoforged.neoforge.client.event.EntityRenderersEvent.RegisterRenderers", "RegisterRenderers", true, true, NeoToFabric2612RuleIds.API_ENTITIES),
+            EventBridgeSpec("net.neoforged.neoforge.client.event.EntityRenderersEvent.RegisterLayerDefinitions", "RegisterLayerDefinitions", true, true, NeoToFabric2612RuleIds.API_ENTITIES),
+            EventBridgeSpec("net.neoforged.neoforge.client.event.AddClientReloadListenersEvent", "AddClientReloadListenersEvent", true, true, NeoToFabric2612RuleIds.API_RESOURCE_RELOAD),
+            // Game-bus common/server events
+            EventBridgeSpec("net.neoforged.neoforge.event.server.ServerStartingEvent", "ServerStartingEvent", false, false, NeoToFabric2612RuleIds.API_SERVER_LIFECYCLE),
+            EventBridgeSpec("net.neoforged.neoforge.event.server.ServerStartedEvent", "ServerStartedEvent", false, false, NeoToFabric2612RuleIds.API_SERVER_LIFECYCLE),
+            EventBridgeSpec("net.neoforged.neoforge.event.server.ServerStoppingEvent", "ServerStoppingEvent", false, false, NeoToFabric2612RuleIds.API_SERVER_LIFECYCLE),
+            EventBridgeSpec("net.neoforged.neoforge.event.server.ServerStoppedEvent", "ServerStoppedEvent", false, false, NeoToFabric2612RuleIds.API_SERVER_LIFECYCLE),
+            EventBridgeSpec("net.neoforged.neoforge.event.tick.ServerTickEvent.Pre", "ServerTickPreEvent", false, false, NeoToFabric2612RuleIds.API_TICK_EVENTS),
+            EventBridgeSpec("net.neoforged.neoforge.event.tick.ServerTickEvent.Post", "ServerTickPostEvent", false, false, NeoToFabric2612RuleIds.API_TICK_EVENTS),
+            EventBridgeSpec("net.neoforged.neoforge.event.tick.LevelTickEvent.Pre", "LevelTickPreEvent", false, false, NeoToFabric2612RuleIds.API_TICK_EVENTS),
+            EventBridgeSpec("net.neoforged.neoforge.event.tick.LevelTickEvent.Post", "LevelTickPostEvent", false, false, NeoToFabric2612RuleIds.API_TICK_EVENTS),
+            EventBridgeSpec("net.neoforged.neoforge.event.level.LevelEvent.Load", "LevelLoadEvent", false, false, NeoToFabric2612RuleIds.API_WORLD_ENTITY_EVENTS),
+            EventBridgeSpec("net.neoforged.neoforge.event.level.LevelEvent.Unload", "LevelUnloadEvent", false, false, NeoToFabric2612RuleIds.API_WORLD_ENTITY_EVENTS),
+            EventBridgeSpec("net.neoforged.neoforge.event.RegisterCommandsEvent", "RegisterCommandsEvent", false, false, NeoToFabric2612RuleIds.API_COMMANDS),
+            EventBridgeSpec("net.neoforged.neoforge.event.AddServerReloadListenersEvent", "AddServerReloadListenersEvent", false, false, NeoToFabric2612RuleIds.API_RESOURCE_RELOAD),
+            EventBridgeSpec("net.neoforged.neoforge.event.LootTableLoadEvent", "LootTableLoadEvent", false, false, NeoToFabric2612RuleIds.API_LOOT_TABLES),
+            EventBridgeSpec("net.neoforged.neoforge.event.entity.player.PlayerInteractEvent.LeftClickBlock", "LeftClickBlockEvent", false, false, NeoToFabric2612RuleIds.API_INTERACT_EVENTS),
+            EventBridgeSpec("net.neoforged.neoforge.event.entity.player.PlayerInteractEvent.RightClickBlock", "RightClickBlockEvent", false, false, NeoToFabric2612RuleIds.API_INTERACT_EVENTS),
+            EventBridgeSpec("net.neoforged.neoforge.event.entity.player.PlayerInteractEvent.RightClickItem", "RightClickItemEvent", false, false, NeoToFabric2612RuleIds.API_INTERACT_EVENTS),
+            EventBridgeSpec("net.neoforged.neoforge.event.entity.player.PlayerEvent.PlayerLoggedInEvent", "PlayerLoggedInEvent", false, false, NeoToFabric2612RuleIds.API_CONNECTION_EVENTS),
+            EventBridgeSpec("net.neoforged.neoforge.event.entity.player.PlayerEvent.PlayerLoggedOutEvent", "PlayerLoggedOutEvent", false, false, NeoToFabric2612RuleIds.API_CONNECTION_EVENTS),
+            EventBridgeSpec("net.neoforged.neoforge.event.entity.EntityJoinLevelEvent", "EntityJoinLevelEvent", false, false, NeoToFabric2612RuleIds.API_WORLD_ENTITY_EVENTS),
+            EventBridgeSpec("net.neoforged.neoforge.event.entity.EntityLeaveLevelEvent", "EntityLeaveLevelEvent", false, false, NeoToFabric2612RuleIds.API_WORLD_ENTITY_EVENTS),
+            // Game-bus client events
+            EventBridgeSpec("net.neoforged.neoforge.client.event.ClientTickEvent.Pre", "ClientTickPreEvent", false, true, NeoToFabric2612RuleIds.API_TICK_EVENTS),
+            EventBridgeSpec("net.neoforged.neoforge.client.event.ClientTickEvent.Post", "ClientTickPostEvent", false, true, NeoToFabric2612RuleIds.API_TICK_EVENTS),
+            EventBridgeSpec("net.neoforged.neoforge.event.entity.player.ItemTooltipEvent", "ItemTooltipEvent", false, true, NeoToFabric2612RuleIds.API_TOOLTIPS),
+            EventBridgeSpec("net.neoforged.neoforge.client.event.ScreenEvent.Init.Post", "ScreenInitPostEvent", false, true, NeoToFabric2612RuleIds.API_SCREEN_EVENTS),
+        ).associateBy { it.neoFqn }
+
+        private val KNOWN_NEOFORGE_TYPES: Set<String> = buildSet {
+            add("net.neoforged.fml.common.Mod")
+            add("net.neoforged.fml.common.EventBusSubscriber")
+            add("net.neoforged.bus.api.SubscribeEvent")
+            add("net.neoforged.bus.api.IEventBus")
+            add("net.neoforged.fml.ModContainer")
+            add("net.neoforged.fml.ModList")
+            add("net.neoforged.fml.loading.FMLLoader")
+            add("net.neoforged.fml.loading.FMLEnvironment")
+            add("net.neoforged.fml.loading.FMLPaths")
+            add("net.neoforged.api.distmarker.Dist")
+            add("net.neoforged.neoforge.common.NeoForge")
+            add("net.neoforged.neoforge.registries.DeferredRegister")
+            add("net.neoforged.neoforge.registries.DeferredRegister.Items")
+            add("net.neoforged.neoforge.registries.DeferredRegister.Blocks")
+            add("net.neoforged.neoforge.registries.DeferredHolder")
+            add("net.neoforged.neoforge.registries.DeferredItem")
+            add("net.neoforged.neoforge.registries.DeferredBlock")
+            add("net.neoforged.neoforge.event.tick.ServerTickEvent")
+            add("net.neoforged.neoforge.event.tick.LevelTickEvent")
+            add("net.neoforged.neoforge.event.level.LevelEvent")
+            add("net.neoforged.neoforge.event.entity.player.PlayerInteractEvent")
+            add("net.neoforged.neoforge.event.entity.player.PlayerEvent")
+            add("net.neoforged.neoforge.client.event.ClientTickEvent")
+            add("net.neoforged.neoforge.client.event.EntityRenderersEvent")
+            add("net.neoforged.neoforge.client.event.ScreenEvent")
+            add("net.neoforged.neoforge.client.event.ScreenEvent.Init")
+            addAll(SUPPORTED_EVENTS.keys)
+        }
+
+        fun deriveBasePackage(
+            info: NeoToFabric2612ProjectLayout.ProjectInfo,
+            parsed: Map<Path, CompilationUnit>,
+            modId: String,
+        ): String {
+            require(modId.isNotBlank()) { "modId must be non-blank" }
+            val pkgs = parsed.values.mapNotNull { cu -> cu.packageDeclaration.map { it.nameAsString }.orElse(null) }
+                .filter { it.isNotBlank() && !it.endsWith(".modporter_neoforge") && !it.endsWith(".mixin") && !it.contains(".mixin.") }
+                .sortedBy { it.length }
+            pkgs.firstOrNull()?.let { return it }
+            val mavenGroup = info.properties["mod_group_id"]?.trim()
+                ?: info.properties["maven_group"]?.trim()
+            if (!mavenGroup.isNullOrBlank() && mavenGroup.matches(Regex("[a-zA-Z_][a-zA-Z0-9_.]*"))) {
+                return mavenGroup
+            }
+            val cleanId = modId.lowercase().replace(Regex("[^a-z0-9_]"), "_")
+            return "com.modporter.ported.$cleanId"
+        }
+    }
+}
