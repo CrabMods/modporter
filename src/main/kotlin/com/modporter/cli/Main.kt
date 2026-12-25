@@ -28,7 +28,8 @@ fun main(args: Array<String>) {
         InspectCommand(),
         RoutesCommand(),
         PlanCommand(),
-        MultiHopCommand()
+        MultiHopCommand(),
+        VerifyReceiptCommand()
     ).main(args)
 }
 

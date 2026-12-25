@@ -27,19 +27,19 @@
       "reason": "Additive Unified Rule Architecture v2 planner (not wired into any existing route)."
     },
     "src/main/kotlin/com/modporter/cli/Main.kt": {
-      "blob": "ed6b0e5e4c5608b5cb807f1dd32280ad0b397766",
+      "blob": "d72d7d0738d84215e24def61f30186030da7b77e",
       "routes": [],
-      "reason": "Registers additive opt-in compose CLI command without altering existing single-step commands."
+      "reason": "Registers additive opt-in compose and verify-receipt CLI commands without altering existing single-step commands."
     },
     "src/main/kotlin/com/modporter/cli/VersionCommands.kt": {
-      "blob": "80eac2aa7419b88b2f209e8f17527bbc96f47780",
+      "blob": "cf11975ecbd7aaed8ee98b7b13e560c3baaafe1d",
       "routes": [],
-      "reason": "Implements additive opt-in multi-hop compose CLI command, --plan-json, and --explain-plan dry-run JSON output."
+      "reason": "Implements additive opt-in multi-hop compose CLI command, --plan-json, --explain-plan, --verify-receipt, and verify-receipt dry-run JSON verification."
     },
     "src/main/kotlin/com/modporter/routes/MultiHopComposer.kt": {
-      "blob": "c83fe8e98ec2492ee52547634590ae790b18aa68",
+      "blob": "44013f59cd8fe04aedff64e2f2aa92bd22964e6e",
       "routes": [],
-      "reason": "Additive opt-in multi-hop composition executor with 26.2 ladder, cross-loader adjacency proofs, --explain-plan / plan(), and chained per-hop provenance verification (not invoked by existing single-step routes)."
+      "reason": "Additive opt-in multi-hop composition executor with 26.2 ladder, cross-loader adjacency proofs, --explain-plan / plan(), chained per-hop provenance, and dry-run JSON receipt verification (not invoked by existing single-step routes)."
     }
   }
 }

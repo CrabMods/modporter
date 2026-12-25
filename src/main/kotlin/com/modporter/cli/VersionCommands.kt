@@ -3,7 +3,10 @@ package com.modporter.cli
 import com.github.ajalt.clikt.core.CliktCommand
 import com.github.ajalt.clikt.core.ProgramResult
 import com.github.ajalt.clikt.core.UsageError
+import com.github.ajalt.clikt.parameters.arguments.argument
+import com.github.ajalt.clikt.parameters.arguments.optional
 import com.github.ajalt.clikt.parameters.options.flag
+import com.github.ajalt.clikt.parameters.options.multiple
 import com.github.ajalt.clikt.parameters.options.option
 import com.github.ajalt.clikt.parameters.options.required
 import com.github.ajalt.clikt.parameters.types.path
@@ -94,6 +97,93 @@ class PlanCommand : CliktCommand(name = "plan", help = "Plan registered version 
     }
 }
 
+internal fun parseExpectedSdkLockEntries(entries: List<String>): Map<String, String> {
+    val parsed = linkedMapOf<String, String>()
+    for (entry in entries) {
+        val eq = entry.indexOf('=')
+        if (eq <= 0 || eq == entry.lastIndex) {
+            throw UsageError("Invalid --expected-sdk-lock '$entry'; expected <edge-id>=<sha256>.")
+        }
+        val edgeId = entry.substring(0, eq).trim()
+        val sha = entry.substring(eq + 1).trim()
+        if (edgeId.isEmpty() || sha.isEmpty()) {
+            throw UsageError("Invalid --expected-sdk-lock '$entry'; expected <edge-id>=<sha256>.")
+        }
+        val prev = parsed.put(edgeId, sha)
+        if (prev != null && prev != sha) {
+            throw UsageError("Conflicting --expected-sdk-lock values for '$edgeId'.")
+        }
+    }
+    return parsed
+}
+
+internal fun runDryRunReceiptVerification(
+    receiptPath: Path,
+    expectedProducerSha256: String?,
+    expectedSdkLockEntries: List<String>,
+    expectedSdkLockMapFile: Path?,
+    echoOut: (String) -> Unit,
+    echoErr: (String) -> Unit
+) {
+    val expectedSdkLocks = parseExpectedSdkLockEntries(expectedSdkLockEntries)
+    val report = MultiHopComposer.verifyReceiptReport(
+        receiptPath = receiptPath,
+        expectedProducerSha256 = expectedProducerSha256,
+        expectedSdkLockSha256ByEdge = expectedSdkLocks,
+        expectedSdkLockMapFile = expectedSdkLockMapFile
+    )
+    echoOut(MultiHopComposer.formatVerificationJson(report))
+    if (!report.verified) {
+        val summary = report.diagnostics.joinToString("; ") { "${it.code}: ${it.message}" }
+        echoErr("Multi-hop receipt verification failed: $summary")
+        throw ProgramResult(1)
+    }
+}
+
+class VerifyReceiptCommand : CliktCommand(
+    name = "verify-receipt",
+    help = "Dry-run verify a modporter.multihop-receipt.v1 JSON file and its intermediate provenance chain with JSON diagnostics"
+) {
+    private val receiptArg by argument(
+        name = "RECEIPT",
+        help = "Path to modporter.multihop-receipt.v1 JSON file"
+    ).path().optional()
+    private val receiptOption by option(
+        "--receipt",
+        help = "Path to modporter.multihop-receipt.v1 JSON file"
+    ).path()
+    private val expectedProducerSha256 by option(
+        "--expected-producer-sha256",
+        help = "Require an exact producer JAR SHA-256 when verifying a multi-hop receipt"
+    )
+    private val expectedSdkLocks by option(
+        "--expected-sdk-lock",
+        help = "Require an exact per-hop SDK lock SHA-256 for chain-reopen validation (<edge-id>=<sha256>, repeatable)"
+    ).multiple()
+    private val expectedSdkLockMap by option(
+        "--expected-sdk-lock-map",
+        help = "JSON file mapping <route-id> -> <sdk-lock.json> whose SHA-256 digests must match recorded hop locks"
+    ).path()
+
+    override fun run() {
+        val target = when {
+            receiptArg != null && receiptOption != null ->
+                throw UsageError("Specify either positional RECEIPT or --receipt, not both.")
+            receiptArg != null -> receiptArg!!
+            receiptOption != null -> receiptOption!!
+            else -> throw UsageError("Specify a receipt file path via positional RECEIPT or --receipt <path>.")
+        }
+        runDryRunReceiptVerification(
+            receiptPath = target,
+            expectedProducerSha256 = expectedProducerSha256,
+            expectedSdkLockEntries = expectedSdkLocks,
+            expectedSdkLockMapFile = expectedSdkLockMap,
+            echoOut = { echo(it) },
+            echoErr = { echo(it, err = true) }
+        )
+    }
+}
+
 class MultiHopCommand : CliktCommand(
     name = "compose",
     help = "Opt-in multi-hop intermediate-artifact composition executor and receipt verifier"
@@ -102,10 +192,22 @@ class MultiHopCommand : CliktCommand(
         "--verify-multihop-receipt",
         help = "Verify a modporter.multihop-receipt.v1 JSON file and its intermediate inventories without executing a migration"
     ).path(mustExist = true, canBeDir = false)
+    private val verifyReceiptJson by option(
+        "--verify-receipt",
+        help = "Dry-run verify a modporter.multihop-receipt.v1 JSON file and its chained provenance with structured JSON diagnostics and exact exit codes (0=verified, 1=failed)"
+    ).path()
     private val expectedProducerSha256 by option(
         "--expected-producer-sha256",
         help = "Require an exact producer JAR SHA-256 when verifying a multi-hop receipt"
     )
+    private val expectedSdkLocks by option(
+        "--expected-sdk-lock",
+        help = "Require an exact per-hop SDK lock SHA-256 when using --verify-receipt (<edge-id>=<sha256>, repeatable)"
+    ).multiple()
+    private val expectedSdkLockMap by option(
+        "--expected-sdk-lock-map",
+        help = "JSON file mapping <route-id> -> <sdk-lock.json> for chain-reopen verification with --verify-receipt"
+    ).path()
     private val planJson by option(
         "--plan-json",
         help = "Emit a dry-run structured modporter.multihop-plan.v1 JSON plan without modifying --src or executing Hop 1"
@@ -161,9 +263,32 @@ class MultiHopCommand : CliktCommand(
 
     override fun run() {
         val receiptToVerify = verifyReceipt
+        val receiptToVerifyJson = verifyReceiptJson
+        if (receiptToVerify != null && receiptToVerifyJson != null) {
+            throw UsageError("Specify either --verify-receipt or --verify-multihop-receipt, not both.")
+        }
+        val hasExecOrPlanOptions = listOfNotNull(
+            src, intermediateRoot, out, from, to, edges, sdkLockMap, portCatalog, receipt, producerJar, planOut
+        ).isNotEmpty() || planJson || explainPlan || experimental || offline || addToolCredit || !resolveDeps
+        if (receiptToVerifyJson != null) {
+            if (hasExecOrPlanOptions) {
+                throw UsageError("--verify-receipt cannot be combined with composition execution or planning options.")
+            }
+            runDryRunReceiptVerification(
+                receiptPath = receiptToVerifyJson,
+                expectedProducerSha256 = expectedProducerSha256,
+                expectedSdkLockEntries = expectedSdkLocks,
+                expectedSdkLockMapFile = expectedSdkLockMap,
+                echoOut = { echo(it) },
+                echoErr = { echo(it, err = true) }
+            )
+            return
+        }
+        if (expectedSdkLocks.isNotEmpty() || expectedSdkLockMap != null) {
+            throw UsageError("--expected-sdk-lock and --expected-sdk-lock-map require --verify-receipt.")
+        }
         if (receiptToVerify != null) {
-            if (listOfNotNull(src, intermediateRoot, out, from, to, edges, sdkLockMap, portCatalog, receipt, producerJar, planOut).isNotEmpty() ||
-                planJson || explainPlan || experimental || offline || addToolCredit || !resolveDeps) {
+            if (hasExecOrPlanOptions) {
                 throw UsageError("--verify-multihop-receipt cannot be combined with composition execution or planning options.")
             }
             val verified = migrationUsage { MultiHopComposer.verifyReceipt(receiptToVerify, expectedProducerSha256) }
@@ -173,7 +298,7 @@ class MultiHopCommand : CliktCommand(
             return
         }
         if (expectedProducerSha256 != null) {
-            throw UsageError("--expected-producer-sha256 requires --verify-multihop-receipt.")
+            throw UsageError("--expected-producer-sha256 requires --verify-receipt or --verify-multihop-receipt.")
         }
         val dryRunPlanMode = planJson || explainPlan
         if (planOut != null && !dryRunPlanMode) {
@@ -244,7 +369,7 @@ class MultiHopCommand : CliktCommand(
             return
         }
 
-        val sourcePath = src ?: throw UsageError("--src is required unless using --verify-multihop-receipt, --plan-json, or --explain-plan.")
+        val sourcePath = src ?: throw UsageError("--src is required unless using --verify-receipt, --verify-multihop-receipt, --plan-json, or --explain-plan.")
         val hopRoot = intermediateRoot ?: throw UsageError("--intermediate-root is required for multi-hop composition.")
         if (explicitEdgeIds == null && to == null) {
             throw UsageError("Specify --to (shortest adjacent chain) or --edges <id1,id2,...>.")

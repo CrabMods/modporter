@@ -658,6 +658,230 @@ class MultiHopReceiptVerifierTest(unittest.TestCase):
                 )["verified"]
             )
 
+    def test_security_hygiene_symlinks_path_traversal_empty_missing_dirs_forked_hops_and_out_of_order_provenance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            edges = [
+                "forge-1.16.5-to-forge-1.18.2",
+                "forge-1.18.2-to-forge-1.19.2",
+                "forge-1.19.2-to-forge-1.20.1",
+            ]
+            _, orig_receipt, _, inter, prod = _build_valid_chain(
+                base,
+                edges,
+                allow_experimental=True,
+            )
+            receipt_dir = base / "receipts"
+            receipt_dir.mkdir()
+            receipt = copy.deepcopy(orig_receipt)
+
+            def rebase(raw: str) -> str:
+                return os.path.relpath((inter / raw).resolve(), receipt_dir).replace("\\", "/")
+
+            receipt["sourceDir"] = rebase(receipt["sourceDir"])
+            receipt["intermediateRoot"] = rebase(receipt["intermediateRoot"])
+            receipt["finalOutputDir"] = rebase(receipt["finalOutputDir"])
+            receipt["producerJarPath"] = rebase(receipt["producerJarPath"])
+            for hop in receipt["hops"]:
+                hop["inputDir"] = rebase(hop["inputDir"])
+                hop["outputDir"] = rebase(hop["outputDir"])
+                hop["reportPath"] = rebase(hop["reportPath"])
+                hop["ruleReportPath"] = rebase(hop["ruleReportPath"])
+                if hop["sdkLockPath"] is not None:
+                    hop["sdkLockPath"] = rebase(hop["sdkLockPath"])
+            baseline_path = receipt_dir / "baseline.json"
+            baseline_path.write_text(json.dumps(receipt, indent=2), encoding="utf-8")
+            self.assertTrue(vmr.verify_multihop_receipt(baseline_path, expected_producer_sha256=prod)["verified"])
+
+            def write_mut(name: str, mutated: dict) -> Path:
+                target = receipt_dir / name
+                target.write_text(json.dumps(mutated, indent=2), encoding="utf-8")
+                return target
+
+            # === Class 1: Symlink / path-traversal escapes ===
+            outside_dir = base / "outside-escape" / "project"
+            outside_dir.mkdir(parents=True)
+            (outside_dir / "pwn.txt").write_text("escape\n", encoding="utf-8")
+            outside_report = base / "outside-report.md"
+            outside_report.write_text("escaped report\n", encoding="utf-8")
+
+            m = copy.deepcopy(receipt)
+            m["hops"][0]["outputDir"] = "../outside-escape/project"
+            with self.assertRaisesRegex(ValueError, "escapes intermediateRoot"):
+                vmr.verify_multihop_receipt(write_mut("trav-out.json", m), expected_producer_sha256=prod)
+
+            m = copy.deepcopy(receipt)
+            m["hops"][0]["reportPath"] = "../outside-report.md"
+            m["hops"][0]["reportSha256"] = vmr.sha256(outside_report)
+            with self.assertRaisesRegex(ValueError, "escapes intermediateRoot"):
+                vmr.verify_multihop_receipt(write_mut("trav-report.json", m), expected_producer_sha256=prod)
+
+            m = copy.deepcopy(receipt)
+            m["hops"][1]["inputDir"] = "../outside-escape/project"
+            with self.assertRaisesRegex(ValueError, "escapes intermediateRoot"):
+                vmr.verify_multihop_receipt(write_mut("trav-in.json", m), expected_producer_sha256=prod)
+
+            m = copy.deepcopy(receipt)
+            m["hops"][0]["outputDir"] = "../intermediate/hop-01\x00/project"
+            with self.assertRaisesRegex(ValueError, "Control character"):
+                vmr.verify_multihop_receipt(write_mut("ctrl-char.json", m), expected_producer_sha256=prod)
+
+            m = copy.deepcopy(receipt)
+            m["finalOutputDir"] = receipt["hops"][2]["outputDir"]
+            with self.assertRaisesRegex(ValueError, "overlaps"):
+                vmr.verify_multihop_receipt(write_mut("final-overlap.json", m), expected_producer_sha256=prod)
+
+            sym_receipt = receipt_dir / "sym-receipt.json"
+            can_symlink = True
+            try:
+                sym_receipt.symlink_to(baseline_path)
+            except OSError:
+                can_symlink = False
+
+            if can_symlink:
+                with self.assertRaisesRegex(ValueError, "regular file"):
+                    vmr.verify_multihop_receipt(sym_receipt, expected_producer_sha256=prod)
+                sym_receipt.unlink()
+
+                # Internal symlink parent component inside intermediateRoot.
+                sym_parent = inter / "hop-01-alias"
+                sym_parent.symlink_to(inter / "hop-01-forge-1.16.5-to-forge-1.18.2", target_is_directory=True)
+                m = copy.deepcopy(receipt)
+                m["hops"][0]["outputDir"] = "../intermediate/hop-01-alias/project"
+                with self.assertRaisesRegex(ValueError, "Symbolic link"):
+                    vmr.verify_multihop_receipt(write_mut("sym-parent.json", m), expected_producer_sha256=prod)
+                sym_parent.unlink()
+
+                # Planted symlink file inside hop 1 inventory.
+                planted = inter / "hop-01-forge-1.16.5-to-forge-1.18.2" / "project" / "evil-link.txt"
+                planted.symlink_to(outside_report)
+                with self.assertRaisesRegex(ValueError, "Symbolic link"):
+                    vmr.verify_multihop_receipt(baseline_path, expected_producer_sha256=prod)
+                planted.unlink()
+
+                # Symlink report file inside intermediateRoot pointing outside.
+                sym_rep = inter / "hop-01-forge-1.16.5-to-forge-1.18.2" / "sym-report.md"
+                sym_rep.symlink_to(outside_report)
+                m = copy.deepcopy(receipt)
+                m["hops"][0]["reportPath"] = "../intermediate/hop-01-forge-1.16.5-to-forge-1.18.2/sym-report.md"
+                m["hops"][0]["reportSha256"] = vmr.sha256(outside_report)
+                with self.assertRaisesRegex(ValueError, "Symbolic link"):
+                    vmr.verify_multihop_receipt(write_mut("sym-report.json", m), expected_producer_sha256=prod)
+                sym_rep.unlink()
+
+            # === Class 2: Empty / missing intermediate directories ===
+            (base / "empty-inter").mkdir()
+            (inter / "hop-01-empty" / "project").mkdir(parents=True)
+            file_as_dir = inter / "hop-01-file"
+            file_as_dir.write_text("not a dir\n", encoding="utf-8")
+
+            m = copy.deepcopy(receipt)
+            m["intermediateRoot"] = "../missing-inter"
+            with self.assertRaisesRegex(ValueError, "intermediateRoot"):
+                vmr.verify_multihop_receipt(write_mut("missing-inter.json", m), expected_producer_sha256=prod)
+
+            m = copy.deepcopy(receipt)
+            m["intermediateRoot"] = "../empty-inter"
+            with self.assertRaisesRegex(ValueError, "empty"):
+                vmr.verify_multihop_receipt(write_mut("empty-inter.json", m), expected_producer_sha256=prod)
+
+            m = copy.deepcopy(receipt)
+            m["hops"][0]["outputDir"] = "../intermediate/hop-01-missing/project"
+            with self.assertRaisesRegex(ValueError, "hop\\[1\\]\\.outputDir"):
+                vmr.verify_multihop_receipt(write_mut("missing-hop.json", m), expected_producer_sha256=prod)
+
+            m = copy.deepcopy(receipt)
+            m["hops"][0]["outputDir"] = "../intermediate/hop-01-file"
+            with self.assertRaisesRegex(ValueError, "hop\\[1\\]\\.outputDir"):
+                vmr.verify_multihop_receipt(write_mut("file-hop.json", m), expected_producer_sha256=prod)
+
+            m = copy.deepcopy(receipt)
+            m["hops"][0]["outputDir"] = "../intermediate/hop-01-empty/project"
+            with self.assertRaisesRegex(ValueError, "empty"):
+                vmr.verify_multihop_receipt(write_mut("empty-hop.json", m), expected_producer_sha256=prod)
+            file_as_dir.unlink()
+
+            # === Class 3: Duplicate / forked hop indices ===
+            m = copy.deepcopy(receipt)
+            m["hops"][1]["hopIndex"] = 1
+            with self.assertRaisesRegex(ValueError, "Duplicate or forked hopIndex 1"):
+                vmr.verify_multihop_receipt(write_mut("dup-idx.json", m), expected_producer_sha256=prod)
+
+            m = copy.deepcopy(receipt)
+            fork_hop = copy.deepcopy(receipt["hops"][1])
+            fork_hop["outputDir"] = "../intermediate/hop-01-empty/project"
+            m["hops"].insert(2, fork_hop)
+            with self.assertRaisesRegex(ValueError, "Duplicate or forked hopIndex 2"):
+                vmr.verify_multihop_receipt(write_mut("forked-extra.json", m), expected_producer_sha256=prod)
+
+            m = copy.deepcopy(receipt)
+            m["hops"][0]["hopIndex"] = 2
+            m["hops"][1]["hopIndex"] = 1
+            with self.assertRaisesRegex(ValueError, "Non-consecutive hopIndex"):
+                vmr.verify_multihop_receipt(write_mut("swapped-idx.json", m), expected_producer_sha256=prod)
+
+            m = copy.deepcopy(receipt)
+            m["hops"][2]["hopIndex"] = 4
+            with self.assertRaisesRegex(ValueError, "Non-consecutive hopIndex"):
+                vmr.verify_multihop_receipt(write_mut("gap-idx.json", m), expected_producer_sha256=prod)
+
+            m = copy.deepcopy(receipt)
+            m["hops"][2]["inputDir"] = receipt["hops"][1]["inputDir"]
+            with self.assertRaisesRegex(ValueError, "reuses already-consumed inputDir"):
+                vmr.verify_multihop_receipt(write_mut("forked-input.json", m), expected_producer_sha256=prod)
+
+            m = copy.deepcopy(receipt)
+            m["hops"][1]["inputDir"] = receipt["sourceDir"]
+            with self.assertRaisesRegex(ValueError, "reuses already-consumed inputDir"):
+                vmr.verify_multihop_receipt(write_mut("forked-src.json", m), expected_producer_sha256=prod)
+
+            # === Class 4: Out-of-order previousHopProvenanceSha256 ===
+            def recompute_prov(hop: dict, prev_prov: str) -> dict:
+                updated = copy.deepcopy(hop)
+                updated["previousHopProvenanceSha256"] = prev_prov
+                updated["hopProvenanceSha256"] = vmr.compute_hop_provenance_sha256(
+                    hop_index=updated["hopIndex"],
+                    edge_id=updated["edgeId"],
+                    from_coord=updated["from"],
+                    to_coord=updated["to"],
+                    producer_sha256=prod,
+                    sdk_lock_sha256=updated["sdkLockSha256"],
+                    rule_pack_revisions=updated["rulePackRevisions"],
+                    input_inventory_sha256=updated["inputInventorySha256"],
+                    output_inventory_sha256=updated["outputInventorySha256"],
+                    previous_hop_provenance_sha256=prev_prov,
+                )
+                return updated
+
+            m = copy.deepcopy(receipt)
+            m["hops"][0] = recompute_prov(m["hops"][0], receipt["hops"][1]["hopProvenanceSha256"])
+            with self.assertRaisesRegex(ValueError, "Broken provenance chain at hop 1"):
+                vmr.verify_multihop_receipt(write_mut("prov-fwd-1.json", m), expected_producer_sha256=prod)
+
+            m = copy.deepcopy(receipt)
+            m["hops"][1] = recompute_prov(m["hops"][1], receipt["sourceInventorySha256"])
+            with self.assertRaisesRegex(ValueError, "Broken provenance chain at hop 2"):
+                vmr.verify_multihop_receipt(write_mut("prov-rewind-2.json", m), expected_producer_sha256=prod)
+
+            m = copy.deepcopy(receipt)
+            m["hops"][1] = recompute_prov(m["hops"][1], receipt["hops"][2]["previousHopProvenanceSha256"])
+            m["hops"][2] = recompute_prov(m["hops"][2], receipt["hops"][1]["previousHopProvenanceSha256"])
+            with self.assertRaisesRegex(ValueError, "Broken provenance chain at hop 2"):
+                vmr.verify_multihop_receipt(write_mut("prov-swap-23.json", m), expected_producer_sha256=prod)
+
+            m = copy.deepcopy(receipt)
+            m["hops"][2] = recompute_prov(m["hops"][2], receipt["hops"][0]["hopProvenanceSha256"])
+            with self.assertRaisesRegex(ValueError, "Broken provenance chain at hop 3"):
+                vmr.verify_multihop_receipt(write_mut("prov-skip-2.json", m), expected_producer_sha256=prod)
+
+            m = copy.deepcopy(receipt)
+            m["hops"][1]["previousHopProvenanceSha256"] = receipt["hops"][1]["hopProvenanceSha256"]
+            with self.assertRaisesRegex(ValueError, "Broken provenance chain at hop 2"):
+                vmr.verify_multihop_receipt(write_mut("prov-self-2.json", m), expected_producer_sha256=prod)
+
+            # Baseline still verifies cleanly.
+            self.assertTrue(vmr.verify_multihop_receipt(baseline_path, expected_producer_sha256=prod)["verified"])
+
 
 if __name__ == "__main__":
     unittest.main()

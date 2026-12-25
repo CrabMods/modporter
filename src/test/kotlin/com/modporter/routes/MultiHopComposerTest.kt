@@ -2,8 +2,10 @@ package com.modporter.routes
 
 import com.github.ajalt.clikt.core.ProgramResult
 import com.github.ajalt.clikt.core.UsageError
+import com.github.ajalt.clikt.testing.test
 import com.modporter.cli.MultiHopCommand
 import com.modporter.cli.PortCommand
+import com.modporter.cli.VerifyReceiptCommand
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
@@ -2097,5 +2099,628 @@ class MultiHopComposerTest {
         // Revert disk mutation -> chain reopen succeeds again cleanly!
         hop1File.writeText(origHop1Java)
         assertEquals(3, MultiHopComposer.verifyChainReopen(outcome.receiptPath, producerSha, expectedLocks).verifiedHops)
+    }
+
+    @Test
+    fun `verify-receipt CLI and verifyReceiptReport reuse verifyReceipt and verifyChainReopen with exact exit codes and JSON diagnostics`() {
+        val src = createSampleMod("mod-verify-cli", "1.18.2", "forge@1.18.2")
+        val (producerJar, producerSha) = createProducerJar("producer-verify-cli.jar")
+        val lock1 = createSdkLock("sdk-verify-1182.json", "forge-1.18.2-to-forge-1.19.2")
+        val lock2 = createSdkLock("sdk-verify-1192.json", "forge-1.19.2-to-forge-1.20.1")
+        val lock1Sha = MultiHopComposer.sha256File(lock1)
+        val lock2Sha = MultiHopComposer.sha256File(lock2)
+        val lockMap = writeSdkLockMap(
+            "verify-cli-locks.json",
+            mapOf(
+                "forge-1.18.2-to-forge-1.19.2" to lock1,
+                "forge-1.19.2-to-forge-1.20.1" to lock2
+            )
+        )
+        val inter = tempDir.resolve("verify-cli-inter")
+        val finalOut = tempDir.resolve("verify-cli-final")
+        val runner = syntheticTransformingRunner()
+        val plan = runner.planShortest(f1182, f1201, allowExperimental = true)
+        val outcome = runner.execute(
+            MultiHopExecutionRequest(
+                sourceDir = src,
+                intermediateRoot = inter,
+                finalOutputDir = finalOut,
+                plan = plan,
+                sdkLockMapFile = lockMap,
+                producerJar = producerJar
+            )
+        )
+        val interSnapshotBefore = snapshot(inter)
+        val srcSnapshotBefore = snapshot(src)
+
+        // 1. Direct API verifyReceiptReport with chain-reopen lock map + explicit lock SHA passes dry-run.
+        val apiReport = MultiHopComposer.verifyReceiptReport(
+            receiptPath = outcome.receiptPath,
+            expectedProducerSha256 = producerSha,
+            expectedSdkLockSha256ByEdge = mapOf("forge-1.18.2-to-forge-1.19.2" to lock1Sha),
+            expectedSdkLockMapFile = lockMap
+        )
+        assertTrue(apiReport.verified)
+        assertTrue(apiReport.dryRun)
+        assertEquals(MultiHopComposer.VERIFICATION_SCHEMA, apiReport.schema)
+        assertEquals(MultiHopComposer.RECEIPT_SCHEMA, apiReport.receiptSchema)
+        assertEquals("forge@1.18.2", apiReport.from)
+        assertEquals("forge@1.20.1", apiReport.to)
+        assertEquals(2, apiReport.hops)
+        assertEquals(producerSha, apiReport.producerSha256)
+        assertTrue(apiReport.chainReopenChecked)
+        assertEquals(2, apiReport.expectedSdkLockCount)
+        assertEquals(outcome.receipt.hops.last().hopProvenanceSha256, apiReport.finalHopProvenanceSha256)
+        assertTrue(apiReport.diagnostics.isEmpty())
+
+        // 2. Native single-JAR subcommand `verify-receipt <receipt>` (positional & --receipt) -> exit 0 + deterministic JSON.
+        val posRes = VerifyReceiptCommand().test(
+            listOf(
+                outcome.receiptPath.toString(),
+                "--expected-producer-sha256", producerSha,
+                "--expected-sdk-lock", "forge-1.18.2-to-forge-1.19.2=$lock1Sha",
+                "--expected-sdk-lock", "forge-1.19.2-to-forge-1.20.1=$lock2Sha"
+            )
+        )
+        assertEquals(0, posRes.statusCode, posRes.stderr)
+        val optRes = VerifyReceiptCommand().test(
+            listOf(
+                "--receipt", outcome.receiptPath.toString(),
+                "--expected-producer-sha256", producerSha,
+                "--expected-sdk-lock-map", lockMap.toString()
+            )
+        )
+        assertEquals(0, optRes.statusCode, optRes.stderr)
+        assertEquals(posRes.stdout, optRes.stdout, "verify-receipt JSON output must be deterministic across equivalent options")
+
+        val decodedOk = MultiHopComposer.prettyJson.decodeFromString(
+            MultiHopVerificationReport.serializer(),
+            posRes.stdout
+        )
+        assertTrue(decodedOk.verified)
+        assertEquals(2, decodedOk.hops)
+        assertTrue(decodedOk.chainReopenChecked)
+        assertEquals(2, decodedOk.expectedSdkLockCount)
+
+        // 3. `compose --verify-receipt <receipt>` matches `verify-receipt` output bit-for-bit and exits 0.
+        val composeRes = MultiHopCommand().test(
+            listOf(
+                "--verify-receipt", outcome.receiptPath.toString(),
+                "--expected-producer-sha256", producerSha,
+                "--expected-sdk-lock-map", lockMap.toString()
+            )
+        )
+        assertEquals(0, composeRes.statusCode, composeRes.stderr)
+        assertEquals(posRes.stdout, composeRes.stdout)
+        assertEquals(interSnapshotBefore, snapshot(inter), "verify-receipt must never mutate intermediate artifacts")
+        assertEquals(srcSnapshotBefore, snapshot(src), "verify-receipt must never mutate source directory")
+
+        // 4. Mismatched --expected-producer-sha256 -> exit 1 + structured JSON PRODUCER_MISMATCH.
+        val badProdRes = VerifyReceiptCommand().test(
+            listOf(outcome.receiptPath.toString(), "--expected-producer-sha256", "a".repeat(64))
+        )
+        assertEquals(1, badProdRes.statusCode)
+        val badProdDoc = MultiHopComposer.prettyJson.decodeFromString(
+            MultiHopVerificationReport.serializer(),
+            badProdRes.stdout
+        )
+        assertFalse(badProdDoc.verified)
+        assertEquals(listOf(MultiHopVerificationErrorCode.PRODUCER_MISMATCH), badProdDoc.diagnostics.map { it.code })
+
+        // 5. Mismatched --expected-sdk-lock -> exit 1 + structured JSON SDK_LOCK_MISMATCH with exact hopIndex & edgeId.
+        val badLockRes = MultiHopCommand().test(
+            listOf(
+                "--verify-receipt", outcome.receiptPath.toString(),
+                "--expected-producer-sha256", producerSha,
+                "--expected-sdk-lock", "forge-1.19.2-to-forge-1.20.1=${"b".repeat(64)}"
+            )
+        )
+        assertEquals(1, badLockRes.statusCode)
+        val badLockDoc = MultiHopComposer.prettyJson.decodeFromString(
+            MultiHopVerificationReport.serializer(),
+            badLockRes.stdout
+        )
+        assertFalse(badLockDoc.verified)
+        assertEquals(MultiHopVerificationErrorCode.SDK_LOCK_MISMATCH, badLockDoc.diagnostics.single().code)
+        assertEquals(2, badLockDoc.diagnostics.single().hopIndex)
+        assertEquals("forge-1.19.2-to-forge-1.20.1", badLockDoc.diagnostics.single().edgeId)
+
+        // 6. Missing receipt path -> exit 1 + structured JSON RECEIPT_NOT_FOUND_OR_SYMLINK (no uncaught exception).
+        val missingRes = VerifyReceiptCommand().test(listOf(tempDir.resolve("does-not-exist-receipt.json").toString()))
+        assertEquals(1, missingRes.statusCode)
+        val missingDoc = MultiHopComposer.prettyJson.decodeFromString(
+            MultiHopVerificationReport.serializer(),
+            missingRes.stdout
+        )
+        assertFalse(missingDoc.verified)
+        assertEquals(MultiHopVerificationErrorCode.RECEIPT_NOT_FOUND_OR_SYMLINK, missingDoc.diagnostics.single().code)
+
+        // 7. CLI option conflicts / invalid flag formats -> Clikt UsageError (exit 2).
+        assertFailsWith<UsageError> {
+            MultiHopCommand().parse(
+                listOf("--verify-receipt", outcome.receiptPath.toString(), "--verify-multihop-receipt", outcome.receiptPath.toString())
+            )
+        }
+        assertFailsWith<UsageError> {
+            MultiHopCommand().parse(listOf("--verify-receipt", outcome.receiptPath.toString(), "--src", src.toString()))
+        }
+        assertFailsWith<UsageError> {
+            MultiHopCommand().parse(listOf("--expected-sdk-lock", "forge-1.18.2-to-forge-1.19.2=$lock1Sha"))
+        }
+        assertFailsWith<UsageError> {
+            VerifyReceiptCommand().parse(listOf(outcome.receiptPath.toString(), "--receipt", outcome.receiptPath.toString()))
+        }
+        assertFailsWith<UsageError> {
+            VerifyReceiptCommand().parse(emptyList())
+        }
+        assertFailsWith<UsageError> {
+            VerifyReceiptCommand().parse(listOf(outcome.receiptPath.toString(), "--expected-sdk-lock", "missing-equals-delimiter"))
+        }
+    }
+
+    @Test
+    fun `security hygiene rejects symlink and path-traversal escapes empty or missing intermediate dirs duplicate or forked hop indices and out-of-order previousHopProvenanceSha256`() {
+        val src = createSampleMod("mod-sec-hygiene", "1.16.5", "forge@1.16.5")
+        val (producerJar, producerSha) = createProducerJar("producer-sec-hygiene.jar")
+        val lock1 = createSdkLock("sec-1165.json", "forge-1.16.5-to-forge-1.18.2")
+        val lock2 = createSdkLock("sec-1182.json", "forge-1.18.2-to-forge-1.19.2")
+        val lock3 = createSdkLock("sec-1192.json", "forge-1.19.2-to-forge-1.20.1")
+        val lockMap = writeSdkLockMap(
+            "sec-locks.json",
+            mapOf(
+                "forge-1.16.5-to-forge-1.18.2" to lock1,
+                "forge-1.18.2-to-forge-1.19.2" to lock2,
+                "forge-1.19.2-to-forge-1.20.1" to lock3
+            )
+        )
+        val inter = tempDir.resolve("sec-inter")
+        val finalOut = tempDir.resolve("sec-final")
+        val receiptDir = tempDir.resolve("sec-receipts").createDirectories()
+        val runner = syntheticTransformingRunner()
+        val plan = runner.planShortest(f1165, f1201, allowExperimental = true)
+        val outcome = runner.execute(
+            MultiHopExecutionRequest(
+                sourceDir = src,
+                intermediateRoot = inter,
+                finalOutputDir = finalOut,
+                receiptPath = receiptDir.resolve("valid-receipt.json"),
+                plan = plan,
+                sdkLockMapFile = lockMap,
+                producerJar = producerJar
+            )
+        )
+        val baseReceipt = outcome.receipt
+        assertTrue(MultiHopComposer.verifyReceiptReport(outcome.receiptPath, producerSha).verified)
+
+        fun writeMutated(name: String, receipt: MultiHopReceipt): Path =
+            receiptDir.resolve(name).apply {
+                writeText(MultiHopComposer.prettyJson.encodeToString(MultiHopReceipt.serializer(), receipt) + "\n")
+            }
+
+        fun assertRejected(path: Path, expectedCode: MultiHopVerificationErrorCode, messageFragment: String) {
+            val report = MultiHopComposer.verifyReceiptReport(path, producerSha)
+            assertFalse(report.verified, "Expected verification failure ($expectedCode) for $path")
+            assertEquals(expectedCode, report.diagnostics.single().code, "Unexpected code for $path: ${report.diagnostics}")
+            assertTrue(
+                report.diagnostics.single().message.contains(messageFragment, ignoreCase = true),
+                "Expected '$messageFragment' in: ${report.diagnostics.single().message}"
+            )
+            val cliRes = VerifyReceiptCommand().test(listOf(path.toString(), "--expected-producer-sha256", producerSha))
+            assertEquals(1, cliRes.statusCode, "CLI must exit 1 for $path")
+            val cliDoc = MultiHopComposer.prettyJson.decodeFromString(MultiHopVerificationReport.serializer(), cliRes.stdout)
+            assertFalse(cliDoc.verified)
+            assertEquals(expectedCode, cliDoc.diagnostics.single().code)
+        }
+
+        // === Class 1: Symlink / path-traversal escapes ===
+        val outsideDir = tempDir.resolve("outside-escape/project").createDirectories()
+        outsideDir.resolve("pwn.txt").writeText("escape\n")
+        val outsideReport = tempDir.resolve("outside-report.md").apply { writeText("escaped report\n") }
+
+        // 1a. Hop outputDir path traversal outside intermediateRoot.
+        assertRejected(
+            writeMutated(
+                "sec-traversal-output.json",
+                baseReceipt.copy(
+                    hops = listOf(
+                        baseReceipt.hops[0].copy(outputDir = "../outside-escape/project"),
+                        baseReceipt.hops[1],
+                        baseReceipt.hops[2]
+                    )
+                )
+            ),
+            MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE,
+            "escapes intermediateRoot"
+        )
+
+        // 1b. Hop reportPath path traversal outside intermediateRoot.
+        assertRejected(
+            writeMutated(
+                "sec-traversal-report.json",
+                baseReceipt.copy(
+                    hops = listOf(
+                        baseReceipt.hops[0].copy(
+                            reportPath = "../outside-report.md",
+                            reportSha256 = MultiHopComposer.sha256File(outsideReport)
+                        ),
+                        baseReceipt.hops[1],
+                        baseReceipt.hops[2]
+                    )
+                )
+            ),
+            MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE,
+            "escapes intermediateRoot"
+        )
+
+        // 1c. Hop 2 inputDir path traversal outside intermediateRoot.
+        assertRejected(
+            writeMutated(
+                "sec-traversal-input.json",
+                baseReceipt.copy(
+                    hops = listOf(
+                        baseReceipt.hops[0],
+                        baseReceipt.hops[1].copy(inputDir = "../outside-escape/project"),
+                        baseReceipt.hops[2]
+                    )
+                )
+            ),
+            MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE,
+            "escapes intermediateRoot"
+        )
+
+        // 1d. Control character in receipt path.
+        assertRejected(
+            writeMutated(
+                "sec-control-char.json",
+                baseReceipt.copy(
+                    hops = listOf(
+                        baseReceipt.hops[0].copy(outputDir = "hop-01-bad\u0000/project"),
+                        baseReceipt.hops[1],
+                        baseReceipt.hops[2]
+                    )
+                )
+            ),
+            MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE,
+            "control character"
+        )
+
+        // 1e. finalOutputDir overlapping intermediateRoot.
+        assertRejected(
+            writeMutated(
+                "sec-final-overlap.json",
+                baseReceipt.copy(finalOutputDir = baseReceipt.hops[2].outputDir)
+            ),
+            MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE,
+            "overlaps"
+        )
+
+        // 1f. Symlink receipt, symlink intermediate parent (even pointing inside intermediateRoot),
+        //     symlink planted inside hop outputDir, and symlink report file.
+        val symlinkReceipt = receiptDir.resolve("symlink-receipt.json")
+        val canCreateSymlinks = runCatching {
+            Files.createSymbolicLink(symlinkReceipt, outcome.receiptPath)
+            true
+        }.getOrElse { false }
+        if (canCreateSymlinks) {
+            assertRejected(symlinkReceipt, MultiHopVerificationErrorCode.SYMLINK_REFUSED, "symlink")
+
+            // Symlink parent component inside intermediateRoot pointing to hop-01 directory (internal symlink escape!).
+            val symlinkHopParent = inter.resolve("hop-01-alias-link")
+            Files.createSymbolicLink(symlinkHopParent, inter.resolve("hop-01-forge-1.16.5-to-forge-1.18.2"))
+            assertRejected(
+                writeMutated(
+                    "sec-symlink-parent.json",
+                    baseReceipt.copy(
+                        hops = listOf(
+                            baseReceipt.hops[0].copy(outputDir = "../sec-inter/hop-01-alias-link/project"),
+                            baseReceipt.hops[1],
+                            baseReceipt.hops[2]
+                        )
+                    )
+                ),
+                MultiHopVerificationErrorCode.SYMLINK_REFUSED,
+                "symbolic link"
+            )
+            symlinkHopParent.deleteExisting()
+
+            // Symlink file planted inside hop 1 intermediate project directory.
+            val plantedLink = inter.resolve("hop-01-forge-1.16.5-to-forge-1.18.2/project/evil-link.txt")
+            Files.createSymbolicLink(plantedLink, outsideReport)
+            assertRejected(outcome.receiptPath, MultiHopVerificationErrorCode.SYMLINK_REFUSED, "symbolic link")
+            plantedLink.deleteExisting()
+
+            // Symlink report file inside intermediateRoot pointing outside.
+            val symReport = inter.resolve("hop-01-forge-1.16.5-to-forge-1.18.2/sym-report.md")
+            Files.createSymbolicLink(symReport, outsideReport)
+            assertRejected(
+                writeMutated(
+                    "sec-symlink-report.json",
+                    baseReceipt.copy(
+                        hops = listOf(
+                            baseReceipt.hops[0].copy(
+                                reportPath = "../sec-inter/hop-01-forge-1.16.5-to-forge-1.18.2/sym-report.md",
+                                reportSha256 = MultiHopComposer.sha256File(outsideReport)
+                            ),
+                            baseReceipt.hops[1],
+                            baseReceipt.hops[2]
+                        )
+                    )
+                ),
+                MultiHopVerificationErrorCode.SYMLINK_REFUSED,
+                "symbolic link"
+            )
+            symReport.deleteExisting()
+            symlinkReceipt.deleteExisting()
+        }
+
+        // === Class 2: Empty / missing intermediate directories ===
+        val emptyInter = tempDir.resolve("empty-inter").createDirectories()
+        val missingInter = tempDir.resolve("missing-inter")
+        assertTrue(emptyInter.exists())
+        assertFalse(missingInter.exists())
+        val emptyHopOut = inter.resolve("hop-01-empty/project").createDirectories()
+        val fileAsHopOut = inter.resolve("hop-01-file-not-dir").apply { writeText("not a directory\n") }
+
+        // 2a. Missing intermediateRoot.
+        assertRejected(
+            writeMutated("sec-missing-inter.json", baseReceipt.copy(intermediateRoot = "../missing-inter")),
+            MultiHopVerificationErrorCode.MISSING_OR_EMPTY_DIRECTORY,
+            "intermediateRoot"
+        )
+
+        // 2b. Empty intermediateRoot.
+        assertRejected(
+            writeMutated("sec-empty-inter.json", baseReceipt.copy(intermediateRoot = "../empty-inter")),
+            MultiHopVerificationErrorCode.MISSING_OR_EMPTY_DIRECTORY,
+            "empty"
+        )
+
+        // 2c. Missing hop outputDir inside intermediateRoot.
+        assertRejected(
+            writeMutated(
+                "sec-missing-hop-dir.json",
+                baseReceipt.copy(
+                    hops = listOf(
+                        baseReceipt.hops[0].copy(outputDir = "../sec-inter/hop-01-missing/project"),
+                        baseReceipt.hops[1],
+                        baseReceipt.hops[2]
+                    )
+                )
+            ),
+            MultiHopVerificationErrorCode.MISSING_OR_EMPTY_DIRECTORY,
+            "hop[1].outputDir"
+        )
+
+        // 2d. Regular file where hop outputDir should be.
+        assertRejected(
+            writeMutated(
+                "sec-file-as-hop-dir.json",
+                baseReceipt.copy(
+                    hops = listOf(
+                        baseReceipt.hops[0].copy(outputDir = "../sec-inter/hop-01-file-not-dir"),
+                        baseReceipt.hops[1],
+                        baseReceipt.hops[2]
+                    )
+                )
+            ),
+            MultiHopVerificationErrorCode.MISSING_OR_EMPTY_DIRECTORY,
+            "hop[1].outputDir"
+        )
+
+        // 2e. Existing but empty hop outputDir (0 files).
+        assertTrue(emptyHopOut.exists())
+        assertRejected(
+            writeMutated(
+                "sec-empty-hop-dir.json",
+                baseReceipt.copy(
+                    hops = listOf(
+                        baseReceipt.hops[0].copy(outputDir = "../sec-inter/hop-01-empty/project"),
+                        baseReceipt.hops[1],
+                        baseReceipt.hops[2]
+                    )
+                )
+            ),
+            MultiHopVerificationErrorCode.MISSING_OR_EMPTY_DIRECTORY,
+            "empty"
+        )
+        fileAsHopOut.deleteExisting()
+
+        // === Class 3: Duplicate / forked hop indices ===
+        // 3a. Duplicate hopIndex [1, 1, 3].
+        assertRejected(
+            writeMutated(
+                "sec-dup-hop-idx.json",
+                baseReceipt.copy(
+                    hops = listOf(
+                        baseReceipt.hops[0],
+                        baseReceipt.hops[1].copy(hopIndex = 1),
+                        baseReceipt.hops[2]
+                    )
+                )
+            ),
+            MultiHopVerificationErrorCode.DUPLICATE_OR_FORKED_HOP,
+            "Duplicate or forked hopIndex 1"
+        )
+
+        // 3b. Forked extra hop appended with duplicate hopIndex [1, 2, 2, 3].
+        assertRejected(
+            writeMutated(
+                "sec-forked-extra-hop.json",
+                baseReceipt.copy(
+                    hops = listOf(
+                        baseReceipt.hops[0],
+                        baseReceipt.hops[1],
+                        baseReceipt.hops[1].copy(outputDir = "../sec-inter/hop-01-empty/project"),
+                        baseReceipt.hops[2]
+                    )
+                )
+            ),
+            MultiHopVerificationErrorCode.DUPLICATE_OR_FORKED_HOP,
+            "Duplicate or forked hopIndex 2"
+        )
+
+        // 3c. Swapped / out-of-order hopIndex [2, 1, 3].
+        assertRejected(
+            writeMutated(
+                "sec-swapped-hop-idx.json",
+                baseReceipt.copy(
+                    hops = listOf(
+                        baseReceipt.hops[0].copy(hopIndex = 2),
+                        baseReceipt.hops[1].copy(hopIndex = 1),
+                        baseReceipt.hops[2]
+                    )
+                )
+            ),
+            MultiHopVerificationErrorCode.DUPLICATE_OR_FORKED_HOP,
+            "Non-consecutive hopIndex"
+        )
+
+        // 3d. Gap in hopIndex [1, 2, 4].
+        assertRejected(
+            writeMutated(
+                "sec-gap-hop-idx.json",
+                baseReceipt.copy(
+                    hops = listOf(
+                        baseReceipt.hops[0],
+                        baseReceipt.hops[1],
+                        baseReceipt.hops[2].copy(hopIndex = 4)
+                    )
+                )
+            ),
+            MultiHopVerificationErrorCode.DUPLICATE_OR_FORKED_HOP,
+            "Non-consecutive hopIndex"
+        )
+
+        // 3e. Forked inputDir: Hop 3 reads Hop 1's outputDir (already consumed by Hop 2).
+        assertRejected(
+            writeMutated(
+                "sec-forked-input-dir.json",
+                baseReceipt.copy(
+                    hops = listOf(
+                        baseReceipt.hops[0],
+                        baseReceipt.hops[1],
+                        baseReceipt.hops[2].copy(inputDir = baseReceipt.hops[1].inputDir)
+                    )
+                )
+            ),
+            MultiHopVerificationErrorCode.DUPLICATE_OR_FORKED_HOP,
+            "reuses already-consumed inputDir"
+        )
+
+        // 3f. Forked inputDir: Hop 2 forks directly off sourceDir.
+        assertRejected(
+            writeMutated(
+                "sec-forked-source-dir.json",
+                baseReceipt.copy(
+                    hops = listOf(
+                        baseReceipt.hops[0],
+                        baseReceipt.hops[1].copy(inputDir = baseReceipt.sourceDir),
+                        baseReceipt.hops[2]
+                    )
+                )
+            ),
+            MultiHopVerificationErrorCode.DUPLICATE_OR_FORKED_HOP,
+            "reuses already-consumed inputDir"
+        )
+
+        // === Class 4: Out-of-order previousHopProvenanceSha256 ===
+        fun recomputeProv(hop: MultiHopRecord, prevProv: String): MultiHopRecord = hop.copy(
+            previousHopProvenanceSha256 = prevProv,
+            hopProvenanceSha256 = MultiHopComposer.computeHopProvenanceSha256(
+                hopIndex = hop.hopIndex,
+                edgeId = hop.edgeId,
+                from = hop.from,
+                to = hop.to,
+                producerSha256 = producerSha,
+                sdkLockSha256 = hop.sdkLockSha256,
+                rulePackRevisions = hop.rulePackRevisions,
+                inputInventorySha256 = hop.inputInventorySha256,
+                outputInventorySha256 = hop.outputInventorySha256,
+                previousHopProvenanceSha256 = prevProv
+            )
+        )
+
+        // 4a. Hop 1 forward-references Hop 2's provenance digest (with recomputed Hop 1 provenance).
+        assertRejected(
+            writeMutated(
+                "sec-prov-forward-hop1.json",
+                baseReceipt.copy(
+                    hops = listOf(
+                        recomputeProv(baseReceipt.hops[0], baseReceipt.hops[1].hopProvenanceSha256!!),
+                        baseReceipt.hops[1],
+                        baseReceipt.hops[2]
+                    )
+                )
+            ),
+            MultiHopVerificationErrorCode.PROVENANCE_CHAIN_INVALID,
+            "Broken provenance chain at hop 1"
+        )
+
+        // 4b. Hop 2 rewinds previousHopProvenanceSha256 back to sourceInventorySha256 (skipping Hop 1).
+        assertRejected(
+            writeMutated(
+                "sec-prov-rewind-hop2.json",
+                baseReceipt.copy(
+                    hops = listOf(
+                        baseReceipt.hops[0],
+                        recomputeProv(baseReceipt.hops[1], baseReceipt.sourceInventorySha256),
+                        baseReceipt.hops[2]
+                    )
+                )
+            ),
+            MultiHopVerificationErrorCode.PROVENANCE_CHAIN_INVALID,
+            "Broken provenance chain at hop 2"
+        )
+
+        // 4c. Hop 2 & Hop 3 swap their previousHopProvenanceSha256 values (even with recomputed hop digests).
+        assertRejected(
+            writeMutated(
+                "sec-prov-swapped-2-3.json",
+                baseReceipt.copy(
+                    hops = listOf(
+                        baseReceipt.hops[0],
+                        recomputeProv(baseReceipt.hops[1], baseReceipt.hops[2].previousHopProvenanceSha256!!),
+                        recomputeProv(baseReceipt.hops[2], baseReceipt.hops[1].previousHopProvenanceSha256!!)
+                    )
+                )
+            ),
+            MultiHopVerificationErrorCode.PROVENANCE_CHAIN_INVALID,
+            "Broken provenance chain at hop 2"
+        )
+
+        // 4d. Hop 3 skips Hop 2 by anchoring directly to Hop 1's provenance digest (recomputed).
+        assertRejected(
+            writeMutated(
+                "sec-prov-skip-hop2.json",
+                baseReceipt.copy(
+                    hops = listOf(
+                        baseReceipt.hops[0],
+                        baseReceipt.hops[1],
+                        recomputeProv(baseReceipt.hops[2], baseReceipt.hops[0].hopProvenanceSha256!!)
+                    )
+                )
+            ),
+            MultiHopVerificationErrorCode.PROVENANCE_CHAIN_INVALID,
+            "Broken provenance chain at hop 3"
+        )
+
+        // 4e. Self-referential previousHopProvenanceSha256 == hopProvenanceSha256 at Hop 2.
+        assertRejected(
+            writeMutated(
+                "sec-prov-self-ref.json",
+                baseReceipt.copy(
+                    hops = listOf(
+                        baseReceipt.hops[0],
+                        baseReceipt.hops[1].copy(previousHopProvenanceSha256 = baseReceipt.hops[1].hopProvenanceSha256),
+                        baseReceipt.hops[2]
+                    )
+                )
+            ),
+            MultiHopVerificationErrorCode.PROVENANCE_CHAIN_INVALID,
+            "Broken provenance chain at hop 2"
+        )
+
+        // Baseline valid receipt still passes cleanly at the end!
+        assertTrue(MultiHopComposer.verifyReceiptReport(outcome.receiptPath, producerSha).verified)
     }
 }
