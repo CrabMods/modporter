@@ -1,40 +1,55 @@
 # Forge 1.19.2 -> Forge 1.18.2 Backport Validation Summary
 
 > **Verification Tier**: **Linux Candidate Verified (pending final Windows Client Strict)**  
-> All runtime checks below were executed on Linux Dedicated Server (`forgeserveruserdev`, Boot #1 initial setup + world save + Boot #2 reopen persistence) with `verified-upstream-and-vanilla.v2` console and game log auditing against a clean vanilla Forge 1.18.2 (40.3.0) baseline control. Final Windows GPU Client Strict acceptance remains pending.
+> All server runtime checks below were executed on Linux Dedicated Server (`forgeserveruserdev`, Boot #1 initial setup + world save + Boot #2 reopen persistence) with `verified-upstream-and-vanilla.v2` console and game log auditing against a clean vanilla Forge 1.18.2 (40.3.0) baseline control. Optional `xvfb-run` + Mesa headless client runs are **early crash pre-checks only** and **NEVER substitute for Windows GPU Client Strict acceptance**, which remains pending.
 
 ## Route Specification
 
-- **Route ID**: `forge-1.19.2-to-forge-1.18.2` (component backend `backends/forge-1.19.2-to-forge-1.18.2`)
+- **Route ID**: `forge-1.19.2-to-forge-1.18.2` (component backend `backends/forge-1.19.2-to-forge-1.18.2`, component `order: 15`)
 - **Source SDK**: Forge `1.19.2-43.5.0` (official Mojang mappings, Java 17)
 - **Target SDK**: Forge `1.18.2-40.3.0` (official Mojang mappings, Java 17, ForgeGradle `6.0.54`, Gradle `8.8`)
-- **Producer**: `modporter-0.5.13-all.jar` (`c02811ff3e075bf8880f03a02d0202f494698099b849aa35d48d12af135f00e8`)
-- **Components Archive**: `modporter-0.5.13-components.zip` (`f80260f81810192443e43dac7801870a485b3d43fce896534d0d85093098ea3b`)
+- **Producer**: `modporter-0.5.13-all.jar` (`709b9622d158e45fd0d67a61caa0062f6d0c9219e47226b4906a019a51a2145b`)
+- **Components Archive**: `modporter-0.5.13-components.zip` (`536270e5656d5ee6763eeb5be8eeb3f057b30fa5a58502b5a2a0624c636193c7`)
 
 ## Automated Gate Summary
 
 - `python3 -B scripts/rules.py check`: **PASS**
 - `python3 -B scripts/check_components.py --base all`: **PASS**
-- `:backend-forge-1192-to-1182:test`: **17/17 PASS** (positive + negative contracts for every rule and explicit refusal)
-- `routes/forge1192to1182/class-renames.tsv` paired-SDK bytecode check: **188/188 PASS (`bad=0`)**
-- `backends/forge-1.19.2-to-forge-1.18.2/validation/smoke_runner.py`: **PASS**
+- `:backend-forge-1192-to-1182:test`: **18/18 PASS** (positive + negative contracts for every rule and explicit refusal)
+- `routes/forge1192to1182/class-renames.tsv` paired-SDK bytecode check: **192/192 PASS (`bad=0`)**
+- Cold self-bootstrapping smoke test (`validation/smoke_runner.py` with `--sdk-lock` omitted, matching `standalone_release_gate.py`): **PASS** (`sdkMode: "bootstrapped"`, `sdkLock: ac106e36667967717d8b9b20c3b0014491ab4c18b03bcf97e4a81a9af2695752`, `smoke1192-1.0.0.jar`)
 - Vanilla Forge 1.18.2 Dedicated Server Control (Boot #1 + Boot #2 + log audit): **PASS** (`0` blocking diagnostics)
 
-## Verified Real Open-Source Mod Matrix (Linux Candidate Verified)
+## Verified Real Open-Source Mod Matrix — 10/10 PASS (Linux Candidate Verified)
 
-| Mod | Direction | Upstream Ref | Port / Build | Server Boot #1/#2 & Log Audit | Reverse Round-Trip (`1.19.2` Build) | Candidate JAR SHA-256 |
+All 10 mods below passed `modporter port` (`0` errors, `0` skipped) -> Gradle `1.18.2` build -> Dedicated Server Boot #1 -> World Save -> Dedicated Server Boot #2 Reopen Persistence -> `verified-upstream-and-vanilla.v2` log audit with **`0` blocking diagnostics across all 20 server boots**:
+
+| # | Mod | Direction | Upstream Ref | Port / Build | Server Boot #1/#2 & Log Audit | Reverse Round-Trip (`1.19.2` Build) | Candidate JAR SHA-256 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | `ironchest` (`progwml6/ironchest`) | Native `1.19.2 -> 1.18.2` | `1.19` @ `5aefae4` (79 Java files, 28 changes) | PASS / PASS | PASS (`14` blocks, `14` BEs, `21` items, `0` blocking) | PASS | `9ee1d7cd9086a4df8122c2c70aaa8f040adbe6aedce3ce9b60c447f5fc782f89` |
+| 2 | `laserio` (`Direwolf20-MC/LaserIO`) | Native `1.19.2 -> 1.18.2` | `1.19.2` @ `ea93791` (158 changes; runtime dep `Patchouli-1.18.2-71.1` SHA-256 `80ae93e0...`) | PASS / PASS | PASS (`2` blocks, `2` BEs, `16` items, `0` blocking) | N/A | `f21f24808ab25e0530f74770a9233fd1b944bb53fa19da6eb31d77ffbf271115` |
+| 3 | `torchmaster` (`xalcon/TorchMaster`) | Native `1.19.2 -> 1.18.2` | `mc/1.19.2` @ `f21e231` (27 changes) | PASS / PASS | PASS (`4` blocks, `1` BE, `4` items, `0` blocking) | PASS | `bdc5f921e9d77771bbccc9e4e28e14a5e6b9bce03f37ca1da37b9c5c5e401466` |
+| 4 | `charginggadgets` (`Direwolf20-MC/ChargingGadgets`) | Native `1.19.2 -> 1.18.2` | `1.19.2-1.9.0` @ `3c472bd` (20 changes) | PASS / PASS | PASS (`1` block, `1` BE, `1` item, `0` blocking) | PASS | `c41ffbf12ee959bc984f09611e3f2e881bd4cd5225d853fb7c05bcebddc3889a` |
+| 5 | `eyesinthedarkness` (`gigaherz/EyesInTheDarkness`) | Native `1.19.2 -> 1.18.2` | `1.19.2` @ `5f0a612` (15 changes; custom mob entity + HUD overlay) | PASS / PASS | PASS (`1` entity, `1` item, `0` blocking) | PASS | `1206556f84ee7f6b75ecb6a369cc8c1d606791e7d152f3c3906fe66b135e5846` |
+| 6 | `configured` (`MrCrayfish/Configured`) | Native `1.19.2 -> 1.18.2` | `1.19.2` @ `e2e01c7` (157 changes; config GUI + tooltip delegate + network + world storage) | PASS / PASS | PASS (`configured` loaded, `0` blocking) | N/A | `69efef8339d3f6f2564cfd5b93c9b8906576f25e58ff72b225c47c7ef11bcee6` |
+| 7 | `catalogue` (`MrCrayfish/Catalogue`) | Native `1.19.2 -> 1.18.2` | `1.19.2` @ `6955722` (34 changes; mod list GUI + `ConfigGuiHandler` + `PathResourcePack` + `ItemParser`) | PASS / PASS | PASS (`catalogue` loaded, `0` blocking) | N/A | `efb7ca5aeb9aec39e4c295ce1dfc14ee6210e534f92d1cefddfb3b2ea1b82874` |
+| 8 | `elevatormod` (`VsnGamer/ElevatorMod`) | Round-trip `1.18.2 -> 1.19.2 -> 1.18.2` | `1.18.x` @ `c427d06` | PASS / PASS | PASS (`16` blocks, `16` BEs, `16` items, `0` blocking) | N/A | `54b4330695f735c99ede00d60c14f5fe7be2db8834d23f55cadc3d4c9c3aeea7` |
+| 9 | `ironchest` (`progwml6/ironchest`) | Round-trip `1.18.2 -> 1.19.2 -> 1.18.2` | `1.18` @ `842f134` | PASS / PASS | PASS (`14` blocks, `14` BEs, `21` items, `0` blocking) | N/A | `3cb1c1f787f7a5838010068332d6bf9e607c46aae2d4fe3a46e2736ff6960729` |
+| 10 | `infiniverse` (`Commoble/infiniverse`) | Round-trip `1.18.2 -> 1.19.2 -> 1.18.2` | `1.18.x` @ `279e627` (dynamic dimensions API) | PASS / PASS | PASS (`infiniverse` loaded, `0` blocking) | N/A | `430b798c1c457cafefb0c959397b1f8e41669f6cc027cf2df18e21d6d5c83677` |
+
+## Optional Linux Xvfb + Mesa Early Client Crash Pre-Check
+
+> **Strictly labeled**: **Linux Xvfb+Mesa Early Client Crash Pre-Check ONLY (NEVER substitutes for Windows GPU Client Strict)**.  
+> Executed via `backends/forge-1.19.2-to-forge-1.18.2/validation/xvfb_client_precheck.py` under `xvfb-run` + Mesa `llvmpipe` on the exact built candidate JARs above to verify client-side mod loading, `FMLClientSetupEvent`, entity/block-entity renderers, overlay/screen registration, and `minecraft:textures/atlas/blocks.png-atlas` stitching without fatal crashes or mod asset errors.
+
+| Mod | Candidate JAR SHA-256 | Atlas Stitch | Sound Stage | Mod Loaded Marker | Crash Reports / Blocking Diagnostics | Elapsed |
 | --- | --- | --- | --- | --- | --- | --- |
-| `ironchest` (`progwml6/ironchest`) | Native `1.19.2 -> 1.18.2` | `1.19` @ `5aefae4` (79 Java files) | PASS / PASS | PASS (`14` blocks, `14` BEs, `21` items, `0` blocking) | PASS | `ad2207295858736be64af016e96d25658628540b6d06cda5426dcd253e26993b` |
-| `laserio` (`Direwolf20-MC/LaserIO`) | Native `1.19.2 -> 1.18.2` | `1.19.2` @ `ea93791` (158 changes; runtime dep `Patchouli-1.18.2-71.1`) | PASS / PASS | PASS (`2` blocks, `2` BEs, `16` items, `0` blocking) | N/A | `fcfcc0cbbf9479ef116f8c73e994ae28540436b1b1cfda1c5fa11fc6217a4f67` |
-| `torchmaster` (`xalcon/TorchMaster`) | Native `1.19.2 -> 1.18.2` | `mc/1.19.2` @ `f21e231` | PASS / PASS | PASS (`4` blocks, `1` BE, `4` items, `0` blocking) | PASS | `491f4d6758741fe07fc741057c12ded356b45e098b11aed3d1359b0b5e23a8f2` |
-| `charginggadgets` (`Direwolf20-MC/ChargingGadgets`) | Native `1.19.2 -> 1.18.2` | `1.19.2-1.9.0` @ `3c472bd` | PASS / PASS | PASS (`1` block, `1` BE, `1` item, `0` blocking) | PASS | `b616541c8beaf98a72a0482fffbcc9b28a8e2c8c2261cfd70de1590156bbe51c` |
-| `eyesinthedarkness` (`gigaherz/EyesInTheDarkness`) | Native `1.19.2 -> 1.18.2` | `1.19.2` @ `5f0a612` (custom mob entity + HUD overlay) | PASS / PASS | PASS (`1` entity, `1` item, `0` blocking) | PASS | `39f5496dd128ebd1814d9de273c9aa843d58b400cc4a2b7601afeb41634be597` |
-| `elevatormod` (`VsnGamer/ElevatorMod`) | Round-trip `1.18.2 -> 1.19.2 -> 1.18.2` | `1.18.x` @ `c427d06` | PASS / PASS | PASS (`16` blocks, `16` BEs, `16` items, `0` blocking) | N/A | `b002790d25c658f00cabd30b5577c40d82edd805a67a64a83d4c8cdc828045a5` |
-| `ironchest` (`progwml6/ironchest`) | Round-trip `1.18.2 -> 1.19.2 -> 1.18.2` | `1.18` @ `842f134` | PASS / PASS | PASS (`14` blocks, `14` BEs, `21` items, `0` blocking) | N/A | `bdc34c76a53f78944078c4dc87940000b5cecd01e887fbd99bf5ef655f82aa00` |
+| `ironchest` | `9ee1d7cd9086a4df8122c2c70aaa8f040adbe6aedce3ce9b60c447f5fc782f89` | PASS | PASS | `ironchest: true` | `0` / `0` | `34.51s` |
+| `eyesinthedarkness` | `1206556f84ee7f6b75ecb6a369cc8c1d606791e7d152f3c3906fe66b135e5846` | PASS | PASS | `eyesinthedarkness: true` | `0` / `0` | `37.52s` |
 
-## Verified Fail-Closed Explicit Refusal Matrix (Native 1.19.2)
+## Verified Fail-Closed Explicit Refusal Matrix (12 Native 1.19.2 Mods)
 
-All 9 mods below were rejected cleanly with zero silent feature drops and zero false passes:
+All 12 native 1.19.2 mods below were rejected cleanly with zero silent feature drops and zero false passes:
 
 | Mod | Refusal Rule / Category | Root Cause |
 | --- | --- | --- |
@@ -47,9 +62,18 @@ All 9 mods below were rejected cleanly with zero silent feature drops and zero f
 | `gravestone` (`henkelmax/gravestone`, `outdated/1.19.2`) | `forge1192-1182.unsupported-119-feature` (`NON_LOSSLESS_FEATURE`) | 1.19 `ProfilePublicKey` chat-signing API |
 | `corpse` (`henkelmax/corpse`, `outdated/1.19.2`) | `forge1192-1182.registries.forge-registries-fields` + `unsupported-119-feature` | 1.19 `ENTITY_DATA_SERIALIZERS` wrapper mismatch + `ProfilePublicKey` |
 | `mininggadgets` (`Direwolf20-MC/MiningGadgets`, `mc/1.19.2`) | `forge1192-1182.gameplay.apis` (`NON_LOSSLESS_FEATURE`) | `VertexConsumer#putBulkData` 9-arg with non-false `readExistingColor` |
+| `theoneprobe` (`McJtyMods/TheOneProbe`, `1.19`) | `forge1192-1182.gameplay.apis` (`MISSING_TARGET_SDK`) | `ForgeConfigSpec.ConfigValue#getDefault()` introduced in Forge 1.19 (absent in 1.18.2 SDK) |
+| `buildinggadgets` (`Direwolf20-MC/BuildingGadgets`, `1.19.2`) | `client.baked-model` + `gameplay.apis` + `registries.register-event` + `missing-mappings` | `ChunkRenderTypeSet`, non-null `renderSingleBlock`, non-false `putBulkData`, unlowerable `RegisterEvent` / `MissingMappingsEvent` |
+| `lostcities` (`McJtyMods/LostCities`, `1.19`) | `forge1192-1182.biome-modifier-refusal` + `target-registry-availability` | Forge 1.19 `biome_modifier` JSON + 1.19 `minecraft:mangrove_*` blocks absent in 1.18.2 SDK |
+
+### Observed External-Build / Cross-Lane Edge Cases (Documented Honestly)
+
+- `prettypipes` (`Ellpeck/PrettyPipes`, `1.19` @ `c2b2204`): `modporter port` passed (`75` changes, `0` errors), including `RegisterEvent.RegisterHelper<T>` helper lowering and `ResourceKey#location()`; downstream Gradle 8 evaluation failed on legacy `task deobfJar` `baseName` property.
+- `easyvillagers` (`henkelmax/easy-villagers`, `outdated/1.19.2` @ `dba475f`): `modporter port` passed (`48` changes, `0` errors), including qualified `Main.this::onRegisterKeyBinds`; downstream Gradle evaluation failed because its build script fetches an external remote script (`mod-gradle-scripts/1.0.34/mod.gradle`) requiring `com.matthewprenger.cursegradle`.
+- `toolbelt` (`gigaherz/ToolBelt`, `1.18` @ `80960dc` round-trip `1.18.2 -> 1.19.2 -> 1.18.2`): both port directions and Gradle 1.18.2 build passed (`ToolBelt-1.18.2-1.18.9.jar`), but server startup hit `Missing License Information` caused by the previously reported multiline `[^\]]*` `mods.toml` bug in the upstream forward backend (`Forge1182ToForge1192GradleBuildPass.kt:1646`, outside this lane's scope).
 
 ## Implemented Generic Rules Summary
 
-- **Gradle / FML / AT / Resources**: Forge `1.18.2-40.3.0`, pinned ForgeGradle `6.0.54`, Gradle `8.8`, official mappings, `classifier` -> `archiveClassifier.set(...)`, config-time `task replaceResources` Gradle 8 adaptation, publishing plugin/block cleanup (`modrinth`, `curseforge`, `uploadArchives`), exact and range `mods.toml` retargeting (`[1.19.2]` / `[1.19.2,1.20)` -> `[1.18.2,1.19)`), Maven range inclusion validation, `pack.mcmeta` (`9/10` -> `8/9`), `biome_modifier` refusal, and SDK-driven target registry availability checks.
-- **Registries, Capabilities & Events**: `ForgeRegistries` / `ForgeRegistries.Keys` inverse renames, `ForgeCapabilities` -> `CapabilityItemHandler`/`CapabilityFluidHandler`/`CapabilityEnergy`, provable `RegisterEvent` (`@SubscribeEvent`, `addListener` -> `addGenericListener`, guarded single-key setup, `Registry.*_REGISTRY`, `CraftingHelper.register`) -> `RegistryEvent.Register<T>`, provable `MissingMappingsEvent` (for-each & `.forEach`) -> split `RegistryEvent.MissingMappings<T>`, `RegisterColorHandlersEvent`, `RegisterParticleProvidersEvent`, `RenderGuiOverlayEvent.Pre/Post` -> `RenderGameOverlayEvent.PreLayer/PostLayer` + `ForgeIngameGui.*_ELEMENT` (26 constants), `VillageSiegeEvent`/`LevelEvent`/`LivingEvent`/`PlayerEvent` accessors.
-- **Client Rendering & Gameplay APIs**: `Component` factories + `Component::literal -> TextComponent::new`, lossless `RandomSource -> java.util.Random`, `ModelData` -> `IModelData`/`ModelDataMap`/`EmptyModelData`, `IQuadTransformer` -> `QuadTransformer`, `BakedModel#getQuads` 5->4 arg + `MinecraftForgeClient.getRenderType()`, `ModelEvent`, `IClientItemExtensions` -> `IItemRenderProperties`/`RenderProperties`, `IClientFluidTypeExtensions` -> `Fluid#getAttributes()`, `RegisterKeyMappingsEvent` -> `FMLClientSetupEvent` + `ClientRegistry`, `RegisterClientTooltipComponentFactoriesEvent` -> `FMLClientSetupEvent` + `MinecraftForgeClient`, `RegisterGuiOverlaysEvent` -> `FMLClientSetupEvent` + `OverlayRegistry`, `DataProvider.saveStable` -> `DataProvider.save(Gson, ...)`, `BufferUploader.drawWithShader/draw(buf.end())` -> `buf.end(); BufferUploader.end(buf)` (with `EVALUATION_ORDER_UNSAFE` refusal on complex receivers), `SimpleChannel.MessageBuilder#consumerNetworkThread -> consumer`, `Slot#initialize` lossless check, `ItemInput` / `ItemParser` lowering, `NetworkHooks.openScreen -> openGui`, `Entity#sendSystemMessage`, `ICondition#test(IContext)`, and 188/188 SDK-verified 1:1 class renames.
+- **Gradle / FML / AT / Resources**: Forge `1.18.2-40.3.0`, pinned ForgeGradle `6.0.54`, Gradle `8.8`, official mappings, `classifier` -> `archiveClassifier.set(...)`, config-time `task replaceResources` Gradle 8 adaptation, publishing plugin/block/script cleanup (`modrinth`, `curseforge`, `uploadArchives`, `apply from: '*curseforge.gradle'/'*modrinth.gradle'`), exact and range `mods.toml` retargeting (`[1.19.2]` / `[1.19.2,1.20)` -> `[1.18.2,1.19)`), Maven range inclusion validation, `pack.mcmeta` (`9/10` -> `8/9`), `biome_modifier` refusal, and SDK-driven target registry availability checks.
+- **Registries, Capabilities & Events**: `ForgeRegistries` / `ForgeRegistries.Keys` inverse renames, `ForgeCapabilities` -> `CapabilityItemHandler`/`CapabilityFluidHandler`/`CapabilityEnergy`, provable `RegisterEvent` (`@SubscribeEvent`, `addListener` / `Owner.this::method` -> `addGenericListener`, guarded single-key & setup-only handlers, same-file `RegisterEvent.RegisterHelper<T>` -> `IForgeRegistry<T>` helper lowering, `ResourceKey#location()`, `Registry.*_REGISTRY`, `CraftingHelper.register`) -> `RegistryEvent.Register<T>`, `implements RecipeSerializer<T>` -> `extends ForgeRegistryEntry<RecipeSerializer<?>>`, provable `MissingMappingsEvent` (for-each & `.forEach`) -> split `RegistryEvent.MissingMappings<T>`, `RegisterColorHandlersEvent`, `RegisterParticleProvidersEvent`, `RenderGuiOverlayEvent.Pre/Post` -> `RenderGameOverlayEvent.PreLayer/PostLayer` (`getPoseStack -> getMatrixStack`, `getPartialTick -> getPartialTicks`, `VanillaGuiOverlay.<X>.type()/id()` -> `ForgeIngameGui.*_ELEMENT`, 26 constants), `ForgeGui.{leftHeight,rightHeight}` -> `ForgeIngameGui.{left_height,right_height}`, `ScreenEvent.Opening` -> `ScreenOpenEvent` (`getNewScreen`/`setNewScreen`/`getCurrentScreen`), `VillageSiegeEvent`/`LevelEvent`/`LivingEvent`/`PlayerEvent` accessors.
+- **Client Rendering & Gameplay APIs**: Post-order nested `Component` factories + `CommonComponents.EMPTY` -> `TextComponent.EMPTY` + `Component::literal -> TextComponent::new`, lossless `RandomSource -> java.util.Random`, `ConfigScreenHandler` -> `ConfigGuiHandler` (`ConfigGuiFactory`, `getGuiFactoryFor`), `PathPackResources` -> `PathResourcePack`, `LevelStorageSource#loadLevelSummaries(findLevelCandidates()).join()` -> `getLevelList()`, `LevelSummary#getIcon()` (`File` -> `.toPath()`), `FluidType.BUCKET_VOLUME` -> `FluidAttributes.BUCKET_VOLUME` (with explicit refusal for all other `FluidType` APIs), explicit `MISSING_TARGET_SDK` refusal for `ForgeConfigSpec.ConfigValue#getDefault()`, `ModelData` -> `IModelData`/`ModelDataMap`/`EmptyModelData`, `IQuadTransformer` -> `QuadTransformer`, `BakedModel#getQuads` 5->4 arg + `MinecraftForgeClient.getRenderType()`, `ModelEvent`, `IClientItemExtensions` -> `IItemRenderProperties`/`RenderProperties`, `IClientFluidTypeExtensions` -> `Fluid#getAttributes()`, `RegisterKeyMappingsEvent` -> `FMLClientSetupEvent` + `ClientRegistry`, `RegisterClientTooltipComponentFactoriesEvent` (direct + provable project-wide delegating handlers) -> `FMLClientSetupEvent` + `MinecraftForgeClient`, `RegisterGuiOverlaysEvent` -> `FMLClientSetupEvent` + `OverlayRegistry`, `DataProvider.saveStable` -> `DataProvider.save(Gson, ...)`, `BufferUploader.drawWithShader/draw(buf.end())` -> `buf.end(); BufferUploader.end(buf)` (with `EVALUATION_ORDER_UNSAFE` refusal on complex receivers), `SimpleChannel.MessageBuilder#consumerNetworkThread -> consumer`, `Slot#initialize` lossless check, `ItemInput` / `ItemParser` (`.item().value()` & `.item().get()`), `NetworkHooks.openScreen -> openGui`, `Entity#sendSystemMessage`, `ICondition#test(IContext)`, and **192/192 SDK-verified 1:1 class renames**.

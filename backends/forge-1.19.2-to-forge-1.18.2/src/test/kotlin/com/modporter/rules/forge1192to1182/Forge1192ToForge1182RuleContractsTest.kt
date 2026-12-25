@@ -695,6 +695,58 @@ class Forge1192ToForge1182RuleContractsTest {
         val gPass = Forge1192ToForge1182GradleBuildPass(Forge1192BackportSdkContext())
         val curseTaskStripped = gPass.rewriteBuildGradle("curseforge { project { id = '1' } }\ntasks.curseforge.dependsOn build\n")
         assertFalse("curseforge" in curseTaskStripped, curseTaskStripped)
+
+        // Positive: !event.getOverlay().id().equals(VanillaGuiOverlay.TITLE_TEXT.id()) -> event.getOverlay() != ForgeIngameGui.TITLE_TEXT_ELEMENT
+        val ovIdSrc = """
+            package test;
+            import net.minecraftforge.client.event.RenderGuiOverlayEvent;
+            import net.minecraftforge.client.gui.overlay.VanillaGuiOverlay;
+            public class OverlayIdCheck {
+                void render(RenderGuiOverlayEvent.Pre event) {
+                    if (!event.getOverlay().id().equals(VanillaGuiOverlay.TITLE_TEXT.id())) return;
+                }
+            }
+        """.trimIndent()
+        val ovIdOut = Forge1192ToForge1182TypedApiPass.rewriteUnit(file, parser.parse(ovIdSrc).result.orElseThrow(), Forge1192BackportSdkContext())
+        assertTrue(ovIdOut.refusals.isEmpty(), "Unexpected refusals: ${'$'}{ovIdOut.refusals}")
+        val ovIdUp = assertNotNull(ovIdOut.updatedSource)
+        assertTrue("event.getOverlay() != ForgeIngameGui.TITLE_TEXT_ELEMENT" in ovIdUp, ovIdUp)
+        assertFalse("VanillaGuiOverlay" in ovIdUp, ovIdUp)
+
+        // Positive + negative: delegating RegisterClientTooltipComponentFactoriesEvent helper
+        val delCallerSrc = """
+            package test;
+            import net.minecraftforge.client.event.RegisterClientTooltipComponentFactoriesEvent;
+            public class ClientHandler {
+                public static void onTip(RegisterClientTooltipComponentFactoriesEvent event) {
+                    TooltipScreen.registerTooltipFactory(event);
+                }
+            }
+        """.trimIndent()
+        val delCallerOut = Forge1192ToForge1182TypedApiPass.rewriteUnit(
+            file,
+            parser.parse(delCallerSrc).result.orElseThrow(),
+            Forge1192BackportSdkContext(),
+            projectAddListeners = setOf("ClientHandler" to "onTip"),
+            projectTooltipHandlers = setOf("onTip", "registerTooltipFactory"),
+            projectDelegatedTooltipMethods = setOf("registerTooltipFactory"),
+        )
+        assertTrue(delCallerOut.refusals.isEmpty(), "Unexpected refusals: ${'$'}{delCallerOut.refusals}")
+        val delCallerUp = assertNotNull(delCallerOut.updatedSource)
+        assertTrue("FMLClientSetupEvent event" in delCallerUp, delCallerUp)
+        assertTrue("TooltipScreen.registerTooltipFactory(event);" in delCallerUp, delCallerUp)
+
+        // Negative: unknown external tooltip delegate must be refused
+        val badDelOut = Forge1192ToForge1182TypedApiPass.rewriteUnit(
+            file,
+            parser.parse(delCallerSrc).result.orElseThrow(),
+            Forge1192BackportSdkContext(),
+            projectAddListeners = setOf("ClientHandler" to "onTip"),
+            projectTooltipHandlers = setOf("onTip"),
+            projectDelegatedTooltipMethods = emptySet(),
+        )
+        assertTrue(badDelOut.refusals.any { "NON_LOSSLESS_FEATURE" in it.reason })
+        assertNull(badDelOut.updatedSource)
     }
 
     @Test fun `overlay PreLayer, ForgeIngameGui elements, VillageSiegeEvent, consumerNetworkThread, and Slot initialize contracts`() {
@@ -818,5 +870,171 @@ class Forge1192ToForge1182RuleContractsTest {
         assertTrue("FMLClientSetupEvent event" in kmUpdated, kmUpdated)
         assertTrue("key = new Object();" in kmUpdated, kmUpdated)
         assertTrue("ClientRegistry.registerKeyBinding(key);" in kmUpdated, kmUpdated)
+    }
+
+    @Test fun `M4 client screens, CommonComponents, nested Components, LevelStorageSource, FluidType BUCKET_VOLUME, RecipeSerializer, RegisterHelper, and ConfigValue refusal`() {
+        val file = temp.resolve("Wave4Rules.java")
+        val okSrc = """
+            package test;
+            import static net.minecraftforge.fluids.FluidType.BUCKET_VOLUME;
+            import com.google.gson.JsonObject;
+            import com.mojang.brigadier.StringReader;
+            import java.nio.file.Path;
+            import java.util.List;
+            import net.minecraft.commands.arguments.item.ItemParser;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.core.Registry;
+            import net.minecraft.network.FriendlyByteBuf;
+            import net.minecraft.network.chat.CommonComponents;
+            import net.minecraft.network.chat.Component;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.crafting.RecipeSerializer;
+            import net.minecraft.world.level.storage.LevelStorageSource;
+            import net.minecraft.world.level.storage.LevelSummary;
+            import net.minecraftforge.client.ConfigScreenHandler;
+            import net.minecraftforge.client.event.RenderGuiOverlayEvent;
+            import net.minecraftforge.client.event.ScreenEvent;
+            import net.minecraftforge.eventbus.api.SubscribeEvent;
+            import net.minecraftforge.forgespi.language.IModInfo;
+            import net.minecraftforge.registries.ForgeRegistries;
+            import net.minecraftforge.registries.RegisterEvent;
+            import net.minecraftforge.resource.PathPackResources;
+            public class Wave4Rules implements RecipeSerializer<Object> {
+                Path iconPath;
+                int vol = BUCKET_VOLUME;
+                Component msg = Component.translatable("k", Component.literal("v"));
+                Component empty = CommonComponents.EMPTY;
+                Object cfgFactory(IModInfo info) {
+                    return ConfigScreenHandler.getScreenFactoryFor(info);
+                }
+                ConfigScreenHandler.ConfigScreenFactory mkFactory() {
+                    return new ConfigScreenHandler.ConfigScreenFactory((mc, s) -> s);
+                }
+                PathPackResources pack;
+                void worlds(LevelStorageSource src, LevelSummary sum) throws Exception {
+                    List<LevelSummary> list = src.loadLevelSummaries(src.findLevelCandidates()).join();
+                    this.iconPath = sum.getIcon();
+                }
+                void parseItem(String s) throws Exception {
+                    ItemParser.ItemResult result = ItemParser.parseForItem(HolderLookup.forRegistry(Registry.ITEM), new StringReader(s));
+                    Item i = result.item().get();
+                }
+                @SubscribeEvent
+                public void onOpen(ScreenEvent.Opening event) {
+                    if (event.getNewScreen() == null) event.setNewScreen(event.getCurrentScreen());
+                }
+                @SubscribeEvent
+                public void onHud(RenderGuiOverlayEvent.Pre event) {
+                    Object ps = event.getPoseStack();
+                }
+                @SubscribeEvent
+                public static void reg(RegisterEvent event) {
+                    event.register(ForgeRegistries.Keys.ITEMS, h -> {
+                        regHelper(h, "alpha");
+                    });
+                }
+                private static void regHelper(RegisterEvent.RegisterHelper<Item> helper, String name) {
+                    helper.register(new ResourceLocation("demo", name), new Item(new Item.Properties()));
+                }
+                @Override public Object fromJson(ResourceLocation id, JsonObject j) { return null; }
+                @Override public Object fromNetwork(ResourceLocation id, FriendlyByteBuf b) { return null; }
+                @Override public void toNetwork(FriendlyByteBuf b, Object r) {}
+            }
+        """.trimIndent()
+        val okOut = Forge1192ToForge1182TypedApiPass.rewriteUnit(file, parser.parse(okSrc).result.orElseThrow(), Forge1192BackportSdkContext())
+        assertTrue(okOut.refusals.isEmpty(), "Unexpected refusals: ${'$'}{okOut.refusals}")
+        val updated = assertNotNull(okOut.updatedSource)
+        assertTrue("import static net.minecraftforge.fluids.FluidAttributes.BUCKET_VOLUME;" in updated, updated)
+        assertTrue("extends ForgeRegistryEntry<RecipeSerializer<?>> implements RecipeSerializer<Object>" in updated, updated)
+        assertTrue("new TranslatableComponent(\"k\", new TextComponent(\"v\"))" in updated, updated)
+        assertTrue("Component empty = TextComponent.EMPTY;" in updated, updated)
+        assertTrue("ConfigGuiHandler.getGuiFactoryFor(info)" in updated, updated)
+        assertTrue("ConfigGuiHandler.ConfigGuiFactory" in updated, updated)
+        assertTrue("PathResourcePack pack;" in updated, updated)
+        assertTrue("src.getLevelList()" in updated, updated)
+        assertTrue("this.iconPath = sum.getIcon().toPath();" in updated, updated)
+        assertTrue("Item i = result.getItem();" in updated, updated)
+        assertTrue("ScreenOpenEvent event" in updated, updated)
+        assertTrue("event.getScreen() == null" in updated, updated)
+        assertTrue("event.setScreen(Minecraft.getInstance().screen)" in updated, updated)
+        assertTrue("event.getMatrixStack()" in updated, updated)
+        assertTrue("regHelper(event.getRegistry(), \"alpha\");" in updated, updated)
+        assertTrue("IForgeRegistry<Item> helper" in updated, updated)
+        assertTrue("helper.register((new Item(new Item.Properties())).setRegistryName(new ResourceLocation(\"demo\", name)))" in updated, updated)
+
+        // Negative: ForgeConfigSpec.ConfigValue#getDefault() must refuse with MISSING_TARGET_SDK
+        val badConfigSrc = """
+            package test;
+            import net.minecraftforge.common.ForgeConfigSpec;
+            public class BadConfig {
+                String read(ForgeConfigSpec.ConfigValue<String> cfg) {
+                    return cfg.getDefault();
+                }
+            }
+        """.trimIndent()
+        val badConfigOut = Forge1192ToForge1182TypedApiPass.rewriteUnit(file, parser.parse(badConfigSrc).result.orElseThrow(), Forge1192BackportSdkContext())
+        assertTrue(badConfigOut.refusals.any { "MISSING_TARGET_SDK" in it.reason && "getDefault" in it.reason }, "${'$'}{badConfigOut.refusals}")
+        assertNull(badConfigOut.updatedSource)
+
+        // Negative: non-BUCKET_VOLUME FluidType usage must still refuse
+        val badFluidSrc = """
+            package test;
+            import net.minecraftforge.fluids.FluidType;
+            public class BadFluid {
+                FluidType make() { return new FluidType(FluidType.Properties.create()); }
+            }
+        """.trimIndent()
+        val badFluidOut = Forge1192ToForge1182TypedApiPass.rewriteUnit(file, parser.parse(badFluidSrc).result.orElseThrow(), Forge1192BackportSdkContext())
+        assertTrue(badFluidOut.refusals.any { "NON_LOSSLESS_FEATURE" in it.reason && "FluidType" in it.reason }, "${'$'}{badFluidOut.refusals}")
+        assertNull(badFluidOut.updatedSource)
+
+        // Gradle: apply from curseforge.gradle / modrinth.gradle stripped cleanly
+        val gradlePass = Forge1192ToForge1182GradleBuildPass(Forge1192BackportSdkContext())
+        val gradleOut = gradlePass.rewriteBuildGradle("apply from: 'gradle/curseforge.gradle'\napply from: 'gradle/modrinth.gradle'\n")
+        assertFalse("curseforge.gradle" in gradleOut, gradleOut)
+        assertFalse("modrinth.gradle" in gradleOut, gradleOut)
+
+        // Qualified Owner.this::method addListener, guarded setup-only RegisterEvent, ResourceKey.location(), and ForgeGui.rightHeight
+        val extraSrc = """
+            package test;
+            import java.util.Map;
+            import net.minecraft.resources.ResourceKey;
+            import net.minecraft.world.item.Item;
+            import net.minecraftforge.client.event.RegisterKeyMappingsEvent;
+            import net.minecraftforge.client.gui.overlay.ForgeGui;
+            import net.minecraftforge.eventbus.api.IEventBus;
+            import net.minecraftforge.eventbus.api.SubscribeEvent;
+            import net.minecraftforge.registries.ForgeRegistries;
+            import net.minecraftforge.registries.RegisterEvent;
+            public class ExtraWave4 {
+                void init(IEventBus bus) {
+                    bus.addListener(ExtraWave4.this::onKeys);
+                    bus.addListener(this::onRecipes);
+                }
+                void onKeys(RegisterKeyMappingsEvent e) { e.register(null); }
+                void onRecipes(RegisterEvent e) {
+                    if (!e.getRegistryKey().equals(ForgeRegistries.Keys.RECIPE_SERIALIZERS)) return;
+                    System.out.println("hook");
+                }
+                @SubscribeEvent
+                public static void regLoc(RegisterEvent e) {
+                    e.register(ForgeRegistries.Keys.ITEMS, h -> {
+                        for (Map.Entry<ResourceKey<Item>, Item> b : java.util.List.<Map.Entry<ResourceKey<Item>, Item>>of()) {
+                            h.register(b.getKey().location(), b.getValue());
+                        }
+                    });
+                }
+                int hud(ForgeGui gui) { return gui.leftHeight + gui.rightHeight; }
+            }
+        """.trimIndent()
+        val extraOut = Forge1192ToForge1182TypedApiPass.rewriteUnit(file, parser.parse(extraSrc).result.orElseThrow(), Forge1192BackportSdkContext())
+        assertTrue(extraOut.refusals.isEmpty(), "Unexpected refusals: ${'$'}{extraOut.refusals}")
+        val extraUpdated = assertNotNull(extraOut.updatedSource)
+        assertTrue("void onKeys(FMLClientSetupEvent e)" in extraUpdated, extraUpdated)
+        assertTrue("bus.addGenericListener(RecipeSerializer.class, this::onRecipes)" in extraUpdated, extraUpdated)
+        assertTrue("void onRecipes(RegistryEvent.Register<RecipeSerializer<?>> e)" in extraUpdated, extraUpdated)
+        assertTrue("e.getRegistry().register(b.getValue().setRegistryName(b.getKey().location()))" in extraUpdated, extraUpdated)
+        assertTrue("gui.left_height + gui.right_height" in extraUpdated, extraUpdated)
     }
 }

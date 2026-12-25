@@ -182,7 +182,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--route", required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--result", type=Path, required=True)
-    parser.add_argument("--sdk-lock", type=Path, required=True)
+    parser.add_argument("--sdk-lock", type=Path, default=None)
+    parser.add_argument("--java-17", type=Path, default=None)
     parser.add_argument("--gradle-home", type=Path, default=None)
     args = parser.parse_args(argv)
 
@@ -192,18 +193,57 @@ def main(argv: list[str] | None = None) -> int:
     jar_path = args.jar.resolve(strict=True)
     producer_sha = _sha256(jar_path)
     repo_root = Path(__file__).resolve().parents[3]
-    sdk_lock = args.sdk_lock.resolve(strict=True)
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
+
+    cli_java = _resolve_java("MODPORTER_JAVA_21_HOME", "MODPORTER_GATE_JAVA_21_HOME", "JAVA_HOME", "MODPORTER_JAVA_17_HOME")
+    if args.java_17 is not None:
+        j17_cand = args.java_17.resolve(strict=True)
+        jdk17_java = j17_cand if j17_cand.is_file() else (j17_cand / "bin" / ("java.exe" if os.name == "nt" else "java")).resolve(strict=True)
+    else:
+        jdk17_java = Path(_resolve_java("MODPORTER_JAVA_17_HOME", "MODPORTER_GATE_JAVA_17_HOME", "JAVA_HOME_17_X64", "JAVA_HOME"))
+    jdk17_home = jdk17_java.parent.parent
+
+    if args.gradle_home is not None:
+        effective_gradle_home = args.gradle_home.resolve()
+        effective_gradle_home.mkdir(parents=True, exist_ok=True)
+    elif os.environ.get("GRADLE_USER_HOME", "").strip():
+        effective_gradle_home = Path(os.environ["GRADLE_USER_HOME"]).resolve()
+        effective_gradle_home.mkdir(parents=True, exist_ok=True)
+    else:
+        effective_gradle_home = (work / "gradle-home").resolve()
+        effective_gradle_home.mkdir(parents=True, exist_ok=True)
+
+    sdk_lock_raw = args.sdk_lock or (
+        Path(os.environ["MODPORTER_FORGE1182_BACKPORT_SDK_LOCK"])
+        if os.environ.get("MODPORTER_FORGE1182_BACKPORT_SDK_LOCK", "").strip()
+        else None
+    )
+    if sdk_lock_raw is not None:
+        sdk_lock = sdk_lock_raw.resolve(strict=True)
+        sdk_mode = "explicit"
+    else:
+        prep_script = repo_root / "scripts" / "prepare_forge1182_backport_sdk.py"
+        if not prep_script.is_file():
+            raise FileNotFoundError(f"Missing SDK bootstrap script: {prep_script}")
+        sdk_bootstrap = work / "sdk-bootstrap"
+        sdk_lock = work / "sdk" / "sdk-lock.json"
+        subprocess.run([
+            sys.executable, "-B", str(prep_script),
+            "--work", str(sdk_bootstrap),
+            "--output", str(sdk_lock),
+            "--java-17", str(jdk17_home),
+            "--gradle-home", str(effective_gradle_home),
+            "--repo", str(repo_root),
+        ], check=True)
+        sdk_lock = sdk_lock.resolve(strict=True)
+        sdk_mode = "bootstrapped"
+
     input_dir = work / "input-smoke"
     ported_dir = work / "ported"
     report_path = work / "report.md"
 
     _write_smoke_fixture(input_dir, repo_root)
-
-    cli_java = _resolve_java("MODPORTER_JAVA_21_HOME", "JAVA_HOME", "MODPORTER_JAVA_17_HOME")
-    jdk17_java = Path(_resolve_java("MODPORTER_JAVA_17_HOME", "MODPORTER_GATE_JAVA_17_HOME"))
-    jdk17_home = jdk17_java.parent.parent
 
     subprocess.run([
         cli_java, "-jar", str(jar_path), "port",
@@ -222,8 +262,7 @@ def main(argv: list[str] | None = None) -> int:
     env = os.environ.copy()
     env["JAVA_HOME"] = str(jdk17_home)
     env["PATH"] = f"{jdk17_home / 'bin'}{os.pathsep}{env.get('PATH', '')}"
-    if args.gradle_home is not None:
-        env["GRADLE_USER_HOME"] = str(args.gradle_home.resolve(strict=True))
+    env["GRADLE_USER_HOME"] = str(effective_gradle_home)
 
     subprocess.run([
         str(jdk17_java), "-cp", str(ported_dir / "gradle/wrapper/gradle-wrapper.jar"),
@@ -240,6 +279,7 @@ def main(argv: list[str] | None = None) -> int:
 
     result_payload = {
         "passed": True,
+        "sdkMode": sdk_mode,
         "sdkLock": _sha256(sdk_lock),
         "producer": producer_sha,
         "report": report_path.relative_to(work).as_posix(),

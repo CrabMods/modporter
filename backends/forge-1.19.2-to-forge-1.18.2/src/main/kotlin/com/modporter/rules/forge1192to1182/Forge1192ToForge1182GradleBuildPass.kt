@@ -291,6 +291,7 @@ internal class Forge1192ToForge1182GradleBuildPass(
         )
         text = text.replace(Regex("""(?m)^[ \t]*id\s*\(?\s*['"](?:org\.parchmentmc\.librarian\.forgegradle|com\.matthewprenger\.cursegradle|net\.darkhax\.curseforgegradle|com\.modrinth\.minotaur)['"]\s*\)?(?:\s+version\s+['"][^'"]+['"])?[^\r\n]*\r?\n?"""), "")
         text = text.replace(Regex("""(?m)^[ \t]*apply\s+plugin\s*:\s*['"](?:org\.parchmentmc\.librarian\.forgegradle|com\.matthewprenger\.cursegradle|net\.darkhax\.curseforgegradle|com\.modrinth\.minotaur|maven)['"][^\r\n]*\r?\n?"""), "")
+        text = text.replace(Regex("""(?m)^[ \t]*apply\s+from\s*:\s*['"][^'"\r\n]*(?:curseforge|modrinth)\.gradle['"][^\r\n]*\r?\n?"""), "")
         text = text.replace(Regex("""(?m)^[ \t]*classpath\s+['"](?:org\.parchmentmc:librarian|gradle\.plugin\.com\.matthewprenger|net\.darkhax\.curseforgegradle|com\.modrinth\.minotaur):[^'"]+['"][^\r\n]*\r?\n?"""), "")
         text = text.replace(Regex("""(?m)^[ \t]*classpath\s+[^\r\n]*\bgroup\s*:\s*['"](?:gradle\.plugin\.com\.matthewprenger|net\.darkhax\.curseforgegradle|com\.modrinth\.minotaur|org\.parchmentmc)['"][^\r\n]*\r?\n?"""), "")
         text = text.replace(Regex("""(?m)^[ \t]*jcenter\(\)[ \t]*\r?\n?"""), "")

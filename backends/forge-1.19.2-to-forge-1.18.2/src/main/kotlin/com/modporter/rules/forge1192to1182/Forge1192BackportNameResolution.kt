@@ -388,6 +388,10 @@ internal object Forge1192BackportNameResolution {
         "net.minecraftforge.client.model.BakedModelWrapper" to "net.minecraft.client.resources.model.BakedModel",
         "net.minecraftforge.client.model.IDynamicBakedModel" to "net.minecraft.client.resources.model.BakedModel",
         "net.minecraftforge.client.model.data.IDynamicBakedModel" to "net.minecraft.client.resources.model.BakedModel",
+        "net.minecraftforge.client.event.RenderGuiOverlayEvent.Pre" to "net.minecraftforge.client.event.RenderGuiOverlayEvent",
+        "net.minecraftforge.client.event.RenderGuiOverlayEvent.Post" to "net.minecraftforge.client.event.RenderGuiOverlayEvent",
+        "net.minecraftforge.client.event.RenderGameOverlayEvent.PreLayer" to "net.minecraftforge.client.event.RenderGameOverlayEvent",
+        "net.minecraftforge.client.event.RenderGameOverlayEvent.PostLayer" to "net.minecraftforge.client.event.RenderGameOverlayEvent",
     )
 
     fun isSubtypeOf(
@@ -403,7 +407,7 @@ internal object Forge1192BackportNameResolution {
         if (srcIdx != null && srcIdx.isSubtype(clean, ancestorFqn)) return true
         val dstIdx = sdkContext.targetIndex
         if (dstIdx != null && dstIdx.isSubtype(clean, ancestorFqn)) return true
-        var cur: String? = clean
+        var cur: String? = clean.replace('$', '.')
         while (cur != null) {
             cur = CANONICAL_SDK_PARENTS[cur]
             if (cur == ancDot || cur == ancestorFqn) return true

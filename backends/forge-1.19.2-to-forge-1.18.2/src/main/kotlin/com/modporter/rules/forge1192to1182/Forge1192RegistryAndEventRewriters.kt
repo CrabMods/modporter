@@ -238,6 +238,7 @@ internal object Forge1192RegistryAndEventRewriters {
         refusals: MutableList<RuleRefusal>,
     ) {
         rewriteRegisterEvents(file, cu, sdkContext, explicitImports, wildcardPackages, neededImports, removableImports, changes, refusals)
+        rewriteRecipeSerializerRegistryEntry(file, cu, explicitImports, wildcardPackages, neededImports, changes, refusals)
         rewriteMissingMappingsEvents(file, cu, explicitImports, wildcardPackages, neededImports, removableImports, changes, refusals)
         rewriteForgeRegistriesFields(file, cu, sdkContext, explicitImports, wildcardPackages, neededImports, changes, refusals)
         rewriteForgeCapabilities(file, cu, explicitImports, wildcardPackages, neededImports, removableImports, changes, refusals)
@@ -401,8 +402,34 @@ internal object Forge1192RegistryAndEventRewriters {
                 matchesTypeRef(p.typeAsString, REGISTER_EVENT_FQN, explicitImports, wildcardPackages)
             }
         }
+        val helperMethodSpecs = linkedMapOf<String, Pair<MethodDeclaration, Int>>()
+        val helperTypeNodes = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<ClassOrInterfaceType, Boolean>())
+        for (md in cu.findAll(MethodDeclaration::class.java)) {
+            if (md in methodsUsingRegisterEvent) continue
+            val helperIdx = md.parameters.indexOfFirst { p ->
+                matchesTypeRef(p.typeAsString.substringBefore('<'), "$REGISTER_EVENT_FQN\$RegisterHelper", explicitImports, wildcardPackages)
+            }
+            if (helperIdx >= 0) {
+                val p = md.parameters[helperIdx]
+                val pName = p.nameAsString
+                val body = md.body.orElse(null)
+                val refs = body?.findAll(NameExpr::class.java)?.filter { it.nameAsString == pName }.orEmpty()
+                val allDirectRegister = body != null && refs.isNotEmpty() && refs.all { ne ->
+                    val parentCall = ne.parentNode.orElse(null) as? MethodCallExpr
+                    parentCall != null && parentCall.scope.orElse(null) === ne &&
+                        parentCall.nameAsString == "register" && parentCall.arguments.size == 2
+                }
+                if (allDirectRegister) {
+                    helperMethodSpecs[md.nameAsString] = md to helperIdx
+                    for (t in p.findAll(ClassOrInterfaceType::class.java)) {
+                        helperTypeNodes += t
+                    }
+                }
+            }
+        }
         val otherRefs = cu.findAll(ClassOrInterfaceType::class.java).filter { cit ->
-            matchesTypeRef(cit.nameWithScope, REGISTER_EVENT_FQN, explicitImports, wildcardPackages) &&
+            cit !in helperTypeNodes &&
+                matchesTypeRef(cit.nameWithScope, REGISTER_EVENT_FQN, explicitImports, wildcardPackages) &&
                 cit.findAncestor(MethodDeclaration::class.java).orElse(null) !in methodsUsingRegisterEvent
         }
         if (methodsUsingRegisterEvent.isEmpty() || otherRefs.isNotEmpty()) {
@@ -412,6 +439,61 @@ internal object Forge1192RegistryAndEventRewriters {
                 "net.minecraftforge.registries.RegisterEvent: RegisterEvent without a provable @SubscribeEvent handler has no lossless 1.18.2 auto-lowering",
             )
             return
+        }
+
+        // Pre-verify helper methods that accept RegisterEvent.RegisterHelper<T>
+        val verifiedHelpers = linkedMapOf<String, Pair<MethodDeclaration, Int>>()
+        val loweredHelperReplacements = mutableListOf<() -> Unit>()
+        for ((hName, pair) in helperMethodSpecs) {
+            val (hMd, hIdx) = pair
+            val hParam = hMd.parameters[hIdx]
+            val hParamName = hParam.nameAsString
+            val hOwnerCls = hMd.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+            val hModIdExpr = hOwnerCls?.let { extractSubscriberModIdExpr(it) }
+            val hBody = hMd.body.orElse(null) ?: continue
+            val callsToRewrite = mutableListOf<Triple<MethodCallExpr, String, String>>()
+            var helperOk = true
+            for (ne in hBody.findAll(NameExpr::class.java).filter { it.nameAsString == hParamName }) {
+                val call = ne.parentNode.orElse(null) as? MethodCallExpr
+                if (call == null || call.scope.orElse(null) !== ne || call.nameAsString != "register" || call.arguments.size != 2) {
+                    helperOk = false
+                    break
+                }
+                val rlExpr = buildResourceLocationExpr(
+                    call.arguments[0], hModIdExpr, cu, explicitImports, wildcardPackages, sdkContext, neededImports,
+                )
+                if (rlExpr == null) {
+                    refusals += refusal(
+                        RULE_REGISTER_EVENT, file, call.arguments[0], CAT_AMBIGUOUS_TARGET,
+                        "Cannot prove ResourceLocation namespace for RegisterHelper key '${call.arguments[0]}'",
+                    )
+                    helperOk = false
+                    break
+                }
+                val valText = wrapForMemberCall(call.arguments[1])
+                callsToRewrite += Triple(call, rlExpr, valText)
+            }
+            if (!helperOk) continue
+            verifiedHelpers[hName] = pair
+            loweredHelperReplacements += {
+                val iForgeRegRef = targetTypeRef(cu, "net.minecraftforge.registries.IForgeRegistry", neededImports)
+                val oldType = hParam.type
+                val typeArgs = (oldType as? ClassOrInterfaceType)?.typeArguments?.orElse(null)
+                val newType = StaticJavaParser.parseClassOrInterfaceType(iForgeRegRef)
+                if (typeArgs != null) {
+                    newType.setTypeArguments(NodeList(typeArgs.map { it.clone() }))
+                }
+                val beforeDecl = hMd.declarationAsString
+                hParam.setType(newType)
+                for ((call, rlExpr, valText) in callsToRewrite) {
+                    call.setArguments(NodeList(StaticJavaParser.parseExpression<Expression>("$valText.setRegistryName($rlExpr)")))
+                }
+                changes += Change(
+                    file, lineOf(hMd),
+                    "Lower RegisterEvent.RegisterHelper parameter in helper '${hMd.nameAsString}' to $iForgeRegRef",
+                    beforeDecl, hMd.declarationAsString, Confidence.HIGH, RULE_REGISTER_EVENT,
+                )
+            }
         }
 
         var allLowered = true
@@ -477,28 +559,45 @@ internal object Forge1192RegistryAndEventRewriters {
                         return null
                     }
                     for (ls in lambdaStmts) {
-                        val lCall = (ls as? ExpressionStmt)?.expression as? MethodCallExpr
-                        if (lCall != null && lCall.nameAsString == "register" &&
-                            lCall.scope.map { it.toString() }.orElse("") == helperParam &&
-                            lCall.arguments.size == 2
-                        ) {
-                            val rlExpr = buildResourceLocationExpr(
-                                lCall.arguments[0], modIdExpr, cu, explicitImports, wildcardPackages, sdkContext, neededImports,
-                            )
-                            if (rlExpr == null) {
-                                refusals += refusal(
-                                    RULE_REGISTER_EVENT, file, lCall.arguments[0], CAT_AMBIGUOUS_TARGET,
-                                    "Cannot prove ResourceLocation namespace for RegisterEvent key '${lCall.arguments[0]}'",
+                        val clonedStmt = ls.clone()
+                        var stmtFailed = false
+                        for (innerCall in clonedStmt.findAll(MethodCallExpr::class.java).toList()) {
+                            if (innerCall.nameAsString == "register" &&
+                                innerCall.scope.map { it.toString() }.orElse("") == helperParam &&
+                                innerCall.arguments.size == 2
+                            ) {
+                                val rlExpr = buildResourceLocationExpr(
+                                    innerCall.arguments[0], modIdExpr, cu, explicitImports, wildcardPackages, sdkContext, neededImports,
                                 )
-                                return null
+                                if (rlExpr == null) {
+                                    refusals += refusal(
+                                        RULE_REGISTER_EVENT, file, innerCall.arguments[0], CAT_AMBIGUOUS_TARGET,
+                                        "Cannot prove ResourceLocation namespace for RegisterEvent key '${innerCall.arguments[0]}'",
+                                    )
+                                    stmtFailed = true
+                                    break
+                                }
+                                val valText = wrapForMemberCall(innerCall.arguments[1])
+                                innerCall.replace(StaticJavaParser.parseExpression<Expression>("$evName.getRegistry().register($valText.setRegistryName($rlExpr))"))
                             }
-                            val valText = wrapForMemberCall(lCall.arguments[1])
-                            outStmts += StaticJavaParser.parseStatement("$evName.getRegistry().register($valText.setRegistryName($rlExpr));")
-                            continue
                         }
-                        val refsHelper = ls.findAll(NameExpr::class.java).any { it.nameAsString == helperParam }
-                        if (!refsHelper) {
-                            outStmts += ls.clone()
+                        if (stmtFailed) return null
+
+                        for (ne in clonedStmt.findAll(NameExpr::class.java).toList()) {
+                            if (ne.nameAsString != helperParam) continue
+                            val parentCall = ne.parentNode.orElse(null) as? MethodCallExpr
+                            val helperSpec = parentCall?.let { verifiedHelpers[it.nameAsString] }
+                            if (parentCall != null && helperSpec != null) {
+                                val argIdx = parentCall.arguments.indexOfFirst { it === ne }
+                                if (argIdx == helperSpec.second) {
+                                    ne.replace(StaticJavaParser.parseExpression<Expression>("$evName.getRegistry()"))
+                                }
+                            }
+                        }
+
+                        val remainingRefs = clonedStmt.findAll(NameExpr::class.java).any { it.nameAsString == helperParam }
+                        if (!remainingRefs) {
+                            outStmts += clonedStmt
                             continue
                         }
                         refusals += refusal(
@@ -599,6 +698,16 @@ internal object Forge1192RegistryAndEventRewriters {
                 if (loweredBlocks.size == 1) {
                     for (s in pendingSetupStmts) loweredBlocks[0].stmts += s.clone()
                     pendingSetupStmts.clear()
+                } else if (loweredBlocks.isEmpty() && guardedKeyName != null) {
+                    val spec = STANDARD_1182_REGISTRY_KEYS[guardedKeyName]
+                    if (spec != null) {
+                        val combined = NodeList<Statement>()
+                        for (s in pendingSetupStmts) combined += s.clone()
+                        pendingSetupStmts.clear()
+                        loweredBlocks += LoweredBlock(guardedKeyName, spec, combined)
+                    } else {
+                        methodOk = false
+                    }
                 } else {
                     refusals += refusal(
                         RULE_REGISTER_EVENT, file, pendingSetupStmts.first(), CAT_NON_LOSSLESS_FEATURE,
@@ -667,7 +776,51 @@ internal object Forge1192RegistryAndEventRewriters {
         }
 
         if (allLowered) {
+            for (applyHelper in loweredHelperReplacements) applyHelper()
             removableImports += REGISTER_EVENT_FQN
+        }
+    }
+
+    private fun rewriteRecipeSerializerRegistryEntry(
+        file: Path,
+        cu: CompilationUnit,
+        explicitImports: Map<String, String>,
+        wildcardPackages: Set<String>,
+        neededImports: MutableSet<String>,
+        changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
+    ) {
+        val recipeSerFqn = "net.minecraft.world.item.crafting.RecipeSerializer"
+        val forgeEntryFqn = "net.minecraftforge.registries.ForgeRegistryEntry"
+        for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (cls.isInterface) continue
+            val implsRecipeSer = cls.implementedTypes.any {
+                matchesTypeRef(it.nameWithScope.substringBefore('<'), recipeSerFqn, explicitImports, wildcardPackages)
+            }
+            if (!implsRecipeSer) continue
+            val alreadyImplementsEntry = cls.methods.any { it.nameAsString == "getRegistryType" && it.parameters.isEmpty() }
+            if (alreadyImplementsEntry) continue
+            val alreadyExtendsEntry = cls.extendedTypes.any {
+                it.nameWithScope.substringBefore('<').substringAfterLast('.') == "ForgeRegistryEntry"
+            }
+            if (alreadyExtendsEntry) continue
+            if (cls.extendedTypes.isNotEmpty()) {
+                refusals += refusal(
+                    RULE_REGISTER_EVENT, file, cls, CAT_NON_LOSSLESS_FEATURE,
+                    "Class '${cls.nameAsString}' implements RecipeSerializer while already extending '${cls.extendedTypes[0]}'; Forge 1.18.2 RecipeSerializer requires IForgeRegistryEntry",
+                )
+                continue
+            }
+            val before = cls.nameAsString
+            val entryRef = targetTypeRef(cu, forgeEntryFqn, neededImports)
+            val serRef = targetTypeRef(cu, recipeSerFqn, neededImports)
+            cls.addExtendedType(StaticJavaParser.parseClassOrInterfaceType("$entryRef<$serRef<?>>"))
+            changes += Change(
+                file, lineOf(cls),
+                "Extend $entryRef<$serRef<?>> on RecipeSerializer implementation for Forge 1.18.2 IForgeRegistryEntry",
+                "class $before implements RecipeSerializer", "class $before extends $entryRef<$serRef<?>> implements RecipeSerializer",
+                Confidence.HIGH, RULE_REGISTER_EVENT,
+            )
         }
     }
 
@@ -772,7 +925,7 @@ internal object Forge1192RegistryAndEventRewriters {
                         ok = false
                         break
                     }
-                    val clonedStmt = stmt.clone() as ExpressionStmt
+                    val clonedStmt = stmt.clone()
                     val clonedFe = clonedStmt.expression as MethodCallExpr
                     val clonedSrc = clonedFe.scope.get() as MethodCallExpr
                     clonedSrc.setArguments(NodeList(clonedSrc.arguments.drop(1).map { it.clone() }))
@@ -974,6 +1127,58 @@ internal object Forge1192RegistryAndEventRewriters {
             val mName = mc.nameAsString
             val scope = mc.scope.orElse(null) ?: continue
 
+            // event.getOverlay().id().equals(VanillaGuiOverlay.<X>.id()) or symmetric -> event.getOverlay() == ForgeIngameGui.<Y>
+            if (mName == "equals" && mc.arguments.size == 1) {
+                fun extractOverlayExpr(e: Expression): Expression? {
+                    val idCall = e as? MethodCallExpr ?: return null
+                    if (idCall.nameAsString != "id" || idCall.arguments.isNotEmpty()) return null
+                    val ovCall = idCall.scope.orElse(null) as? MethodCallExpr ?: return null
+                    if (ovCall.nameAsString != "getOverlay" || ovCall.arguments.isNotEmpty()) return null
+                    return ovCall
+                }
+                fun extractVgoIdKey(e: Expression): String? {
+                    val idCall = e as? MethodCallExpr ?: return null
+                    if (idCall.nameAsString != "id" || idCall.arguments.isNotEmpty()) return null
+                    val fa = idCall.scope.orElse(null) as? FieldAccessExpr ?: return null
+                    val outer = fa.scope.toString()
+                    val isVgo = outer == VANILLA_GUI_OVERLAY_FQN ||
+                        (outer == "VanillaGuiOverlay" &&
+                            (explicitImports["VanillaGuiOverlay"] == VANILLA_GUI_OVERLAY_FQN ||
+                                "net.minecraftforge.client.gui.overlay" in wildcardPackages))
+                    return if (isVgo) fa.nameAsString else null
+                }
+                val ovLeft = extractOverlayExpr(scope)
+                val vgoRight = extractVgoIdKey(mc.arguments[0])
+                val ovRight = extractOverlayExpr(mc.arguments[0])
+                val vgoLeft = extractVgoIdKey(scope)
+                val ovExpr = if (ovLeft != null && vgoRight != null) ovLeft else if (ovRight != null && vgoLeft != null) ovRight else null
+                val vgoKey = if (ovLeft != null && vgoRight != null) vgoRight else if (ovRight != null && vgoLeft != null) vgoLeft else null
+                if (ovExpr != null && vgoKey != null) {
+                    val mapped = OVERLAY_TO_INGAME_ELEMENT[vgoKey]
+                    if (mapped != null) {
+                        val figRef = targetTypeRef(cu, FORGE_INGAME_GUI_FQN, neededImports)
+                        val parentUnary = mc.parentNode.orElse(null) as? UnaryExpr
+                        if (parentUnary != null && parentUnary.operator == UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
+                            val before = parentUnary.toString()
+                            val rep = StaticJavaParser.parseExpression<Expression>("$ovExpr != $figRef.$mapped")
+                            parentUnary.replace(rep)
+                            rewroteOverlay = true
+                            changes += Change(file, lineOf(rep), "Rewrite !getOverlay().id().equals(VanillaGuiOverlay.$vgoKey.id()) to $ovExpr != $figRef.$mapped", before, rep.toString(), Confidence.HIGH, RULE_EVENT_ACCESSORS)
+                        } else {
+                            val before = mc.toString()
+                            val rep = StaticJavaParser.parseExpression<Expression>("$ovExpr == $figRef.$mapped")
+                            mc.replace(rep)
+                            rewroteOverlay = true
+                            changes += Change(file, lineOf(rep), "Rewrite getOverlay().id().equals(VanillaGuiOverlay.$vgoKey.id()) to $ovExpr == $figRef.$mapped", before, rep.toString(), Confidence.HIGH, RULE_EVENT_ACCESSORS)
+                        }
+                    } else {
+                        failedOverlay = true
+                        refusals += refusal(RULE_EVENT_ACCESSORS, file, mc, CAT_NON_LOSSLESS_FEATURE, "VanillaGuiOverlay.$vgoKey has no exact 1.18.2 ForgeIngameGui element mapping")
+                    }
+                    continue
+                }
+            }
+
             // VanillaGuiOverlay.<X>.type() -> ForgeIngameGui.<Y>_ELEMENT (matches RenderGameOverlayEvent.PreLayer/PostLayer#getOverlay())
             if (mName == "type" && mc.arguments.isEmpty() && scope is FieldAccessExpr) {
                 val outerStr = scope.scope.toString()
@@ -999,11 +1204,42 @@ internal object Forge1192RegistryAndEventRewriters {
                 }
             }
 
+            if (mName == "setNewScreen" && mc.arguments.size == 1) {
+                val scopeFqn = resolveExprTypeFqn(scope, cu, explicitImports, wildcardPackages, sdkContext)
+                val norm = scopeFqn?.replace('$', '.')
+                if (norm == "net.minecraftforge.client.event.ScreenEvent.Opening" ||
+                    norm == "net.minecraftforge.client.event.ScreenOpenEvent"
+                ) {
+                    val before = mc.toString()
+                    mc.setName("setScreen")
+                    changes += Change(
+                        file, lineOf(mc),
+                        "Rewrite ScreenEvent.Opening#setNewScreen(...) to ScreenOpenEvent#setScreen(...)",
+                        before, mc.toString(), Confidence.HIGH, RULE_EVENT_ACCESSORS,
+                    )
+                    continue
+                }
+            }
+
             if (mc.arguments.isNotEmpty()) continue
-            if (mName !in setOf("getEntity", "getLevel", "getNewTarget", "getPartialTick")) continue
+            if (mName !in setOf("getEntity", "getLevel", "getNewTarget", "getPartialTick", "getPoseStack", "getNewScreen", "getCurrentScreen")) continue
 
             val scopeFqn = resolveExprTypeFqn(scope, cu, explicitImports, wildcardPackages, sdkContext) ?: continue
             val mappedFqn = sdkContext.mappings.mapClassName(scopeFqn, targetIndex, dotInner = true)
+            val normScope = scopeFqn.replace('$', '.')
+
+            if (mName == "getCurrentScreen" && (normScope == "net.minecraftforge.client.event.ScreenEvent.Opening" || normScope == "net.minecraftforge.client.event.ScreenOpenEvent")) {
+                val before = mc.toString()
+                val mcRef = targetTypeRef(cu, "net.minecraft.client.Minecraft", neededImports)
+                val rep = StaticJavaParser.parseExpression<Expression>("$mcRef.getInstance().screen")
+                mc.replace(rep)
+                changes += Change(
+                    file, lineOf(rep),
+                    "Rewrite ScreenEvent.Opening#getCurrentScreen() to $mcRef.getInstance().screen",
+                    before, rep.toString(), Confidence.HIGH, RULE_EVENT_ACCESSORS,
+                )
+                continue
+            }
 
             val newName = when (mName) {
                 "getEntity" -> when {
@@ -1038,6 +1274,14 @@ internal object Forge1192RegistryAndEventRewriters {
                     isSubtypeOf(mappedFqn, "net.minecraftforge.client.event.RenderGameOverlayEvent", sdkContext) ||
                     isSubtypeOf(mappedFqn, "net.minecraftforge.client.event.DrawSelectionEvent", sdkContext)
                 ) "getPartialTicks" else null
+                "getPoseStack" -> if (
+                    isSubtypeOf(scopeFqn, "net.minecraftforge.client.event.RenderGuiOverlayEvent", sdkContext) ||
+                    isSubtypeOf(mappedFqn, "net.minecraftforge.client.event.RenderGameOverlayEvent", sdkContext)
+                ) "getMatrixStack" else null
+                "getNewScreen" -> if (
+                    normScope == "net.minecraftforge.client.event.ScreenEvent.Opening" ||
+                    normScope == "net.minecraftforge.client.event.ScreenOpenEvent"
+                ) "getScreen" else null
                 else -> null
             }
             if (newName != null) {
@@ -1055,17 +1299,30 @@ internal object Forge1192RegistryAndEventRewriters {
             removableImports += VANILLA_GUI_OVERLAY_FQN
         }
 
-        // TickEvent.LevelTickEvent.level -> .world
+        // TickEvent.LevelTickEvent.level -> .world and ForgeGui.{leftHeight,rightHeight} -> ForgeIngameGui.{left_height,right_height}
         for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
-            if (fa.nameAsString != "level") continue
-            val scFqn = resolveExprTypeFqn(fa.scope, cu, explicitImports, wildcardPackages, sdkContext) ?: continue
-            val norm = scFqn.replace('$', '.')
-            if (norm == "net.minecraftforge.event.TickEvent.LevelTickEvent" ||
-                norm == "net.minecraftforge.event.TickEvent.WorldTickEvent"
-            ) {
-                val before = fa.toString()
-                fa.setName("world")
-                changes += Change(file, lineOf(fa), "Rewrite TickEvent.LevelTickEvent.level to .world", before, fa.toString(), Confidence.HIGH, RULE_EVENT_ACCESSORS)
+            val fName = fa.nameAsString
+            if (fName == "level") {
+                val scFqn = resolveExprTypeFqn(fa.scope, cu, explicitImports, wildcardPackages, sdkContext) ?: continue
+                val norm = scFqn.replace('$', '.')
+                if (norm == "net.minecraftforge.event.TickEvent.LevelTickEvent" ||
+                    norm == "net.minecraftforge.event.TickEvent.WorldTickEvent"
+                ) {
+                    val before = fa.toString()
+                    fa.setName("world")
+                    changes += Change(file, lineOf(fa), "Rewrite TickEvent.LevelTickEvent.level to .world", before, fa.toString(), Confidence.HIGH, RULE_EVENT_ACCESSORS)
+                }
+            } else if (fName == "leftHeight" || fName == "rightHeight") {
+                val scFqn = resolveExprTypeFqn(fa.scope, cu, explicitImports, wildcardPackages, sdkContext) ?: continue
+                val norm = scFqn.replace('$', '.')
+                if (norm == "net.minecraftforge.client.gui.overlay.ForgeGui" ||
+                    norm == "net.minecraftforge.client.gui.ForgeIngameGui"
+                ) {
+                    val before = fa.toString()
+                    val mapped = if (fName == "leftHeight") "left_height" else "right_height"
+                    fa.setName(mapped)
+                    changes += Change(file, lineOf(fa), "Rewrite ForgeGui.$fName to ForgeIngameGui.$mapped", before, fa.toString(), Confidence.HIGH, RULE_EVENT_ACCESSORS)
+                }
             }
         }
     }
@@ -1145,7 +1402,7 @@ internal object Forge1192RegistryAndEventRewriters {
         return cu.findAll(MethodCallExpr::class.java).filter { call ->
             call.nameAsString == "addListener" && call.arguments.any { arg ->
                 arg is MethodReferenceExpr && arg.identifier == targetName &&
-                    (arg.scope.toString() == "this" || arg.scope.toString() == ownerName)
+                    (arg.scope.toString() == "this" || arg.scope.toString() == ownerName || arg.scope.toString() == "$ownerName.this")
             }
         }
     }
@@ -1182,7 +1439,13 @@ internal object Forge1192RegistryAndEventRewriters {
         }
         val argType = resolveExprTypeFqn(keyArg, cu, explicitImports, wildcardPackages, sdkContext)
         if (argType == RESOURCE_LOCATION_FQN ||
-            (keyArg is ObjectCreationExpr && keyArg.type.nameAsString == "ResourceLocation")
+            (keyArg is ObjectCreationExpr && keyArg.type.nameAsString == "ResourceLocation") ||
+            (keyArg is MethodCallExpr && keyArg.arguments.isEmpty() && keyArg.nameAsString == "getRegistryName") ||
+            (keyArg is MethodCallExpr && keyArg.arguments.isEmpty() && keyArg.nameAsString == "location" &&
+                (keyArg.scope.map { sc ->
+                    (sc is MethodCallExpr && sc.nameAsString == "getKey" && sc.arguments.isEmpty()) ||
+                        resolveExprTypeFqn(sc, cu, explicitImports, wildcardPackages, sdkContext) == "net.minecraft.resources.ResourceKey"
+                }.orElse(false)))
         ) {
             return keyArg.toString()
         }

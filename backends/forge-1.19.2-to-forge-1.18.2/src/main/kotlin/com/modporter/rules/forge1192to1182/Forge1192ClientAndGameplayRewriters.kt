@@ -6,6 +6,7 @@ import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
@@ -96,6 +97,8 @@ internal object Forge1192ClientAndGameplayRewriters {
         changes: MutableList<Change>,
         refusals: MutableList<RuleRefusal>,
         projectAddListeners: Set<Pair<String, String>> = emptySet(),
+        projectTooltipHandlers: Set<String> = emptySet(),
+        projectDelegatedTooltipMethods: Set<String> = emptySet(),
     ) {
         rewriteModelData(file, cu, sdkContext, explicitImports, wildcardPackages, neededImports, removableImports, changes)
         rewriteQuadTransformer(file, cu, sdkContext, explicitImports, wildcardPackages, neededImports, removableImports, changes, refusals)
@@ -104,7 +107,7 @@ internal object Forge1192ClientAndGameplayRewriters {
         rewriteItemExtensions(file, cu, sdkContext, explicitImports, wildcardPackages, neededImports, changes)
         rewriteFluidClientExtensions(file, cu, explicitImports, wildcardPackages, removableImports, changes, refusals)
         rewriteKeyMappings(file, cu, explicitImports, wildcardPackages, neededImports, removableImports, changes, refusals, projectAddListeners)
-        rewriteTooltipFactories(file, cu, explicitImports, wildcardPackages, neededImports, removableImports, changes, refusals, projectAddListeners)
+        rewriteTooltipFactories(file, cu, explicitImports, wildcardPackages, neededImports, removableImports, changes, refusals, projectAddListeners, projectTooltipHandlers, projectDelegatedTooltipMethods)
         rewriteGuiOverlays(file, cu, explicitImports, wildcardPackages, neededImports, removableImports, changes, refusals, projectAddListeners)
         rewriteGameplayApis(file, cu, sdkContext, explicitImports, wildcardPackages, neededImports, removableImports, changes, refusals)
     }
@@ -528,7 +531,7 @@ internal object Forge1192ClientAndGameplayRewriters {
                     cu.findAll(MethodCallExpr::class.java).any { call ->
                         call.nameAsString == "addListener" && call.arguments.any { arg ->
                             arg is MethodReferenceExpr && arg.identifier == md.nameAsString &&
-                                (arg.scope.toString() == "this" || arg.scope.toString() == ownerName)
+                                (arg.scope.toString() == "this" || arg.scope.toString() == ownerName || arg.scope.toString() == "$ownerName.this")
                         }
                     }
                 )
@@ -587,6 +590,8 @@ internal object Forge1192ClientAndGameplayRewriters {
         changes: MutableList<Change>,
         refusals: MutableList<RuleRefusal>,
         projectAddListeners: Set<Pair<String, String>>,
+        projectTooltipHandlers: Set<String>,
+        projectDelegatedTooltipMethods: Set<String>,
     ) {
         val hasTip = explicitImports["RegisterClientTooltipComponentFactoriesEvent"] == REGISTER_TOOLTIP_FACTORIES_FQN ||
             ("net.minecraftforge.client.event" in wildcardPackages &&
@@ -608,10 +613,11 @@ internal object Forge1192ClientAndGameplayRewriters {
             val ownerName = md.findAncestor(ClassOrInterfaceDeclaration::class.java).map { it.nameAsString }.orElse(null)
             val hasAddListener = !hasSub && (
                 (ownerName != null && (ownerName to md.nameAsString) in projectAddListeners) ||
+                    md.nameAsString in projectDelegatedTooltipMethods ||
                     cu.findAll(MethodCallExpr::class.java).any { call ->
                         call.nameAsString == "addListener" && call.arguments.any { arg ->
                             arg is MethodReferenceExpr && arg.identifier == md.nameAsString &&
-                                (arg.scope.toString() == "this" || arg.scope.toString() == ownerName)
+                                (arg.scope.toString() == "this" || arg.scope.toString() == ownerName || arg.scope.toString() == "$ownerName.this")
                         }
                     }
                 )
@@ -624,6 +630,7 @@ internal object Forge1192ClientAndGameplayRewriters {
             val evName = md.parameters[0].nameAsString
             val mfcRef = targetTypeRef(cu, MINECRAFT_FORGE_CLIENT_FQN, neededImports)
             val loweredStmts = mutableListOf<String>()
+            val delegateStmts = mutableListOf<String>()
             var ok = true
             var sawRegister = false
             for (stmt in body.statements) {
@@ -635,24 +642,41 @@ internal object Forge1192ClientAndGameplayRewriters {
                     sawRegister = true
                     continue
                 }
+                if (call != null && call.arguments.size == 1 && call.arguments[0].toString() == evName &&
+                    call.nameAsString in projectTooltipHandlers
+                ) {
+                    delegateStmts += stmt.toString().trim()
+                    continue
+                }
                 val referencesEvent = stmt.findAll(NameExpr::class.java).any { it.nameAsString == evName }
                 if (!referencesEvent) {
                     loweredStmts += "    ${stmt.toString().trim()}"
                     continue
                 }
-                refusals += refusal(RULE_TOOLTIP_FACTORIES, file, stmt, CAT_NON_LOSSLESS_FEATURE, "RegisterClientTooltipComponentFactoriesEvent statement '${stmt.toString().trim()}' is not a direct $evName.register(cls, factory) call")
+                refusals += refusal(RULE_TOOLTIP_FACTORIES, file, stmt, CAT_NON_LOSSLESS_FEATURE, "RegisterClientTooltipComponentFactoriesEvent statement '${stmt.toString().trim()}' is not a direct $evName.register(cls, factory) or provable handler delegate")
                 ok = false
                 break
             }
-            if (!ok || !sawRegister) {
+            if (!ok || (!sawRegister && delegateStmts.isEmpty())) {
                 allOk = false
                 continue
             }
             val setupRef = targetTypeRef(cu, FML_CLIENT_SETUP_FQN, neededImports)
             val before = md.declarationAsString
             md.parameters[0].setType(StaticJavaParser.parseType(setupRef))
-            val innerStmts = loweredStmts.joinToString("\n")
-            md.setBody(StaticJavaParser.parseBlock("{\n    $evName.enqueueWork(() -> {\n$innerStmts\n    });\n}"))
+            val newBody = buildString {
+                append("{\n")
+                for (d in delegateStmts) append("    $d\n")
+                if (sawRegister) {
+                    append("    $evName.enqueueWork(() -> {\n")
+                    for (s in loweredStmts) append("$s\n")
+                    append("    });\n")
+                } else {
+                    for (s in loweredStmts) append("$s\n")
+                }
+                append("}")
+            }
+            md.setBody(StaticJavaParser.parseBlock(newBody))
             changes += Change(file, lineOf(md), "Lower RegisterClientTooltipComponentFactoriesEvent to $setupRef + $mfcRef.registerTooltipComponentFactory", before, md.declarationAsString, Confidence.HIGH, RULE_TOOLTIP_FACTORIES)
         }
         if (allOk) {
@@ -710,7 +734,7 @@ internal object Forge1192ClientAndGameplayRewriters {
                     cu.findAll(MethodCallExpr::class.java).any { call ->
                         call.nameAsString == "addListener" && call.arguments.any { arg ->
                             arg is MethodReferenceExpr && arg.identifier == md.nameAsString &&
-                                (arg.scope.toString() == "this" || arg.scope.toString() == ownerName)
+                                (arg.scope.toString() == "this" || arg.scope.toString() == ownerName || arg.scope.toString() == "$ownerName.this")
                         }
                     }
                 )
@@ -849,9 +873,122 @@ internal object Forge1192ClientAndGameplayRewriters {
         changes: MutableList<Change>,
         refusals: MutableList<RuleRefusal>,
     ) {
+        // FluidType.BUCKET_VOLUME -> FluidAttributes.BUCKET_VOLUME (1:1 constant 1000 in both Forge 1.19.2 and 1.18.2)
+        val fluidTypeFqn = "net.minecraftforge.fluids.FluidType"
+        val fluidAttrsFqn = "net.minecraftforge.fluids.FluidAttributes"
+        for (imp in cu.imports.toList()) {
+            if (imp.isStatic && !imp.isAsterisk && imp.nameAsString == "$fluidTypeFqn.BUCKET_VOLUME") {
+                val before = imp.toString().trim()
+                imp.setName("$fluidAttrsFqn.BUCKET_VOLUME")
+                changes += Change(file, lineOf(imp), "Rewrite static import FluidType.BUCKET_VOLUME to FluidAttributes.BUCKET_VOLUME", before, imp.toString().trim(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+            }
+        }
+        var rewroteFluidBucketConst = false
+        for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+            if (fa.nameAsString != "BUCKET_VOLUME") continue
+            val scStr = fa.scope.toString()
+            val isFt = scStr == fluidTypeFqn ||
+                (scStr == "FluidType" &&
+                    (explicitImports["FluidType"] == fluidTypeFqn || "net.minecraftforge.fluids" in wildcardPackages) &&
+                    !isTypeShadowed(fa, "FluidType"))
+            if (!isFt) continue
+            val before = fa.toString()
+            val faRef = targetTypeRef(cu, fluidAttrsFqn, neededImports)
+            fa.setScope(StaticJavaParser.parseExpression(faRef))
+            rewroteFluidBucketConst = true
+            changes += Change(file, lineOf(fa), "Rewrite FluidType.BUCKET_VOLUME to $faRef.BUCKET_VOLUME", before, fa.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+        }
+        if (rewroteFluidBucketConst &&
+            cu.findAll(NameExpr::class.java).none { it.nameAsString == "FluidType" } &&
+            cu.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == "FluidType" }
+        ) {
+            removableImports += fluidTypeFqn
+        }
+
         for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
             val mName = mc.nameAsString
             val scope = mc.scope.orElse(null)
+
+            // ConfigScreenHandler.getScreenFactoryFor(...) -> ConfigGuiHandler.getGuiFactoryFor(...)
+            if (mName == "getScreenFactoryFor" && mc.arguments.size == 1 && scope != null) {
+                val scStr = scope.toString()
+                val isCsh = scStr == "net.minecraftforge.client.ConfigScreenHandler" ||
+                    scStr == "net.minecraftforge.client.ConfigGuiHandler" ||
+                    (scStr == "ConfigScreenHandler" &&
+                        (explicitImports["ConfigScreenHandler"] == "net.minecraftforge.client.ConfigScreenHandler" ||
+                            "net.minecraftforge.client" in wildcardPackages) &&
+                        !isTypeShadowed(mc, "ConfigScreenHandler"))
+                if (isCsh) {
+                    val before = mc.toString()
+                    mc.setName("getGuiFactoryFor")
+                    changes += Change(file, lineOf(mc), "Rewrite ConfigScreenHandler.getScreenFactoryFor(...) to ConfigGuiHandler.getGuiFactoryFor(...)", before, mc.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                    continue
+                }
+            }
+
+            // LevelStorageSource#loadLevelSummaries(source.findLevelCandidates()).join() -> source.getLevelList()
+            if (mName == "join" && mc.arguments.isEmpty() && scope is MethodCallExpr &&
+                scope.nameAsString == "loadLevelSummaries" && scope.arguments.size == 1 && scope.scope.isPresent
+            ) {
+                val srcExpr = scope.scope.get()
+                val innerArg = scope.arguments[0] as? MethodCallExpr
+                val srcFqn = resolveExprTypeFqn(srcExpr, cu, explicitImports, wildcardPackages, sdkContext)
+                if (srcFqn == "net.minecraft.world.level.storage.LevelStorageSource" &&
+                    innerArg != null && innerArg.nameAsString == "findLevelCandidates" &&
+                    innerArg.arguments.isEmpty() && innerArg.scope.map { it.toString() == srcExpr.toString() }.orElse(false)
+                ) {
+                    val before = mc.toString()
+                    val rep = MethodCallExpr(srcExpr.clone(), "getLevelList")
+                    mc.replace(rep)
+                    changes += Change(file, lineOf(rep), "Rewrite LevelStorageSource#loadLevelSummaries(findLevelCandidates()).join() to getLevelList()", before, rep.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                    continue
+                }
+            }
+
+            // LevelSummary#getIcon() returns Path in 1.19.2 vs File in 1.18.2 -> append .toPath() when Path is expected
+            if (mName == "getIcon" && mc.arguments.isEmpty() && scope != null) {
+                val scFqn = resolveExprTypeFqn(scope, cu, explicitImports, wildcardPackages, sdkContext)
+                if (scFqn == "net.minecraft.world.level.storage.LevelSummary") {
+                    val parent = mc.parentNode.orElse(null)
+                    val alreadyConverted = parent is MethodCallExpr && parent.scope.orElse(null) === mc &&
+                        parent.nameAsString in setOf("toPath", "toFile")
+                    val expectsPath = when (parent) {
+                        is AssignExpr -> parent.value === mc &&
+                            resolveExprTypeFqn(parent.target, cu, explicitImports, wildcardPackages, sdkContext) == "java.nio.file.Path"
+                        is VariableDeclarator -> parent.initializer.orElse(null) === mc &&
+                            parent.typeAsString.substringBefore('<').substringAfterLast('.') == "Path"
+                        else -> false
+                    }
+                    if (!alreadyConverted && expectsPath) {
+                        val before = mc.toString()
+                        val rep = MethodCallExpr(mc.clone(), "toPath")
+                        mc.replace(rep)
+                        changes += Change(file, lineOf(rep), "Adapt 1.18.2 LevelSummary#getIcon() (File) to Path via .toPath()", before, rep.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                        continue
+                    }
+                }
+            }
+
+            // Explicit refusal: ForgeConfigSpec.ConfigValue#getDefault() was introduced in Forge 1.19 and does not exist in 1.18.2
+            if (mName == "getDefault" && mc.arguments.isEmpty() && scope != null) {
+                val scFqn = resolveExprTypeFqn(scope, cu, explicitImports, wildcardPackages, sdkContext)?.replace('$', '.')
+                val isConfigValue = scFqn != null && (
+                    scFqn == "net.minecraftforge.common.ForgeConfigSpec.ConfigValue" ||
+                        scFqn == "net.minecraftforge.common.ForgeConfigSpec.BooleanValue" ||
+                        scFqn == "net.minecraftforge.common.ForgeConfigSpec.IntValue" ||
+                        scFqn == "net.minecraftforge.common.ForgeConfigSpec.LongValue" ||
+                        scFqn == "net.minecraftforge.common.ForgeConfigSpec.DoubleValue" ||
+                        scFqn == "net.minecraftforge.common.ForgeConfigSpec.EnumValue" ||
+                        isSubtypeOf(scFqn.replace(".ConfigValue", "\$ConfigValue"), "net.minecraftforge.common.ForgeConfigSpec\$ConfigValue", sdkContext)
+                    )
+                if (isConfigValue) {
+                    refusals += refusal(
+                        RULE_GAMEPLAY_APIS, file, mc, CAT_MISSING_TARGET_SDK,
+                        "ForgeConfigSpec.ConfigValue#getDefault() was introduced in Forge 1.19 and does not exist in Forge 1.18.2",
+                    )
+                    continue
+                }
+            }
 
             // NetworkHooks.openScreen(...) -> NetworkHooks.openGui(...)
             if (mName == "openScreen" && scope != null) {
@@ -1229,7 +1366,7 @@ internal object Forge1192ClientAndGameplayRewriters {
             val parentBlock = vd.findAncestor(com.github.javaparser.ast.stmt.BlockStmt::class.java).orElse(null)
             if (parentBlock != null) {
                 for (mc in parentBlock.findAll(MethodCallExpr::class.java).toList()) {
-                    if (mc.nameAsString == "value" && mc.arguments.isEmpty()) {
+                    if (mc.nameAsString in setOf("value", "get") && mc.arguments.isEmpty()) {
                         val inner = mc.scope.orElse(null) as? MethodCallExpr
                         if (inner != null && inner.nameAsString == "item" && inner.arguments.isEmpty() &&
                             inner.scope.map { it.toString() == varName }.orElse(false)

@@ -186,3 +186,7 @@ net.minecraftforge.event.level.PistonEvent$Post	net.minecraftforge.event.world.P
 net.minecraftforge.event.level.PistonEvent$Pre	net.minecraftforge.event.world.PistonEvent$Pre
 net.minecraftforge.event.level.SaplingGrowTreeEvent	net.minecraftforge.event.world.SaplingGrowTreeEvent
 net.minecraftforge.event.level.SleepFinishedTimeEvent	net.minecraftforge.event.world.SleepFinishedTimeEvent
+net.minecraftforge.client.event.ScreenEvent$Opening	net.minecraftforge.client.event.ScreenOpenEvent
+net.minecraftforge.client.ConfigScreenHandler	net.minecraftforge.client.ConfigGuiHandler
+net.minecraftforge.client.ConfigScreenHandler$ConfigScreenFactory	net.minecraftforge.client.ConfigGuiHandler$ConfigGuiFactory
+net.minecraftforge.resource.PathPackResources	net.minecraftforge.resource.PathResourcePack

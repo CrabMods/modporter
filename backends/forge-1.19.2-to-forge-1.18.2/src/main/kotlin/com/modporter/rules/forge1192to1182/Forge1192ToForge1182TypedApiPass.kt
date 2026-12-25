@@ -123,6 +123,8 @@ internal class Forge1192ToForge1182TypedApiPass(
             cu: CompilationUnit,
             sdkContext: Forge1192BackportSdkContext,
             projectAddListeners: Set<Pair<String, String>> = emptySet(),
+            projectTooltipHandlers: Set<String> = emptySet(),
+            projectDelegatedTooltipMethods: Set<String> = emptySet(),
         ): FileOutcome {
             val changes = mutableListOf<Change>()
             val refusals = mutableListOf<RuleRefusal>()
@@ -145,6 +147,17 @@ internal class Forge1192ToForge1182TypedApiPass(
             // 1. Explicit refusals for 1.19-only unsupported imports
             for (imp in cu.imports) {
                 val fqn = imp.nameAsString
+                if (fqn == "net.minecraftforge.fluids.FluidType" && !imp.isStatic) {
+                    val onlyBucketVolume = cu.findAll(ClassOrInterfaceType::class.java).none {
+                        it.nameAsString == "FluidType"
+                    } && cu.findAll(NameExpr::class.java).filter { it.nameAsString == "FluidType" }.let { refs ->
+                        refs.isNotEmpty() && refs.all { ne ->
+                            val fa = ne.parentNode.orElse(null) as? FieldAccessExpr
+                            fa != null && fa.scope === ne && fa.nameAsString == "BUCKET_VOLUME"
+                        }
+                    }
+                    if (onlyBucketVolume) continue
+                }
                 val exactHit = UNSUPPORTED_119_EXACT_IMPORTS[fqn]
                 if (exactHit != null) {
                     refusals += refusal(RULE_UNSUPPORTED_119_FEATURE, file, imp, exactHit.first, "$fqn: ${exactHit.second}")
@@ -202,10 +215,31 @@ internal class Forge1192ToForge1182TypedApiPass(
             // 4. Client rendering (ModelData, QuadTransformers, BakedModel, ModelEvent, ItemExtensions, KeyMappings) & gameplay APIs
             Forge1192ClientAndGameplayRewriters.rewrite(
                 file, cu, sdkContext, explicitImports, wildcardPackages,
-                neededImports, removableImports, changes, refusals, projectAddListeners,
+                neededImports, removableImports, changes, refusals,
+                projectAddListeners, projectTooltipHandlers, projectDelegatedTooltipMethods,
             )
 
-            // 5. Component.* static factory rewrites -> 1.18.2 *Component classes
+            // 5. Component.* static factory rewrites & CommonComponents.EMPTY -> 1.18.2 *Component classes (post-order for nested calls!)
+            val commonComponentsFqn = "net.minecraft.network.chat.CommonComponents"
+            val hasCommonComponentsImport = explicitImports["CommonComponents"] == commonComponentsFqn ||
+                "net.minecraft.network.chat" in wildcardPackages
+            var rewroteCommonEmpty = false
+            for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+                if (fa.nameAsString != "EMPTY") continue
+                val scStr = fa.scope.toString()
+                val isCc = scStr == commonComponentsFqn ||
+                    (scStr == "CommonComponents" && hasCommonComponentsImport && !isTypeShadowed(fa, "CommonComponents"))
+                if (!isCc) continue
+                val ref = targetTypeRef(TEXT_COMPONENT_FQN, "TextComponent", ::hasTopLevelCollision, neededImports)
+                val repl = FieldAccessExpr(NameExpr(ref), "EMPTY")
+                fa.replace(repl)
+                rewroteCommonEmpty = true
+                changes += Change(file, lineOf(repl), "Rewrite CommonComponents.EMPTY to $ref.EMPTY", "CommonComponents.EMPTY", "$ref.EMPTY", Confidence.HIGH, RULE_TEXT_COMPONENTS)
+            }
+            if (rewroteCommonEmpty && cu.findAll(NameExpr::class.java).none { it.nameAsString == "CommonComponents" }) {
+                removableImports += commonComponentsFqn
+            }
+
             val hasComponentImport = explicitImports["Component"] == COMPONENT_FQN ||
                 "net.minecraft.network.chat" in wildcardPackages
             for (mref in cu.findAll(MethodReferenceExpr::class.java).toList()) {
@@ -230,7 +264,16 @@ internal class Forge1192ToForge1182TypedApiPass(
                 }
             }
 
-            val componentCalls = cu.findAll(MethodCallExpr::class.java).toList()
+            fun astDepth(n: com.github.javaparser.ast.Node): Int {
+                var depth = 0
+                var cur = n.parentNode.orElse(null)
+                while (cur != null) {
+                    depth++
+                    cur = cur.parentNode.orElse(null)
+                }
+                return depth
+            }
+            val componentCalls = cu.findAll(MethodCallExpr::class.java).sortedByDescending { astDepth(it) }
             for (call in componentCalls) {
                 val scopeExpr = call.scope.orElse(null) ?: continue
                 val scopeStr = scopeExpr.toString()
@@ -515,7 +558,9 @@ internal class Forge1192ToForge1182TypedApiPass(
             val accepted = mutableListOf<String>()
             val parsedUnits = mutableListOf<Pair<Path, CompilationUnit>>()
             val projectAddListeners = linkedSetOf<Pair<String, String>>()
-            val addListenerRegex = Regex("""\.addListener\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)::([A-Za-z_][A-Za-z0-9_]*)\s*\)""")
+            val projectTooltipHandlers = linkedSetOf<String>()
+            val projectDelegatedTooltipMethods = linkedSetOf<String>()
+            val addListenerRegex = Regex("""\.addListener\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)(?:\.this)?::([A-Za-z_][A-Za-z0-9_]*)\s*\)""")
             for (file in javaFiles) {
                 val raw = Forge1192BackportJavaLayout.readUtf8(file)
                 for (m in addListenerRegex.findAll(raw)) {
@@ -528,8 +573,27 @@ internal class Forge1192ToForge1182TypedApiPass(
                 }
                 parsedUnits += (file to cu)
             }
+            for ((_, cu) in parsedUnits) {
+                for (md in cu.findAll(com.github.javaparser.ast.body.MethodDeclaration::class.java)) {
+                    if (md.parameters.size == 1 && md.parameters[0].typeAsString.substringAfterLast('.') == "RegisterClientTooltipComponentFactoriesEvent") {
+                        projectTooltipHandlers += md.nameAsString
+                    }
+                }
+            }
+            for ((_, cu) in parsedUnits) {
+                for (md in cu.findAll(com.github.javaparser.ast.body.MethodDeclaration::class.java)) {
+                    if (md.parameters.size == 1 && md.parameters[0].typeAsString.substringAfterLast('.') == "RegisterClientTooltipComponentFactoriesEvent") {
+                        val evName = md.parameters[0].nameAsString
+                        for (mc in md.findAll(MethodCallExpr::class.java)) {
+                            if (mc.arguments.size == 1 && mc.arguments[0].toString() == evName && mc.nameAsString in projectTooltipHandlers) {
+                                projectDelegatedTooltipMethods += mc.nameAsString
+                            }
+                        }
+                    }
+                }
+            }
             for ((file, cu) in parsedUnits) {
-                val outcome = rewriteUnit(file, cu, sdkContext, projectAddListeners)
+                val outcome = rewriteUnit(file, cu, sdkContext, projectAddListeners, projectTooltipHandlers, projectDelegatedTooltipMethods)
                 allChanges += outcome.changes
                 allRefusals += outcome.refusals
                 if (apply && outcome.refusals.isEmpty() && outcome.updatedSource != null) {
