@@ -74,6 +74,7 @@ internal class Fabric2612VanillaAndFabricApiPass(
         "fabric.h2.integrated-server-init",
         "fabric.h2.jei-render-helper-mixin",
         "fabric.h2.cloth-autoconfig-client",
+        "fabric.h2.model-mixin-moves",
     ) + Fabric2612WorldAndItemRules.RULE_IDS + Fabric2612ClientUiAndModelRules.RULE_IDS
 
     private val removedRenderSystemCalls = setOf(
@@ -129,14 +130,16 @@ internal class Fabric2612VanillaAndFabricApiPass(
         var needFoodEffectsBridge = false
         var needLegacyRenderColors = false
         var needLegacyNbt = false
+        var needSavedData = false
         val clientRuleState = Fabric2612ClientUiAndModelRules.ClientRuleState()
-        val tintFqn = "$basePkg.modporter_compat.GuiTintState"
-        val foodBridgeFqn = "$basePkg.modporter_compat.FoodConsumableEffectsBridge"
-        val drawCompatFqn = "$basePkg.modporter_compat.GuiDrawCompat"
-        val itemVisualsFqn = "$basePkg.modporter_compat.LegacyItemVisuals"
-        val renderColorsFqn = "$basePkg.modporter_compat.LegacyRenderColors"
-        val legacyNbtFqn = "$basePkg.modporter_compat.LegacyNbt"
-        val keyCategoriesFqn = "$basePkg.modporter_compat.LegacyKeyCategories"
+        val compatPkg = "$basePkg.modporter_compat"
+        val tintFqn = "$compatPkg.GuiTintState"
+        val foodBridgeFqn = "$compatPkg.FoodConsumableEffectsBridge"
+        val drawCompatFqn = "$compatPkg.GuiDrawCompat"
+        val itemVisualsFqn = "$compatPkg.LegacyItemVisuals"
+        val renderColorsFqn = "$compatPkg.LegacyRenderColors"
+        val legacyNbtFqn = "$compatPkg.LegacyNbt"
+        val keyCategoriesFqn = "$compatPkg.LegacyKeyCategories"
         val validModId = info.modId?.takeIf { it.matches(Regex("[a-z0-9_.-]+")) }
 
         val knownOfficialTypes = setOf(
@@ -231,6 +234,35 @@ internal class Fabric2612VanillaAndFabricApiPass(
             "net.minecraft.world.entity.player.Player",
             "com.mojang.authlib.GameProfile",
             "net.minecraft.world.level.storage.LevelData",
+            "net.minecraft.world.level.saveddata.SavedData",
+            "net.minecraft.world.level.saveddata.SavedData.Factory",
+            "net.minecraft.world.level.saveddata.SavedDataType",
+            "net.minecraft.world.level.saveddata.maps.MapItemSavedData",
+            "net.minecraft.world.level.storage.DimensionDataStorage",
+            "net.minecraft.world.level.storage.SavedDataStorage",
+            "net.minecraft.util.datafix.DataFixTypes",
+            "net.minecraft.server.level.Ticket",
+            "net.minecraft.network.FriendlyByteBuf",
+            "net.minecraft.network.RegistryFriendlyByteBuf",
+            "net.minecraft.world.entity.RelativeMovement",
+            "net.minecraft.world.entity.Relative",
+            "net.minecraft.client.model.animal.camel.AdultCamelModel",
+            "net.fabricmc.fabric.api.blockrenderlayer.v1.BlockRenderLayerMap",
+            "net.fabricmc.fabric.api.loot.v3.LootTableEvents",
+            "net.fabricmc.fabric.api.loot.v3.LootTableSource",
+            "net.minecraft.world.item.CreativeModeTab",
+            "net.minecraft.world.item.CreativeModeTab.Builder",
+            "net.minecraft.world.item.CreativeModeTab.Output",
+            "net.minecraft.core.HolderLookup",
+            "net.minecraft.core.HolderLookup.Provider",
+            "net.minecraft.core.HolderLookup.RegistryLookup",
+            "net.minecraft.core.HolderGetter",
+            "net.minecraft.advancements.criterion.ItemPredicate",
+            "net.minecraft.advancements.criterion.ItemPredicate.Builder",
+            "net.minecraft.advancements.critereon.ItemPredicate",
+            "net.minecraft.advancements.critereon.ItemPredicate.Builder",
+            "net.minecraft.world.level.block.state.BlockBehaviour",
+            "net.minecraft.world.level.block.Blocks",
             "net.minecraft.client.renderer.RenderType",
             "net.minecraft.client.renderer.rendertype.RenderType",
             "net.minecraft.client.renderer.item.ItemProperties",
@@ -359,6 +391,8 @@ internal class Fabric2612VanillaAndFabricApiPass(
                 file, cu, r, parser, hitRules, refusals, ::ensureImport,
                 renderColorsFqn, { needLegacyRenderColors = true },
                 legacyNbtFqn, { needLegacyNbt = true },
+                compatPkg, { needSavedData = true },
+                info.resourceRoots,
             )
             Fabric2612ClientUiAndModelRules.applyFileRules(
                 file, cu, r, parser, drawCompatFqn, itemVisualsFqn, clientRuleState, hitRules, refusals, ::ensureImport,
@@ -1077,6 +1111,86 @@ internal class Fabric2612VanillaAndFabricApiPass(
                         hitRules.add("fabric.h2.integrated-server-init")
                     }
                 }
+
+                // 17d. MC 26.1.2 CamelModel split: static mesh construction moved from CamelModel.createBodyLayer()
+                //      to AdultCamelModel.createBodyMesh() (verified via 26.1.2 AdultCamelModel bytecode).
+                if (mixinTargets == setOf("net.minecraft.client.model.CamelModel") ||
+                    mixinTargets == setOf("net.minecraft.client.model.animal.camel.CamelModel")
+                ) {
+                    val injectorAnns = setOf("Inject", "Redirect", "ModifyArg", "ModifyArgs", "ModifyVariable", "ModifyConstant")
+                    val methodInjectors = td.members.filterIsInstance<MethodDeclaration>().flatMap { md ->
+                        md.annotations.filter { it.nameAsString.substringAfterLast('.') in injectorAnns }
+                    }
+                    val hasShadowOrAccessor = td.members.any { m ->
+                        m.annotations.any { it.nameAsString.substringAfterLast('.') in setOf("Shadow", "Accessor", "Invoker", "Overwrite") }
+                    }
+                    val createBodyLayerLits = mutableListOf<StringLiteralExpr>()
+                    var hasOtherInjectorTarget = false
+                    for (ann in methodInjectors) {
+                        val methodLits = when (ann) {
+                            is NormalAnnotationExpr -> ann.pairs.filter { it.nameAsString == "method" }
+                                .flatMap { it.value.findAll(StringLiteralExpr::class.java) }
+                            else -> emptyList()
+                        }
+                        if (methodLits.isEmpty()) {
+                            hasOtherInjectorTarget = true
+                        } else {
+                            for (lit in methodLits) {
+                                if (lit.value == "createBodyLayer" || lit.value.startsWith("createBodyLayer(")) {
+                                    createBodyLayerLits.add(lit)
+                                } else {
+                                    hasOtherInjectorTarget = true
+                                }
+                            }
+                        }
+                    }
+                    if (createBodyLayerLits.isNotEmpty()) {
+                        if (hasOtherInjectorTarget || hasShadowOrAccessor) {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h2.model-mixin-moves",
+                                    file,
+                                    td.begin.map { it.line }.orElse(1),
+                                    "[NON_LOSSLESS_FEATURE] @Mixin(CamelModel.class) mixes createBodyLayer (moved to AdultCamelModel.createBodyMesh in 26.1.2) alongside other CamelModel members; cannot split a single mixin across two target classes automatically.",
+                                )
+                            )
+                        } else {
+                            val adultFqn = "net.minecraft.client.model.animal.camel.AdultCamelModel"
+                            val mixinAnn = td.annotations.firstOrNull { it.nameAsString.substringAfterLast('.') == "Mixin" }
+                            if (mixinAnn != null) {
+                                for (ce in mixinAnn.findAll(ClassExpr::class.java).toList()) {
+                                    val ceFqn = r.resolveTypeFqn(ce.type)?.replace('$', '.')
+                                    if (ceFqn == "net.minecraft.client.model.CamelModel" || ceFqn == "net.minecraft.client.model.animal.camel.CamelModel") {
+                                        val ref = if (r.isSimpleNameSafeAt(ce, "AdultCamelModel", adultFqn, willImportTarget = true, allowVarCollision = true)) {
+                                            ensureImport(cu, adultFqn)
+                                            "AdultCamelModel"
+                                        } else {
+                                            adultFqn
+                                        }
+                                        ce.setType(parseType(ref))
+                                    }
+                                }
+                            }
+                            for (lit in createBodyLayerLits) {
+                                val targetsCubeBuilder = lit.findAncestor(AnnotationExpr::class.java).map { ann ->
+                                    ann.findAll(StringLiteralExpr::class.java).any { it.value.contains("CubeListBuilder") }
+                                }.orElse(false)
+                                lit.setString(if (targetsCubeBuilder) "createBodyMesh" else "createBodyLayer")
+                            }
+                            val stillUsesCamelModel = cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "CamelModel" } ||
+                                cu.findAll(NameExpr::class.java).any { it.nameAsString == "CamelModel" }
+                            if (!stillUsesCamelModel) {
+                                cu.imports.removeIf {
+                                    !it.isStatic && it.nameAsString in setOf(
+                                        "net.minecraft.client.model.CamelModel",
+                                        "net.minecraft.client.model.animal.camel.CamelModel",
+                                    )
+                                }
+                            }
+                            hitRules.add("fabric.h2.model-mixin-moves")
+                        }
+                    }
+                }
             }
 
             // 18. Rename ALL resolved Official 1.21.1 -> 26.1.2 type/static-type references & imports
@@ -1245,6 +1359,58 @@ internal class Fabric2612VanillaAndFabricApiPass(
                     ruleId = "fabric.h2.nbt-api",
                 )
             )
+        }
+
+        if (needSavedData) {
+            if (validModId == null) {
+                refusals.add(
+                    RuleRefusal(
+                        "fabric.h2.saved-data-type",
+                        info.fabricModJson ?: root,
+                        1,
+                        "[NON_LOSSLESS_FEATURE] LegacySavedDataStorage requires a valid fabric.mod.json mod id matching [a-z0-9_.-]+ (got '${info.modId ?: "<missing>"}'); refusing to invent a fallback namespace.",
+                    )
+                )
+            } else {
+                sdk.recordGeneratedJava(
+                    root,
+                    Fabric2612SdkContext.GeneratedJava(
+                        relPath = "$compatPkg.LegacyPersistentData".replace('.', '/') + ".java",
+                        source = Fabric2612WorldAndItemRules.generateLegacyPersistentDataSource(compatPkg),
+                        description = "Generate LegacyPersistentData interface for 1.21.1 SavedData persistence on 26.1.2",
+                        ruleId = "fabric.h2.saved-data-type",
+                    )
+                )
+                sdk.recordGeneratedJava(
+                    root,
+                    Fabric2612SdkContext.GeneratedJava(
+                        relPath = "$compatPkg.LegacySavedData".replace('.', '/') + ".java",
+                        source = Fabric2612WorldAndItemRules.generateLegacySavedDataSource(compatPkg),
+                        description = "Generate LegacySavedData bridging 1.21.1 SavedData & SavedData.Factory onto 26.1.2",
+                        ruleId = "fabric.h2.saved-data-type",
+                    )
+                )
+                sdk.recordGeneratedJava(
+                    root,
+                    Fabric2612SdkContext.GeneratedJava(
+                        relPath = "$compatPkg.LegacySavedDataStorage".replace('.', '/') + ".java",
+                        source = Fabric2612WorldAndItemRules.generateLegacySavedDataStorageSource(compatPkg, mixinPkg, validModId),
+                        description = "Generate LegacySavedDataStorage bridging 1.21.1 DimensionDataStorage onto 26.1.2 SavedDataType",
+                        ruleId = "fabric.h2.saved-data-type",
+                    )
+                )
+                sdk.recordGeneratedJava(
+                    root,
+                    Fabric2612SdkContext.GeneratedJava(
+                        relPath = "$mixinPkg.SavedDataStorageRegistriesAccessor".replace('.', '/') + ".java",
+                        source = Fabric2612WorldAndItemRules.generateSavedDataStorageAccessorSource(mixinPkg),
+                        description = "Generate SavedDataStorage.registries @Accessor mixin for LegacySavedDataStorage",
+                        ruleId = "fabric.h2.saved-data-type",
+                    )
+                )
+                sdk.setGeneratedMixinPackage(root, mixinPkg)
+                sdk.addCommonMixin(root, "SavedDataStorageRegistriesAccessor")
+            }
         }
 
         // Rule 6c: Non-inline FoodProperties.effects() loops (triggered ONLY when any remain after inline step 6)
@@ -1467,6 +1633,7 @@ public interface FoodDataExhaustionAccessor {
                     ruleId = "fabric.h2.food-data-accessor",
                 )
             )
+            sdk.setGeneratedMixinPackage(root, mixinPkg)
             sdk.addCommonMixin(root, "FoodDataExhaustionAccessor")
         }
 

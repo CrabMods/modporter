@@ -206,6 +206,7 @@ internal class Fabric2612SdkContext(val sdkPair: SdkPair? = null) {
     private val generatedJava = ConcurrentHashMap<Path, MutableMap<String, GeneratedJava>>()
     private val addedCommonMixins = ConcurrentHashMap<Path, MutableSet<String>>()
     private val addedClientMixins = ConcurrentHashMap<Path, MutableSet<String>>()
+    private val generatedMixinPackages = ConcurrentHashMap<Path, String>()
 
     fun recordGeneratedJava(project: Path, item: GeneratedJava) {
         generatedJava.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedMapOf() }[item.relPath] = item
@@ -213,6 +214,13 @@ internal class Fabric2612SdkContext(val sdkPair: SdkPair? = null) {
 
     fun generatedJava(project: Path): List<GeneratedJava> =
         generatedJava[project.toAbsolutePath().normalize()]?.values?.toList().orEmpty()
+
+    fun setGeneratedMixinPackage(project: Path, pkg: String) {
+        generatedMixinPackages[project.toAbsolutePath().normalize()] = pkg
+    }
+
+    fun generatedMixinPackage(project: Path): String? =
+        generatedMixinPackages[project.toAbsolutePath().normalize()]
 
     fun addCommonMixin(project: Path, simpleName: String) {
         addedCommonMixins.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedSetOf() }.add(simpleName)

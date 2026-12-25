@@ -2713,4 +2713,441 @@ class Fabric2612MigrationTest {
         assertFalse(bg.contains("jcenter()"), bg)
         assertTrue(bg.contains("mavenCentral()"), bg)
     }
+
+    @Test
+    fun `migrates ResourcePackProfile create RelativeMovement and raw Ticket`() {
+        val proj = tempDir.resolve("m6-pack-relative-ticket")
+        writeProject(
+            proj,
+            """mappings "net.fabricmc:yarn:1.21.1+build.3:v2"""",
+            mapOf(
+                "com/synth/demo/PackHelper.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.resource.*;
+                    public class PackHelper {
+                        public ResourcePackProfile make(Object info, Object sup, ResourceType type, Object pos) {
+                            return ResourcePackProfile.create(info, sup, type, pos);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val sdkCtx = Fabric2612SdkContext(null)
+        assertTrue(Fabric2612YarnToOfficialPass(sdkCtx).apply(proj).refusals.isEmpty())
+        val packSrc = proj.resolve("src/main/java/com/synth/demo/PackHelper.java").readText()
+        assertTrue(packSrc.contains("Pack.readMetaAndCreate(info, sup, type, pos)"), packSrc)
+        assertTrue(packSrc.contains("import net.minecraft.server.packs.repository.Pack;"), packSrc)
+
+        val offProj = tempDir.resolve("m6-relative-ticket-off")
+        writeProject(
+            offProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/ServerGuard.java" to """
+                    package com.synth.demo;
+                    import java.util.Set;
+                    import net.minecraft.network.RegistryFriendlyByteBuf;
+                    import net.minecraft.resources.ResourceLocation;
+                    import net.minecraft.server.level.Ticket;
+                    import net.minecraft.world.entity.RelativeMovement;
+                    public class ServerGuard {
+                        public ResourceLocation handle(Ticket<?> ticket, Set<RelativeMovement> rel, RegistryFriendlyByteBuf buf) {
+                            ResourceLocation id = buf.readResourceLocation();
+                            buf.writeResourceLocation(id);
+                            return id;
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val offRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(offProj)
+        assertTrue(offRes.refusals.isEmpty(), offRes.refusals.toString())
+        val guardSrc = offProj.resolve("src/main/java/com/synth/demo/ServerGuard.java").readText()
+        assertTrue(guardSrc.contains("import net.minecraft.world.entity.Relative;"), guardSrc)
+        assertTrue(guardSrc.contains("handle(Ticket ticket, Set<Relative> rel, RegistryFriendlyByteBuf buf)"), guardSrc)
+        assertTrue(guardSrc.contains("buf.readIdentifier()"), guardSrc)
+        assertTrue(guardSrc.contains("buf.writeIdentifier(id)"), guardSrc)
+    }
+
+    @Test
+    fun `migrates SavedData Factory DimensionDataStorage with dedicated mixin config and fails closed on vanilla subclass or invalid modId`() {
+        val proj = tempDir.resolve("m6-saved-data-pos")
+        writeProject(
+            proj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/WearSavedData.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.core.HolderLookup;
+                    import net.minecraft.nbt.CompoundTag;
+                    import net.minecraft.server.level.ServerLevel;
+                    import net.minecraft.util.datafix.DataFixTypes;
+                    import net.minecraft.world.level.saveddata.SavedData;
+                    public final class WearSavedData extends SavedData {
+                        public static WearSavedData get(ServerLevel level) {
+                            return level.getDataStorage().computeIfAbsent(
+                                new SavedData.Factory<>(WearSavedData::new, WearSavedData::load, DataFixTypes.LEVEL),
+                                "demo_wear"
+                            );
+                        }
+                        @Override
+                        public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) {
+                            return tag;
+                        }
+                        private static WearSavedData load(CompoundTag tag, HolderLookup.Provider registries) {
+                            return new WearSavedData();
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        Files.deleteIfExists(proj.resolve("src/main/resources/demo.mixins.json"))
+        proj.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.18.4"}}"""
+        )
+        val sdkCtx = Fabric2612SdkContext(null)
+        val aRes = Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj)
+        assertTrue(aRes.refusals.isEmpty(), aRes.refusals.toString())
+        val gRes = Fabric2612GradleAndResourcePass(sdkCtx).apply(proj)
+        assertTrue(gRes.refusals.isEmpty(), gRes.refusals.toString())
+
+        val src = proj.resolve("src/main/java/com/synth/demo/WearSavedData.java").readText()
+        assertTrue(src.contains("extends LegacySavedData"), src)
+        assertTrue(src.contains("LegacySavedDataStorage.computeIfAbsent(level.getDataStorage(), new LegacySavedData.Factory<>(WearSavedData::new, WearSavedData::load, DataFixTypes.LEVEL), \"demo_wear\")"), src)
+        assertTrue(Files.isRegularFile(proj.resolve("src/main/java/com/synth/demo/modporter_compat/LegacySavedData.java")))
+        assertTrue(Files.isRegularFile(proj.resolve("src/main/java/com/synth/demo/modporter_compat/LegacySavedDataStorage.java")))
+        assertTrue(Files.isRegularFile(proj.resolve("src/main/java/com/synth/demo/mixin/SavedDataStorageRegistriesAccessor.java")))
+        val genCfg = proj.resolve("src/main/resources/demo.modporter-compat.mixins.json")
+        assertTrue(Files.isRegularFile(genCfg), "Expected generated mixin config $genCfg")
+        assertTrue(genCfg.readText().contains("SavedDataStorageRegistriesAccessor"), genCfg.readText())
+        val fmjTxt = proj.resolve("src/main/resources/fabric.mod.json").readText()
+        assertTrue(fmjTxt.contains("demo.modporter-compat.mixins.json"), fmjTxt)
+
+        // Negative 1: extending vanilla MapItemSavedData must fail closed
+        val negSub = tempDir.resolve("m6-saved-data-vanilla-sub")
+        writeProject(
+            negSub,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/CustomMapData.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.world.level.saveddata.maps.MapItemSavedData;
+                    public class CustomMapData extends MapItemSavedData {}
+                """.trimIndent(),
+            ),
+        )
+        val negSubRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negSub)
+        assertTrue(negSubRes.refusals.any { it.ruleId == "fabric.h2.saved-data-type" && it.reason.contains("NON_LOSSLESS_FEATURE") }, negSubRes.refusals.toString())
+
+        // Negative 2: invalid mod id must fail closed without inventing fallback namespace
+        val negMod = tempDir.resolve("m6-saved-data-bad-modid")
+        writeProject(
+            negMod,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BadIdData.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.core.HolderLookup;
+                    import net.minecraft.nbt.CompoundTag;
+                    import net.minecraft.world.level.saveddata.SavedData;
+                    public class BadIdData extends SavedData {
+                        @Override public CompoundTag save(CompoundTag t, HolderLookup.Provider r) { return t; }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        negMod.resolve("src/main/resources/fabric.mod.json").writeText("""{"schemaVersion":1,"id":"INVALID!","version":"1.0.0"}""")
+        val negModRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negMod)
+        assertTrue(negModRes.refusals.any { it.ruleId == "fabric.h2.saved-data-type" && it.reason.contains("NON_LOSSLESS_FEATURE") }, negModRes.refusals.toString())
+    }
+
+    @Test
+    fun `migrates CamelModel createBodyLayer mixin and unused interaction CIR with fail-closed negative guards`() {
+        val proj = tempDir.resolve("m6-camel-and-cir-pos")
+        writeProject(
+            proj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/CamelBumpMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.model.CamelModel;
+                    import net.minecraft.client.model.geom.builders.CubeListBuilder;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Redirect;
+                    @Mixin(CamelModel.class)
+                    public class CamelBumpMixin {
+                        @Redirect(method = "createBodyLayer", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/model/geom/builders/CubeListBuilder;addBox(FFFFFF)Lnet/minecraft/client/model/geom/builders/CubeListBuilder;", ordinal = 1))
+                        private static CubeListBuilder addHump(CubeListBuilder instance, float x, float y, float z, float dx, float dy, float dz) {
+                            return instance.addBox(x, y, z, dx, dy, dz);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/SoundMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.world.InteractionResultHolder;
+                    import net.minecraft.world.ItemInteractionResult;
+                    import net.minecraft.world.item.ItemStack;
+                    import net.minecraft.world.level.block.FlowerPotBlock;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    @Mixin(FlowerPotBlock.class)
+                    public class SoundMixin {
+                        @Inject(method = "useItemOn", at = @At("HEAD"))
+                        private void onPot(CallbackInfoReturnable<ItemInteractionResult> cir) {
+                            System.out.println("pot");
+                        }
+                        @Inject(method = "use", at = @At("HEAD"))
+                        private void onUse(CallbackInfoReturnable<InteractionResultHolder<ItemStack>> cir) {
+                            System.out.println("use");
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val res = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(proj)
+        assertTrue(res.refusals.isEmpty(), res.refusals.toString())
+
+        val camelSrc = proj.resolve("src/main/java/com/synth/demo/CamelBumpMixin.java").readText()
+        assertTrue(camelSrc.contains("import net.minecraft.client.model.animal.camel.AdultCamelModel;"), camelSrc)
+        assertTrue(camelSrc.contains("@Mixin(AdultCamelModel.class)"), camelSrc)
+        assertTrue(camelSrc.contains("method = \"createBodyMesh\""), camelSrc)
+
+        val soundSrc = proj.resolve("src/main/java/com/synth/demo/SoundMixin.java").readText()
+        assertTrue(soundSrc.contains("CallbackInfoReturnable<InteractionResult> cir"), soundSrc)
+        assertFalse(soundSrc.contains("ItemInteractionResult"), soundSrc)
+        assertFalse(soundSrc.contains("InteractionResultHolder"), soundSrc)
+
+        // Negative 1: used CIR parameter MUST fail closed
+        val negCir = tempDir.resolve("m6-cir-used-neg")
+        writeProject(
+            negCir,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BadCirMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.world.ItemInteractionResult;
+                    import net.minecraft.world.level.block.FlowerPotBlock;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    @Mixin(FlowerPotBlock.class)
+                    public class BadCirMixin {
+                        @Inject(method = "useItemOn", at = @At("HEAD"))
+                        private void onPot(CallbackInfoReturnable<ItemInteractionResult> cir) {
+                            cir.setReturnValue(ItemInteractionResult.CONSUME);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val negCirRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negCir)
+        assertTrue(negCirRes.refusals.any { it.ruleId == "fabric.h2.mixin-interaction-cir" && it.reason.contains("NON_LOSSLESS_FEATURE") }, negCirRes.refusals.toString())
+
+        // Negative 2: mixed CamelModel createBodyLayer + instance method MUST fail closed
+        val negCamel = tempDir.resolve("m6-camel-mixed-neg")
+        writeProject(
+            negCamel,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/MixedCamelMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.model.CamelModel;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(CamelModel.class)
+                    public class MixedCamelMixin {
+                        @Inject(method = "createBodyLayer", at = @At("HEAD"))
+                        private static void onBody(CallbackInfo ci) {}
+                        @Inject(method = "setupAnim", at = @At("HEAD"))
+                        private void onAnim(CallbackInfo ci) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val negCamelRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negCamel)
+        assertTrue(negCamelRes.refusals.any { it.ruleId == "fabric.h2.model-mixin-moves" && it.reason.contains("NON_LOSSLESS_FEATURE") }, negCamelRes.refusals.toString())
+    }
+
+    @Test
+    fun `disambiguates overridden bare Mixin target using subclass declared method descriptors and fails closed on subclass conflict`() {
+        val mappings = Fabric2612Mappings(
+            yarnToOfficialClass = mapOf(
+                "net.minecraft.entity.Entity" to "net.minecraft.world.entity.Entity",
+                "net.minecraft.entity.passive.CamelEntity" to "net.minecraft.world.entity.animal.camel.Camel",
+            ),
+            yarnToOfficialClassInternal = mapOf(
+                "net/minecraft/entity/Entity" to "net/minecraft/world/entity/Entity",
+                "net/minecraft/entity/passive/CamelEntity" to "net/minecraft/world/entity/animal/camel/Camel",
+            ),
+            yarnToOfficialFieldByOwner = emptyMap(),
+            yarnToOfficialFieldByOwnerDesc = emptyMap(),
+            yarnToOfficialMethodByOwnerArity = mapOf(
+                // Base class Entity has two 3-arg Yarn overloads named getPassengerAttachmentPos with different Official names -> AMBIGUOUS
+                Triple("net.minecraft.entity.Entity", "getPassengerAttachmentPos", 3) to "\u0000AMBIGUOUS",
+            ),
+            yarnToOfficialMethodByOwnerDesc = mapOf(
+                Triple("net/minecraft/entity/Entity", "getPassengerAttachmentPos", "(Lnet/minecraft/entity/Entity;Lnet/minecraft/entity/EntityDimensions;F)Lnet/minecraft/util/math/Vec3d;") to "getPassengerAttachmentPoint",
+                Triple("net/minecraft/entity/Entity", "getPassengerAttachmentPos", "(Lnet/minecraft/entity/Entity;Lnet/minecraft/entity/Entity;Lnet/minecraft/entity/EntityAttachments;)Lnet/minecraft/util/math/Vec3d;") to "getDefaultPassengerAttachmentPoint",
+            ),
+        )
+        val parents = mapOf("net.minecraft.entity.passive.CamelEntity" to listOf("net.minecraft.entity.Entity"))
+        // Positive: CamelEntity overrides ONLY the (Entity, EntityDimensions, float) overload -> resolves unambiguously
+        val resolved = mappings.remapMixinTargetString(
+            raw = "getPassengerAttachmentPos",
+            mixinTargetsDot = setOf("net.minecraft.entity.passive.CamelEntity"),
+            isAccessor = false,
+            isMethodAttr = true,
+            parentsOf = { parents[it].orEmpty() },
+            declaredMethodDescsOf = { tgt, name ->
+                if (tgt == "net.minecraft.entity.passive.CamelEntity" && name == "getPassengerAttachmentPos") {
+                    listOf("(Lnet/minecraft/entity/Entity;Lnet/minecraft/entity/EntityDimensions;F)Lnet/minecraft/util/math/Vec3d;")
+                } else emptyList()
+            },
+        )
+        assertEquals("getPassengerAttachmentPoint", resolved)
+
+        // Negative: when target itself declares BOTH conflicting overloads, fail closed (do not guess!)
+        val ambiguous = mappings.remapMixinTargetString(
+            raw = "getPassengerAttachmentPos",
+            mixinTargetsDot = setOf("net.minecraft.entity.Entity"),
+            isAccessor = false,
+            isMethodAttr = true,
+            parentsOf = { emptyList() },
+            declaredMethodDescsOf = { _, _ ->
+                listOf(
+                    "(Lnet/minecraft/entity/Entity;Lnet/minecraft/entity/EntityDimensions;F)Lnet/minecraft/util/math/Vec3d;",
+                    "(Lnet/minecraft/entity/Entity;Lnet/minecraft/entity/Entity;Lnet/minecraft/entity/EntityAttachments;)Lnet/minecraft/util/math/Vec3d;",
+                )
+            },
+        )
+        assertEquals("getPassengerAttachmentPos", ambiguous)
+    }
+
+    @Test
+    fun `migrates BlockProperties noCollission CreativeModeTab builder LootTableEvents ItemPredicate of helper id setId and binary-alpha BlockRenderLayerMap with fail-closed guards`() {
+        val proj = tempDir.resolve("m6-content-block-pos")
+        writeProject(
+            proj,
+            """mappings "net.fabricmc:yarn:1.21.1+build.3:v2"""",
+            mapOf(
+                "com/synth/demo/CropMod.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroup;
+                    import net.fabricmc.fabric.api.loot.v3.LootTableEvents;
+                    import net.minecraft.block.AbstractBlock;
+                    import net.minecraft.block.Block;
+                    import net.minecraft.block.Blocks;
+                    import net.minecraft.item.Item;
+                    import net.minecraft.item.ItemGroup;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.item.Items;
+                    import net.minecraft.predicate.item.ItemPredicate;
+                    import net.minecraft.registry.Registries;
+                    import net.minecraft.registry.Registry;
+                    import net.minecraft.registry.RegistryKeys;
+                    import net.minecraft.text.Text;
+                    import net.minecraft.util.Identifier;
+                    public class CropMod {
+                        public static final Block CROP = new Block(AbstractBlock.Settings.create().noCollision());
+                        public static final Item SEED = new Item(new Item.Settings());
+                        public static Identifier id(String path) { return Identifier.of("demo", path); }
+                        public void init() {
+                            Registry.register(Registries.BLOCK, CropMod.id("crop"), CROP);
+                            Registry.register(Registries.ITEM, CropMod.id("seed"), SEED);
+                            ItemGroup g = FabricItemGroup.builder()
+                                .icon(() -> new ItemStack(SEED))
+                                .displayName(Text.translatable("group.demo"))
+                                .entries((ctx, entries) -> {
+                                    entries.add(SEED);
+                                })
+                                .build();
+                            LootTableEvents.MODIFY.register((key, tableBuilder, source, registries) -> {
+                                if (Blocks.SHORT_GRASS.getLootTableKey().equals(key)) {
+                                    var ench = registries.getWrapperOrThrow(RegistryKeys.ENCHANTMENT);
+                                    var pred = ItemPredicate.Builder.create().items(Items.SHEARS);
+                                }
+                            });
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/CropClient.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.blockrenderlayer.v1.BlockRenderLayerMap;
+                    import net.minecraft.client.render.RenderLayer;
+                    public class CropClient {
+                        public void initClient() {
+                            BlockRenderLayerMap.INSTANCE.putBlock(CropMod.CROP, RenderLayer.getCutout());
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        // Write a strictly binary-alpha (0 and 255 only) 2x2 PNG under assets/demo/textures/block/
+        val texDir = proj.resolve("src/main/resources/assets/demo/textures/block").also { Files.createDirectories(it) }
+        val bi = java.awt.image.BufferedImage(2, 2, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+        bi.setRGB(0, 0, 0x00000000)
+        bi.setRGB(1, 0, 0xFF00FF00.toInt())
+        bi.setRGB(0, 1, 0x00000000)
+        bi.setRGB(1, 1, 0xFF008800.toInt())
+        javax.imageio.ImageIO.write(bi, "png", texDir.resolve("crop.png").toFile())
+
+        val sdkCtx = Fabric2612SdkContext(null)
+        assertTrue(Fabric2612YarnToOfficialPass(sdkCtx).apply(proj).refusals.isEmpty())
+        val aRes = Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj)
+        assertTrue(aRes.refusals.isEmpty(), aRes.refusals.toString())
+
+        val modSrc = proj.resolve("src/main/java/com/synth/demo/CropMod.java").readText()
+        assertTrue(modSrc.contains(".setId(net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.BLOCK, com.synth.demo.CropMod.id(\"crop\")))"), modSrc)
+        assertTrue(modSrc.contains(".setId(net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.ITEM, com.synth.demo.CropMod.id(\"seed\")))"), modSrc)
+        assertTrue(modSrc.contains(".title("), modSrc)
+        assertTrue(modSrc.contains(".displayItems("), modSrc)
+        assertTrue(modSrc.contains("entries.accept(SEED)"), modSrc)
+        assertTrue(modSrc.contains("registries.lookupOrThrow("), modSrc)
+        assertFalse(modSrc.contains("noCollission"), modSrc)
+
+        val cliSrc = proj.resolve("src/main/java/com/synth/demo/CropClient.java").readText()
+        assertFalse(cliSrc.contains("BlockRenderLayerMap"), cliSrc)
+        assertFalse(cliSrc.contains("RenderType"), cliSrc)
+
+        // Official-input check for noCollission, getLootTable, ItemPredicate.Builder.of, and negative semi-transparent PNG refusal
+        val offProj = tempDir.resolve("m6-content-block-off-neg")
+        writeProject(
+            offProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/OffBlock.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.blockrenderlayer.v1.BlockRenderLayerMap;
+                    import net.minecraft.advancements.critereon.ItemPredicate;
+                    import net.minecraft.client.renderer.RenderType;
+                    import net.minecraft.world.item.Items;
+                    import net.minecraft.world.level.block.Blocks;
+                    import net.minecraft.world.level.block.state.BlockBehaviour;
+                    public class OffBlock {
+                        public Object props() { return BlockBehaviour.Properties.of().noCollission(); }
+                        public boolean isGrass(Object key) { return Blocks.SHORT_GRASS.getLootTable().equals(key); }
+                        public Object pred() { return ItemPredicate.Builder.item().of(Items.SHEARS); }
+                        public void layer() { BlockRenderLayerMap.INSTANCE.putBlock(Blocks.SHORT_GRASS, RenderType.cutout()); }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val badTexDir = offProj.resolve("src/main/resources/assets/demo/textures/block").also { Files.createDirectories(it) }
+        val semi = java.awt.image.BufferedImage(2, 2, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+        semi.setRGB(0, 0, 0x6400FF00) // alpha=100 (semi-transparent -> MUST FAIL CLOSED!)
+        javax.imageio.ImageIO.write(semi, "png", badTexDir.resolve("glass.png").toFile())
+
+        val offRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(offProj)
+        assertTrue(offRes.refusals.any { it.ruleId == "fabric.h2.block-render-layer-map" && it.reason.contains("NON_LOSSLESS_FEATURE") && it.reason.contains("alpha=100") }, offRes.refusals.toString())
+        val offSrc = offProj.resolve("src/main/java/com/synth/demo/OffBlock.java").readText()
+        assertTrue(offSrc.contains(".noCollision()"), offSrc)
+        assertTrue(offSrc.contains("BuiltInLootTables.EMPTY"), offSrc)
+        assertTrue(offSrc.contains("of(net.minecraft.core.registries.BuiltInRegistries.ITEM, Items.SHEARS)"), offSrc)
+    }
 }

@@ -75,9 +75,11 @@ internal class Fabric2612YarnToOfficialPass(
 
     private val curatedCoreTypes = mapOf(
         "net.minecraft.block.Block" to "net.minecraft.world.level.block.Block",
+        "net.minecraft.block.Blocks" to "net.minecraft.world.level.block.Blocks",
         "net.minecraft.block.AbstractBlock" to "net.minecraft.world.level.block.state.BlockBehaviour",
         "net.minecraft.block.AbstractBlock\$Settings" to "net.minecraft.world.level.block.state.BlockBehaviour\$Properties",
         "net.minecraft.block.AbstractBlock.Settings" to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+        "net.minecraft.client.render.RenderLayer" to "net.minecraft.client.renderer.RenderType",
         "net.minecraft.client.MinecraftClient" to "net.minecraft.client.Minecraft",
         "net.minecraft.client.font.TextRenderer" to "net.minecraft.client.gui.Font",
         "net.minecraft.client.gui.DrawContext" to "net.minecraft.client.gui.GuiGraphics",
@@ -106,6 +108,12 @@ internal class Fabric2612YarnToOfficialPass(
         "net.minecraft.item.Item" to "net.minecraft.world.item.Item",
         "net.minecraft.item.Item\$Settings" to "net.minecraft.world.item.Item\$Properties",
         "net.minecraft.item.Item.Settings" to "net.minecraft.world.item.Item.Properties",
+        "net.minecraft.item.ItemGroup" to "net.minecraft.world.item.CreativeModeTab",
+        "net.minecraft.item.ItemGroup.Builder" to "net.minecraft.world.item.CreativeModeTab.Builder",
+        "net.minecraft.item.ItemGroup.Entries" to "net.minecraft.world.item.CreativeModeTab.Output",
+        "net.minecraft.registry.RegistryWrapper" to "net.minecraft.core.HolderLookup",
+        "net.minecraft.registry.RegistryWrapper.WrapperLookup" to "net.minecraft.core.HolderLookup.Provider",
+        "net.minecraft.registry.RegistryWrapper.Impl" to "net.minecraft.core.HolderLookup.RegistryLookup",
         "net.minecraft.item.Item\$TooltipContext" to "net.minecraft.world.item.Item\$TooltipContext",
         "net.minecraft.item.ItemStack" to "net.minecraft.world.item.ItemStack",
         "net.minecraft.item.tooltip.TooltipData" to "net.minecraft.world.inventory.tooltip.TooltipComponent",
@@ -119,9 +127,13 @@ internal class Fabric2612YarnToOfficialPass(
         "net.minecraft.network.packet.CustomPayload.Id" to "net.minecraft.network.protocol.common.custom.CustomPacketPayload.Type",
         "net.minecraft.network.packet.CustomPayload.Type" to "net.minecraft.network.protocol.common.custom.CustomPacketPayload.TypeAndCodec",
         "net.minecraft.registry.entry.RegistryEntry" to "net.minecraft.core.Holder",
+        "net.minecraft.registry.Registries" to "net.minecraft.core.registries.BuiltInRegistries",
+        "net.minecraft.registry.Registry" to "net.minecraft.core.Registry",
+        "net.minecraft.registry.RegistryKeys" to "net.minecraft.core.registries.Registries",
         "net.minecraft.registry.tag.TagKey" to "net.minecraft.tags.TagKey",
         "net.minecraft.resource.ResourceManager" to "net.minecraft.server.packs.resources.ResourceManager",
         "net.minecraft.resource.ResourcePackManager" to "net.minecraft.server.packs.repository.PackRepository",
+        "net.minecraft.resource.ResourcePackProfile" to "net.minecraft.server.packs.repository.Pack",
         "net.minecraft.resource.ResourceType" to "net.minecraft.server.packs.PackType",
         "net.minecraft.server.PlayerManager" to "net.minecraft.server.players.PlayerList",
         "net.minecraft.server.SaveLoader" to "net.minecraft.server.WorldStem",
@@ -200,6 +212,15 @@ internal class Fabric2612YarnToOfficialPass(
         MethodRenameRule("getRawId", "getId", setOf("net.minecraft.util.collection.IndexedIterable", "net.minecraft.registry.Registry"), setOf(1)),
         MethodRenameRule("getSectionCoord", "blockToSectionCoord", setOf("net.minecraft.util.math.ChunkSectionPos"), setOf(1)),
         MethodRenameRule("reload", "onResourceManagerReload", setOf("net.fabricmc.fabric.api.resource.SimpleSynchronousResourceReloadListener", "net.minecraft.resource.SynchronousResourceReloadListener"), setOf(1)),
+        MethodRenameRule("create", "readMetaAndCreate", setOf("net.minecraft.resource.ResourcePackProfile"), setOf(4)),
+        MethodRenameRule("displayName", "title", setOf("net.minecraft.item.ItemGroup.Builder"), setOf(1)),
+        MethodRenameRule("entries", "displayItems", setOf("net.minecraft.item.ItemGroup.Builder"), setOf(1)),
+        MethodRenameRule("add", "accept", setOf("net.minecraft.item.ItemGroup.Entries"), setOf(1, 2)),
+        MethodRenameRule("getWrapperOrThrow", "lookupOrThrow", setOf("net.minecraft.registry.RegistryWrapper.WrapperLookup"), setOf(1)),
+        MethodRenameRule("getOptionalWrapper", "lookup", setOf("net.minecraft.registry.RegistryWrapper.WrapperLookup"), setOf(1)),
+        MethodRenameRule("create", "of", setOf("net.minecraft.block.AbstractBlock.Settings"), setOf(0)),
+        MethodRenameRule("getCutout", "cutout", setOf("net.minecraft.client.render.RenderLayer"), setOf(0)),
+        MethodRenameRule("getCutoutMipped", "cutoutMipped", setOf("net.minecraft.client.render.RenderLayer"), setOf(0)),
     )
 
     private val fieldRenameRules = listOf(
@@ -749,6 +770,9 @@ internal class Fabric2612YarnToOfficialPass(
                                 isMethodAttr = isMethodAttr,
                                 parentsOf = { resolver.superTypesOf(it) },
                                 fallbackClassInternal = curatedInternal,
+                                declaredMethodDescsOf = { tgt, mName ->
+                                    resolver.declaredMethodDescriptorsOn(tgt, mName) { mappings.dotToYarnInternal(it) }
+                                },
                             )
                         } else {
                             descRx.replace(origV) { m -> descMap[m.value] ?: m.value }

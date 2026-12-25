@@ -256,6 +256,7 @@ internal class Fabric2612Mappings(
         isMethodAttr: Boolean,
         parentsOf: (String) -> Iterable<String>,
         fallbackClassInternal: Map<String, String> = emptyMap(),
+        declaredMethodDescsOf: ((String, String) -> List<String>)? = null,
     ): String {
         fun mapCls(clsInternal: String): String =
             yarnToOfficialClassInternal[clsInternal] ?: fallbackClassInternal[clsInternal] ?: clsInternal
@@ -308,7 +309,21 @@ internal class Fabric2612Mappings(
                 if (resolved.size == 1) return resolved.single()
             } else if (isMethodAttr) {
                 val resolved = mixinTargetsDot.mapNotNull { tgt ->
-                    lookupMethodNameUnambiguous(tgt, raw, parentsOf)
+                    lookupMethodNameUnambiguous(tgt, raw, parentsOf) ?: run {
+                        val declared = declaredMethodDescsOf?.invoke(tgt, raw).orEmpty()
+                        if (declared.isEmpty()) {
+                            null
+                        } else {
+                            val exactNames = declared.mapNotNull { desc ->
+                                lookupMethodExactWithSuper(tgt, raw, desc, parentsOf)
+                            }.distinct()
+                            if (exactNames.size == 1 && declared.all { d -> lookupMethodExactWithSuper(tgt, raw, d, parentsOf) != null }) {
+                                exactNames.single()
+                            } else {
+                                null
+                            }
+                        }
+                    }
                 }.distinct()
                 if (resolved.size == 1) return resolved.single()
             }
@@ -466,8 +481,91 @@ internal class Fabric2612Mappings(
             "net.minecraft.advancements.critereon.SimpleCriterionTrigger" to "net.minecraft.advancements.criterion.SimpleCriterionTrigger",
             "net.minecraft.advancements.critereon.StatePropertiesPredicate" to "net.minecraft.advancements.criterion.StatePropertiesPredicate",
             "net.minecraft.advancements.critereon.TagPredicate" to "net.minecraft.advancements.criterion.TagPredicate",
-            // Verified MC 1.21.2+ / 26.1.2 item & Fabric API 26.1.2 unobfuscated class renames
+            // Verified MC 1.21.2+ / 26.1.2 item, entity, client model subpackages & Fabric API 26.1.2 class renames
             "net.minecraft.world.item.UseAnim" to "net.minecraft.world.item.ItemUseAnimation",
+            "net.minecraft.world.entity.RelativeMovement" to "net.minecraft.world.entity.Relative",
+            "net.minecraft.client.model.BatModel" to "net.minecraft.client.model.ambient.BatModel",
+            "net.minecraft.client.model.AllayModel" to "net.minecraft.client.model.animal.allay.AllayModel",
+            "net.minecraft.client.model.ArmadilloModel" to "net.minecraft.client.model.animal.armadillo.ArmadilloModel",
+            "net.minecraft.client.model.BeeModel" to "net.minecraft.client.model.animal.bee.BeeModel",
+            "net.minecraft.client.model.CamelModel" to "net.minecraft.client.model.animal.camel.CamelModel",
+            "net.minecraft.client.model.ChickenModel" to "net.minecraft.client.model.animal.chicken.ChickenModel",
+            "net.minecraft.client.model.CowModel" to "net.minecraft.client.model.animal.cow.CowModel",
+            "net.minecraft.client.model.DolphinModel" to "net.minecraft.client.model.animal.dolphin.DolphinModel",
+            "net.minecraft.client.model.DonkeyModel" to "net.minecraft.client.model.animal.equine.DonkeyModel",
+            "net.minecraft.client.model.HorseModel" to "net.minecraft.client.model.animal.equine.HorseModel",
+            "net.minecraft.client.model.CodModel" to "net.minecraft.client.model.animal.fish.CodModel",
+            "net.minecraft.client.model.PufferfishBigModel" to "net.minecraft.client.model.animal.fish.PufferfishBigModel",
+            "net.minecraft.client.model.PufferfishMidModel" to "net.minecraft.client.model.animal.fish.PufferfishMidModel",
+            "net.minecraft.client.model.PufferfishSmallModel" to "net.minecraft.client.model.animal.fish.PufferfishSmallModel",
+            "net.minecraft.client.model.SalmonModel" to "net.minecraft.client.model.animal.fish.SalmonModel",
+            "net.minecraft.client.model.TropicalFishModelA" to "net.minecraft.client.model.animal.fish.TropicalFishSmallModel",
+            "net.minecraft.client.model.TropicalFishModelB" to "net.minecraft.client.model.animal.fish.TropicalFishLargeModel",
+            "net.minecraft.client.model.FoxModel" to "net.minecraft.client.model.animal.fox.FoxModel",
+            "net.minecraft.client.model.FrogModel" to "net.minecraft.client.model.animal.frog.FrogModel",
+            "net.minecraft.client.model.TadpoleModel" to "net.minecraft.client.model.animal.frog.TadpoleModel",
+            "net.minecraft.client.model.GoatModel" to "net.minecraft.client.model.animal.goat.GoatModel",
+            "net.minecraft.client.model.IronGolemModel" to "net.minecraft.client.model.animal.golem.IronGolemModel",
+            "net.minecraft.client.model.SnowGolemModel" to "net.minecraft.client.model.animal.golem.SnowGolemModel",
+            "net.minecraft.client.model.LlamaModel" to "net.minecraft.client.model.animal.llama.LlamaModel",
+            "net.minecraft.client.model.LlamaSpitModel" to "net.minecraft.client.model.animal.llama.LlamaSpitModel",
+            "net.minecraft.client.model.PandaModel" to "net.minecraft.client.model.animal.panda.PandaModel",
+            "net.minecraft.client.model.ParrotModel" to "net.minecraft.client.model.animal.parrot.ParrotModel",
+            "net.minecraft.client.model.PigModel" to "net.minecraft.client.model.animal.pig.PigModel",
+            "net.minecraft.client.model.PolarBearModel" to "net.minecraft.client.model.animal.polarbear.PolarBearModel",
+            "net.minecraft.client.model.RabbitModel" to "net.minecraft.client.model.animal.rabbit.RabbitModel",
+            "net.minecraft.client.model.SheepFurModel" to "net.minecraft.client.model.animal.sheep.SheepFurModel",
+            "net.minecraft.client.model.SheepModel" to "net.minecraft.client.model.animal.sheep.SheepModel",
+            "net.minecraft.client.model.SnifferModel" to "net.minecraft.client.model.animal.sniffer.SnifferModel",
+            "net.minecraft.client.model.SquidModel" to "net.minecraft.client.model.animal.squid.SquidModel",
+            "net.minecraft.client.model.TurtleModel" to "net.minecraft.client.model.animal.turtle.TurtleModel",
+            "net.minecraft.client.model.WolfModel" to "net.minecraft.client.model.animal.wolf.WolfModel",
+            "net.minecraft.client.model.EvokerFangsModel" to "net.minecraft.client.model.effects.EvokerFangsModel",
+            "net.minecraft.client.model.BlazeModel" to "net.minecraft.client.model.monster.blaze.BlazeModel",
+            "net.minecraft.client.model.BreezeModel" to "net.minecraft.client.model.monster.breeze.BreezeModel",
+            "net.minecraft.client.model.CreeperModel" to "net.minecraft.client.model.monster.creeper.CreeperModel",
+            "net.minecraft.client.model.EndermanModel" to "net.minecraft.client.model.monster.enderman.EndermanModel",
+            "net.minecraft.client.model.EndermiteModel" to "net.minecraft.client.model.monster.endermite.EndermiteModel",
+            "net.minecraft.client.model.GhastModel" to "net.minecraft.client.model.monster.ghast.GhastModel",
+            "net.minecraft.client.model.GuardianModel" to "net.minecraft.client.model.monster.guardian.GuardianModel",
+            "net.minecraft.client.model.HoglinModel" to "net.minecraft.client.model.monster.hoglin.HoglinModel",
+            "net.minecraft.client.model.IllagerModel" to "net.minecraft.client.model.monster.illager.IllagerModel",
+            "net.minecraft.client.model.PhantomModel" to "net.minecraft.client.model.monster.phantom.PhantomModel",
+            "net.minecraft.client.model.PiglinModel" to "net.minecraft.client.model.monster.piglin.PiglinModel",
+            "net.minecraft.client.model.RavagerModel" to "net.minecraft.client.model.monster.ravager.RavagerModel",
+            "net.minecraft.client.model.ShulkerModel" to "net.minecraft.client.model.monster.shulker.ShulkerModel",
+            "net.minecraft.client.model.SilverfishModel" to "net.minecraft.client.model.monster.silverfish.SilverfishModel",
+            "net.minecraft.client.model.BoggedModel" to "net.minecraft.client.model.monster.skeleton.BoggedModel",
+            "net.minecraft.client.model.SkeletonModel" to "net.minecraft.client.model.monster.skeleton.SkeletonModel",
+            "net.minecraft.client.model.LavaSlimeModel" to "net.minecraft.client.model.monster.slime.MagmaCubeModel",
+            "net.minecraft.client.model.SlimeModel" to "net.minecraft.client.model.monster.slime.SlimeModel",
+            "net.minecraft.client.model.SpiderModel" to "net.minecraft.client.model.monster.spider.SpiderModel",
+            "net.minecraft.client.model.StriderModel" to "net.minecraft.client.model.monster.strider.StriderModel",
+            "net.minecraft.client.model.VexModel" to "net.minecraft.client.model.monster.vex.VexModel",
+            "net.minecraft.client.model.WardenModel" to "net.minecraft.client.model.monster.warden.WardenModel",
+            "net.minecraft.client.model.WitchModel" to "net.minecraft.client.model.monster.witch.WitchModel",
+            "net.minecraft.client.model.WitherBossModel" to "net.minecraft.client.model.monster.wither.WitherBossModel",
+            "net.minecraft.client.model.AbstractZombieModel" to "net.minecraft.client.model.monster.zombie.AbstractZombieModel",
+            "net.minecraft.client.model.DrownedModel" to "net.minecraft.client.model.monster.zombie.DrownedModel",
+            "net.minecraft.client.model.GiantZombieModel" to "net.minecraft.client.model.monster.zombie.GiantZombieModel",
+            "net.minecraft.client.model.ZombieModel" to "net.minecraft.client.model.monster.zombie.ZombieModel",
+            "net.minecraft.client.model.ZombieVillagerModel" to "net.minecraft.client.model.monster.zombie.ZombieVillagerModel",
+            "net.minecraft.client.model.VillagerModel" to "net.minecraft.client.model.npc.VillagerModel",
+            "net.minecraft.client.model.ArmorStandArmorModel" to "net.minecraft.client.model.object.armorstand.ArmorStandArmorModel",
+            "net.minecraft.client.model.ArmorStandModel" to "net.minecraft.client.model.object.armorstand.ArmorStandModel",
+            "net.minecraft.client.model.BookModel" to "net.minecraft.client.model.object.book.BookModel",
+            "net.minecraft.client.model.MinecartModel" to "net.minecraft.client.model.object.cart.MinecartModel",
+            "net.minecraft.client.model.ElytraModel" to "net.minecraft.client.model.object.equipment.ElytraModel",
+            "net.minecraft.client.model.ShieldModel" to "net.minecraft.client.model.object.equipment.ShieldModel",
+            "net.minecraft.client.model.LeashKnotModel" to "net.minecraft.client.model.object.leash.LeashKnotModel",
+            "net.minecraft.client.model.ShulkerBulletModel" to "net.minecraft.client.model.object.projectile.ShulkerBulletModel",
+            "net.minecraft.client.model.TridentModel" to "net.minecraft.client.model.object.projectile.TridentModel",
+            "net.minecraft.client.model.WindChargeModel" to "net.minecraft.client.model.object.projectile.WindChargeModel",
+            "net.minecraft.client.model.dragon.DragonHeadModel" to "net.minecraft.client.model.object.skull.DragonHeadModel",
+            "net.minecraft.client.model.PiglinHeadModel" to "net.minecraft.client.model.object.skull.PiglinHeadModel",
+            "net.minecraft.client.model.SkullModel" to "net.minecraft.client.model.object.skull.SkullModel",
+            "net.minecraft.client.model.SkullModelBase" to "net.minecraft.client.model.object.skull.SkullModelBase",
+            "net.minecraft.client.model.PlayerModel" to "net.minecraft.client.model.player.PlayerModel",
             "net.fabricmc.fabric.api.event.lifecycle.v1.ServerWorldEvents" to "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLevelEvents",
             "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientWorldEvents" to "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLevelEvents",
             "net.fabricmc.fabric.api.client.rendering.v1.EntityModelLayerRegistry" to "net.fabricmc.fabric.api.client.rendering.v1.ModelLayerRegistry",

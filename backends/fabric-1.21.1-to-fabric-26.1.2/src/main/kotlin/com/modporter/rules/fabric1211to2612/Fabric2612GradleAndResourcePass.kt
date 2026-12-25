@@ -593,8 +593,9 @@ internal class Fabric2612GradleAndResourcePass(
         // 6. *.mixins.json compatibilityLevel -> JAVA_25 + register generated accessors
         val extraCommon = sdk.commonMixins(root)
         val extraClient = sdk.clientMixins(root)
-        var attachedCommon = false
-        var attachedClient = false
+        val generatedMixinPkg = sdk.generatedMixinPackage(root)
+        var attachedCommon = extraCommon.isEmpty()
+        var attachedClient = extraClient.isEmpty()
         for (decl in info.mixinDeclarations) {
             val cfgPath = decl.configPath ?: continue
             if (!cfgPath.isRegularFile()) continue
@@ -605,13 +606,14 @@ internal class Fabric2612GradleAndResourcePass(
                 obj["compatibilityLevel"] = JsonPrimitive("JAVA_25")
                 changed = true
             }
-            if (decl.required && !attachedCommon && extraCommon.isNotEmpty() && obj.containsKey("mixins")) {
+            val pkgMatches = generatedMixinPkg == null || decl.packageName == generatedMixinPkg
+            if (decl.required && pkgMatches && !attachedCommon && extraCommon.isNotEmpty()) {
                 val arr = (obj["mixins"] as? JsonArray)?.map { it.jsonPrimitive.content }?.toMutableList() ?: mutableListOf()
                 for (s in extraCommon) if (s !in arr) { arr.add(s); changed = true }
                 obj["mixins"] = buildJsonArray { arr.forEach { add(JsonPrimitive(it)) } }
                 attachedCommon = true
             }
-            if (decl.required && !attachedClient && extraClient.isNotEmpty() && obj.containsKey("client")) {
+            if (decl.required && pkgMatches && !attachedClient && extraClient.isNotEmpty()) {
                 val arr = (obj["client"] as? JsonArray)?.map { it.jsonPrimitive.content }?.toMutableList() ?: mutableListOf()
                 for (s in extraClient) if (s !in arr) { arr.add(s); changed = true }
                 obj["client"] = buildJsonArray { arr.forEach { add(JsonPrimitive(it)) } }
@@ -622,6 +624,56 @@ internal class Fabric2612GradleAndResourcePass(
                 changes.add(Change(cfgPath, 1, "Update mixin config compatibilityLevel to JAVA_25 and register generated accessors", decl.configName, "JAVA_25", Confidence.HIGH, "fabric.h2.mixin-compat-level"))
                 accepted.add("fabric.h2.mixin-compat-level")
                 if (write) cfgPath.writeText(rendered)
+            }
+        }
+        if ((!attachedCommon || !attachedClient) && (extraCommon.isNotEmpty() || extraClient.isNotEmpty())) {
+            val validModIdForMixin = info.modId?.takeIf { it.matches(Regex("[a-z0-9_.-]+")) }
+            if (validModIdForMixin == null || fmj == null || !fmj.isRegularFile() || generatedMixinPkg == null) {
+                refusals.add(
+                    RuleRefusal(
+                        "fabric.h2.mixin-compat-level",
+                        fmj ?: root,
+                        1,
+                        "[NON_LOSSLESS_FEATURE] Generated compatibility mixins require a valid fabric.mod.json mod id matching [a-z0-9_.-]+ and mixin package to create a dedicated mixin config.",
+                    )
+                )
+            } else {
+                val genCfgName = "$validModIdForMixin.modporter-compat.mixins.json"
+                val genCfgPath = info.primaryResourceRoot.resolve(genCfgName)
+                val genObj = buildJsonObject {
+                    put("required", true)
+                    put("minVersion", "0.8")
+                    put("package", generatedMixinPkg)
+                    put("compatibilityLevel", "JAVA_25")
+                    if (!attachedCommon && extraCommon.isNotEmpty()) {
+                        putJsonArray("mixins") { extraCommon.forEach { add(JsonPrimitive(it)) } }
+                    }
+                    if (!attachedClient && extraClient.isNotEmpty()) {
+                        putJsonArray("client") { extraClient.forEach { add(JsonPrimitive(it)) } }
+                    }
+                    put("injectors", buildJsonObject { put("defaultRequire", 1) })
+                }
+                val genRendered = prettyJson.encodeToString(JsonObject.serializer(), genObj) + "\n"
+                changes.add(Change(genCfgPath, 1, "Create dedicated mixin config '$genCfgName' for generated 26.1.2 compatibility accessors", "(generated)", genCfgName, Confidence.HIGH, "fabric.h2.mixin-compat-level"))
+                accepted.add("fabric.h2.mixin-compat-level")
+                if (write) {
+                    Files.createDirectories(genCfgPath.parent)
+                    genCfgPath.writeText(genRendered)
+                }
+                val fmjObj = Json.parseToJsonElement(fmj.readText()).jsonObject.toMutableMap()
+                val existingMixins = (fmjObj["mixins"] as? JsonArray)?.toMutableList() ?: mutableListOf()
+                val alreadyListed = existingMixins.any { el ->
+                    (el as? JsonPrimitive)?.takeIf { it.isString }?.content == genCfgName ||
+                        (el as? JsonObject)?.get("config")?.let { it as? JsonPrimitive }?.content == genCfgName
+                }
+                if (!alreadyListed) {
+                    existingMixins.add(JsonPrimitive(genCfgName))
+                    fmjObj["mixins"] = JsonArray(existingMixins)
+                    val fmjRendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(fmjObj)) + "\n"
+                    changes.add(Change(fmj, 1, "Register generated mixin config '$genCfgName' in fabric.mod.json", "mixins", genCfgName, Confidence.HIGH, "fabric.h2.fabric-mod-json"))
+                    accepted.add("fabric.h2.fabric-mod-json")
+                    if (write) fmj.writeText(fmjRendered)
+                }
             }
         }
 

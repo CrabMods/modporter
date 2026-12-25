@@ -251,16 +251,91 @@ internal class Fabric2612AstResolver(
         }
         val solver = typeSolver
         if (solver != null) {
-            val solved = runCatching { solver.tryToSolveType(clean) }.getOrNull()
-            if (solved != null && solved.isSolved) {
-                runCatching {
-                    for (anc in solved.correspondingDeclaration.getAllAncestors()) {
-                        out.add(anc.qualifiedName.replace('$', '.'))
+            val visitedSolver = mutableSetOf<String>()
+            val queue = ArrayDeque<String>()
+            queue.add(clean)
+            while (queue.isNotEmpty()) {
+                val cur = queue.removeFirst()
+                if (!visitedSolver.add(cur)) continue
+                val solved = runCatching { solver.tryToSolveType(cur) }.getOrNull() ?: continue
+                if (!solved.isSolved) continue
+                val ancestors = runCatching { solved.correspondingDeclaration.getAncestors(true) }.getOrDefault(emptyList())
+                for (anc in ancestors) {
+                    val ancName = runCatching { anc.qualifiedName.replace('$', '.') }.getOrNull() ?: continue
+                    if (ancName != "java.lang.Object" && out.add(ancName)) {
+                        queue.add(ancName)
                     }
                 }
             }
         }
         return out
+    }
+
+    /**
+     * Returns JVM method descriptors for methods named [methodName] declared directly on [ownerFqn]
+     * (from project AST or bytecode TypeSolver). Used to disambiguate overridden Mixin targets whose
+     * superclass has multiple same-name Yarn overloads mapping to distinct Official names.
+     */
+    fun declaredMethodDescriptorsOn(
+        ownerFqn: String,
+        methodName: String,
+        dotToInternal: (String) -> String,
+    ): List<String> {
+        fun typeToJvmDesc(rawType: String): String? {
+            var t = stripGenerics(rawType).trim()
+            if (t.isEmpty() || t.startsWith("<")) return null
+            var dims = 0
+            while (t.endsWith("[]")) {
+                dims++
+                t = t.removeSuffix("[]").trim()
+            }
+            if (t.endsWith("...")) {
+                dims++
+                t = t.removeSuffix("...").trim()
+            }
+            val base = when (t) {
+                "void" -> "V"
+                "boolean" -> "Z"
+                "byte" -> "B"
+                "short" -> "S"
+                "char" -> "C"
+                "int" -> "I"
+                "long" -> "J"
+                "float" -> "F"
+                "double" -> "D"
+                else -> "L${dotToInternal(t)};"
+            }
+            return "[".repeat(dims) + base
+        }
+
+        val clean = stripGenerics(ownerFqn).replace('$', '.')
+        val solver = typeSolver ?: return emptyList()
+        val solved = runCatching { solver.tryToSolveType(clean) }.getOrNull() ?: return emptyList()
+        if (!solved.isSolved) return emptyList()
+        val decl = solved.correspondingDeclaration
+        val out = linkedSetOf<String>()
+        val methods = runCatching { decl.declaredMethods }.getOrDefault(emptySet())
+        for (m in methods) {
+            if (m.name != methodName) continue
+            val paramsDesc = StringBuilder()
+            var ok = true
+            for (i in 0 until m.numberOfParams) {
+                val pRaw = runCatching { m.getParam(i).type.erasure().describe() }
+                    .getOrElse { runCatching { m.getParam(i).describeType() }.getOrNull() }
+                val pDesc = pRaw?.let(::typeToJvmDesc)
+                if (pDesc == null) {
+                    ok = false
+                    break
+                }
+                paramsDesc.append(pDesc)
+            }
+            if (!ok) continue
+            val rRaw = runCatching { m.returnType.erasure().describe() }
+                .getOrElse { runCatching { m.returnType.describe() }.getOrNull() }
+            val rDesc = rRaw?.let(::typeToJvmDesc) ?: continue
+            out.add("($paramsDesc)$rDesc")
+        }
+        return out.toList()
     }
 
     fun isSubtypeOrEqual(fqn: String, allowedOwners: Set<String>): Boolean {
@@ -1000,6 +1075,21 @@ internal class Fabric2612AstResolver(
                             }
                         }
                         if (parentCall != null &&
+                            parentCall.nameAsString in setOf("entries", "displayItems") &&
+                            parentCall.arguments.size == 1 &&
+                            parentCall.getArgument(0) === cur &&
+                            paramIdx == 1
+                        ) {
+                            val builderFqn = parentCall.scope.map { resolveExprType(it)?.replace('$', '.') }.orElse(null)
+                            if (builderFqn in setOf("net.minecraft.item.ItemGroup.Builder", "net.minecraft.world.item.CreativeModeTab.Builder")) {
+                                return if ("net.minecraft.util.Identifier" in knownTypeFqns) {
+                                    "net.minecraft.item.ItemGroup.Entries"
+                                } else {
+                                    "net.minecraft.world.item.CreativeModeTab.Output"
+                                }
+                            }
+                        }
+                        if (parentCall != null &&
                             parentCall.nameAsString in setOf("filter", "anyMatch", "allMatch", "noneMatch", "map", "flatMap", "forEach") &&
                             paramIdx == 0 &&
                             isTagStreamChain(parentCall.scope.orElse(null))
@@ -1060,6 +1150,23 @@ internal class Fabric2612AstResolver(
             "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLevelEvents" -> when (paramIdx) {
                 0 -> "net.minecraft.server.MinecraftServer"
                 1 -> if (isYarn) "net.minecraft.server.world.ServerWorld" else "net.minecraft.server.level.ServerLevel"
+                else -> null
+            }
+            "net.fabricmc.fabric.api.loot.v3.LootTableEvents" -> when (eventField) {
+                "MODIFY" -> when (paramIdx) {
+                    0 -> if (isYarn) "net.minecraft.registry.RegistryKey" else "net.minecraft.resources.ResourceKey"
+                    1 -> if (isYarn) "net.minecraft.loot.LootTable.Builder" else "net.minecraft.world.level.storage.loot.LootTable.Builder"
+                    2 -> "net.fabricmc.fabric.api.loot.v3.LootTableSource"
+                    3 -> if (isYarn) "net.minecraft.registry.RegistryWrapper.WrapperLookup" else "net.minecraft.core.HolderLookup.Provider"
+                    else -> null
+                }
+                "REPLACE" -> when (paramIdx) {
+                    0 -> if (isYarn) "net.minecraft.registry.RegistryKey" else "net.minecraft.resources.ResourceKey"
+                    1 -> if (isYarn) "net.minecraft.loot.LootTable" else "net.minecraft.world.level.storage.loot.LootTable"
+                    2 -> "net.fabricmc.fabric.api.loot.v3.LootTableSource"
+                    3 -> if (isYarn) "net.minecraft.registry.RegistryWrapper.WrapperLookup" else "net.minecraft.core.HolderLookup.Provider"
+                    else -> null
+                }
                 else -> null
             }
             "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientWorldEvents",
@@ -1244,6 +1351,14 @@ internal class Fabric2612AstResolver(
             ("net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.Context" to "player") to "net.minecraft.client.network.ClientPlayerEntity",
             ("net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.Context" to "player") to "net.minecraft.server.network.ServerPlayerEntity",
             ("net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.Context" to "server") to "net.minecraft.server.MinecraftServer",
+            ("net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroup" to "builder") to "net.minecraft.item.ItemGroup.Builder",
+            ("net.minecraft.item.ItemGroup.Builder" to "icon") to "net.minecraft.item.ItemGroup.Builder",
+            ("net.minecraft.item.ItemGroup.Builder" to "displayName") to "net.minecraft.item.ItemGroup.Builder",
+            ("net.minecraft.item.ItemGroup.Builder" to "entries") to "net.minecraft.item.ItemGroup.Builder",
+            ("net.minecraft.item.ItemGroup.Builder" to "noScrollbar") to "net.minecraft.item.ItemGroup.Builder",
+            ("net.minecraft.item.ItemGroup.Builder" to "noRenderedName") to "net.minecraft.item.ItemGroup.Builder",
+            ("net.minecraft.item.ItemGroup.Builder" to "special") to "net.minecraft.item.ItemGroup.Builder",
+            ("net.minecraft.item.ItemGroup.Builder" to "texture") to "net.minecraft.item.ItemGroup.Builder",
         )
 
         val OFFICIAL_HIERARCHY: Map<String, Set<String>> = mapOf(
@@ -1256,8 +1371,13 @@ internal class Fabric2612AstResolver(
             "net.minecraft.server.level.ServerLevel" to setOf("net.minecraft.world.level.Level"),
             "net.minecraft.world.level.Level" to setOf("net.minecraft.world.level.LevelHeightAccessor"),
             "net.minecraft.world.level.block.Block" to setOf("net.minecraft.world.level.block.state.BlockBehaviour"),
+            "net.minecraft.network.RegistryFriendlyByteBuf" to setOf("net.minecraft.network.FriendlyByteBuf"),
             "net.minecraft.world.level.chunk.LevelChunk" to setOf("net.minecraft.world.level.chunk.ChunkAccess"),
             "net.minecraft.world.level.storage.PrimaryLevelData" to setOf("net.minecraft.world.level.storage.WorldData"),
+            "net.minecraft.world.level.saveddata.maps.MapItemSavedData" to setOf("net.minecraft.world.level.saveddata.SavedData"),
+            "net.minecraft.world.entity.raid.Raids" to setOf("net.minecraft.world.level.saveddata.SavedData"),
+            "net.minecraft.world.level.ForcedChunksSavedData" to setOf("net.minecraft.world.level.saveddata.SavedData"),
+            "net.minecraft.world.RandomSequences" to setOf("net.minecraft.world.level.saveddata.SavedData"),
             "net.minecraft.core.MappedRegistry" to setOf("net.minecraft.core.Registry"),
             "net.minecraft.core.DefaultedRegistry" to setOf("net.minecraft.core.Registry"),
             "net.minecraft.core.DefaultedMappedRegistry" to setOf("net.minecraft.core.DefaultedRegistry", "net.minecraft.core.MappedRegistry"),
@@ -1320,6 +1440,7 @@ internal class Fabric2612AstResolver(
             ("net.minecraft.world.level.Level" to "getServer") to "net.minecraft.server.MinecraftServer",
             ("net.minecraft.world.level.Level" to "dimension") to "net.minecraft.resources.ResourceKey",
             ("net.minecraft.world.level.Level" to "registryAccess") to "net.minecraft.core.RegistryAccess",
+            ("net.minecraft.server.level.ServerLevel" to "getDataStorage") to "net.minecraft.world.level.storage.DimensionDataStorage",
             ("net.minecraft.core.RegistryAccess" to "registryOrThrow") to "net.minecraft.core.Registry",
             ("net.minecraft.core.RegistryAccess" to "lookupOrThrow") to "net.minecraft.core.Registry",
             ("net.minecraft.server.MinecraftServer" to "getWorldData") to "net.minecraft.world.level.storage.WorldData",
@@ -1348,6 +1469,25 @@ internal class Fabric2612AstResolver(
             ("net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.Context" to "player") to "net.minecraft.client.player.LocalPlayer",
             ("net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.Context" to "player") to "net.minecraft.server.level.ServerPlayer",
             ("net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.Context" to "server") to "net.minecraft.server.MinecraftServer",
+            ("net.fabricmc.fabric.api.creativetab.v1.FabricCreativeModeTab" to "builder") to "net.minecraft.world.item.CreativeModeTab.Builder",
+            ("net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroup" to "builder") to "net.minecraft.world.item.CreativeModeTab.Builder",
+            ("net.minecraft.world.item.CreativeModeTab.Builder" to "icon") to "net.minecraft.world.item.CreativeModeTab.Builder",
+            ("net.minecraft.world.item.CreativeModeTab.Builder" to "title") to "net.minecraft.world.item.CreativeModeTab.Builder",
+            ("net.minecraft.world.item.CreativeModeTab.Builder" to "displayItems") to "net.minecraft.world.item.CreativeModeTab.Builder",
+            ("net.minecraft.advancements.criterion.ItemPredicate.Builder" to "item") to "net.minecraft.advancements.criterion.ItemPredicate.Builder",
+            ("net.minecraft.advancements.critereon.ItemPredicate.Builder" to "item") to "net.minecraft.advancements.critereon.ItemPredicate.Builder",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "of") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "ofFullCopy") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "ofLegacyCopy") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "mapColor") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "noOcclusion") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "noCollission") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "noCollision") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "randomTicks") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "instabreak") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "sound") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "strength") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "pushReaction") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
         )
     }
 }

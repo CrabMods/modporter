@@ -41,12 +41,17 @@ internal object Fabric2612WorldAndItemRules {
         "fabric.h2.world-gen-options",
         "fabric.h2.item-use-interaction-result",
         "fabric.h2.item-interaction-result",
+        "fabric.h2.mixin-interaction-cir",
         "fabric.h2.registry-properties-id",
         "fabric.h2.registry-api",
         "fabric.h2.server-and-player-api",
         "fabric.h2.fabric-lifecycle-events",
         "fabric.h2.level-random-and-particles",
         "fabric.h2.nbt-api",
+        "fabric.h2.saved-data-type",
+        "fabric.h2.block-properties-api",
+        "fabric.h2.loot-and-predicate-api",
+        "fabric.h2.block-render-layer-map",
     )
 
     private const val LEVEL = "net.minecraft.world.level.Level"
@@ -86,6 +91,18 @@ internal object Fabric2612WorldAndItemRules {
     private const val NBT_TAG = "net.minecraft.nbt.Tag"
     private const val CLIENT_TICK_EVENTS = "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents"
     private const val SERVER_TICK_EVENTS = "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents"
+    private const val SAVED_DATA = "net.minecraft.world.level.saveddata.SavedData"
+    private const val SAVED_DATA_FACTORY = "net.minecraft.world.level.saveddata.SavedData.Factory"
+    private const val DIMENSION_DATA_STORAGE = "net.minecraft.world.level.storage.DimensionDataStorage"
+    private const val SAVED_DATA_STORAGE = "net.minecraft.world.level.storage.SavedDataStorage"
+    private const val SAVED_DATA_TYPE = "net.minecraft.world.level.saveddata.SavedDataType"
+    private const val TICKET = "net.minecraft.server.level.Ticket"
+    private const val FRIENDLY_BYTE_BUF = "net.minecraft.network.FriendlyByteBuf"
+    private const val BLOCK_RENDER_LAYER_MAP = "net.fabricmc.fabric.api.blockrenderlayer.v1.BlockRenderLayerMap"
+    private const val ITEM_PREDICATE_BUILDER_NEW = "net.minecraft.advancements.criterion.ItemPredicate.Builder"
+    private const val ITEM_PREDICATE_BUILDER_OLD = "net.minecraft.advancements.critereon.ItemPredicate.Builder"
+    private const val RENDER_TYPE_OLD = "net.minecraft.client.renderer.RenderType"
+    private const val RENDER_TYPE_NEW = "net.minecraft.client.renderer.rendertype.RenderType"
 
     fun applyFileRules(
         file: Path,
@@ -99,6 +116,9 @@ internal object Fabric2612WorldAndItemRules {
         onNeedLegacyRenderColors: () -> Unit = {},
         legacyNbtFqn: String = "com.example.modporter_compat.LegacyNbt",
         onNeedLegacyNbt: () -> Unit = {},
+        legacySavedDataPkg: String = "com.example.modporter_compat",
+        onNeedSavedData: () -> Unit = {},
+        resourceRoots: List<Path> = emptyList(),
     ) {
         fun parseExpr(src: String): Expression =
             parser.parseExpression<Expression>(src).result.orElseThrow { IllegalStateException("Failed to parse expr: $src") }
@@ -560,6 +580,22 @@ internal object Fabric2612WorldAndItemRules {
                     mc.setName("blockToSectionCoord")
                     hitRules.add("fabric.h2.server-and-player-api")
                 }
+                "readResourceLocation" -> if (mc.arguments.isEmpty() && r.isSubtypeOrEqual(scopeFqn, setOf(FRIENDLY_BYTE_BUF))) {
+                    mc.setName("readIdentifier")
+                    hitRules.add("fabric.h2.resource-location-to-identifier")
+                }
+                "writeResourceLocation" -> if (mc.arguments.size == 1 && r.isSubtypeOrEqual(scopeFqn, setOf(FRIENDLY_BYTE_BUF))) {
+                    mc.setName("writeIdentifier")
+                    hitRules.add("fabric.h2.resource-location-to-identifier")
+                }
+                "getCommandSenderWorld" -> if (mc.arguments.isEmpty() && r.isSubtypeOrEqual(scopeFqn, setOf(ENTITY))) {
+                    mc.setName("level")
+                    hitRules.add("fabric.h2.server-and-player-api")
+                }
+                "getToasts" -> if (mc.arguments.isEmpty() && scopeFqn == "net.minecraft.client.Minecraft") {
+                    mc.setName("getToastManager")
+                    hitRules.add("fabric.h2.mc-class-moves")
+                }
                 "displayClientMessage" -> if (mc.arguments.size == 2 && r.isSubtypeOrEqual(scopeFqn, setOf(PLAYER))) {
                     if (r.isSubtypeOrEqual(scopeFqn, setOf(SERVER_PLAYER))) {
                         // Verified via 1.21.1 ServerPlayer.displayClientMessage(Component, boolean) -> sendSystemMessage(Component, boolean)
@@ -738,7 +774,513 @@ internal object Fabric2612WorldAndItemRules {
                 }
             }
         }
+
+        // 13. Mixin @Inject CallbackInfoReturnable<ItemInteractionResult | InteractionResultHolder<...>> -> InteractionResult
+        //     Lossless ONLY when the CIR parameter is never read or written in the handler body; otherwise fails closed!
+        var hadMixinCirEdit = false
+        for (td in cu.findAll(TypeDeclaration::class.java)) {
+            if (r.resolveMixinTargets(td).isEmpty()) continue
+            for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                if (md.annotations.none { it.nameAsString.substringAfterLast('.') == "Inject" }) continue
+                for (param in md.parameters) {
+                    val pType = param.type as? ClassOrInterfaceType ?: continue
+                    if (pType.nameAsString != "CallbackInfoReturnable") continue
+                    val typeArgs = pType.typeArguments.orElse(null) ?: continue
+                    if (typeArgs.size != 1) continue
+                    val innerFqn = r.resolveTypeFqn(typeArgs[0])?.replace('$', '.') ?: continue
+                    if (innerFqn != ITEM_INTERACTION_RESULT && innerFqn != INTERACTION_RESULT_HOLDER) continue
+                    val paramName = param.nameAsString
+                    val body = md.body.orElse(null)
+                    val isUsedInBody = body != null && body.findAll(NameExpr::class.java).any { it.nameAsString == paramName }
+                    if (isUsedInBody) {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric.h2.mixin-interaction-cir",
+                                file,
+                                param.begin.map { it.line }.orElse(1),
+                                "[NON_LOSSLESS_FEATURE] Mixin @Inject handler reads/writes CallbackInfoReturnable parameter '$paramName' of removed 1.21.1 type '$innerFqn'; cannot rewrite usages to 26.1.2 InteractionResult losslessly.",
+                            )
+                        )
+                        continue
+                    }
+                    val irRef = if (r.isSimpleNameSafeAt(param, "InteractionResult", INTERACTION_RESULT, willImportTarget = true, allowVarCollision = true)) {
+                        ensureImport(cu, INTERACTION_RESULT)
+                        "InteractionResult"
+                    } else {
+                        INTERACTION_RESULT
+                    }
+                    typeArgs[0] = parseType(irRef)
+                    hadMixinCirEdit = true
+                    hitRules.add("fabric.h2.mixin-interaction-cir")
+                }
+            }
+        }
+        if (hadMixinCirEdit) {
+            for ((simple, fqn) in listOf("ItemInteractionResult" to ITEM_INTERACTION_RESULT, "InteractionResultHolder" to INTERACTION_RESULT_HOLDER)) {
+                val stillRef = cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == simple } ||
+                    cu.findAll(NameExpr::class.java).any { it.nameAsString == simple }
+                if (!stillRef) cu.imports.removeIf { !it.isStatic && it.nameAsString == fqn }
+            }
+        }
+
+        // 14. net.minecraft.server.level.Ticket dropped its generic type parameter <T> in MC 1.21.5+ / 26.1.2
+        for (cit in cu.findAll(ClassOrInterfaceType::class.java).toList()) {
+            if (cit.typeArguments.isEmpty) continue
+            val fqn = r.resolveTypeFqn(cit)?.replace('$', '.') ?: continue
+            if (fqn == TICKET) {
+                cit.removeTypeArguments()
+                hitRules.add("fabric.h2.server-and-player-api")
+            }
+        }
+
+        // 15. MC 1.21.1 SavedData / SavedData.Factory / DimensionDataStorage -> 26.1.2 SavedDataType via LegacySavedData & LegacySavedDataStorage
+        val legacySavedDataFqn = "$legacySavedDataPkg.LegacySavedData"
+        val legacySavedDataStorageFqn = "$legacySavedDataPkg.LegacySavedDataStorage"
+        var hadSavedDataEdit = false
+        for (cid in cu.findAll(ClassOrInterfaceDeclaration::class.java).toList()) {
+            if (cid.isInterface) continue
+            for (ext in cid.extendedTypes.toList()) {
+                val extFqn = r.resolveTypeFqn(ext)?.replace('$', '.') ?: continue
+                if (extFqn == SAVED_DATA) {
+                    onNeedSavedData()
+                    val ref = if (r.isSimpleNameSafeAt(ext, "LegacySavedData", legacySavedDataFqn, willImportTarget = true, allowVarCollision = true)) {
+                        ensureImport(cu, legacySavedDataFqn)
+                        "LegacySavedData"
+                    } else {
+                        legacySavedDataFqn
+                    }
+                    ext.replace(parseType(ref) as ClassOrInterfaceType)
+                    hadSavedDataEdit = true
+                    hitRules.add("fabric.h2.saved-data-type")
+                } else if (extFqn.startsWith("net.minecraft.") && r.isSubtypeOrEqual(extFqn, setOf(SAVED_DATA))) {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h2.saved-data-type",
+                            file,
+                            ext.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] Project class '${cid.nameAsString}' extends vanilla SavedData subclass '$extFqn' whose 26.1.2 form is a codec-based SavedDataType; cannot migrate losslessly.",
+                        )
+                    )
+                }
+            }
+        }
+        for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+            val typeFqn = r.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
+            if (typeFqn == DIMENSION_DATA_STORAGE || typeFqn == SAVED_DATA_STORAGE) {
+                refusals.add(
+                    RuleRefusal(
+                        "fabric.h2.saved-data-type",
+                        file,
+                        oce.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] Direct construction of 1.21.1 DimensionDataStorage has no lossless 26.1.2 counterpart: $oce",
+                    )
+                )
+            }
+        }
+        for (cit in cu.findAll(ClassOrInterfaceType::class.java).toList()) {
+            if (cit.nameAsString != "Factory") continue
+            val resolvedFqn = r.resolveTypeFqn(cit)?.replace('$', '.')
+            val isSavedDataFactory = resolvedFqn == SAVED_DATA_FACTORY ||
+                cit.scope.map { sc -> r.resolveTypeFqn(sc)?.replace('$', '.') == SAVED_DATA }.orElse(false)
+            if (!isSavedDataFactory) continue
+            onNeedSavedData()
+            val ref = if (r.isSimpleNameSafeAt(cit, "LegacySavedData", legacySavedDataFqn, willImportTarget = true, allowVarCollision = true)) {
+                ensureImport(cu, legacySavedDataFqn)
+                "LegacySavedData"
+            } else {
+                legacySavedDataFqn
+            }
+            val typeArgsStr = cit.typeArguments.map { args ->
+                if (args.isEmpty()) "<>" else "<${args.joinToString(", ")}>"
+            }.orElse("")
+            cit.replace(parseType("$ref.Factory$typeArgsStr") as ClassOrInterfaceType)
+            hadSavedDataEdit = true
+            hitRules.add("fabric.h2.saved-data-type")
+        }
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            val scope = mc.scope.orElse(null) ?: continue
+            val scopeFqn = r.resolveExprType(scope)?.replace('$', '.') ?: continue
+            if (scopeFqn == DIMENSION_DATA_STORAGE || scopeFqn == SAVED_DATA_STORAGE) {
+                val mName = mc.nameAsString
+                if (mName in setOf("computeIfAbsent", "get") && mc.arguments.size == 2) {
+                    onNeedSavedData()
+                    val helperRef = if (r.isSimpleNameSafeAt(mc, "LegacySavedDataStorage", legacySavedDataStorageFqn, willImportTarget = true, allowVarCollision = false)) {
+                        ensureImport(cu, legacySavedDataStorageFqn)
+                        "LegacySavedDataStorage"
+                    } else {
+                        legacySavedDataStorageFqn
+                    }
+                    mc.replace(parseExpr("$helperRef.$mName(${scope.clone()}, ${mc.getArgument(0).clone()}, ${mc.getArgument(1).clone()})"))
+                    hadSavedDataEdit = true
+                    hitRules.add("fabric.h2.saved-data-type")
+                } else if (mName == "set" && mc.arguments.size == 2) {
+                    val arg0Type = r.resolveExprType(mc.getArgument(0))?.replace('$', '.')
+                    if (arg0Type != SAVED_DATA_TYPE) {
+                        onNeedSavedData()
+                        val helperRef = if (r.isSimpleNameSafeAt(mc, "LegacySavedDataStorage", legacySavedDataStorageFqn, willImportTarget = true, allowVarCollision = false)) {
+                            ensureImport(cu, legacySavedDataStorageFqn)
+                            "LegacySavedDataStorage"
+                        } else {
+                            legacySavedDataStorageFqn
+                        }
+                        mc.replace(parseExpr("$helperRef.set(${scope.clone()}, ${mc.getArgument(0).clone()}, ${mc.getArgument(1).clone()})"))
+                        hadSavedDataEdit = true
+                        hitRules.add("fabric.h2.saved-data-type")
+                    }
+                } else if (mName == "readTagFromDisk" && mc.arguments.size == 3) {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h2.saved-data-type",
+                            file,
+                            mc.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] DimensionDataStorage.readTagFromDisk(String, DataFixTypes, int) changed to Path-based SavedDataStorage.readTagFromDisk in 26.1.2: $mc",
+                        )
+                    )
+                }
+            } else if (mc.nameAsString == "save" && mc.arguments.size == 2 && r.isSubtypeOrEqual(scopeFqn, setOf(SAVED_DATA))) {
+                val arg0Type = r.resolveExprType(mc.getArgument(0))?.replace('$', '.')
+                if (arg0Type == "java.io.File") {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h2.saved-data-type",
+                            file,
+                            mc.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] SavedData.save(File, HolderLookup.Provider) was removed in 26.1.2: $mc",
+                        )
+                    )
+                }
+            }
+        }
+        if (hadSavedDataEdit) {
+            val stillSavedData = cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "SavedData" } ||
+                cu.findAll(NameExpr::class.java).any { it.nameAsString == "SavedData" }
+            if (!stillSavedData) {
+                cu.imports.removeIf { !it.isStatic && it.nameAsString == SAVED_DATA }
+            }
+        }
+
+        // 16. MC 1.21.2+ / 26.1.2 BlockBehaviour.Properties.noCollission() -> noCollision(),
+        //     BlockBehaviour.getLootTable() (Optional in 26.1.2) -> .orElse(BuiltInLootTables.EMPTY),
+        //     and ItemPredicate.Builder.of(...) -> of(BuiltInRegistries.ITEM, ...)
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            val scope = mc.scope.orElse(null) ?: continue
+            val scopeFqn = r.resolveExprType(scope)?.replace('$', '.')
+            if (mc.nameAsString == "noCollission" && mc.arguments.isEmpty()) {
+                val isBlockProps = scopeFqn == BLOCK_PROPS || isPropertiesExpr(scope, "BLOCK", r)
+                if (isBlockProps) {
+                    mc.setName("noCollision")
+                    hitRules.add("fabric.h2.block-properties-api")
+                }
+            } else if (mc.nameAsString == "getLootTable" && mc.arguments.isEmpty() &&
+                ((scopeFqn != null && r.isSubtypeOrEqual(scopeFqn, setOf(BLOCK, BLOCK_BEHAVIOUR))) ||
+                    (scope is FieldAccessExpr && r.resolveStaticTypeExpr(scope.scope)?.replace('$', '.') == "net.minecraft.world.level.block.Blocks"))
+            ) {
+                val parent = mc.parentNode.orElse(null) as? MethodCallExpr
+                val alreadyOptional = parent != null && parent.scope.orElse(null) === mc &&
+                    parent.nameAsString in setOf("orElse", "orElseGet", "orElseThrow", "isPresent", "isEmpty", "map", "flatMap", "ifPresent")
+                if (!alreadyOptional) {
+                    mc.replace(parseExpr("(${mc.clone()}).orElse(net.minecraft.world.level.storage.loot.BuiltInLootTables.EMPTY)"))
+                    hitRules.add("fabric.h2.loot-and-predicate-api")
+                }
+            } else if (mc.nameAsString == "of" && mc.arguments.isNotEmpty() &&
+                scopeFqn in setOf(ITEM_PREDICATE_BUILDER_NEW, ITEM_PREDICATE_BUILDER_OLD)
+            ) {
+                val arg0 = mc.getArgument(0)
+                val arg0Fqn = r.resolveExprType(arg0)?.replace('$', '.')
+                val alreadyHasLookup = arg0Fqn != null && r.isSubtypeOrEqual(
+                    arg0Fqn,
+                    setOf("net.minecraft.core.HolderGetter", "net.minecraft.core.HolderLookup", REGISTRY),
+                )
+                if (!alreadyHasLookup && !arg0.toString().endsWith("BuiltInRegistries.ITEM")) {
+                    mc.arguments.add(0, parseExpr("net.minecraft.core.registries.BuiltInRegistries.ITEM"))
+                    hitRules.add("fabric.h2.loot-and-predicate-api")
+                }
+            }
+        }
+
+        // 17. Fabric API 26.1.2 removed BlockRenderLayerMap (MC 26.1.2 derives ChunkSectionLayer per quad from texture alpha).
+        //     Lossless removal ONLY for cutout/cutoutMipped when EVERY project block PNG texture is proven strictly binary alpha
+        //     (alpha == 0 or 255 for all texels). Any semi-transparent texel (1..254), missing block texture proof, or non-cutout
+        //     layer (solid/translucent/dynamic) FAILS CLOSED with [NON_LOSSLESS_FEATURE].
+        var hadBlockRenderLayerRemoval = false
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (mc.nameAsString != "putBlock" && mc.nameAsString != "putBlocks") continue
+            val scope = mc.scope.orElse(null) ?: continue
+            val isBlockRenderLayerMap = (scope is FieldAccessExpr && scope.nameAsString == "INSTANCE" &&
+                r.resolveStaticTypeExpr(scope.scope)?.replace('$', '.') == BLOCK_RENDER_LAYER_MAP) ||
+                r.resolveExprType(scope)?.replace('$', '.') == BLOCK_RENDER_LAYER_MAP
+            if (!isBlockRenderLayerMap) continue
+
+            val layerExpr = when {
+                mc.nameAsString == "putBlock" && mc.arguments.size == 2 -> mc.getArgument(1)
+                mc.nameAsString == "putBlocks" && mc.arguments.size >= 2 -> mc.getArgument(0)
+                else -> null
+            }
+            val layerCall = layerExpr?.let { unwrap(it) } as? MethodCallExpr
+            val layerScopeFqn = layerCall?.scope?.map { r.resolveStaticTypeExpr(it)?.replace('$', '.') }?.orElse(null)
+            val isCutoutCall = layerCall != null && layerCall.arguments.isEmpty() &&
+                layerCall.nameAsString in setOf("cutout", "cutoutMipped") &&
+                layerScopeFqn in setOf(RENDER_TYPE_OLD, RENDER_TYPE_NEW)
+            if (!isCutoutCall) {
+                refusals.add(
+                    RuleRefusal(
+                        "fabric.h2.block-render-layer-map",
+                        file,
+                        mc.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] Fabric 26.1.2 removed BlockRenderLayerMap (MC 26.1.2 derives ChunkSectionLayer from texture alpha); layer '$layerExpr' cannot be proven equivalent without a custom model hook: $mc",
+                    )
+                )
+                continue
+            }
+            val stmt = mc.parentNode.orElse(null) as? ExpressionStmt
+            if (stmt == null) {
+                refusals.add(
+                    RuleRefusal(
+                        "fabric.h2.block-render-layer-map",
+                        file,
+                        mc.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] BlockRenderLayerMap call is not a standalone statement: $mc",
+                    )
+                )
+                continue
+            }
+            val proofErr = verifyAllBlockTexturesBinaryAlpha(resourceRoots)
+            if (proofErr != null) {
+                refusals.add(
+                    RuleRefusal(
+                        "fabric.h2.block-render-layer-map",
+                        file,
+                        mc.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] Fabric 26.1.2 removed BlockRenderLayerMap (cutout derives from texture alpha); cannot prove lossless CUTOUT equivalence: $proofErr",
+                    )
+                )
+                continue
+            }
+            val parentBlock = stmt.parentNode.orElse(null)
+            if (parentBlock is com.github.javaparser.ast.stmt.BlockStmt) {
+                parentBlock.statements.remove(stmt)
+            } else {
+                stmt.replace(com.github.javaparser.ast.stmt.BlockStmt())
+            }
+            hadBlockRenderLayerRemoval = true
+            hitRules.add("fabric.h2.block-render-layer-map")
+        }
+        if (hadBlockRenderLayerRemoval) {
+            for ((simple, fqn) in listOf(
+                "BlockRenderLayerMap" to BLOCK_RENDER_LAYER_MAP,
+                "RenderType" to RENDER_TYPE_OLD,
+                "RenderType" to RENDER_TYPE_NEW,
+            )) {
+                val stillRef = cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == simple } ||
+                    cu.findAll(NameExpr::class.java).any { it.nameAsString == simple }
+                if (!stillRef) cu.imports.removeIf { !it.isStatic && it.nameAsString == fqn }
+            }
+        }
     }
+
+    private fun verifyAllBlockTexturesBinaryAlpha(resourceRoots: List<Path>): String? {
+        val pngs = mutableListOf<Path>()
+        for (resRoot in resourceRoots) {
+            val assetsDir = resRoot.resolve("assets")
+            if (!java.nio.file.Files.isDirectory(assetsDir)) continue
+            java.nio.file.Files.walk(assetsDir).use { s ->
+                s.filter { p ->
+                    java.nio.file.Files.isRegularFile(p) &&
+                        p.fileName.toString().endsWith(".png", ignoreCase = true) &&
+                        p.toString().replace('\\', '/').contains("/textures/block/")
+                }.forEach { pngs.add(it) }
+            }
+        }
+        if (pngs.isEmpty()) {
+            return "no block PNG textures found under assets/*/textures/block/ to verify binary alpha"
+        }
+        for (png in pngs) {
+            val img = try {
+                javax.imageio.ImageIO.read(png.toFile())
+            } catch (e: Exception) {
+                return "failed to decode block texture '${png.fileName}': ${e.message}"
+            } ?: return "unreadable block texture '${png.fileName}'"
+            if (!img.colorModel.hasAlpha()) continue
+            for (y in 0 until img.height) {
+                for (x in 0 until img.width) {
+                    val alpha = (img.getRGB(x, y) ushr 24) and 0xFF
+                    if (alpha in 1..254) {
+                        return "block texture '${png.fileName}' contains semi-transparent alpha=$alpha at ($x,$y), where 1.21.1 cutout (>=26) and 26.1.2 CUTOUT (>=128) / TRANSLUCENT diverge"
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    fun generateLegacyPersistentDataSource(pkg: String): String = """package $pkg;
+
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.CompoundTag;
+
+/** Saved data persisted through its 1.21.1 CompoundTag save method on Fabric 26.1.2. */
+public interface LegacyPersistentData {
+    CompoundTag save(CompoundTag tag, HolderLookup.Provider registries);
+}
+"""
+
+    fun generateLegacySavedDataSource(pkg: String): String = """package $pkg;
+
+import java.util.function.BiFunction;
+import java.util.function.Supplier;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.util.datafix.DataFixTypes;
+import net.minecraft.world.level.saveddata.SavedData;
+
+/** Fabric 1.21.1 SavedData base preserving save(CompoundTag, HolderLookup.Provider) and SavedData.Factory on 26.1.2. */
+public abstract class LegacySavedData extends SavedData implements LegacyPersistentData {
+    @Override
+    public abstract CompoundTag save(CompoundTag tag, HolderLookup.Provider registries);
+
+    public record Factory<T extends SavedData & LegacyPersistentData>(
+        Supplier<T> constructor,
+        BiFunction<CompoundTag, HolderLookup.Provider, T> deserializer,
+        DataFixTypes type
+    ) {
+        public Factory(Supplier<T> constructor, BiFunction<CompoundTag, HolderLookup.Provider, T> deserializer) {
+            this(constructor, deserializer, null);
+        }
+    }
+}
+"""
+
+    fun generateSavedDataStorageAccessorSource(mixinPkg: String): String = """package $mixinPkg;
+
+import net.minecraft.core.HolderLookup;
+import net.minecraft.world.level.storage.SavedDataStorage;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(SavedDataStorage.class)
+public interface SavedDataStorageRegistriesAccessor {
+    @Accessor("registries")
+    HolderLookup.Provider modporter${'$'}getRegistries();
+}
+"""
+
+    fun generateLegacySavedDataStorageSource(pkg: String, mixinPkg: String, modId: String): String = """package $pkg;
+
+import com.mojang.datafixers.util.Pair;
+import com.mojang.serialization.Codec;
+import com.mojang.serialization.DataResult;
+import com.mojang.serialization.DynamicOps;
+import $mixinPkg.SavedDataStorageRegistriesAccessor;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.EndTag;
+import net.minecraft.nbt.Tag;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.level.saveddata.SavedData;
+import net.minecraft.world.level.saveddata.SavedDataType;
+import net.minecraft.world.level.storage.SavedDataStorage;
+
+/**
+ * Evaluation-preserving Fabric 26.1.2 adapter bridging 1.21.1 DimensionDataStorage#computeIfAbsent,
+ * #get and #set onto 26.1.2 SavedDataStorage + SavedDataType.
+ */
+public final class LegacySavedDataStorage {
+    private static final String NAMESPACE = "$modId";
+    private static final String PREFIX = "legacy_saved_data/";
+
+    private LegacySavedDataStorage() {}
+
+    public static <T extends SavedData & LegacyPersistentData> T computeIfAbsent(
+        SavedDataStorage storage,
+        LegacySavedData.Factory<T> factory,
+        String name
+    ) {
+        SavedDataType<T> dataType = type(storage, name, factory);
+        T existing = storage.get(dataType);
+        if (existing != null) {
+            return existing;
+        }
+        T created = factory.constructor().get();
+        boolean dirty = created.isDirty();
+        storage.set(dataType, created);
+        created.setDirty(dirty);
+        return created;
+    }
+
+    public static <T extends SavedData & LegacyPersistentData> T get(
+        SavedDataStorage storage,
+        LegacySavedData.Factory<T> factory,
+        String name
+    ) {
+        return storage.get(type(storage, name, factory));
+    }
+
+    public static <T extends SavedData & LegacyPersistentData> void set(
+        SavedDataStorage storage,
+        String name,
+        T data
+    ) {
+        boolean dirty = data.isDirty();
+        storage.set(type(storage, name, null), data);
+        data.setDirty(dirty);
+    }
+
+    private static <T extends SavedData & LegacyPersistentData> SavedDataType<T> type(
+        SavedDataStorage storage,
+        String name,
+        LegacySavedData.Factory<T> factory
+    ) {
+        HolderLookup.Provider registries = ((SavedDataStorageRegistriesAccessor) storage).modporter${'$'}getRegistries();
+        Identifier id = id(name);
+        Codec<T> codec = new Codec<>() {
+            @Override
+            public <O> DataResult<Pair<T, O>> decode(DynamicOps<O> ops, O input) {
+                if (factory == null) {
+                    return DataResult.error(() -> "No 1.21.1 factory reads saved data " + name);
+                }
+                if (!(ops.empty() instanceof EndTag)) {
+                    return DataResult.error(() -> "1.21.1 saved data " + name + " is read from NBT");
+                }
+                CompoundTag data = input instanceof CompoundTag compound ? compound : new CompoundTag();
+                T value = factory.deserializer().apply(data, registries);
+                if (value == null) {
+                    return DataResult.error(() -> "The 1.21.1 deserializer of saved data " + name + " returned no data");
+                }
+                return DataResult.success(Pair.of(value, input));
+            }
+
+            @Override
+            @SuppressWarnings("unchecked")
+            public <O> DataResult<O> encode(T value, DynamicOps<O> ops, O prefix) {
+                if (!(ops.empty() instanceof EndTag) || !(prefix instanceof EndTag)) {
+                    return DataResult.error(() -> "1.21.1 saved data " + name + " is written as NBT");
+                }
+                Tag tag = value.save(new CompoundTag(), registries).copy();
+                return DataResult.success((O) tag);
+            }
+        };
+        return new SavedDataType<>(id, () -> {
+            if (factory == null) {
+                throw new IllegalStateException("No 1.21.1 factory creates saved data " + name);
+            }
+            return factory.constructor().get();
+        }, codec, factory == null ? null : factory.type());
+    }
+
+    private static Identifier id(String name) {
+        StringBuilder path = new StringBuilder(PREFIX);
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-') {
+                path.append(c);
+            } else {
+                path.append('_').append(String.format("%04x", (int) c));
+            }
+        }
+        return Identifier.fromNamespaceAndPath(NAMESPACE, path.toString());
+    }
+}
+"""
 
     fun generateLegacyNbtSource(fqn: String): String = """package ${fqn.substringBeforeLast('.')};
 
@@ -1068,7 +1610,14 @@ public final class LegacyRenderColors {
             is MethodCallExpr -> {
                 val scopeFqn = u.scope.map { srcResolver.resolveStaticTypeExpr(it)?.replace('$', '.') }.orElse(null) ?: return null
                 val mappedScope = Fabric2612Mappings.OFFICIAL_1211_TO_2612_CLASSES[scopeFqn] ?: scopeFqn
-                if (mappedScope != "net.minecraft.resources.Identifier") return null
+                val isProjectIdHelper = mappedScope in srcResolver.allTypes && run {
+                    val td = srcResolver.allTypes[mappedScope]
+                    td?.members?.filterIsInstance<MethodDeclaration>()?.any { md ->
+                        md.isStatic && md.nameAsString == u.nameAsString && md.parameters.size == u.arguments.size &&
+                            md.typeAsString.substringAfterLast('.') in setOf("Identifier", "ResourceLocation")
+                    } == true
+                }
+                if (mappedScope != "net.minecraft.resources.Identifier" && !isProjectIdHelper) return null
                 val mappedArgs = u.arguments.map { qualifyIdExpr(it, srcCu, srcResolver, targetCu) ?: return null }
                 "$mappedScope.${u.nameAsString}(${mappedArgs.joinToString(", ")})"
             }
