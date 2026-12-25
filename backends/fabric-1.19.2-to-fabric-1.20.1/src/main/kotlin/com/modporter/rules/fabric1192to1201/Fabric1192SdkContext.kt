@@ -131,6 +131,106 @@ internal class Fabric1192SdkContext(val sdkPair: SdkPair? = null) {
             val ct = getClass(ownerFqn) ?: return emptyList()
             return ct.declaredMethods.filter { it.name == methodName }.map { it.signature }
         }
+
+        /**
+         * Inspects target bytecode to return the ordered JVM descriptors of live local variables
+         * (excluding `this` and method parameters) at the `ordinal`-th INVOKE matching `invokeTarget`
+         * (`Lowner/Class;methodName(args)ret`). Returns null if the class/method/LVT/opcode cannot be resolved.
+         */
+        fun getLiveLocalsAtInvoke(
+            ownerFqn: String,
+            methodName: String,
+            methodDesc: String?,
+            invokeTarget: String,
+            ordinal: Int = 0,
+        ): List<String>? {
+            val ct = getClass(ownerFqn) ?: return null
+            val targetRx = Regex("""^L([^;]+);([^(]+)(\(.+)$""")
+            val tm = targetRx.matchEntire(invokeTarget.trim()) ?: return null
+            val wantOwner = tm.groupValues[1].replace('/', '.')
+            val wantName = tm.groupValues[2]
+            val wantDesc = tm.groupValues[3]
+
+            val candidates = ct.declaredMethods.filter { m ->
+                m.name == methodName && (methodDesc == null || m.signature == methodDesc)
+            }
+            if (candidates.size != 1) return null
+            val method = candidates.first()
+            val codeAttr = method.methodInfo.codeAttribute ?: return null
+            val lvt = codeAttr.getAttribute(javassist.bytecode.LocalVariableAttribute.tag) as? javassist.bytecode.LocalVariableAttribute
+                ?: return null
+            val cp = method.methodInfo.constPool
+            val iter = codeAttr.iterator()
+            var seen = 0
+            var matchedPc = -1
+            while (iter.hasNext()) {
+                val pc = iter.next()
+                val op = iter.byteAt(pc)
+                val (refOwner, refName, refDesc) = when (op) {
+                    javassist.bytecode.Opcode.INVOKEVIRTUAL,
+                    javassist.bytecode.Opcode.INVOKESPECIAL,
+                    javassist.bytecode.Opcode.INVOKESTATIC -> {
+                        val idx = iter.u16bitAt(pc + 1)
+                        Triple(cp.getMethodrefClassName(idx), cp.getMethodrefName(idx), cp.getMethodrefType(idx))
+                    }
+                    javassist.bytecode.Opcode.INVOKEINTERFACE -> {
+                        val idx = iter.u16bitAt(pc + 1)
+                        Triple(cp.getInterfaceMethodrefClassName(idx), cp.getInterfaceMethodrefName(idx), cp.getInterfaceMethodrefType(idx))
+                    }
+                    else -> continue
+                }
+                if (refOwner == wantOwner && refName == wantName && refDesc == wantDesc) {
+                    if (seen == ordinal) {
+                        matchedPc = pc
+                        break
+                    }
+                    seen++
+                }
+            }
+            if (matchedPc < 0) return null
+
+            val isStatic = javassist.Modifier.isStatic(method.modifiers)
+            val firstLocalSlot = (if (isStatic) 0 else 1) + countParameterSlots(method.signature)
+            val liveBySlot = sortedMapOf<Int, String>()
+            for (i in 0 until lvt.tableLength()) {
+                val start = lvt.startPc(i)
+                val end = start + lvt.codeLength(i)
+                val slot = lvt.index(i)
+                if (slot >= firstLocalSlot && matchedPc in start until end) {
+                    liveBySlot[slot] = lvt.descriptor(i)
+                }
+            }
+            return liveBySlot.values.toList()
+        }
+
+        private fun countParameterSlots(methodDesc: String): Int {
+            var slots = 0
+            var i = 1 // skip '('
+            while (i < methodDesc.length && methodDesc[i] != ')') {
+                when (methodDesc[i]) {
+                    'J', 'D' -> { slots += 2; i++ }
+                    'L' -> {
+                        slots += 1
+                        val semi = methodDesc.indexOf(';', i)
+                        if (semi < 0) break
+                        i = semi + 1
+                    }
+                    '[' -> {
+                        slots += 1
+                        while (i < methodDesc.length && methodDesc[i] == '[') i++
+                        if (i < methodDesc.length && methodDesc[i] == 'L') {
+                            val semi = methodDesc.indexOf(';', i)
+                            if (semi < 0) break
+                            i = semi + 1
+                        } else {
+                            i++
+                        }
+                    }
+                    else -> { slots += 1; i++ }
+                }
+            }
+            return slots
+        }
     }
 
     val classRenames: Map<String, String> by lazy { loadClassRenamesTable() }

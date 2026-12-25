@@ -951,4 +951,78 @@ class Fabric1192MigrationTest {
         assertTrue(out.contains("sendPacket(Lnet/minecraft/network/packet/Packet;Lnet/minecraft/network/PacketCallbacks;)V"), out)
         assertTrue(out.contains("import net.minecraft.network.packet.Packet;"), out)
     }
+
+    @Test
+    fun `migrates Block isTranslucent, getDroppedStacks LootContextParameterSet, ItemPlacementContext getPlayerFacing, and aligns Mixin LocalCapture LVT`() {
+        val proj = tempDir.resolve("wave7-block-lvt")
+        writeProject(
+            proj,
+            mapOf(
+                "com/demo/CustomFurnace.java" to """
+                    package com.demo;
+                    import java.util.List;
+                    import net.minecraft.block.AbstractFurnaceBlock;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.item.ItemPlacementContext;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.loot.context.LootContext;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.util.math.Direction;
+                    import net.minecraft.world.BlockView;
+                    public abstract class CustomFurnace extends AbstractFurnaceBlock {
+                        protected CustomFurnace(Settings s) { super(s); }
+                        @Override
+                        public List<ItemStack> getDroppedStacks(BlockState state, LootContext.Builder builder) {
+                            return List.of();
+                        }
+                        @Override
+                        public boolean isTranslucent(BlockState state, BlockView view, BlockPos pos) {
+                            return true;
+                        }
+                        public Direction facing(ItemPlacementContext ctx) {
+                            return ctx.getPlayerFacing();
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val sdk = Fabric1192SdkContext(null)
+        val apiRes = Fabric1192TypedApiPass(sdk).apply(proj)
+        val resRes = Fabric1192ResourcePass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+        assertTrue(resRes.refusals.isEmpty(), "Unexpected resource refusals: ${resRes.refusals}")
+
+        val out = proj.resolve("src/main/java/com/demo/CustomFurnace.java").readText()
+        assertTrue(out.contains("getDroppedStacks(BlockState state, LootContextParameterSet.Builder builder)"), out)
+        assertTrue(out.contains("public boolean isTransparent(BlockState state, BlockView view, BlockPos pos)"), out)
+        assertTrue(out.contains("return ctx.getHorizontalPlayerFacing();"), out)
+
+        // Positive LVT alignment: unique monotonic insertion gap
+        val aligned = Fabric1192TypedApiPass.alignLocalCaptureLvt(
+            expected = listOf("Z", "Lnet/minecraft/util/math/Vec3d;", "D", "D", "D", "I"),
+            targetLvt = listOf(
+                "Z", "Lnet/minecraft/util/math/Vec3d;",
+                "Lnet/minecraft/util/math/BlockPos;", "Lnet/minecraft/block/BlockState;",
+                "Lnet/minecraft/util/math/Vec3d;", "Lnet/minecraft/util/math/Vec3d;", "Lnet/minecraft/util/hit/HitResult;",
+                "D", "D", "D", "I",
+            ),
+        )
+        assertTrue(aligned is Fabric1192TypedApiPass.LvtAlignment.Insert, "Expected unique insertion alignment, got: $aligned")
+        assertEquals(2, (aligned as Fabric1192TypedApiPass.LvtAlignment.Insert).insertAt)
+        assertEquals(5, aligned.descriptors.size)
+
+        // Exact prefix match: no modification
+        val exact = Fabric1192TypedApiPass.alignLocalCaptureLvt(
+            expected = listOf("Lnet/minecraft/util/Identifier;", "Lnet/minecraft/loot/LootTable;"),
+            targetLvt = listOf("Lnet/minecraft/util/Identifier;", "Lnet/minecraft/loot/LootTable;", "I"),
+        )
+        assertTrue(exact is Fabric1192TypedApiPass.LvtAlignment.ExactMatch)
+
+        // Negative LVT alignment: ambiguous / missing local must refuse
+        val broken = Fabric1192TypedApiPass.alignLocalCaptureLvt(
+            expected = listOf("Z", "I"),
+            targetLvt = listOf("Z", "D", "I", "D", "I"),
+        )
+        assertTrue(broken is Fabric1192TypedApiPass.LvtAlignment.Incompatible, "Expected incompatible refusal for ambiguous LVT, got: $broken")
+    }
 }

@@ -7,12 +7,15 @@ import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.ArrayInitializerExpr
 import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.IntegerLiteralExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
@@ -70,9 +73,11 @@ internal class Fabric1192TypedApiPass(
         "fabric1192.item-group",
         "fabric1192.item-renderer",
         "fabric1192.biome-api",
+        "fabric1192.block-api",
         "fabric1192.worldgen-structure",
         "fabric1192.loot-context",
         "fabric1192.mixin-accessor-rename",
+        "fabric1192.mixin-lvt-align",
         "fabric1192.damage-source",
         "fabric1192.advancement-predicate",
         "fabric1192.draw-context",
@@ -81,6 +86,12 @@ internal class Fabric1192TypedApiPass(
         "fabric1192.command-feedback",
         "fabric1192.nullable-import",
     )
+
+    internal sealed class LvtAlignment {
+        object ExactMatch : LvtAlignment()
+        data class Insert(val insertAt: Int, val descriptors: List<String>) : LvtAlignment()
+        data class Incompatible(val reason: String) : LvtAlignment()
+    }
 
     companion object {
         /** Static registry instance fields moved from `Registry.*` to `Registries.*` in 1.19.3/1.20.1 Yarn. */
@@ -148,6 +159,39 @@ internal class Fabric1192TypedApiPass(
 
         private const val LOGIN_ACCESSOR_SIMPLE = "ModPorterLoginHandlerAccessor"
         private const val BIOME_BRIDGE_SIMPLE = "ModPorterBiomeBridge"
+
+        /**
+         * Verifies whether a 1.19.2 Mixin `LocalCapture` expected local descriptor list aligns with
+         * the 1.20.1 target bytecode LVT at the same `INVOKE` offset. Allows ONLY an exact prefix
+         * match or a single unique monotonic insertion gap where all captured locals preserve their
+         * exact types and relative order; otherwise returns [LvtAlignment.Incompatible] for explicit refusal.
+         */
+        internal fun alignLocalCaptureLvt(expected: List<String>, targetLvt: List<String>): LvtAlignment {
+            if (expected.isEmpty()) return LvtAlignment.ExactMatch
+            if (targetLvt.size >= expected.size && targetLvt.subList(0, expected.size) == expected) {
+                return LvtAlignment.ExactMatch
+            }
+            var prefix = 0
+            while (prefix < expected.size && prefix < targetLvt.size && expected[prefix] == targetLvt[prefix]) {
+                prefix++
+            }
+            val suffix = expected.subList(prefix, expected.size)
+            if (suffix.isEmpty()) return LvtAlignment.ExactMatch
+            val matches = mutableListOf<Int>()
+            for (s in (prefix + 1)..(targetLvt.size - suffix.size)) {
+                if (targetLvt.subList(s, s + suffix.size) == suffix) {
+                    matches.add(s)
+                }
+            }
+            if (matches.size == 1 && (prefix >= 1 || suffix.size >= 2)) {
+                val gapStart = prefix
+                val gapEnd = matches.first()
+                return LvtAlignment.Insert(gapStart, targetLvt.subList(gapStart, gapEnd))
+            }
+            return LvtAlignment.Incompatible(
+                "Mixin LocalCapture LVT drift cannot be uniquely aligned: expected=$expected, target=$targetLvt"
+            )
+        }
 
         /** 1.19.2 static DamageSource field -> 1.20.1 DamageSources zero-arg method name. */
         private val DAMAGE_SOURCE_STATIC_FIELDS = mapOf(
@@ -1232,6 +1276,56 @@ internal class Fabric1192TypedApiPass(
                 }
             }
 
+            // 4e3b. Rule: fabric1192.block-api
+            //       - Block.isTranslucent(BlockState, BlockView, BlockPos) -> isTransparent(BlockState, BlockView, BlockPos)
+            //       - ItemUsageContext/ItemPlacementContext.getPlayerFacing() -> getHorizontalPlayerFacing()
+            val hasIsTransparent = targetIndex == null ||
+                (targetIndex.hasMethod("net.minecraft.block.Block", "isTransparent") &&
+                    !targetIndex.hasMethod("net.minecraft.block.Block", "isTranslucent"))
+            if (hasIsTransparent) {
+                for (cd in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                    val clsFqn = resolver.typeDeclFqn(cd)
+                    if (!resolver.isSubtypeOrEqual(clsFqn, setOf("net.minecraft.block.Block", "net.minecraft.block.AbstractBlock"))) continue
+                    for (md in cd.methods) {
+                        if (md.nameAsString == "isTranslucent" && md.parameters.size == 3) {
+                            val line = md.begin.map { it.line }.orElse(1)
+                            val before = md.declarationAsString
+                            md.setName("isTransparent")
+                            mark("fabric1192.block-api", line, "Rename Block.isTranslucent override -> isTransparent", before, md.declarationAsString)
+                        }
+                    }
+                }
+                for (mc in cu.findAll(MethodCallExpr::class.java)) {
+                    if (mc.nameAsString != "isTranslucent" || mc.arguments.size != 3) continue
+                    val scope = mc.scope.orElse(null)
+                    val isBlock = if (scope != null) {
+                        val t = resolver.resolveExprType(scope)?.replace('$', '.')
+                        t != null && resolver.isSubtypeOrEqual(t, setOf("net.minecraft.block.Block", "net.minecraft.block.AbstractBlock"))
+                    } else {
+                        resolver.isInsideTypeOrMixin(mc, setOf("net.minecraft.block.Block", "net.minecraft.block.AbstractBlock"))
+                    }
+                    if (isBlock) {
+                        val before = mc.toString()
+                        mc.setName("isTransparent")
+                        mark("fabric1192.block-api", mc.begin.map { it.line }.orElse(1), "Rename Block.isTranslucent call -> isTransparent", before, mc.toString())
+                    }
+                }
+            }
+            val hasHorizontalFacing = targetIndex == null ||
+                (targetIndex.hasMethod("net.minecraft.item.ItemUsageContext", "getHorizontalPlayerFacing") &&
+                    !targetIndex.hasMethod("net.minecraft.item.ItemUsageContext", "getPlayerFacing"))
+            if (hasHorizontalFacing) {
+                for (mc in cu.findAll(MethodCallExpr::class.java)) {
+                    if (mc.nameAsString != "getPlayerFacing" || mc.arguments.isNotEmpty()) continue
+                    val scope = mc.scope.orElse(null) ?: continue
+                    val t = resolver.resolveExprType(scope)?.replace('$', '.') ?: continue
+                    if (!resolver.isSubtypeOrEqual(t, setOf("net.minecraft.item.ItemUsageContext"))) continue
+                    val before = mc.toString()
+                    mc.setName("getHorizontalPlayerFacing")
+                    mark("fabric1192.block-api", mc.begin.map { it.line }.orElse(1), "Rename ItemUsageContext.getPlayerFacing() -> getHorizontalPlayerFacing()", before, mc.toString())
+                }
+            }
+
             // 4e4. Rule: fabric1192.worldgen-structure
             //      - <chunkMgr>.getChunkGenerator().getStructurePlacement(entry, noiseCfg) -> <chunkMgr>.getStructurePlacementCalculator().getPlacements(entry)
             //      - <chunkMgr>.getChunkGenerator().getConcentricRingsStartChunks(placement, noiseCfg) -> <chunkMgr>.getStructurePlacementCalculator().getPlacementPositions(placement)
@@ -1512,6 +1606,12 @@ internal class Fabric1192TypedApiPass(
                 }
             }
 
+            // 5b. Rule: fabric1192.mixin-lvt-align
+            //     Verify & uniquely align @Inject(..., locals = LocalCapture.CAPTURE_*) LVT against target 1.20.1 SDK bytecode
+            if (targetIndex != null) {
+                alignMixinLocalCapturesInCu(cu, file, resolver, targetIndex, importsToAdd, refusals, ::mark)
+            }
+
             for (imp in cu.imports.toList()) {
                 if (imp.isAsterisk) continue
                 val fqn = imp.nameAsString
@@ -1760,6 +1860,30 @@ internal class Fabric1192TypedApiPass(
                 }
             }
 
+            // Block / AbstractBlock.getDroppedStacks(BlockState, LootContext.Builder) -> LootContextParameterSet.Builder
+            val hasBlockDroppedStacksNew = targetIndex == null ||
+                targetIndex.hasMethod(
+                    "net.minecraft.block.AbstractBlock",
+                    "getDroppedStacks",
+                    "(Lnet/minecraft/block/BlockState;Lnet/minecraft/loot/context/LootContextParameterSet\$Builder;)Ljava/util/List;"
+                )
+            if (hasBlockDroppedStacksNew) {
+                for (cd in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                    val clsFqn = resolver.typeDeclFqn(cd)
+                    if (!resolver.isSubtypeOrEqual(clsFqn, setOf("net.minecraft.block.Block", "net.minecraft.block.AbstractBlock"))) continue
+                    for (md in cd.methods) {
+                        if (md.nameAsString != "getDroppedStacks" || md.parameters.size != 2) continue
+                        val p1 = md.parameters[1]
+                        if (resolver.resolveTypeFqn(p1.type)?.replace('$', '.') != oldBuilderFqn) continue
+                        val before = p1.type.toString()
+                        val nt = makeNewBuilderType(p1, resolver, importsToAdd)
+                        p1.setType(nt)
+                        mark(p1.begin.map { it.line }.orElse(1), "Migrate AbstractBlock.getDroppedStacks LootContext.Builder -> LootContextParameterSet.Builder", before, nt.toString())
+                        migratedParams.add(LootParamKey(clsFqn, md.nameAsString, 2, 1))
+                    }
+                }
+            }
+
             // new LootContext.Builder(serverWorld) -> new LootContextParameterSet.Builder(serverWorld)
             val migratedLocalNames = linkedSetOf<Pair<MethodDeclaration, String>>()
             for (oce in cu.findAll(ObjectCreationExpr::class.java)) {
@@ -1925,6 +2049,177 @@ internal class Fabric1192TypedApiPass(
         val mixinFile = info.resourceRoots.map { it.resolve(mixinConfigName) }.firstOrNull { it.isRegularFile() } ?: return null
         val mObj = runCatching { Json.parseToJsonElement(mixinFile.readText()).jsonObject }.getOrNull() ?: return null
         return (mObj["package"] as? JsonPrimitive)?.content
+    }
+
+    private fun alignMixinLocalCapturesInCu(
+        cu: CompilationUnit,
+        file: Path,
+        resolver: Fabric1192AstResolver,
+        targetIndex: Fabric1192SdkContext.BytecodeIndex,
+        importsToAdd: MutableSet<String>,
+        refusals: MutableList<RuleRefusal>,
+        mark: (String, Int, String, String, String) -> Unit,
+    ) {
+        for (td in cu.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java)) {
+            val targets = resolver.resolveMixinTargets(td)
+            if (targets.size != 1) continue
+            val ownerFqn = targets.first()
+            for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                val injectAnn = md.annotations.firstOrNull { it.nameAsString.substringAfterLast('.') == "Inject" } as? NormalAnnotationExpr
+                    ?: continue
+                val localsExpr = injectAnn.pairs.firstOrNull { it.nameAsString == "locals" }?.value ?: continue
+                if ("CAPTURE_" !in localsExpr.toString()) continue
+
+                val methodExpr = injectAnn.pairs.firstOrNull { it.nameAsString == "method" }?.value ?: continue
+                val rawMethod = when (methodExpr) {
+                    is StringLiteralExpr -> methodExpr.value
+                    is ArrayInitializerExpr -> (methodExpr.values.singleOrNull() as? StringLiteralExpr)?.value
+                    else -> null
+                } ?: continue
+                val methodName = rawMethod.substringBefore('(').substringAfterLast(';')
+                val methodDesc = if ('(' in rawMethod) rawMethod.substring(rawMethod.indexOf('(')) else null
+
+                val atExpr = injectAnn.pairs.firstOrNull { it.nameAsString == "at" }?.value ?: continue
+                val atAnn = when (atExpr) {
+                    is NormalAnnotationExpr -> atExpr
+                    is ArrayInitializerExpr -> atExpr.values.singleOrNull() as? NormalAnnotationExpr
+                    else -> null
+                } ?: continue
+                val atValue = (atAnn.pairs.firstOrNull { it.nameAsString == "value" }?.value as? StringLiteralExpr)?.value
+                if (atValue != "INVOKE") continue
+                val invokeTarget = (atAnn.pairs.firstOrNull { it.nameAsString == "target" }?.value as? StringLiteralExpr)?.value ?: continue
+                val ordinal = (atAnn.pairs.firstOrNull { it.nameAsString == "ordinal" }?.value as? IntegerLiteralExpr)?.asNumber()?.toInt() ?: 0
+
+                val targetLvt = targetIndex.getLiveLocalsAtInvoke(ownerFqn, methodName, methodDesc, invokeTarget, ordinal) ?: continue
+                val ciIdx = md.parameters.indexOfFirst { p ->
+                    val fqn = resolver.resolveTypeFqn(p.type)?.replace('$', '.')
+                    fqn == "org.spongepowered.asm.mixin.injection.callback.CallbackInfo" ||
+                        fqn == "org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable" ||
+                        p.type.asString().startsWith("CallbackInfo")
+                }
+                if (ciIdx < 0 || ciIdx + 1 >= md.parameters.size) continue
+
+                val capturedParams = md.parameters.subList(ciIdx + 1, md.parameters.size)
+                val expected = capturedParams.mapNotNull { p -> astTypeToJvmDescriptor(p.type, resolver, targetIndex) }
+                if (expected.size != capturedParams.size) continue
+                when (val align = alignLocalCaptureLvt(expected, targetLvt)) {
+                    is LvtAlignment.ExactMatch -> Unit
+                    is LvtAlignment.Incompatible -> {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric1192.mixin-lvt-align",
+                                file,
+                                md.begin.map { it.line }.orElse(1),
+                                "[NON_LOSSLESS_FEATURE] ${align.reason} (${ownerFqn}.${methodName})"
+                            )
+                        )
+                    }
+                    is LvtAlignment.Insert -> {
+                        val line = md.begin.map { it.line }.orElse(1)
+                        val before = md.declarationAsString
+                        for ((offset, desc) in align.descriptors.withIndex()) {
+                            val paramType = jvmDescriptorToAstType(desc, md, resolver, importsToAdd) ?: continue
+                            val paramName = "modporter\$lvt${align.insertAt + offset}"
+                            md.parameters.add(ciIdx + 1 + align.insertAt + offset, Parameter(paramType, paramName))
+                        }
+                        mark(
+                            "fabric1192.mixin-lvt-align",
+                            line,
+                            "Align Mixin LocalCapture parameters in ${md.nameAsString} with 1.20.1 target bytecode LVT (${align.descriptors.size} inserted)",
+                            before,
+                            md.declarationAsString,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun astTypeToJvmDescriptor(
+        type: com.github.javaparser.ast.type.Type,
+        resolver: Fabric1192AstResolver,
+        targetIndex: Fabric1192SdkContext.BytecodeIndex,
+    ): String? {
+        if (type.isPrimitiveType) {
+            return when (type.asPrimitiveType().type) {
+                com.github.javaparser.ast.type.PrimitiveType.Primitive.BOOLEAN -> "Z"
+                com.github.javaparser.ast.type.PrimitiveType.Primitive.BYTE -> "B"
+                com.github.javaparser.ast.type.PrimitiveType.Primitive.SHORT -> "S"
+                com.github.javaparser.ast.type.PrimitiveType.Primitive.CHAR -> "C"
+                com.github.javaparser.ast.type.PrimitiveType.Primitive.INT -> "I"
+                com.github.javaparser.ast.type.PrimitiveType.Primitive.LONG -> "J"
+                com.github.javaparser.ast.type.PrimitiveType.Primitive.FLOAT -> "F"
+                com.github.javaparser.ast.type.PrimitiveType.Primitive.DOUBLE -> "D"
+                null -> null
+            }
+        }
+        if (type.isArrayType) {
+            val comp = astTypeToJvmDescriptor(type.asArrayType().componentType, resolver, targetIndex) ?: return null
+            return "[$comp"
+        }
+        val fqn = resolver.resolveTypeFqn(type) ?: return null
+        val dot = fqn.replace('$', '.')
+        val internal = if (targetIndex.hasClass(dot)) {
+            dot.replace('.', '/')
+        } else {
+            // Try nested-class `$` separator from right to left (e.g. LootContextParameterSet.Builder -> LootContextParameterSet$Builder)
+            var candidate = dot
+            var found: String? = null
+            while (candidate.contains('.')) {
+                val lastDot = candidate.lastIndexOf('.')
+                candidate = candidate.substring(0, lastDot) + '$' + candidate.substring(lastDot + 1)
+                if (targetIndex.hasClass(candidate)) {
+                    found = candidate.replace('.', '/')
+                    break
+                }
+            }
+            found ?: dot.replace('.', '/')
+        }
+        return "L$internal;"
+    }
+
+    private fun jvmDescriptorToAstType(
+        desc: String,
+        anchor: com.github.javaparser.ast.Node,
+        resolver: Fabric1192AstResolver,
+        importsToAdd: MutableSet<String>,
+    ): com.github.javaparser.ast.type.Type? {
+        return when (desc) {
+            "Z" -> com.github.javaparser.ast.type.PrimitiveType.booleanType()
+            "B" -> com.github.javaparser.ast.type.PrimitiveType.byteType()
+            "S" -> com.github.javaparser.ast.type.PrimitiveType.shortType()
+            "C" -> com.github.javaparser.ast.type.PrimitiveType.charType()
+            "I" -> com.github.javaparser.ast.type.PrimitiveType.intType()
+            "J" -> com.github.javaparser.ast.type.PrimitiveType.longType()
+            "F" -> com.github.javaparser.ast.type.PrimitiveType.floatType()
+            "D" -> com.github.javaparser.ast.type.PrimitiveType.doubleType()
+            else -> {
+                if (desc.startsWith("[")) {
+                    val comp = jvmDescriptorToAstType(desc.substring(1), anchor, resolver, importsToAdd) ?: return null
+                    com.github.javaparser.ast.type.ArrayType(comp)
+                } else if (desc.startsWith("L") && desc.endsWith(";")) {
+                    val raw = desc.substring(1, desc.length - 1).replace('/', '.')
+                    val dotFqn = raw.replace('$', '.')
+                    val topFqn = raw.substringBefore('$')
+                    val simple = dotFqn.substringAfterLast('.')
+                    if ('$' !in raw && resolver.isSimpleNameSafeAt(anchor, simple, dotFqn, willImportTarget = true)) {
+                        importsToAdd.add(dotFqn)
+                        ClassOrInterfaceType(null, simple)
+                    } else if ('$' in raw) {
+                        val topSimple = topFqn.substringAfterLast('.')
+                        val nestedRest = raw.substringAfter('$').replace('$', '.')
+                        if (resolver.isSimpleNameSafeAt(anchor, topSimple, topFqn, willImportTarget = true)) {
+                            importsToAdd.add(topFqn)
+                            resolver.buildQualifiedType("$topSimple.$nestedRest")
+                        } else {
+                            resolver.buildQualifiedType(dotFqn)
+                        }
+                    } else {
+                        resolver.buildQualifiedType(dotFqn)
+                    }
+                } else null
+            }
+        }
     }
 
     private fun discoverBasePackage(parsed: Map<Path, CompilationUnit>): String {
