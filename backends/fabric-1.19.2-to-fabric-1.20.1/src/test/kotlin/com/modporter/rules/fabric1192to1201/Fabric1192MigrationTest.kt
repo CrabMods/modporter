@@ -919,4 +919,36 @@ class Fabric1192MigrationTest {
         assertTrue(proj.resolve("src/main/resources/fabric.mod.json").readText().contains("\"accessWidener\": \"modporter-1192.accesswidener\""))
         assertTrue(proj.resolve("build.gradle").readText().contains("accessWidenerPath = file(\"src/main/resources/modporter-1192.accesswidener\")"))
     }
+
+    @Test
+    fun `rewrites class-renames descriptors inside Mixin Inject annotations`() {
+        val proj = tempDir.resolve("wave6-mixin-desc")
+        writeProject(
+            proj,
+            mapOf(
+                "com/demo/mixin/NetMixin.java" to """
+                    package com.demo.mixin;
+                    import net.minecraft.network.Packet;
+                    import net.minecraft.server.network.ServerPlayNetworkHandler;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(ServerPlayNetworkHandler.class)
+                    public abstract class NetMixin {
+                        @Inject(method = "sendPacket(Lnet/minecraft/network/Packet;Lnet/minecraft/network/PacketCallbacks;)V", at = @At("HEAD"))
+                        private void onSend(Packet<?> pkt, CallbackInfo ci) {}
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val sdk = Fabric1192SdkContext(null)
+        val apiRes = Fabric1192TypedApiPass(sdk).apply(proj)
+        val resRes = Fabric1192ResourcePass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+        assertTrue(resRes.refusals.isEmpty(), "Unexpected resource refusals: ${resRes.refusals}")
+        val out = proj.resolve("src/main/java/com/demo/mixin/NetMixin.java").readText()
+        assertTrue(out.contains("sendPacket(Lnet/minecraft/network/packet/Packet;Lnet/minecraft/network/PacketCallbacks;)V"), out)
+        assertTrue(out.contains("import net.minecraft.network.packet.Packet;"), out)
+    }
 }

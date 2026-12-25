@@ -104,6 +104,11 @@ PINNED_COMPAT_TARGET: list[tuple[str, str, str]] = [
         "https://repo1.maven.org/maven2/me/lucko/fabric-permissions-api/0.3.1/fabric-permissions-api-0.3.1.jar",
         "1894f9db7ea6d70f95f6b088b92a8037e87df376e8774ee2b048ddcc0f967226",
     ),
+    (
+        "reach-entity-attributes-2.4.0.jar",
+        "https://maven.jamieswhiteshirt.com/libs-release/com/jamieswhiteshirt/reach-entity-attributes/2.4.0/reach-entity-attributes-2.4.0.jar",
+        "d16ea037da90cb788e34ca192d10e412b9b52be7508934728b591a7ef83d6303",
+    ),
 ]
 
 PINNED_MOJANG_CLIENTS: list[tuple[str, str, str, str]] = [

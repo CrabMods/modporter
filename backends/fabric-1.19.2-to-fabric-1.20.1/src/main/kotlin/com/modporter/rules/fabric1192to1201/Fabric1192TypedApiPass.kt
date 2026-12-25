@@ -1478,6 +1478,40 @@ internal class Fabric1192TypedApiPass(
             }
 
             // 5. Rule: fabric1192.class-renames (table-driven 1-to-1 class renames from class-renames.tsv)
+            //    5a. Rewrite JVM type descriptors (L<old/Class>; -> L<new/Class>;) inside Mixin annotation string literals
+            val descriptorRenames = classRenames.entries.mapNotNull { (oldFqn, newFqn) ->
+                if (!isTargetClassPresent(newFqn, targetIndex)) null
+                else Triple(
+                    "L${oldFqn.replace('.', '/')};",
+                    "L${newFqn.replace('.', '/')};",
+                    ruleIdForRename(oldFqn),
+                )
+            }
+            for (td in cu.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java)) {
+                if (resolver.resolveMixinTargets(td).isEmpty()) continue
+                for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                    for (ann in md.annotations) {
+                        val annName = ann.nameAsString.substringAfterLast('.')
+                        if (annName !in setOf("Inject", "Redirect", "ModifyArg", "ModifyArgs", "ModifyVariable", "ModifyConstant", "Invoker")) continue
+                        for (lit in ann.findAll(StringLiteralExpr::class.java)) {
+                            var cur = lit.value
+                            var matchedRule: String? = null
+                            for ((oldDesc, newDesc, rId) in descriptorRenames) {
+                                if (oldDesc in cur) {
+                                    cur = cur.replace(oldDesc, newDesc)
+                                    matchedRule = rId
+                                }
+                            }
+                            if (matchedRule != null && cur != lit.value) {
+                                val before = lit.value
+                                lit.setValue(cur)
+                                mark(matchedRule, lit.begin.map { it.line }.orElse(1), "Update Mixin descriptor class rename from class-renames.tsv", before, cur)
+                            }
+                        }
+                    }
+                }
+            }
+
             for (imp in cu.imports.toList()) {
                 if (imp.isAsterisk) continue
                 val fqn = imp.nameAsString
