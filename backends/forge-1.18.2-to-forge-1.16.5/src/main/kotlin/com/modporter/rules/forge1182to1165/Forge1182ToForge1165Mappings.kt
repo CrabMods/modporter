@@ -106,10 +106,11 @@ internal class Forge1182ToForge1165Mappings private constructor(
 
     /**
      * Resolve a 1.18.2 method call on [owner1182] with [mojName] and [arity] to its unique 1.16.5 MCP name.
-     * Only returns a rename when:
-     * 1. No ambiguous exclusion applies to that owner/method,
-     * 2. All matching reverse entries for that arity agree on a single MCP name,
-     * 3. The target 1.16.5 SDK confirms that method exists on the mapped owner (or ancestor) with that arity.
+     * Collects ALL distinct-descriptor overloads across the full ancestor chain (including unchanged
+     * identity overloads present on both source and target SDKs) so a subclass overload rename can never
+     * hijack an unchanged superclass overload of the same arity. Uses [paramTypeHints] (exact 1.18.2
+     * FQNs, primitive names, simple names, "<null>", or "<lambda>") to disambiguate when multiple
+     * overloads map to different target names; fails closed if still ambiguous.
      */
     fun mapMethodByArity(
         owner1182: String,
@@ -117,51 +118,169 @@ internal class Forge1182ToForge1165Mappings private constructor(
         arity: Int,
         sourceIndex: Forge1182BackportSdkIndex,
         targetIndex: Forge1182BackportSdkIndex,
-        paramSimpleHints: List<String>? = null,
+        paramTypeHints: List<String?>? = null,
     ): String? {
         val targetOwner = mapClassName(owner1182, targetIndex) ?: owner1182.takeIf { targetIndex.has(it) } ?: return null
-        val matchedEntries = mutableListOf<Pair<String, ReverseMember>>()
-        for (anc1182 in sourceIndex.ancestors(owner1182)) {
+        val ancestors = sourceIndex.ancestors(owner1182)
+        for (anc1182 in ancestors) {
             FORGE_REVERSE_METHOD_RENAMES[Triple(anc1182, mojName, arity)]?.let { forgeTarget ->
                 if (targetIndex.findMethodByArity(targetOwner, forgeTarget, arity).isNotEmpty()) {
                     return forgeTarget
                 }
             }
+        }
+
+        // Collect all distinct-descriptor reverse rename entries across all ancestors
+        val descToTarget = LinkedHashMap<String, String>()
+        val descExcluded = HashSet<String>()
+        for (anc1182 in ancestors) {
             val entries = methodsByOwnerName[anc1182 to mojName].orEmpty()
             for ((desc, rev) in entries) {
                 if (Forge1182BackportSdkIndex.descriptorArity(desc) != arity) continue
-                if ("$anc1182#$mojName$desc" in excludedEntries) return null
-                val targetName = rev.mcpName.ifEmpty { rev.srgName }
-                if (targetName.isNotEmpty()) {
-                    matchedEntries += desc to ReverseMember(targetName, rev.srgName)
+                if ("$anc1182#$mojName$desc" in excludedEntries) {
+                    descExcluded += desc
+                    continue
                 }
-            }
-            val uniqueNames = matchedEntries.mapTo(LinkedHashSet()) { it.second.mcpName }
-            if (uniqueNames.size == 1) {
-                val mcp = uniqueNames.single()
-                if (targetIndex.findMethodByArity(targetOwner, mcp, arity).isNotEmpty()) {
-                    return mcp
-                }
-                matchedEntries.clear()
-                continue
-            }
-            if (uniqueNames.size > 1) {
-                // Attempt exact parameter-type hint disambiguation before failing closed
-                if (paramSimpleHints != null && paramSimpleHints.size == arity) {
-                    val narrowed = matchedEntries.filter { (desc, _) ->
-                        descriptorParamSimples(desc) == paramSimpleHints
-                    }.mapTo(LinkedHashSet()) { it.second.mcpName }
-                    if (narrowed.size == 1) {
-                        val mcp = narrowed.single()
-                        if (targetIndex.findMethodByArity(targetOwner, mcp, arity).isNotEmpty()) {
-                            return mcp
-                        }
+                if (desc !in descToTarget) {
+                    val targetName = rev.mcpName.ifEmpty { rev.srgName }
+                    if (targetName.isNotEmpty() && targetIndex.findMethodByArity(targetOwner, targetName, arity).isNotEmpty()) {
+                        descToTarget[desc] = targetName
                     }
                 }
-                return null
+            }
+        }
+
+        // Also include unchanged identity overloads declared in the 1.18.2 SDK when target 1.16.5 keeps the same name
+        val targetKeepsSameName = targetIndex.findMethodByArity(targetOwner, mojName, arity).isNotEmpty()
+        if (targetKeepsSameName) {
+            for (srcMethod in sourceIndex.findMethodByArity(owner1182, mojName, arity)) {
+                if (srcMethod.desc !in descToTarget && srcMethod.desc !in descExcluded) {
+                    descToTarget[srcMethod.desc] = mojName
+                }
+            }
+        }
+
+        if (descExcluded.isNotEmpty() && paramTypeHints == null) return null
+        if (descToTarget.isEmpty()) return null
+
+        val uniqueNames = descToTarget.values.toCollection(LinkedHashSet())
+        if (uniqueNames.size == 1 && descExcluded.isEmpty()) {
+            return uniqueNames.single()
+        }
+
+        // Disambiguate using parameter/argument type hints (subtype-aware against 1.18.2 sourceIndex)
+        if (paramTypeHints != null && paramTypeHints.size == arity) {
+            if (descExcluded.any { descriptorMatchesHints(it, paramTypeHints, sourceIndex) }) return null
+            val narrowed = descToTarget.entries
+                .filter { (desc, _) -> descriptorMatchesHints(desc, paramTypeHints, sourceIndex) }
+                .mapTo(LinkedHashSet()) { it.value }
+            if (narrowed.size == 1) {
+                return narrowed.single()
             }
         }
         return null
+    }
+
+    internal fun descriptorMatchesHints(
+        desc: String,
+        hints: List<String?>,
+        sourceIndex: Forge1182BackportSdkIndex,
+    ): Boolean {
+        val params = descriptorParamTypes(desc)
+        if (params.size != hints.size) return false
+        for (i in params.indices) {
+            val hint = hints[i] ?: continue
+            val param = params[i]
+            if (!hintMatchesParam(hint, param, sourceIndex)) return false
+        }
+        return true
+    }
+
+    private fun hintMatchesParam(
+        hint: String,
+        param: String,
+        sourceIndex: Forge1182BackportSdkIndex,
+    ): Boolean {
+        val primitives = setOf("boolean", "byte", "char", "short", "int", "long", "float", "double")
+        if (hint == "<null>") return param !in primitives
+        if (hint == "<lambda>") {
+            if (param in primitives || param.endsWith("[]")) return false
+            val info = sourceIndex.resolveBinaryName(param)?.let { sourceIndex.classes[it] }
+            if (info != null) return info.isInterface
+            return param.startsWith("java.util.function.") || param == "java.lang.Runnable" || param == "java.util.Comparator"
+        }
+        if (hint == param) return true
+        // Numeric primitive widening
+        if (hint in primitives && param in primitives) {
+            return when (hint) {
+                "byte" -> param in setOf("short", "int", "long", "float", "double")
+                "short", "char" -> param in setOf("int", "long", "float", "double")
+                "int" -> param in setOf("long", "float", "double")
+                "long" -> param in setOf("float", "double")
+                "float" -> param == "double"
+                else -> false
+            }
+        }
+        // Varargs / array compatibility (e.g. ChatFormatting passed to ChatFormatting...)
+        if (param.endsWith("[]") && !hint.endsWith("[]")) {
+            val elem = param.removeSuffix("[]")
+            if (hintMatchesParam(hint, elem, sourceIndex)) return true
+        }
+        // Simple-name hint (from MethodDeclaration overrides)
+        if ('.' !in hint && hint !in primitives) {
+            val paramSimple = param.substringAfterLast('.').substringAfterLast('$')
+            if (hint == paramSimple) return true
+            if (param.endsWith("[]") && hint == param.removeSuffix("[]").substringAfterLast('.').substringAfterLast('$')) return true
+            return false
+        }
+        // Reference subtype check against 1.18.2 SDK hierarchy
+        if (param == "java.lang.Object" && hint !in primitives) return true
+        val hintBin = sourceIndex.resolveBinaryName(hint) ?: hint
+        val paramBin = sourceIndex.resolveBinaryName(param) ?: param
+        if (hintBin == paramBin) return true
+        if (sourceIndex.isSubtype(hintBin, paramBin)) return true
+        return false
+    }
+
+    private fun descriptorParamTypes(desc: String): List<String> {
+        val end = desc.indexOf(')')
+        if (!desc.startsWith("(") || end < 0) return emptyList()
+        val out = mutableListOf<String>()
+        var i = 1
+        var arrayDims = 0
+        while (i < end) {
+            when (val ch = desc[i]) {
+                '[' -> {
+                    arrayDims++
+                    i++
+                }
+                'L' -> {
+                    val semi = desc.indexOf(';', i)
+                    if (semi < 0) break
+                    val fqn = desc.substring(i + 1, semi).replace('/', '.')
+                    out += fqn + "[]".repeat(arrayDims)
+                    arrayDims = 0
+                    i = semi + 1
+                }
+                else -> {
+                    val prim = when (ch) {
+                        'Z' -> "boolean"
+                        'B' -> "byte"
+                        'C' -> "char"
+                        'S' -> "short"
+                        'I' -> "int"
+                        'J' -> "long"
+                        'F' -> "float"
+                        'D' -> "double"
+                        else -> ch.toString()
+                    }
+                    out += prim + "[]".repeat(arrayDims)
+                    arrayDims = 0
+                    i++
+                }
+            }
+        }
+        return out
     }
 
     /**
@@ -418,6 +537,11 @@ internal class Forge1182ToForge1165Mappings private constructor(
             Triple("net.minecraftforge.common.extensions.IForgeBlockState", "getCloneItemStack", 4) to "getPickBlock",
             Triple("net.minecraftforge.common.extensions.IForgeBlock", "onDestroyedByPlayer", 6) to "removedByPlayer",
             Triple("net.minecraftforge.common.extensions.IForgeBlockState", "onDestroyedByPlayer", 5) to "removedByPlayer",
+            Triple("net.minecraftforge.common.extensions.IForgeBlockState", "hasBlockEntity", 0) to "hasTileEntity",
+            Triple("net.minecraft.client.gui.screens.inventory.AbstractContainerScreen", "containerTick", 0) to "tick",
+            Triple("net.minecraft.server.level.ServerPlayer", "getLevel", 0) to "getServerWorld",
+            Triple("net.minecraft.world.entity.Entity", "getLevel", 0) to "getEntityWorld",
+            Triple("net.minecraft.world.entity.Entity", "discard", 0) to "remove",
             Triple("net.minecraftforge.client.extensions.IForgeBakedModel", "getParticleIcon", 1) to "getParticleTexture",
             Triple("net.minecraftforge.client.MinecraftForgeClient", "getRenderType", 0) to "getRenderLayer",
             Triple("net.minecraftforge.client.event.ScreenOpenEvent", "getScreen", 0) to "getGui",

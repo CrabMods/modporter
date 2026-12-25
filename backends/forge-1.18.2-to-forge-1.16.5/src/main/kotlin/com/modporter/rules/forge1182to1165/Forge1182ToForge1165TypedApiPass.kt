@@ -12,25 +12,36 @@ import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.BooleanLiteralExpr
+import com.github.javaparser.ast.expr.CastExpr
+import com.github.javaparser.ast.expr.CharLiteralExpr
+import com.github.javaparser.ast.expr.DoubleLiteralExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.IntegerLiteralExpr
 import com.github.javaparser.ast.expr.LambdaExpr
+import com.github.javaparser.ast.expr.LongLiteralExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.NullLiteralExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.TextBlockLiteralExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.TypeExpr
+import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.CatchClause
 import com.github.javaparser.ast.stmt.ForEachStmt
 import com.github.javaparser.ast.type.ArrayType
 import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.ast.type.PrimitiveType
 import com.github.javaparser.ast.type.Type
 import com.github.javaparser.ast.type.VarType
+import com.github.javaparser.resolution.types.ResolvedArrayType
+import com.github.javaparser.resolution.types.ResolvedPrimitiveType
 import com.github.javaparser.resolution.types.ResolvedReferenceType
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.modporter.core.pipeline.Change
@@ -83,6 +94,8 @@ internal class Forge1182ToForge1165TypedApiPass(
         Forge1182SemanticRewriters.RULE_BLOCK_ENTITY_VALID,
         Forge1182SemanticRewriters.RULE_FORGE_LOG_MARKER,
         Forge1182SemanticRewriters.RULE_JETBRAINS_NULLABILITY,
+        Forge1182SemanticRewriters.RULE_ENTITY_FIELD_GETTERS,
+        Forge1182SemanticRewriters.RULE_WORLD_BUILD_HEIGHT,
         Forge1182SemanticRewriters.RULE_JAVA8_STDLIB,
         Forge1182Java8Downleveler.RULE_RECORD_DOWNLEVEL,
         Forge1182Java8Downleveler.RULE_PATTERN_INSTANCEOF,
@@ -376,15 +389,20 @@ internal class Forge1182ToForge1165TypedApiPass(
                 continue
             }
 
+            val argHints = mc.arguments.map { arg ->
+                resolveArgTypeHint(arg, simpleToOldFqn, pkg, hierarchy, sourceIndex, ::enclosingTypeAncestors)
+            }
+
             // Explicit refusal for known ambiguous method reverse mappings
             val matchingExcl = sourceIndex.findMethodByArity(primaryBin, methodName, arity)
+                .filter { m -> mappings.descriptorMatchesHints(m.desc, argHints, sourceIndex) }
                 .firstNotNullOfOrNull { m -> mappings.methodExclusion(m.owner, m.name, m.desc) }
             if (matchingExcl != null) {
                 errors += "$rel:$line: [AMBIGUOUS_TARGET] ambiguous reverse method mapping for '$primaryBin#$methodName' (${matchingExcl.candidates})"
                 continue
             }
 
-            val mappedMethod = mapMethodAcrossHierarchy(primaryOwner, methodName, arity, null, hierarchy, sourceIndex, targetIndex)
+            val mappedMethod = mapMethodAcrossHierarchy(primaryOwner, methodName, arity, argHints, hierarchy, sourceIndex, targetIndex)
             if (mappedMethod != null && mappedMethod != methodName) {
                 methodEdits += Triple(mc, mappedMethod, primaryOwner)
             }
@@ -430,6 +448,19 @@ internal class Forge1182ToForge1165TypedApiPass(
                 methodRefEdits += Triple(mr, mappedMethod, owner1182)
             }
         }
+
+        // 4d. Plan post-resolution expression rewrites (Entity/Player getters -> fields, isOutsideBuildHeight -> World.isOutsideBuildHeight)
+        val postExprEdits = Forge1182SemanticRewriters.planPostResolveExprRewrites(
+            cu = cu,
+            rel = rel,
+            sourceIndex = sourceIndex,
+            targetIndex = targetIndex,
+            ancestorsOf = ::ancestorsOf,
+            typeFqn = { unit, cls -> typeFqn(unit, cls) },
+            resolveOwner = { expr -> resolveOwnerType(expr, simpleToOldFqn, pkg, hierarchy, sourceIndex, ::enclosingTypeAncestors) },
+            neededImports = neededImports,
+            errors = errors,
+        )
 
         // 5. Java 10 `var` local variable & enhanced-for type inference (resolved against intact 1.18.2 AST)
         val forEachVarEdits = Forge1182Java8Downleveler.planForEachVarEdits(cu, rel, mappings, targetIndex, neededImports, errors)
@@ -493,6 +524,14 @@ internal class Forge1182ToForge1165TypedApiPass(
             val oldName = mr.identifier
             mr.setIdentifier(mappedMethod)
             changes += Change(rel, line, "Reverse-map method reference $owner1182::$oldName -> $mappedMethod", oldName, mappedMethod, Confidence.HIGH, RULE_METHOD_REF_RENAME)
+        }
+        // Apply post-resolution expression rewrites (reverse document order so inner nodes mutate before outer nodes)
+        for (edit in postExprEdits.asReversed()) {
+            val line = edit.call.begin.map { it.line }.orElse(1)
+            if (edit.call.findCompilationUnit().isPresent) {
+                edit.call.replace(edit.buildReplacement())
+                changes += Change(rel, line, edit.description, edit.before, edit.after, Confidence.HIGH, edit.ruleId)
+            }
         }
         for ((vde, mappedDesc) in forEachVarEdits) {
             val line = vde.begin.map { it.line }.orElse(1)
@@ -765,6 +804,9 @@ internal class Forge1182ToForge1165TypedApiPass(
             sourceIndex.resolveBinaryName(resolvedQn)?.let { return it }
             return resolvedQn
         }
+        if (expr is ObjectCreationExpr) {
+            resolveTypeFqn(expr.type, simpleToOldFqn, pkg, hierarchy.sourceClassFqns, sourceIndex)?.let { return it }
+        }
         if (expr is NameExpr) {
             findDeclaredAstType(expr, expr)?.let { declType ->
                 resolveTypeFqn(declType as? ClassOrInterfaceType, simpleToOldFqn, pkg, hierarchy.sourceClassFqns, sourceIndex)?.let { return it }
@@ -777,6 +819,15 @@ internal class Forge1182ToForge1165TypedApiPass(
             }
             if (pkg.isNotEmpty() && "$pkg.${expr.nameAsString}" in hierarchy.sourceClassFqns) {
                 return "$pkg.${expr.nameAsString}"
+            }
+            // Inherited SDK field in enclosing MC/Forge subclass (e.g. Screen#title, Screen#font)
+            val (_, ancs) = enclosingTypeAncestors(expr)
+            for (anc in ancs) {
+                val ancBin = sourceIndex.resolveBinaryName(anc) ?: continue
+                val f = sourceIndex.findField(ancBin, expr.nameAsString)
+                if (f != null) {
+                    descriptorObjectClass(f.desc)?.let { return sourceIndex.resolveBinaryName(it) ?: it }
+                }
             }
         }
         if (expr is FieldAccessExpr) {
@@ -825,6 +876,50 @@ internal class Forge1182ToForge1165TypedApiPass(
             }
         }
         return resolvedQn
+    }
+
+    private fun resolveArgTypeHint(
+        arg: Expression,
+        simpleToOldFqn: Map<String, String>,
+        pkg: String,
+        hierarchy: ProjectHierarchy,
+        sourceIndex: Forge1182BackportSdkIndex,
+        enclosingTypeAncestors: (Node) -> Pair<String?, List<String>>,
+    ): String? {
+        return when (arg) {
+            is NullLiteralExpr -> "<null>"
+            is LambdaExpr -> "<lambda>"
+            is IntegerLiteralExpr -> "int"
+            is LongLiteralExpr -> "long"
+            is DoubleLiteralExpr -> if (arg.value.endsWith("f", ignoreCase = true)) "float" else "double"
+            is BooleanLiteralExpr -> "boolean"
+            is CharLiteralExpr -> "char"
+            is StringLiteralExpr -> "java.lang.String"
+            is UnaryExpr -> resolveArgTypeHint(arg.expression, simpleToOldFqn, pkg, hierarchy, sourceIndex, enclosingTypeAncestors)
+            is CastExpr -> when (val t = arg.type) {
+                is PrimitiveType -> t.asString()
+                is ClassOrInterfaceType -> resolveTypeFqn(t, simpleToOldFqn, pkg, hierarchy.sourceClassFqns, sourceIndex)
+                else -> null
+            }
+            else -> {
+                resolveOwnerType(arg, simpleToOldFqn, pkg, hierarchy, sourceIndex, enclosingTypeAncestors)?.let { return it }
+                val rt = runCatching { arg.calculateResolvedType() }.getOrNull()
+                when (rt) {
+                    is ResolvedPrimitiveType -> rt.describe()
+                    is ResolvedReferenceType -> sourceIndex.resolveBinaryName(rt.qualifiedName) ?: rt.qualifiedName
+                    is ResolvedArrayType -> {
+                        val comp = rt.componentType
+                        val base = when (comp) {
+                            is ResolvedPrimitiveType -> comp.describe()
+                            is ResolvedReferenceType -> sourceIndex.resolveBinaryName(comp.qualifiedName) ?: comp.qualifiedName
+                            else -> null
+                        }
+                        base?.let { "$it[]" }
+                    }
+                    else -> null
+                }
+            }
+        }
     }
 
     private fun descriptorObjectClass(desc: String): String? {
@@ -961,7 +1056,7 @@ internal class Forge1182ToForge1165TypedApiPass(
         owner1182: String,
         methodName: String,
         arity: Int,
-        paramHints: List<String>?,
+        paramHints: List<String?>?,
         hierarchy: ProjectHierarchy,
         sourceIndex: Forge1182BackportSdkIndex,
         targetIndex: Forge1182BackportSdkIndex,

@@ -73,7 +73,7 @@ internal class Forge1182ToForge1165ResourcePass(
                         .sorted()
                         .forEach { jsonFile ->
                             val rel = project.relativize(jsonFile).toString().replace('\\', '/')
-                            val text = Files.readString(jsonFile, UTF_8)
+                            val text = String(Files.readAllBytes(jsonFile), UTF_8)
                             for (resId in Forge1182ToForge1165Mappings.UNSUPPORTED_117_118_RESOURCE_IDS) {
                                 if (Regex(""""${Regex.escape(resId)}"""").containsMatchIn(text)) {
                                     errors += "$rel: [NON_LOSSLESS_FEATURE] references 1.17/1.18-only vanilla ID '$resId' (no 1.16.5 equivalent)"

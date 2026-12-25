@@ -10,6 +10,7 @@ import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
@@ -24,6 +25,7 @@ import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
+import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.PrimitiveType
@@ -51,6 +53,8 @@ internal object Forge1182SemanticRewriters {
     const val RULE_BLOCK_ENTITY_VALID = "forge1182-1165.api.block-entity-type-valid"
     const val RULE_FORGE_LOG_MARKER = "forge1182-1165.api.forge-logging-marker"
     const val RULE_JETBRAINS_NULLABILITY = "forge1182-1165.api.jetbrains-nullability"
+    const val RULE_ENTITY_FIELD_GETTERS = "forge1182-1165.api.entity-field-getters"
+    const val RULE_WORLD_BUILD_HEIGHT = "forge1182-1165.api.world-build-height"
     const val RULE_JAVA8_STDLIB = "forge1182-1165.java8.stdlib-downlevel"
 
     private val IMC_RECORD_TO_GETTER = mapOf(
@@ -599,25 +603,6 @@ internal object Forge1182SemanticRewriters {
             }
         }
 
-        // ServerPlayer#getLevel() -> ServerPlayerEntity#getServerWorld(), Entity#getLevel() -> Entity#getEntityWorld()
-        val hasServerWorld = targetIndex.findMethodByArity("net.minecraft.entity.player.ServerPlayerEntity", "getServerWorld", 0).isNotEmpty()
-        val hasEntityWorld = targetIndex.findMethodByArity("net.minecraft.entity.Entity", "getEntityWorld", 0).isNotEmpty()
-        if (hasServerWorld || hasEntityWorld) {
-            for (mc in cu.findAll(MethodCallExpr::class.java)) {
-                if (mc.nameAsString != "getLevel" || mc.arguments.isNotEmpty()) continue
-                val scope = mc.scope.orElse(null) ?: continue
-                val owner = resolveOwner(scope) ?: continue
-                val line = mc.begin.map { it.line }.orElse(1)
-                if (hasServerWorld && (owner == "net.minecraft.server.level.ServerPlayer" || sourceIndex.isSubtype(owner, "net.minecraft.server.level.ServerPlayer"))) {
-                    mc.setName("getServerWorld")
-                    changes += Change(rel, line, "Backport ServerPlayer#getLevel() to ServerPlayerEntity#getServerWorld()", "getLevel", "getServerWorld", Confidence.HIGH, RULE_COMMON_IDIOMS)
-                } else if (hasEntityWorld && (owner == "net.minecraft.world.entity.Entity" || sourceIndex.isSubtype(owner, "net.minecraft.world.entity.Entity"))) {
-                    mc.setName("getEntityWorld")
-                    changes += Change(rel, line, "Backport Entity#getLevel() to Entity#getEntityWorld()", "getLevel", "getEntityWorld", Confidence.HIGH, RULE_COMMON_IDIOMS)
-                }
-            }
-        }
-
         // Blaze3D RenderSystem backports: setShaderColor -> color4f, setShaderTexture(0, loc) -> Minecraft.getInstance().getTextureManager().bindTexture(loc)
         val hasColor4f = targetIndex.findMethodByArity("com.mojang.blaze3d.systems.RenderSystem", "color4f", 4).isNotEmpty()
         val hasBindTexture = targetIndex.findMethodByArity("net.minecraft.client.renderer.texture.TextureManager", "bindTexture", 1).isNotEmpty()
@@ -646,10 +631,10 @@ internal object Forge1182SemanticRewriters {
             }
         }
 
-        // ClientboundBlockEntityDataPacket.create(be) -> new SUpdateTileEntityPacket(be.getPos(), -1, be.getUpdateTag())
+        // ClientboundBlockEntityDataPacket.create(be[, fn]) -> new SUpdateTileEntityPacket(be.getPos(), -1, tagExpr)
         if (targetIndex.has("net.minecraft.network.play.server.SUpdateTileEntityPacket")) {
             for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
-                if (mc.nameAsString != "create" || mc.arguments.size != 1) continue
+                if (mc.nameAsString != "create" || (mc.arguments.size != 1 && mc.arguments.size != 2)) continue
                 val scope = mc.scope.orElse(null) ?: continue
                 val owner = resolveOwner(scope)
                 val isPacket = owner == "net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket" ||
@@ -662,17 +647,57 @@ internal object Forge1182SemanticRewriters {
                     errors += "$rel:$line: [EVALUATION_ORDER_UNSAFE] ClientboundBlockEntityDataPacket.create(${arg}) cannot be safely expanded without evaluating argument twice"
                     continue
                 }
-                val recv = arg.toString()
-                val replacement = StaticJavaParser.parseExpression<Expression>(
-                    "new SUpdateTileEntityPacket($recv.getPos(), -1, $recv.getUpdateTag())",
+                val tagExpr: Expression = if (mc.arguments.size == 1) {
+                    MethodCallExpr(arg.clone(), "getUpdateTag")
+                } else {
+                    when (val fn = mc.arguments[1]) {
+                        is LambdaExpr -> {
+                            val body = fn.expressionBody.orElse(null)
+                            if (body == null || fn.parameters.size != 1) {
+                                errors += "$rel:$line: [NON_LOSSLESS_FEATURE] ClientboundBlockEntityDataPacket.create with block lambda cannot be safely backported to SUpdateTileEntityPacket"
+                                continue
+                            }
+                            val cloned = body.clone()
+                            val pName = fn.parameters[0].nameAsString
+                            for (ne in cloned.findAll(NameExpr::class.java).toList()) {
+                                if (ne.nameAsString == pName) {
+                                    val parent = ne.parentNode.orElse(null)
+                                    if (parent is FieldAccessExpr && parent.nameAsString == pName && parent.scope !== ne) continue
+                                    ne.replace(arg.clone())
+                                }
+                            }
+                            cloned
+                        }
+                        is MethodReferenceExpr -> {
+                            if (fn.identifier == "new") {
+                                errors += "$rel:$line: [NON_LOSSLESS_FEATURE] ClientboundBlockEntityDataPacket.create with constructor reference cannot be backported"
+                                continue
+                            }
+                            MethodCallExpr(arg.clone(), fn.identifier)
+                        }
+                        else -> {
+                            errors += "$rel:$line: [NON_LOSSLESS_FEATURE] ClientboundBlockEntityDataPacket.create with non-lambda tag function '$fn' cannot be backported to SUpdateTileEntityPacket"
+                            continue
+                        }
+                    }
+                }
+                val packetCtor = ObjectCreationExpr(
+                    null,
+                    ClassOrInterfaceType(null, "SUpdateTileEntityPacket"),
+                    NodeList.nodeList(
+                        MethodCallExpr(arg.clone(), "getPos"),
+                        StaticJavaParser.parseExpression<Expression>("-1"),
+                        tagExpr,
+                    ),
                 )
-                mc.replace(replacement)
+                mc.replace(packetCtor)
+                neededImports += "net.minecraft.network.play.server.SUpdateTileEntityPacket"
                 changes += Change(
                     rel,
                     line,
-                    "Backport ClientboundBlockEntityDataPacket.create($recv) to SUpdateTileEntityPacket",
-                    "ClientboundBlockEntityDataPacket.create($recv)",
-                    "new SUpdateTileEntityPacket($recv.getPos(), -1, $recv.getUpdateTag())",
+                    "Backport ClientboundBlockEntityDataPacket.create($arg) to SUpdateTileEntityPacket",
+                    "ClientboundBlockEntityDataPacket.create(...)",
+                    "new SUpdateTileEntityPacket($arg.getPos(), -1, ...)",
                     Confidence.HIGH,
                     RULE_BLOCK_ENTITY,
                 )
@@ -695,24 +720,6 @@ internal object Forge1182SemanticRewriters {
     ) {
         val hasEntityRemove = targetIndex.findMethodByArity("net.minecraft.entity.Entity", "remove", 0).isNotEmpty()
         if (hasEntityRemove) {
-            // Qualified entity.discard() -> entity.remove()
-            for (mc in cu.findAll(MethodCallExpr::class.java)) {
-                if (mc.nameAsString != "discard" || mc.arguments.isNotEmpty()) continue
-                val scope = mc.scope.orElse(null)
-                val isEntity = if (scope != null) {
-                    val owner = resolveOwner(scope)
-                    owner == "net.minecraft.world.entity.Entity" || (owner != null && sourceIndex.isSubtype(owner, "net.minecraft.world.entity.Entity"))
-                } else {
-                    val enclCls = mc.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
-                    enclCls != null && "net.minecraft.world.entity.Entity" in ancestorsOf(typeFqn(cu, enclCls))
-                }
-                if (isEntity) {
-                    val line = mc.begin.map { it.line }.orElse(1)
-                    mc.setName("remove")
-                    changes += Change(rel, line, "Backport Entity#discard() to 1.16.5 Entity#remove()", "discard", "remove", Confidence.HIGH, RULE_ENTITY_REMOVAL)
-                }
-            }
-
             // @Override public void remove(RemovalReason reason) -> public void remove() (only if reason is only forwarded to super.remove(reason))
             for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
                 if ("net.minecraft.world.entity.Entity" !in ancestorsOf(typeFqn(cu, cls))) continue
@@ -1013,6 +1020,67 @@ internal object Forge1182SemanticRewriters {
                             changes += Change(rel, line, "Backport BlockEntity#load(CompoundTag) to TileEntity#read(BlockState, CompoundNBT)", "load", "read", Confidence.HIGH, RULE_BLOCK_ENTITY)
                         }
                     }
+
+                    // public void handleUpdateTag(CompoundTag tag) -> public void handleUpdateTag(BlockState state, CompoundNBT tag)
+                    if (md.nameAsString == "handleUpdateTag" && md.parameters.size == 1 && md.type.isVoidType &&
+                        targetIndex.findMethodByArity("net.minecraftforge.common.extensions.IForgeTileEntity", "handleUpdateTag", 2).isNotEmpty()
+                    ) {
+                        val pType = md.parameters[0].typeAsString.substringAfterLast('.')
+                        if (pType == "CompoundTag" || pType == "CompoundNBT") {
+                            val stateParamName = if (md.parameters[0].nameAsString == "state") "mpBlockState" else "state"
+                            val existingParam = md.parameters[0].clone()
+                            md.parameters.clear()
+                            md.parameters.add(Parameter(ClassOrInterfaceType(null, "BlockState"), stateParamName))
+                            md.parameters.add(existingParam)
+                            neededImports += "net.minecraft.block.BlockState"
+                            md.body.ifPresent { body ->
+                                for (mc in body.findAll(MethodCallExpr::class.java)) {
+                                    if (mc.nameAsString == "handleUpdateTag" && mc.scope.orElse(null) is SuperExpr && mc.arguments.size == 1) {
+                                        val arg0 = mc.arguments[0].clone()
+                                        mc.arguments.clear()
+                                        mc.arguments.add(NameExpr(stateParamName))
+                                        mc.arguments.add(arg0)
+                                    }
+                                }
+                            }
+                            changes += Change(rel, line, "Backport IForgeBlockEntity#handleUpdateTag(CompoundTag) to IForgeTileEntity#handleUpdateTag(BlockState, CompoundNBT)", "handleUpdateTag(CompoundTag)", "handleUpdateTag(BlockState, CompoundNBT)", Confidence.HIGH, RULE_BLOCK_ENTITY)
+                        }
+                    }
+
+                    // public Packet<ClientGamePacketListener> getUpdatePacket() -> public SUpdateTileEntityPacket getUpdatePacket()
+                    if (md.nameAsString == "getUpdatePacket" && md.parameters.isEmpty() &&
+                        targetIndex.has("net.minecraft.network.play.server.SUpdateTileEntityPacket")
+                    ) {
+                        val rtStr = md.typeAsString
+                        if (rtStr.startsWith("Packet<") || rtStr == "Packet" || rtStr.endsWith(".Packet")) {
+                            md.setType(ClassOrInterfaceType(null, "SUpdateTileEntityPacket"))
+                            neededImports += "net.minecraft.network.play.server.SUpdateTileEntityPacket"
+                            changes += Change(rel, line, "Backport BlockEntity#getUpdatePacket() return type to SUpdateTileEntityPacket", rtStr, "SUpdateTileEntityPacket", Confidence.HIGH, RULE_BLOCK_ENTITY)
+                        }
+                    }
+                }
+
+                // Rewrite internal 1-arg handleUpdateTag(tag) -> handleUpdateTag(getBlockState(), tag) and saveWithId() -> write(new CompoundNBT())
+                val hasHandleUpdateTag2 = targetIndex.findMethodByArity("net.minecraftforge.common.extensions.IForgeTileEntity", "handleUpdateTag", 2).isNotEmpty()
+                val hasTileWrite = targetIndex.findMethodByArity("net.minecraft.tileentity.TileEntity", "write", 1).isNotEmpty()
+                val nbtTypeName = if ("CompoundTag" in simpleToOldFqn) "CompoundTag" else "CompoundNBT"
+                for (mc in cls.findAll(MethodCallExpr::class.java).toList()) {
+                    val sc = mc.scope.orElse(null)
+                    val isSelf = sc == null || sc is ThisExpr
+                    if (!isSelf) continue
+                    val line = mc.begin.map { it.line }.orElse(1)
+                    if (hasHandleUpdateTag2 && mc.nameAsString == "handleUpdateTag" && mc.arguments.size == 1) {
+                        val arg0 = mc.arguments[0].clone()
+                        mc.arguments.clear()
+                        mc.arguments.add(MethodCallExpr(sc?.clone(), "getBlockState"))
+                        mc.arguments.add(arg0)
+                        changes += Change(rel, line, "Backport handleUpdateTag(tag) call to handleUpdateTag(getBlockState(), tag)", "handleUpdateTag(tag)", "handleUpdateTag(getBlockState(), tag)", Confidence.HIGH, RULE_BLOCK_ENTITY)
+                    } else if (hasTileWrite && mc.nameAsString == "saveWithId" && mc.arguments.isEmpty()) {
+                        mc.setName("write")
+                        mc.arguments.add(ObjectCreationExpr(null, ClassOrInterfaceType(null, nbtTypeName), NodeList()))
+                        if (nbtTypeName == "CompoundNBT") neededImports += "net.minecraft.nbt.CompoundNBT"
+                        changes += Change(rel, line, "Backport BlockEntity#saveWithId() to TileEntity#write(new CompoundNBT())", "saveWithId()", "write(new CompoundNBT())", Confidence.HIGH, RULE_BLOCK_ENTITY)
+                    }
                 }
             }
 
@@ -1130,5 +1198,113 @@ internal object Forge1182SemanticRewriters {
                 }
             }
         }
+    }
+
+    internal data class PostResolveExprEdit(
+        val call: MethodCallExpr,
+        val buildReplacement: () -> Expression,
+        val description: String,
+        val before: String,
+        val after: String,
+        val ruleId: String,
+    )
+
+    /**
+     * Plans expression rewrites AFTER step 3/4 field & method planning (against intact 1.18.2 AST)
+     * and applies them in step 6 AFTER field/method renames so chained accesses like
+     * `player.getAbilities().instabuild` resolve `instabuild -> isCreativeMode` cleanly.
+     */
+    fun planPostResolveExprRewrites(
+        cu: CompilationUnit,
+        rel: Path,
+        sourceIndex: Forge1182BackportSdkIndex,
+        targetIndex: Forge1182BackportSdkIndex,
+        ancestorsOf: (String) -> List<String>,
+        typeFqn: (CompilationUnit, ClassOrInterfaceDeclaration) -> String,
+        resolveOwner: (Expression) -> String?,
+        neededImports: MutableSet<String>,
+        errors: MutableList<String>,
+    ): List<PostResolveExprEdit> {
+        val edits = mutableListOf<PostResolveExprEdit>()
+        val hasRotYaw = targetIndex.findField("net.minecraft.entity.Entity", "rotationYaw") != null
+        val hasRotPitch = targetIndex.findField("net.minecraft.entity.Entity", "rotationPitch") != null
+        val hasRemoved = targetIndex.findField("net.minecraft.entity.Entity", "removed") != null
+        val hasAbilities = targetIndex.findField("net.minecraft.entity.player.PlayerEntity", "abilities") != null
+        val hasOutsideBuildHeight = targetIndex.findMethodByArity("net.minecraft.world.World", "isOutsideBuildHeight", 1)
+            .any { it.desc == "(Lnet/minecraft/util/math/BlockPos;)Z" }
+
+        for (mc in cu.findAll(MethodCallExpr::class.java)) {
+            val name = mc.nameAsString
+            val arity = mc.arguments.size
+            val scope = mc.scope.orElse(null)
+            val line = mc.begin.map { it.line }.orElse(1)
+
+            // LevelHeightAccessor#isOutsideBuildHeight(BlockPos) -> static World.isOutsideBuildHeight(BlockPos)
+            if (hasOutsideBuildHeight && name == "isOutsideBuildHeight" && arity == 1 && scope != null) {
+                val owner = resolveOwner(scope)
+                val binOwner = owner?.let { sourceIndex.resolveBinaryName(it) ?: it }
+                if (binOwner != null && (binOwner == "net.minecraft.world.level.LevelHeightAccessor" || sourceIndex.isSubtype(binOwner, "net.minecraft.world.level.LevelHeightAccessor"))) {
+                    if (scope !is NameExpr && scope !is FieldAccessExpr && scope !is ThisExpr) {
+                        errors += "$rel:$line: [EVALUATION_ORDER_UNSAFE] isOutsideBuildHeight receiver '$scope' may have side effects; cannot safely drop receiver for static World.isOutsideBuildHeight(pos)"
+                        continue
+                    }
+                    neededImports += "net.minecraft.world.World"
+                    edits += PostResolveExprEdit(
+                        mc,
+                        { MethodCallExpr(NameExpr("World"), "isOutsideBuildHeight", NodeList.nodeList(mc.arguments[0].clone())) },
+                        "Backport LevelHeightAccessor#isOutsideBuildHeight(BlockPos) to static World.isOutsideBuildHeight(BlockPos)",
+                        "$scope.isOutsideBuildHeight(...)",
+                        "World.isOutsideBuildHeight(...)",
+                        RULE_WORLD_BUILD_HEIGHT,
+                    )
+                    continue
+                }
+            }
+
+            // Entity / Player getter-to-field backports
+            if (name !in setOf("getYRot", "getXRot", "setYRot", "setXRot", "isRemoved", "getAbilities")) continue
+            val owner: String? = if (scope != null) {
+                resolveOwner(scope)
+            } else {
+                val encl = mc.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                encl?.let { typeFqn(cu, it) }
+            }
+            if (owner == null) continue
+            val ancs = ancestorsOf(owner)
+            val isPlayer = owner == "net.minecraft.world.entity.player.Player" ||
+                "net.minecraft.world.entity.player.Player" in ancs ||
+                sourceIndex.isSubtype(owner, "net.minecraft.world.entity.player.Player")
+            val isEntity = isPlayer || owner == "net.minecraft.world.entity.Entity" ||
+                "net.minecraft.world.entity.Entity" in ancs ||
+                sourceIndex.isSubtype(owner, "net.minecraft.world.entity.Entity")
+            if (!isEntity) continue
+
+            fun fieldAccessBuilder(fieldName: String): () -> Expression = {
+                val curScope = mc.scope.orElse(null)
+                if (curScope != null) FieldAccessExpr(curScope.clone(), fieldName) else NameExpr(fieldName)
+            }
+
+            when {
+                name == "getYRot" && arity == 0 && hasRotYaw -> edits += PostResolveExprEdit(
+                    mc, fieldAccessBuilder("rotationYaw"), "Backport Entity#getYRot() to Entity#rotationYaw", "getYRot()", "rotationYaw", RULE_ENTITY_FIELD_GETTERS,
+                )
+                name == "getXRot" && arity == 0 && hasRotPitch -> edits += PostResolveExprEdit(
+                    mc, fieldAccessBuilder("rotationPitch"), "Backport Entity#getXRot() to Entity#rotationPitch", "getXRot()", "rotationPitch", RULE_ENTITY_FIELD_GETTERS,
+                )
+                name == "isRemoved" && arity == 0 && hasRemoved -> edits += PostResolveExprEdit(
+                    mc, fieldAccessBuilder("removed"), "Backport Entity#isRemoved() to Entity#removed", "isRemoved()", "removed", RULE_ENTITY_FIELD_GETTERS,
+                )
+                name == "getAbilities" && arity == 0 && isPlayer && hasAbilities -> edits += PostResolveExprEdit(
+                    mc, fieldAccessBuilder("abilities"), "Backport Player#getAbilities() to PlayerEntity#abilities", "getAbilities()", "abilities", RULE_ENTITY_FIELD_GETTERS,
+                )
+                name == "setYRot" && arity == 1 && hasRotYaw && mc.parentNode.orElse(null) is ExpressionStmt -> edits += PostResolveExprEdit(
+                    mc, { AssignExpr(fieldAccessBuilder("rotationYaw")(), mc.arguments[0].clone(), AssignExpr.Operator.ASSIGN) }, "Backport Entity#setYRot(float) to Entity#rotationYaw =", "setYRot(...)", "rotationYaw = ...", RULE_ENTITY_FIELD_GETTERS,
+                )
+                name == "setXRot" && arity == 1 && hasRotPitch && mc.parentNode.orElse(null) is ExpressionStmt -> edits += PostResolveExprEdit(
+                    mc, { AssignExpr(fieldAccessBuilder("rotationPitch")(), mc.arguments[0].clone(), AssignExpr.Operator.ASSIGN) }, "Backport Entity#setXRot(float) to Entity#rotationPitch =", "setXRot(...)", "rotationPitch = ...", RULE_ENTITY_FIELD_GETTERS,
+                )
+            }
+        }
+        return edits
     }
 }

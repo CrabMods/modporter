@@ -84,8 +84,65 @@ class Forge1182ToForge1165Test {
             listOf(
                 "net.minecraft.world.level.Level" to classBytes(
                     "net.minecraft.world.level.Level",
+                    interfaces = listOf("net.minecraft.world.level.BlockGetter"),
                     fields = listOf("isClientSide" to "Z"),
+                    methods = listOf(
+                        "playSound" to "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/core/BlockPos;Lnet/minecraft/sounds/SoundEvent;Lnet/minecraft/sounds/SoundSource;FF)V",
+                        "playSound" to "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/sounds/SoundEvent;Lnet/minecraft/sounds/SoundSource;FF)V",
+                        "getBlockEntity" to "(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/entity/BlockEntity;",
+                    ),
                 ),
+                "net.minecraft.sounds.SoundEvent" to classBytes("net.minecraft.sounds.SoundEvent"),
+                "net.minecraft.sounds.SoundSource" to classBytes("net.minecraft.sounds.SoundSource"),
+                "net.minecraft.ChatFormatting" to classBytes(
+                    "net.minecraft.ChatFormatting",
+                    fields = listOf("RED" to "Lnet/minecraft/ChatFormatting;"),
+                ),
+                "net.minecraft.network.chat.Style" to classBytes("net.minecraft.network.chat.Style"),
+                "net.minecraft.network.chat.Component" to classBytes("net.minecraft.network.chat.Component", isInterface = true),
+                "net.minecraft.network.chat.MutableComponent" to classBytes(
+                    "net.minecraft.network.chat.MutableComponent",
+                    isInterface = true,
+                    interfaces = listOf("net.minecraft.network.chat.Component"),
+                    methods = listOf(
+                        "withStyle" to "(Lnet/minecraft/ChatFormatting;)Lnet/minecraft/network/chat/MutableComponent;",
+                        "withStyle" to "([Lnet/minecraft/ChatFormatting;)Lnet/minecraft/network/chat/MutableComponent;",
+                        "withStyle" to "(Lnet/minecraft/network/chat/Style;)Lnet/minecraft/network/chat/MutableComponent;",
+                        "withStyle" to "(Ljava/util/function/UnaryOperator;)Lnet/minecraft/network/chat/MutableComponent;",
+                    ),
+                ),
+                "net.minecraft.network.chat.TranslatableComponent" to classBytes(
+                    "net.minecraft.network.chat.TranslatableComponent",
+                    interfaces = listOf("net.minecraft.network.chat.MutableComponent"),
+                ),
+                "com.mojang.blaze3d.vertex.PoseStack" to classBytes("com.mojang.blaze3d.vertex.PoseStack"),
+                "net.minecraft.util.FormattedCharSequence" to classBytes("net.minecraft.util.FormattedCharSequence", isInterface = true),
+                "net.minecraft.client.gui.Font" to classBytes(
+                    "net.minecraft.client.gui.Font",
+                    methods = listOf(
+                        "draw" to "(Lcom/mojang/blaze3d/vertex/PoseStack;Ljava/lang/String;FFI)I",
+                        "draw" to "(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/network/chat/Component;FFI)I",
+                        "draw" to "(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/util/FormattedCharSequence;FFI)I",
+                    ),
+                ),
+                "net.minecraft.client.gui.screens.Screen" to classBytes(
+                    "net.minecraft.client.gui.screens.Screen",
+                    fields = listOf(
+                        "font" to "Lnet/minecraft/client/gui/Font;",
+                        "title" to "Lnet/minecraft/network/chat/Component;",
+                    ),
+                ),
+                "net.minecraft.client.gui.screens.inventory.AbstractContainerScreen" to classBytes(
+                    "net.minecraft.client.gui.screens.inventory.AbstractContainerScreen",
+                    superFqn = "net.minecraft.client.gui.screens.Screen",
+                    methods = listOf("containerTick" to "()V"),
+                ),
+                "net.minecraft.world.entity.player.Abilities" to classBytes(
+                    "net.minecraft.world.entity.player.Abilities",
+                    fields = listOf("instabuild" to "Z"),
+                ),
+                "net.minecraft.network.protocol.Packet" to classBytes("net.minecraft.network.protocol.Packet", isInterface = true),
+                "net.minecraft.network.protocol.game.ClientGamePacketListener" to classBytes("net.minecraft.network.protocol.game.ClientGamePacketListener", isInterface = true),
                 "net.minecraft.core.Vec3i" to classBytes("net.minecraft.core.Vec3i"),
                 "net.minecraft.core.BlockPos" to classBytes(
                     "net.minecraft.core.BlockPos",
@@ -213,6 +270,11 @@ class Forge1182ToForge1165Test {
                     methods = listOf(
                         "getLevel" to "()Lnet/minecraft/world/level/Level;",
                         "discard" to "()V",
+                        "getYRot" to "()F",
+                        "getXRot" to "()F",
+                        "setYRot" to "(F)V",
+                        "setXRot" to "(F)V",
+                        "isRemoved" to "()Z",
                     ),
                 ),
                 "net.minecraft.world.entity.player.Player" to classBytes(
@@ -221,6 +283,7 @@ class Forge1182ToForge1165Test {
                     methods = listOf(
                         "getReachDistance" to "()D",
                         "getAttackRange" to "()D",
+                        "getAbilities" to "()Lnet/minecraft/world/entity/player/Abilities;",
                     ),
                 ),
                 "net.minecraft.client.renderer.entity.EntityRenderer" to classBytes("net.minecraft.client.renderer.entity.EntityRenderer"),
@@ -230,10 +293,16 @@ class Forge1182ToForge1165Test {
                 ),
                 "net.minecraft.server.level.ServerPlayer" to classBytes(
                     "net.minecraft.server.level.ServerPlayer",
-                    superFqn = "net.minecraft.world.entity.Entity",
+                    superFqn = "net.minecraft.world.entity.player.Player",
                     methods = listOf("getLevel" to "()Lnet/minecraft/server/level/ServerLevel;"),
                 ),
-                "net.minecraft.server.level.ServerLevel" to classBytes("net.minecraft.server.level.ServerLevel"),
+                "net.minecraft.server.level.ServerLevel" to classBytes(
+                    "net.minecraft.server.level.ServerLevel",
+                    superFqn = "net.minecraft.world.level.Level",
+                    methods = listOf(
+                        "playSound" to "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/sounds/SoundEvent;Lnet/minecraft/sounds/SoundSource;FF)V",
+                    ),
+                ),
                 "com.mojang.blaze3d.systems.RenderSystem" to classBytes(
                     "com.mojang.blaze3d.systems.RenderSystem",
                     methods = listOf(
@@ -254,9 +323,16 @@ class Forge1182ToForge1165Test {
                 "net.minecraft.world.level.LevelHeightAccessor" to classBytes(
                     "net.minecraft.world.level.LevelHeightAccessor",
                     isInterface = true,
-                    methods = listOf("getMinBuildHeight" to "()I"),
+                    methods = listOf(
+                        "getMinBuildHeight" to "()I",
+                        "isOutsideBuildHeight" to "(Lnet/minecraft/core/BlockPos;)Z",
+                    ),
                 ),
-                "net.minecraft.world.level.BlockGetter" to classBytes("net.minecraft.world.level.BlockGetter", isInterface = true),
+                "net.minecraft.world.level.BlockGetter" to classBytes(
+                    "net.minecraft.world.level.BlockGetter",
+                    isInterface = true,
+                    interfaces = listOf("net.minecraft.world.level.LevelHeightAccessor"),
+                ),
                 "net.minecraft.world.level.pathfinder.BlockPathTypes" to classBytes("net.minecraft.world.level.pathfinder.BlockPathTypes"),
                 "net.minecraft.world.level.pathfinder.FlyNodeEvaluator" to classBytes(
                     "net.minecraft.world.level.pathfinder.FlyNodeEvaluator",
@@ -276,7 +352,63 @@ class Forge1182ToForge1165Test {
                 "net.minecraft.world.World" to classBytes(
                     "net.minecraft.world.World",
                     fields = listOf("isRemote" to "Z"),
+                    methods = listOf(
+                        "isOutsideBuildHeight" to "(Lnet/minecraft/util/math/BlockPos;)Z",
+                        "playSound" to "(Lnet/minecraft/entity/player/PlayerEntity;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/SoundEvent;Lnet/minecraft/util/SoundCategory;FF)V",
+                        "playMovingSound" to "(Lnet/minecraft/entity/player/PlayerEntity;Lnet/minecraft/entity/Entity;Lnet/minecraft/util/SoundEvent;Lnet/minecraft/util/SoundCategory;FF)V",
+                        "getTileEntity" to "(Lnet/minecraft/util/math/BlockPos;)Lnet/minecraft/tileentity/TileEntity;",
+                    ),
                 ),
+                "net.minecraft.util.SoundEvent" to classBytes("net.minecraft.util.SoundEvent"),
+                "net.minecraft.util.SoundCategory" to classBytes("net.minecraft.util.SoundCategory"),
+                "net.minecraft.util.text.TextFormatting" to classBytes(
+                    "net.minecraft.util.text.TextFormatting",
+                    fields = listOf("RED" to "Lnet/minecraft/util/text/TextFormatting;"),
+                ),
+                "net.minecraft.util.text.Style" to classBytes("net.minecraft.util.text.Style"),
+                "net.minecraft.util.text.ITextComponent" to classBytes("net.minecraft.util.text.ITextComponent", isInterface = true),
+                "net.minecraft.util.text.IFormattableTextComponent" to classBytes(
+                    "net.minecraft.util.text.IFormattableTextComponent",
+                    isInterface = true,
+                    interfaces = listOf("net.minecraft.util.text.ITextComponent"),
+                    methods = listOf(
+                        "mergeStyle" to "(Lnet/minecraft/util/text/TextFormatting;)Lnet/minecraft/util/text/IFormattableTextComponent;",
+                        "mergeStyle" to "([Lnet/minecraft/util/text/TextFormatting;)Lnet/minecraft/util/text/IFormattableTextComponent;",
+                        "mergeStyle" to "(Lnet/minecraft/util/text/Style;)Lnet/minecraft/util/text/IFormattableTextComponent;",
+                        "modifyStyle" to "(Ljava/util/function/UnaryOperator;)Lnet/minecraft/util/text/IFormattableTextComponent;",
+                    ),
+                ),
+                "net.minecraft.util.text.TranslationTextComponent" to classBytes(
+                    "net.minecraft.util.text.TranslationTextComponent",
+                    interfaces = listOf("net.minecraft.util.text.IFormattableTextComponent"),
+                ),
+                "com.mojang.blaze3d.matrix.MatrixStack" to classBytes("com.mojang.blaze3d.matrix.MatrixStack"),
+                "net.minecraft.util.IReorderingProcessor" to classBytes("net.minecraft.util.IReorderingProcessor", isInterface = true),
+                "net.minecraft.client.gui.FontRenderer" to classBytes(
+                    "net.minecraft.client.gui.FontRenderer",
+                    methods = listOf(
+                        "drawString" to "(Lcom/mojang/blaze3d/matrix/MatrixStack;Ljava/lang/String;FFI)I",
+                        "drawText" to "(Lcom/mojang/blaze3d/matrix/MatrixStack;Lnet/minecraft/util/text/ITextComponent;FFI)I",
+                        "func_238422_b_" to "(Lcom/mojang/blaze3d/matrix/MatrixStack;Lnet/minecraft/util/IReorderingProcessor;FFI)I",
+                    ),
+                ),
+                "net.minecraft.client.gui.screen.Screen" to classBytes("net.minecraft.client.gui.screen.Screen"),
+                "net.minecraft.client.gui.screen.inventory.ContainerScreen" to classBytes(
+                    "net.minecraft.client.gui.screen.inventory.ContainerScreen",
+                    superFqn = "net.minecraft.client.gui.screen.Screen",
+                    methods = listOf("tick" to "()V"),
+                ),
+                "net.minecraft.entity.player.PlayerAbilities" to classBytes(
+                    "net.minecraft.entity.player.PlayerAbilities",
+                    fields = listOf("isCreativeMode" to "Z"),
+                ),
+                "net.minecraftforge.common.extensions.IForgeTileEntity" to classBytes(
+                    "net.minecraftforge.common.extensions.IForgeTileEntity",
+                    isInterface = true,
+                    methods = listOf("handleUpdateTag" to "(Lnet/minecraft/block/BlockState;Lnet/minecraft/nbt/CompoundNBT;)V"),
+                ),
+                "net.minecraft.network.IPacket" to classBytes("net.minecraft.network.IPacket", isInterface = true),
+                "net.minecraft.client.network.play.IClientPlayNetHandler" to classBytes("net.minecraft.client.network.play.IClientPlayNetHandler", isInterface = true),
                 "net.minecraft.util.math.BlockPos" to classBytes(
                     "net.minecraft.util.math.BlockPos",
                     methods = listOf("down" to "()Lnet/minecraft/util/math/BlockPos;"),
@@ -312,6 +444,7 @@ class Forge1182ToForge1165Test {
                         "getSlipperiness" to "(Lnet/minecraft/world/IBlockReader;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/entity/Entity;)F",
                         "canConnectRedstone" to "(Lnet/minecraft/world/IBlockReader;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/Direction;)Z",
                         "getLightValue" to "(Lnet/minecraft/world/IBlockReader;Lnet/minecraft/util/math/BlockPos;)I",
+                        "hasTileEntity" to "()Z",
                     ),
                 ),
                 "net.minecraftforge.common.extensions.IForgeItem" to classBytes(
@@ -389,6 +522,11 @@ class Forge1182ToForge1165Test {
                 "net.minecraft.util.Util" to classBytes("net.minecraft.util.Util", fields = listOf("DUMMY_UUID" to "Ljava/util/UUID;")),
                 "net.minecraft.entity.Entity" to classBytes(
                     "net.minecraft.entity.Entity",
+                    fields = listOf(
+                        "rotationYaw" to "F",
+                        "rotationPitch" to "F",
+                        "removed" to "Z",
+                    ),
                     methods = listOf(
                         "getEntityWorld" to "()Lnet/minecraft/world/World;",
                         "remove" to "()V",
@@ -402,6 +540,7 @@ class Forge1182ToForge1165Test {
                 "net.minecraft.entity.player.PlayerEntity" to classBytes(
                     "net.minecraft.entity.player.PlayerEntity",
                     superFqn = "net.minecraft.entity.LivingEntity",
+                    fields = listOf("abilities" to "Lnet/minecraft/entity/player/PlayerAbilities;"),
                 ),
                 "net.minecraft.client.renderer.entity.EntityRenderer" to classBytes("net.minecraft.client.renderer.entity.EntityRenderer"),
                 "net.minecraft.client.renderer.entity.EntityRendererManager" to classBytes("net.minecraft.client.renderer.entity.EntityRendererManager"),
@@ -422,10 +561,16 @@ class Forge1182ToForge1165Test {
                 "net.minecraftforge.fml.client.registry.ClientRegistry" to classBytes("net.minecraftforge.fml.client.registry.ClientRegistry"),
                 "net.minecraft.entity.player.ServerPlayerEntity" to classBytes(
                     "net.minecraft.entity.player.ServerPlayerEntity",
-                    superFqn = "net.minecraft.entity.Entity",
+                    superFqn = "net.minecraft.entity.player.PlayerEntity",
                     methods = listOf("getServerWorld" to "()Lnet/minecraft/world/server/ServerWorld;"),
                 ),
-                "net.minecraft.world.server.ServerWorld" to classBytes("net.minecraft.world.server.ServerWorld"),
+                "net.minecraft.world.server.ServerWorld" to classBytes(
+                    "net.minecraft.world.server.ServerWorld",
+                    superFqn = "net.minecraft.world.World",
+                    methods = listOf(
+                        "playMovingSound" to "(Lnet/minecraft/entity/player/PlayerEntity;Lnet/minecraft/entity/Entity;Lnet/minecraft/util/SoundEvent;Lnet/minecraft/util/SoundCategory;FF)V",
+                    ),
+                ),
                 "com.mojang.blaze3d.systems.RenderSystem" to classBytes(
                     "com.mojang.blaze3d.systems.RenderSystem",
                     methods = listOf("color4f" to "(FFFF)V"),
@@ -1230,5 +1375,150 @@ class Forge1182ToForge1165Test {
         assertTrue("MarkerManager.getMarker(\"FORGEMOD\")" in cfgOut, cfgOut)
         assertTrue("import org.apache.logging.log4j.MarkerManager;" in cfgOut, cfgOut)
         assertFalse("Logging.FORGEMOD" in cfgOut, cfgOut)
+    }
+
+    @Test
+    fun `overload disambiguation, block entity networking, entity field getters, build height predicate, and non-utf8 resource safety work cleanly`() {
+        val pair = makeSdkPair()
+        val project = tempDir.resolve("mod-m5-features")
+        val javaDir = project.resolve("src/main/java/com/example/m5")
+        val langDir = project.resolve("src/main/resources/assets/m5/lang")
+        Files.createDirectories(javaDir)
+        Files.createDirectories(langDir)
+        // Non-UTF-8 byte sequence in lang JSON must NOT throw MalformedInputException
+        Files.write(langDir.resolve("en_us.json"), byteArrayOf('{'.code.toByte(), '"'.code.toByte(), 'a'.code.toByte(), '"'.code.toByte(), ':'.code.toByte(), '"'.code.toByte(), 0xE2.toByte(), '"'.code.toByte(), '}'.code.toByte()))
+
+        val netFile = javaDir.resolve("M5Net.java")
+        Files.writeString(
+            netFile,
+            """
+            package com.example.m5;
+
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import net.minecraft.ChatFormatting;
+            import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.nbt.CompoundTag;
+            import net.minecraft.network.chat.Component;
+            import net.minecraft.network.chat.TranslatableComponent;
+            import net.minecraft.network.protocol.Packet;
+            import net.minecraft.network.protocol.game.ClientGamePacketListener;
+            import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
+            import net.minecraft.server.level.ServerLevel;
+            import net.minecraft.server.level.ServerPlayer;
+            import net.minecraft.sounds.SoundEvent;
+            import net.minecraft.sounds.SoundSource;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.level.BlockGetter;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.state.BlockState;
+
+            public class M5Net extends BlockEntity {
+                public M5Net(BlockPos pos, BlockState state) { super(null, pos, state); }
+
+                @Override
+                public void handleUpdateTag(CompoundTag tag) {
+                    super.handleUpdateTag(tag);
+                }
+
+                public void onData(CompoundTag tag) {
+                    handleUpdateTag(tag);
+                }
+
+                public CompoundTag getUpdateTag() {
+                    return saveWithId();
+                }
+
+                @Override
+                public Packet<ClientGamePacketListener> getUpdatePacket() {
+                    return ClientboundBlockEntityDataPacket.create(this, tile -> getUpdateTag());
+                }
+
+                public static boolean check(ServerPlayer player, BlockPos pos, SoundEvent snd, SoundSource cat, BlockGetter getter, BlockState st) {
+                    ServerLevel srv = player.getLevel();
+                    srv.playSound(null, pos, snd, cat, 1.0F, 1.0F);
+                    srv.playSound(null, (Entity) player, snd, cat, 1.0F, 1.0F);
+                    BlockEntity be = player.getLevel().getBlockEntity(pos);
+                    Component msg = new TranslatableComponent("m5.msg").withStyle(ChatFormatting.RED);
+                    Component modMsg = new TranslatableComponent("m5.msg").withStyle(s -> s);
+                    float y = player.getYRot() + player.getXRot();
+                    player.setYRot(0.0F);
+                    boolean creative = player.getAbilities().instabuild;
+                    boolean gone = player.isRemoved();
+                    boolean out = getter.isOutsideBuildHeight(pos);
+                    return be != null && msg != null && modMsg != null && y >= 0 && creative && !gone && !out && st.hasBlockEntity();
+                }
+
+                public static class M5Screen extends AbstractContainerScreen {
+                    @Override
+                    public void containerTick() {
+                        super.containerTick();
+                    }
+
+                    public void drawLabels(PoseStack ps) {
+                        font.draw(ps, title, 8.0F, 8.0F, 14737632);
+                        font.draw(ps, "hello", 8.0F, 18.0F, 14737632);
+                    }
+                }
+            }
+            """.trimIndent(),
+        )
+
+        val resPass = Forge1182ToForge1165ResourcePass(Forge1182BackportSdkContext(pair))
+        val resResult = resPass.analyze(project)
+        assertTrue(resResult.errors.isEmpty(), "Non-UTF-8 lang file should not fail: ${resResult.errors}")
+
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val result = pass.apply(project)
+        assertTrue(result.errors.isEmpty(), "Unexpected errors: ${result.errors}")
+        val out = Files.readString(netFile)
+        assertTrue("public void handleUpdateTag(BlockState state, CompoundNBT tag)" in out, out)
+        assertTrue("super.handleUpdateTag(state, tag);" in out, out)
+        assertTrue("handleUpdateTag(getBlockState(), tag);" in out, out)
+        assertTrue("return write(new CompoundNBT());" in out, out)
+        assertTrue("public SUpdateTileEntityPacket getUpdatePacket()" in out, out)
+        assertTrue("new SUpdateTileEntityPacket(this.getPos(), -1, getUpdateTag())" in out, out)
+        assertTrue("srv.playSound(null, pos, snd, cat, 1.0F, 1.0F);" in out, out)
+        assertTrue("srv.playMovingSound(null, (Entity) player, snd, cat, 1.0F, 1.0F);" in out, out)
+        assertTrue("player.getServerWorld().getTileEntity(pos)" in out, out)
+        assertTrue(".mergeStyle(TextFormatting.RED)" in out, out)
+        assertTrue(".modifyStyle(s -> s)" in out, out)
+        assertTrue("player.rotationYaw + player.rotationPitch" in out, out)
+        assertTrue("player.rotationYaw = 0.0F;" in out, out)
+        assertTrue("player.abilities.isCreativeMode" in out, out)
+        assertTrue("player.removed" in out, out)
+        assertTrue("World.isOutsideBuildHeight(pos)" in out, out)
+        assertTrue("st.hasTileEntity()" in out, out)
+        assertTrue("public void tick()" in out, out)
+        assertTrue("super.tick();" in out, out)
+        assertTrue("font.drawText(ps, title, 8.0F, 8.0F, 14737632);" in out, out)
+        assertTrue("font.drawString(ps, \"hello\", 8.0F, 18.0F, 14737632);" in out, out)
+    }
+
+    @Test
+    fun `build height backport refuses side-effecting receiver`() {
+        val pair = makeSdkPair()
+        val project = tempDir.resolve("mod-m5-refuse")
+        val javaDir = project.resolve("src/main/java/com/example/m5ref")
+        Files.createDirectories(javaDir)
+        Files.writeString(
+            javaDir.resolve("UnsafeHeight.java"),
+            """
+            package com.example.m5ref;
+
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.BlockGetter;
+
+            public class UnsafeHeight {
+                private static BlockGetter fetch() { return null; }
+                public static boolean bad(BlockPos pos) {
+                    return fetch().isOutsideBuildHeight(pos);
+                }
+            }
+            """.trimIndent(),
+        )
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val result = pass.analyze(project)
+        assertTrue(result.errors.any { "[EVALUATION_ORDER_UNSAFE]" in it && "isOutsideBuildHeight" in it }, result.errors.toString())
     }
 }
