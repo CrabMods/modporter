@@ -422,6 +422,13 @@ internal class Fabric1201AstResolver(
             ?.let { return it.nameAsString }
         val samePkg = if (otherPkg.isEmpty()) clean else "$otherPkg.$clean"
         if (samePkg in allTypes) return samePkg
+        for (imp in otherCu.imports) {
+            if (!imp.isStatic && imp.isAsterisk) {
+                val cand = "${imp.nameAsString}.$clean"
+                if (cand in allTypes || isKnownType(cand)) return cand
+            }
+        }
+        if (clean in JAVA_LANG_TYPES) return "java.lang.$clean"
         return null
     }
 
@@ -942,9 +949,15 @@ internal class Fabric1201AstResolver(
             "net.minecraft.client.render.entity.model.SheepEntityModel",
             "net.minecraft.client.render.entity.model.PigEntityModel",
             "net.minecraft.entity.EntityType",
+            "net.minecraft.entity.EntityData",
+            "net.minecraft.entity.SpawnReason",
+            "net.minecraft.entity.mob.MobEntity",
             "net.minecraft.entity.damage.DamageSource",
             "net.minecraft.entity.data.DataTracker",
             "net.minecraft.entity.passive.SheepEntity",
+            "net.minecraft.world.LocalDifficulty",
+            "net.minecraft.world.ServerWorldAccess",
+            "org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable",
             "net.minecraft.util.math.ColorHelper",
             "net.minecraft.util.math.ColorHelper.Argb",
             "net.minecraft.util.ItemActionResult",

@@ -88,6 +88,7 @@ internal class Fabric1201TypedApiPass(
         "fabric.h1.entity-type-create",
         "fabric.h1.item-stack-nbt",
         "fabric.h1.living-entity-drop",
+        "fabric.h1.mob-initialize-mixin",
     )
 
     private enum class PayloadKind { SINGLE_FLOAT, RAW_BUF }
@@ -157,6 +158,113 @@ internal class Fabric1201TypedApiPass(
         val payloadDiscovery = discoverPayloadChannels(parsed, allTypes, basePackage)
         val payloadChannels = payloadDiscovery.channels
         refusals.addAll(payloadDiscovery.refusals)
+
+        // Pre-scan Mixin hierarchies injecting into 1.20.1 5-arg MobEntity.initialize(..., NbtCompound)
+        data class MobInitTarget(
+            val baseMixinFqn: String,
+            val handlerName: String,
+            val unsafe: Boolean,
+        )
+        val mobInitTargets = mutableListOf<MobInitTarget>()
+        run {
+            val mobInitParamFqns = listOf(
+                "net.minecraft.world.ServerWorldAccess",
+                "net.minecraft.world.LocalDifficulty",
+                "net.minecraft.entity.SpawnReason",
+                "net.minecraft.entity.EntityData",
+                "net.minecraft.nbt.NbtCompound",
+                "org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable",
+            )
+            fun hasMobInitSignature(m: MethodDeclaration, r: Fabric1201AstResolver): Boolean {
+                if (m.parameters.size != 6) return false
+                return m.parameters.map { r.resolveTypeFqn(it.type)?.replace('$', '.') } == mobInitParamFqns
+            }
+            fun isMobInitInject(m: MethodDeclaration): Boolean {
+                for (ann in m.annotations) {
+                    if (ann.nameAsString != "Inject" && ann.nameAsString != "org.spongepowered.asm.mixin.injection.Inject") continue
+                    val methodVal = when (ann) {
+                        is NormalAnnotationExpr -> ann.pairs.firstOrNull { it.nameAsString == "method" }?.value
+                        else -> null
+                    } ?: continue
+                    val strings = methodVal.findAll(StringLiteralExpr::class.java).map { it.value }
+                    if (strings.any { s ->
+                            s == "initialize" ||
+                                s.contains("initialize(Lnet/minecraft/world/ServerWorldAccess;Lnet/minecraft/world/LocalDifficulty;Lnet/minecraft/entity/SpawnReason;Lnet/minecraft/entity/EntityData;Lnet/minecraft/nbt/NbtCompound;)Lnet/minecraft/entity/EntityData;")
+                        }
+                    ) {
+                        return true
+                    }
+                }
+                return false
+            }
+            fun usesRemovedNbtParam(m: MethodDeclaration, handlerName: String): Boolean {
+                val nbtParamName = m.parameters[4].nameAsString
+                val body = m.body.orElse(null) ?: return false
+                val superCalls = body.findAll(MethodCallExpr::class.java)
+                    .filter { it.nameAsString == handlerName && it.arguments.size == 6 && it.scope.map { s -> s is SuperExpr }.orElse(false) }
+                val superNbtArgs = superCalls.map { it.getArgument(4) }
+                return body.findAll(NameExpr::class.java).any { ne -> ne.nameAsString == nbtParamName && superNbtArgs.none { it === ne } }
+            }
+            val resolversByFile = parsed.mapValues { (_, cu) ->
+                Fabric1201AstResolver(
+                    cu = cu,
+                    allTypes = allTypes,
+                    typeSolver = sourceSolver,
+                    symbolSolverActive = hasSymbolSolver,
+                    bytecodeIndex = sdk.sourceIndex,
+                )
+            }
+            val candidates = mutableListOf<Triple<Path, String, MethodDeclaration>>()
+            for ((f, cu) in parsed) {
+                val r = resolversByFile[f]!!
+                for (td in cu.findAll(TypeDeclaration::class.java)) {
+                    val targets = r.resolveMixinTargets(td)
+                    if (targets.none { r.isSubtypeOrEqual(it, setOf("net.minecraft.entity.mob.MobEntity")) }) continue
+                    for (m in td.methods) {
+                        if (isMobInitInject(m) && hasMobInitSignature(m, r)) {
+                            candidates.add(Triple(f, r.typeDeclFqn(td), m))
+                        }
+                    }
+                }
+            }
+            for ((baseFile, baseFqn, baseMethod) in candidates) {
+                val handlerName = baseMethod.nameAsString
+                var unsafe = false
+                if (usesRemovedNbtParam(baseMethod, handlerName)) {
+                    unsafe = true
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h1.mob-initialize-mixin",
+                            baseFile,
+                            baseMethod.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] Mixin @Inject on MobEntity.initialize reads removed 1.20.1 NbtCompound parameter '${baseMethod.parameters[4].nameAsString}'."
+                        )
+                    )
+                }
+                for ((subFile, subCu) in parsed) {
+                    val sr = resolversByFile[subFile]!!
+                    for (subTd in subCu.findAll(TypeDeclaration::class.java)) {
+                        val subFqn = sr.typeDeclFqn(subTd)
+                        if (subFqn == baseFqn) continue
+                        if (!sr.isSubtypeOrEqual(subFqn, setOf(baseFqn))) continue
+                        for (subM in subTd.methods) {
+                            if (subM.nameAsString == handlerName && hasMobInitSignature(subM, sr) && usesRemovedNbtParam(subM, handlerName)) {
+                                unsafe = true
+                                refusals.add(
+                                    RuleRefusal(
+                                        "fabric.h1.mob-initialize-mixin",
+                                        subFile,
+                                        subM.begin.map { it.line }.orElse(1),
+                                        "[NON_LOSSLESS_FEATURE] Mixin override of MobEntity.initialize handler '$handlerName' reads removed 1.20.1 NbtCompound parameter '${subM.parameters[4].nameAsString}'."
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+                mobInitTargets.add(MobInitTarget(baseFqn, handlerName, unsafe))
+            }
+        }
 
         var needsAtlasBridge = false
         var bridgeFqn: String? = null
@@ -855,9 +963,9 @@ internal class Fabric1201TypedApiPass(
                 val superOnUseCalls = body?.findAll(MethodCallExpr::class.java)
                     ?.filter { it.nameAsString == "onUse" && it.arguments.size == 6 && it.scope.map { s -> s is SuperExpr }.orElse(false) }
                     .orEmpty()
-                val superHandArgs = superOnUseCalls.map { it.getArgument(4) }.toSet()
+                val superHandArgs = superOnUseCalls.map { it.getArgument(4) }
                 val hasNonSuperHandUsage = body?.findAll(NameExpr::class.java)
-                    ?.any { ne -> ne.nameAsString == handName && ne !in superHandArgs } == true
+                    ?.any { ne -> ne.nameAsString == handName && superHandArgs.none { it === ne } } == true
                 val beforeSig = "onUse(BlockState, World, BlockPos, PlayerEntity, Hand, BlockHitResult)"
                 if (!hasNonSuperHandUsage) {
                     method.parameters.removeAt(4)
@@ -1310,9 +1418,9 @@ internal class Fabric1201TypedApiPass(
                     val superCalls = body?.findAll(MethodCallExpr::class.java)
                         ?.filter { it.nameAsString == "appendTooltip" && it.arguments.size == 4 && it.scope.map { s -> s is SuperExpr }.orElse(false) }
                         .orEmpty()
-                    val superWorldArgs = superCalls.map { it.getArgument(1) }.toSet()
+                    val superWorldArgs = superCalls.map { it.getArgument(1) }
                     val hasNonSuperUsage = body?.findAll(NameExpr::class.java)
-                        ?.any { ne -> ne.nameAsString == worldParamName && ne !in superWorldArgs } == true
+                        ?.any { ne -> ne.nameAsString == worldParamName && superWorldArgs.none { it === ne } } == true
                     if (hasNonSuperUsage) {
                         refusals.add(
                             RuleRefusal(
@@ -1559,6 +1667,57 @@ internal class Fabric1201TypedApiPass(
                     before,
                     guarded.toString().trim(),
                 )
+            }
+
+            // Rule: fabric.h1.mob-initialize-mixin
+            // Update MobEntity.initialize @Inject descriptors and handler/override signatures removing unused 5th NbtCompound param.
+            if (mobInitTargets.isNotEmpty()) {
+                val safeTargets = mobInitTargets.filter { !it.unsafe }
+                val oldDesc = "initialize(Lnet/minecraft/world/ServerWorldAccess;Lnet/minecraft/world/LocalDifficulty;Lnet/minecraft/entity/SpawnReason;Lnet/minecraft/entity/EntityData;Lnet/minecraft/nbt/NbtCompound;)Lnet/minecraft/entity/EntityData;"
+                val newDesc = "initialize(Lnet/minecraft/world/ServerWorldAccess;Lnet/minecraft/world/LocalDifficulty;Lnet/minecraft/entity/SpawnReason;Lnet/minecraft/entity/EntityData;)Lnet/minecraft/entity/EntityData;"
+                val mobInitParamFqns = listOf(
+                    "net.minecraft.world.ServerWorldAccess",
+                    "net.minecraft.world.LocalDifficulty",
+                    "net.minecraft.entity.SpawnReason",
+                    "net.minecraft.entity.EntityData",
+                    "net.minecraft.nbt.NbtCompound",
+                    "org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable",
+                )
+                for (td in cu.findAll(TypeDeclaration::class.java).toList()) {
+                    val tdFqn = resolver.typeDeclFqn(td)
+                    for (tgt in safeTargets) {
+                        if (tdFqn != tgt.baseMixinFqn && !resolver.isSubtypeOrEqual(tdFqn, setOf(tgt.baseMixinFqn))) continue
+                        for (method in td.methods) {
+                            if (method.nameAsString != tgt.handlerName || method.parameters.size != 6) continue
+                            if (method.parameters.map { resolver.resolveTypeFqn(it.type)?.replace('$', '.') } != mobInitParamFqns) continue
+                            for (ann in method.annotations) {
+                                if (ann.nameAsString != "Inject" && ann.nameAsString != "org.spongepowered.asm.mixin.injection.Inject") continue
+                                for (sl in ann.findAll(StringLiteralExpr::class.java)) {
+                                    if (sl.value.contains(oldDesc)) {
+                                        sl.setValue(sl.value.replace(oldDesc, newDesc))
+                                    }
+                                }
+                            }
+                            method.parameters.removeAt(4)
+                            method.body.ifPresent { body ->
+                                for (sc in body.findAll(MethodCallExpr::class.java)) {
+                                    if (sc.nameAsString == tgt.handlerName && sc.arguments.size == 6 &&
+                                        sc.scope.map { it is SuperExpr }.orElse(false)
+                                    ) {
+                                        sc.arguments.removeAt(4)
+                                    }
+                                }
+                            }
+                            mark(
+                                "fabric.h1.mob-initialize-mixin",
+                                method.begin.map { it.line }.orElse(1),
+                                "Remove 1.20.1 NbtCompound parameter from MobEntity.initialize @Inject handler/override",
+                                "${tgt.handlerName}(..., NbtCompound, CallbackInfoReturnable)",
+                                "${tgt.handlerName}(..., CallbackInfoReturnable)",
+                            )
+                        }
+                    }
+                }
             }
 
             // Rules: declarative 1-to-1 Yarn type renames (type-renames.tsv, verified against target SDK)

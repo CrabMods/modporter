@@ -1834,4 +1834,161 @@ class Fabric1201MigrationTest {
         assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.item-tooltip" }, "Expected refusal when appendTooltip uses World: ${rBad.refusals}")
         assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.entity-type-create" }, "Expected refusal on non-null NbtCompound in EntityType.create: ${rBad.refusals}")
     }
+
+    @Test
+    fun `resolves cross-package wildcard-import inheritance and migrates MobEntity initialize Mixin hierarchies while refusing entityNbt reads`() {
+        val proj = tempDir.resolve("wave4b-rules")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/base/WildcardParentEntity.java" to """
+                    package com.synth.demo.base;
+                    import net.minecraft.entity.*;
+                    public abstract class WildcardParentEntity extends LivingEntity {
+                        @Override
+                        protected void initDataTracker() {
+                            super.initDataTracker();
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/sub/ChildDisplayEntity.java" to """
+                    package com.synth.demo.sub;
+                    import com.synth.demo.base.WildcardParentEntity;
+                    public abstract class ChildDisplayEntity extends WildcardParentEntity {
+                        @Override
+                        protected void initDataTracker() {
+                            super.initDataTracker();
+                            dataTracker.startTracking(null, (byte) 0);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/base/WildcardParentBlock.java" to """
+                    package com.synth.demo.base;
+                    import net.minecraft.block.*;
+                    public abstract class WildcardParentBlock extends HorizontalFacingBlock {
+                        public WildcardParentBlock(Settings s) { super(s); }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/sub/ChildStackableBlock.java" to """
+                    package com.synth.demo.sub;
+                    import com.synth.demo.base.WildcardParentBlock;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import net.minecraft.util.ActionResult;
+                    import net.minecraft.util.Hand;
+                    import net.minecraft.util.hit.BlockHitResult;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.world.World;
+                    public class ChildStackableBlock extends WildcardParentBlock {
+                        public ChildStackableBlock(Settings s) { super(s); }
+                        @Override
+                        public ActionResult onUse(BlockState state, World world, BlockPos pos, PlayerEntity player, Hand hand, BlockHitResult hit) {
+                            if (hand == Hand.MAIN_HAND) return ActionResult.SUCCESS;
+                            return super.onUse(state, world, pos, player, hand, hit);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/mixin/BaseMobInitMixin.java" to """
+                    package com.synth.demo.mixin;
+                    import net.minecraft.entity.EntityData;
+                    import net.minecraft.entity.SpawnReason;
+                    import net.minecraft.entity.mob.MobEntity;
+                    import net.minecraft.nbt.NbtCompound;
+                    import net.minecraft.world.LocalDifficulty;
+                    import net.minecraft.world.ServerWorldAccess;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    @Mixin(MobEntity.class)
+                    public abstract class BaseMobInitMixin {
+                        @Inject(method = "initialize(Lnet/minecraft/world/ServerWorldAccess;Lnet/minecraft/world/LocalDifficulty;Lnet/minecraft/entity/SpawnReason;Lnet/minecraft/entity/EntityData;Lnet/minecraft/nbt/NbtCompound;)Lnet/minecraft/entity/EntityData;", at = @At("RETURN"))
+                        protected void onInitialize(ServerWorldAccess w, LocalDifficulty d, SpawnReason r, EntityData ed, NbtCompound entityNbt, CallbackInfoReturnable<EntityData> ci) {}
+                    }
+                """.trimIndent(),
+                "com/synth/demo/mixin/SubMobInitMixin.java" to """
+                    package com.synth.demo.mixin;
+                    import net.minecraft.entity.EntityData;
+                    import net.minecraft.entity.SpawnReason;
+                    import net.minecraft.entity.passive.SheepEntity;
+                    import net.minecraft.nbt.NbtCompound;
+                    import net.minecraft.world.LocalDifficulty;
+                    import net.minecraft.world.ServerWorldAccess;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    @Mixin(SheepEntity.class)
+                    public abstract class SubMobInitMixin extends BaseMobInitMixin {
+                        @Override
+                        protected void onInitialize(ServerWorldAccess w, LocalDifficulty d, SpawnReason r, EntityData ed, NbtCompound entityNbt, CallbackInfoReturnable<EntityData> ci) {
+                            super.onInitialize(w, d, r, ed, entityNbt, ci);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val r2 = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(proj)
+        assertEquals(0, r2.errorCount, "Typed API errors: ${r2.refusals}")
+
+        val childEnt = proj.resolve("java/com/synth/demo/sub/ChildDisplayEntity.java").readText()
+        assertTrue(childEnt.contains("initDataTracker(net.minecraft.entity.data.DataTracker.Builder builder)"), childEnt)
+        assertTrue(childEnt.contains("super.initDataTracker(builder)"), childEnt)
+        assertTrue(childEnt.contains("builder.add(null, (byte) 0)"), childEnt)
+
+        val childBlk = proj.resolve("java/com/synth/demo/sub/ChildStackableBlock.java").readText()
+        assertTrue(childBlk.contains("onUseWithItem("), childBlk)
+        assertTrue(childBlk.contains("super.onUseWithItem(modporterStack, state, world, pos, player, hand, hit)"), childBlk)
+
+        val baseMix = proj.resolve("java/com/synth/demo/mixin/BaseMobInitMixin.java").readText()
+        assertFalse(baseMix.contains("Lnet/minecraft/nbt/NbtCompound;"), baseMix)
+        assertFalse(baseMix.contains("NbtCompound entityNbt"), baseMix)
+        val subMix = proj.resolve("java/com/synth/demo/mixin/SubMobInitMixin.java").readText()
+        assertFalse(subMix.contains("NbtCompound entityNbt"), subMix)
+        assertTrue(subMix.contains("super.onInitialize(w, d, r, ed, ci)"), subMix)
+
+        // Negative: subclass override reading entityNbt must refuse explicitly and leave hierarchy untouched
+        val badMixProj = tempDir.resolve("wave4b-refuse-mobinit")
+        writeSyntheticProject(
+            badMixProj,
+            mapOf(
+                "com/synth/demo/mixin/BaseMobInitMixin.java" to """
+                    package com.synth.demo.mixin;
+                    import net.minecraft.entity.EntityData;
+                    import net.minecraft.entity.SpawnReason;
+                    import net.minecraft.entity.mob.MobEntity;
+                    import net.minecraft.nbt.NbtCompound;
+                    import net.minecraft.world.LocalDifficulty;
+                    import net.minecraft.world.ServerWorldAccess;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    @Mixin(MobEntity.class)
+                    public abstract class BaseMobInitMixin {
+                        @Inject(method = "initialize", at = @At("RETURN"))
+                        protected void onInitialize(ServerWorldAccess w, LocalDifficulty d, SpawnReason r, EntityData ed, NbtCompound entityNbt, CallbackInfoReturnable<EntityData> ci) {}
+                    }
+                """.trimIndent(),
+                "com/synth/demo/mixin/BadSubMobInitMixin.java" to """
+                    package com.synth.demo.mixin;
+                    import net.minecraft.entity.EntityData;
+                    import net.minecraft.entity.SpawnReason;
+                    import net.minecraft.entity.passive.SheepEntity;
+                    import net.minecraft.nbt.NbtCompound;
+                    import net.minecraft.world.LocalDifficulty;
+                    import net.minecraft.world.ServerWorldAccess;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    @Mixin(SheepEntity.class)
+                    public abstract class BadSubMobInitMixin extends BaseMobInitMixin {
+                        @Override
+                        protected void onInitialize(ServerWorldAccess w, LocalDifficulty d, SpawnReason r, EntityData ed, NbtCompound entityNbt, CallbackInfoReturnable<EntityData> ci) {
+                            if (entityNbt != null) System.out.println(entityNbt);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rBad = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(badMixProj)
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.mob-initialize-mixin" }, "Expected refusal when override reads entityNbt: ${rBad.refusals}")
+    }
 }
