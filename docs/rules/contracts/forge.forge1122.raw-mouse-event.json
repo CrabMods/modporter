@@ -1,0 +1,20 @@
+{
+  "id": "forge.forge1122.raw-mouse-event",
+  "route": "forge-1.12.2-to-forge-1.16.5",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraftforge.client.event.MouseEvent",
+  "to": "net.minecraftforge.client.event.InputEvent.RawMouseEvent",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "loader-api",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

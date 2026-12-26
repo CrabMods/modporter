@@ -342,8 +342,8 @@ class RuleCatalogTest(unittest.TestCase):
         rows = list(inventory.json_records("api-types.json", payload))
         self.assertEqual([r[1] for r in rows], ["candidate", "constraints", "constraints"])
 
-    def test_all_table_backed_routes_have_1100_plus_verified_contracts(self):
-        self.assertGreaterEqual(len(self.specs), 1100)
+    def test_all_table_backed_routes_have_1250_plus_verified_contracts(self):
+        self.assertGreaterEqual(len(self.specs), 1250)
         table_backed_routes = (
             "forge-1.7.10-to-forge-1.8.9",
             "forge-1.8.9-to-forge-1.12.2",
@@ -358,12 +358,16 @@ class RuleCatalogTest(unittest.TestCase):
         )
         summary_by_route = {row["id"]: row for row in rules.review(ROOT) if "contracts" in row}
         self.assertGreaterEqual(len(summary_by_route["forge-1.8.9-to-forge-1.12.2"]["contracts"]), 130)
-        self.assertGreaterEqual(len(summary_by_route["forge-1.12.2-to-forge-1.16.5"]["contracts"]), 130)
+        self.assertGreaterEqual(len(summary_by_route["forge-1.12.2-to-forge-1.16.5"]["contracts"]), 260)
         self.assertGreaterEqual(len(summary_by_route["forge-1.16.5-to-forge-1.18.2"]["contracts"]), 240)
         self.assertGreaterEqual(len(summary_by_route["forge-1.18.2-to-forge-1.19.2"]["contracts"]), 190)
         self.assertEqual(len(summary_by_route["forge-1.20.1-to-neoforge-1.21.1"]["contracts"]), 53)
         self.assertGreaterEqual(len(summary_by_route["neoforge-1.21.1-to-forge-1.20.1"]["contracts"]), 180)
         self.assertGreaterEqual(len(summary_by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contracts"]), 180)
+        self.assertIn("forge.forge1122.asm-event-handler", summary_by_route["forge-1.12.2-to-forge-1.16.5"]["contracts"])
+        self.assertIn("minecraft.forge1122.mob-spawner-tile-entity", summary_by_route["forge-1.12.2-to-forge-1.16.5"]["contracts"])
+        self.assertIn("minecraft.forge1122.elytra-item", summary_by_route["forge-1.12.2-to-forge-1.16.5"]["contracts"])
+        self.assertIn("minecraft.forge1122.s-chunk-data-packet", summary_by_route["forge-1.12.2-to-forge-1.16.5"]["contracts"])
         self.assertIn("minecraft.forge1165.untouching-enchantment", summary_by_route["forge-1.16.5-to-forge-1.18.2"]["contracts"])
         self.assertIn("minecraft.forge1165.anvil-menu", summary_by_route["forge-1.16.5-to-forge-1.18.2"]["contracts"])
         self.assertIn("minecraft.forge1165.spawner-block-entity", summary_by_route["forge-1.16.5-to-forge-1.18.2"]["contracts"])
