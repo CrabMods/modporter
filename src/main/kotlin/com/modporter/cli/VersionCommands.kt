@@ -118,20 +118,96 @@ internal fun parseExpectedSdkLockEntries(entries: List<String>): Map<String, Str
 }
 
 internal fun runDryRunReceiptVerification(
-    receiptPath: Path,
+    receiptPath: Path?,
     expectedProducerSha256: String?,
     expectedSdkLockEntries: List<String>,
     expectedSdkLockMapFile: Path?,
+    strictReplayCheck: Boolean = false,
+    bundlePath: Path? = null,
+    exportBundlePath: Path? = null,
     echoOut: (String) -> Unit,
     echoErr: (String) -> Unit
 ) {
     val expectedSdkLocks = parseExpectedSdkLockEntries(expectedSdkLockEntries)
-    val report = MultiHopComposer.verifyReceiptReport(
-        receiptPath = receiptPath,
-        expectedProducerSha256 = expectedProducerSha256,
-        expectedSdkLockSha256ByEdge = expectedSdkLocks,
-        expectedSdkLockMapFile = expectedSdkLockMapFile
-    )
+    if (bundlePath != null && exportBundlePath != null) {
+        throw UsageError("Specify either --bundle or --export-bundle, not both.")
+    }
+    val report = when {
+        bundlePath != null -> MultiHopComposer.verifyReceiptBundleReport(
+            bundlePath = bundlePath,
+            expectedReceiptPath = receiptPath,
+            expectedProducerSha256 = expectedProducerSha256,
+            expectedSdkLockSha256ByEdge = expectedSdkLocks,
+            expectedSdkLockMapFile = expectedSdkLockMapFile
+        )
+        exportBundlePath != null -> {
+            val targetReceipt = receiptPath ?: throw UsageError("--export-bundle requires a receipt path.")
+            try {
+                val exported = MultiHopComposer.exportReceiptBundle(
+                    receiptPath = targetReceipt,
+                    bundleOut = exportBundlePath,
+                    expectedProducerSha256 = expectedProducerSha256,
+                    expectedSdkLockSha256ByEdge = expectedSdkLocks,
+                    expectedSdkLockMapFile = expectedSdkLockMapFile
+                )
+                MultiHopComposer.verifyReceiptBundleReport(
+                    bundlePath = exported.bundlePath,
+                    expectedReceiptPath = targetReceipt,
+                    expectedProducerSha256 = expectedProducerSha256,
+                    expectedSdkLockSha256ByEdge = expectedSdkLocks,
+                    expectedSdkLockMapFile = expectedSdkLockMapFile
+                ).copy(dryRun = false)
+            } catch (error: MultiHopVerificationException) {
+                MultiHopVerificationReport(
+                    schema = MultiHopComposer.VERIFICATION_SCHEMA,
+                    dryRun = false,
+                    verified = false,
+                    receiptPath = targetReceipt.toAbsolutePath().normalize().toString().replace('\\', '/'),
+                    chainReopenChecked = expectedProducerSha256 != null || expectedSdkLocks.isNotEmpty() || expectedSdkLockMapFile != null,
+                    expectedSdkLockCount = expectedSdkLocks.size,
+                    strictReplayChecked = true,
+                    bundleVerified = false,
+                    bundlePath = exportBundlePath.toAbsolutePath().normalize().toString().replace('\\', '/'),
+                    diagnostics = listOf(
+                        MultiHopVerificationDiagnostic(
+                            code = error.code,
+                            message = error.message ?: "Multi-hop receipt bundle export failed",
+                            hopIndex = error.hopIndex,
+                            edgeId = error.edgeId
+                        )
+                    )
+                )
+            } catch (error: IllegalArgumentException) {
+                MultiHopVerificationReport(
+                    schema = MultiHopComposer.VERIFICATION_SCHEMA,
+                    dryRun = false,
+                    verified = false,
+                    receiptPath = targetReceipt.toAbsolutePath().normalize().toString().replace('\\', '/'),
+                    chainReopenChecked = expectedProducerSha256 != null || expectedSdkLocks.isNotEmpty() || expectedSdkLockMapFile != null,
+                    expectedSdkLockCount = expectedSdkLocks.size,
+                    strictReplayChecked = true,
+                    bundleVerified = false,
+                    bundlePath = exportBundlePath.toAbsolutePath().normalize().toString().replace('\\', '/'),
+                    diagnostics = listOf(
+                        MultiHopVerificationDiagnostic(
+                            code = MultiHopVerificationErrorCode.VERIFICATION_FAILED,
+                            message = error.message ?: "Multi-hop receipt bundle export failed"
+                        )
+                    )
+                )
+            }
+        }
+        else -> {
+            val targetReceipt = receiptPath ?: throw UsageError("Specify a receipt file path or --bundle <bundle.json>.")
+            MultiHopComposer.verifyReceiptReport(
+                receiptPath = targetReceipt,
+                expectedProducerSha256 = expectedProducerSha256,
+                expectedSdkLockSha256ByEdge = expectedSdkLocks,
+                expectedSdkLockMapFile = expectedSdkLockMapFile,
+                strictReplayCheck = strictReplayCheck
+            )
+        }
+    }
     echoOut(MultiHopComposer.formatVerificationJson(report))
     if (!report.verified) {
         val summary = report.diagnostics.joinToString("; ") { "${it.code}: ${it.message}" }
@@ -142,7 +218,7 @@ internal fun runDryRunReceiptVerification(
 
 class VerifyReceiptCommand : CliktCommand(
     name = "verify-receipt",
-    help = "Dry-run verify a modporter.multihop-receipt.v1 JSON file and its intermediate provenance chain with JSON diagnostics"
+    help = "Dry-run verify a modporter.multihop-receipt.v1 receipt or modporter.multihop-bundle.v1 bundle with JSON diagnostics"
 ) {
     private val receiptArg by argument(
         name = "RECEIPT",
@@ -164,20 +240,41 @@ class VerifyReceiptCommand : CliktCommand(
         "--expected-sdk-lock-map",
         help = "JSON file mapping <route-id> -> <sdk-lock.json> whose SHA-256 digests must match recorded hop locks"
     ).path()
+    private val strictReplayCheck by option(
+        "--strict-replay-check",
+        help = "Enforce strict replay invariants: complete Merkle provenance chain, distinct hop raw logs, and pairwise non-overlapping temp/output trees"
+    ).flag(default = false)
+    private val bundle by option(
+        "--bundle",
+        help = "Verify a modporter.multihop-bundle.v1 manifest and its full strict replay provenance chain"
+    ).path()
+    private val exportBundle by option(
+        "--export-bundle",
+        help = "Verify with strict replay checks and export a tamper-evident modporter.multihop-bundle.v1 JSON manifest"
+    ).path()
+    @Suppress("unused")
+    private val jsonOutput by option(
+        "--json",
+        help = "Emit structured JSON diagnostics (default output format)"
+    ).flag(default = false)
 
     override fun run() {
         val target = when {
             receiptArg != null && receiptOption != null ->
                 throw UsageError("Specify either positional RECEIPT or --receipt, not both.")
-            receiptArg != null -> receiptArg!!
-            receiptOption != null -> receiptOption!!
-            else -> throw UsageError("Specify a receipt file path via positional RECEIPT or --receipt <path>.")
+            receiptArg != null -> receiptArg
+            receiptOption != null -> receiptOption
+            bundle != null -> null
+            else -> throw UsageError("Specify a receipt file path via positional RECEIPT, --receipt <path>, or --bundle <bundle.json>.")
         }
         runDryRunReceiptVerification(
             receiptPath = target,
             expectedProducerSha256 = expectedProducerSha256,
             expectedSdkLockEntries = expectedSdkLocks,
             expectedSdkLockMapFile = expectedSdkLockMap,
+            strictReplayCheck = strictReplayCheck,
+            bundlePath = bundle,
+            exportBundlePath = exportBundle,
             echoOut = { echo(it) },
             echoErr = { echo(it, err = true) }
         )
@@ -196,17 +293,29 @@ class MultiHopCommand : CliktCommand(
         "--verify-receipt",
         help = "Dry-run verify a modporter.multihop-receipt.v1 JSON file and its chained provenance with structured JSON diagnostics and exact exit codes (0=verified, 1=failed)"
     ).path()
+    private val verifyBundle by option(
+        "--verify-bundle",
+        help = "Dry-run verify a modporter.multihop-bundle.v1 manifest and its full strict replay provenance chain with structured JSON diagnostics"
+    ).path()
+    private val strictReplayCheck by option(
+        "--strict-replay-check",
+        help = "Enforce strict replay invariants with --verify-receipt (distinct hop raw logs, pairwise non-overlapping trees, exact Merkle root)"
+    ).flag(default = false)
+    private val exportBundle by option(
+        "--export-bundle",
+        help = "Export a verified modporter.multihop-bundle.v1 manifest when using --verify-receipt"
+    ).path()
     private val expectedProducerSha256 by option(
         "--expected-producer-sha256",
-        help = "Require an exact producer JAR SHA-256 when verifying a multi-hop receipt"
+        help = "Require an exact producer JAR SHA-256 when verifying a multi-hop receipt or bundle"
     )
     private val expectedSdkLocks by option(
         "--expected-sdk-lock",
-        help = "Require an exact per-hop SDK lock SHA-256 when using --verify-receipt (<edge-id>=<sha256>, repeatable)"
+        help = "Require an exact per-hop SDK lock SHA-256 when using --verify-receipt or --verify-bundle (<edge-id>=<sha256>, repeatable)"
     ).multiple()
     private val expectedSdkLockMap by option(
         "--expected-sdk-lock-map",
-        help = "JSON file mapping <route-id> -> <sdk-lock.json> for chain-reopen verification with --verify-receipt"
+        help = "JSON file mapping <route-id> -> <sdk-lock.json> for chain-reopen verification with --verify-receipt or --verify-bundle"
     ).path()
     private val planJson by option(
         "--plan-json",
@@ -215,6 +324,10 @@ class MultiHopCommand : CliktCommand(
     private val explainPlan by option(
         "--explain-plan",
         help = "Emit a deterministic dry-run JSON plan showing every hop's route ID, component status, SDK lock requirement, ladder adjacency proof, and upfront refusals without executing any hop"
+    ).flag(default = false)
+    private val jsonOutput by option(
+        "--json",
+        help = "Emit validated structured JSON with --explain-plan, --plan-json, --verify-receipt, or --verify-bundle"
     ).flag(default = false)
     private val planOut by option(
         "--plan-out",
@@ -264,31 +377,39 @@ class MultiHopCommand : CliktCommand(
     override fun run() {
         val receiptToVerify = verifyReceipt
         val receiptToVerifyJson = verifyReceiptJson
-        if (receiptToVerify != null && receiptToVerifyJson != null) {
-            throw UsageError("Specify either --verify-receipt or --verify-multihop-receipt, not both.")
+        val bundleToVerify = verifyBundle
+        if (listOfNotNull(receiptToVerify, receiptToVerifyJson).size > 1 ||
+            (receiptToVerify != null && bundleToVerify != null)) {
+            throw UsageError("Specify at most one of --verify-receipt, --verify-bundle, or --verify-multihop-receipt.")
         }
         val hasExecOrPlanOptions = listOfNotNull(
             src, intermediateRoot, out, from, to, edges, sdkLockMap, portCatalog, receipt, producerJar, planOut
         ).isNotEmpty() || planJson || explainPlan || experimental || offline || addToolCredit || !resolveDeps
-        if (receiptToVerifyJson != null) {
+        if (receiptToVerifyJson != null || bundleToVerify != null) {
             if (hasExecOrPlanOptions) {
-                throw UsageError("--verify-receipt cannot be combined with composition execution or planning options.")
+                throw UsageError("--verify-receipt / --verify-bundle cannot be combined with composition execution or planning options.")
             }
             runDryRunReceiptVerification(
                 receiptPath = receiptToVerifyJson,
                 expectedProducerSha256 = expectedProducerSha256,
                 expectedSdkLockEntries = expectedSdkLocks,
                 expectedSdkLockMapFile = expectedSdkLockMap,
+                strictReplayCheck = strictReplayCheck,
+                bundlePath = bundleToVerify,
+                exportBundlePath = exportBundle,
                 echoOut = { echo(it) },
                 echoErr = { echo(it, err = true) }
             )
             return
         }
+        if (strictReplayCheck || exportBundle != null) {
+            throw UsageError("--strict-replay-check and --export-bundle require --verify-receipt.")
+        }
         if (expectedSdkLocks.isNotEmpty() || expectedSdkLockMap != null) {
-            throw UsageError("--expected-sdk-lock and --expected-sdk-lock-map require --verify-receipt.")
+            throw UsageError("--expected-sdk-lock and --expected-sdk-lock-map require --verify-receipt or --verify-bundle.")
         }
         if (receiptToVerify != null) {
-            if (hasExecOrPlanOptions) {
+            if (hasExecOrPlanOptions || jsonOutput) {
                 throw UsageError("--verify-multihop-receipt cannot be combined with composition execution or planning options.")
             }
             val verified = migrationUsage { MultiHopComposer.verifyReceipt(receiptToVerify, expectedProducerSha256) }
@@ -298,11 +419,14 @@ class MultiHopCommand : CliktCommand(
             return
         }
         if (expectedProducerSha256 != null) {
-            throw UsageError("--expected-producer-sha256 requires --verify-receipt or --verify-multihop-receipt.")
+            throw UsageError("--expected-producer-sha256 requires --verify-receipt, --verify-bundle, or --verify-multihop-receipt.")
         }
         val dryRunPlanMode = planJson || explainPlan
         if (planOut != null && !dryRunPlanMode) {
             throw UsageError("--plan-out requires --plan-json or --explain-plan.")
+        }
+        if (jsonOutput && !dryRunPlanMode) {
+            throw UsageError("--json requires --explain-plan, --plan-json, --verify-receipt, or --verify-bundle.")
         }
 
         val explicitEdgeIds = edges?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
