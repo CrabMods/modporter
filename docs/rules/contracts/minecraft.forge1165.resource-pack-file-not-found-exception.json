@@ -1,0 +1,19 @@
+{
+  "id": "minecraft.forge1165.resource-pack-file-not-found-exception",
+  "route": "forge-1.16.5-to-forge-1.18.2",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.resources.ResourcePackFileNotFoundException",
+  "to": "net.minecraft.server.packs.ResourcePackFileNotFoundException",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

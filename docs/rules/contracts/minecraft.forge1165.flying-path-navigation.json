@@ -1,0 +1,19 @@
+{
+  "id": "minecraft.forge1165.flying-path-navigation",
+  "route": "forge-1.16.5-to-forge-1.18.2",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.pathfinding.FlyingPathNavigator",
+  "to": "net.minecraft.world.entity.ai.navigation.FlyingPathNavigation",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

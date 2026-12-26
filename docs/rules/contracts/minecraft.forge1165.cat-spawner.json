@@ -1,0 +1,19 @@
+{
+  "id": "minecraft.forge1165.cat-spawner",
+  "route": "forge-1.16.5-to-forge-1.18.2",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.world.spawner.CatSpawner",
+  "to": "net.minecraft.world.entity.npc.CatSpawner",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

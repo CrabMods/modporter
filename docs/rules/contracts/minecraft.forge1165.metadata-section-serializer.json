@@ -1,0 +1,19 @@
+{
+  "id": "minecraft.forge1165.metadata-section-serializer",
+  "route": "forge-1.16.5-to-forge-1.18.2",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.resources.data.IMetadataSectionSerializer",
+  "to": "net.minecraft.server.packs.metadata.MetadataSectionSerializer",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}
