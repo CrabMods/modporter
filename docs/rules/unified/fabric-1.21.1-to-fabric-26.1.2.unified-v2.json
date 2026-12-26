@@ -1,0 +1,2547 @@
+{
+  "from": "fabric@1.21.1",
+  "id": "fabric-1.21.1-to-fabric-26.1.2.unified-v2",
+  "packId": "fabric1211-fabric2612",
+  "routeId": "fabric-1.21.1-to-fabric-26.1.2",
+  "rules": [
+    {
+      "additionalSources": [
+        {
+          "namespace": "fabric-1.21.1",
+          "owner": "net.minecraft.client.util.math.MatrixStack"
+        }
+      ],
+      "confidence": "HIGH",
+      "description": "Merge 1.21.1 Yarn/Official types com.mojang.blaze3d.vertex.PoseStack, net.minecraft.client.util.math.MatrixStack into Fabric 26.1.2 org.joml.Matrix3x2fStack",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
+          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+        },
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.com-mojang-blaze3d-vertex-posestack-to-org-joml-matrix3x2fstack",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target org.joml.Matrix3x2fStack",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare org.joml.Matrix3x2fStack",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for org.joml.Matrix3x2fStack"
+      },
+      "reverseRefusalReason": "Both Yarn and Official 1.21.1 types (com.mojang.blaze3d.vertex.PoseStack, net.minecraft.client.util.math.MatrixStack) converge to org.joml.Matrix3x2fStack; inverse is ambiguous",
+      "reversibility": "ONE_WAY",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "com.mojang.blaze3d.vertex.PoseStack"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "org.joml.Matrix3x2fStack"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.fabricmc.fabric.api.client.rendering.v1.AtlasSourceTypeRegistry to Fabric 26.1.2 net.fabricmc.fabric.api.client.rendering.v1.SpriteSourceRegistry",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
+          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-fabricmc-fabric-api-client-rendering-v1-atlassourcetyperegistry-to-net-fabricmc-fabric-api-client-rendering-v1-spritesourceregistry",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.fabricmc.fabric.api.client.rendering.v1.SpriteSourceRegistry",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.fabricmc.fabric.api.client.rendering.v1.SpriteSourceRegistry",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.fabricmc.fabric.api.client.rendering.v1.SpriteSourceRegistry"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.fabricmc.fabric.api.client.rendering.v1.AtlasSourceTypeRegistry"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.fabricmc.fabric.api.client.rendering.v1.SpriteSourceRegistry"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.client.font.TextRenderer to Fabric 26.1.2 net.minecraft.client.gui.Font",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-font-textrenderer-to-net-minecraft-client-gui-font",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.client.gui.Font",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.client.gui.Font",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.client.gui.Font"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.client.font.TextRenderer"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.client.gui.Font"
+      }
+    },
+    {
+      "additionalSources": [
+        {
+          "namespace": "fabric-1.21.1",
+          "owner": "net.minecraft.client.gui.GuiGraphics"
+        }
+      ],
+      "confidence": "HIGH",
+      "description": "Merge 1.21.1 Yarn/Official types net.minecraft.client.gui.DrawContext, net.minecraft.client.gui.GuiGraphics into Fabric 26.1.2 net.minecraft.client.gui.GuiGraphicsExtractor",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        },
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
+          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-gui-drawcontext-to-net-minecraft-client-gui-guigraphicsextractor",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.client.gui.GuiGraphicsExtractor",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.client.gui.GuiGraphicsExtractor",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.client.gui.GuiGraphicsExtractor"
+      },
+      "reverseRefusalReason": "Both Yarn and Official 1.21.1 types (net.minecraft.client.gui.DrawContext, net.minecraft.client.gui.GuiGraphics) converge to net.minecraft.client.gui.GuiGraphicsExtractor; inverse is ambiguous",
+      "reversibility": "ONE_WAY",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.client.gui.DrawContext"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.client.gui.GuiGraphicsExtractor"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.client.gui.hud.DebugHud to Fabric 26.1.2 net.minecraft.client.gui.components.DebugScreenOverlay",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-gui-hud-debughud-to-net-minecraft-client-gui-components-debugscreenoverlay",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.client.gui.components.DebugScreenOverlay",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.client.gui.components.DebugScreenOverlay",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.client.gui.components.DebugScreenOverlay"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.client.gui.hud.DebugHud"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.client.gui.components.DebugScreenOverlay"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.client.gui.hud.InGameHud to Fabric 26.1.2 net.minecraft.client.gui.Gui",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-gui-hud-ingamehud-to-net-minecraft-client-gui-gui",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.client.gui.Gui",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.client.gui.Gui",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.client.gui.Gui"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.client.gui.hud.InGameHud"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.client.gui.Gui"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.client.gui.screen.Screen to Fabric 26.1.2 net.minecraft.client.gui.screens.Screen",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-gui-screen-screen-to-net-minecraft-client-gui-screens-screen",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.client.gui.screens.Screen",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.client.gui.screens.Screen",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.client.gui.screens.Screen"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.client.gui.screen.Screen"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.client.gui.screens.Screen"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.client.gui.tooltip.TooltipComponent to Fabric 26.1.2 net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipComponent",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-gui-tooltip-tooltipcomponent-to-net-minecraft-client-gui-screens-inventory-tooltip-clienttooltipcomponent",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipComponent",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipComponent",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipComponent"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.client.gui.tooltip.TooltipComponent"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipComponent"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.client.gui.tooltip.TooltipPositioner to Fabric 26.1.2 net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipPositioner",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-gui-tooltip-tooltippositioner-to-net-minecraft-client-gui-screens-inventory-tooltip-clienttooltippositioner",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipPositioner",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipPositioner",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipPositioner"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.client.gui.tooltip.TooltipPositioner"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipPositioner"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.client.MinecraftClient to Fabric 26.1.2 net.minecraft.client.Minecraft",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-minecraftclient-to-net-minecraft-client-minecraft",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.client.Minecraft",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.client.Minecraft",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.client.Minecraft"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.client.MinecraftClient"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.client.Minecraft"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.client.texture.atlas.AtlasSource to Fabric 26.1.2 net.minecraft.client.renderer.texture.atlas.SpriteSource",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-texture-atlas-atlassource-to-net-minecraft-client-renderer-texture-atlas-spritesource",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.client.renderer.texture.atlas.SpriteSource",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.client.renderer.texture.atlas.SpriteSource",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.client.renderer.texture.atlas.SpriteSource"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.client.texture.atlas.AtlasSource"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.client.renderer.texture.atlas.SpriteSource"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.client.texture.atlas.AtlasSourceType to Fabric 26.1.2 net.minecraft.client.renderer.texture.atlas.SpriteSourceType",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-texture-atlas-atlassourcetype-to-net-minecraft-client-renderer-texture-atlas-spritesourcetype",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.client.renderer.texture.atlas.SpriteSourceType",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.client.renderer.texture.atlas.SpriteSourceType",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.client.renderer.texture.atlas.SpriteSourceType"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.client.texture.atlas.AtlasSourceType"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.client.renderer.texture.atlas.SpriteSourceType"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.client.texture.MissingSprite to Fabric 26.1.2 net.minecraft.client.renderer.texture.MissingTextureAtlasSprite",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-texture-missingsprite-to-net-minecraft-client-renderer-texture-missingtextureatlassprite",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.client.renderer.texture.MissingTextureAtlasSprite",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.client.renderer.texture.MissingTextureAtlasSprite",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.client.renderer.texture.MissingTextureAtlasSprite"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.client.texture.MissingSprite"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.client.renderer.texture.MissingTextureAtlasSprite"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.client.texture.NativeImage to Fabric 26.1.2 com.mojang.blaze3d.platform.NativeImage",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-texture-nativeimage-to-com-mojang-blaze3d-platform-nativeimage",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target com.mojang.blaze3d.platform.NativeImage",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare com.mojang.blaze3d.platform.NativeImage",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for com.mojang.blaze3d.platform.NativeImage"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.client.texture.NativeImage"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "com.mojang.blaze3d.platform.NativeImage"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.client.texture.SpriteContents to Fabric 26.1.2 net.minecraft.client.renderer.texture.SpriteContents",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-texture-spritecontents-to-net-minecraft-client-renderer-texture-spritecontents",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.client.renderer.texture.SpriteContents",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.client.renderer.texture.SpriteContents",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.client.renderer.texture.SpriteContents"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.client.texture.SpriteContents"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.client.renderer.texture.SpriteContents"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.client.texture.TextureManager to Fabric 26.1.2 net.minecraft.client.renderer.texture.TextureManager",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-texture-texturemanager-to-net-minecraft-client-renderer-texture-texturemanager",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.client.renderer.texture.TextureManager",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.client.renderer.texture.TextureManager",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.client.renderer.texture.TextureManager"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.client.texture.TextureManager"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.client.renderer.texture.TextureManager"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.client.util.InputUtil to Fabric 26.1.2 com.mojang.blaze3d.platform.InputConstants",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-util-inpututil-to-com-mojang-blaze3d-platform-inputconstants",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target com.mojang.blaze3d.platform.InputConstants",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare com.mojang.blaze3d.platform.InputConstants",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for com.mojang.blaze3d.platform.InputConstants"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.client.util.InputUtil"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "com.mojang.blaze3d.platform.InputConstants"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.client.util.Window to Fabric 26.1.2 com.mojang.blaze3d.platform.Window",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-util-window-to-com-mojang-blaze3d-platform-window",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target com.mojang.blaze3d.platform.Window",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare com.mojang.blaze3d.platform.Window",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for com.mojang.blaze3d.platform.Window"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.client.util.Window"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "com.mojang.blaze3d.platform.Window"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.component.DataComponentTypes to Fabric 26.1.2 net.minecraft.core.component.DataComponents",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-component-datacomponenttypes-to-net-minecraft-core-component-datacomponents",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.core.component.DataComponents",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.core.component.DataComponents",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.core.component.DataComponents"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.component.DataComponentTypes"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.core.component.DataComponents"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.component.type.FoodComponent to Fabric 26.1.2 net.minecraft.world.food.FoodProperties",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-component-type-foodcomponent-to-net-minecraft-world-food-foodproperties",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.world.food.FoodProperties",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.world.food.FoodProperties",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.world.food.FoodProperties"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.component.type.FoodComponent"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.world.food.FoodProperties"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.entity.effect.StatusEffectCategory to Fabric 26.1.2 net.minecraft.world.effect.MobEffectCategory",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-entity-effect-statuseffectcategory-to-net-minecraft-world-effect-mobeffectcategory",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.world.effect.MobEffectCategory",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.world.effect.MobEffectCategory",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.world.effect.MobEffectCategory"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.entity.effect.StatusEffectCategory"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.world.effect.MobEffectCategory"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.entity.effect.StatusEffectInstance to Fabric 26.1.2 net.minecraft.world.effect.MobEffectInstance",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-entity-effect-statuseffectinstance-to-net-minecraft-world-effect-mobeffectinstance",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.world.effect.MobEffectInstance",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.world.effect.MobEffectInstance",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.world.effect.MobEffectInstance"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.entity.effect.StatusEffectInstance"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.world.effect.MobEffectInstance"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.entity.effect.StatusEffects to Fabric 26.1.2 net.minecraft.world.effect.MobEffects",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-entity-effect-statuseffects-to-net-minecraft-world-effect-mobeffects",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.world.effect.MobEffects",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.world.effect.MobEffects",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.world.effect.MobEffects"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.entity.effect.StatusEffects"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.world.effect.MobEffects"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.entity.player.HungerManager to Fabric 26.1.2 net.minecraft.world.food.FoodData",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-entity-player-hungermanager-to-net-minecraft-world-food-fooddata",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.world.food.FoodData",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.world.food.FoodData",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.world.food.FoodData"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.entity.player.HungerManager"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.world.food.FoodData"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.entity.player.PlayerEntity to Fabric 26.1.2 net.minecraft.world.entity.player.Player",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-entity-player-playerentity-to-net-minecraft-world-entity-player-player",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.world.entity.player.Player",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.world.entity.player.Player",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.world.entity.player.Player"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.entity.player.PlayerEntity"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.world.entity.player.Player"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.item.Item to Fabric 26.1.2 net.minecraft.world.item.Item",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-item-item-to-net-minecraft-world-item-item",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.world.item.Item",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.world.item.Item",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.world.item.Item"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.item.Item"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.world.item.Item"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.item.Item.TooltipContext to Fabric 26.1.2 net.minecraft.world.item.Item.TooltipContext",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-item-item-tooltipcontext-to-net-minecraft-world-item-item-tooltipcontext",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.world.item.Item.TooltipContext",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.world.item.Item.TooltipContext",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.world.item.Item.TooltipContext"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.item.Item.TooltipContext"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.world.item.Item.TooltipContext"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.item.ItemStack to Fabric 26.1.2 net.minecraft.world.item.ItemStack",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-item-itemstack-to-net-minecraft-world-item-itemstack",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.world.item.ItemStack",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.world.item.ItemStack",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.world.item.ItemStack"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.item.ItemStack"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.world.item.ItemStack"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.item.tooltip.TooltipData to Fabric 26.1.2 net.minecraft.world.inventory.tooltip.TooltipComponent",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-item-tooltip-tooltipdata-to-net-minecraft-world-inventory-tooltip-tooltipcomponent",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.world.inventory.tooltip.TooltipComponent",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.world.inventory.tooltip.TooltipComponent",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.world.inventory.tooltip.TooltipComponent"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.item.tooltip.TooltipData"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.world.inventory.tooltip.TooltipComponent"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.item.tooltip.TooltipType to Fabric 26.1.2 net.minecraft.world.item.TooltipFlag",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-item-tooltip-tooltiptype-to-net-minecraft-world-item-tooltipflag",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.world.item.TooltipFlag",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.world.item.TooltipFlag",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.world.item.TooltipFlag"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.item.tooltip.TooltipType"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.world.item.TooltipFlag"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.network.ClientConnection to Fabric 26.1.2 net.minecraft.network.Connection",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-network-clientconnection-to-net-minecraft-network-connection",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.network.Connection",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.network.Connection",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.network.Connection"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.network.ClientConnection"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.network.Connection"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.network.codec.PacketCodec to Fabric 26.1.2 net.minecraft.network.codec.StreamCodec",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-network-codec-packetcodec-to-net-minecraft-network-codec-streamcodec",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.network.codec.StreamCodec",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.network.codec.StreamCodec",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.network.codec.StreamCodec"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.network.codec.PacketCodec"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.network.codec.StreamCodec"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.network.codec.PacketCodecs to Fabric 26.1.2 net.minecraft.network.codec.ByteBufCodecs",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-network-codec-packetcodecs-to-net-minecraft-network-codec-bytebufcodecs",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.network.codec.ByteBufCodecs",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.network.codec.ByteBufCodecs",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.network.codec.ByteBufCodecs"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.network.codec.PacketCodecs"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.network.codec.ByteBufCodecs"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.network.packet.CustomPayload.Id to Fabric 26.1.2 net.minecraft.network.protocol.common.custom.CustomPacketPayload.Type",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-network-packet-custompayload-id-to-net-minecraft-network-protocol-common-custom-custompacketpayload-type",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.network.protocol.common.custom.CustomPacketPayload.Type",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.network.protocol.common.custom.CustomPacketPayload.Type",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.network.protocol.common.custom.CustomPacketPayload.Type"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.network.packet.CustomPayload.Id"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.network.protocol.common.custom.CustomPacketPayload.Type"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.network.packet.CustomPayload to Fabric 26.1.2 net.minecraft.network.protocol.common.custom.CustomPacketPayload",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-network-packet-custompayload-to-net-minecraft-network-protocol-common-custom-custompacketpayload",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.network.protocol.common.custom.CustomPacketPayload",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.network.protocol.common.custom.CustomPacketPayload",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.network.protocol.common.custom.CustomPacketPayload"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.network.packet.CustomPayload"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.network.protocol.common.custom.CustomPacketPayload"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.network.packet.CustomPayload.Type to Fabric 26.1.2 net.minecraft.network.protocol.common.custom.CustomPacketPayload.TypeAndCodec",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-network-packet-custompayload-type-to-net-minecraft-network-protocol-common-custom-custompacketpayload-typeandcodec",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.network.protocol.common.custom.CustomPacketPayload.TypeAndCodec",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.network.protocol.common.custom.CustomPacketPayload.TypeAndCodec",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.network.protocol.common.custom.CustomPacketPayload.TypeAndCodec"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.network.packet.CustomPayload.Type"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.network.protocol.common.custom.CustomPacketPayload.TypeAndCodec"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.network.PacketByteBuf to Fabric 26.1.2 net.minecraft.network.FriendlyByteBuf",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-network-packetbytebuf-to-net-minecraft-network-friendlybytebuf",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.network.FriendlyByteBuf",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.network.FriendlyByteBuf",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.network.FriendlyByteBuf"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.network.PacketByteBuf"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.network.FriendlyByteBuf"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.network.RegistryByteBuf to Fabric 26.1.2 net.minecraft.network.RegistryFriendlyByteBuf",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-network-registrybytebuf-to-net-minecraft-network-registryfriendlybytebuf",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.network.RegistryFriendlyByteBuf",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.network.RegistryFriendlyByteBuf",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.network.RegistryFriendlyByteBuf"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.network.RegistryByteBuf"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.network.RegistryFriendlyByteBuf"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.resource.ResourceManager to Fabric 26.1.2 net.minecraft.server.packs.resources.ResourceManager",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-resource-resourcemanager-to-net-minecraft-server-packs-resources-resourcemanager",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.server.packs.resources.ResourceManager",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.server.packs.resources.ResourceManager",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.server.packs.resources.ResourceManager"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.resource.ResourceManager"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.server.packs.resources.ResourceManager"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.resource.ResourcePackManager to Fabric 26.1.2 net.minecraft.server.packs.repository.PackRepository",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-resource-resourcepackmanager-to-net-minecraft-server-packs-repository-packrepository",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.server.packs.repository.PackRepository",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.server.packs.repository.PackRepository",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.server.packs.repository.PackRepository"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.resource.ResourcePackManager"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.server.packs.repository.PackRepository"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.resource.ResourceType to Fabric 26.1.2 net.minecraft.server.packs.PackType",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-resource-resourcetype-to-net-minecraft-server-packs-packtype",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.server.packs.PackType",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.server.packs.PackType",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.server.packs.PackType"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.resource.ResourceType"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.server.packs.PackType"
+      }
+    },
+    {
+      "additionalSources": [
+        {
+          "namespace": "fabric-1.21.1",
+          "owner": "net.minecraft.util.Identifier"
+        }
+      ],
+      "confidence": "HIGH",
+      "description": "Merge 1.21.1 Yarn/Official types net.minecraft.resources.ResourceLocation, net.minecraft.util.Identifier into Fabric 26.1.2 net.minecraft.resources.Identifier",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
+          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+        },
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-resources-resourcelocation-to-net-minecraft-resources-identifier",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.resources.Identifier",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.resources.Identifier",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.resources.Identifier"
+      },
+      "reverseRefusalReason": "Both Yarn and Official 1.21.1 types (net.minecraft.resources.ResourceLocation, net.minecraft.util.Identifier) converge to net.minecraft.resources.Identifier; inverse is ambiguous",
+      "reversibility": "ONE_WAY",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.resources.ResourceLocation"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.resources.Identifier"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.server.integrated.IntegratedServer to Fabric 26.1.2 net.minecraft.client.server.IntegratedServer",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-server-integrated-integratedserver-to-net-minecraft-client-server-integratedserver",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.client.server.IntegratedServer",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.client.server.IntegratedServer",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.client.server.IntegratedServer"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.server.integrated.IntegratedServer"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.client.server.IntegratedServer"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.server.network.ConnectedClientData to Fabric 26.1.2 net.minecraft.server.network.CommonListenerCookie",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-server-network-connectedclientdata-to-net-minecraft-server-network-commonlistenercookie",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.server.network.CommonListenerCookie",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.server.network.CommonListenerCookie",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.server.network.CommonListenerCookie"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.server.network.ConnectedClientData"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.server.network.CommonListenerCookie"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.server.network.ServerPlayerEntity to Fabric 26.1.2 net.minecraft.server.level.ServerPlayer",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-server-network-serverplayerentity-to-net-minecraft-server-level-serverplayer",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.server.level.ServerPlayer",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.server.level.ServerPlayer",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.server.level.ServerPlayer"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.server.network.ServerPlayerEntity"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.server.level.ServerPlayer"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.server.PlayerManager to Fabric 26.1.2 net.minecraft.server.players.PlayerList",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-server-playermanager-to-net-minecraft-server-players-playerlist",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.server.players.PlayerList",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.server.players.PlayerList",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.server.players.PlayerList"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.server.PlayerManager"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.server.players.PlayerList"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.server.SaveLoader to Fabric 26.1.2 net.minecraft.server.WorldStem",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-server-saveloader-to-net-minecraft-server-worldstem",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.server.WorldStem",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.server.WorldStem",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.server.WorldStem"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.server.SaveLoader"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.server.WorldStem"
+      }
+    },
+    {
+      "additionalSources": [
+        {
+          "namespace": "fabric-1.21.1",
+          "owner": "net.minecraft.server.level.progress.ChunkProgressListenerFactory"
+        }
+      ],
+      "confidence": "HIGH",
+      "description": "Merge 1.21.1 Yarn/Official types net.minecraft.server.WorldGenerationProgressListenerFactory, net.minecraft.server.level.progress.ChunkProgressListenerFactory into Fabric 26.1.2 net.minecraft.server.level.progress.LevelLoadListener",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        },
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
+          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-server-worldgenerationprogresslistenerfactory-to-net-minecraft-server-level-progress-levelloadlistener",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.server.level.progress.LevelLoadListener",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.server.level.progress.LevelLoadListener",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.server.level.progress.LevelLoadListener"
+      },
+      "reverseRefusalReason": "Both Yarn and Official 1.21.1 types (net.minecraft.server.WorldGenerationProgressListenerFactory, net.minecraft.server.level.progress.ChunkProgressListenerFactory) converge to net.minecraft.server.level.progress.LevelLoadListener; inverse is ambiguous",
+      "reversibility": "ONE_WAY",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.server.WorldGenerationProgressListenerFactory"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.server.level.progress.LevelLoadListener"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.text.CharacterVisitor to Fabric 26.1.2 net.minecraft.util.FormattedCharSink",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-text-charactervisitor-to-net-minecraft-util-formattedcharsink",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.util.FormattedCharSink",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.util.FormattedCharSink",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.util.FormattedCharSink"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.text.CharacterVisitor"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.util.FormattedCharSink"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.text.OrderedText to Fabric 26.1.2 net.minecraft.util.FormattedCharSequence",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-text-orderedtext-to-net-minecraft-util-formattedcharsequence",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.util.FormattedCharSequence",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.util.FormattedCharSequence",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.util.FormattedCharSequence"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.text.OrderedText"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.util.FormattedCharSequence"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.text.PlainTextContent to Fabric 26.1.2 net.minecraft.network.chat.contents.PlainTextContents",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-text-plaintextcontent-to-net-minecraft-network-chat-contents-plaintextcontents",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.network.chat.contents.PlainTextContents",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.network.chat.contents.PlainTextContents",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.network.chat.contents.PlainTextContents"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.text.PlainTextContent"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.network.chat.contents.PlainTextContents"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.text.StringVisitable to Fabric 26.1.2 net.minecraft.network.chat.FormattedText",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-text-stringvisitable-to-net-minecraft-network-chat-formattedtext",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.network.chat.FormattedText",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.network.chat.FormattedText",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.network.chat.FormattedText"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.text.StringVisitable"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.network.chat.FormattedText"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.text.Style to Fabric 26.1.2 net.minecraft.network.chat.Style",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-text-style-to-net-minecraft-network-chat-style",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.network.chat.Style",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.network.chat.Style",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.network.chat.Style"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.text.Style"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.network.chat.Style"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.text.Text to Fabric 26.1.2 net.minecraft.network.chat.Component",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-text-text-to-net-minecraft-network-chat-component",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.network.chat.Component",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.network.chat.Component",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.network.chat.Component"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.text.Text"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.network.chat.Component"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.text.TextContent to Fabric 26.1.2 net.minecraft.network.chat.ComponentContents",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-text-textcontent-to-net-minecraft-network-chat-componentcontents",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.network.chat.ComponentContents",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.network.chat.ComponentContents",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.network.chat.ComponentContents"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.text.TextContent"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.network.chat.ComponentContents"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.text.TextVisitFactory to Fabric 26.1.2 net.minecraft.util.StringDecomposer",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-text-textvisitfactory-to-net-minecraft-util-stringdecomposer",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.util.StringDecomposer",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.util.StringDecomposer",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.util.StringDecomposer"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.text.TextVisitFactory"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.util.StringDecomposer"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.util.ApiServices to Fabric 26.1.2 net.minecraft.server.Services",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-util-apiservices-to-net-minecraft-server-services",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.server.Services",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.server.Services",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.server.Services"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.util.ApiServices"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.server.Services"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.util.math.MathHelper to Fabric 26.1.2 net.minecraft.util.Mth",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-util-math-mathhelper-to-net-minecraft-util-mth",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.util.Mth",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.util.Mth",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.util.Mth"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.util.math.MathHelper"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.util.Mth"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.util.Util.OperatingSystem to Fabric 26.1.2 net.minecraft.util.Util.OS",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-util-util-operatingsystem-to-net-minecraft-util-util-os",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.util.Util.OS",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.util.Util.OS",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.util.Util.OS"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.util.Util.OperatingSystem"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.util.Util.OS"
+      }
+    },
+    {
+      "additionalSources": [
+        {
+          "namespace": "fabric-1.21.1",
+          "owner": "net.minecraft.world.level.GameRules"
+        }
+      ],
+      "confidence": "HIGH",
+      "description": "Merge 1.21.1 Yarn/Official types net.minecraft.world.GameRules, net.minecraft.world.level.GameRules into Fabric 26.1.2 net.minecraft.world.level.gamerules.GameRules",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        },
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
+          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-world-gamerules-to-net-minecraft-world-level-gamerules-gamerules",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.world.level.gamerules.GameRules",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.world.level.gamerules.GameRules",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.world.level.gamerules.GameRules"
+      },
+      "reverseRefusalReason": "Both Yarn and Official 1.21.1 types (net.minecraft.world.GameRules, net.minecraft.world.level.GameRules) converge to net.minecraft.world.level.gamerules.GameRules; inverse is ambiguous",
+      "reversibility": "ONE_WAY",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.world.GameRules"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.world.level.gamerules.GameRules"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.world.level.storage.LevelStorage.Session to Fabric 26.1.2 net.minecraft.world.level.storage.LevelStorageSource.LevelStorageAccess",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-world-level-storage-levelstorage-session-to-net-minecraft-world-level-storage-levelstoragesource-levelstorageaccess",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.world.level.storage.LevelStorageSource.LevelStorageAccess",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.world.level.storage.LevelStorageSource.LevelStorageAccess",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.world.level.storage.LevelStorageSource.LevelStorageAccess"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.world.level.storage.LevelStorage.Session"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.world.level.storage.LevelStorageSource.LevelStorageAccess"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.world.level.storage.LevelStorage to Fabric 26.1.2 net.minecraft.world.level.storage.LevelStorageSource",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-world-level-storage-levelstorage-to-net-minecraft-world-level-storage-levelstoragesource",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.world.level.storage.LevelStorageSource",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.world.level.storage.LevelStorageSource",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.world.level.storage.LevelStorageSource"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.world.level.storage.LevelStorage"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.world.level.storage.LevelStorageSource"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric 1.21.1 type net.minecraft.world.World to Fabric 26.1.2 net.minecraft.world.level.Level",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
+          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-world-world-to-net-minecraft-world-level-level",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple 1.21.1 source types target net.minecraft.world.level.Level",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 unobfuscated SDK does not declare net.minecraft.world.level.Level",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.world.level.Level"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.world.World"
+      },
+      "target": {
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.world.level.Level"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry#playC2S() to net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry#serverboundPlay()",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
+          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "EXACT_OVERLOAD",
+        "LOADER_API"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.member.payloadtyperegistry-playc2s-to-serverboundplay",
+      "kind": "MEMBER_RENAME",
+      "priority": 10,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source methods map to net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry#serverboundPlay()",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 SDK missing net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry#serverboundPlay()",
+        "SHADOWED_OWNER": "Receiver is not proven to be net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "member": "playC2S",
+        "namespace": "fabric-1.21.1",
+        "owner": "net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry",
+        "parameters": []
+      },
+      "target": {
+        "member": "serverboundPlay",
+        "namespace": "unobfuscated",
+        "owner": "net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry",
+        "parameters": []
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry#playS2C() to net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry#clientboundPlay()",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
+          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "EXACT_OVERLOAD",
+        "LOADER_API"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.member.payloadtyperegistry-plays2c-to-clientboundplay",
+      "kind": "MEMBER_RENAME",
+      "priority": 10,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source methods map to net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry#clientboundPlay()",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 SDK missing net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry#clientboundPlay()",
+        "SHADOWED_OWNER": "Receiver is not proven to be net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "member": "playS2C",
+        "namespace": "fabric-1.21.1",
+        "owner": "net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry",
+        "parameters": []
+      },
+      "target": {
+        "member": "clientboundPlay",
+        "namespace": "unobfuscated",
+        "owner": "net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry",
+        "parameters": []
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename com.mojang.blaze3d.vertex.PoseStack#popPose() to org.joml.Matrix3x2fStack#popMatrix()",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
+          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "EXACT_OVERLOAD"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.member.posestack-poppose-to-popmatrix",
+      "kind": "MEMBER_RENAME",
+      "priority": 10,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source methods map to org.joml.Matrix3x2fStack#popMatrix()",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 SDK missing org.joml.Matrix3x2fStack#popMatrix()",
+        "SHADOWED_OWNER": "Receiver is not proven to be com.mojang.blaze3d.vertex.PoseStack"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "member": "popPose",
+        "namespace": "fabric-1.21.1",
+        "owner": "com.mojang.blaze3d.vertex.PoseStack",
+        "parameters": []
+      },
+      "target": {
+        "member": "popMatrix",
+        "namespace": "unobfuscated",
+        "owner": "org.joml.Matrix3x2fStack",
+        "parameters": []
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename com.mojang.blaze3d.vertex.PoseStack#pushPose() to org.joml.Matrix3x2fStack#pushMatrix()",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
+          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "EXACT_OVERLOAD"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.member.posestack-pushpose-to-pushmatrix",
+      "kind": "MEMBER_RENAME",
+      "priority": 10,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source methods map to org.joml.Matrix3x2fStack#pushMatrix()",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 SDK missing org.joml.Matrix3x2fStack#pushMatrix()",
+        "SHADOWED_OWNER": "Receiver is not proven to be com.mojang.blaze3d.vertex.PoseStack"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "member": "pushPose",
+        "namespace": "fabric-1.21.1",
+        "owner": "com.mojang.blaze3d.vertex.PoseStack",
+        "parameters": []
+      },
+      "target": {
+        "member": "pushMatrix",
+        "namespace": "unobfuscated",
+        "owner": "org.joml.Matrix3x2fStack",
+        "parameters": []
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rewrite two-arg Identifier.of(ns, path) / ResourceLocation.of(ns, path) to Identifier.fromNamespaceAndPath(ns, path)",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
+          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "PRESERVE_EVALUATION"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.call.identifier-of-two-arg",
+      "kind": "CALL_REWRITE",
+      "priority": 15,
+      "refusalPolicies": {
+        "EVALUATION_ORDER_UNSAFE": "Call arguments cannot be preserved safely",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 SDK missing net.minecraft.resources.Identifier#fromNamespaceAndPath",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows net.minecraft.resources.ResourceLocation"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "Identifier.fromNamespaceAndPath($0, $1)",
+      "source": {
+        "member": "of",
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.resources.ResourceLocation",
+        "parameters": [
+          "java.lang.String",
+          "java.lang.String"
+        ]
+      },
+      "target": {
+        "member": "fromNamespaceAndPath",
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.resources.Identifier",
+        "parameters": [
+          "java.lang.String",
+          "java.lang.String"
+        ]
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rewrite one-arg Identifier.of(str) / ResourceLocation.of(str) to Identifier.parse(str)",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
+          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "PRESERVE_EVALUATION"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.call.identifier-of-one-arg",
+      "kind": "CALL_REWRITE",
+      "priority": 16,
+      "refusalPolicies": {
+        "EVALUATION_ORDER_UNSAFE": "Call arguments cannot be preserved safely",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 SDK missing net.minecraft.resources.Identifier#parse",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows net.minecraft.resources.ResourceLocation"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "Identifier.parse($0)",
+      "source": {
+        "member": "of",
+        "namespace": "fabric-1.21.1",
+        "owner": "net.minecraft.resources.ResourceLocation",
+        "parameters": [
+          "java.lang.String"
+        ]
+      },
+      "target": {
+        "member": "parse",
+        "namespace": "unobfuscated",
+        "owner": "net.minecraft.resources.Identifier",
+        "parameters": [
+          "java.lang.String"
+        ]
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Route Cloth Config AutoConfig.getConfigScreen(...) to AutoConfigClient.getConfigScreen(...)",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
+          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "PRESERVE_EVALUATION"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.call.cloth-autoconfig-get-config-screen",
+      "kind": "CALL_REWRITE",
+      "priority": 17,
+      "refusalPolicies": {
+        "EVALUATION_ORDER_UNSAFE": "Call arguments cannot be preserved safely",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 SDK missing me.shedaniel.autoconfig.AutoConfigClient#getConfigScreen",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows me.shedaniel.autoconfig.AutoConfig"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "AutoConfigClient.getConfigScreen(...)",
+      "source": {
+        "member": "getConfigScreen",
+        "namespace": "fabric-1.21.1",
+        "owner": "me.shedaniel.autoconfig.AutoConfig"
+      },
+      "target": {
+        "member": "getConfigScreen",
+        "namespace": "unobfuscated",
+        "owner": "me.shedaniel.autoconfig.AutoConfigClient"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Route Cloth Config AutoConfig.getGuiRegistry(...) to AutoConfigClient.getGuiRegistry(...)",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
+          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "PRESERVE_EVALUATION"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.call.cloth-autoconfig-get-gui-registry",
+      "kind": "CALL_REWRITE",
+      "priority": 18,
+      "refusalPolicies": {
+        "EVALUATION_ORDER_UNSAFE": "Call arguments cannot be preserved safely",
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 SDK missing me.shedaniel.autoconfig.AutoConfigClient#getGuiRegistry",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows me.shedaniel.autoconfig.AutoConfig"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "AutoConfigClient.getGuiRegistry(...)",
+      "source": {
+        "member": "getGuiRegistry",
+        "namespace": "fabric-1.21.1",
+        "owner": "me.shedaniel.autoconfig.AutoConfig"
+      },
+      "target": {
+        "member": "getGuiRegistry",
+        "namespace": "unobfuscated",
+        "owner": "me.shedaniel.autoconfig.AutoConfigClient"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Update fabric.mod.json depends (fabricloader, minecraft 26.1.2, java >=25) for Fabric 26.1.2",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612GradleAndResourcePass.kt",
+          "sha256": "9361b017e13902336228db6a731ddbba6ebaf42bbbdce7633c111d9f476e63fd"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK",
+        "LOADER_API"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.metadata.fabric-mod-json",
+      "kind": "METADATA_MAPPING",
+      "priority": 30,
+      "refusalPolicies": {
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 loader/Java 25 metadata contract unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "update-fabricloader-minecraft-26.1.2-java-25",
+      "source": {
+        "namespace": "fabric-metadata",
+        "owner": "fabric.mod.json"
+      },
+      "target": {
+        "namespace": "fabric-metadata",
+        "owner": "fabric.mod.json#mc-26.1.2-java-25"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Upgrade Fabric mixin configuration compatibilityLevel to JAVA_25 for Fabric 26.1.2",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612GradleAndResourcePass.kt",
+          "sha256": "9361b017e13902336228db6a731ddbba6ebaf42bbbdce7633c111d9f476e63fd"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK",
+        "LOADER_API"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.metadata.mixin-compat-level-java25",
+      "kind": "METADATA_MAPPING",
+      "priority": 31,
+      "refusalPolicies": {
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 JAVA_25 mixin contract unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "compatibilityLevel=JAVA_25",
+      "source": {
+        "namespace": "fabric-mixin",
+        "owner": "*.mixins.json#JAVA_21"
+      },
+      "target": {
+        "namespace": "fabric-mixin",
+        "owner": "*.mixins.json#JAVA_25"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Update pack.mcmeta to Fabric 26.1.2 min_format [84, 0] and max_format [101, 1] arrays",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612GradleAndResourcePass.kt",
+          "sha256": "9361b017e13902336228db6a731ddbba6ebaf42bbbdce7633c111d9f476e63fd"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "fabric-1.21.1-to-fabric-26.1.2.resource.pack-mcmeta",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 32,
+      "refusalPolicies": {
+        "MISSING_TARGET_SDK": "Target Fabric 26.1.2 pack min_format/max_format contract unavailable",
+        "NON_LOSSLESS_FEATURE": "Pack overlays or malformed pack.mcmeta refuse closed"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "min_format=[84,0],max_format=[101,1]",
+      "source": {
+        "namespace": "fabric-resource",
+        "owner": "pack.mcmeta"
+      },
+      "target": {
+        "namespace": "fabric-resource",
+        "owner": "pack.mcmeta#min-84-0-max-101-1"
+      }
+    }
+  ],
+  "schema": "modporter.unified-rules.v2",
+  "schemaVersion": 2,
+  "to": "fabric@26.1.2"
+}

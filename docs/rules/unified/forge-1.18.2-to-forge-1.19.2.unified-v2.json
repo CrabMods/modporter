@@ -6,6 +6,7 @@
   "rules": [
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.chat-listener",
       "description": "Rename type net.minecraft.client.gui.chat.ChatListener to net.minecraft.client.multiplayer.chat.ChatListener",
       "evidence": [
         {
@@ -73,6 +74,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.translatable-format-exception",
       "description": "Rename type net.minecraft.network.chat.TranslatableFormatException to net.minecraft.network.chat.contents.TranslatableFormatException",
       "evidence": [
         {
@@ -184,6 +186,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.buried-treasure-piece",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.BuriedTreasurePieces$BuriedTreasurePiece to net.minecraft.world.level.levelgen.structure.structures.BuriedTreasurePieces$BuriedTreasurePiece",
       "evidence": [
         {
@@ -217,6 +220,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.buried-treasure-pieces",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.BuriedTreasurePieces to net.minecraft.world.level.levelgen.structure.structures.BuriedTreasurePieces",
       "evidence": [
         {
@@ -250,6 +254,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.desert-pyramid-piece",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.DesertPyramidPiece to net.minecraft.world.level.levelgen.structure.structures.DesertPyramidPiece",
       "evidence": [
         {
@@ -283,6 +288,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.end-city-piece",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.EndCityPieces$EndCityPiece to net.minecraft.world.level.levelgen.structure.structures.EndCityPieces$EndCityPiece",
       "evidence": [
         {
@@ -316,6 +322,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.end-city-section-generator",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.EndCityPieces$SectionGenerator to net.minecraft.world.level.levelgen.structure.structures.EndCityPieces$SectionGenerator",
       "evidence": [
         {
@@ -349,6 +356,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.end-city-pieces",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.EndCityPieces to net.minecraft.world.level.levelgen.structure.structures.EndCityPieces",
       "evidence": [
         {
@@ -382,6 +390,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.igloo-piece",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.IglooPieces$IglooPiece to net.minecraft.world.level.levelgen.structure.structures.IglooPieces$IglooPiece",
       "evidence": [
         {
@@ -415,6 +424,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.igloo-pieces",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.IglooPieces to net.minecraft.world.level.levelgen.structure.structures.IglooPieces",
       "evidence": [
         {
@@ -448,6 +458,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.nether-fossil-piece",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.NetherFossilPieces$NetherFossilPiece to net.minecraft.world.level.levelgen.structure.structures.NetherFossilPieces$NetherFossilPiece",
       "evidence": [
         {
@@ -481,6 +492,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.nether-fossil-pieces",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.NetherFossilPieces to net.minecraft.world.level.levelgen.structure.structures.NetherFossilPieces",
       "evidence": [
         {
@@ -514,6 +526,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ocean-monument-fit-double-x-room",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.OceanMonumentPieces$FitDoubleXRoom to net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces$FitDoubleXRoom",
       "evidence": [
         {
@@ -547,6 +560,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ocean-monument-fit-double-xy-room",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.OceanMonumentPieces$FitDoubleXYRoom to net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces$FitDoubleXYRoom",
       "evidence": [
         {
@@ -580,6 +594,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ocean-monument-fit-double-y-room",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.OceanMonumentPieces$FitDoubleYRoom to net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces$FitDoubleYRoom",
       "evidence": [
         {
@@ -613,6 +628,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ocean-monument-fit-double-yz-room",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.OceanMonumentPieces$FitDoubleYZRoom to net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces$FitDoubleYZRoom",
       "evidence": [
         {
@@ -646,6 +662,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ocean-monument-fit-double-z-room",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.OceanMonumentPieces$FitDoubleZRoom to net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces$FitDoubleZRoom",
       "evidence": [
         {
@@ -679,6 +696,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ocean-monument-fit-simple-room",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.OceanMonumentPieces$FitSimpleRoom to net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces$FitSimpleRoom",
       "evidence": [
         {
@@ -712,6 +730,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ocean-monument-fit-simple-top-room",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.OceanMonumentPieces$FitSimpleTopRoom to net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces$FitSimpleTopRoom",
       "evidence": [
         {
@@ -745,6 +764,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ocean-monument-building",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.OceanMonumentPieces$MonumentBuilding to net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces$MonumentBuilding",
       "evidence": [
         {
@@ -778,6 +798,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ocean-monument-room-fitter",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.OceanMonumentPieces$MonumentRoomFitter to net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces$MonumentRoomFitter",
       "evidence": [
         {
@@ -811,6 +832,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ocean-monument-core-room",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.OceanMonumentPieces$OceanMonumentCoreRoom to net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces$OceanMonumentCoreRoom",
       "evidence": [
         {
@@ -844,6 +866,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ocean-monument-double-x-room",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.OceanMonumentPieces$OceanMonumentDoubleXRoom to net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces$OceanMonumentDoubleXRoom",
       "evidence": [
         {
@@ -877,6 +900,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ocean-monument-double-xy-room",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.OceanMonumentPieces$OceanMonumentDoubleXYRoom to net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces$OceanMonumentDoubleXYRoom",
       "evidence": [
         {
@@ -910,6 +934,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ocean-monument-double-y-room",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.OceanMonumentPieces$OceanMonumentDoubleYRoom to net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces$OceanMonumentDoubleYRoom",
       "evidence": [
         {
@@ -943,6 +968,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ocean-monument-double-yz-room",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.OceanMonumentPieces$OceanMonumentDoubleYZRoom to net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces$OceanMonumentDoubleYZRoom",
       "evidence": [
         {
@@ -976,6 +1002,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ocean-monument-double-z-room",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.OceanMonumentPieces$OceanMonumentDoubleZRoom to net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces$OceanMonumentDoubleZRoom",
       "evidence": [
         {
@@ -1009,6 +1036,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ocean-monument-entry-room",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.OceanMonumentPieces$OceanMonumentEntryRoom to net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces$OceanMonumentEntryRoom",
       "evidence": [
         {
@@ -1042,6 +1070,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ocean-monument-penthouse",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.OceanMonumentPieces$OceanMonumentPenthouse to net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces$OceanMonumentPenthouse",
       "evidence": [
         {
@@ -1075,6 +1104,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ocean-monument-piece",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.OceanMonumentPieces$OceanMonumentPiece to net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces$OceanMonumentPiece",
       "evidence": [
         {
@@ -1108,6 +1138,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ocean-monument-simple-room",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.OceanMonumentPieces$OceanMonumentSimpleRoom to net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces$OceanMonumentSimpleRoom",
       "evidence": [
         {
@@ -1141,6 +1172,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ocean-monument-simple-top-room",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.OceanMonumentPieces$OceanMonumentSimpleTopRoom to net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces$OceanMonumentSimpleTopRoom",
       "evidence": [
         {
@@ -1174,6 +1206,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ocean-monument-wing-room",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.OceanMonumentPieces$OceanMonumentWingRoom to net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces$OceanMonumentWingRoom",
       "evidence": [
         {
@@ -1207,6 +1240,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ocean-monument-room-definition",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.OceanMonumentPieces$RoomDefinition to net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces$RoomDefinition",
       "evidence": [
         {
@@ -1240,6 +1274,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ocean-monument-pieces",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.OceanMonumentPieces to net.minecraft.world.level.levelgen.structure.structures.OceanMonumentPieces",
       "evidence": [
         {
@@ -1273,6 +1308,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ocean-ruin-piece",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.OceanRuinPieces$OceanRuinPiece to net.minecraft.world.level.levelgen.structure.structures.OceanRuinPieces$OceanRuinPiece",
       "evidence": [
         {
@@ -1306,6 +1342,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ocean-ruin-pieces",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.OceanRuinPieces to net.minecraft.world.level.levelgen.structure.structures.OceanRuinPieces",
       "evidence": [
         {
@@ -1339,6 +1376,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ruined-portal-piece-properties",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.RuinedPortalPiece$Properties to net.minecraft.world.level.levelgen.structure.structures.RuinedPortalPiece$Properties",
       "evidence": [
         {
@@ -1372,6 +1410,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ruined-portal-piece",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.RuinedPortalPiece to net.minecraft.world.level.levelgen.structure.structures.RuinedPortalPiece",
       "evidence": [
         {
@@ -1405,6 +1444,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.ruined-portal-piece-vertical-placement",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.RuinedPortalPiece$VerticalPlacement to net.minecraft.world.level.levelgen.structure.structures.RuinedPortalPiece$VerticalPlacement",
       "evidence": [
         {
@@ -1438,6 +1478,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.shipwreck-piece",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.ShipwreckPieces$ShipwreckPiece to net.minecraft.world.level.levelgen.structure.structures.ShipwreckPieces$ShipwreckPiece",
       "evidence": [
         {
@@ -1471,6 +1512,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.shipwreck-pieces",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.ShipwreckPieces to net.minecraft.world.level.levelgen.structure.structures.ShipwreckPieces",
       "evidence": [
         {
@@ -1504,6 +1546,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.stronghold-chest-corridor",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.StrongholdPieces$ChestCorridor to net.minecraft.world.level.levelgen.structure.structures.StrongholdPieces$ChestCorridor",
       "evidence": [
         {
@@ -1537,6 +1580,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.stronghold-filler-corridor",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.StrongholdPieces$FillerCorridor to net.minecraft.world.level.levelgen.structure.structures.StrongholdPieces$FillerCorridor",
       "evidence": [
         {
@@ -1570,6 +1614,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.stronghold-five-crossing",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.StrongholdPieces$FiveCrossing to net.minecraft.world.level.levelgen.structure.structures.StrongholdPieces$FiveCrossing",
       "evidence": [
         {
@@ -1603,6 +1648,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.stronghold-left-turn",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.StrongholdPieces$LeftTurn to net.minecraft.world.level.levelgen.structure.structures.StrongholdPieces$LeftTurn",
       "evidence": [
         {
@@ -1636,6 +1682,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.stronghold-library",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.StrongholdPieces$Library to net.minecraft.world.level.levelgen.structure.structures.StrongholdPieces$Library",
       "evidence": [
         {
@@ -1669,6 +1716,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.stronghold-piece-weight",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.StrongholdPieces$PieceWeight to net.minecraft.world.level.levelgen.structure.structures.StrongholdPieces$PieceWeight",
       "evidence": [
         {
@@ -1702,6 +1750,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.stronghold-portal-room",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.StrongholdPieces$PortalRoom to net.minecraft.world.level.levelgen.structure.structures.StrongholdPieces$PortalRoom",
       "evidence": [
         {
@@ -1735,6 +1784,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.stronghold-prison-hall",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.StrongholdPieces$PrisonHall to net.minecraft.world.level.levelgen.structure.structures.StrongholdPieces$PrisonHall",
       "evidence": [
         {
@@ -1768,6 +1818,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.stronghold-right-turn",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.StrongholdPieces$RightTurn to net.minecraft.world.level.levelgen.structure.structures.StrongholdPieces$RightTurn",
       "evidence": [
         {
@@ -1801,6 +1852,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.stronghold-room-crossing",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.StrongholdPieces$RoomCrossing to net.minecraft.world.level.levelgen.structure.structures.StrongholdPieces$RoomCrossing",
       "evidence": [
         {
@@ -1834,6 +1886,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.stronghold-smooth-stone-selector",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.StrongholdPieces$SmoothStoneSelector to net.minecraft.world.level.levelgen.structure.structures.StrongholdPieces$SmoothStoneSelector",
       "evidence": [
         {
@@ -1867,6 +1920,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.stronghold-stairs-down",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.StrongholdPieces$StairsDown to net.minecraft.world.level.levelgen.structure.structures.StrongholdPieces$StairsDown",
       "evidence": [
         {
@@ -1900,6 +1954,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.stronghold-start-piece",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.StrongholdPieces$StartPiece to net.minecraft.world.level.levelgen.structure.structures.StrongholdPieces$StartPiece",
       "evidence": [
         {
@@ -1933,6 +1988,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.stronghold-straight",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.StrongholdPieces$Straight to net.minecraft.world.level.levelgen.structure.structures.StrongholdPieces$Straight",
       "evidence": [
         {
@@ -1966,6 +2022,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.stronghold-straight-stairs-down",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.StrongholdPieces$StraightStairsDown to net.minecraft.world.level.levelgen.structure.structures.StrongholdPieces$StraightStairsDown",
       "evidence": [
         {
@@ -1999,6 +2056,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.stronghold-small-door-type",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.StrongholdPieces$StrongholdPiece$SmallDoorType to net.minecraft.world.level.levelgen.structure.structures.StrongholdPieces$StrongholdPiece$SmallDoorType",
       "evidence": [
         {
@@ -2032,6 +2090,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.stronghold-piece",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.StrongholdPieces$StrongholdPiece to net.minecraft.world.level.levelgen.structure.structures.StrongholdPieces$StrongholdPiece",
       "evidence": [
         {
@@ -2065,6 +2124,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.stronghold-pieces",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.StrongholdPieces to net.minecraft.world.level.levelgen.structure.structures.StrongholdPieces",
       "evidence": [
         {
@@ -2098,6 +2158,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.stronghold-turn",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.StrongholdPieces$Turn to net.minecraft.world.level.levelgen.structure.structures.StrongholdPieces$Turn",
       "evidence": [
         {
@@ -2164,6 +2225,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.woodland-mansion-first-floor-room-collection",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.WoodlandMansionPieces$FirstFloorRoomCollection to net.minecraft.world.level.levelgen.structure.structures.WoodlandMansionPieces$FirstFloorRoomCollection",
       "evidence": [
         {
@@ -2197,6 +2259,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.woodland-mansion-floor-room-collection",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.WoodlandMansionPieces$FloorRoomCollection to net.minecraft.world.level.levelgen.structure.structures.WoodlandMansionPieces$FloorRoomCollection",
       "evidence": [
         {
@@ -2230,6 +2293,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.woodland-mansion-grid",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.WoodlandMansionPieces$MansionGrid to net.minecraft.world.level.levelgen.structure.structures.WoodlandMansionPieces$MansionGrid",
       "evidence": [
         {
@@ -2263,6 +2327,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.woodland-mansion-piece-placer",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.WoodlandMansionPieces$MansionPiecePlacer to net.minecraft.world.level.levelgen.structure.structures.WoodlandMansionPieces$MansionPiecePlacer",
       "evidence": [
         {
@@ -2296,6 +2361,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.woodland-mansion-placement-data",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.WoodlandMansionPieces$PlacementData to net.minecraft.world.level.levelgen.structure.structures.WoodlandMansionPieces$PlacementData",
       "evidence": [
         {
@@ -2329,6 +2395,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.woodland-mansion-second-floor-room-collection",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.WoodlandMansionPieces$SecondFloorRoomCollection to net.minecraft.world.level.levelgen.structure.structures.WoodlandMansionPieces$SecondFloorRoomCollection",
       "evidence": [
         {
@@ -2362,6 +2429,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.woodland-mansion-simple-grid",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.WoodlandMansionPieces$SimpleGrid to net.minecraft.world.level.levelgen.structure.structures.WoodlandMansionPieces$SimpleGrid",
       "evidence": [
         {
@@ -2395,6 +2463,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.woodland-mansion-third-floor-room-collection",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.WoodlandMansionPieces$ThirdFloorRoomCollection to net.minecraft.world.level.levelgen.structure.structures.WoodlandMansionPieces$ThirdFloorRoomCollection",
       "evidence": [
         {
@@ -2428,6 +2497,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.woodland-mansion-pieces",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.WoodlandMansionPieces to net.minecraft.world.level.levelgen.structure.structures.WoodlandMansionPieces",
       "evidence": [
         {
@@ -2461,6 +2531,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge1182.woodland-mansion-piece",
       "description": "Rename type net.minecraft.world.level.levelgen.structure.WoodlandMansionPieces$WoodlandMansionPiece to net.minecraft.world.level.levelgen.structure.structures.WoodlandMansionPieces$WoodlandMansionPiece",
       "evidence": [
         {
@@ -2494,6 +2565,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.client-player-logging-in",
       "description": "Rename type net.minecraftforge.client.event.ClientPlayerNetworkEvent$LoggedInEvent to net.minecraftforge.client.event.ClientPlayerNetworkEvent$LoggingIn",
       "evidence": [
         {
@@ -2528,6 +2600,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.client-player-logging-out",
       "description": "Rename type net.minecraftforge.client.event.ClientPlayerNetworkEvent$LoggedOutEvent to net.minecraftforge.client.event.ClientPlayerNetworkEvent$LoggingOut",
       "evidence": [
         {
@@ -2562,6 +2635,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.client-player-clone",
       "description": "Rename type net.minecraftforge.client.event.ClientPlayerNetworkEvent$RespawnEvent to net.minecraftforge.client.event.ClientPlayerNetworkEvent$Clone",
       "evidence": [
         {
@@ -2596,6 +2670,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.register-color-handlers-block",
       "description": "Rename type net.minecraftforge.client.event.ColorHandlerEvent$Block to net.minecraftforge.client.event.RegisterColorHandlersEvent$Block",
       "evidence": [
         {
@@ -2630,6 +2705,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.register-color-handlers-item",
       "description": "Rename type net.minecraftforge.client.event.ColorHandlerEvent$Item to net.minecraftforge.client.event.RegisterColorHandlersEvent$Item",
       "evidence": [
         {
@@ -2699,6 +2775,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.render-highlight-block",
       "description": "Rename type net.minecraftforge.client.event.DrawSelectionEvent$HighlightBlock to net.minecraftforge.client.event.RenderHighlightEvent$Block",
       "evidence": [
         {
@@ -2733,6 +2810,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.render-highlight-entity",
       "description": "Rename type net.minecraftforge.client.event.DrawSelectionEvent$HighlightEntity to net.minecraftforge.client.event.RenderHighlightEvent$Entity",
       "evidence": [
         {
@@ -2802,6 +2880,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.viewport-compute-camera-angles",
       "description": "Rename type net.minecraftforge.client.event.EntityViewRenderEvent$CameraSetup to net.minecraftforge.client.event.ViewportEvent$ComputeCameraAngles",
       "evidence": [
         {
@@ -2836,6 +2915,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.viewport-compute-fog-color",
       "description": "Rename type net.minecraftforge.client.event.EntityViewRenderEvent$FogColors to net.minecraftforge.client.event.ViewportEvent$ComputeFogColor",
       "evidence": [
         {
@@ -2870,6 +2950,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.viewport-compute-fov",
       "description": "Rename type net.minecraftforge.client.event.EntityViewRenderEvent$FOVModifier to net.minecraftforge.client.event.ViewportEvent$ComputeFov",
       "evidence": [
         {
@@ -2904,6 +2985,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.viewport-render-fog",
       "description": "Rename type net.minecraftforge.client.event.EntityViewRenderEvent$RenderFogEvent to net.minecraftforge.client.event.ViewportEvent$RenderFog",
       "evidence": [
         {
@@ -3008,6 +3090,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.input-key",
       "description": "Rename type net.minecraftforge.client.event.InputEvent$KeyInputEvent to net.minecraftforge.client.event.InputEvent$Key",
       "evidence": [
         {
@@ -3042,6 +3125,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.input-mouse-button-post",
       "description": "Rename type net.minecraftforge.client.event.InputEvent$MouseInputEvent to net.minecraftforge.client.event.InputEvent$MouseButton$Post",
       "evidence": [
         {
@@ -3076,6 +3160,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.input-mouse-scrolling",
       "description": "Rename type net.minecraftforge.client.event.InputEvent$MouseScrollEvent to net.minecraftforge.client.event.InputEvent$MouseScrollingEvent",
       "evidence": [
         {
@@ -3110,6 +3195,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.input-mouse-button-pre",
       "description": "Rename type net.minecraftforge.client.event.InputEvent$RawMouseEvent to net.minecraftforge.client.event.InputEvent$MouseButton$Pre",
       "evidence": [
         {
@@ -3179,6 +3265,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.customize-gui-boss-progress",
       "description": "Rename type net.minecraftforge.client.event.RenderGameOverlayEvent$BossInfo to net.minecraftforge.client.event.CustomizeGuiOverlayEvent$BossEventProgress",
       "evidence": [
         {
@@ -3213,6 +3300,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.customize-gui-chat",
       "description": "Rename type net.minecraftforge.client.event.RenderGameOverlayEvent$Chat to net.minecraftforge.client.event.CustomizeGuiOverlayEvent$Chat",
       "evidence": [
         {
@@ -3247,6 +3335,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.render-gui-overlay-post",
       "description": "Rename type net.minecraftforge.client.event.RenderGameOverlayEvent$Post to net.minecraftforge.client.event.RenderGuiOverlayEvent$Post",
       "evidence": [
         {
@@ -3281,6 +3370,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.render-gui-overlay-pre",
       "description": "Rename type net.minecraftforge.client.event.RenderGameOverlayEvent$Pre to net.minecraftforge.client.event.RenderGuiOverlayEvent$Pre",
       "evidence": [
         {
@@ -3315,6 +3405,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.customize-gui-debug-text",
       "description": "Rename type net.minecraftforge.client.event.RenderGameOverlayEvent$Text to net.minecraftforge.client.event.CustomizeGuiOverlayEvent$DebugText",
       "evidence": [
         {
@@ -3419,6 +3510,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.screen-event-render-post",
       "description": "Rename type net.minecraftforge.client.event.ScreenEvent$DrawScreenEvent$Post to net.minecraftforge.client.event.ScreenEvent$Render$Post",
       "evidence": [
         {
@@ -3453,6 +3545,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.screen-event-render-pre",
       "description": "Rename type net.minecraftforge.client.event.ScreenEvent$DrawScreenEvent$Pre to net.minecraftforge.client.event.ScreenEvent$Render$Pre",
       "evidence": [
         {
@@ -3522,6 +3615,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.screen-event-init-post",
       "description": "Rename type net.minecraftforge.client.event.ScreenEvent$InitScreenEvent$Post to net.minecraftforge.client.event.ScreenEvent$Init$Post",
       "evidence": [
         {
@@ -3556,6 +3650,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.screen-event-init-pre",
       "description": "Rename type net.minecraftforge.client.event.ScreenEvent$InitScreenEvent$Pre to net.minecraftforge.client.event.ScreenEvent$Init$Pre",
       "evidence": [
         {
@@ -3590,6 +3685,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.screen-event-init",
       "description": "Rename type net.minecraftforge.client.event.ScreenEvent$InitScreenEvent to net.minecraftforge.client.event.ScreenEvent$Init",
       "evidence": [
         {
@@ -3624,6 +3720,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.screen-event-character-typed-post",
       "description": "Rename type net.minecraftforge.client.event.ScreenEvent$KeyboardCharTypedEvent$Post to net.minecraftforge.client.event.ScreenEvent$CharacterTyped$Post",
       "evidence": [
         {
@@ -3658,6 +3755,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.screen-event-character-typed-pre",
       "description": "Rename type net.minecraftforge.client.event.ScreenEvent$KeyboardCharTypedEvent$Pre to net.minecraftforge.client.event.ScreenEvent$CharacterTyped$Pre",
       "evidence": [
         {
@@ -3692,6 +3790,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.screen-event-character-typed",
       "description": "Rename type net.minecraftforge.client.event.ScreenEvent$KeyboardCharTypedEvent to net.minecraftforge.client.event.ScreenEvent$CharacterTyped",
       "evidence": [
         {
@@ -3726,6 +3825,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.screen-event-key-pressed-post",
       "description": "Rename type net.minecraftforge.client.event.ScreenEvent$KeyboardKeyPressedEvent$Post to net.minecraftforge.client.event.ScreenEvent$KeyPressed$Post",
       "evidence": [
         {
@@ -3760,6 +3860,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.screen-event-key-pressed-pre",
       "description": "Rename type net.minecraftforge.client.event.ScreenEvent$KeyboardKeyPressedEvent$Pre to net.minecraftforge.client.event.ScreenEvent$KeyPressed$Pre",
       "evidence": [
         {
@@ -3794,6 +3895,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.screen-event-key-pressed",
       "description": "Rename type net.minecraftforge.client.event.ScreenEvent$KeyboardKeyPressedEvent to net.minecraftforge.client.event.ScreenEvent$KeyPressed",
       "evidence": [
         {
@@ -3828,6 +3930,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.screen-event-key-released-post",
       "description": "Rename type net.minecraftforge.client.event.ScreenEvent$KeyboardKeyReleasedEvent$Post to net.minecraftforge.client.event.ScreenEvent$KeyReleased$Post",
       "evidence": [
         {
@@ -3862,6 +3965,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.screen-event-key-released-pre",
       "description": "Rename type net.minecraftforge.client.event.ScreenEvent$KeyboardKeyReleasedEvent$Pre to net.minecraftforge.client.event.ScreenEvent$KeyReleased$Pre",
       "evidence": [
         {
@@ -3896,6 +4000,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.screen-event-key-released",
       "description": "Rename type net.minecraftforge.client.event.ScreenEvent$KeyboardKeyReleasedEvent to net.minecraftforge.client.event.ScreenEvent$KeyReleased",
       "evidence": [
         {
@@ -3930,6 +4035,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.screen-event-mouse-pressed-post",
       "description": "Rename type net.minecraftforge.client.event.ScreenEvent$MouseClickedEvent$Post to net.minecraftforge.client.event.ScreenEvent$MouseButtonPressed$Post",
       "evidence": [
         {
@@ -3964,6 +4070,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.screen-event-mouse-pressed-pre",
       "description": "Rename type net.minecraftforge.client.event.ScreenEvent$MouseClickedEvent$Pre to net.minecraftforge.client.event.ScreenEvent$MouseButtonPressed$Pre",
       "evidence": [
         {
@@ -3998,6 +4105,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.screen-event-mouse-pressed",
       "description": "Rename type net.minecraftforge.client.event.ScreenEvent$MouseClickedEvent to net.minecraftforge.client.event.ScreenEvent$MouseButtonPressed",
       "evidence": [
         {
@@ -4032,6 +4140,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.screen-event-mouse-dragged-post",
       "description": "Rename type net.minecraftforge.client.event.ScreenEvent$MouseDragEvent$Post to net.minecraftforge.client.event.ScreenEvent$MouseDragged$Post",
       "evidence": [
         {
@@ -4066,6 +4175,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.screen-event-mouse-dragged-pre",
       "description": "Rename type net.minecraftforge.client.event.ScreenEvent$MouseDragEvent$Pre to net.minecraftforge.client.event.ScreenEvent$MouseDragged$Pre",
       "evidence": [
         {
@@ -4100,6 +4210,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.screen-event-mouse-dragged",
       "description": "Rename type net.minecraftforge.client.event.ScreenEvent$MouseDragEvent to net.minecraftforge.client.event.ScreenEvent$MouseDragged",
       "evidence": [
         {
@@ -4134,6 +4245,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.screen-event-mouse-released-post",
       "description": "Rename type net.minecraftforge.client.event.ScreenEvent$MouseReleasedEvent$Post to net.minecraftforge.client.event.ScreenEvent$MouseButtonReleased$Post",
       "evidence": [
         {
@@ -4168,6 +4280,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.screen-event-mouse-released-pre",
       "description": "Rename type net.minecraftforge.client.event.ScreenEvent$MouseReleasedEvent$Pre to net.minecraftforge.client.event.ScreenEvent$MouseButtonReleased$Pre",
       "evidence": [
         {
@@ -4202,6 +4315,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.screen-event-mouse-released",
       "description": "Rename type net.minecraftforge.client.event.ScreenEvent$MouseReleasedEvent to net.minecraftforge.client.event.ScreenEvent$MouseButtonReleased",
       "evidence": [
         {
@@ -4236,6 +4350,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.screen-event-mouse-scrolled-post",
       "description": "Rename type net.minecraftforge.client.event.ScreenEvent$MouseScrollEvent$Post to net.minecraftforge.client.event.ScreenEvent$MouseScrolled$Post",
       "evidence": [
         {
@@ -4270,6 +4385,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.screen-event-mouse-scrolled-pre",
       "description": "Rename type net.minecraftforge.client.event.ScreenEvent$MouseScrollEvent$Pre to net.minecraftforge.client.event.ScreenEvent$MouseScrolled$Pre",
       "evidence": [
         {
@@ -4304,6 +4420,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.screen-event-mouse-scrolled",
       "description": "Rename type net.minecraftforge.client.event.ScreenEvent$MouseScrollEvent to net.minecraftforge.client.event.ScreenEvent$MouseScrolled",
       "evidence": [
         {
@@ -4338,6 +4455,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.scroll-panel",
       "description": "Rename type net.minecraftforge.client.gui.ScrollPanel to net.minecraftforge.client.gui.widget.ScrollPanel",
       "evidence": [
         {
@@ -4473,6 +4591,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.i-dynamic-baked-model",
       "description": "Rename type net.minecraftforge.client.model.data.IDynamicBakedModel to net.minecraftforge.client.model.IDynamicBakedModel",
       "evidence": [
         {
@@ -4553,6 +4672,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.transformation-helper-deserializer",
       "description": "Rename type net.minecraftforge.common.model.TransformationHelper$Deserializer to net.minecraftforge.common.util.TransformationHelper$Deserializer",
       "evidence": [
         {
@@ -4587,6 +4707,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.transformation-helper",
       "description": "Rename type net.minecraftforge.common.model.TransformationHelper to net.minecraftforge.common.util.TransformationHelper",
       "evidence": [
         {
@@ -4761,6 +4882,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.mob-effect-applicable-event",
       "description": "Rename type net.minecraftforge.event.entity.living.PotionEvent$PotionApplicableEvent to net.minecraftforge.event.entity.living.MobEffectEvent$Applicable",
       "evidence": [
         {
@@ -4795,6 +4917,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.mob-effect-expired-event",
       "description": "Rename type net.minecraftforge.event.entity.living.PotionEvent$PotionExpiryEvent to net.minecraftforge.event.entity.living.MobEffectEvent$Expired",
       "evidence": [
         {
@@ -4829,6 +4952,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.mob-effect-remove-event",
       "description": "Rename type net.minecraftforge.event.entity.living.PotionEvent$PotionRemoveEvent to net.minecraftforge.event.entity.living.MobEffectEvent$Remove",
       "evidence": [
         {
@@ -4933,6 +5057,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.block-tool-modification-event",
       "description": "Rename type net.minecraftforge.event.world.BlockEvent$BlockToolModificationEvent to net.minecraftforge.event.level.BlockEvent$BlockToolModificationEvent",
       "evidence": [
         {
@@ -4967,6 +5092,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.block-break-event",
       "description": "Rename type net.minecraftforge.event.world.BlockEvent$BreakEvent to net.minecraftforge.event.level.BlockEvent$BreakEvent",
       "evidence": [
         {
@@ -5001,6 +5127,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.block-create-fluid-source-event",
       "description": "Rename type net.minecraftforge.event.world.BlockEvent$CreateFluidSourceEvent to net.minecraftforge.event.level.BlockEvent$CreateFluidSourceEvent",
       "evidence": [
         {
@@ -5035,6 +5162,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.block-crop-grow-post-event",
       "description": "Rename type net.minecraftforge.event.world.BlockEvent$CropGrowEvent$Post to net.minecraftforge.event.level.BlockEvent$CropGrowEvent$Post",
       "evidence": [
         {
@@ -5069,6 +5197,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.block-crop-grow-pre-event",
       "description": "Rename type net.minecraftforge.event.world.BlockEvent$CropGrowEvent$Pre to net.minecraftforge.event.level.BlockEvent$CropGrowEvent$Pre",
       "evidence": [
         {
@@ -5103,6 +5232,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.block-crop-grow-event",
       "description": "Rename type net.minecraftforge.event.world.BlockEvent$CropGrowEvent to net.minecraftforge.event.level.BlockEvent$CropGrowEvent",
       "evidence": [
         {
@@ -5137,6 +5267,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.block-entity-multi-place-event",
       "description": "Rename type net.minecraftforge.event.world.BlockEvent$EntityMultiPlaceEvent to net.minecraftforge.event.level.BlockEvent$EntityMultiPlaceEvent",
       "evidence": [
         {
@@ -5171,6 +5302,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.block-entity-place-event",
       "description": "Rename type net.minecraftforge.event.world.BlockEvent$EntityPlaceEvent to net.minecraftforge.event.level.BlockEvent$EntityPlaceEvent",
       "evidence": [
         {
@@ -5205,6 +5337,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.block-farmland-trample-event",
       "description": "Rename type net.minecraftforge.event.world.BlockEvent$FarmlandTrampleEvent to net.minecraftforge.event.level.BlockEvent$FarmlandTrampleEvent",
       "evidence": [
         {
@@ -5239,6 +5372,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.block-fluid-place-block-event",
       "description": "Rename type net.minecraftforge.event.world.BlockEvent$FluidPlaceBlockEvent to net.minecraftforge.event.level.BlockEvent$FluidPlaceBlockEvent",
       "evidence": [
         {
@@ -5273,6 +5407,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.block-neighbor-notify-event",
       "description": "Rename type net.minecraftforge.event.world.BlockEvent$NeighborNotifyEvent to net.minecraftforge.event.level.BlockEvent$NeighborNotifyEvent",
       "evidence": [
         {
@@ -5307,6 +5442,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.block-portal-spawn-event",
       "description": "Rename type net.minecraftforge.event.world.BlockEvent$PortalSpawnEvent to net.minecraftforge.event.level.BlockEvent$PortalSpawnEvent",
       "evidence": [
         {
@@ -5376,6 +5512,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.chunk-data-load-event",
       "description": "Rename type net.minecraftforge.event.world.ChunkDataEvent$Load to net.minecraftforge.event.level.ChunkDataEvent$Load",
       "evidence": [
         {
@@ -5410,6 +5547,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.chunk-data-save-event",
       "description": "Rename type net.minecraftforge.event.world.ChunkDataEvent$Save to net.minecraftforge.event.level.ChunkDataEvent$Save",
       "evidence": [
         {
@@ -5479,6 +5617,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.chunk-load-event",
       "description": "Rename type net.minecraftforge.event.world.ChunkEvent$Load to net.minecraftforge.event.level.ChunkEvent$Load",
       "evidence": [
         {
@@ -5548,6 +5687,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.chunk-unload-event",
       "description": "Rename type net.minecraftforge.event.world.ChunkEvent$Unload to net.minecraftforge.event.level.ChunkEvent$Unload",
       "evidence": [
         {
@@ -5582,6 +5722,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.chunk-ticket-level-updated-event",
       "description": "Rename type net.minecraftforge.event.world.ChunkTicketLevelUpdatedEvent to net.minecraftforge.event.level.ChunkTicketLevelUpdatedEvent",
       "evidence": [
         {
@@ -5616,6 +5757,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.chunk-watch-event",
       "description": "Rename type net.minecraftforge.event.world.ChunkWatchEvent to net.minecraftforge.event.level.ChunkWatchEvent",
       "evidence": [
         {
@@ -5650,6 +5792,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.chunk-watch-unwatch-event",
       "description": "Rename type net.minecraftforge.event.world.ChunkWatchEvent$UnWatch to net.minecraftforge.event.level.ChunkWatchEvent$UnWatch",
       "evidence": [
         {
@@ -5684,6 +5827,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.chunk-watch-watch-event",
       "description": "Rename type net.minecraftforge.event.world.ChunkWatchEvent$Watch to net.minecraftforge.event.level.ChunkWatchEvent$Watch",
       "evidence": [
         {
@@ -5718,6 +5862,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.explosion-detonate-event",
       "description": "Rename type net.minecraftforge.event.world.ExplosionEvent$Detonate to net.minecraftforge.event.level.ExplosionEvent$Detonate",
       "evidence": [
         {
@@ -5752,6 +5897,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.explosion-start-event",
       "description": "Rename type net.minecraftforge.event.world.ExplosionEvent$Start to net.minecraftforge.event.level.ExplosionEvent$Start",
       "evidence": [
         {
@@ -5821,6 +5967,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.note-block-change-event",
       "description": "Rename type net.minecraftforge.event.world.NoteBlockEvent$Change to net.minecraftforge.event.level.NoteBlockEvent$Change",
       "evidence": [
         {
@@ -5855,6 +6002,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.note-block-note",
       "description": "Rename type net.minecraftforge.event.world.NoteBlockEvent$Note to net.minecraftforge.event.level.NoteBlockEvent$Note",
       "evidence": [
         {
@@ -5889,6 +6037,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.note-block-octave",
       "description": "Rename type net.minecraftforge.event.world.NoteBlockEvent$Octave to net.minecraftforge.event.level.NoteBlockEvent$Octave",
       "evidence": [
         {
@@ -5923,6 +6072,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.note-block-play-event",
       "description": "Rename type net.minecraftforge.event.world.NoteBlockEvent$Play to net.minecraftforge.event.level.NoteBlockEvent$Play",
       "evidence": [
         {
@@ -5957,6 +6107,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.note-block-event",
       "description": "Rename type net.minecraftforge.event.world.NoteBlockEvent to net.minecraftforge.event.level.NoteBlockEvent",
       "evidence": [
         {
@@ -5991,6 +6142,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.piston-move-type",
       "description": "Rename type net.minecraftforge.event.world.PistonEvent$PistonMoveType to net.minecraftforge.event.level.PistonEvent$PistonMoveType",
       "evidence": [
         {
@@ -6025,6 +6177,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.piston-post-event",
       "description": "Rename type net.minecraftforge.event.world.PistonEvent$Post to net.minecraftforge.event.level.PistonEvent$Post",
       "evidence": [
         {
@@ -6059,6 +6212,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.piston-pre-event",
       "description": "Rename type net.minecraftforge.event.world.PistonEvent$Pre to net.minecraftforge.event.level.PistonEvent$Pre",
       "evidence": [
         {
@@ -6163,6 +6317,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.sleep-finished-time-event",
       "description": "Rename type net.minecraftforge.event.world.SleepFinishedTimeEvent to net.minecraftforge.event.level.SleepFinishedTimeEvent",
       "evidence": [
         {
@@ -6197,6 +6352,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.sleeping-location-check-event",
       "description": "Rename type net.minecraftforge.event.world.SleepLocationCheckEvent to net.minecraftforge.event.entity.player.SleepingLocationCheckEvent",
       "evidence": [
         {
@@ -6231,6 +6387,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.level-create-spawn-position-event",
       "description": "Rename type net.minecraftforge.event.world.WorldEvent$CreateSpawnPosition to net.minecraftforge.event.level.LevelEvent$CreateSpawnPosition",
       "evidence": [
         {
@@ -6265,6 +6422,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.level-load-event",
       "description": "Rename type net.minecraftforge.event.world.WorldEvent$Load to net.minecraftforge.event.level.LevelEvent$Load",
       "evidence": [
         {
@@ -6299,6 +6457,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.level-potential-spawns-event",
       "description": "Rename type net.minecraftforge.event.world.WorldEvent$PotentialSpawns to net.minecraftforge.event.level.LevelEvent$PotentialSpawns",
       "evidence": [
         {
@@ -6333,6 +6492,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.level-save-event",
       "description": "Rename type net.minecraftforge.event.world.WorldEvent$Save to net.minecraftforge.event.level.LevelEvent$Save",
       "evidence": [
         {
@@ -6402,6 +6562,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.level-unload-event",
       "description": "Rename type net.minecraftforge.event.world.WorldEvent$Unload to net.minecraftforge.event.level.LevelEvent$Unload",
       "evidence": [
         {
@@ -6471,6 +6632,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1182.gather-data-generator-config",
       "description": "Rename type net.minecraftforge.forge.event.lifecycle.GatherDataEvent$DataGeneratorConfig to net.minecraftforge.data.event.GatherDataEvent$DataGeneratorConfig",
       "evidence": [
         {

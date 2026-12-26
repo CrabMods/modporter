@@ -313,6 +313,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.sound",
       "description": "Rename type net.minecraft.client.audio.SoundEventAccessorComposite to net.minecraft.client.audio.Sound",
       "evidence": [
         {
@@ -412,6 +413,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.gui-world-selection",
       "description": "Rename type net.minecraft.client.gui.GuiSelectWorld to net.minecraft.client.gui.GuiWorldSelection",
       "evidence": [
         {
@@ -511,6 +513,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.server-pinger",
       "description": "Rename type net.minecraft.client.network.OldServerPinger to net.minecraft.client.network.ServerPinger",
       "evidence": [
         {
@@ -710,6 +713,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.particle-block-dust",
       "description": "Rename type net.minecraft.client.particle.EntityBlockDustFX to net.minecraft.client.particle.ParticleBlockDust",
       "evidence": [
         {
@@ -842,6 +846,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.particle-breaking",
       "description": "Rename type net.minecraft.client.particle.EntityBreakingFX to net.minecraft.client.particle.ParticleBreaking",
       "evidence": [
         {
@@ -908,6 +913,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.particle-bubble",
       "description": "Rename type net.minecraft.client.particle.EntityBubbleFX to net.minecraft.client.particle.ParticleBubble",
       "evidence": [
         {
@@ -974,6 +980,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.particle-cloud",
       "description": "Rename type net.minecraft.client.particle.EntityCloudFX to net.minecraft.client.particle.ParticleCloud",
       "evidence": [
         {
@@ -1073,6 +1080,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.particle-crit",
       "description": "Rename type net.minecraft.client.particle.EntityCrit2FX to net.minecraft.client.particle.ParticleCrit",
       "evidence": [
         {
@@ -1205,6 +1213,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.particle-digging",
       "description": "Rename type net.minecraft.client.particle.EntityDiggingFX to net.minecraft.client.particle.ParticleDigging",
       "evidence": [
         {
@@ -1271,6 +1280,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.particle-drip",
       "description": "Rename type net.minecraft.client.particle.EntityDropParticleFX to net.minecraft.client.particle.ParticleDrip",
       "evidence": [
         {
@@ -1436,6 +1446,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.particle-explosion",
       "description": "Rename type net.minecraft.client.particle.EntityExplodeFX to net.minecraft.client.particle.ParticleExplosion",
       "evidence": [
         {
@@ -1733,6 +1744,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.particle-flame",
       "description": "Rename type net.minecraft.client.particle.EntityFlameFX to net.minecraft.client.particle.ParticleFlame",
       "evidence": [
         {
@@ -1932,6 +1944,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.particle-heart",
       "description": "Rename type net.minecraft.client.particle.EntityHeartFX to net.minecraft.client.particle.ParticleHeart",
       "evidence": [
         {
@@ -2130,6 +2143,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.particle-lava",
       "description": "Rename type net.minecraft.client.particle.EntityLavaFX to net.minecraft.client.particle.ParticleLava",
       "evidence": [
         {
@@ -2328,6 +2342,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.particle-portal",
       "description": "Rename type net.minecraft.client.particle.EntityPortalFX to net.minecraft.client.particle.ParticlePortal",
       "evidence": [
         {
@@ -2460,6 +2475,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.particle-redstone",
       "description": "Rename type net.minecraft.client.particle.EntityReddustFX to net.minecraft.client.particle.ParticleRedstone",
       "evidence": [
         {
@@ -2526,6 +2542,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.particle-smoke-normal",
       "description": "Rename type net.minecraft.client.particle.EntitySmokeFX to net.minecraft.client.particle.ParticleSmokeNormal",
       "evidence": [
         {
@@ -2757,6 +2774,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.particle-spell",
       "description": "Rename type net.minecraft.client.particle.EntitySpellParticleFX to net.minecraft.client.particle.ParticleSpell",
       "evidence": [
         {
@@ -3021,6 +3039,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.baked-quad-retextured",
       "description": "Rename type net.minecraft.client.renderer.block.model.BreakingFour to net.minecraft.client.renderer.block.model.BakedQuadRetextured",
       "evidence": [
         {
@@ -3087,6 +3106,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.render-armor-stand",
       "description": "Rename type net.minecraft.client.renderer.entity.ArmorStandRenderer to net.minecraft.client.renderer.entity.RenderArmorStand",
       "evidence": [
         {
@@ -3188,6 +3208,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.i-texture-map-populator",
       "description": "Rename type net.minecraft.client.renderer.texture.IIconCreator to net.minecraft.client.renderer.texture.ITextureMapPopulator",
       "evidence": [
         {
@@ -3221,6 +3242,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.render-ender-crystal",
       "description": "Rename type net.minecraft.client.renderer.tileentity.RenderEnderCrystal to net.minecraft.client.renderer.entity.RenderEnderCrystal",
       "evidence": [
         {
@@ -3254,6 +3276,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.render-item-frame",
       "description": "Rename type net.minecraft.client.renderer.tileentity.RenderItemFrame to net.minecraft.client.renderer.entity.RenderItemFrame",
       "evidence": [
         {
@@ -3287,6 +3310,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.render-wither-skull",
       "description": "Rename type net.minecraft.client.renderer.tileentity.RenderWitherSkull to net.minecraft.client.renderer.entity.RenderWitherSkull",
       "evidence": [
         {
@@ -3420,6 +3444,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.metadata-serializer",
       "description": "Rename type net.minecraft.client.resources.data.IMetadataSerializer to net.minecraft.client.resources.data.MetadataSerializer",
       "evidence": [
         {
@@ -3453,6 +3478,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.built-in-model",
       "description": "Rename type net.minecraft.client.resources.model.BuiltInModel to net.minecraft.client.renderer.block.model.BuiltInModel",
       "evidence": [
         {
@@ -3717,6 +3743,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.model-rotation",
       "description": "Rename type net.minecraft.client.resources.model.ModelRotation to net.minecraft.client.renderer.block.model.ModelRotation",
       "evidence": [
         {
@@ -3850,6 +3877,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.weighted-baked-model",
       "description": "Rename type net.minecraft.client.resources.model.WeightedBakedModel to net.minecraft.client.renderer.block.model.WeightedBakedModel",
       "evidence": [
         {
@@ -3883,6 +3911,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.i-command-listener",
       "description": "Rename type net.minecraft.command.IAdminCommand to net.minecraft.command.ICommandListener",
       "evidence": [
         {
@@ -3916,6 +3945,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.entity-selector",
       "description": "Rename type net.minecraft.command.PlayerSelector to net.minecraft.command.EntitySelector",
       "evidence": [
         {
@@ -4015,6 +4045,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.command-block-base-logic",
       "description": "Rename type net.minecraft.command.server.CommandBlockLogic to net.minecraft.tileentity.CommandBlockBaseLogic",
       "evidence": [
         {
@@ -4081,6 +4112,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.abstract-attribute-map",
       "description": "Rename type net.minecraft.entity.ai.attributes.BaseAttributeMap to net.minecraft.entity.ai.attributes.AbstractAttributeMap",
       "evidence": [
         {
@@ -4114,6 +4146,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.attribute-map",
       "description": "Rename type net.minecraft.entity.ai.attributes.ServersideAttributeMap to net.minecraft.entity.ai.attributes.AttributeMap",
       "evidence": [
         {
@@ -4147,6 +4180,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.entity-ai-attack-ranged",
       "description": "Rename type net.minecraft.entity.ai.EntityAIArrowAttack to net.minecraft.entity.ai.EntityAIAttackRanged",
       "evidence": [
         {
@@ -4180,6 +4214,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.entity-ai-attack-melee",
       "description": "Rename type net.minecraft.entity.ai.EntityAIAttackOnCollide to net.minecraft.entity.ai.EntityAIAttackMelee",
       "evidence": [
         {
@@ -4246,6 +4281,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.entity-minecart-mob-spawner",
       "description": "Rename type net.minecraft.entity.ai.EntityMinecartMobSpawner to net.minecraft.entity.item.EntityMinecartMobSpawner",
       "evidence": [
         {
@@ -4313,6 +4349,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.multi-part-entity-part",
       "description": "Rename type net.minecraft.entity.boss.EntityDragonPart to net.minecraft.entity.MultiPartEntityPart",
       "evidence": [
         {
@@ -4413,6 +4450,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.entity-minecart-command-block",
       "description": "Rename type net.minecraft.entity.EntityMinecartCommandBlock to net.minecraft.entity.item.EntityMinecartCommandBlock",
       "evidence": [
         {
@@ -4479,6 +4517,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.click-event",
       "description": "Rename type net.minecraft.event.ClickEvent to net.minecraft.util.text.event.ClickEvent",
       "evidence": [
         {
@@ -4545,6 +4584,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.hover-event",
       "description": "Rename type net.minecraft.event.HoverEvent to net.minecraft.util.text.event.HoverEvent",
       "evidence": [
         {
@@ -4578,6 +4618,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.container-horse-chest",
       "description": "Rename type net.minecraft.inventory.AnimalChest to net.minecraft.inventory.ContainerHorseChest",
       "evidence": [
         {
@@ -4611,6 +4652,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.i-container-listener",
       "description": "Rename type net.minecraft.inventory.ICrafting to net.minecraft.inventory.IContainerListener",
       "evidence": [
         {
@@ -4644,6 +4686,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.i-inventory-changed-listener",
       "description": "Rename type net.minecraft.inventory.IInvBasic to net.minecraft.inventory.IInventoryChangedListener",
       "evidence": [
         {
@@ -4677,6 +4720,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.item-written-book",
       "description": "Rename type net.minecraft.item.ItemEditableBook to net.minecraft.item.ItemWrittenBook",
       "evidence": [
         {
@@ -4710,6 +4754,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.item-block-special",
       "description": "Rename type net.minecraft.item.ItemReed to net.minecraft.item.ItemBlockSpecial",
       "evidence": [
         {
@@ -4743,6 +4788,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.nbt-primitive",
       "description": "Rename type net.minecraft.nbt.NBTBase$NBTPrimitive to net.minecraft.nbt.NBTPrimitive",
       "evidence": [
         {
@@ -8340,6 +8386,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.path",
       "description": "Rename type net.minecraft.pathfinding.PathEntity to net.minecraft.pathfinding.Path",
       "evidence": [
         {
@@ -8373,6 +8420,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.i-snooper-info",
       "description": "Rename type net.minecraft.profiler.IPlayerUsage to net.minecraft.profiler.ISnooperInfo",
       "evidence": [
         {
@@ -8439,6 +8487,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.snooper",
       "description": "Rename type net.minecraft.profiler.PlayerUsageSnooper to net.minecraft.profiler.Snooper",
       "evidence": [
         {
@@ -8538,6 +8587,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.i-score-criteria",
       "description": "Rename type net.minecraft.scoreboard.IScoreObjectiveCriteria to net.minecraft.scoreboard.IScoreCriteria",
       "evidence": [
         {
@@ -8571,6 +8621,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.score-criteria",
       "description": "Rename type net.minecraft.scoreboard.ScoreDummyCriteria to net.minecraft.scoreboard.ScoreCriteria",
       "evidence": [
         {
@@ -8703,6 +8754,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.player-interaction-manager",
       "description": "Rename type net.minecraft.server.management.ItemInWorldManager to net.minecraft.server.management.PlayerInteractionManager",
       "evidence": [
         {
@@ -8769,6 +8821,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.player-chunk-map",
       "description": "Rename type net.minecraft.server.management.PlayerManager to net.minecraft.server.management.PlayerChunkMap",
       "evidence": [
         {
@@ -8835,6 +8888,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.player-list",
       "description": "Rename type net.minecraft.server.management.ServerConfigurationManager to net.minecraft.server.management.PlayerList",
       "evidence": [
         {
@@ -8969,6 +9023,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.statistics-manager",
       "description": "Rename type net.minecraft.stats.StatFileWriter to net.minecraft.stats.StatisticsManager",
       "evidence": [
         {
@@ -9235,6 +9290,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.text-component-utils",
       "description": "Rename type net.minecraft.util.ChatComponentProcessor to net.minecraft.util.text.TextComponentUtils",
       "evidence": [
         {
@@ -9334,6 +9390,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.text-component-base",
       "description": "Rename type net.minecraft.util.ChatComponentStyle to net.minecraft.util.text.TextComponentBase",
       "evidence": [
         {
@@ -9606,6 +9663,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.i-registry",
       "description": "Rename type net.minecraft.util.IRegistry to net.minecraft.util.registry.IRegistry",
       "evidence": [
         {
@@ -9875,6 +9933,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.registry-namespaced",
       "description": "Rename type net.minecraft.util.RegistryNamespaced to net.minecraft.util.registry.RegistryNamespaced",
       "evidence": [
         {
@@ -9941,6 +10000,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.registry-simple",
       "description": "Rename type net.minecraft.util.RegistrySimple to net.minecraft.util.registry.RegistrySimple",
       "evidence": [
         {
@@ -9974,6 +10034,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.rotations",
       "description": "Rename type net.minecraft.util.Rotations to net.minecraft.util.math.Rotations",
       "evidence": [
         {
@@ -10007,6 +10068,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.i18n-translation",
       "description": "Rename type net.minecraft.util.StatCollector to net.minecraft.util.text.translation.I18n",
       "evidence": [
         {
@@ -10376,6 +10438,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.biome-forest",
       "description": "Rename type net.minecraft.world.biome.BiomeGenForest to net.minecraft.world.biome.BiomeForest",
       "evidence": [
         {
@@ -10508,6 +10571,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.biome-plains",
       "description": "Rename type net.minecraft.world.biome.BiomeGenPlains to net.minecraft.world.biome.BiomePlains",
       "evidence": [
         {
@@ -10640,6 +10704,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.biome-provider",
       "description": "Rename type net.minecraft.world.biome.WorldChunkManager to net.minecraft.world.biome.BiomeProvider",
       "evidence": [
         {
@@ -10872,6 +10937,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.chunk-generator-flat",
       "description": "Rename type net.minecraft.world.gen.ChunkProviderFlat to net.minecraft.world.gen.ChunkGeneratorFlat",
       "evidence": [
         {
@@ -10905,6 +10971,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.chunk-generator-overworld",
       "description": "Rename type net.minecraft.world.gen.ChunkProviderGenerate to net.minecraft.world.gen.ChunkGeneratorOverworld",
       "evidence": [
         {
@@ -10938,6 +11005,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.chunk-generator-hell",
       "description": "Rename type net.minecraft.world.gen.ChunkProviderHell to net.minecraft.world.gen.ChunkGeneratorHell",
       "evidence": [
         {
@@ -11070,6 +11138,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.world-gen-bush",
       "description": "Rename type net.minecraft.world.gen.GeneratorBushFeature to net.minecraft.world.gen.feature.WorldGenBush",
       "evidence": [
         {
@@ -11103,6 +11172,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.node-processor",
       "description": "Rename type net.minecraft.world.pathfinder.NodeProcessor to net.minecraft.pathfinding.NodeProcessor",
       "evidence": [
         {
@@ -11169,6 +11239,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.world-entity-spawner",
       "description": "Rename type net.minecraft.world.SpawnerAnimals to net.minecraft.world.WorldEntitySpawner",
       "evidence": [
         {
@@ -11202,6 +11273,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.world-summary",
       "description": "Rename type net.minecraft.world.storage.SaveFormatComparator to net.minecraft.world.storage.WorldSummary",
       "evidence": [
         {
@@ -11268,6 +11340,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.world-saved-data",
       "description": "Rename type net.minecraft.world.WorldSavedData to net.minecraft.world.storage.WorldSavedData",
       "evidence": [
         {
@@ -11301,6 +11374,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "minecraft.forge189.game-type",
       "description": "Rename type net.minecraft.world.WorldSettings$GameType to net.minecraft.world.GameType",
       "evidence": [
         {
@@ -11312,7 +11386,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SHARED_ENUM_DOMAIN"
       ],
       "id": "forge-1.8.9-to-forge-1.12.2.type.net-minecraft-world-worldsettings-gametype-to-net-minecraft-world-gametype",
       "kind": "TYPE_RENAME",
@@ -11334,6 +11409,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge189.animation-state-machine",
       "description": "Rename type net.minecraftforge.client.model.animation.AnimationStateMachine to net.minecraftforge.common.model.animation.AnimationStateMachine",
       "evidence": [
         {
@@ -11368,6 +11444,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge189.animation-clips",
       "description": "Rename type net.minecraftforge.client.model.animation.Clips to net.minecraftforge.common.model.animation.Clips",
       "evidence": [
         {
@@ -11402,6 +11479,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge189.animation-event",
       "description": "Rename type net.minecraftforge.client.model.animation.Event to net.minecraftforge.common.animation.Event",
       "evidence": [
         {
@@ -11436,6 +11514,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge189.animation-i-clip",
       "description": "Rename type net.minecraftforge.client.model.animation.IClip to net.minecraftforge.common.model.animation.IClip",
       "evidence": [
         {
@@ -11470,6 +11549,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge189.animation-i-event-handler",
       "description": "Rename type net.minecraftforge.client.model.animation.IEventHandler to net.minecraftforge.common.animation.IEventHandler",
       "evidence": [
         {
@@ -11504,6 +11584,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge189.animation-i-joint",
       "description": "Rename type net.minecraftforge.client.model.animation.IJoint to net.minecraftforge.common.model.animation.IJoint",
       "evidence": [
         {
@@ -11538,6 +11619,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge189.animation-i-joint-clip",
       "description": "Rename type net.minecraftforge.client.model.animation.IJointClip to net.minecraftforge.common.model.animation.IJointClip",
       "evidence": [
         {
@@ -11572,6 +11654,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge189.animation-i-time-value",
       "description": "Rename type net.minecraftforge.client.model.animation.ITimeValue to net.minecraftforge.common.animation.ITimeValue",
       "evidence": [
         {
@@ -11606,6 +11689,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge189.animation-joint-clips",
       "description": "Rename type net.minecraftforge.client.model.animation.JointClips to net.minecraftforge.common.model.animation.JointClips",
       "evidence": [
         {
@@ -11640,6 +11724,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge189.animation-time-values",
       "description": "Rename type net.minecraftforge.client.model.animation.TimeValues to net.minecraftforge.common.animation.TimeValues",
       "evidence": [
         {
@@ -11674,6 +11759,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge189.i-model-part",
       "description": "Rename type net.minecraftforge.client.model.IModelPart to net.minecraftforge.common.model.IModelPart",
       "evidence": [
         {
@@ -11708,6 +11794,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge189.i-model-state",
       "description": "Rename type net.minecraftforge.client.model.IModelState to net.minecraftforge.common.model.IModelState",
       "evidence": [
         {
@@ -11742,6 +11829,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge189.perspective-map-wrapper",
       "description": "Rename type net.minecraftforge.client.model.IPerspectiveAwareModel$MapWrapper to net.minecraftforge.client.model.PerspectiveMapWrapper",
       "evidence": [
         {
@@ -11776,6 +11864,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge189.i-model",
       "description": "Rename type net.minecraftforge.client.model.IRetexturableModel to net.minecraftforge.client.model.IModel",
       "evidence": [
         {
@@ -11845,6 +11934,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge189.i-transformation",
       "description": "Rename type net.minecraftforge.client.model.ITransformation to net.minecraftforge.common.model.ITransformation",
       "evidence": [
         {
@@ -11914,6 +12004,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge189.vertex-buffer-consumer",
       "description": "Rename type net.minecraftforge.client.model.pipeline.WorldRendererConsumer to net.minecraftforge.client.model.pipeline.VertexBufferConsumer",
       "evidence": [
         {
@@ -12225,6 +12316,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge189.entity-interact-event",
       "description": "Rename type net.minecraftforge.event.entity.player.EntityInteractEvent to net.minecraftforge.event.entity.player.PlayerInteractEvent$EntityInteract",
       "evidence": [
         {
@@ -12294,6 +12386,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge189.living-use-item-event-finish",
       "description": "Rename type net.minecraftforge.event.entity.player.PlayerUseItemEvent$Finish to net.minecraftforge.event.entity.living.LivingEntityUseItemEvent$Finish",
       "evidence": [
         {
@@ -12328,6 +12421,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge189.living-use-item-event-start",
       "description": "Rename type net.minecraftforge.event.entity.player.PlayerUseItemEvent$Start to net.minecraftforge.event.entity.living.LivingEntityUseItemEvent$Start",
       "evidence": [
         {
@@ -12362,6 +12456,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge189.living-use-item-event-stop",
       "description": "Rename type net.minecraftforge.event.entity.player.PlayerUseItemEvent$Stop to net.minecraftforge.event.entity.living.LivingEntityUseItemEvent$Stop",
       "evidence": [
         {
@@ -12396,6 +12491,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge189.living-use-item-event-tick",
       "description": "Rename type net.minecraftforge.event.entity.player.PlayerUseItemEvent$Tick to net.minecraftforge.event.entity.living.LivingEntityUseItemEvent$Tick",
       "evidence": [
         {
@@ -12710,6 +12806,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge189.game-data",
       "description": "Rename type net.minecraftforge.fml.common.registry.GameData to net.minecraftforge.registries.GameData",
       "evidence": [
         {
@@ -12849,6 +12946,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge189.object-holder-ref",
       "description": "Rename type net.minecraftforge.fml.common.registry.ObjectHolderRef to net.minecraftforge.registries.ObjectHolderRef",
       "evidence": [
         {
@@ -12883,6 +12981,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge189.object-holder-registry",
       "description": "Rename type net.minecraftforge.fml.common.registry.ObjectHolderRegistry to net.minecraftforge.registries.ObjectHolderRegistry",
       "evidence": [
         {
@@ -12917,6 +13016,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge189.registry-delegate",
       "description": "Rename type net.minecraftforge.fml.common.registry.RegistryDelegate to net.minecraftforge.registries.RegistryDelegate",
       "evidence": [
         {
@@ -12951,6 +13051,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge189.terminal-console-appender",
       "description": "Rename type net.minecraftforge.server.console.TerminalConsoleAppender to net.minecraftforge.server.terminalconsole.TerminalConsoleAppender",
       "evidence": [
         {

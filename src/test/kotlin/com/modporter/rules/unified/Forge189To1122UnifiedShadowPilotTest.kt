@@ -185,7 +185,7 @@ class Forge189To1122UnifiedShadowPilotTest {
     )
 
     @Test
-    fun `unified-v2 definition loads strictly, links all 30 forge-1_8_9 contracts, and projects reversibility cleanly`() {
+    fun `unified-v2 definition loads strictly, links all 130 forge-1_8_9 contracts, and projects reversibility cleanly`() {
         val ruleSet = loadRuleSet()
         assertEquals("forge-1.8.9-to-forge-1.12.2.unified-v2", ruleSet.id)
         assertEquals("forge-1.8.9-to-forge-1.12.2", ruleSet.routeId)
@@ -198,13 +198,25 @@ class Forge189To1122UnifiedShadowPilotTest {
         assertEquals(2, ruleSet.rules.count { it.kind == RuleKind.RESOURCE_FORMAT })
 
         val contracted = ruleSet.rules.filter { it.contractId != null }.associateBy { it.contractId!! }
-        assertEquals(30, contracted.size)
+        assertEquals(130, contracted.size)
         assertEquals("net.minecraft.util.math.BlockPos", contracted.getValue("minecraft.block-position").target?.owner)
         assertEquals("net.minecraft.client.renderer.BufferBuilder", contracted.getValue("minecraft.forge189.buffer-builder").target?.owner)
         assertEquals("net.minecraft.block.SoundType", contracted.getValue("minecraft.forge189.sound-type").target?.owner)
         assertTrue(GuardType.SHARED_ENUM_DOMAIN in contracted.getValue("minecraft.forge189.ray-trace-type").guards)
         assertTrue(GuardType.LOADER_API in contracted.getValue("forge.forge189.living-use-item-event").guards)
         assertTrue(GuardType.LOADER_API in contracted.getValue("forge.forge189.trsr-transformation").guards)
+
+        // Parameterized AttachCapabilitiesEvent specializations remain strictly ONE_WAY with LOADER_API.
+        for (srcOwner in listOf(
+            "net.minecraftforge.event.AttachCapabilitiesEvent\$Entity",
+            "net.minecraftforge.event.AttachCapabilitiesEvent\$Item",
+            "net.minecraftforge.event.AttachCapabilitiesEvent\$TileEntity",
+        )) {
+            val attachRule = ruleSet.rules.single { it.source.owner == srcOwner }
+            assertEquals(Reversibility.ONE_WAY, attachRule.reversibility, srcOwner)
+            assertTrue(GuardType.LOADER_API in attachRule.guards, srcOwner)
+            assertIs<ReverseProjection.Refused>(attachRule.projectReverse())
+        }
 
         // Four-source IBakedModel consolidation is ONE_WAY and refuses inverse projection with AMBIGUOUS_TARGET.
         val bakedModel = ruleSet.rules.single {

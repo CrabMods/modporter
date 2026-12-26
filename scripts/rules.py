@@ -210,6 +210,17 @@ def review(root, *, snapshots=False, route=None, emit=None, action="check"):
             raise ValueError("Type candidate extraction requires a registered backend")
         results.append(row)
     if action in {"check", "drift"} and relations_by_route:
+        for key, rel in sorted(relations_by_route.items()):
+            unified_file = root / "docs" / "rules" / "unified" / f"{key}.unified-v2.json"
+            if unified_file.is_file():
+                rel_path = f"docs/rules/unified/{unified_file.name}"
+                for item in inventory([(rel_path, unified_file.read_bytes())], key, {unified_file.name: "unified-v2"}):
+                    meta = item["value"]["_ruleSet"]
+                    edge = catalog.routes[key]
+                    require(meta["routeId"] == key and meta["from"] == edge["from"]
+                            and meta["to"] == edge["to"] and meta["packId"] in live[key]["packs"],
+                            f"unified-v2 rule set metadata mismatch in {rel_path} for route {key}")
+                    rel.observe(item)
         checked_drift, drift_findings = check_contract_drift(specs, relations_by_route, edges)
         if action == "drift" and emit:
             for row in checked_drift:

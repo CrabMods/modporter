@@ -134,6 +134,17 @@ class Neo1211ToForge1201UnifiedShadowPilotTest {
         assertEquals(1, ruleSet.rules.count { it.kind == RuleKind.METADATA_MAPPING })
         assertEquals(23, ruleSet.rules.count { it.kind == RuleKind.RESOURCE_FORMAT })
 
+        val contracted = ruleSet.rules.filter { it.contractId != null }.associateBy { it.contractId!! }
+        assertEquals(183, contracted.size)
+        assertEquals(
+            "com.mojang.blaze3d.vertex.BufferBuilder.RenderedBuffer",
+            contracted.getValue("minecraft.neo1211backport.rendered-buffer").target?.owner,
+        )
+        assertEquals(
+            "net.minecraftforge.common.capabilities.ForgeCapabilities",
+            contracted.getValue("neoforge.neo1211backport.forge-capabilities").target?.owner,
+        )
+
         val typeBySource = ruleSet.rules.filter { it.kind == RuleKind.TYPE_RENAME }.associateBy { it.source.owner }
         assertEquals(
             "net.minecraftforge.common.extensions.IForgeItem",

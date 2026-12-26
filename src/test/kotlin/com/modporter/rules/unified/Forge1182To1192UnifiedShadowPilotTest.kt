@@ -191,7 +191,7 @@ class Forge1182To1192UnifiedShadowPilotTest {
     )
 
     @Test
-    fun `unified-v2 definition links all 28 forge-1_18_2 contracts`() {
+    fun `unified-v2 definition links all 190 forge-1_18_2 contracts`() {
         val ruleSet = loadRuleSet()
         assertEquals("forge-1.18.2-to-forge-1.19.2.unified-v2", ruleSet.id)
         assertEquals("forge-1.18.2-to-forge-1.19.2", ruleSet.routeId)
@@ -203,10 +203,11 @@ class Forge1182To1192UnifiedShadowPilotTest {
         assertEquals(3, ruleSet.rules.count { it.kind == RuleKind.RESOURCE_FORMAT })
 
         val contracted = ruleSet.rules.filter { it.contractId != null }.associateBy { it.contractId!! }
-        assertEquals(28, contracted.size)
-        assertEquals(24, contracted.values.count { it.reversibility == Reversibility.GUARDED })
+        assertEquals(190, contracted.size)
+        assertEquals(186, contracted.values.count { it.reversibility == Reversibility.GUARDED })
         assertEquals(4, contracted.values.count { it.reversibility == Reversibility.ONE_WAY })
 
+        assertEquals("net.minecraft.client.multiplayer.chat.ChatListener", contracted.getValue("minecraft.forge1182.chat-listener").target?.owner)
         assertEquals("net.minecraft.network.chat.MutableComponent", contracted.getValue("minecraft.mutable-component").target?.owner)
         assertEquals("net.minecraftforge.event.entity.EntityJoinLevelEvent", contracted.getValue("forge.entity-join-level-event").target?.owner)
         assertEquals("net.minecraftforge.fluids.FluidType", contracted.getValue("forge.forge1182.fluid-type").target?.owner)

@@ -190,7 +190,7 @@ class Forge1122To1165UnifiedShadowPilotTest {
     )
 
     @Test
-    fun `unified-v2 definition loads strictly, links all 38 forge-1_12_2 contracts, and projects reversibility cleanly`() {
+    fun `unified-v2 definition loads strictly, links all 133 forge-1_12_2 contracts, and projects reversibility cleanly`() {
         val ruleSet = loadRuleSet()
         assertEquals("forge-1.12.2-to-forge-1.16.5.unified-v2", ruleSet.id)
         assertEquals("forge-1.12.2-to-forge-1.16.5", ruleSet.routeId)
@@ -203,8 +203,8 @@ class Forge1122To1165UnifiedShadowPilotTest {
         assertEquals(4, ruleSet.rules.count { it.kind == RuleKind.RESOURCE_FORMAT })
 
         val contracted = ruleSet.rules.filter { it.contractId != null }.associateBy { it.contractId!! }
-        assertEquals(38, contracted.size)
-        assertEquals(27, contracted.values.count { it.reversibility == Reversibility.GUARDED })
+        assertEquals(133, contracted.size)
+        assertEquals(122, contracted.values.count { it.reversibility == Reversibility.GUARDED })
         assertEquals(11, contracted.values.count { it.reversibility == Reversibility.ONE_WAY })
 
         assertEquals("net.minecraft.block.BlockState", contracted.getValue("minecraft.block-state").target?.owner)

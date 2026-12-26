@@ -204,7 +204,10 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
     def test_live_repository_has_zero_contract_to_table_drift(self):
         emitted = []
         rules.review(ROOT, emit=emitted.append, action="drift")
-        self.assertEqual(len(emitted), len(self.specs))
+        table_rows = [row for row in emitted if row["surface"] == "contract-to-table"]
+        unified_rows = [row for row in emitted if row["surface"] == "contract-to-unified-v2"]
+        self.assertEqual(len(table_rows), len(self.specs))
+        self.assertGreaterEqual(len(unified_rows), 1018)
         self.assertTrue(all(row["status"] == "OK" for row in emitted))
 
     def test_drift_checker_catches_every_drift_category(self):
@@ -360,6 +363,13 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
         live_spec = rules.indexed(ROOT, "pipelines")[route_id]
         relations, _ = rules.check_backend(ROOT, self.catalog, live_spec)
 
+        forge_contracts = [s for s in self.specs if s["route"] == route_id]
+        contract_by_pair = {
+            (s["from"], s["to"]): s
+            for s in forge_contracts
+            if s["operation"] == "rename-type"
+        }
+
         api_path = ROOT / "backends/forge-1.7.10-to-forge-1.8.9/src/main/resources/routes/legacy/forge1710-189-api.rules"
         raw_bytes = api_path.read_bytes()
         sha = inventory.digest(raw_bytes)
@@ -370,14 +380,16 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
                 old_type = parts[1]
                 target_type = row["body"].strip()
                 is_gen = target_type.startswith(("$C.", "com.modporter.generated."))
-                is_dir = old_type == "net.minecraftforge.common.util.ForgeDirection"
+                matched_contract = contract_by_pair.get((old_type, target_type))
                 guards = ["RESOLVED_OWNER", "TARGET_SDK"]
                 if not is_gen:
                     guards.append("TYPE_REFERENCE_ONLY")
-                if is_dir:
+                if matched_contract and "shared-enum-domain" in matched_contract["requires"]:
                     guards.append("SHARED_ENUM_DOMAIN")
                 if is_gen:
                     guards.append("GENERATED_PROVENANCE")
+                if contracts.is_loader_api_owner(old_type) or contracts.is_loader_api_owner(target_type):
+                    guards.append("LOADER_API")
                 rule = {
                     "id": f"forge1710-189.api-type.{old_type.lower().replace('.', '-').replace('$', '-')}",
                     "kind": "TYPE_RENAME",
@@ -397,8 +409,8 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
                     }],
                     "description": f"Migrate legacy type {old_type} to {target_type}",
                 }
-                if is_dir:
-                    rule["contractId"] = "forge.direction"
+                if matched_contract:
+                    rule["contractId"] = matched_contract["id"]
                 if is_gen:
                     rule["reverseRefusalReason"] = f"Generated compat shim {target_type} has no native inverse"
                 extracted.append(rule)
@@ -419,7 +431,6 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
         ):
             relations.observe(item)
 
-        forge_contracts = [s for s in self.specs if s["route"] == route_id]
         checked, findings = contracts.check_contract_drift(forge_contracts, {route_id: relations}, self.edges)
         self.assertEqual(findings, [])
         self.assertTrue(any(c["surface"] == "contract-to-unified-v2" and c["contractId"] == "forge.direction"
@@ -483,6 +494,7 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
         import re
         import check_components
         import ci_scope
+        import export_unified_v2_shadow as exporter
 
         forbidden_doc_patterns = (
             re.compile(r"\bmanual\b", re.IGNORECASE),
@@ -499,30 +511,31 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
             re.compile(r"\bplaceholder\b", re.IGNORECASE),
         )
         live = rules.indexed(ROOT, "pipelines")
+        dev = rules.indexed(ROOT, "development")
         expected = {
+            "forge-1.7.10-to-forge-1.8.9": {
+                "total": 410,
+                "contracts": 6,
+                "kinds": {"TYPE_RENAME": 408, "CALL_REWRITE": 2},
+            },
             "forge-1.8.9-to-forge-1.12.2": {
                 "total": 392,
-                "contracts": 30,
+                "contracts": 130,
                 "kinds": {"TYPE_RENAME": 389, "METADATA_MAPPING": 1, "RESOURCE_FORMAT": 2},
-            },
-            "neoforge-1.21.1-to-forge-1.20.1": {
-                "total": 595,
-                "contracts": 0,
-                "kinds": {"TYPE_RENAME": 568, "CALL_REWRITE": 3, "METADATA_MAPPING": 1, "RESOURCE_FORMAT": 23},
             },
             "forge-1.12.2-to-forge-1.16.5": {
                 "total": 587,
-                "contracts": 38,
+                "contracts": 133,
                 "kinds": {"TYPE_RENAME": 582, "METADATA_MAPPING": 1, "RESOURCE_FORMAT": 4},
             },
             "forge-1.16.5-to-forge-1.18.2": {
                 "total": 4571,
-                "contracts": 31,
+                "contracts": 116,
                 "kinds": {"TYPE_RENAME": 4568, "RESOURCE_FORMAT": 3},
             },
             "forge-1.18.2-to-forge-1.19.2": {
                 "total": 195,
-                "contracts": 28,
+                "contracts": 190,
                 "kinds": {"TYPE_RENAME": 192, "RESOURCE_FORMAT": 3},
             },
             "forge-1.19.2-to-forge-1.20.1": {
@@ -535,9 +548,47 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
                 "contracts": 12,
                 "kinds": {"TYPE_RENAME": 12, "RESOURCE_FORMAT": 4},
             },
+            "forge-1.20.1-to-neoforge-1.21.1": {
+                "total": 79,
+                "contracts": 53,
+                "kinds": {"TYPE_RENAME": 53, "CALL_REWRITE": 3, "METADATA_MAPPING": 1, "RESOURCE_FORMAT": 22},
+            },
+            "neoforge-1.21.1-to-forge-1.20.1": {
+                "total": 595,
+                "contracts": 183,
+                "kinds": {"TYPE_RENAME": 568, "CALL_REWRITE": 3, "METADATA_MAPPING": 1, "RESOURCE_FORMAT": 23},
+            },
+            "neoforge-1.21.1-to-neoforge-26.1.2": {
+                "total": 341,
+                "contracts": 183,
+                "kinds": {"TYPE_RENAME": 333, "CALL_APPEND_LITERAL": 2, "RESOURCE_FORMAT": 6},
+            },
+            "fabric-1.20.1-to-fabric-1.21.1": {
+                "total": 17,
+                "contracts": 0,
+                "kinds": {"TYPE_RENAME": 3, "MEMBER_RENAME": 3, "CALL_REWRITE": 8, "METADATA_MAPPING": 2, "RESOURCE_FORMAT": 1},
+            },
+            "fabric-1.21.1-to-fabric-26.1.2": {
+                "total": 74,
+                "contracts": 0,
+                "kinds": {"TYPE_RENAME": 63, "MEMBER_RENAME": 4, "CALL_REWRITE": 4, "METADATA_MAPPING": 2, "RESOURCE_FORMAT": 1},
+            },
         }
-        wave2_paths = [
+        on_disk_routes = {
+            p.name[:-len(".unified-v2.json")]
+            for p in (ROOT / "docs/rules/unified").glob("*.unified-v2.json")
+        }
+        self.assertEqual(on_disk_routes, set(expected.keys()))
+        self.assertTrue(set(expected.keys()) <= set(live.keys()))
+
+        wave_paths = [
+            "scripts/rules.py",
+            "scripts/rule_contracts.py",
+            "scripts/export_unified_v2_shadow.py",
+            "scripts/ci_scope.py",
+            "scripts/check_components.py",
             "scripts/tests/test_unified_rule_v2.py",
+            "src/test/kotlin/com/modporter/rules/unified/Forge1710To189UnifiedShadowPilotTest.kt",
             "src/test/kotlin/com/modporter/rules/unified/Forge189To1122UnifiedShadowPilotTest.kt",
             "src/test/kotlin/com/modporter/rules/unified/Neo1211ToForge1201UnifiedShadowPilotTest.kt",
             "src/test/kotlin/com/modporter/rules/unified/Forge1122To1165UnifiedShadowPilotTest.kt",
@@ -545,12 +596,16 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
             "src/test/kotlin/com/modporter/rules/unified/Forge1182To1192UnifiedShadowPilotTest.kt",
             "src/test/kotlin/com/modporter/rules/unified/Forge1192To1201UnifiedShadowPilotTest.kt",
             "src/test/kotlin/com/modporter/rules/unified/Forge1201To1192UnifiedShadowPilotTest.kt",
+            "src/test/kotlin/com/modporter/rules/unified/Forge1201ToNeo1211UnifiedShadowPilotTest.kt",
+            "src/test/kotlin/com/modporter/rules/unified/Neo1211To2612UnifiedShadowPilotTest.kt",
+            "src/test/kotlin/com/modporter/rules/unified/Fabric1201To1211UnifiedShadowPilotTest.kt",
+            "src/test/kotlin/com/modporter/rules/unified/Fabric1211To2612UnifiedShadowPilotTest.kt",
         ]
         loaded_docs = {}
         sha_cache = {}
         for route_id, counts in expected.items():
             rel_path = f"docs/rules/unified/{route_id}.unified-v2.json"
-            wave2_paths.append(rel_path)
+            wave_paths.append(rel_path)
             path = ROOT / rel_path
             self.assertTrue(path.is_file(), f"Missing committed unified-v2 definition: {rel_path}")
             raw = path.read_bytes()
@@ -592,6 +647,27 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
             unified_checked = [c for c in checked if c["surface"] == "contract-to-unified-v2"]
             self.assertEqual(len(unified_checked), counts["contracts"])
 
+            # Verify exact guard parity against canonical shadow export on every table-backed rule.
+            exp = exporter.export_route(ROOT, self.catalog, live, dev, self.specs, route_id, verify_drift=False)
+            if exp is not None:
+                com_by_key = {exporter.semantic_rule_key(r): r for r in doc["rules"]}
+                for er in exp["document"]["rules"]:
+                    cr = com_by_key[exporter.semantic_rule_key(er)]
+                    self.assertEqual(cr.get("contractId"), er.get("contractId"), cr["id"])
+                    self.assertEqual(cr["reversibility"], er["reversibility"], cr["id"])
+                    self.assertEqual(set(cr["guards"]), set(er["guards"]), cr["id"])
+
+        # Committed-vs-exported audit must report zero findings across all 12 routes.
+        self.assertEqual(exporter.audit_committed_vs_exported(ROOT), [])
+
+        # Parameterized AttachCapabilitiesEvent specializations remain strictly ONE_WAY on forge-1.8.9 -> 1.12.2.
+        f189_by_src = {r["source"]["owner"]: r for r in loaded_docs["forge-1.8.9-to-forge-1.12.2"]["rules"]}
+        for suffix in ("Entity", "Item", "TileEntity"):
+            attach = f189_by_src[f"net.minecraftforge.event.AttachCapabilitiesEvent${suffix}"]
+            self.assertEqual(attach["reversibility"], "ONE_WAY")
+            self.assertIn("LOADER_API", attach["guards"])
+            self.assertNotIn("TYPE_REFERENCE_ONLY", attach["guards"])
+
         # Bidirectional symmetry check across forge-1.19.2 <-> forge-1.20.1 reverseRuleId links.
         fwd_rules = {r["id"]: r for r in loaded_docs["forge-1.19.2-to-forge-1.20.1"]["rules"]}
         rev_rules = {r["id"]: r for r in loaded_docs["forge-1.20.1-to-forge-1.19.2"]["rules"]}
@@ -605,15 +681,192 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
                 self.assertEqual(partner["target"]["owner"], r["source"]["owner"])
                 self.assertEqual(partner.get("contractId"), r.get("contractId"))
 
-        # Wave 2-4 additions are purely additive and never invalidate production packages or native routes.
-        self.assertTrue(ci_scope.unchanged_package(wave2_paths))
-        plan = check_components.plan(wave2_paths, self.catalog)
+        # Shadow-only additions are strictly additive and never invalidate production packages or native routes.
+        self.assertTrue(ci_scope.unchanged_package(wave_paths))
+        plan = check_components.plan(wave_paths, self.catalog)
         self.assertEqual(plan["routes"], [])
         self.assertEqual(plan["smoke"], [])
         self.assertEqual(plan["revalidate"], [])
         self.assertEqual(plan["scans"], [])
         self.assertEqual(plan["tasks"], [":test"])
         self.assertFalse(plan["full"])
+
+    def test_negative_missing_and_stale_contract_links_fail_closed(self):
+        # 1. Dropping contractId on a reviewed Forge 1.18.2 contract (ChatListener) fails closed.
+        f1182_route = "forge-1.18.2-to-forge-1.19.2"
+        f1182_doc = inventory.read_json((ROOT / f"docs/rules/unified/{f1182_route}.unified-v2.json").read_bytes())
+        chat_rule = copy.deepcopy(next(
+            r for r in f1182_doc["rules"] if r.get("contractId") == "minecraft.forge1182.chat-listener"
+        ))
+        unlinked_chat = copy.deepcopy(chat_rule)
+        unlinked_chat.pop("contractId")
+        rel_unlinked = self._observe_doc(make_rule_set(
+            [unlinked_chat],
+            set_id="neg-unlinked-chat",
+            route_id=f1182_route,
+            src="forge@1.18.2",
+            dst="forge@1.19.2",
+            pack_id="forge1182-forge1192",
+        ))
+        f1182_contracts = [s for s in self.specs if s["route"] == f1182_route]
+        _, findings = contracts.check_contract_drift(f1182_contracts, {f1182_route: rel_unlinked}, self.edges)
+        self.assertIn("MISSING_CONTRACT_LINK", [f["code"] for f in findings if f["ruleId"] == unlinked_chat["id"]])
+
+        # 2. Dropping contractId on NeoForge 1.21.1 -> Forge 1.20.1 backport contract fails closed.
+        neo_bp_route = "neoforge-1.21.1-to-forge-1.20.1"
+        neo_bp_doc = inventory.read_json((ROOT / f"docs/rules/unified/{neo_bp_route}.unified-v2.json").read_bytes())
+        rendered_rule = copy.deepcopy(next(
+            r for r in neo_bp_doc["rules"] if r.get("contractId") == "minecraft.neo1211backport.rendered-buffer"
+        ))
+        rendered_rule.pop("contractId")
+        rel_bp = self._observe_doc(make_rule_set(
+            [rendered_rule],
+            set_id="neg-unlinked-bp",
+            route_id=neo_bp_route,
+            src="neoforge@1.21.1",
+            dst="forge@1.20.1",
+            pack_id="neoforge1211-forge1201",
+        ))
+        bp_contracts = [s for s in self.specs if s["route"] == neo_bp_route]
+        _, bp_findings = contracts.check_contract_drift(bp_contracts, {neo_bp_route: rel_bp}, self.edges)
+        self.assertIn("MISSING_CONTRACT_LINK", [f["code"] for f in bp_findings if f["ruleId"] == rendered_rule["id"]])
+
+        # 3. Pointing ChatListener to a stale/different existing contract fails closed with STALE_CONTRACT_LINK.
+        stale_chat = copy.deepcopy(chat_rule)
+        stale_chat["contractId"] = "minecraft.mutable-component"
+        rel_stale = self._observe_doc(make_rule_set(
+            [stale_chat],
+            set_id="neg-stale-chat",
+            route_id=f1182_route,
+            src="forge@1.18.2",
+            dst="forge@1.19.2",
+            pack_id="forge1182-forge1192",
+        ))
+        _, stale_findings = contracts.check_contract_drift(f1182_contracts, {f1182_route: rel_stale}, self.edges)
+        self.assertIn("STALE_CONTRACT_LINK", [f["code"] for f in stale_findings if f["ruleId"] == stale_chat["id"]])
+
+    def test_negative_reversibility_weakening_fails_closed(self):
+        import export_unified_v2_shadow as exporter
+
+        # 1. Weakening any of the 3 AttachCapabilitiesEvent rules from ONE_WAY to GUARDED fails closed.
+        f189_route = "forge-1.8.9-to-forge-1.12.2"
+        f189_doc = inventory.read_json((ROOT / f"docs/rules/unified/{f189_route}.unified-v2.json").read_bytes())
+        attach_rules = [
+            copy.deepcopy(r) for r in f189_doc["rules"]
+            if r["source"]["owner"].startswith("net.minecraftforge.event.AttachCapabilitiesEvent$")
+        ]
+        self.assertEqual(len(attach_rules), 3)
+        for r in attach_rules:
+            r["reversibility"] = "GUARDED"
+            r.pop("reverseRefusalReason", None)
+            r["guards"] = list(dict.fromkeys([*r["guards"], "TYPE_REFERENCE_ONLY"]))
+        rel = self._observe_doc(make_rule_set(
+            attach_rules,
+            set_id="neg-weak-attach",
+            route_id=f189_route,
+            src="forge@1.8.9",
+            dst="forge@1.12.2",
+            pack_id="forge189-forge1122",
+        ))
+        _, findings = contracts.check_contract_drift([], {f189_route: rel}, self.edges)
+        rev_drifts = [f for f in findings if f["code"] == "REVERSIBILITY_DRIFT"]
+        self.assertEqual(len(rev_drifts), 3)
+
+        # 2. Non-destructive reconciler NEVER weakens a committed ONE_WAY rule even if an exported input claims GUARDED.
+        committed_one_way = copy.deepcopy(next(
+            r for r in f189_doc["rules"]
+            if r["source"]["owner"] == "net.minecraftforge.event.AttachCapabilitiesEvent$Entity"
+        ))
+        weak_exported = copy.deepcopy(committed_one_way)
+        weak_exported["reversibility"] = "GUARDED"
+        weak_exported.pop("reverseRefusalReason", None)
+        weak_exported["guards"] = ["RESOLVED_OWNER", "TARGET_SDK", "TYPE_REFERENCE_ONLY"]
+        merged = exporter._reconcile_rule_pair(committed_one_way, weak_exported, ROOT, {})
+        self.assertEqual(merged["reversibility"], "ONE_WAY")
+        self.assertIn("LOADER_API", merged["guards"])
+        self.assertNotIn("TYPE_REFERENCE_ONLY", merged["guards"])
+        self.assertTrue(merged.get("reverseRefusalReason"))
+
+    def test_negative_duplicate_writes_and_conflicting_rules_fail_closed(self):
+        # 1. Duplicate rule IDs, competing source rewrites, and colliding target rewrites fail closed at schema validation.
+        with self.assertRaisesRegex(ValueError, "CONFLICTING_RULE"):
+            inventory.validate_unified_v2(make_rule_set([
+                rl_rule(id="dup.id"),
+                rl_rule(id="dup.id", source={"owner": "a.One"}, target={"owner": "b.One"}),
+            ]))
+        with self.assertRaisesRegex(ValueError, "CONFLICTING_RULE"):
+            inventory.validate_unified_v2(make_rule_set([
+                rl_rule(id="writer.1", target={"owner": "net.minecraft.resources.TargetA"}),
+                rl_rule(id="writer.2", target={"owner": "net.minecraft.resources.TargetB"}),
+            ]))
+        with self.assertRaisesRegex(ValueError, "AMBIGUOUS_TARGET"):
+            inventory.validate_unified_v2(make_rule_set([
+                rl_rule(id="merge.1", source={"owner": "net.minecraft.world.item.Tier"},
+                        target={"owner": "net.minecraft.world.item.ToolMaterial"}),
+                rl_rule(id="merge.2", source={"owner": "net.minecraft.world.item.Tiers"},
+                        target={"owner": "net.minecraft.world.item.ToolMaterial"}),
+            ]))
+
+        # 2. Invertible reverse-projection collision across two shards of the same rule set fails closed in drift check.
+        neo_route = "neoforge-1.21.1-to-neoforge-26.1.2"
+        shard_a = make_rule_set(
+            [rl_rule(id="shard.a", contractId=None,
+                     source={"owner": "com.example.SourceA", "namespace": "mojang"},
+                     target={"owner": "com.example.SharedTarget", "namespace": "unobfuscated"})],
+            set_id="shared-set",
+        )
+        shard_b = make_rule_set(
+            [rl_rule(id="shard.b", contractId=None,
+                     source={"owner": "com.example.SourceB", "namespace": "mojang"},
+                     target={"owner": "com.example.SharedTarget", "namespace": "unobfuscated"})],
+            set_id="shared-set",
+        )
+        rel = contracts.Relations()
+        for fname, doc in (("shard-a.json", shard_a), ("shard-b.json", shard_b)):
+            for item in inventory.inventory(
+                [(f"rules/{fname}", json.dumps(doc).encode("utf-8"))],
+                neo_route,
+                {fname: "unified-v2"},
+            ):
+                rel.observe(item)
+        _, findings = contracts.check_contract_drift([], {neo_route: rel}, self.edges)
+        self.assertIn("REVERSE_PROJECTION_COLLISION", [f["code"] for f in findings])
+
+    def test_negative_guard_regression_fails_closed(self):
+        # 1. Dropping SOURCE_NAMESPACE on forge-1.16.5 -> 1.18.2 (mcp-srg -> mojang-mapped) fails closed.
+        f1165_route = "forge-1.16.5-to-forge-1.18.2"
+        f1165_doc = inventory.read_json((ROOT / f"docs/rules/unified/{f1165_route}.unified-v2.json").read_bytes())
+        unlinked_ns_rule = copy.deepcopy(next(r for r in f1165_doc["rules"] if not r.get("contractId") and r["kind"] == "TYPE_RENAME"))
+        unlinked_ns_rule["guards"] = [g for g in unlinked_ns_rule["guards"] if g != "SOURCE_NAMESPACE"]
+        rel_ns = self._observe_doc(make_rule_set(
+            [unlinked_ns_rule],
+            set_id="neg-drop-src-ns",
+            route_id=f1165_route,
+            src="forge@1.16.5",
+            dst="forge@1.18.2",
+            pack_id="forge1165-forge1182",
+        ))
+        _, ns_findings = contracts.check_contract_drift([], {f1165_route: rel_ns}, self.edges)
+        self.assertIn("GUARD_WEAKENING_DRIFT", [f["code"] for f in ns_findings])
+
+        # 2. Dropping LOADER_API on a net.neoforged.* / net.minecraftforge.* rule fails closed.
+        neo_bp_route = "neoforge-1.21.1-to-forge-1.20.1"
+        neo_bp_doc = inventory.read_json((ROOT / f"docs/rules/unified/{neo_bp_route}.unified-v2.json").read_bytes())
+        loader_rule = copy.deepcopy(next(
+            r for r in neo_bp_doc["rules"]
+            if r["kind"] == "TYPE_RENAME" and not r.get("contractId") and r["source"]["owner"].startswith("net.neoforged.")
+        ))
+        loader_rule["guards"] = [g for g in loader_rule["guards"] if g != "LOADER_API"]
+        rel_loader = self._observe_doc(make_rule_set(
+            [loader_rule],
+            set_id="neg-drop-loader-api",
+            route_id=neo_bp_route,
+            src="neoforge@1.21.1",
+            dst="forge@1.20.1",
+            pack_id="neoforge1211-forge1201",
+        ))
+        _, loader_findings = contracts.check_contract_drift([], {neo_bp_route: rel_loader}, self.edges)
+        self.assertIn("GUARD_WEAKENING_DRIFT", [f["code"] for f in loader_findings])
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,2702 @@
+{
+  "from": "forge@1.20.1",
+  "id": "forge-1.20.1-to-neoforge-1.21.1.unified-v2",
+  "packId": "forge1201-neoforge1211",
+  "routeId": "forge-1.20.1-to-neoforge-1.21.1",
+  "rules": [
+    {
+      "confidence": "HIGH",
+      "contractId": "minecraft.forge1201neo.mesh-data",
+      "description": "Rename type BufferBuilder.RenderedBuffer to MeshData",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/48",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.bufferbuilder-renderedbuffer-to-meshdata",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target MeshData",
+        "MISSING_TARGET_SDK": "Target SDK does not declare MeshData",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for MeshData"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "BufferBuilder.RenderedBuffer"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "MeshData"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.client-neoforge-mod",
+      "description": "Rename type ClientForgeMod to ClientNeoForgeMod",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/44",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.clientforgemod-to-clientneoforgemod",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target ClientNeoForgeMod",
+        "MISSING_TARGET_SDK": "Target SDK does not declare ClientNeoForgeMod",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for ClientNeoForgeMod"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "ClientForgeMod"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "ClientNeoForgeMod"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "minecraft.forge1201neo.enchanting-table-block",
+      "description": "Rename type EnchantmentTableBlock to EnchantingTableBlock",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/41",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.enchantmenttableblock-to-enchantingtableblock",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target EnchantingTableBlock",
+        "MISSING_TARGET_SDK": "Target SDK does not declare EnchantingTableBlock",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for EnchantingTableBlock"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "EnchantmentTableBlock"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "EnchantingTableBlock"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "minecraft.forge1201neo.enchanting-table-block-entity",
+      "description": "Rename type EnchantmentTableBlockEntity to EnchantingTableBlockEntity",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/40",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.enchantmenttableblockentity-to-enchantingtableblockentity",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target EnchantingTableBlockEntity",
+        "MISSING_TARGET_SDK": "Target SDK does not declare EnchantingTableBlockEntity",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for EnchantingTableBlockEntity"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "EnchantmentTableBlockEntity"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "EnchantingTableBlockEntity"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.advancement-provider",
+      "description": "Rename type ForgeAdvancementProvider to AdvancementProvider",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/45",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.forgeadvancementprovider-to-advancementprovider",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target AdvancementProvider",
+        "MISSING_TARGET_SDK": "Target SDK does not declare AdvancementProvider",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for AdvancementProvider"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "ForgeAdvancementProvider"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "AdvancementProvider"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.intrinsic-holder-tags-provider",
+      "description": "Rename type ForgeBlockTagsProvider to IntrinsicHolderTagsProvider",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/49",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.forgeblocktagsprovider-to-intrinsicholdertagsprovider",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IntrinsicHolderTagsProvider",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IntrinsicHolderTagsProvider",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IntrinsicHolderTagsProvider"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "ForgeBlockTagsProvider"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IntrinsicHolderTagsProvider"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.capabilities",
+      "description": "Rename type ForgeCapabilities to Capabilities",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/50",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.forgecapabilities-to-capabilities",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target Capabilities",
+        "MISSING_TARGET_SDK": "Target SDK does not declare Capabilities",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for Capabilities"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "ForgeCapabilities"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "Capabilities"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.mod-config-spec",
+      "description": "Rename type ForgeConfigSpec to ModConfigSpec",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/47",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.forgeconfigspec-to-modconfigspec",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target ModConfigSpec",
+        "MISSING_TARGET_SDK": "Target SDK does not declare ModConfigSpec",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for ModConfigSpec"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "ForgeConfigSpec"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "ModConfigSpec"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.game-test-hooks",
+      "description": "Rename type ForgeGameTestHooks to GameTestHooks",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/46",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.forgegametesthooks-to-gametesthooks",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target GameTestHooks",
+        "MISSING_TARGET_SDK": "Target SDK does not declare GameTestHooks",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for GameTestHooks"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "ForgeGameTestHooks"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "GameTestHooks"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.built-in-registries",
+      "description": "Rename type ForgeRegistries to BuiltInRegistries",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/52",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.forgeregistries-to-builtinregistries",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target BuiltInRegistries",
+        "MISSING_TARGET_SDK": "Target SDK does not declare BuiltInRegistries",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for BuiltInRegistries"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "ForgeRegistries"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "BuiltInRegistries"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.deferred-spawn-egg-item",
+      "description": "Rename type ForgeSpawnEggItem to DeferredSpawnEggItem",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/51",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.forgespawneggitem-to-deferredspawneggitem",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target DeferredSpawnEggItem",
+        "MISSING_TARGET_SDK": "Target SDK does not declare DeferredSpawnEggItem",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for DeferredSpawnEggItem"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "ForgeSpawnEggItem"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "DeferredSpawnEggItem"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.abstract-minecart-extension",
+      "description": "Rename type IForgeAbstractMinecart to IAbstractMinecartExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/17",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgeabstractminecart-to-iabstractminecartextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IAbstractMinecartExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IAbstractMinecartExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IAbstractMinecartExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeAbstractMinecart"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IAbstractMinecartExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.baked-model-extension",
+      "description": "Rename type IForgeBakedModel to IBakedModelExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/26",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgebakedmodel-to-ibakedmodelextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IBakedModelExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IBakedModelExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IBakedModelExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeBakedModel"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IBakedModelExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.base-rail-block-extension",
+      "description": "Rename type IForgeBaseRailBlock to IBaseRailBlockExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/22",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgebaserailblock-to-ibaserailblockextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IBaseRailBlockExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IBaseRailBlockExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IBaseRailBlockExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeBaseRailBlock"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IBaseRailBlockExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.block-extension",
+      "description": "Rename type IForgeBlock to IBlockExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/2",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgeblock-to-iblockextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IBlockExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IBlockExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IBlockExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeBlock"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IBlockExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.block-and-tint-getter-extension",
+      "description": "Rename type IForgeBlockAndTintGetter to IBlockAndTintGetterExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/27",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgeblockandtintgetter-to-iblockandtintgetterextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IBlockAndTintGetterExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IBlockAndTintGetterExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IBlockAndTintGetterExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeBlockAndTintGetter"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IBlockAndTintGetterExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.block-entity-extension",
+      "description": "Rename type IForgeBlockEntity to IBlockEntityExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/4",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgeblockentity-to-iblockentityextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IBlockEntityExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IBlockEntityExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IBlockEntityExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeBlockEntity"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IBlockEntityExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.block-getter-extension",
+      "description": "Rename type IForgeBlockGetter to IBlockGetterExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/5",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgeblockgetter-to-iblockgetterextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IBlockGetterExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IBlockGetterExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IBlockGetterExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeBlockGetter"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IBlockGetterExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.block-state-extension",
+      "description": "Rename type IForgeBlockState to IBlockStateExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/3",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgeblockstate-to-iblockstateextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IBlockStateExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IBlockStateExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IBlockStateExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeBlockState"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IBlockStateExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.boat-extension",
+      "description": "Rename type IForgeBoat to IBoatExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/16",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgeboat-to-iboatextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IBoatExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IBoatExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IBoatExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeBoat"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IBoatExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.bucket-pickup-extension",
+      "description": "Rename type IForgeBucketPickup to IBucketPickupExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/23",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgebucketpickup-to-ibucketpickupextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IBucketPickupExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IBucketPickupExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IBucketPickupExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeBucketPickup"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IBucketPickupExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.dimension-special-effects-extension",
+      "description": "Rename type IForgeDimensionSpecialEffects to IDimensionSpecialEffectsExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/28",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgedimensionspecialeffects-to-idimensionspecialeffectsextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IDimensionSpecialEffectsExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IDimensionSpecialEffectsExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IDimensionSpecialEffectsExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeDimensionSpecialEffects"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IDimensionSpecialEffectsExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.enchantment-extension",
+      "description": "Rename type IForgeEnchantment to IEnchantmentExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/12",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgeenchantment-to-ienchantmentextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IEnchantmentExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IEnchantmentExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IEnchantmentExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeEnchantment"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IEnchantmentExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.entity-extension",
+      "description": "Rename type IForgeEntity to IEntityExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/6",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgeentity-to-ientityextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IEntityExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IEntityExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IEntityExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeEntity"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IEntityExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.fluid-extension",
+      "description": "Rename type IForgeFluid to IFluidExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/9",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgefluid-to-ifluidextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IFluidExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IFluidExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IFluidExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeFluid"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IFluidExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.fluid-state-extension",
+      "description": "Rename type IForgeFluidState to IFluidStateExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/10",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgefluidstate-to-ifluidstateextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IFluidStateExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IFluidStateExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IFluidStateExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeFluidState"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IFluidStateExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.font-extension",
+      "description": "Rename type IForgeFont to IFontExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/29",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgefont-to-ifontextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IFontExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IFontExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IFontExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeFont"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IFontExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.friendly-byte-buf-extension",
+      "description": "Rename type IForgeFriendlyByteBuf to IFriendlyByteBufExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/18",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgefriendlybytebuf-to-ifriendlybytebufextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IFriendlyByteBufExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IFriendlyByteBufExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IFriendlyByteBufExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeFriendlyByteBuf"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IFriendlyByteBufExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.gui-graphics-extension",
+      "description": "Rename type IForgeGuiGraphics to IGuiGraphicsExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/30",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgeguigraphics-to-iguigraphicsextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IGuiGraphicsExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IGuiGraphicsExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IGuiGraphicsExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeGuiGraphics"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IGuiGraphicsExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.holder-set-extension",
+      "description": "Rename type IForgeHolderSet to IHolderSetExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/19",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgeholderset-to-iholdersetextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IHolderSetExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IHolderSetExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IHolderSetExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeHolderSet"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IHolderSetExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.item-extension",
+      "description": "Rename type IForgeItem to IItemExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/0",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgeitem-to-iitemextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IItemExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IItemExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IItemExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeItem"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IItemExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.item-stack-extension",
+      "description": "Rename type IForgeItemStack to IItemStackExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/1",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgeitemstack-to-iitemstackextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IItemStackExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IItemStackExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IItemStackExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeItemStack"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IItemStackExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.key-mapping-extension",
+      "description": "Rename type IForgeKeyMapping to IKeyMappingExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/31",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgekeymapping-to-ikeymappingextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IKeyMappingExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IKeyMappingExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IKeyMappingExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeKeyMapping"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IKeyMappingExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.level-extension",
+      "description": "Rename type IForgeLevel to ILevelExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/11",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgelevel-to-ilevelextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target ILevelExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare ILevelExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for ILevelExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeLevel"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "ILevelExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.living-entity-extension",
+      "description": "Rename type IForgeLivingEntity to ILivingEntityExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/7",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgelivingentity-to-ilivingentityextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target ILivingEntityExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare ILivingEntityExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for ILivingEntityExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeLivingEntity"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "ILivingEntityExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.menu-type-extension",
+      "description": "Rename type IForgeMenuType to IMenuTypeExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/15",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgemenutype-to-imenutypeextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IMenuTypeExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IMenuTypeExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IMenuTypeExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeMenuType"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IMenuTypeExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.minecraft-extension",
+      "description": "Rename type IForgeMinecraft to IMinecraftExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/32",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgeminecraft-to-iminecraftextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IMinecraftExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IMinecraftExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IMinecraftExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeMinecraft"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IMinecraftExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.mob-effect-extension",
+      "description": "Rename type IForgeMobEffect to IMobEffectExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/13",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgemobeffect-to-imobeffectextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IMobEffectExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IMobEffectExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IMobEffectExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeMobEffect"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IMobEffectExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.mob-effect-instance-extension",
+      "description": "Rename type IForgeMobEffectInstance to IMobEffectInstanceExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/14",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgemobeffectinstance-to-imobeffectinstanceextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IMobEffectInstanceExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IMobEffectInstanceExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IMobEffectInstanceExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeMobEffectInstance"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IMobEffectInstanceExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.model-baker-extension",
+      "description": "Rename type IForgeModelBaker to IModelBakerExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/33",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgemodelbaker-to-imodelbakerextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IModelBakerExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IModelBakerExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IModelBakerExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeModelBaker"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IModelBakerExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.pack-resources-extension",
+      "description": "Rename type IForgePackResources to IPackResourcesExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/24",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgepackresources-to-ipackresourcesextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IPackResourcesExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IPackResourcesExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IPackResourcesExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgePackResources"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IPackResourcesExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.player-extension",
+      "description": "Rename type IForgePlayer to IPlayerExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/8",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgeplayer-to-iplayerextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IPlayerExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IPlayerExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IPlayerExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgePlayer"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IPlayerExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.pose-stack-extension",
+      "description": "Rename type IForgePoseStack to IPoseStackExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/34",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgeposestack-to-iposestackextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IPoseStackExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IPoseStackExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IPoseStackExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgePoseStack"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IPoseStackExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.shearable",
+      "description": "Rename type IForgeShearable to IShearable",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/36",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgeshearable-to-ishearable",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IShearable",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IShearable",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IShearable"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeShearable"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IShearable"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.tag-appender-extension",
+      "description": "Rename type IForgeTagAppender to ITagAppenderExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/21",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgetagappender-to-itagappenderextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target ITagAppenderExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare ITagAppenderExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for ITagAppenderExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeTagAppender"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "ITagAppenderExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.tag-builder-extension",
+      "description": "Rename type IForgeTagBuilder to ITagBuilderExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/20",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgetagbuilder-to-itagbuilderextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target ITagBuilderExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare ITagBuilderExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for ITagBuilderExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeTagBuilder"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "ITagBuilderExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.transformation-extension",
+      "description": "Rename type IForgeTransformation to ITransformationExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/25",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgetransformation-to-itransformationextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target ITransformationExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare ITransformationExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for ITransformationExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeTransformation"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "ITransformationExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.vertex-consumer-extension",
+      "description": "Rename type IForgeVertexConsumer to IVertexConsumerExtension",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/35",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.iforgevertexconsumer-to-ivertexconsumerextension",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target IVertexConsumerExtension",
+        "MISSING_TARGET_SDK": "Target SDK does not declare IVertexConsumerExtension",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for IVertexConsumerExtension"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "IForgeVertexConsumer"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "IVertexConsumerExtension"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.living-incoming-damage-event",
+      "description": "Rename type LivingAttackEvent to LivingIncomingDamageEvent",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/39",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.livingattackevent-to-livingincomingdamageevent",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target LivingIncomingDamageEvent",
+        "MISSING_TARGET_SDK": "Target SDK does not declare LivingIncomingDamageEvent",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for LivingIncomingDamageEvent"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "LivingAttackEvent"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "LivingIncomingDamageEvent"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.living-damage-event",
+      "description": "Rename type LivingHurtEvent to LivingDamageEvent",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/38",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.livinghurtevent-to-livingdamageevent",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target LivingDamageEvent",
+        "MISSING_TARGET_SDK": "Target SDK does not declare LivingDamageEvent",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for LivingDamageEvent"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "LivingHurtEvent"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "LivingDamageEvent"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.deferred-holder",
+      "description": "Rename type RegistryObject to DeferredHolder",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/37",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.registryobject-to-deferredholder",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target DeferredHolder",
+        "MISSING_TARGET_SDK": "Target SDK does not declare DeferredHolder",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for DeferredHolder"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "RegistryObject"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "DeferredHolder"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.render-gui-layer-event",
+      "description": "Rename type RenderGuiOverlayEvent to RenderGuiLayerEvent",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/43",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.renderguioverlayevent-to-renderguilayerevent",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target RenderGuiLayerEvent",
+        "MISSING_TARGET_SDK": "Target SDK does not declare RenderGuiLayerEvent",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for RenderGuiLayerEvent"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "RenderGuiOverlayEvent"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "RenderGuiLayerEvent"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.forge1201neo.living-shield-block-event",
+      "description": "Rename type ShieldBlockEvent to LivingShieldBlockEvent",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/class-renames.json#/mappings/42",
+          "sha256": "f9f1b860e84ba3cfa7b395f250941faec0dcd9fdba5333871e136a3f2ae0adb8"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.type.shieldblockevent-to-livingshieldblockevent",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target LivingShieldBlockEvent",
+        "MISSING_TARGET_SDK": "Target SDK does not declare LivingShieldBlockEvent",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for LivingShieldBlockEvent"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "ShieldBlockEvent"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "LivingShieldBlockEvent"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rewrite new ResourceLocation(ns, path) to ResourceLocation.fromNamespaceAndPath(ns, path)",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/kotlin/com/modporter/core/transforms/ast/AstTransformPass.kt",
+          "sha256": "420dd338af9edb0c2f3b8c4d57a6627042fa5c235a269d33aba8cb52bd6c822d"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "EXACT_OVERLOAD",
+        "PRESERVE_EVALUATION"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.call.resource-location-two-arg-ctor",
+      "kind": "CALL_REWRITE",
+      "priority": 10,
+      "refusalPolicies": {
+        "EVALUATION_ORDER_UNSAFE": "Constructor arguments cannot be preserved safely",
+        "MISSING_TARGET_SDK": "Target NeoForge 1.21.1 ResourceLocation.fromNamespaceAndPath unavailable",
+        "SHADOWED_OWNER": "Local or conflicting type shadows ResourceLocation"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "ResourceLocation.fromNamespaceAndPath($0, $1)",
+      "source": {
+        "member": "<init>",
+        "namespace": "mojang",
+        "owner": "net.minecraft.resources.ResourceLocation",
+        "parameters": [
+          "java.lang.String",
+          "java.lang.String"
+        ]
+      },
+      "target": {
+        "member": "fromNamespaceAndPath",
+        "namespace": "mojang",
+        "owner": "net.minecraft.resources.ResourceLocation",
+        "parameters": [
+          "java.lang.String",
+          "java.lang.String"
+        ]
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rewrite new ResourceLocation(str) to ResourceLocation.parse(str)",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/kotlin/com/modporter/core/transforms/ast/AstTransformPass.kt",
+          "sha256": "420dd338af9edb0c2f3b8c4d57a6627042fa5c235a269d33aba8cb52bd6c822d"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "EXACT_OVERLOAD",
+        "PRESERVE_EVALUATION"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.call.resource-location-one-arg-ctor",
+      "kind": "CALL_REWRITE",
+      "priority": 11,
+      "refusalPolicies": {
+        "EVALUATION_ORDER_UNSAFE": "Constructor argument cannot be preserved safely",
+        "MISSING_TARGET_SDK": "Target NeoForge 1.21.1 ResourceLocation.parse unavailable",
+        "SHADOWED_OWNER": "Local or conflicting type shadows ResourceLocation"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "ResourceLocation.parse($0)",
+      "source": {
+        "member": "<init>",
+        "namespace": "mojang",
+        "owner": "net.minecraft.resources.ResourceLocation",
+        "parameters": [
+          "java.lang.String"
+        ]
+      },
+      "target": {
+        "member": "parse",
+        "namespace": "mojang",
+        "owner": "net.minecraft.resources.ResourceLocation",
+        "parameters": [
+          "java.lang.String"
+        ]
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rewrite @Mod constructor FMLJavaModLoadingContext.get().getModEventBus() to modContainer.getEventBus()",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/kotlin/com/modporter/core/transforms/ast/AstTransformPass.kt",
+          "sha256": "420dd338af9edb0c2f3b8c4d57a6627042fa5c235a269d33aba8cb52bd6c822d"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "LOADER_API",
+        "PRESERVE_EVALUATION"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.call.mod-constructor-eventbus",
+      "kind": "CALL_REWRITE",
+      "priority": 12,
+      "refusalPolicies": {
+        "MISSING_TARGET_SDK": "Target NeoForge 1.21.1 ModContainer.getEventBus() unavailable",
+        "SHADOWED_OWNER": "Local symbol shadows FMLJavaModLoadingContext or ModContainer"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "modContainer.getEventBus()",
+      "source": {
+        "member": "getModEventBus",
+        "namespace": "mojang",
+        "owner": "net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext",
+        "parameters": []
+      },
+      "target": {
+        "member": "getEventBus",
+        "namespace": "mojang",
+        "owner": "net.neoforged.fml.ModContainer",
+        "parameters": []
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Update pack.mcmeta to data pack_format 48 with supported_formats 34..48 for NeoForge 1.21.1",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/kotlin/com/modporter/resources/ResourceMigrator.kt",
+          "sha256": "68ad9d5799148e467fec6e16c8c0de62e185920fa10e405efc61e3b2a4e80b8b"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.resource.pack-mcmeta",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 20,
+      "refusalPolicies": {
+        "MISSING_TARGET_SDK": "Target NeoForge 1.21.1 pack_format 48 and supported_formats 34..48 contract unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "pack_format=48,supported_formats=[34..48]",
+      "source": {
+        "namespace": "forge-resource",
+        "owner": "pack.mcmeta"
+      },
+      "target": {
+        "namespace": "neoforge-resource",
+        "owner": "pack.mcmeta#pack_format-48-supported-34-48"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Relocate and migrate META-INF/mods.toml to META-INF/neoforge.mods.toml for NeoForge 1.21.1",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/resource-renames.json#/renames/21",
+          "sha256": "925fa161e6a89e69bd7f00d37df1fdab00be24484d22ca199d9c45535da24b34"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK",
+        "LOADER_API"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.metadata.mods-toml-to-neoforge-mods-toml",
+      "kind": "METADATA_MAPPING",
+      "priority": 21,
+      "refusalPolicies": {
+        "CONFLICTING_RULE": "Target META-INF/neoforge.mods.toml conflicts with another planned metadata write",
+        "MISSING_TARGET_SDK": "Target NeoForge 1.21.1 neoforge.mods.toml metadata contract unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "relocate-and-transform-neoforge-mods-toml",
+      "source": {
+        "namespace": "forge-metadata",
+        "owner": "META-INF/mods.toml"
+      },
+      "target": {
+        "namespace": "neoforge-metadata",
+        "owner": "META-INF/neoforge.mods.toml"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Singularize Forge 1.20.1 data folder advancements to NeoForge 1.21.1 advancement",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/resource-renames.json#/renames/14",
+          "sha256": "925fa161e6a89e69bd7f00d37df1fdab00be24484d22ca199d9c45535da24b34"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.resource.data-advancements-to-advancement",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 25,
+      "refusalPolicies": {
+        "CONFLICTING_RULE": "Target data directory advancement collides with conflicting content",
+        "MISSING_TARGET_SDK": "Target NeoForge 1.21.1 singular data layout advancement unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "singularize-data-folder:advancements->advancement",
+      "source": {
+        "namespace": "forge-data",
+        "owner": "data/*/advancements"
+      },
+      "target": {
+        "namespace": "neoforge-data",
+        "owner": "data/*/advancement"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Singularize Forge 1.20.1 data folder functions to NeoForge 1.21.1 function",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/resource-renames.json#/renames/20",
+          "sha256": "925fa161e6a89e69bd7f00d37df1fdab00be24484d22ca199d9c45535da24b34"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.resource.data-functions-to-function",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 25,
+      "refusalPolicies": {
+        "CONFLICTING_RULE": "Target data directory function collides with conflicting content",
+        "MISSING_TARGET_SDK": "Target NeoForge 1.21.1 singular data layout function unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "singularize-data-folder:functions->function",
+      "source": {
+        "namespace": "forge-data",
+        "owner": "data/*/functions"
+      },
+      "target": {
+        "namespace": "neoforge-data",
+        "owner": "data/*/function"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Singularize Forge 1.20.1 data folder item_modifiers to NeoForge 1.21.1 item_modifier",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/resource-renames.json#/renames/19",
+          "sha256": "925fa161e6a89e69bd7f00d37df1fdab00be24484d22ca199d9c45535da24b34"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.resource.data-item-modifiers-to-item-modifier",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 25,
+      "refusalPolicies": {
+        "CONFLICTING_RULE": "Target data directory item_modifier collides with conflicting content",
+        "MISSING_TARGET_SDK": "Target NeoForge 1.21.1 singular data layout item_modifier unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "singularize-data-folder:item_modifiers->item_modifier",
+      "source": {
+        "namespace": "forge-data",
+        "owner": "data/*/item_modifiers"
+      },
+      "target": {
+        "namespace": "neoforge-data",
+        "owner": "data/*/item_modifier"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Singularize Forge 1.20.1 data folder loot_tables to NeoForge 1.21.1 loot_table",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/resource-renames.json#/renames/17",
+          "sha256": "925fa161e6a89e69bd7f00d37df1fdab00be24484d22ca199d9c45535da24b34"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.resource.data-loot-tables-to-loot-table",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 25,
+      "refusalPolicies": {
+        "CONFLICTING_RULE": "Target data directory loot_table collides with conflicting content",
+        "MISSING_TARGET_SDK": "Target NeoForge 1.21.1 singular data layout loot_table unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "singularize-data-folder:loot_tables->loot_table",
+      "source": {
+        "namespace": "forge-data",
+        "owner": "data/*/loot_tables"
+      },
+      "target": {
+        "namespace": "neoforge-data",
+        "owner": "data/*/loot_table"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Singularize Forge 1.20.1 data folder predicates to NeoForge 1.21.1 predicate",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/resource-renames.json#/renames/18",
+          "sha256": "925fa161e6a89e69bd7f00d37df1fdab00be24484d22ca199d9c45535da24b34"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.resource.data-predicates-to-predicate",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 25,
+      "refusalPolicies": {
+        "CONFLICTING_RULE": "Target data directory predicate collides with conflicting content",
+        "MISSING_TARGET_SDK": "Target NeoForge 1.21.1 singular data layout predicate unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "singularize-data-folder:predicates->predicate",
+      "source": {
+        "namespace": "forge-data",
+        "owner": "data/*/predicates"
+      },
+      "target": {
+        "namespace": "neoforge-data",
+        "owner": "data/*/predicate"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Singularize Forge 1.20.1 data folder recipes to NeoForge 1.21.1 recipe",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/resource-renames.json#/renames/15",
+          "sha256": "925fa161e6a89e69bd7f00d37df1fdab00be24484d22ca199d9c45535da24b34"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.resource.data-recipes-to-recipe",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 25,
+      "refusalPolicies": {
+        "CONFLICTING_RULE": "Target data directory recipe collides with conflicting content",
+        "MISSING_TARGET_SDK": "Target NeoForge 1.21.1 singular data layout recipe unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "singularize-data-folder:recipes->recipe",
+      "source": {
+        "namespace": "forge-data",
+        "owner": "data/*/recipes"
+      },
+      "target": {
+        "namespace": "neoforge-data",
+        "owner": "data/*/recipe"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Singularize Forge 1.20.1 data folder structures to NeoForge 1.21.1 structure",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/resource-renames.json#/renames/16",
+          "sha256": "925fa161e6a89e69bd7f00d37df1fdab00be24484d22ca199d9c45535da24b34"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.resource.data-structures-to-structure",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 25,
+      "refusalPolicies": {
+        "CONFLICTING_RULE": "Target data directory structure collides with conflicting content",
+        "MISSING_TARGET_SDK": "Target NeoForge 1.21.1 singular data layout structure unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "singularize-data-folder:structures->structure",
+      "source": {
+        "namespace": "forge-data",
+        "owner": "data/*/structures"
+      },
+      "target": {
+        "namespace": "neoforge-data",
+        "owner": "data/*/structure"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Singularize Forge 1.20.1 data folder tags/banner_patterns to NeoForge 1.21.1 tags/banner_pattern",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/resource-renames.json#/renames/11",
+          "sha256": "925fa161e6a89e69bd7f00d37df1fdab00be24484d22ca199d9c45535da24b34"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.resource.data-tags-banner-patterns-to-tags-banner-pattern",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 25,
+      "refusalPolicies": {
+        "CONFLICTING_RULE": "Target data directory tags/banner_pattern collides with conflicting content",
+        "MISSING_TARGET_SDK": "Target NeoForge 1.21.1 singular data layout tags/banner_pattern unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "singularize-data-folder:tags/banner_patterns->tags/banner_pattern",
+      "source": {
+        "namespace": "forge-data",
+        "owner": "data/*/tags/banner_patterns"
+      },
+      "target": {
+        "namespace": "neoforge-data",
+        "owner": "data/*/tags/banner_pattern"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Singularize Forge 1.20.1 data folder tags/blocks to NeoForge 1.21.1 tags/block",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/resource-renames.json#/renames/0",
+          "sha256": "925fa161e6a89e69bd7f00d37df1fdab00be24484d22ca199d9c45535da24b34"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.resource.data-tags-blocks-to-tags-block",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 25,
+      "refusalPolicies": {
+        "CONFLICTING_RULE": "Target data directory tags/block collides with conflicting content",
+        "MISSING_TARGET_SDK": "Target NeoForge 1.21.1 singular data layout tags/block unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "singularize-data-folder:tags/blocks->tags/block",
+      "source": {
+        "namespace": "forge-data",
+        "owner": "data/*/tags/blocks"
+      },
+      "target": {
+        "namespace": "neoforge-data",
+        "owner": "data/*/tags/block"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Singularize Forge 1.20.1 data folder tags/cat_variants to NeoForge 1.21.1 tags/cat_variant",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/resource-renames.json#/renames/12",
+          "sha256": "925fa161e6a89e69bd7f00d37df1fdab00be24484d22ca199d9c45535da24b34"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.resource.data-tags-cat-variants-to-tags-cat-variant",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 25,
+      "refusalPolicies": {
+        "CONFLICTING_RULE": "Target data directory tags/cat_variant collides with conflicting content",
+        "MISSING_TARGET_SDK": "Target NeoForge 1.21.1 singular data layout tags/cat_variant unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "singularize-data-folder:tags/cat_variants->tags/cat_variant",
+      "source": {
+        "namespace": "forge-data",
+        "owner": "data/*/tags/cat_variants"
+      },
+      "target": {
+        "namespace": "neoforge-data",
+        "owner": "data/*/tags/cat_variant"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Singularize Forge 1.20.1 data folder tags/damage_types to NeoForge 1.21.1 tags/damage_type",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/resource-renames.json#/renames/5",
+          "sha256": "925fa161e6a89e69bd7f00d37df1fdab00be24484d22ca199d9c45535da24b34"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.resource.data-tags-damage-types-to-tags-damage-type",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 25,
+      "refusalPolicies": {
+        "CONFLICTING_RULE": "Target data directory tags/damage_type collides with conflicting content",
+        "MISSING_TARGET_SDK": "Target NeoForge 1.21.1 singular data layout tags/damage_type unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "singularize-data-folder:tags/damage_types->tags/damage_type",
+      "source": {
+        "namespace": "forge-data",
+        "owner": "data/*/tags/damage_types"
+      },
+      "target": {
+        "namespace": "neoforge-data",
+        "owner": "data/*/tags/damage_type"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Singularize Forge 1.20.1 data folder tags/entity_types to NeoForge 1.21.1 tags/entity_type",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/resource-renames.json#/renames/2",
+          "sha256": "925fa161e6a89e69bd7f00d37df1fdab00be24484d22ca199d9c45535da24b34"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.resource.data-tags-entity-types-to-tags-entity-type",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 25,
+      "refusalPolicies": {
+        "CONFLICTING_RULE": "Target data directory tags/entity_type collides with conflicting content",
+        "MISSING_TARGET_SDK": "Target NeoForge 1.21.1 singular data layout tags/entity_type unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "singularize-data-folder:tags/entity_types->tags/entity_type",
+      "source": {
+        "namespace": "forge-data",
+        "owner": "data/*/tags/entity_types"
+      },
+      "target": {
+        "namespace": "neoforge-data",
+        "owner": "data/*/tags/entity_type"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Singularize Forge 1.20.1 data folder tags/fluids to NeoForge 1.21.1 tags/fluid",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/resource-renames.json#/renames/3",
+          "sha256": "925fa161e6a89e69bd7f00d37df1fdab00be24484d22ca199d9c45535da24b34"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.resource.data-tags-fluids-to-tags-fluid",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 25,
+      "refusalPolicies": {
+        "CONFLICTING_RULE": "Target data directory tags/fluid collides with conflicting content",
+        "MISSING_TARGET_SDK": "Target NeoForge 1.21.1 singular data layout tags/fluid unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "singularize-data-folder:tags/fluids->tags/fluid",
+      "source": {
+        "namespace": "forge-data",
+        "owner": "data/*/tags/fluids"
+      },
+      "target": {
+        "namespace": "neoforge-data",
+        "owner": "data/*/tags/fluid"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Singularize Forge 1.20.1 data folder tags/functions to NeoForge 1.21.1 tags/function",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/resource-renames.json#/renames/13",
+          "sha256": "925fa161e6a89e69bd7f00d37df1fdab00be24484d22ca199d9c45535da24b34"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.resource.data-tags-functions-to-tags-function",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 25,
+      "refusalPolicies": {
+        "CONFLICTING_RULE": "Target data directory tags/function collides with conflicting content",
+        "MISSING_TARGET_SDK": "Target NeoForge 1.21.1 singular data layout tags/function unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "singularize-data-folder:tags/functions->tags/function",
+      "source": {
+        "namespace": "forge-data",
+        "owner": "data/*/tags/functions"
+      },
+      "target": {
+        "namespace": "neoforge-data",
+        "owner": "data/*/tags/function"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Singularize Forge 1.20.1 data folder tags/game_events to NeoForge 1.21.1 tags/game_event",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/resource-renames.json#/renames/4",
+          "sha256": "925fa161e6a89e69bd7f00d37df1fdab00be24484d22ca199d9c45535da24b34"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.resource.data-tags-game-events-to-tags-game-event",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 25,
+      "refusalPolicies": {
+        "CONFLICTING_RULE": "Target data directory tags/game_event collides with conflicting content",
+        "MISSING_TARGET_SDK": "Target NeoForge 1.21.1 singular data layout tags/game_event unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "singularize-data-folder:tags/game_events->tags/game_event",
+      "source": {
+        "namespace": "forge-data",
+        "owner": "data/*/tags/game_events"
+      },
+      "target": {
+        "namespace": "neoforge-data",
+        "owner": "data/*/tags/game_event"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Singularize Forge 1.20.1 data folder tags/items to NeoForge 1.21.1 tags/item",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/resource-renames.json#/renames/1",
+          "sha256": "925fa161e6a89e69bd7f00d37df1fdab00be24484d22ca199d9c45535da24b34"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.resource.data-tags-items-to-tags-item",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 25,
+      "refusalPolicies": {
+        "CONFLICTING_RULE": "Target data directory tags/item collides with conflicting content",
+        "MISSING_TARGET_SDK": "Target NeoForge 1.21.1 singular data layout tags/item unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "singularize-data-folder:tags/items->tags/item",
+      "source": {
+        "namespace": "forge-data",
+        "owner": "data/*/tags/items"
+      },
+      "target": {
+        "namespace": "neoforge-data",
+        "owner": "data/*/tags/item"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Singularize Forge 1.20.1 data folder tags/painting_variants to NeoForge 1.21.1 tags/painting_variant",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/resource-renames.json#/renames/10",
+          "sha256": "925fa161e6a89e69bd7f00d37df1fdab00be24484d22ca199d9c45535da24b34"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.resource.data-tags-painting-variants-to-tags-painting-variant",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 25,
+      "refusalPolicies": {
+        "CONFLICTING_RULE": "Target data directory tags/painting_variant collides with conflicting content",
+        "MISSING_TARGET_SDK": "Target NeoForge 1.21.1 singular data layout tags/painting_variant unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "singularize-data-folder:tags/painting_variants->tags/painting_variant",
+      "source": {
+        "namespace": "forge-data",
+        "owner": "data/*/tags/painting_variants"
+      },
+      "target": {
+        "namespace": "neoforge-data",
+        "owner": "data/*/tags/painting_variant"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Singularize Forge 1.20.1 data folder tags/worldgen/biomes to NeoForge 1.21.1 tags/worldgen/biome",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/resource-renames.json#/renames/6",
+          "sha256": "925fa161e6a89e69bd7f00d37df1fdab00be24484d22ca199d9c45535da24b34"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.resource.data-tags-worldgen-biomes-to-tags-worldgen-biome",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 25,
+      "refusalPolicies": {
+        "CONFLICTING_RULE": "Target data directory tags/worldgen/biome collides with conflicting content",
+        "MISSING_TARGET_SDK": "Target NeoForge 1.21.1 singular data layout tags/worldgen/biome unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "singularize-data-folder:tags/worldgen/biomes->tags/worldgen/biome",
+      "source": {
+        "namespace": "forge-data",
+        "owner": "data/*/tags/worldgen/biomes"
+      },
+      "target": {
+        "namespace": "neoforge-data",
+        "owner": "data/*/tags/worldgen/biome"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Singularize Forge 1.20.1 data folder tags/worldgen/flat_level_generator_presets to NeoForge 1.21.1 tags/worldgen/flat_level_generator_preset",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/resource-renames.json#/renames/7",
+          "sha256": "925fa161e6a89e69bd7f00d37df1fdab00be24484d22ca199d9c45535da24b34"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.resource.data-tags-worldgen-flat-level-generator-presets-to-tags-worldgen-flat-level-generator-preset",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 25,
+      "refusalPolicies": {
+        "CONFLICTING_RULE": "Target data directory tags/worldgen/flat_level_generator_preset collides with conflicting content",
+        "MISSING_TARGET_SDK": "Target NeoForge 1.21.1 singular data layout tags/worldgen/flat_level_generator_preset unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "singularize-data-folder:tags/worldgen/flat_level_generator_presets->tags/worldgen/flat_level_generator_preset",
+      "source": {
+        "namespace": "forge-data",
+        "owner": "data/*/tags/worldgen/flat_level_generator_presets"
+      },
+      "target": {
+        "namespace": "neoforge-data",
+        "owner": "data/*/tags/worldgen/flat_level_generator_preset"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Singularize Forge 1.20.1 data folder tags/worldgen/structures to NeoForge 1.21.1 tags/worldgen/structure",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/resource-renames.json#/renames/8",
+          "sha256": "925fa161e6a89e69bd7f00d37df1fdab00be24484d22ca199d9c45535da24b34"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.resource.data-tags-worldgen-structures-to-tags-worldgen-structure",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 25,
+      "refusalPolicies": {
+        "CONFLICTING_RULE": "Target data directory tags/worldgen/structure collides with conflicting content",
+        "MISSING_TARGET_SDK": "Target NeoForge 1.21.1 singular data layout tags/worldgen/structure unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "singularize-data-folder:tags/worldgen/structures->tags/worldgen/structure",
+      "source": {
+        "namespace": "forge-data",
+        "owner": "data/*/tags/worldgen/structures"
+      },
+      "target": {
+        "namespace": "neoforge-data",
+        "owner": "data/*/tags/worldgen/structure"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Singularize Forge 1.20.1 data folder tags/worldgen/world_presets to NeoForge 1.21.1 tags/worldgen/world_preset",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/resource-renames.json#/renames/9",
+          "sha256": "925fa161e6a89e69bd7f00d37df1fdab00be24484d22ca199d9c45535da24b34"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "forge-1.20.1-to-neoforge-1.21.1.resource.data-tags-worldgen-world-presets-to-tags-worldgen-world-preset",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 25,
+      "refusalPolicies": {
+        "CONFLICTING_RULE": "Target data directory tags/worldgen/world_preset collides with conflicting content",
+        "MISSING_TARGET_SDK": "Target NeoForge 1.21.1 singular data layout tags/worldgen/world_preset unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "singularize-data-folder:tags/worldgen/world_presets->tags/worldgen/world_preset",
+      "source": {
+        "namespace": "forge-data",
+        "owner": "data/*/tags/worldgen/world_presets"
+      },
+      "target": {
+        "namespace": "neoforge-data",
+        "owner": "data/*/tags/worldgen/world_preset"
+      }
+    }
+  ],
+  "schema": "modporter.unified-rules.v2",
+  "schemaVersion": 2,
+  "to": "neoforge@1.21.1"
+}
