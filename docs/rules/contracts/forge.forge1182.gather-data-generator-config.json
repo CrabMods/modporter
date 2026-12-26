@@ -1,0 +1,20 @@
+{
+  "id": "forge.forge1182.gather-data-generator-config",
+  "route": "forge-1.18.2-to-forge-1.19.2",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraftforge.forge.event.lifecycle.GatherDataEvent$DataGeneratorConfig",
+  "to": "net.minecraftforge.data.event.GatherDataEvent$DataGeneratorConfig",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "loader-api",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

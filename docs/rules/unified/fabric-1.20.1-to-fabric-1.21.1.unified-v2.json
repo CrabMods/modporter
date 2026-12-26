@@ -1,0 +1,630 @@
+{
+  "from": "fabric@1.20.1",
+  "id": "fabric-1.20.1-to-fabric-1.21.1.unified-v2",
+  "packId": "fabric1201-fabric1211",
+  "routeId": "fabric-1.20.1-to-fabric-1.21.1",
+  "rules": [
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric Yarn 1.20.1 type net.minecraft.client.item.TooltipContext to Fabric Yarn 1.21.1 net.minecraft.item.tooltip.TooltipType",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
+          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.type.net-minecraft-client-item-tooltipcontext-to-net-minecraft-item-tooltip-tooltiptype",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target net.minecraft.item.tooltip.TooltipType",
+        "MISSING_TARGET_SDK": "Target Fabric 1.21.1 Yarn SDK does not declare net.minecraft.item.tooltip.TooltipType",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows Yarn 1.20.1 type net.minecraft.client.item.TooltipContext"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.client.item.TooltipContext"
+      },
+      "target": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.item.tooltip.TooltipType"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric Yarn 1.20.1 type net.minecraft.client.item.TooltipData to Fabric Yarn 1.21.1 net.minecraft.item.tooltip.TooltipData",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
+          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.type.net-minecraft-client-item-tooltipdata-to-net-minecraft-item-tooltip-tooltipdata",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target net.minecraft.item.tooltip.TooltipData",
+        "MISSING_TARGET_SDK": "Target Fabric 1.21.1 Yarn SDK does not declare net.minecraft.item.tooltip.TooltipData",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows Yarn 1.20.1 type net.minecraft.client.item.TooltipData"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.client.item.TooltipData"
+      },
+      "target": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.item.tooltip.TooltipData"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename Fabric Yarn 1.20.1 type net.minecraft.item.FoodComponent to Fabric Yarn 1.21.1 net.minecraft.component.type.FoodComponent",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
+          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.type.net-minecraft-item-foodcomponent-to-net-minecraft-component-type-foodcomponent",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target net.minecraft.component.type.FoodComponent",
+        "MISSING_TARGET_SDK": "Target Fabric 1.21.1 Yarn SDK does not declare net.minecraft.component.type.FoodComponent",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows Yarn 1.20.1 type net.minecraft.item.FoodComponent"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.item.FoodComponent"
+      },
+      "target": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.component.type.FoodComponent"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename FoodComponent.getHunger() to FoodComponent.nutrition()",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
+          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "EXACT_OVERLOAD"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.member.food-component-gethunger-to-nutrition",
+      "kind": "MEMBER_RENAME",
+      "priority": 5,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source methods map to net.minecraft.component.type.FoodComponent#nutrition()",
+        "MISSING_TARGET_SDK": "Target Fabric 1.21.1 SDK missing net.minecraft.component.type.FoodComponent#nutrition()",
+        "SHADOWED_OWNER": "Receiver is not proven to be net.minecraft.item.FoodComponent"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "member": "getHunger",
+        "namespace": "yarn",
+        "owner": "net.minecraft.item.FoodComponent",
+        "parameters": []
+      },
+      "target": {
+        "member": "nutrition",
+        "namespace": "yarn",
+        "owner": "net.minecraft.component.type.FoodComponent",
+        "parameters": []
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename FoodComponent.getStatusEffects() to FoodComponent.effects()",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
+          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "EXACT_OVERLOAD"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.member.food-component-getstatuseffects-to-effects",
+      "kind": "MEMBER_RENAME",
+      "priority": 5,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source methods map to net.minecraft.component.type.FoodComponent#effects()",
+        "MISSING_TARGET_SDK": "Target Fabric 1.21.1 SDK missing net.minecraft.component.type.FoodComponent#effects()",
+        "SHADOWED_OWNER": "Receiver is not proven to be net.minecraft.item.FoodComponent"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "member": "getStatusEffects",
+        "namespace": "yarn",
+        "owner": "net.minecraft.item.FoodComponent",
+        "parameters": []
+      },
+      "target": {
+        "member": "effects",
+        "namespace": "yarn",
+        "owner": "net.minecraft.component.type.FoodComponent",
+        "parameters": []
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename FoodComponent.isAlwaysEdible() to FoodComponent.canAlwaysEat()",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
+          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "EXACT_OVERLOAD"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.member.food-component-isalwaysedible-to-canalwayseat",
+      "kind": "MEMBER_RENAME",
+      "priority": 5,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source methods map to net.minecraft.component.type.FoodComponent#canAlwaysEat()",
+        "MISSING_TARGET_SDK": "Target Fabric 1.21.1 SDK missing net.minecraft.component.type.FoodComponent#canAlwaysEat()",
+        "SHADOWED_OWNER": "Receiver is not proven to be net.minecraft.item.FoodComponent"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "member": "isAlwaysEdible",
+        "namespace": "yarn",
+        "owner": "net.minecraft.item.FoodComponent",
+        "parameters": []
+      },
+      "target": {
+        "member": "canAlwaysEat",
+        "namespace": "yarn",
+        "owner": "net.minecraft.component.type.FoodComponent",
+        "parameters": []
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Replace two-argument new Identifier(ns, path) with Identifier.of(ns, path)",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
+          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "PRESERVE_EVALUATION"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.call.identifier-two-arg-ctor",
+      "kind": "CALL_REWRITE",
+      "priority": 10,
+      "refusalPolicies": {
+        "EVALUATION_ORDER_UNSAFE": "Non-trivial receiver or argument side effects cannot be safely preserved",
+        "MISSING_TARGET_SDK": "Target Fabric 1.21.1 SDK missing net.minecraft.util.Identifier#of",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows net.minecraft.util.Identifier"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "Identifier.of($0, $1)",
+      "source": {
+        "member": "<init>",
+        "namespace": "yarn",
+        "owner": "net.minecraft.util.Identifier",
+        "parameters": [
+          "java.lang.String",
+          "java.lang.String"
+        ]
+      },
+      "target": {
+        "member": "of",
+        "namespace": "yarn",
+        "owner": "net.minecraft.util.Identifier",
+        "parameters": [
+          "java.lang.String",
+          "java.lang.String"
+        ]
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Replace one-argument new Identifier(id) with Identifier.ofVanilla(path) or Identifier.of(id)",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
+          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "PRESERVE_EVALUATION"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.call.identifier-one-arg-ctor",
+      "kind": "CALL_REWRITE",
+      "priority": 11,
+      "refusalPolicies": {
+        "EVALUATION_ORDER_UNSAFE": "Non-trivial receiver or argument side effects cannot be safely preserved",
+        "MISSING_TARGET_SDK": "Target Fabric 1.21.1 SDK missing net.minecraft.util.Identifier#of",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows net.minecraft.util.Identifier"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "Identifier.of($0) | Identifier.ofVanilla($0)",
+      "source": {
+        "member": "<init>",
+        "namespace": "yarn",
+        "owner": "net.minecraft.util.Identifier",
+        "parameters": [
+          "java.lang.String"
+        ]
+      },
+      "target": {
+        "member": "of",
+        "namespace": "yarn",
+        "owner": "net.minecraft.util.Identifier",
+        "parameters": [
+          "java.lang.String"
+        ]
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Replace TextContent.EMPTY with PlainTextContent.EMPTY",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
+          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "PRESERVE_EVALUATION"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.call.text-content-empty",
+      "kind": "CALL_REWRITE",
+      "priority": 12,
+      "refusalPolicies": {
+        "EVALUATION_ORDER_UNSAFE": "Non-trivial receiver or argument side effects cannot be safely preserved",
+        "MISSING_TARGET_SDK": "Target Fabric 1.21.1 SDK missing net.minecraft.text.PlainTextContent#EMPTY",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows net.minecraft.text.TextContent"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "PlainTextContent.EMPTY",
+      "source": {
+        "member": "EMPTY",
+        "namespace": "yarn",
+        "owner": "net.minecraft.text.TextContent"
+      },
+      "target": {
+        "member": "EMPTY",
+        "namespace": "yarn",
+        "owner": "net.minecraft.text.PlainTextContent"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Convert FoodComponent.getSaturationModifier() to exact inverse of 1.21.1 saturation() for simple receivers",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
+          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "PRESERVE_EVALUATION"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.call.food-component-saturation-modifier",
+      "kind": "CALL_REWRITE",
+      "priority": 13,
+      "refusalPolicies": {
+        "EVALUATION_ORDER_UNSAFE": "Non-trivial receiver or argument side effects cannot be safely preserved",
+        "MISSING_TARGET_SDK": "Target Fabric 1.21.1 SDK missing net.minecraft.component.type.FoodComponent#saturation",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows net.minecraft.item.FoodComponent"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "($recv.nutrition() == 0 ? 0f : $recv.saturation() / ($recv.nutrition() * 2.0f))",
+      "source": {
+        "member": "getSaturationModifier",
+        "namespace": "yarn",
+        "owner": "net.minecraft.item.FoodComponent",
+        "parameters": []
+      },
+      "target": {
+        "member": "saturation",
+        "namespace": "yarn",
+        "owner": "net.minecraft.component.type.FoodComponent",
+        "parameters": []
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Replace stack.getItem().isFood() with stack.contains(DataComponentTypes.FOOD)",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
+          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "PRESERVE_EVALUATION"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.call.itemstack-is-food",
+      "kind": "CALL_REWRITE",
+      "priority": 14,
+      "refusalPolicies": {
+        "EVALUATION_ORDER_UNSAFE": "Non-trivial receiver or argument side effects cannot be safely preserved",
+        "MISSING_TARGET_SDK": "Target Fabric 1.21.1 SDK missing net.minecraft.item.ItemStack#contains",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows net.minecraft.item.Item"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "$stack.contains(DataComponentTypes.FOOD)",
+      "source": {
+        "member": "isFood",
+        "namespace": "yarn",
+        "owner": "net.minecraft.item.Item",
+        "parameters": []
+      },
+      "target": {
+        "member": "contains",
+        "namespace": "yarn",
+        "owner": "net.minecraft.item.ItemStack",
+        "parameters": [
+          "net.minecraft.component.ComponentType"
+        ]
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Replace stack.getItem().getFoodComponent() with stack.get(DataComponentTypes.FOOD)",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
+          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "PRESERVE_EVALUATION"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.call.itemstack-get-food-component",
+      "kind": "CALL_REWRITE",
+      "priority": 15,
+      "refusalPolicies": {
+        "EVALUATION_ORDER_UNSAFE": "Non-trivial receiver or argument side effects cannot be safely preserved",
+        "MISSING_TARGET_SDK": "Target Fabric 1.21.1 SDK missing net.minecraft.item.ItemStack#get",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows net.minecraft.item.Item"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "$stack.get(DataComponentTypes.FOOD)",
+      "source": {
+        "member": "getFoodComponent",
+        "namespace": "yarn",
+        "owner": "net.minecraft.item.Item",
+        "parameters": []
+      },
+      "target": {
+        "member": "get",
+        "namespace": "yarn",
+        "owner": "net.minecraft.item.ItemStack",
+        "parameters": [
+          "net.minecraft.component.ComponentType"
+        ]
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Replace mc.options.debugEnabled with mc.getDebugHud().shouldShowDebugHud()",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
+          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "PRESERVE_EVALUATION"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.call.debug-hud-enabled",
+      "kind": "CALL_REWRITE",
+      "priority": 16,
+      "refusalPolicies": {
+        "EVALUATION_ORDER_UNSAFE": "Non-trivial receiver or argument side effects cannot be safely preserved",
+        "MISSING_TARGET_SDK": "Target Fabric 1.21.1 SDK missing net.minecraft.client.gui.hud.DebugHud#shouldShowDebugHud",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows net.minecraft.client.option.GameOptions"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "$mc.getDebugHud().shouldShowDebugHud()",
+      "source": {
+        "member": "debugEnabled",
+        "namespace": "yarn",
+        "owner": "net.minecraft.client.option.GameOptions"
+      },
+      "target": {
+        "member": "shouldShowDebugHud",
+        "namespace": "yarn",
+        "owner": "net.minecraft.client.gui.hud.DebugHud",
+        "parameters": []
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Dereference RegistryEntry<StatusEffect> via .value() before calling getCategory()",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
+          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "PRESERVE_EVALUATION"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.call.status-effect-registry-entry-category",
+      "kind": "CALL_REWRITE",
+      "priority": 17,
+      "refusalPolicies": {
+        "EVALUATION_ORDER_UNSAFE": "Non-trivial receiver or argument side effects cannot be safely preserved",
+        "MISSING_TARGET_SDK": "Target Fabric 1.21.1 SDK missing net.minecraft.registry.entry.RegistryEntry#value",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows net.minecraft.entity.effect.StatusEffectInstance"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "$inst.getEffectType().value().getCategory()",
+      "source": {
+        "member": "getEffectType",
+        "namespace": "yarn",
+        "owner": "net.minecraft.entity.effect.StatusEffectInstance",
+        "parameters": []
+      },
+      "target": {
+        "member": "value",
+        "namespace": "yarn",
+        "owner": "net.minecraft.registry.entry.RegistryEntry",
+        "parameters": []
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Update fabric.mod.json fabricloader range and generated entrypoints for Fabric 1.21.1",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201ResourceAndValidationPass.kt",
+          "sha256": "cd67d89220df32abefca7845f9f0b511645540c41b79e18d180f65c0741cac4d"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK",
+        "LOADER_API"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.metadata.fabric-mod-json",
+      "kind": "METADATA_MAPPING",
+      "priority": 30,
+      "refusalPolicies": {
+        "MISSING_TARGET_SDK": "Target Fabric Loader 1.21.1 version contract unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "update-fabricloader-and-entrypoints",
+      "source": {
+        "namespace": "fabric-metadata",
+        "owner": "fabric.mod.json"
+      },
+      "target": {
+        "namespace": "fabric-metadata",
+        "owner": "fabric.mod.json#loader-0.18.4"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Upgrade Fabric mixin configuration compatibilityLevel to JAVA_21 for Fabric 1.21.1",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201ResourceAndValidationPass.kt",
+          "sha256": "cd67d89220df32abefca7845f9f0b511645540c41b79e18d180f65c0741cac4d"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK",
+        "LOADER_API"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.metadata.mixin-compat-level-java21",
+      "kind": "METADATA_MAPPING",
+      "priority": 31,
+      "refusalPolicies": {
+        "CONFLICTING_RULE": "Generated client mixin could not attach to a required mixin config",
+        "MISSING_TARGET_SDK": "Target Fabric 1.21.1 JAVA_21 mixin contract unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "compatibilityLevel=JAVA_21",
+      "source": {
+        "namespace": "fabric-mixin",
+        "owner": "*.mixins.json#JAVA_17"
+      },
+      "target": {
+        "namespace": "fabric-mixin",
+        "owner": "*.mixins.json#JAVA_21"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Update pack.mcmeta pack_format for Fabric 1.21.1 (resource 34, data 48, mixed 48 [34..48])",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201ResourceAndValidationPass.kt",
+          "sha256": "cd67d89220df32abefca7845f9f0b511645540c41b79e18d180f65c0741cac4d"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.resource.pack-mcmeta",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 32,
+      "refusalPolicies": {
+        "MISSING_TARGET_SDK": "Target Fabric 1.21.1 pack_format 34/48 contract unavailable",
+        "NON_LOSSLESS_FEATURE": "Pack overlays or malformed pack.mcmeta refuse closed"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "pack_format=34|48,supported_formats=[34..48]",
+      "source": {
+        "namespace": "fabric-resource",
+        "owner": "pack.mcmeta"
+      },
+      "target": {
+        "namespace": "fabric-resource",
+        "owner": "pack.mcmeta#pack_format-34-48"
+      }
+    }
+  ],
+  "schema": "modporter.unified-rules.v2",
+  "schemaVersion": 2,
+  "to": "fabric@1.21.1"
+}

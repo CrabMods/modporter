@@ -23,11 +23,42 @@ MULTIHOP_MINECRAFT_STEPS = (
 STEP_BY_VERSION = {version: idx for idx, step in enumerate(MULTIHOP_MINECRAFT_STEPS) for version in step}
 
 RECEIPT_SCHEMA = "modporter.multihop-receipt.v1"
+BUNDLE_SCHEMA = "modporter.multihop-bundle.v1"
+PLAN_SCHEMA = "modporter.multihop-plan.v1"
+PLAN_SCHEMA_PATH = ROOT / "docs" / "schemas" / "multihop-plan.v1.schema.json"
 SHA256_RX = re.compile(r"^[a-f0-9]{64}$")
 ZERO_SHA256 = "0" * 64
 COORD_RX = re.compile(r"^(forge|neoforge|fabric)@([0-9][A-Za-z0-9.+_-]*)$")
 PROJECT_COPY_GENERATED_DIRS = frozenset({
     ".git", ".gradle", "build", "out", "run", "run-client", "run-server", "runs"
+})
+VALID_LOADERS = frozenset({"forge", "neoforge", "fabric"})
+VALID_ROUTE_TO_COMPONENT_STATUS = {
+    "AVAILABLE": "STABLE",
+    "EXPERIMENTAL": "EXPERIMENTAL",
+    "PLANNED": "PLANNED",
+}
+VALID_SDK_STATUSES = frozenset({"NOT_REQUIRED", "VERIFIED", "MISSING", "INVALID", "UNEXPECTED"})
+VALID_ADJACENCY_KINDS = frozenset({
+    "ADJACENT_VERSION_STEP",
+    "SAME_VERSION_CROSS_LOADER",
+    "NON_ADJACENT_REFUSED",
+})
+VALID_REFUSAL_CODES = frozenset({
+    "IDENTICAL_ENDPOINTS",
+    "SINGLE_HOP_ONLY",
+    "NO_REGISTERED_PATH",
+    "UNREGISTERED_EDGE",
+    "DISCONTIGUOUS_CHAIN",
+    "VERSION_SKIP_REJECTED",
+    "CYCLE_DETECTED",
+    "PLANNED_EDGE_DISABLED",
+    "EXPERIMENTAL_FLAG_REQUIRED",
+    "MISSING_SDK_LOCK_MAP",
+    "MISSING_SDK_LOCK_ENTRY",
+    "INVALID_SDK_LOCK",
+    "UNEXPECTED_SDK_LOCK",
+    "SOURCE_INSPECTION_CONFLICT",
 })
 
 
@@ -209,11 +240,194 @@ def compute_hop_provenance_sha256(
     return fingerprint(payload)
 
 
+def compute_chain_merkle_root_sha256(
+    source_inventory_sha256: str,
+    hop_provenance_sha256s: list[str],
+) -> str:
+    """Domain-separated deterministic SHA-256 Merkle root matching MultiHopComposer.computeChainMerkleRootSha256."""
+    import hashlib
+
+    valid_source = _validate_sha256(source_inventory_sha256, "sourceInventorySha256")
+    _require(
+        len(hop_provenance_sha256s) >= 2,
+        f"Merkle root requires at least 2 hop provenance digests, found {len(hop_provenance_sha256s)}",
+    )
+    valid_leaves = [valid_source] + [
+        _validate_sha256(digest, f"hop[{idx}].hopProvenanceSha256")
+        for idx, digest in enumerate(hop_provenance_sha256s, start=1)
+    ]
+    level = [hashlib.sha256(f"leaf:{leaf}".encode("utf-8")).hexdigest() for leaf in valid_leaves]
+    while len(level) > 1:
+        nxt: list[str] = []
+        for idx in range(0, len(level), 2):
+            left = level[idx]
+            right = level[idx + 1] if idx + 1 < len(level) else level[idx]
+            nxt.append(hashlib.sha256(f"node:{left}:{right}".encode("utf-8")).hexdigest())
+        level = nxt
+    return level[0]
+
+
+def compute_bundle_digest_sha256(bundle: dict) -> str:
+    """Canonical SHA-256 digest of a modporter.multihop-bundle.v1 manifest matching Kotlin bit-for-bit."""
+    payload = {k: v for k, v in bundle.items() if k != "bundleDigestSha256"}
+    return fingerprint(payload)
+
+
+def validate_explain_plan_json(raw_or_doc: str | dict) -> dict:
+    """Validate a modporter.multihop-plan.v1 JSON document against docs/schemas/multihop-plan.v1.schema.json."""
+    if isinstance(raw_or_doc, str):
+        try:
+            doc = json.loads(raw_or_doc)
+        except Exception as exc:
+            raise ValueError(f"Malformed multi-hop plan JSON: {exc}") from exc
+    else:
+        doc = raw_or_doc
+    _require(isinstance(doc, dict), "Multi-hop plan JSON root must be an object")
+
+    schema_doc = json.loads(PLAN_SCHEMA_PATH.read_text(encoding="utf-8"))
+    root_required = set(schema_doc["required"])
+    hop_required = set(schema_doc["$defs"]["planHop"]["required"])
+    adj_required = set(schema_doc["$defs"]["adjacencyProof"]["required"])
+    trans_required = set(schema_doc["$defs"]["transitionSummary"]["required"])
+    refusal_required = set(schema_doc["$defs"]["planRefusal"]["required"])
+
+    _require(
+        set(doc.keys()) == root_required,
+        f"Multi-hop plan JSON root keys violate schema "
+        f"(missing={sorted(root_required - set(doc.keys()))}, extra={sorted(set(doc.keys()) - root_required)})",
+    )
+    _require(doc["schema"] == PLAN_SCHEMA, f"Multi-hop plan schema must be {PLAN_SCHEMA!r}")
+    _require(type(doc["dryRun"]) is bool and doc["dryRun"] is True, "Multi-hop plan dryRun must be boolean true")
+    _require(type(doc["executable"]) is bool, "Multi-hop plan executable must be boolean")
+    _require(type(doc["allowExperimental"]) is bool, "Multi-hop plan allowExperimental must be boolean")
+    for nullable_str in ("requestedFrom", "requestedTo", "resolvedFrom", "resolvedTo", "sourceDir"):
+        val = doc[nullable_str]
+        _require(val is None or isinstance(val, str), f"Multi-hop plan {nullable_str} must be string or null")
+    req_edges = doc["requestedEdges"]
+    _require(
+        req_edges is None or (isinstance(req_edges, list) and all(isinstance(e, str) and bool(e) for e in req_edges)),
+        "Multi-hop plan requestedEdges must be null or list of non-empty strings",
+    )
+    _require(
+        isinstance(doc["sourceEvidence"], list) and all(isinstance(e, str) for e in doc["sourceEvidence"]),
+        "Multi-hop plan sourceEvidence must be list of strings",
+    )
+    _require(
+        isinstance(doc["requiredSdkLockKeys"], list)
+        and all(isinstance(k, str) and bool(k) for k in doc["requiredSdkLockKeys"]),
+        "Multi-hop plan requiredSdkLockKeys must be list of non-empty strings",
+    )
+
+    hops = doc["hops"]
+    _require(isinstance(hops, list), "Multi-hop plan hops must be a list")
+    refusals = doc["refusals"]
+    _require(isinstance(refusals, list), "Multi-hop plan refusals must be a list")
+    expected_exec = len(refusals) == 0 and len(hops) >= 2
+    _require(
+        doc["executable"] is expected_exec,
+        f"Multi-hop plan executable={doc['executable']} disagrees with refusals={len(refusals)}, hops={len(hops)}",
+    )
+
+    for list_key in ("loaderTransitions", "mappingTransitions", "javaTransitions"):
+        arr = doc[list_key]
+        _require(isinstance(arr, list) and len(arr) == len(hops), f"Multi-hop plan {list_key} must match hops length")
+        for idx, item in enumerate(arr):
+            _require(isinstance(item, dict) and set(item.keys()) == trans_required, f"Invalid {list_key}[{idx}] keys")
+            _require(type(item["hopIndex"]) is int and item["hopIndex"] == idx + 1, f"Invalid {list_key}[{idx}].hopIndex")
+            _require(isinstance(item["edgeId"], str) and bool(item["edgeId"]), f"Invalid {list_key}[{idx}].edgeId")
+            _require(isinstance(item["from"], str) and bool(item["from"]), f"Invalid {list_key}[{idx}].from")
+            _require(isinstance(item["to"], str) and bool(item["to"]), f"Invalid {list_key}[{idx}].to")
+            _require(type(item["changed"]) is bool, f"Invalid {list_key}[{idx}].changed")
+
+    expected_sdk_keys: list[str] = []
+    for idx, hop in enumerate(hops):
+        expected_idx = idx + 1
+        _require(isinstance(hop, dict) and set(hop.keys()) == hop_required, f"Invalid hops[{idx}] keys")
+        _require(type(hop["hopIndex"]) is int and hop["hopIndex"] == expected_idx, f"Non-consecutive plan hopIndex at {idx}")
+        _require(isinstance(hop["edgeId"], str) and bool(hop["edgeId"]), f"Invalid hops[{idx}].edgeId")
+        _require(hop["routeId"] == hop["edgeId"], f"hops[{idx}].routeId must equal edgeId")
+        from_loader, _ = _parse_coordinate(hop["from"], f"hops[{idx}].from")
+        to_loader, _ = _parse_coordinate(hop["to"], f"hops[{idx}].to")
+        _require(hop["fromLoader"] in VALID_LOADERS and hop["toLoader"] in VALID_LOADERS, f"Invalid loaders in hops[{idx}]")
+        _require(hop["fromLoader"] == from_loader and hop["toLoader"] == to_loader, f"Loader mismatch in hops[{idx}]")
+        _require(type(hop["crossLoader"]) is bool and hop["crossLoader"] == (from_loader != to_loader), f"crossLoader mismatch in hops[{idx}]")
+        _require(hop["routeStatus"] in VALID_ROUTE_TO_COMPONENT_STATUS, f"Invalid routeStatus in hops[{idx}]")
+        _require(
+            hop["componentStatus"] == VALID_ROUTE_TO_COMPONENT_STATUS[hop["routeStatus"]],
+            f"componentStatus disagrees with routeStatus in hops[{idx}]",
+        )
+        _require(isinstance(hop["validationProfile"], str) and bool(hop["validationProfile"]), f"Invalid validationProfile in hops[{idx}]")
+        revs = hop["rulePackRevisions"]
+        _require(
+            isinstance(revs, dict) and all(isinstance(k, str) and type(v) is int and v >= 1 for k, v in revs.items()),
+            f"Invalid rulePackRevisions in hops[{idx}]",
+        )
+        _require(type(hop["requiresSdkPair"]) is bool, f"Invalid requiresSdkPair in hops[{idx}]")
+        _require(hop["sdkLockStatus"] in VALID_SDK_STATUSES, f"Invalid sdkLockStatus in hops[{idx}]")
+        _require(
+            hop["sdkLockKey"] == (hop["edgeId"] if hop["requiresSdkPair"] else None),
+            f"sdkLockKey disagrees with requiresSdkPair in hops[{idx}]",
+        )
+        if hop["requiresSdkPair"]:
+            expected_sdk_keys.append(hop["edgeId"])
+
+        proof = hop["adjacencyProof"]
+        _require(isinstance(proof, dict) and set(proof.keys()) == adj_required, f"Invalid adjacencyProof keys in hops[{idx}]")
+        _require(proof["kind"] in VALID_ADJACENCY_KINDS, f"Invalid adjacencyProof.kind in hops[{idx}]")
+        _require(type(proof["valid"]) is bool and proof["valid"] == (proof["kind"] != "NON_ADJACENT_REFUSED"), f"Invalid adjacencyProof.valid in hops[{idx}]")
+        _require(
+            type(proof["sameVersionCrossLoader"]) is bool
+            and proof["sameVersionCrossLoader"] == (proof["kind"] == "SAME_VERSION_CROSS_LOADER"),
+            f"Invalid adjacencyProof.sameVersionCrossLoader in hops[{idx}]",
+        )
+        for step_key in ("fromStepIndex", "toStepIndex"):
+            sv = proof[step_key]
+            _require(sv is None or (type(sv) is int and sv >= 0), f"Invalid adjacencyProof.{step_key} in hops[{idx}]")
+        _require(proof["stepDelta"] is None or type(proof["stepDelta"]) is int, f"Invalid adjacencyProof.stepDelta in hops[{idx}]")
+
+        _require(isinstance(hop["fromMappingMode"], str) and bool(hop["fromMappingMode"]), f"Invalid fromMappingMode in hops[{idx}]")
+        _require(isinstance(hop["toMappingMode"], str) and bool(hop["toMappingMode"]), f"Invalid toMappingMode in hops[{idx}]")
+        _require(
+            type(hop["mappingChanged"]) is bool and hop["mappingChanged"] == (hop["fromMappingMode"] != hop["toMappingMode"]),
+            f"mappingChanged mismatch in hops[{idx}]",
+        )
+        _require(type(hop["fromJavaRelease"]) is int and hop["fromJavaRelease"] >= 8, f"Invalid fromJavaRelease in hops[{idx}]")
+        _require(type(hop["toJavaRelease"]) is int and hop["toJavaRelease"] >= 8, f"Invalid toJavaRelease in hops[{idx}]")
+        _require(
+            type(hop["javaChanged"]) is bool and hop["javaChanged"] == (hop["fromJavaRelease"] != hop["toJavaRelease"]),
+            f"javaChanged mismatch in hops[{idx}]",
+        )
+
+        lt, mt, jt = doc["loaderTransitions"][idx], doc["mappingTransitions"][idx], doc["javaTransitions"][idx]
+        _require(
+            lt["edgeId"] == hop["edgeId"] and lt["from"] == hop["fromLoader"] and lt["to"] == hop["toLoader"] and lt["changed"] == hop["crossLoader"],
+            f"loaderTransitions[{idx}] disagrees with hop {expected_idx}",
+        )
+        _require(
+            mt["edgeId"] == hop["edgeId"] and mt["from"] == hop["fromMappingMode"] and mt["to"] == hop["toMappingMode"] and mt["changed"] == hop["mappingChanged"],
+            f"mappingTransitions[{idx}] disagrees with hop {expected_idx}",
+        )
+        _require(
+            jt["edgeId"] == hop["edgeId"] and jt["from"] == str(hop["fromJavaRelease"]) and jt["to"] == str(hop["toJavaRelease"]) and jt["changed"] == hop["javaChanged"],
+            f"javaTransitions[{idx}] disagrees with hop {expected_idx}",
+        )
+
+    _require(doc["requiredSdkLockKeys"] == expected_sdk_keys, "requiredSdkLockKeys disagrees with hops")
+    for idx, refusal in enumerate(refusals):
+        _require(isinstance(refusal, dict) and set(refusal.keys()) == refusal_required, f"Invalid refusals[{idx}] keys")
+        _require(refusal["code"] in VALID_REFUSAL_CODES, f"Invalid refusal code in refusals[{idx}]")
+        _require(isinstance(refusal["message"], str) and bool(refusal["message"].strip()), f"Blank message in refusals[{idx}]")
+        _require(refusal["edgeId"] is None or isinstance(refusal["edgeId"], str), f"Invalid edgeId in refusals[{idx}]")
+
+    return doc
+
+
 def verify_multihop_receipt(
     receipt_path: Path,
     *,
     expected_producer_sha256: str | None = None,
     expected_sdk_lock_sha256_by_edge: dict[str, str] | None = None,
+    strict_replay_check: bool = False,
     routes_by_id: dict[str, dict] | None = None,
     packs_by_id: dict[str, dict] | None = None,
 ) -> dict:
@@ -344,6 +558,11 @@ def verify_multihop_receipt(
     visited_coords = {receipt_from}
     seen_input_dirs: set[Path] = set()
     seen_output_dirs: set[Path] = set()
+    hop_roots_strict: list[tuple[int, Path]] = []
+    hop_outputs_strict: list[tuple[int, Path]] = []
+    seen_report_files: set[Path] = set()
+    seen_rule_report_files: set[Path] = set()
+    provenance_leaves: list[str] = []
     expected_coord = receipt_from
     expected_input_sha = recorded_source_sha
     expected_input_dir = source_dir
@@ -509,8 +728,57 @@ def verify_multihop_receipt(
             f"disk={actual_output_sha}, receipt={hop_output_sha}",
         )
 
-        _verify_bound_file(receipt_base, raw_intermediate_root, intermediate_root, hop.get("reportPath"), hop.get("reportSha256"), f"hop[{expected_index}].report")
-        _verify_bound_file(receipt_base, raw_intermediate_root, intermediate_root, hop.get("ruleReportPath"), hop.get("ruleReportSha256"), f"hop[{expected_index}].ruleReport")
+        report_canonical = _verify_bound_file(receipt_base, raw_intermediate_root, intermediate_root, hop.get("reportPath"), hop.get("reportSha256"), f"hop[{expected_index}].report")
+        rule_report_canonical = _verify_bound_file(receipt_base, raw_intermediate_root, intermediate_root, hop.get("ruleReportPath"), hop.get("ruleReportSha256"), f"hop[{expected_index}].ruleReport")
+
+        if strict_replay_check:
+            _require(
+                hop_producer_present and hop.get("previousHopProvenanceSha256") is not None and hop.get("hopProvenanceSha256") is not None,
+                f"Strict replay check requires complete per-hop Merkle provenance binding at hop {expected_index} ({edge_id})",
+            )
+            hop_root = hop_output_dir.parent
+            _require(
+                hop_root.is_relative_to(intermediate_root) and hop_root != intermediate_root,
+                f"Strict replay check requires hop {expected_index} ({edge_id}) to reside in its own isolated directory inside intermediateRoot: {hop_output_dir}",
+            )
+            for other_idx, other_out in hop_outputs_strict:
+                _require(
+                    not hop_output_dir.is_relative_to(other_out) and not other_out.is_relative_to(hop_output_dir),
+                    f"Strict replay check detected overlapping hop output trees between hop {other_idx} ({other_out}) and hop {expected_index} ({hop_output_dir})",
+                )
+            for other_idx, other_root in hop_roots_strict:
+                _require(
+                    not hop_root.is_relative_to(other_root) and not other_root.is_relative_to(hop_root),
+                    f"Strict replay check detected overlapping hop isolated roots between hop {other_idx} ({other_root}) and hop {expected_index} ({hop_root})",
+                )
+            _require(
+                not hop_root.is_relative_to(source_dir) and not source_dir.is_relative_to(hop_root),
+                f"Strict replay check detected hop {expected_index} root overlapping sourceDir: {hop_root}",
+            )
+            _require(
+                report_canonical != rule_report_canonical,
+                f"Strict replay check requires distinct reportPath and ruleReportPath at hop {expected_index} ({edge_id})",
+            )
+            _require(
+                report_canonical.is_relative_to(hop_root) and not report_canonical.is_relative_to(hop_output_dir),
+                f"Strict replay check requires hop {expected_index} reportPath ({report_canonical}) inside its own hop root ({hop_root}) and outside its project output dir",
+            )
+            _require(
+                rule_report_canonical.is_relative_to(hop_root) and not rule_report_canonical.is_relative_to(hop_output_dir),
+                f"Strict replay check requires hop {expected_index} ruleReportPath ({rule_report_canonical}) inside its own hop root ({hop_root}) and outside its project output dir",
+            )
+            _require(
+                report_canonical not in seen_report_files,
+                f"Strict replay check detected shared/duplicate raw report file across hops: {report_canonical}",
+            )
+            _require(
+                rule_report_canonical not in seen_rule_report_files,
+                f"Strict replay check detected shared/duplicate rule report file across hops: {rule_report_canonical}",
+            )
+            seen_report_files.add(report_canonical)
+            seen_rule_report_files.add(rule_report_canonical)
+            hop_roots_strict.append((expected_index, hop_root))
+            hop_outputs_strict.append((expected_index, hop_output_dir))
 
         hop_has_provenance = (
             hop.get("hopProvenanceSha256") is not None
@@ -555,6 +823,7 @@ def verify_multihop_receipt(
                 f"recorded={recorded_hop_prov} != computed={computed_hop_prov}; downstream chain invalidated",
             )
             expected_prev_provenance_sha = recorded_hop_prov
+            provenance_leaves.append(recorded_hop_prov)
 
         expected_coord = hop_to
         expected_input_sha = hop_output_sha
@@ -605,8 +874,20 @@ def verify_multihop_receipt(
             actual_final_sha == final_recorded_sha,
             f"Tampered final output inventory: disk={actual_final_sha}, receipt={final_recorded_sha}",
         )
+        if strict_replay_check:
+            for h_idx, h_root in hop_roots_strict:
+                _require(
+                    not h_root.is_relative_to(final_dir) and not final_dir.is_relative_to(h_root),
+                    f"Strict replay check detected hop {h_idx} root overlapping finalOutputDir: {h_root}",
+                )
 
-    return {
+    merkle_root = (
+        compute_chain_merkle_root_sha256(recorded_source_sha, provenance_leaves)
+        if len(provenance_leaves) == len(hops)
+        else None
+    )
+
+    result = {
         "verified": True,
         "schema": RECEIPT_SCHEMA,
         "from": receipt_from,
@@ -616,15 +897,253 @@ def verify_multihop_receipt(
         "sourceInventorySha256": recorded_source_sha,
         "finalOutputInventorySha256": expected_input_sha,
     }
+    if merkle_root is not None:
+        result["merkleRootSha256"] = merkle_root
+    if strict_replay_check:
+        result["strictReplayChecked"] = True
+        result["distinctHopTreesVerified"] = True
+        result["distinctHopReportsVerified"] = True
+    return result
+
+
+def export_multihop_bundle(
+    receipt_path: Path,
+    bundle_out: Path,
+    *,
+    expected_producer_sha256: str | None = None,
+    expected_sdk_lock_sha256_by_edge: dict[str, str] | None = None,
+    routes_by_id: dict[str, dict] | None = None,
+    packs_by_id: dict[str, dict] | None = None,
+) -> dict:
+    """Verify with strict replay checks and export a modporter.multihop-bundle.v1 manifest."""
+    summary = verify_multihop_receipt(
+        receipt_path,
+        expected_producer_sha256=expected_producer_sha256,
+        expected_sdk_lock_sha256_by_edge=expected_sdk_lock_sha256_by_edge,
+        strict_replay_check=True,
+        routes_by_id=routes_by_id,
+        packs_by_id=packs_by_id,
+    )
+    canonical_receipt = Path(receipt_path).resolve(strict=True)
+    receipt = json.loads(canonical_receipt.read_text(encoding="utf-8"))
+    receipt_base = canonical_receipt.parent
+    source_dir = _require_non_symlink_dir(_resolve_receipt_path(receipt_base, receipt["sourceDir"], "sourceDir"), "sourceDir")
+    inter_dir = _require_non_symlink_dir(_resolve_receipt_path(receipt_base, receipt["intermediateRoot"], "intermediateRoot"), "intermediateRoot")
+    final_dir = (
+        _require_non_symlink_dir(_resolve_receipt_path(receipt_base, receipt["finalOutputDir"], "finalOutputDir"), "finalOutputDir")
+        if receipt.get("finalOutputDir") is not None
+        else None
+    )
+
+    target = Path(bundle_out)
+    _require(not target.is_symlink(), f"Refusing to export receipt bundle to symbolic link: {target}")
+    _require(not os.path.lexists(target), f"Receipt bundle output already exists; refusing to overwrite: {target}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    canonical_parent = target.parent.resolve(strict=True)
+    canonical_out = canonical_parent / target.name
+    _require(
+        not canonical_out.is_relative_to(source_dir)
+        and not canonical_out.is_relative_to(inter_dir)
+        and (final_dir is None or not canonical_out.is_relative_to(final_dir)),
+        f"Receipt bundle output must reside outside sourceDir, intermediateRoot, and finalOutputDir: {canonical_out}",
+    )
+
+    hops_entries = []
+    for hop in receipt["hops"]:
+        from_loader, _ = _parse_coordinate(hop["from"], "from")
+        to_loader, _ = _parse_coordinate(hop["to"], "to")
+        hops_entries.append({
+            "crossLoader": from_loader != to_loader,
+            "edgeId": hop["edgeId"],
+            "from": hop["from"],
+            "hopIndex": hop["hopIndex"],
+            "hopProvenanceSha256": hop["hopProvenanceSha256"],
+            "inputDir": hop["inputDir"],
+            "inputInventorySha256": hop["inputInventorySha256"],
+            "outputDir": hop["outputDir"],
+            "outputInventorySha256": hop["outputInventorySha256"],
+            "previousHopProvenanceSha256": hop["previousHopProvenanceSha256"],
+            "reportPath": hop["reportPath"],
+            "reportSha256": hop["reportSha256"],
+            "ruleReportPath": hop["ruleReportPath"],
+            "ruleReportSha256": hop["ruleReportSha256"],
+            "sdkLockSha256": hop.get("sdkLockSha256"),
+            "to": hop["to"],
+        })
+
+    rel_receipt = os.path.relpath(canonical_receipt, canonical_parent).replace("\\", "/")
+    bundle = {
+        "schema": BUNDLE_SCHEMA,
+        "receiptSchema": receipt["schema"],
+        "receiptPath": rel_receipt,
+        "receiptSha256": sha256(canonical_receipt),
+        "from": receipt["from"],
+        "to": receipt["to"],
+        "allowExperimental": receipt["allowExperimental"],
+        "plannedEdges": receipt["plannedEdges"],
+        "hopsCount": len(receipt["hops"]),
+        "producerSha256": receipt["producerSha256"],
+        "sourceInventorySha256": receipt["sourceInventorySha256"],
+        "finalOutputInventorySha256": summary["finalOutputInventorySha256"],
+        "merkleRootSha256": summary["merkleRootSha256"],
+        "distinctHopTreeCount": len(receipt["hops"]),
+        "distinctReportCount": len(receipt["hops"]),
+        "distinctRuleReportCount": len(receipt["hops"]),
+        "hops": hops_entries,
+    }
+    bundle["bundleDigestSha256"] = compute_bundle_digest_sha256(bundle)
+    canonical_out.write_text(json.dumps(bundle, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return bundle
+
+
+def verify_multihop_bundle(
+    bundle_path: Path,
+    *,
+    expected_receipt_path: Path | None = None,
+    expected_producer_sha256: str | None = None,
+    expected_sdk_lock_sha256_by_edge: dict[str, str] | None = None,
+    routes_by_id: dict[str, dict] | None = None,
+    packs_by_id: dict[str, dict] | None = None,
+) -> dict:
+    """Verify a modporter.multihop-bundle.v1 manifest and its full strict replay provenance chain."""
+    bfile = Path(bundle_path)
+    _require(_is_non_symlink_regular_file(bfile), f"Multi-hop receipt bundle must be an existing regular file: {bfile}")
+    canonical_bundle = bfile.resolve(strict=True)
+    bundle_base = canonical_bundle.parent
+    try:
+        bundle = json.loads(canonical_bundle.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise ValueError(f"Malformed multi-hop receipt bundle JSON ({bfile}): {exc}") from exc
+
+    _require(isinstance(bundle, dict), "Multi-hop receipt bundle root must be a JSON object")
+    _require(bundle.get("schema") == BUNDLE_SCHEMA, f"Unsupported multi-hop bundle schema: {bundle.get('schema')!r}")
+    _require(bundle.get("receiptSchema") == RECEIPT_SCHEMA, f"Unsupported receiptSchema in bundle: {bundle.get('receiptSchema')!r}")
+
+    recorded_digest = _validate_sha256(bundle.get("bundleDigestSha256"), "bundleDigestSha256")
+    computed_digest = compute_bundle_digest_sha256(bundle)
+    _require(
+        recorded_digest == computed_digest,
+        f"Tampered multi-hop receipt bundle digest: recorded={recorded_digest} != computed={computed_digest}",
+    )
+
+    resolved_receipt = _resolve_receipt_path(bundle_base, bundle.get("receiptPath"), "receiptPath")
+    _require(_is_non_symlink_regular_file(resolved_receipt), f"Bundle references missing or invalid receipt: {resolved_receipt}")
+    canonical_receipt = resolved_receipt.resolve(strict=True)
+    if expected_receipt_path is not None:
+        exp_path = Path(expected_receipt_path)
+        _require(_is_non_symlink_regular_file(exp_path), f"Expected receipt path invalid: {exp_path}")
+        _require(
+            exp_path.resolve(strict=True) == canonical_receipt,
+            f"Bundle receiptPath ({canonical_receipt}) does not match requested receipt ({exp_path.resolve(strict=True)})",
+        )
+
+    recorded_receipt_sha = _validate_sha256(bundle.get("receiptSha256"), "receiptSha256")
+    actual_receipt_sha = sha256(canonical_receipt)
+    _require(
+        actual_receipt_sha == recorded_receipt_sha,
+        f"Bundle receiptSha256 mismatch on disk: actual={actual_receipt_sha}, bundle={recorded_receipt_sha}",
+    )
+
+    summary = verify_multihop_receipt(
+        canonical_receipt,
+        expected_producer_sha256=expected_producer_sha256,
+        expected_sdk_lock_sha256_by_edge=expected_sdk_lock_sha256_by_edge,
+        strict_replay_check=True,
+        routes_by_id=routes_by_id,
+        packs_by_id=packs_by_id,
+    )
+    receipt = json.loads(canonical_receipt.read_text(encoding="utf-8"))
+    _require(
+        bundle.get("from") == receipt["from"]
+        and bundle.get("to") == receipt["to"]
+        and bundle.get("allowExperimental") == receipt["allowExperimental"]
+        and bundle.get("plannedEdges") == receipt["plannedEdges"]
+        and bundle.get("hopsCount") == len(receipt["hops"])
+        and bundle.get("producerSha256") == receipt["producerSha256"]
+        and bundle.get("sourceInventorySha256") == receipt["sourceInventorySha256"]
+        and bundle.get("finalOutputInventorySha256") == summary["finalOutputInventorySha256"]
+        and bundle.get("distinctHopTreeCount") == len(receipt["hops"])
+        and bundle.get("distinctReportCount") == len(receipt["hops"])
+        and bundle.get("distinctRuleReportCount") == len(receipt["hops"]),
+        "Multi-hop bundle metadata disagrees with verified receipt",
+    )
+    _require(
+        bundle.get("merkleRootSha256") == summary["merkleRootSha256"],
+        f"Multi-hop bundle merkleRootSha256 ({bundle.get('merkleRootSha256')}) disagrees with verified Merkle root ({summary['merkleRootSha256']})",
+    )
+    bundle_hops = bundle.get("hops")
+    _require(isinstance(bundle_hops, list) and len(bundle_hops) == len(receipt["hops"]), "Multi-hop bundle hop count disagrees with receipt")
+    for b_hop, r_hop in zip(bundle_hops, receipt["hops"]):
+        fl, _ = _parse_coordinate(r_hop["from"], "from")
+        tl, _ = _parse_coordinate(r_hop["to"], "to")
+        expected_entry = {
+            "crossLoader": fl != tl,
+            "edgeId": r_hop["edgeId"],
+            "from": r_hop["from"],
+            "hopIndex": r_hop["hopIndex"],
+            "hopProvenanceSha256": r_hop["hopProvenanceSha256"],
+            "inputDir": r_hop["inputDir"],
+            "inputInventorySha256": r_hop["inputInventorySha256"],
+            "outputDir": r_hop["outputDir"],
+            "outputInventorySha256": r_hop["outputInventorySha256"],
+            "previousHopProvenanceSha256": r_hop["previousHopProvenanceSha256"],
+            "reportPath": r_hop["reportPath"],
+            "reportSha256": r_hop["reportSha256"],
+            "ruleReportPath": r_hop["ruleReportPath"],
+            "ruleReportSha256": r_hop["ruleReportSha256"],
+            "sdkLockSha256": r_hop.get("sdkLockSha256"),
+            "to": r_hop["to"],
+        }
+        _require(b_hop == expected_entry, f"Multi-hop bundle hop {r_hop['hopIndex']} ({r_hop['edgeId']}) disagrees with verified receipt")
+
+    return {
+        **summary,
+        "bundleVerified": True,
+        "bundleDigestSha256": recorded_digest,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("receipt", type=Path, help="Path to modporter.multihop-receipt.v1 JSON file")
+    parser.add_argument("receipt", nargs="?", type=Path, help="Path to modporter.multihop-receipt.v1 JSON file")
     parser.add_argument("--expected-producer-sha256", help="Require an exact producer JAR SHA-256")
+    parser.add_argument("--strict-replay-check", action="store_true", help="Enforce strict replay invariants and Merkle root check")
+    parser.add_argument("--export-bundle", type=Path, help="Export verified modporter.multihop-bundle.v1 manifest")
+    parser.add_argument("--bundle", type=Path, help="Verify a modporter.multihop-bundle.v1 manifest")
+    parser.add_argument("--validate-explain-plan", type=Path, help="Validate a modporter.multihop-plan.v1 JSON file against schema")
     args = parser.parse_args(argv)
     try:
-        summary = verify_multihop_receipt(args.receipt, expected_producer_sha256=args.expected_producer_sha256)
+        if args.validate_explain_plan is not None:
+            doc = validate_explain_plan_json(args.validate_explain_plan.read_text(encoding="utf-8"))
+            print(json.dumps({"valid": True, "schema": doc["schema"], "executable": doc["executable"], "hops": len(doc["hops"])}, indent=2, sort_keys=True))
+            return 0
+        if args.bundle is not None:
+            summary = verify_multihop_bundle(
+                args.bundle,
+                expected_receipt_path=args.receipt,
+                expected_producer_sha256=args.expected_producer_sha256,
+            )
+        elif args.export_bundle is not None:
+            _require(args.receipt is not None, "--export-bundle requires a receipt path")
+            bundle = export_multihop_bundle(
+                args.receipt,
+                args.export_bundle,
+                expected_producer_sha256=args.expected_producer_sha256,
+            )
+            summary = verify_multihop_bundle(
+                args.export_bundle,
+                expected_receipt_path=args.receipt,
+                expected_producer_sha256=args.expected_producer_sha256,
+            )
+            summary["exportedBundle"] = str(args.export_bundle)
+            summary["bundleDigestSha256"] = bundle["bundleDigestSha256"]
+        else:
+            _require(args.receipt is not None, "Provide a receipt path, --bundle, or --validate-explain-plan")
+            summary = verify_multihop_receipt(
+                args.receipt,
+                expected_producer_sha256=args.expected_producer_sha256,
+                strict_replay_check=args.strict_replay_check,
+            )
     except ValueError as exc:
         print(f"Multi-hop receipt verification failed: {exc}", file=sys.stderr)
         return 1
