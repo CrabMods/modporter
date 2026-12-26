@@ -1944,6 +1944,11 @@
       "reason": "[MISSING_TARGET_SDK] Blaze3D BlendOp does not exist in Minecraft 26.1.2."
     },
     {
+      "fqn": "com.mojang.blaze3d.platform.NativeLibrariesBootstrap",
+      "ruleId": "neoforge-26.2-to-neoforge-26.1.2.refuse.vulkan-backend",
+      "reason": "[MISSING_TARGET_SDK] com.mojang.blaze3d.platform.NativeLibrariesBootstrap was introduced in Minecraft 26.2 for graphics backend selection and does not exist in 26.1.2."
+    },
+    {
       "fqn": "net.minecraft.client.renderer.BindGroupLayouts",
       "ruleId": "neoforge-26.2-to-neoforge-26.1.2.refuse.bind-group-layout",
       "reason": "[MISSING_TARGET_SDK] net.minecraft.client.renderer.BindGroupLayouts was introduced in Minecraft 26.2 and does not exist in 26.1.2."

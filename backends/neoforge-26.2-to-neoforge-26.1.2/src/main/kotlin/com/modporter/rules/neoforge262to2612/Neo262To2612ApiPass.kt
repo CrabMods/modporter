@@ -225,6 +225,8 @@ class Neo262To2612ApiPass internal constructor(
         add(RULE_REFUSE_PARTICLE_RENDER_TYPE_SHORTHAND)
         add(RULE_REFUSE_ENTITY_SPAWN_REQUEST)
         add(RULE_REFUSE_PIP_RENDERER_SUBMIT_NODE)
+        add(RULE_REFUSE_CUSTOM_BLOCK_OUTLINE_RENDERER)
+        add(RULE_REFUSE_VULKAN_BACKEND)
         add(RULE_REFUSE_VANILLA_262_CONTENT)
         add(RULE_REFUSE_MIXIN_MISSING_TARGET)
         add(RULE_PARSE_ERROR)
@@ -350,9 +352,13 @@ class Neo262To2612ApiPass internal constructor(
         val hasMutableComponentImport = hasTypeInScope("MutableComponent", "net.minecraft.network.chat")
         val hasEntitySpawnRequestImport = hasTypeInScope("EntitySpawnRequest", "net.minecraft.world.entity")
         val hasPipRendererImport = hasTypeInScope("PictureInPictureRenderer", "net.minecraft.client.gui.render.pip")
+        val hasCustomBlockOutlineRendererImport = hasTypeInScope("CustomBlockOutlineRenderer", "net.neoforged.neoforge.client")
         val hasChunkAccessImport = CHUNK_ACCESS_SIMPLE_TO_PKG.any { (simple, pkg) -> hasTypeInScope(simple, pkg) }
         val hasLevelImport = LEVEL_SIMPLE_TO_PKG.any { (simple, pkg) -> hasTypeInScope(simple, pkg) }
         val hasMixinImport = hasTypeInScope("Mixin", "org.spongepowered.asm.mixin")
+        val hasShadowImport = hasTypeInScope("Shadow", "org.spongepowered.asm.mixin")
+        val hasInvokerImport = hasTypeInScope("Invoker", "org.spongepowered.asm.mixin.gen")
+        val hasAccessorImport = hasTypeInScope("Accessor", "org.spongepowered.asm.mixin.gen")
 
         val importsToAdd = linkedSetOf<String>()
         var changed = false
@@ -394,6 +400,15 @@ class Neo262To2612ApiPass internal constructor(
                     )
                     continue
                 }
+            }
+            if (isVulkanBackendFqn(fqn)) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_VULKAN_BACKEND,
+                    file,
+                    imp.begin.map { it.line }.orElse(1),
+                    "[MISSING_TARGET_SDK] Vulkan rendering backend import '$fqn' does not exist in Minecraft 26.1.2.",
+                )
+                continue
             }
             if (!imp.isStatic && fqn == LEVEL_EXTRACTOR_FQN) {
                 refusals += RuleRefusal(
@@ -527,11 +542,24 @@ class Neo262To2612ApiPass internal constructor(
         }
 
         // 2d. Paired-SDK reverse bytecode Mixin target verifier
-        verifyMixins(file, cu, imports, packageName, scopePackages, hasMixinImport, locallyDeclared, refusals)
+        verifyMixins(
+            file, cu, imports, packageName, scopePackages,
+            hasMixinImport, hasShadowImport, hasInvokerImport, hasAccessorImport,
+            locallyDeclared, refusals,
+        )
 
         // 3. Rewrite ClassOrInterfaceType references (including wildcard-resolved refusals & TagAppender<T> -> <E, T>)
         for (typeRef in cu.findAll(ClassOrInterfaceType::class.java).toList()) {
             val rawName = typeRef.nameWithScope
+            if (isVulkanBackendFqn(rawName)) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_VULKAN_BACKEND,
+                    file,
+                    typeRef.begin.map { it.line }.orElse(1),
+                    "[MISSING_TARGET_SDK] Vulkan rendering backend type '$rawName' does not exist in Minecraft 26.1.2.",
+                )
+                continue
+            }
             val refused = refusedByFqn[rawName]
             if (refused != null) {
                 refusals += RuleRefusal(refused.ruleId, file, typeRef.begin.map { it.line }.orElse(1), refused.reason)
@@ -1277,7 +1305,7 @@ class Neo262To2612ApiPass internal constructor(
             val scope = call.scope.orElse(null) ?: continue
             val name = call.nameAsString
             if ((name == "add" || name == "addOptional") && call.arguments.isNotEmpty() &&
-                isTagAppenderChain(scope) &&
+                isTagAppenderChain(scope, call, fieldTypes) &&
                 isInsideIntrinsicTagsProvider(call, imports, scopePackages, locallyDeclared)
             ) {
                 var unwrappedAny = false
@@ -1699,6 +1727,46 @@ class Neo262To2612ApiPass internal constructor(
             }
         }
 
+        // 8c. Explicit refusal for NeoForge 26.2 CustomBlockOutlineRenderer (4-arg SubmitNodeCollector render vs 26.1.2 5-arg BufferSource render)
+        fun isCustomBlockOutlineRendererType(t: ClassOrInterfaceType): Boolean {
+            val raw = t.nameWithScope
+            return raw == CUSTOM_BLOCK_OUTLINE_RENDERER_FQN ||
+                (raw == "CustomBlockOutlineRenderer" && hasCustomBlockOutlineRendererImport && "CustomBlockOutlineRenderer" !in locallyDeclared)
+        }
+        val cborReason = "[NON_LOSSLESS_FEATURE] NeoForge 26.2 CustomBlockOutlineRenderer#render uses 4-arg SubmitNodeCollector, whereas NeoForge 26.1.2 requires 5-arg MultiBufferSource.BufferSource + boolean translucent."
+        for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (cls.implementedTypes.any(::isCustomBlockOutlineRendererType) ||
+                (cls.isInterface && cls.extendedTypes.any(::isCustomBlockOutlineRendererType))
+            ) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_CUSTOM_BLOCK_OUTLINE_RENDERER,
+                    file,
+                    cls.begin.map { it.line }.orElse(1),
+                    cborReason,
+                )
+            }
+        }
+        for (rec in cu.findAll(RecordDeclaration::class.java)) {
+            if (rec.implementedTypes.any(::isCustomBlockOutlineRendererType)) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_CUSTOM_BLOCK_OUTLINE_RENDERER,
+                    file,
+                    rec.begin.map { it.line }.orElse(1),
+                    cborReason,
+                )
+            }
+        }
+        for (ctor in cu.findAll(ObjectCreationExpr::class.java)) {
+            if (ctor.anonymousClassBody.isPresent && isCustomBlockOutlineRendererType(ctor.type)) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_CUSTOM_BLOCK_OUTLINE_RENDERER,
+                    file,
+                    ctor.begin.map { it.line }.orElse(1),
+                    cborReason,
+                )
+            }
+        }
+
         // 9. Clean up obsolete 26.2-only imports & fail closed on any unmigrated references to removed 26.2 classes
         val cleanupTargets = listOf(
             CleanupTarget(BLOCK_ITEM_TAGS_FQN, "BlockItemTags", hasBlockItemTagsImport, RULE_REFUSE_BLOCK_ITEM_TAG_ID),
@@ -1809,8 +1877,8 @@ class Neo262To2612ApiPass internal constructor(
 
     private fun unwrapBuiltInRegistryHolderKey(expr: Expression): Expression? {
         if (expr !is MethodCallExpr) return null
-        // 1. <x>.builtInRegistryHolder().key()
-        if (expr.nameAsString == "key" && expr.arguments.isEmpty()) {
+        // 1. <x>.builtInRegistryHolder().key() or <x>.builtInRegistryHolder().getKey() (NeoForge IHolderExtension#getKey)
+        if ((expr.nameAsString == "key" || expr.nameAsString == "getKey") && expr.arguments.isEmpty()) {
             val holderCall = expr.scope.orElse(null) as? MethodCallExpr ?: return null
             if (holderCall.nameAsString != "builtInRegistryHolder" || holderCall.arguments.isNotEmpty()) return null
             val target = holderCall.scope.orElse(null) ?: return null
@@ -2260,14 +2328,70 @@ class Neo262To2612ApiPass internal constructor(
         else -> false
     }
 
-    private fun isTagAppenderChain(expr: Expression): Boolean {
+    private fun isVulkanBackendFqn(fqn: String): Boolean =
+        fqn == "com.mojang.blaze3d.vulkan" ||
+            fqn.startsWith("com.mojang.blaze3d.vulkan.") ||
+            fqn == "org.lwjgl.vulkan" ||
+            fqn.startsWith("org.lwjgl.vulkan.")
+
+    private fun isTagAppenderChain(
+        expr: Expression,
+        site: com.github.javaparser.ast.Node? = null,
+        fieldTypes: Map<String, String> = emptyMap(),
+    ): Boolean {
         var cur: Expression? = expr
         while (cur is MethodCallExpr) {
             if (cur.nameAsString == "tag") return true
             if (cur.nameAsString !in TAG_APPENDER_CHAIN_METHODS) return false
             cur = cur.scope.orElse(null)
         }
+        if (cur is NameExpr && site != null) {
+            return isTagAppenderVar(cur.nameAsString, site, fieldTypes)
+        }
         return false
+    }
+
+    private fun isTagAppenderVar(
+        varName: String,
+        site: com.github.javaparser.ast.Node,
+        fieldTypes: Map<String, String>,
+    ): Boolean {
+        fun matchesAppenderType(typeStr: String): Boolean =
+            typeStr == "TagAppender" || typeStr.startsWith("TagAppender<") ||
+                typeStr == "IntrinsicTagAppender" || typeStr.startsWith("IntrinsicTagAppender<") ||
+                typeStr.startsWith("net.minecraft.data.tags.TagAppender")
+        var cur: com.github.javaparser.ast.Node? = site
+        while (cur != null) {
+            when (cur) {
+                is com.github.javaparser.ast.stmt.BlockStmt -> {
+                    for (stmt in cur.statements) {
+                        if (stmt is com.github.javaparser.ast.stmt.ExpressionStmt &&
+                            stmt.expression is com.github.javaparser.ast.expr.VariableDeclarationExpr
+                        ) {
+                            val vde = stmt.expression as com.github.javaparser.ast.expr.VariableDeclarationExpr
+                            for (v in vde.variables) {
+                                if (v.nameAsString != varName) continue
+                                val ts = v.type.asString()
+                                if (matchesAppenderType(ts)) return true
+                                if (ts == "var") {
+                                    val init = v.initializer.orElse(null)
+                                    if (init != null && isTagAppenderChain(init)) return true
+                                }
+                                return false
+                            }
+                        }
+                    }
+                }
+                is com.github.javaparser.ast.body.MethodDeclaration -> {
+                    for (p in cur.parameters) {
+                        if (p.nameAsString == varName) return matchesAppenderType(p.type.asString())
+                    }
+                }
+            }
+            cur = cur.parentNode.orElse(null)
+        }
+        val ft = fieldTypes[varName] ?: return false
+        return matchesAppenderType(ft)
     }
 
     private fun isInsideProviderFamily(
@@ -2492,6 +2616,9 @@ class Neo262To2612ApiPass internal constructor(
         packageName: String,
         scopePackages: Set<String>,
         hasMixinImport: Boolean,
+        hasShadowImport: Boolean,
+        hasInvokerImport: Boolean,
+        hasAccessorImport: Boolean,
         locallyDeclared: Set<String>,
         refusals: MutableList<RuleRefusal>,
     ) {
@@ -2527,7 +2654,9 @@ class Neo262To2612ApiPass internal constructor(
             if (targetEntries.isEmpty()) continue
 
             for (method in cls.methods) {
-                val hasShadow = method.annotations.any { it.nameAsString == "Shadow" || it.nameAsString == SHADOW_FQN }
+                val hasShadow = method.annotations.any {
+                    it.nameAsString == SHADOW_FQN || (it.nameAsString == "Shadow" && hasShadowImport)
+                }
                 if (hasShadow) {
                     val mName = method.nameAsString
                     for ((targetFqn, entry) in targetEntries) {
@@ -2543,6 +2672,69 @@ class Neo262To2612ApiPass internal constructor(
                             method.begin.map { it.line }.orElse(1),
                             "[MISSING_TARGET_SDK] @Mixin($targetFqn) @Shadow method '$mName' is not declared directly on $targetFqn in 26.1.2 ($detail).",
                         )
+                    }
+                }
+                val invokerAnn = method.annotations.firstOrNull {
+                    it.nameAsString == INVOKER_FQN || (it.nameAsString == "Invoker" && hasInvokerImport)
+                }
+                if (invokerAnn != null) {
+                    val explicitSpec = extractSingleStringAnnotationValue(invokerAnn)
+                    val (rawName, fullDesc) = if (explicitSpec != null) {
+                        parseSingleMixinMethodSpec(explicitSpec)
+                    } else {
+                        inferInvokerTargetName(method.nameAsString) to null
+                    }
+                    if (rawName != null) {
+                        for ((targetFqn, entry) in targetEntries) {
+                            val movedTo = entry.removedMethods[rawName]
+                            if (movedTo != null) {
+                                val detail = if (movedTo.isNotEmpty()) {
+                                    "declared on superclass $movedTo in 26.1.2"
+                                } else {
+                                    "does not exist in 26.1.2"
+                                }
+                                refusals += RuleRefusal(
+                                    RULE_REFUSE_MIXIN_MISSING_TARGET,
+                                    file,
+                                    invokerAnn.begin.map { it.line }.orElse(1),
+                                    "[MISSING_TARGET_SDK] @Mixin($targetFqn) @Invoker target method '$rawName' is not declared directly on $targetFqn in 26.1.2 ($detail).",
+                                )
+                            } else if (fullDesc != null && fullDesc in entry.removedMethodDescs) {
+                                refusals += RuleRefusal(
+                                    RULE_REFUSE_MIXIN_MISSING_TARGET,
+                                    file,
+                                    invokerAnn.begin.map { it.line }.orElse(1),
+                                    "[MISSING_TARGET_SDK] @Mixin($targetFqn) @Invoker target descriptor '$fullDesc' does not match any 26.1.2 method on $targetFqn.",
+                                )
+                            }
+                        }
+                    }
+                }
+                val accessorAnn = method.annotations.firstOrNull {
+                    it.nameAsString == ACCESSOR_FQN || (it.nameAsString == "Accessor" && hasAccessorImport)
+                }
+                if (accessorAnn != null) {
+                    val explicitField = extractSingleStringAnnotationValue(accessorAnn)
+                    val fieldCandidates = if (explicitField != null) {
+                        listOf(explicitField)
+                    } else {
+                        inferAccessorTargetNames(method.nameAsString)
+                    }
+                    for (fName in fieldCandidates) {
+                        for ((targetFqn, entry) in targetEntries) {
+                            val movedTo = entry.removedFields[fName] ?: continue
+                            val detail = if (movedTo.isNotEmpty()) {
+                                "declared on superclass $movedTo in 26.1.2"
+                            } else {
+                                "does not exist in 26.1.2"
+                            }
+                            refusals += RuleRefusal(
+                                RULE_REFUSE_MIXIN_MISSING_TARGET,
+                                file,
+                                accessorAnn.begin.map { it.line }.orElse(1),
+                                "[MISSING_TARGET_SDK] @Mixin($targetFqn) @Accessor target field '$fName' is not declared directly on $targetFqn in 26.1.2 ($detail).",
+                            )
+                        }
                     }
                 }
                 for (ann in method.annotations) {
@@ -2616,7 +2808,9 @@ class Neo262To2612ApiPass internal constructor(
                 }
             }
             for (field in cls.fields) {
-                val hasShadow = field.annotations.any { it.nameAsString == "Shadow" || it.nameAsString == SHADOW_FQN }
+                val hasShadow = field.annotations.any {
+                    it.nameAsString == SHADOW_FQN || (it.nameAsString == "Shadow" && hasShadowImport)
+                }
                 if (!hasShadow) continue
                 for (v in field.variables) {
                     val fName = v.nameAsString
@@ -2701,15 +2895,53 @@ class Neo262To2612ApiPass internal constructor(
             ann.pairs.filter { it.nameAsString == "method" }.forEach { collect(it.value) }
         }
         return raw.mapNotNull { spec ->
-            var s = spec.trim()
-            if (s.startsWith("L") && s.contains(';')) {
-                s = s.substringAfter(';')
-            }
-            val paren = s.indexOf('(')
-            val name = (if (paren >= 0) s.substring(0, paren) else s).trim()
-            val fullDesc = if (paren >= 0) s else null
-            if (name.isEmpty() || name == "<init>" || name == "<clinit>" || name.contains('*')) null else (name to fullDesc)
+            val (name, fullDesc) = parseSingleMixinMethodSpec(spec)
+            if (name == null) null else (name to fullDesc)
         }
+    }
+
+    private fun parseSingleMixinMethodSpec(spec: String): Pair<String?, String?> {
+        var s = spec.trim()
+        if (s.startsWith("L") && s.contains(';')) {
+            s = s.substringAfter(';')
+        }
+        val paren = s.indexOf('(')
+        val name = (if (paren >= 0) s.substring(0, paren) else s).trim()
+        val fullDesc = if (paren >= 0) s else null
+        return if (name.isEmpty() || name == "<init>" || name == "<clinit>" || name.contains('*')) {
+            null to null
+        } else {
+            name to fullDesc
+        }
+    }
+
+    private fun extractSingleStringAnnotationValue(ann: AnnotationExpr): String? = when (ann) {
+        is SingleMemberAnnotationExpr -> (ann.memberValue as? StringLiteralExpr)?.asString()?.trim()?.takeIf { it.isNotEmpty() }
+        is NormalAnnotationExpr -> ann.pairs
+            .firstOrNull { it.nameAsString == "value" }
+            ?.value
+            ?.let { (it as? StringLiteralExpr)?.asString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
+        else -> null
+    }
+
+    private fun inferInvokerTargetName(methodName: String): String? {
+        for (prefix in listOf("call", "invoke")) {
+            if (methodName.length > prefix.length && methodName.startsWith(prefix) && methodName[prefix.length].isUpperCase()) {
+                return methodName.substring(prefix.length).replaceFirstChar { it.lowercaseChar() }
+            }
+        }
+        return null
+    }
+
+    private fun inferAccessorTargetNames(methodName: String): List<String> {
+        for (prefix in listOf("get", "set", "is")) {
+            if (methodName.length > prefix.length && methodName.startsWith(prefix) && methodName[prefix.length].isUpperCase()) {
+                val tail = methodName.substring(prefix.length)
+                val lower = tail.replaceFirstChar { it.lowercaseChar() }
+                return if (tail.all { !it.isLowerCase() }) listOf(tail, lower).distinct() else listOf(lower)
+            }
+        }
+        return emptyList()
     }
 
     private fun discoverJavaRoots(project: Path): List<Path> {
@@ -2771,6 +3003,8 @@ class Neo262To2612ApiPass internal constructor(
         const val RULE_REFUSE_PARTICLE_RENDER_TYPE_SHORTHAND = "neoforge-26.2-to-neoforge-26.1.2.refuse.particle-render-type-shorthand"
         const val RULE_REFUSE_ENTITY_SPAWN_REQUEST = "neoforge-26.2-to-neoforge-26.1.2.refuse.entity-spawn-request"
         const val RULE_REFUSE_PIP_RENDERER_SUBMIT_NODE = "neoforge-26.2-to-neoforge-26.1.2.refuse.pip-renderer-submit-node"
+        const val RULE_REFUSE_CUSTOM_BLOCK_OUTLINE_RENDERER = "neoforge-26.2-to-neoforge-26.1.2.refuse.custom-block-outline-renderer"
+        const val RULE_REFUSE_VULKAN_BACKEND = "neoforge-26.2-to-neoforge-26.1.2.refuse.vulkan-backend"
         const val RULE_REFUSE_VANILLA_262_CONTENT = "neoforge-26.2-to-neoforge-26.1.2.refuse.vanilla-262-content"
         const val RULE_REFUSE_MIXIN_MISSING_TARGET = "neoforge-26.2-to-neoforge-26.1.2.refuse.mixin-missing-target"
         const val RULE_PARSE_ERROR = "neoforge-26.2-to-neoforge-26.1.2.refuse.java25-parse-error"
@@ -2832,6 +3066,9 @@ class Neo262To2612ApiPass internal constructor(
         private const val NEW_INSTANT_EFFECT_FQN = "net.minecraft.world.effect.InstantaneousMobEffect"
         private const val MIXIN_FQN = "org.spongepowered.asm.mixin.Mixin"
         private const val SHADOW_FQN = "org.spongepowered.asm.mixin.Shadow"
+        private const val INVOKER_FQN = "org.spongepowered.asm.mixin.gen.Invoker"
+        private const val ACCESSOR_FQN = "org.spongepowered.asm.mixin.gen.Accessor"
+        private const val CUSTOM_BLOCK_OUTLINE_RENDERER_FQN = "net.neoforged.neoforge.client.CustomBlockOutlineRenderer"
 
         private val HUD_NESTED_TYPES = setOf("HeartType", "ContextualInfo")
         private val ENTITY_SUB_PREDICATE_FQNS = setOf(

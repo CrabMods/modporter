@@ -1620,4 +1620,180 @@ class Neo262To2612ScaffoldTest {
         val negOut = neg.readText()
         assertTrue(negOut.contains("return gr.gameRenderState();"), negOut)
     }
+
+    @Test
+    fun apiPassPairedSdkReverseMixinVerifierCatchesMissingInvokerAndAccessorAndIgnoresShadowed(@TempDir dir: Path) {
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+        val broken = pkg.resolve("BrokenLevelRendererAccessor.java")
+        broken.writeText(
+            """
+            package example;
+            import net.minecraft.client.renderer.LevelRenderer;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.gen.Accessor;
+            import org.spongepowered.asm.mixin.gen.Invoker;
+            @Mixin(LevelRenderer.class)
+            public interface BrokenLevelRendererAccessor {
+                @Invoker("submitHitOutline")
+                void renderOutline();
+                @Invoker
+                void callSubmitHitOutline();
+                @Accessor("modelManager")
+                Object getModelMgr();
+                @Accessor
+                Object getGameRenderer();
+                @Accessor
+                Object getENTITY_OUTLINE_CLEAR_COLOR();
+            }
+            """.trimIndent() + "\n"
+        )
+        val ok = pkg.resolve("ValidLevelRendererAccessor.java")
+        ok.writeText(
+            """
+            package example;
+            import net.minecraft.client.renderer.LevelRenderer;
+            import net.minecraft.client.renderer.SubmitNodeStorage;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.gen.Accessor;
+            @Mixin(LevelRenderer.class)
+            public interface ValidLevelRendererAccessor {
+                @Accessor("submitNodeStorage")
+                SubmitNodeStorage getStorage();
+                @Accessor
+                SubmitNodeStorage getSubmitNodeStorage();
+            }
+            """.trimIndent() + "\n"
+        )
+        val shadowed = pkg.resolve("ShadowedGenAnnotations.java")
+        shadowed.writeText(
+            """
+            package example;
+            import net.minecraft.client.renderer.LevelRenderer;
+            import org.spongepowered.asm.mixin.Mixin;
+            public class ShadowedGenAnnotations {
+                @interface Invoker { String value() default ""; }
+                @interface Accessor { String value() default ""; }
+                @Mixin(LevelRenderer.class)
+                public interface LocalOnly {
+                    @Invoker("submitHitOutline")
+                    void keepInvoker();
+                    @Accessor("modelManager")
+                    Object keepAccessor();
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+
+        val brokenDir = dir.resolve("broken-only")
+        brokenDir.resolve("src/main/java/example").createDirectories()
+        brokenDir.resolve("src/main/java/example/BrokenLevelRendererAccessor.java").writeText(broken.readText())
+        val brokenRes = Neo262To2612ApiPass(context()).apply(brokenDir)
+        assertEquals(5, brokenRes.refusals.size, "Expected 5 refusals (2 @Invoker + 3 @Accessor): ${brokenRes.refusals}")
+        assertTrue(brokenRes.refusals.all { it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_MIXIN_MISSING_TARGET })
+
+        val cleanDir = dir.resolve("clean-only")
+        cleanDir.resolve("src/main/java/example").createDirectories()
+        cleanDir.resolve("src/main/java/example/ValidLevelRendererAccessor.java").writeText(ok.readText())
+        cleanDir.resolve("src/main/java/example/ShadowedGenAnnotations.java").writeText(shadowed.readText())
+        val cleanRes = Neo262To2612ApiPass(context()).apply(cleanDir)
+        assertEquals(0, cleanRes.errorCount, "Unexpected refusals on valid/shadowed @Invoker/@Accessor: ${cleanRes.refusals}")
+    }
+
+    @Test
+    fun apiPassUnwrapsBuiltInRegistryHolderGetKeyAndLocalTagAppenderVarsAndPreservesLists(@TempDir dir: Path) {
+        val f = dir.resolve("src/main/java/example/MyItemTags.java")
+        f.parent.createDirectories()
+        f.writeText(
+            """
+            package example;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.data.PackOutput;
+            import net.minecraft.world.level.block.Blocks;
+            import net.neoforged.neoforge.common.data.ItemTagsProvider;
+            import java.util.List;
+            import java.util.Map;
+            import java.util.concurrent.CompletableFuture;
+            public class MyItemTags extends ItemTagsProvider {
+                public MyItemTags(PackOutput out, CompletableFuture<HolderLookup.Provider> lp) { super(out, lp, "ex"); }
+                @Override
+                protected void addTags(HolderLookup.Provider provider) {
+                    tag(null).add(Blocks.STONE.asItem().builtInRegistryHolder().getKey());
+                    var custom = tag(null);
+                    List<Object> plain = List.of();
+                    custom.add(ModBlocks.FOO.getKey());
+                    plain.add(entry.getKey());
+                }
+                Map.Entry<String, Object> entry;
+            }
+            """.trimIndent() + "\n"
+        )
+        val res = Neo262To2612ApiPass(context()).apply(dir)
+        assertEquals(0, res.errorCount, "Unexpected refusals: ${res.refusals}")
+        val out = f.readText()
+        assertTrue(out.contains("tag(null).add(Blocks.STONE.asItem());"), out)
+        assertFalse(out.contains("builtInRegistryHolder().get()"), out)
+        assertTrue(out.contains("custom.add(ModBlocks.FOO.get());"), out)
+        assertTrue(out.contains("plain.add(entry.getKey());"), out)
+    }
+
+    @Test
+    fun apiPassRefusesVulkanBackendAndNativeLibrariesBootstrapAtomically(@TempDir dir: Path) {
+        val f = dir.resolve("src/main/java/example/VulkanMod.java")
+        f.parent.createDirectories()
+        f.writeText(
+            """
+            package example;
+            import com.mojang.blaze3d.platform.NativeLibrariesBootstrap;
+            import com.mojang.blaze3d.vulkan.VulkanBackend;
+            import org.lwjgl.vulkan.VK10;
+            public class VulkanMod {
+                Object a = NativeLibrariesBootstrap.class;
+                Object b = VulkanBackend.class;
+                int c = VK10.VK_SUCCESS;
+            }
+            """.trimIndent() + "\n"
+        )
+        val before = f.readText()
+        val res = Neo262To2612ApiPass(context()).apply(dir)
+        assertTrue(res.refusals.size >= 3, "Expected >=3 Vulkan backend refusals: ${res.refusals}")
+        assertTrue(res.refusals.all { it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_VULKAN_BACKEND })
+        assertEquals(before, f.readText())
+    }
+
+    @Test
+    fun apiPassRefusesCustomBlockOutlineRendererAcrossAllFormsAndIgnoresShadowed(@TempDir dir: Path) {
+        val posDir = dir.resolve("pos")
+        val pos = posDir.resolve("src/main/java/example/OutlineMod.java")
+        pos.parent.createDirectories()
+        val before = """
+            package example;
+            import net.neoforged.neoforge.client.CustomBlockOutlineRenderer;
+            public class OutlineMod {
+                static class Impl implements CustomBlockOutlineRenderer {}
+                interface Sub extends CustomBlockOutlineRenderer {}
+                record RecImpl() implements CustomBlockOutlineRenderer {}
+                Object anon = new CustomBlockOutlineRenderer() {};
+            }
+            """.trimIndent() + "\n"
+        pos.writeText(before)
+        val posRes = Neo262To2612ApiPass(context()).apply(posDir)
+        assertEquals(4, posRes.refusals.size, "Expected 4 refusals: ${posRes.refusals}")
+        assertTrue(posRes.refusals.all { it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_CUSTOM_BLOCK_OUTLINE_RENDERER })
+        assertEquals(before, pos.readText())
+
+        val negDir = dir.resolve("neg")
+        val neg = negDir.resolve("src/main/java/example/LocalOutline.java")
+        neg.parent.createDirectories()
+        neg.writeText(
+            """
+            package example;
+            public class LocalOutline {
+                interface CustomBlockOutlineRenderer {}
+                static class LocalImpl implements CustomBlockOutlineRenderer {}
+            }
+            """.trimIndent() + "\n"
+        )
+        val negRes = Neo262To2612ApiPass(context()).apply(negDir)
+        assertEquals(0, negRes.errorCount, "Unexpected refusals on shadowed interface: ${negRes.refusals}")
+    }
 }
