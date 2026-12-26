@@ -177,6 +177,11 @@ internal class FabricToNeoForge1211GradlePass(
                     .refuse("NON_LOSSLESS_FEATURE: fabric.mod.json declares nested Jar-in-Jar entries ${metaForCheck.jars}, which cannot be silently stripped.")
                 hasUnsupportedMetaOrDep = true
             }
+            if (metaForCheck.hasLoomInjectedInterfaces) {
+                exec.match("f2n.1211.gradle.refusal-unsupported-metadata", metaAnchor, 1)
+                    .refuse("NON_LOSSLESS_FEATURE: fabric.mod.json declares custom loom:injected_interfaces, which requires Fabric Loom compile-time interface injection not supported by ModDevGradle.")
+                hasUnsupportedMetaOrDep = true
+            }
             val allEntrypoints = metaForCheck.mainEntrypoints +
                 metaForCheck.clientEntrypoints +
                 metaForCheck.serverEntrypoints +

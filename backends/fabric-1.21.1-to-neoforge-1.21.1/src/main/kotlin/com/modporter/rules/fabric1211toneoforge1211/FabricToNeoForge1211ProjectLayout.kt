@@ -60,6 +60,7 @@ internal object FabricToNeoForge1211ProjectLayout {
         val languageAdapters: Map<String, String> = emptyMap(),
         val jars: List<String> = emptyList(),
         val nonDefaultEntrypointAdapters: List<String> = emptyList(),
+        val hasLoomInjectedInterfaces: Boolean = false,
     ) {
         /** NeoForge FML requires modId to match ^[a-z][a-z0-9_]{1,63}$ (hyphens are invalid). */
         val neoForgeId: String
@@ -264,6 +265,9 @@ internal object FabricToNeoForge1211ProjectLayout {
             }
         }.orEmpty()
         val nonDefaultEntrypointAdapters = extractNonDefaultEntrypointAdapters(epObj)
+        val customObj = obj["custom"] as? JsonObject
+        val injectedIfaces = customObj?.get("loom:injected_interfaces") as? JsonObject
+        val hasLoomInjectedInterfaces = injectedIfaces != null && injectedIfaces.isNotEmpty()
         return FabricMetadata(
             id = id,
             version = version,
@@ -287,6 +291,7 @@ internal object FabricToNeoForge1211ProjectLayout {
             languageAdapters = languageAdapters,
             jars = jars,
             nonDefaultEntrypointAdapters = nonDefaultEntrypointAdapters,
+            hasLoomInjectedInterfaces = hasLoomInjectedInterfaces,
         )
     }
 

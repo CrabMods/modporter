@@ -158,6 +158,7 @@ internal class FabricToNeoForge1211MappingPass(
         val projectClassParents = hashMapOf<String, MutableList<String>>()
         val projectFieldTypes = hashMapOf<Pair<String, String>, String>()
         val projectFieldFirstTypeArg = hashMapOf<Pair<String, String>, String>()
+        val projectMethodReturnTypes = hashMapOf<Triple<String, String, Int>, MutableSet<String>>()
 
         fun computeTypeDeclFqn(td: TypeDeclaration<*>, pkg: String): String {
             val parts = mutableListOf(td.nameAsString)
@@ -225,6 +226,22 @@ internal class FabricToNeoForge1211MappingPass(
                     is RecordDeclaration -> {
                         for (sup in td.implementedTypes) {
                             resolveSimpleWithCu(buildTypeChain(sup), pkg, expImps, wPkgs, localMap)?.let { parents.add(it) }
+                        }
+                        for (rp in td.parameters) {
+                            val rt = rp.type
+                            if (rt is ClassOrInterfaceType) {
+                                resolveSimpleWithCu(buildTypeChain(rt), pkg, expImps, wPkgs, localMap)?.let { rType ->
+                                    projectMethodReturnTypes.getOrPut(Triple(fqn, rp.nameAsString, 0)) { linkedSetOf() }.add(rType)
+                                }
+                            }
+                        }
+                    }
+                }
+                for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                    val mt = md.type
+                    if (mt is ClassOrInterfaceType) {
+                        resolveSimpleWithCu(buildTypeChain(mt), pkg, expImps, wPkgs, localMap)?.let { rType ->
+                            projectMethodReturnTypes.getOrPut(Triple(fqn, md.nameAsString, md.parameters.size)) { linkedSetOf() }.add(rType)
                         }
                     }
                 }
@@ -406,6 +423,17 @@ internal class FabricToNeoForge1211MappingPass(
             fun resolveTypeNodeYarnFqn(t: ClassOrInterfaceType): String? =
                 resolveTypeNodeAnyFqn(t)?.takeIf { isKnownYarnOwner(it) }
 
+            fun resolveTypeNodeOrBrigadierCtx(t: ClassOrInterfaceType): String? {
+                val rawName = buildTypeChain(t)
+                if (rawName == "CommandContext" || rawName == "com.mojang.brigadier.context.CommandContext") {
+                    val firstArg = t.typeArguments.orElse(null)?.firstOrNull() as? ClassOrInterfaceType
+                    if (firstArg != null) {
+                        resolveTypeNodeAnyFqn(firstArg)?.let { return "__brigadier_cmd_ctx__:$it" }
+                    }
+                }
+                return resolveTypeNodeAnyFqn(t)
+            }
+
             lateinit var resolveExprAnyType: (Expression, Int) -> String?
 
             fun findAstVarAnyType(anchor: Node, varName: String, depth: Int): String? {
@@ -418,7 +446,7 @@ internal class FabricToNeoForge1211MappingPass(
                         if (pIdx >= 0) {
                             val p = node.parameters[pIdx]
                             if (p.type is ClassOrInterfaceType) {
-                                return resolveTypeNodeAnyFqn(p.type as ClassOrInterfaceType)
+                                return resolveTypeNodeOrBrigadierCtx(p.type as ClassOrInterfaceType)
                             }
                             if (p.type is UnknownType) {
                                 val enclosingCall = node.parentNode.orElse(null) as? MethodCallExpr
@@ -491,7 +519,7 @@ internal class FabricToNeoForge1211MappingPass(
                     if (node is CallableDeclaration<*>) {
                         val p = node.parameters.firstOrNull { it.nameAsString == varName }
                         if (p != null && p.type is ClassOrInterfaceType) {
-                            return resolveTypeNodeAnyFqn(p.type as ClassOrInterfaceType)
+                            return resolveTypeNodeOrBrigadierCtx(p.type as ClassOrInterfaceType)
                         }
                     }
                     if (node is com.github.javaparser.ast.stmt.BlockStmt) {
@@ -499,7 +527,7 @@ internal class FabricToNeoForge1211MappingPass(
                             for (vd in stmt.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java)) {
                                 if (vd.nameAsString == varName) {
                                     if (vd.type is ClassOrInterfaceType) {
-                                        return resolveTypeNodeAnyFqn(vd.type as ClassOrInterfaceType)
+                                        return resolveTypeNodeOrBrigadierCtx(vd.type as ClassOrInterfaceType)
                                     }
                                     if (vd.type is VarType && vd.initializer.isPresent) {
                                         val init = vd.initializer.get()
@@ -534,6 +562,9 @@ internal class FabricToNeoForge1211MappingPass(
                     is FieldAccessExpr -> {
                         val scType = resolveExprAnyType(expr.scope, 2) ?: return null
                         projectFieldFirstTypeArg[scType to expr.nameAsString]
+                            ?: resolveToYarnOwners(scType).firstNotNullOfOrNull { yOwner ->
+                                tables.yarnFieldGenericFirstArg[yOwner to expr.nameAsString]
+                            }
                     }
                     is NameExpr -> {
                         val encTd = expr.findAncestor(TypeDeclaration::class.java).orElse(null)
@@ -541,6 +572,9 @@ internal class FabricToNeoForge1211MappingPass(
                         if (encFqn != null) projectFieldFirstTypeArg[encFqn to expr.nameAsString]?.let { return it }
                         staticMemberImports[expr.nameAsString]?.let { owner ->
                             projectFieldFirstTypeArg[owner to expr.nameAsString]
+                                ?: resolveToYarnOwners(owner).firstNotNullOfOrNull { yOwner ->
+                                    tables.yarnFieldGenericFirstArg[yOwner to expr.nameAsString]
+                                }
                         }
                     }
                     else -> null
@@ -616,6 +650,19 @@ internal class FabricToNeoForge1211MappingPass(
                                     }
                                 }
                             }
+                            val scExpr = expr.scope.orElse(null)
+                            if (scExpr != null) {
+                                val recType = resolveExprAnyType(scExpr, depth + 1)
+                                val isSingleArgContainer = recType != null && (
+                                    tables.isSubtypeOrEqual(recType, setOf("net.minecraft.registry.Registry")) ||
+                                        recType.endsWith("Registry") ||
+                                        recType == "java.util.List" ||
+                                        recType == "java.util.ArrayList"
+                                    )
+                                if (isSingleArgContainer) {
+                                    resolveFieldGenericTypeArg(scExpr)?.let { return it }
+                                }
+                            }
                         }
                         val scType = if (expr.scope.isPresent) {
                             resolveExprAnyType(expr.scope.get(), depth + 1)
@@ -625,6 +672,25 @@ internal class FabricToNeoForge1211MappingPass(
                         if (scType != null) {
                             if (expr.nameAsString == "getSource" && expr.arguments.isEmpty() && scType.startsWith("__brigadier_cmd_ctx__:")) {
                                 return scType.removePrefix("__brigadier_cmd_ctx__:")
+                            }
+                            // Project-declared method & record-accessor return type lookup (BFS across project hierarchy; fail-closed if ambiguous)
+                            val projQueue = ArrayDeque<String>()
+                            val projVisited = hashSetOf<String>()
+                            projQueue.add(scType)
+                            if (expr.scope.isEmpty) {
+                                staticMemberImports[expr.nameAsString]?.let { projQueue.add(it) }
+                            }
+                            while (projQueue.isNotEmpty()) {
+                                val curOwner = projQueue.removeFirst()
+                                if (!projVisited.add(curOwner)) continue
+                                val rets = projectMethodReturnTypes[Triple(curOwner, expr.nameAsString, expr.arguments.size)]
+                                if (rets != null) {
+                                    if (rets.size == 1) return rets.single()
+                                    break
+                                }
+                                projectClassParents[curOwner]?.forEach { p ->
+                                    if (p !in projVisited) projQueue.add(p)
+                                }
                             }
                             if ((expr.nameAsString == "get" || expr.nameAsString == "getOrDefault") && expr.arguments.isNotEmpty()) {
                                 resolveFieldGenericTypeArg(expr.arguments[0])?.let { return it }

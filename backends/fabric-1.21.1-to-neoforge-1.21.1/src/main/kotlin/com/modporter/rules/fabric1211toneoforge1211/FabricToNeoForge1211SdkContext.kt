@@ -115,6 +115,7 @@ internal class FabricToNeoForge1211SdkContext(
         val fieldTypes: Map<Pair<String, String>, String> = emptyMap(),
         val fieldGenericFirstArg: Map<Pair<String, String>, String> = emptyMap(),
         val samMethodParams: Map<String, List<String>> = emptyMap(),
+        val declaredMethodDescs: Map<Pair<String, String>, Set<String>> = emptyMap(),
     ) {
         companion object {
             val EMPTY = ClassMetadata()
@@ -148,6 +149,8 @@ internal class FabricToNeoForge1211SdkContext(
         val yarnSamParams: Map<String, List<String>> = emptyMap(),
         /** Enclosing Yarn owner dot -> (simpleInnerName -> fullNestedYarnDot) */
         val yarnNestedTypesByOwner: Map<String, Map<String, String>> = emptyMap(),
+        /** (yarnOwnerDot, yarnMethodName) -> exact JVM descriptors declared directly in that Yarn classfile */
+        val yarnDeclaredMethodDescs: Map<Pair<String, String>, Set<String>> = emptyMap(),
         val loaded: Boolean,
     ) {
         fun resolveClass(yarnFqn: String): String? {
@@ -488,7 +491,15 @@ internal class FabricToNeoForge1211SdkContext(
                 val hasStar = trimmed.endsWith("*")
                 val bare = trimmed.removeSuffix("*")
                 val resolvedNames = mixinTargetOwnersDot.mapNotNull { owner ->
-                    resolveMethod(owner, bare)
+                    resolveMethod(owner, bare) ?: run {
+                        // Bytecode-proven subclass disambiguation: Tiny v2 only lists overridden methods
+                        // on the declaring superclass (which may also declare another overload with a
+                        // different Mojang name). If the Mixin target classfile itself declares method(s)
+                        // named `bare` that map uniquely by exact JVM descriptor, resolve directly.
+                        val declared = yarnDeclaredMethodDescs[owner.replace('$', '.') to bare].orEmpty()
+                        val mapped = declared.mapNotNull { d -> resolveMethod(owner, bare, desc = d) }.toSet()
+                        if (mapped.size == 1) mapped.single() else null
+                    }
                 }.toSet()
                 if (resolvedNames.size == 1) {
                     val out = resolvedNames.single() + if (hasStar) "*" else ""
@@ -637,6 +648,7 @@ internal class FabricToNeoForge1211SdkContext(
             val fieldTypes = HashMap<Pair<String, String>, String>(32768)
             val fieldGenericFirstArg = HashMap<Pair<String, String>, String>(4096)
             val samParams = HashMap<String, List<String>>(2048)
+            val declaredMethodDescs = HashMap<Pair<String, String>, MutableSet<String>>(65536)
 
             fun scanZipStream(zis: java.util.zip.ZipInputStream) {
                 while (true) {
@@ -654,6 +666,7 @@ internal class FabricToNeoForge1211SdkContext(
                                 fieldTypes,
                                 fieldGenericFirstArg,
                                 samParams,
+                                declaredMethodDescs,
                             )
                         }
                     }
@@ -687,6 +700,7 @@ internal class FabricToNeoForge1211SdkContext(
                                         fieldTypes,
                                         fieldGenericFirstArg,
                                         samParams,
+                                        declaredMethodDescs,
                                     )
                                 }
                             }
@@ -701,6 +715,7 @@ internal class FabricToNeoForge1211SdkContext(
                 fieldTypes = fieldTypes,
                 fieldGenericFirstArg = fieldGenericFirstArg,
                 samMethodParams = samParams,
+                declaredMethodDescs = declaredMethodDescs,
             )
         }
 
@@ -926,6 +941,7 @@ internal class FabricToNeoForge1211SdkContext(
             fieldTypesOut: MutableMap<Pair<String, String>, String>,
             fieldGenericFirstArgOut: MutableMap<Pair<String, String>, String>,
             samParamsOut: MutableMap<String, List<String>>,
+            declaredMethodDescsOut: MutableMap<Pair<String, String>, MutableSet<String>>,
         ) {
             if (dis.readInt() != 0xCAFEBABE.toInt()) return
             dis.readUnsignedShort() // minor
@@ -1021,6 +1037,7 @@ internal class FabricToNeoForge1211SdkContext(
                 val params = parseMethodDescParams(mDesc)
                 val ret = parseMethodReturnType(mDesc)
                 val key = Triple(thisDot, mName, params.size)
+                declaredMethodDescsOut.getOrPut(thisDot to mName) { linkedSetOf() }.add(mDesc)
                 if (ret != null) {
                     methodReturnsOut.getOrPut(key) { linkedSetOf() }.add(ret)
                 }
@@ -1447,6 +1464,11 @@ internal class FabricToNeoForge1211SdkContext(
             for ((k, v) in yarnMeta.fieldGenericFirstArg) {
                 remappedFieldGenericFirstArg[remapInterDotType(k.first) to k.second] = remapInterDotType(v)
             }
+            val remappedDeclaredDescs = HashMap<Pair<String, String>, MutableSet<String>>(yarnMeta.declaredMethodDescs.size)
+            for ((k, descs) in yarnMeta.declaredMethodDescs) {
+                val rk = remapInterDotType(k.first) to k.second
+                remappedDeclaredDescs.getOrPut(rk) { linkedSetOf() }.addAll(descs.map { remapDesc(it, interToYarnClass) })
+            }
 
             return MappingTables(
                 yarnToMojangClass = yarnToMojClass,
@@ -1462,6 +1484,7 @@ internal class FabricToNeoForge1211SdkContext(
                 yarnFieldGenericFirstArg = remappedFieldGenericFirstArg,
                 yarnSamParams = remappedSamParams,
                 yarnNestedTypesByOwner = nestedByOwner,
+                yarnDeclaredMethodDescs = remappedDeclaredDescs,
                 loaded = yarnToMojClass.isNotEmpty(),
             )
         }

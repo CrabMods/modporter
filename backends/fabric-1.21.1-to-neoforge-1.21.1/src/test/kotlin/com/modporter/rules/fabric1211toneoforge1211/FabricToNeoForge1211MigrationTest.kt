@@ -2213,4 +2213,204 @@ class FabricToNeoForge1211MigrationTest {
         val badCtorRes = FabricToNeoForge1211ApiPass(sdk).apply(badCtorProj)
         assertTrue(badCtorRes.refusals.any { it.ruleId == "f2n.1211.api.refusal-entrypoint-constructor" }, "Expected bad constructor refusal: ${badCtorRes.refusals}")
     }
+
+    @Test
+    fun `migrates PlayerBlockBreakEvents AttackBlockCallback UseItemCallback FabricParticleTypes ParticleFactoryRegistry and refuses unsupported forms and loom injected interfaces`() {
+        val sdkPair = createSyntheticSdkLock(tempDir)
+        val sdk = FabricToNeoForge1211SdkContext(sdkPair)
+
+        // Positive: PlayerBlockBreakEvents (BEFORE/AFTER/CANCELED), AttackBlockCallback, UseItemCallback, FabricParticleTypes, ParticleFactoryRegistry
+        val okProj = tempDir.resolve("m9-events-and-particles")
+        writeFabricProject(
+            okProj,
+            javaFiles = mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.fabricmc.fabric.api.event.player.AttackBlockCallback;
+                    import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
+                    import net.fabricmc.fabric.api.event.player.UseItemCallback;
+                    import net.fabricmc.fabric.api.particle.v1.FabricParticleTypes;
+                    public class DemoMod implements ModInitializer {
+                        public static final Object P1 = FabricParticleTypes.simple();
+                        public static final Object P2 = FabricParticleTypes.simple(true);
+                        @Override
+                        public void onInitialize() {
+                            PlayerBlockBreakEvents.BEFORE.register((world, player, pos, state, be) -> true);
+                            PlayerBlockBreakEvents.AFTER.register((world, player, pos, state, be) -> {});
+                            PlayerBlockBreakEvents.CANCELED.register((world, player, pos, state, be) -> {});
+                            AttackBlockCallback.EVENT.register((player, world, hand, pos, dir) -> null);
+                            UseItemCallback.EVENT.register((player, world, hand) -> null);
+                        }
+                    }
+                """.trimIndent(),
+                "com/example/demo/DemoClient.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ClientModInitializer;
+                    import net.fabricmc.fabric.api.client.particle.v1.ParticleFactoryRegistry;
+                    public class DemoClient implements ClientModInitializer {
+                        @Override
+                        public void onInitializeClient() {
+                            ParticleFactoryRegistry.getInstance().register(null, null);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val res = FabricToNeoForge1211ApiPass(sdk).apply(okProj)
+        assertTrue(res.refusals.isEmpty(), "Unexpected M9 API refusals: ${res.refusals}")
+
+        val modJava = okProj.resolve("src/main/java/com/example/demo/DemoMod.java").readText(UTF_8)
+        assertTrue(modJava.contains("new SimpleParticleType(false)"), modJava)
+        assertTrue(modJava.contains("new SimpleParticleType(true)"), modJava)
+        assertTrue(modJava.contains("BlockEvent.BreakEvent"), modJava)
+        assertTrue(modJava.contains("EventPriority.LOWEST, false, BlockEvent.BreakEvent.class"), modJava)
+        assertTrue(modJava.contains("EventPriority.LOWEST, true, BlockEvent.BreakEvent.class"), modJava)
+        assertTrue(modJava.contains("PlayerInteractEvent.LeftClickBlock"), modJava)
+        assertTrue(modJava.contains("PlayerInteractEvent.RightClickItem"), modJava)
+        assertFalse(modJava.contains("net.fabricmc."), modJava)
+
+        val clientJava = okProj.resolve("src/main/java/com/example/demo/DemoClient.java").readText(UTF_8)
+        assertTrue(clientJava.contains("f2nRegisterParticleProvider"), clientJava)
+        assertTrue(clientJava.contains("RegisterParticleProvidersEvent"), clientJava)
+        assertTrue(clientJava.contains("registerSpriteSet"), clientJava)
+        assertTrue(clientJava.contains("registerSpecial"), clientJava)
+        assertFalse(clientJava.contains("net.fabricmc."), clientJava)
+
+        // Negative: FabricParticleTypes.complex, ParticleFactoryRegistry without owner, and loom:injected_interfaces MUST fail closed
+        val badProj = tempDir.resolve("m9-refusals")
+        writeFabricProject(
+            badProj,
+            fabricModJson = """
+                {
+                  "schemaVersion": 1,
+                  "id": "badm9",
+                  "version": "1.0.0",
+                  "license": "MIT",
+                  "custom": {
+                    "loom:injected_interfaces": {
+                      "net/minecraft/class_1676": ["com/example/demo/InjectedIface"]
+                    }
+                  }
+                }
+            """.trimIndent(),
+            javaFiles = mapOf(
+                "com/example/demo/BadM9.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.fabric.api.client.particle.v1.ParticleFactoryRegistry;
+                    import net.fabricmc.fabric.api.particle.v1.FabricParticleTypes;
+                    public class BadM9 {
+                        public void run() {
+                            FabricParticleTypes.complex(null, null);
+                            ParticleFactoryRegistry.getInstance().register(null, null);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val badApi = FabricToNeoForge1211ApiPass(sdk).apply(badProj)
+        assertTrue(
+            badApi.refusals.count { it.ruleId == "f2n.1211.api.refusal-particle-registry" } >= 2,
+            "Expected >= 2 particle registry refusals, got: ${badApi.refusals}"
+        )
+        val badGradle = FabricToNeoForge1211GradlePass(sdk).apply(badProj)
+        assertTrue(
+            badGradle.refusals.any { it.ruleId == "f2n.1211.gradle.refusal-unsupported-metadata" && it.reason.contains("loom:injected_interfaces") },
+            "Expected loom:injected_interfaces refusal, got: ${badGradle.refusals}"
+        )
+    }
+
+    @Test
+    fun `disambiguates subclass mixin bare method via bytecode declared descriptors and infers Registry get generic return type`() {
+        val interTiny = """
+            tiny	2	0	official	intermediary
+            c	ent	net/minecraft/class_1297
+            	m	(Lent;F)V	a	method_attach
+            	m	(Lent;Lent;)V	b	method_default_attach
+            c	cam	net/minecraft/class_7689
+            c	itm	net/minecraft/class_1792
+            	m	()Ljava/lang/String;	n	method_item_name
+            c	reg	net/minecraft/class_2378
+            	m	(Ljava/lang/String;)Ljava/lang/Object;	g	method_reg_get
+            c	regs	net/minecraft/class_7923
+            	f	Lreg;	i	field_item_reg
+        """.trimIndent() + "\n"
+        val yarnTiny = """
+            tiny	2	0	intermediary	named
+            c	net/minecraft/class_1297	net/minecraft/entity/Entity
+            	m	(Lnet/minecraft/class_1297;F)V	method_attach	getPassengerAttachmentPos
+            	m	(Lnet/minecraft/class_1297;Lnet/minecraft/class_1297;)V	method_default_attach	getPassengerAttachmentPos
+            c	net/minecraft/class_7689	net/minecraft/entity/passive/CamelEntity
+            c	net/minecraft/class_1792	net/minecraft/item/Item
+            	m	()Ljava/lang/String;	method_item_name	getName
+            c	net/minecraft/class_2378	net/minecraft/registry/Registry
+            	m	(Ljava/lang/String;)Ljava/lang/Object;	method_reg_get	get
+            c	net/minecraft/class_7923	net/minecraft/registry/Registries
+            	f	Lnet/minecraft/class_2378;	field_item_reg	ITEM
+        """.trimIndent() + "\n"
+        val mojangTxt = """
+            net.minecraft.world.entity.Entity -> ent:
+                1:2:void getPassengerAttachmentPoint(net.minecraft.world.entity.Entity,float) -> a
+                3:4:void getDefaultPassengerAttachmentPoint(net.minecraft.world.entity.Entity,net.minecraft.world.entity.Entity) -> b
+            net.minecraft.world.entity.animal.camel.Camel -> cam:
+            net.minecraft.world.item.Item -> itm:
+                1:2:java.lang.String getDescription() -> n
+            net.minecraft.core.Registry -> reg:
+                1:2:java.lang.Object get(java.lang.String) -> g
+            net.minecraft.core.registries.BuiltInRegistries -> regs:
+                net.minecraft.core.Registry ITEM -> i
+        """.trimIndent() + "\n"
+        val meta = FabricToNeoForge1211SdkContext.ClassMetadata(
+            parents = mapOf("net.minecraft.entity.passive.CamelEntity" to setOf("net.minecraft.entity.Entity")),
+            fieldTypes = mapOf(("net.minecraft.registry.Registries" to "ITEM") to "net.minecraft.registry.Registry"),
+            fieldGenericFirstArg = mapOf(("net.minecraft.registry.Registries" to "ITEM") to "net.minecraft.item.Item"),
+            declaredMethodDescs = mapOf(
+                ("net.minecraft.entity.passive.CamelEntity" to "getPassengerAttachmentPos") to
+                    setOf("(Lnet/minecraft/entity/Entity;F)V")
+            ),
+        )
+        val tables = FabricToNeoForge1211SdkContext.parseMappingJoinFromText(interTiny, yarnTiny, mojangTxt, meta.parents, meta)
+        // Superclass Entity has 2 Mojang names for getPassengerAttachmentPos -> bare lookup on Entity stays null (fail-closed)
+        assertEquals(null, tables.remapMixinSelector("getPassengerAttachmentPos", setOf("net.minecraft.entity.Entity")))
+        // Subclass CamelEntity declares ONLY (Entity, float)V in bytecode -> resolves uniquely to getPassengerAttachmentPoint!
+        assertEquals(
+            "getPassengerAttachmentPoint",
+            tables.remapMixinSelector("getPassengerAttachmentPos", setOf("net.minecraft.entity.passive.CamelEntity"))
+        )
+        assertEquals("net.minecraft.item.Item", tables.yarnFieldGenericFirstArg["net.minecraft.registry.Registries" to "ITEM"])
+
+        // End-to-end MappingPass test for project-declared helper method & record accessor return type inference
+        val sdkPair = createSyntheticSdkLock(tempDir)
+        val sdk = FabricToNeoForge1211SdkContext(sdkPair)
+        val proj = tempDir.resolve("m9-project-method-return")
+        writeFabricProject(
+            proj,
+            javaFiles = mapOf(
+                "com/example/demo/HelperReturn.java" to """
+                    package com.example.demo;
+                    import com.mojang.brigadier.context.CommandContext;
+                    import net.minecraft.entity.Entity;
+                    import net.minecraft.item.Item;
+                    import net.minecraft.server.command.ServerCommandSource;
+                    public class HelperReturn {
+                        private static Entity getTarget() { return null; }
+                        public record Holder(Item item) {}
+                        public boolean checkCmd(CommandContext<ServerCommandSource> ctx) {
+                            return ctx.getSource().hasPermissionLevel(2);
+                        }
+                        public void run(Holder h) {
+                            getTarget().setPosition(1.0, 2.0, 3.0);
+                            h.item().getDefaultStack();
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val mapRes = FabricToNeoForge1211MappingPass(sdk).apply(proj)
+        assertTrue(mapRes.refusals.isEmpty(), "Unexpected mapping refusals: ${mapRes.refusals}")
+        val outJava = proj.resolve("src/main/java/com/example/demo/HelperReturn.java").readText(UTF_8)
+        assertTrue(outJava.contains("getTarget().setPos(1.0, 2.0, 3.0);"), outJava)
+        assertTrue(outJava.contains("h.item().getDefaultInstance();"), outJava)
+        assertTrue(outJava.contains("ctx.getSource().hasPermission(2);"), outJava)
+    }
 }
