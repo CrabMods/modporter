@@ -1,0 +1,19 @@
+{
+  "id": "minecraft.forge1165.hurt-by-sensor",
+  "route": "forge-1.16.5-to-forge-1.18.2",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.entity.ai.brain.sensor.HurtBySensor",
+  "to": "net.minecraft.world.entity.ai.sensing.HurtBySensor",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}
