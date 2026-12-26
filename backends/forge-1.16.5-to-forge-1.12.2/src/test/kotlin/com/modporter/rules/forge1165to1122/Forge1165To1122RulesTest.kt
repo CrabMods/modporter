@@ -1574,4 +1574,205 @@ class Forge1165To1122RulesTest {
         )
         assertTrue(badMixedRs.totalErrors > 0, "Expected identity-tracked refusal when valid RenderSystem calls coexist with RenderSystem.class")
     }
+
+    @Test
+    fun `handles M7 Mojmap combat blockstate worldinfo pet-teleporter and construction-event rules and fails closed`() {
+        val (dir, res) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "m7mod", version = "1.0.0"),
+                "src/main/java/org/acme/m7/M7Mod.java" to """
+                    package org.acme.m7;
+                    import java.util.List;
+                    import com.mojang.blaze3d.systems.RenderSystem;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.block.RedstoneWireBlock;
+                    import net.minecraft.client.Minecraft;
+                    import net.minecraft.client.gui.screen.Screen;
+                    import net.minecraft.entity.Entity;
+                    import net.minecraft.entity.LivingEntity;
+                    import net.minecraft.entity.passive.RabbitEntity;
+                    import net.minecraft.entity.passive.TameableEntity;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.server.MinecraftServer;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.util.text.TextFormatting;
+                    import net.minecraft.util.text.TranslationTextComponent;
+                    import net.minecraft.world.Teleporter;
+                    import net.minecraft.world.World;
+                    import net.minecraft.world.server.ServerWorld;
+                    import net.minecraftforge.event.entity.living.LivingAttackEvent;
+                    import net.minecraftforge.event.entity.player.AttackEntityEvent;
+                    import net.minecraftforge.event.entity.player.ItemTooltipEvent;
+                    import net.minecraftforge.eventbus.api.SubscribeEvent;
+                    import net.minecraftforge.fml.common.Mod;
+                    import org.acme.m7.ModporterLegacyWorldCompat;
+                    @Mod("m7mod")
+                    public class M7Mod {
+                        public void onConstruct(ModporterLegacyLoader.FMLConstructionEvent event) {
+                            Object cls = ModporterLegacyWorldCompat.FMLLog.class;
+                            if (cls != null) ModporterLegacyWorldCompat.ReflectionHelper.findField(ModporterLegacyWorldCompat.FMLLog.class, "log");
+                        }
+                        @SubscribeEvent
+                        public static void onAttack(LivingAttackEvent event) {
+                            Entity src = event.getSource().getDirectEntity();
+                            if (src instanceof PlayerEntity) {
+                                PlayerEntity p = (PlayerEntity) src;
+                                LivingEntity v = event.getEntityLiving();
+                                if (p.isCrouching()) {
+                                    float yaw = p.yRot + p.xRot;
+                                    v.knockback(0.5F, yaw, 0.0D);
+                                }
+                            }
+                        }
+                        public static void misc(World w, BlockPos pos, RabbitEntity r, TameableEntity pet, MinecraftServer srv, Teleporter tp, ItemStack st) {
+                            if (w.getWorldInfo() instanceof net.minecraft.world.storage.IServerWorldInfo) {
+                                ((net.minecraft.world.storage.IServerWorldInfo) w.getWorldInfo()).setRaining(false);
+                            }
+                            BlockState bs = w.getBlockState(pos);
+                            int pow = bs.get(RedstoneWireBlock.POWER);
+                            boolean solid = w.getBlockState(pos).isSolid();
+                            long t = w.getGameTime();
+                            r.entityDropItem(st);
+                            boolean dmg = st.isDamageable();
+                            double h = pet.getHeight();
+                            boolean sit = pet.isQueuedToSit();
+                            List<Entity> ents = org.acme.m7.ModporterLegacyWorldCompat.getLoadedEntities(w);
+                            int dim = org.acme.m7.ModporterLegacyWorldCompat.dimensionId(pet);
+                            ServerWorld sw = org.acme.m7.ModporterLegacyWorldCompat.getServerWorld(srv, org.acme.m7.ModporterLegacyWorldCompat.dimensionId(pet));
+                            org.acme.m7.ModporterLegacyWorldCompat.changeDimension(pet, dim, tp);
+                            RenderSystem.enableColorMaterial();
+                            RenderSystem.disableColorMaterial();
+                            if (pow > 0 && solid && t > 0 && h > 0 && sit && dmg && ents != null && sw != null) {}
+                        }
+                        @SubscribeEvent
+                        public static void onTooltipAndAtk(ItemTooltipEvent ev) {
+                            List<String> tips = org.acme.m7.ModporterLegacyWorldCompat.asStringTooltipList(ev.getToolTip());
+                            TranslationTextComponent tc = new TranslationTextComponent("k");
+                            tc.getStyle().setFormatting(TextFormatting.RED);
+                            if (Screen.hasControlDown()) {
+                                Minecraft.getInstance().ingameGUI.setOverlayMessage(new net.minecraft.util.text.StringTextComponent(tc), false);
+                                ev.getToolTip().add(0, new net.minecraft.util.text.StringTextComponent(tc.getString()));
+                            }
+                            if (tips.isEmpty()) {}
+                        }
+                        @SubscribeEvent
+                        public static void onAtkEntity(AttackEntityEvent ev) {
+                            ev.getPlayer().isCreative();
+                        }
+                    }
+                """.trimIndent(),
+                "src/main/java/org/acme/m7/ModporterLegacyLoader.java" to """
+                    package org.acme.m7;
+                    /** Zero-reflection compatibility wrapper around Forge 1.16.5 ModList and ModLoadingContext. */
+                    public final class ModporterLegacyLoader {}
+                """.trimIndent(),
+                "src/main/java/org/acme/m7/ModporterLegacyWorldCompat.java" to """
+                    package org.acme.m7;
+                    /** Compilation-preserving 1.16.5 world compatibility shim. */
+                    public final class ModporterLegacyWorldCompat {}
+                """.trimIndent(),
+            )
+        )
+        assertEquals(0, res.totalErrors, res.passResults.flatMap { it.errors }.joinToString("\n"))
+        assertFalse(dir.resolve("src/main/java/org/acme/m7/ModporterLegacyLoader.java").exists())
+        assertFalse(dir.resolve("src/main/java/org/acme/m7/ModporterLegacyWorldCompat.java").exists())
+        val out = dir.resolve("src/main/java/org/acme/m7/M7Mod.java").readText()
+        assertFalse("ModporterLegacyWorldCompat" in out, out)
+        assertTrue("@Mod.EventHandler\n    public void onConstruct(net.minecraftforge.fml.common.event.FMLConstructionEvent event)" in out, out)
+        assertTrue("net.minecraftforge.fml.relauncher.ReflectionHelper.findField(net.minecraftforge.fml.common.FMLLog.class, \"log\")" in out, out)
+        assertTrue("event.getSource().getImmediateSource()" in out, out)
+        assertTrue("p.isSneaking()" in out, out)
+        assertTrue("p.rotationYaw + p.rotationPitch" in out, out)
+        assertTrue("v.knockBack(null, 0.5F, yaw, 0.0D);" in out, out)
+        assertTrue("net.minecraft.world.storage.WorldInfo" in out, out)
+        assertTrue("bs.getValue(BlockRedstoneWire.POWER)" in out, out)
+        assertTrue("w.getBlockState(pos).getMaterial().isSolid()" in out, out)
+        assertTrue("w.getTotalWorldTime()" in out, out)
+        assertTrue("r.entityDropItem(st, 0.0F);" in out, out)
+        assertTrue("st.isItemStackDamageable();" in out, out)
+        assertTrue("double h = pet.height;" in out, out)
+        assertTrue("boolean sit = pet.isSitting();" in out, out)
+        assertTrue("w.loadedEntityList" in out, out)
+        assertTrue("int dim = pet.dimension;" in out, out)
+        assertTrue("srv.getWorld(pet.dimension)" in out, out)
+        assertTrue("pet.changeDimension(dim, tp);" in out, out)
+        assertTrue("GlStateManager.enableColorMaterial();" in out && "GlStateManager.disableColorMaterial();" in out, out)
+        assertTrue("List<String> tips = ev.getToolTip();" in out, out)
+        assertTrue("tc.getStyle().setColor(TextFormatting.RED);" in out, out)
+        assertTrue("GuiScreen.isCtrlKeyDown()" in out, out)
+        assertTrue("Minecraft.getMinecraft().ingameGUI.setOverlayMessage(tc, false);" in out, out)
+        assertTrue("ev.getToolTip().add(0, tc.getUnformattedText());" in out, out)
+        assertTrue("ev.getEntityPlayer().isCreative();" in out, out)
+
+        // Negative: non-identifier dimensionId(world.getDimensionKey()) must NOT be rewritten to .dimension (keeps shim -> fails closed)
+        val (badDimDir, badDimRes) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "bdim", version = "1.0.0"),
+                "src/main/java/org/acme/bd/BadDim.java" to """
+                    package org.acme.bd;
+                    import net.minecraft.world.World;
+                    public class BadDim {
+                        int d(World w) { return org.acme.bd.ModporterLegacyWorldCompat.dimensionId(w.getDimensionKey()); }
+                    }
+                """.trimIndent(),
+                "src/main/java/org/acme/bd/ModporterLegacyWorldCompat.java" to """
+                    package org.acme.bd;
+                    import net.minecraft.tags.ITagCollectionSupplier;
+                    /** Compilation-preserving 1.16.5 world compatibility shim. */
+                    public final class ModporterLegacyWorldCompat { ITagCollectionSupplier t; }
+                """.trimIndent(),
+            )
+        )
+        assertTrue(badDimRes.totalErrors > 0, "Expected fail-closed refusal when dimensionId(world.getDimensionKey()) keeps shim alive")
+        assertFalse(badDimDir.resolve("src/main/resources/mcmod.info").exists())
+
+        // Negative: non-Entity NameExpr in dimensionId(nonEntity) must NOT rewrite to .dimension; post-rewrite residual shim guard fails closed atomically
+        val (badNonEntDir, badNonEntRes) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "bdim2", version = "1.0.0"),
+                "src/main/java/org/acme/bd2/BadNonEntDim.java" to """
+                    package org.acme.bd2;
+                    public class BadNonEntDim {
+                        int d(Object dimKey) { return org.acme.bd2.ModporterLegacyWorldCompat.dimensionId(dimKey); }
+                    }
+                """.trimIndent(),
+                "src/main/java/org/acme/bd2/ModporterLegacyWorldCompat.java" to """
+                    package org.acme.bd2;
+                    /** Compilation-preserving 1.16.5 world compatibility shim. */
+                    public final class ModporterLegacyWorldCompat {}
+                """.trimIndent(),
+            )
+        )
+        assertTrue(badNonEntRes.totalErrors > 0, "Expected fail-closed refusal for non-Entity dimensionId(dimKey)")
+        assertFalse(badNonEntDir.resolve("src/main/resources/mcmod.info").exists())
+
+        // Negative: asStringTooltipList(x) on same line as unsupported shim call must NOT swallow the unsupported call
+        val (badSameLineDir, badSameLineRes) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "bsl", version = "1.0.0"),
+                "src/main/java/org/acme/bsl/BadSameLine.java" to """
+                    package org.acme.bsl;
+                    import java.util.List;
+                    public class BadSameLine {
+                        void pair(Object a, Object b) {}
+                        void f(List<String> tips) {
+                            pair(org.acme.bsl.ModporterLegacyWorldCompat.asStringTooltipList(tips), org.acme.bsl.ModporterLegacyWorldCompat.unsupportedCall());
+                        }
+                    }
+                """.trimIndent(),
+                "src/main/java/org/acme/bsl/ModporterLegacyWorldCompat.java" to """
+                    package org.acme.bsl;
+                    /** Compilation-preserving 1.16.5 world compatibility shim. */
+                    public final class ModporterLegacyWorldCompat {}
+                """.trimIndent(),
+            )
+        )
+        assertTrue(badSameLineRes.totalErrors > 0, "Expected fail-closed refusal when unsupported shim call shares line with asStringTooltipList")
+        assertFalse(badSameLineDir.resolve("src/main/resources/mcmod.info").exists())
+    }
 }

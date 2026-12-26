@@ -80,6 +80,7 @@ net.minecraft.block.LadderBlock	net.minecraft.block.BlockLadder
 net.minecraft.block.HopperBlock	net.minecraft.block.BlockHopper
 net.minecraft.block.EnderChestBlock	net.minecraft.block.BlockEnderChest
 net.minecraft.block.JukeboxBlock	net.minecraft.block.BlockJukebox
+net.minecraft.block.RedstoneWireBlock	net.minecraft.block.BlockRedstoneWire
 net.minecraft.block.material.PushReaction	net.minecraft.block.material.EnumPushReaction
 net.minecraft.block.material.MaterialColor	net.minecraft.block.material.MapColor
 net.minecraft.state.Property	net.minecraft.block.properties.IProperty
@@ -182,6 +183,7 @@ net.minecraft.world.IBlockReader	net.minecraft.world.IBlockAccess
 net.minecraft.world.LightType	net.minecraft.world.EnumSkyBlock
 net.minecraft.world.Difficulty	net.minecraft.world.EnumDifficulty
 net.minecraft.world.server.ServerBossInfo	net.minecraft.world.BossInfoServer
+net.minecraft.world.storage.IServerWorldInfo	net.minecraft.world.storage.WorldInfo
 net.minecraft.potion.Effect	net.minecraft.potion.Potion
 net.minecraft.potion.EffectInstance	net.minecraft.potion.PotionEffect
 net.minecraft.potion.Effects	net.minecraft.init.MobEffects
