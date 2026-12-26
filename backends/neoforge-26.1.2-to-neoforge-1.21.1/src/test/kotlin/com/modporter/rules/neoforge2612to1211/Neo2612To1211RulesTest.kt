@@ -2152,4 +2152,530 @@ class Neo2612To1211RulesTest {
         val foreignTrig = project.resolve("src/main/java/com/ex/ForeignTrig.java").readText()
         assertTrue("Mth.cos((double) angle)" in foreignTrig, foreignTrig)
     }
+
+    @Test
+    fun `metadata pass downgrades Mixin compatibilityLevel JAVA_25 to JAVA_21 and refuses unsupported future levels`() {
+        val (okProj, okRes) = runPipeline(
+            mapOf(
+                "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\nmod_id=mixmod\n",
+                "src/main/resources/mixmod.mixins.json" to """
+                    {
+                      "required": true,
+                      "package": "com.ex.mixin",
+                      "compatibilityLevel": "JAVA_25",
+                      "mixins": ["SampleMixin"]
+                    }
+                """.trimIndent() + "\n",
+                "src/main/resources/META-INF/neoforge.mods.toml" to """
+                    license = "MIT"
+                    [[mods]]
+                    modId = "mixmod"
+                    version = "1.0.0"
+                    displayName = "Mix Mod"
+                    [[mixins]]
+                    config = "mixmod.mixins.json"
+                    [[dependencies.mixmod]]
+                    modId = "neoforge"
+                    type = "required"
+                    versionRange = "[26.1.2,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                    [[dependencies.mixmod]]
+                    modId = "minecraft"
+                    type = "required"
+                    versionRange = "[26.1.2,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, okRes.totalErrors, okRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        val mixinJson = okProj.resolve("src/main/resources/mixmod.mixins.json").readText()
+        assertTrue("\"compatibilityLevel\": \"JAVA_21\"" in mixinJson, mixinJson)
+        assertFalse("JAVA_25" in mixinJson, mixinJson)
+
+        // Negative: unsupported future JAVA_26 level fails closed with zero disk mutation
+        val (badProj, badRes) = runPipeline(
+            mapOf(
+                "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\nmod_id=mixmod\n",
+                "src/main/resources/mixmod.mixins.json" to """{"required":true,"compatibilityLevel":"JAVA_26","mixins":[]}""",
+                "src/main/resources/META-INF/neoforge.mods.toml" to """
+                    license = "MIT"
+                    [[mods]]
+                    modId = "mixmod"
+                    version = "1.0.0"
+                    displayName = "Mix Mod"
+                    [[mixins]]
+                    config = "mixmod.mixins.json"
+                    [[dependencies.mixmod]]
+                    modId = "neoforge"
+                    type = "required"
+                    versionRange = "[26.1.2,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                """.trimIndent()
+            )
+        )
+        assertTrue(badRes.passResults.flatMap { it.errors }.any { "JAVA_26" in it }, "Expected refusal for JAVA_26")
+        assertTrue("JAVA_26" in badProj.resolve("src/main/resources/mixmod.mixins.json").readText())
+    }
+
+    @Test
+    fun `wildcard import rewrites EntitySpawnReason to MobSpawnType while leaving unrelated wildcard types untouched`() {
+        val (proj, res) = runPipeline(
+            mapOf(
+                "src/main/java/com/ex/MobEvents.java" to """
+                    package com.ex;
+                    import net.minecraft.world.entity.*;
+                    public class MobEvents {
+                        public boolean forced(EntitySpawnReason reason) {
+                            return reason == EntitySpawnReason.SPAWNER || reason == EntitySpawnReason.TRIAL_SPAWNER;
+                        }
+                    }
+                """.trimIndent(),
+                "src/main/java/com/ex/ForeignWildcard.java" to """
+                    package com.ex;
+                    import org.other.*;
+                    public class ForeignWildcard {
+                        public boolean forced(EntitySpawnReason reason) {
+                            return reason == EntitySpawnReason.SPAWNER;
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, res.totalErrors, res.passResults.flatMap { it.errors }.joinToString("\n"))
+        val code = proj.resolve("src/main/java/com/ex/MobEvents.java").readText()
+        assertTrue("forced(MobSpawnType reason)" in code, code)
+        assertTrue("reason == MobSpawnType.SPAWNER || reason == MobSpawnType.TRIAL_SPAWNER" in code, code)
+        assertFalse("EntitySpawnReason" in code, code)
+        val foreign = proj.resolve("src/main/java/com/ex/ForeignWildcard.java").readText()
+        assertTrue("EntitySpawnReason.SPAWNER" in foreign, foreign)
+    }
+
+    @Test
+    fun `commands permissions chat events event loop FML dist singleplayer owner and CompoundTag default orElse backport cleanly`() {
+        val (proj, res) = runPipeline(
+            mapOf(
+                "src/main/java/com/ex/ServerRules.java" to """
+                    package com.ex;
+                    import net.minecraft.commands.CommandSourceStack;
+                    import net.minecraft.commands.Commands;
+                    import net.minecraft.nbt.CompoundTag;
+                    import net.minecraft.network.chat.ClickEvent;
+                    import net.minecraft.network.chat.Component;
+                    import net.minecraft.network.chat.HoverEvent;
+                    import net.minecraft.server.MinecraftServer;
+                    import net.minecraft.server.TickTask;
+                    import net.minecraft.server.level.ServerPlayer;
+                    import net.minecraft.world.item.ItemStack;
+                    import net.minecraft.world.item.component.CustomData;
+                    import net.neoforged.fml.loading.FMLEnvironment;
+                    public class ServerRules {
+                        public boolean check(CommandSourceStack source, ServerPlayer player, MinecraftServer server) {
+                            if (FMLEnvironment.getDist().isDedicatedServer()) {
+                                server.schedule(new TickTask(0, () -> {}));
+                            }
+                            if (Commands.LEVEL_GAMEMASTERS.check(source.permissions())) return true;
+                            return server.isSingleplayerOwner(player.nameAndId());
+                        }
+                        public Object chat(Component text, ItemStack stack) {
+                            Object a = new ClickEvent.RunCommand("/help");
+                            Object b = new ClickEvent.SuggestCommand("/say ");
+                            Object c = new ClickEvent.ChangePage(2);
+                            Object d = new HoverEvent.ShowText(text);
+                            Object e = new HoverEvent.ShowItem(stack);
+                            return a.toString() + b + c + d + e;
+                        }
+                        public long tags(CompoundTag tag, CustomData data) {
+                            boolean clear = data.copyTag().getBoolean("clear").orElse(false);
+                            int agg = tag.getInt("agg").orElse(0);
+                            long ts = tag.getLong("ts").orElse(0L);
+                            int keepCustomDefault = tag.getInt("custom").orElse(42);
+                            return (clear ? 1L : 0L) + agg + ts + keepCustomDefault;
+                        }
+                    }
+                """.trimIndent(),
+                "src/main/java/com/ex/ForeignControls.java" to """
+                    package com.ex;
+                    import org.other.Commands;
+                    import org.other.ClickEvent;
+                    import org.other.FMLEnvironment;
+                    import org.other.CompoundTag;
+                    public class ForeignControls {
+                        public Object untouched(CompoundTag tag) {
+                            Object a = FMLEnvironment.getDist();
+                            Object b = new ClickEvent.RunCommand("/x");
+                            Object c = tag.getInt("k").orElse(0);
+                            return a.toString() + b + c + Commands.LEVEL_ALL;
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, res.totalErrors, res.passResults.flatMap { it.errors }.joinToString("\n"))
+        val code = proj.resolve("src/main/java/com/ex/ServerRules.java").readText()
+        assertTrue("FMLEnvironment.dist.isDedicatedServer()" in code, code)
+        assertTrue("server.tell(new TickTask(0, () -> {}))" in code, code)
+        assertTrue("source.hasPermission(Commands.LEVEL_GAMEMASTERS)" in code, code)
+        assertTrue("server.isSingleplayerOwner(player.getGameProfile())" in code, code)
+        assertTrue("new ClickEvent(ClickEvent.Action.RUN_COMMAND, \"/help\")" in code, code)
+        assertTrue("new ClickEvent(ClickEvent.Action.SUGGEST_COMMAND, \"/say \")" in code, code)
+        assertTrue("new ClickEvent(ClickEvent.Action.CHANGE_PAGE, Integer.toString(2))" in code, code)
+        assertTrue("new HoverEvent(HoverEvent.Action.SHOW_TEXT, text)" in code, code)
+        assertTrue("new HoverEvent(HoverEvent.Action.SHOW_ITEM, new HoverEvent.ItemStackInfo(stack))" in code, code)
+        assertTrue("boolean clear = data.copyTag().getBoolean(\"clear\");" in code, code)
+        assertTrue("int agg = tag.getInt(\"agg\");" in code, code)
+        assertTrue("long ts = tag.getLong(\"ts\");" in code, code)
+        // Non-zero default MUST NOT be silently stripped!
+        assertTrue("int keepCustomDefault = tag.getInt(\"custom\").orElse(42);" in code, code)
+
+        // Foreign imports MUST remain completely untouched
+        val foreign = proj.resolve("src/main/java/com/ex/ForeignControls.java").readText()
+        assertTrue("FMLEnvironment.getDist()" in foreign, foreign)
+        assertTrue("new ClickEvent.RunCommand(\"/x\")" in foreign, foreign)
+        assertTrue("tag.getInt(\"k\").orElse(0)" in foreign, foreign)
+    }
+
+    @Test
+    fun `build and metadata passes downgrade nested Java 25 toolchain props and javafml 11 loader ranges while refusing unknown loader ranges`() {
+        val (okProj, okRes) = runPipeline(
+            mapOf(
+                "gradle.properties" to """
+                    minecraft_version=26.1.2
+                    neo_version=26.1.2.126
+                    java_version=25
+                    loader_version_range=[11,)
+                    mod_id=rgdemo
+                """.trimIndent() + "\n",
+                "build.gradle" to """
+                    plugins {
+                        id 'net.neoforged.moddev' version '2.0.140'
+                    }
+                    java {
+                        toolchain {
+                            languageVersion = JavaLanguageVersion.of(25)
+                        }
+                        sourceCompatibility = JavaVersion.VERSION_25
+                        targetCompatibility = JavaVersion.VERSION_25
+                    }
+                """.trimIndent(),
+                "src/main/resources/META-INF/neoforge.mods.toml" to """
+                    modLoader = "javafml"
+                    loaderVersion = "[11,)"
+                    license = "LGPL-3.0-only"
+                    [[mods]]
+                    modId = "rgdemo"
+                    version = "1.0.0"
+                    displayName = "RG Demo"
+                    [[dependencies.rgdemo]]
+                    modId = "neoforge"
+                    type = "required"
+                    versionRange = "[26.1.2,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                    [[dependencies.rgdemo]]
+                    modId = "minecraft"
+                    type = "required"
+                    versionRange = "[26.1.2,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, okRes.totalErrors, okRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        val props = okProj.resolve("gradle.properties").readText()
+        assertTrue("java_version=21" in props, props)
+        assertTrue("loader_version_range=[1,)" in props, props)
+        val build = okProj.resolve("build.gradle").readText()
+        assertTrue("JavaLanguageVersion.of(21)" in build, build)
+        assertTrue("JavaVersion.VERSION_21" in build, build)
+        assertFalse("25" in build, build)
+        val toml = okProj.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText()
+        assertTrue("loaderVersion = \"[1,)\"" in toml, toml)
+
+        // Negative: unverified future loaderVersion "[99,)" fails closed with zero mutation
+        val (badProj, badRes) = runPipeline(
+            mapOf(
+                "src/main/resources/META-INF/neoforge.mods.toml" to """
+                    modLoader = "javafml"
+                    loaderVersion = "[99,)"
+                    license = "MIT"
+                    [[mods]]
+                    modId = "rgdemo"
+                    version = "1.0.0"
+                    displayName = "RG Demo"
+                    [[dependencies.rgdemo]]
+                    modId = "neoforge"
+                    type = "required"
+                    versionRange = "[26.1.2,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                """.trimIndent()
+            )
+        )
+        assertTrue(badRes.passResults.flatMap { it.errors }.any { "[99,)" in it }, "Expected refusal for [99,)")
+        assertTrue("[99,)" in badProj.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText())
+
+        // Closed right-bracket minecraft range [26.1.2,26.2], open [26.1,26.2), major-only neoforge [26,),
+        // external wildcard versionRange="*", and PlayerTabOverlay.extractRenderState -> render
+        val (extProj, extRes) = runPipeline(
+            mapOf(
+                "gradle.properties" to """
+                    minecraft_version=26.1.2
+                    minecraft_version_range=[26.1.2,26.2]
+                    neo_version=26.1.2.126
+                    neo_version_range=[26,)
+                    mod_id=rangetest
+                """.trimIndent() + "\n",
+                "build.gradle" to "plugins {\n    id 'net.neoforged.moddev' version '2.0.140'\n}\n",
+                "src/main/resources/META-INF/neoforge.mods.toml" to """
+                    license = "MIT"
+                    [[mods]]
+                    modId = "rangetest"
+                    version = "1.0.0"
+                    displayName = "Range Test"
+                    [[dependencies.rangetest]]
+                    modId = "neoforge"
+                    type = "required"
+                    versionRange = "[26,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                    [[dependencies.rangetest]]
+                    modId = "minecraft"
+                    type = "required"
+                    versionRange = "[26.1,26.2]"
+                    ordering = "NONE"
+                    side = "BOTH"
+                    [[dependencies.rangetest]]
+                    modId = "voicechat"
+                    type = "optional"
+                    versionRange = "*"
+                    ordering = "AFTER"
+                    side = "SERVER"
+                """.trimIndent(),
+                "src/main/java/com/ex/TabDraw.java" to """
+                    package com.ex;
+                    import net.minecraft.client.gui.GuiGraphicsExtractor;
+                    import net.minecraft.client.gui.components.PlayerTabOverlay;
+                    import net.minecraft.world.scores.Objective;
+                    import net.minecraft.world.scores.Scoreboard;
+                    public class TabDraw {
+                        private PlayerTabOverlay tabList;
+                        public void draw(GuiGraphicsExtractor g, Scoreboard s, Objective o) {
+                            this.tabList.extractRenderState(g, g.guiWidth(), s, o);
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, extRes.totalErrors, extRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        val extProps = extProj.resolve("gradle.properties").readText()
+        assertTrue("minecraft_version_range=[1.21.1,1.22)" in extProps, extProps)
+        assertTrue("neo_version_range=[21.1,)" in extProps, extProps)
+        val extToml = extProj.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText()
+        assertTrue("versionRange = \"[21.1,)\"" in extToml, extToml)
+        assertTrue("versionRange = \"[1.21.1,1.22)\"" in extToml, extToml)
+        assertTrue("versionRange = \"*\"" in extToml, extToml)
+        val tabCode = extProj.resolve("src/main/java/com/ex/TabDraw.java").readText()
+        assertTrue("this.tabList.render(g, g.guiWidth(), s, o);" in tabCode, tabCode)
+    }
+
+    @Test
+    fun `common Mod IConfigScreenFactory registration is dist-isolated and unbacked Mojang-mapped refmap is cleaned while preserving real refmaps`() {
+        val (proj, res) = runPipeline(
+            mapOf(
+                "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\nmod_id=cfgmod\n",
+                "build.gradle" to "plugins {\n    id 'net.neoforged.moddev' version '2.0.140'\n}\n",
+                "src/main/resources/cfgmod.mixins.json" to """
+                    {
+                      "required": true,
+                      "package": "com.ex.mixin",
+                      "compatibilityLevel": "JAVA_25",
+                      "refmap": "cfgmod.refmap.json",
+                      "mixins": []
+                    }
+                """.trimIndent() + "\n",
+                "src/main/resources/keep.mixins.json" to """
+                    {
+                      "required": true,
+                      "package": "com.ex.mixin2",
+                      "compatibilityLevel": "JAVA_21",
+                      "refmap": "existing.refmap.json",
+                      "mixins": []
+                    }
+                """.trimIndent() + "\n",
+                "src/main/resources/existing.refmap.json" to """{"mappings":{}}""",
+                "src/main/resources/META-INF/neoforge.mods.toml" to """
+                    license = "MIT"
+                    [[mods]]
+                    modId = "cfgmod"
+                    version = "1.0.0"
+                    displayName = "Cfg Mod"
+                    [[mixins]]
+                    config = "cfgmod.mixins.json"
+                    [[mixins]]
+                    config = "keep.mixins.json"
+                    [[dependencies.cfgmod]]
+                    modId = "neoforge"
+                    type = "required"
+                    versionRange = "[26.1.2,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                """.trimIndent(),
+                "src/main/java/com/ex/CommonMod.java" to """
+                    package com.ex;
+                    import net.neoforged.fml.ModContainer;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.neoforge.client.gui.ConfigurationScreen;
+                    import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
+                    @Mod("cfgmod")
+                    public class CommonMod {
+                        public CommonMod(ModContainer modContainer) {
+                            modContainer.registerExtensionPoint(IConfigScreenFactory.class, ConfigurationScreen::new);
+                        }
+                    }
+                """.trimIndent(),
+                "src/main/java/com/ex/ClientOnlyMod.java" to """
+                    package com.ex;
+                    import net.neoforged.api.distmarker.Dist;
+                    import net.neoforged.fml.ModContainer;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.neoforge.client.gui.ConfigurationScreen;
+                    import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
+                    @Mod(value = "cfgmod", dist = Dist.CLIENT)
+                    public class ClientOnlyMod {
+                        public ClientOnlyMod(ModContainer modContainer) {
+                            modContainer.registerExtensionPoint(IConfigScreenFactory.class, ConfigurationScreen::new);
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, res.totalErrors, res.passResults.flatMap { it.errors }.joinToString("\n"))
+        val commonCode = proj.resolve("src/main/java/com/ex/CommonMod.java").readText()
+        assertTrue("FMLEnvironment.dist.isClient()" in commonCode, commonCode)
+        assertTrue("new Runnable()" in commonCode, commonCode)
+        assertTrue("__mpMc.registerExtensionPoint(" in commonCode, commonCode)
+        // Client-only @Mod must remain untouched
+        val clientCode = proj.resolve("src/main/java/com/ex/ClientOnlyMod.java").readText()
+        assertFalse("FMLEnvironment.dist.isClient()" in clientCode, clientCode)
+        // Unbacked refmap cleaned, backed refmap preserved!
+        val cleanedMixin = proj.resolve("src/main/resources/cfgmod.mixins.json").readText()
+        assertFalse("cfgmod.refmap.json" in cleanedMixin, cleanedMixin)
+        assertTrue("\"compatibilityLevel\": \"JAVA_21\"" in cleanedMixin, cleanedMixin)
+        val keptMixin = proj.resolve("src/main/resources/keep.mixins.json").readText()
+        assertTrue("\"refmap\": \"existing.refmap.json\"" in keptMixin, keptMixin)
+    }
+
+    @Test
+    fun `EventBusSubscriber removes empty no-op annotation adds Bus MOD for IModBusEvent and refuses mixed-bus classes`() {
+        val (okProj, okRes) = runPipeline(
+            mapOf(
+                "src/main/java/com/ex/EmptyConfig.java" to """
+                    package com.ex;
+                    import net.neoforged.fml.common.EventBusSubscriber;
+                    @EventBusSubscriber
+                    public class EmptyConfig {
+                        public static final int X = 1;
+                    }
+                """.trimIndent(),
+                "src/main/java/com/ex/ModBusOnly.java" to """
+                    package com.ex;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.EventBusSubscriber;
+                    import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
+                    @EventBusSubscriber(modid = "demo")
+                    public class ModBusOnly {
+                        @SubscribeEvent
+                        public static void onSetup(FMLCommonSetupEvent event) {}
+                    }
+                """.trimIndent(),
+                "src/main/java/com/ex/GameBusOnly.java" to """
+                    package com.ex;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.EventBusSubscriber;
+                    import net.neoforged.neoforge.event.server.ServerStartingEvent;
+                    @EventBusSubscriber(modid = "demo")
+                    public class GameBusOnly {
+                        @SubscribeEvent
+                        public static void onStart(ServerStartingEvent event) {}
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, okRes.totalErrors, okRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        val emptyCode = okProj.resolve("src/main/java/com/ex/EmptyConfig.java").readText()
+        assertFalse("@EventBusSubscriber" in emptyCode, emptyCode)
+        assertFalse("EventBusSubscriber" in emptyCode, emptyCode)
+        val modBusCode = okProj.resolve("src/main/java/com/ex/ModBusOnly.java").readText()
+        assertTrue("bus = net.neoforged.fml.common.EventBusSubscriber.Bus.MOD" in modBusCode, modBusCode)
+        val gameBusCode = okProj.resolve("src/main/java/com/ex/GameBusOnly.java").readText()
+        assertFalse("Bus.MOD" in gameBusCode, gameBusCode)
+
+        // Negative: mixed IModBusEvent + game-bus @SubscribeEvent in one @EventBusSubscriber class must fail closed
+        val (badProj, badRes) = runPipeline(
+            mapOf(
+                "src/main/java/com/ex/MixedBus.java" to """
+                    package com.ex;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.EventBusSubscriber;
+                    import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
+                    import net.neoforged.neoforge.event.server.ServerStartingEvent;
+                    @EventBusSubscriber(modid = "demo")
+                    public class MixedBus {
+                        @SubscribeEvent public static void onSetup(FMLCommonSetupEvent e) {}
+                        @SubscribeEvent public static void onStart(ServerStartingEvent e) {}
+                    }
+                """.trimIndent()
+            )
+        )
+        assertTrue(badRes.passResults.flatMap { it.errors }.any { "mixes IModBusEvent and game-bus" in it })
+        assertFalse("Bus.MOD" in badProj.resolve("src/main/java/com/ex/MixedBus.java").readText())
+
+        // Built-in lowcodefml is accepted; third-party kotlinforforge is still refused loudly
+        val (lowProj, lowRes) = runPipeline(
+            mapOf(
+                "src/main/resources/META-INF/neoforge.mods.toml" to """
+                    modLoader = "lowcodefml"
+                    loaderVersion = "[4,)"
+                    license = "MIT"
+                    [[mods]]
+                    modId = "lowmod"
+                    version = "1.0.0"
+                    displayName = "Lowcode Mod"
+                    [[dependencies.lowmod]]
+                    modId = "neoforge"
+                    type = "required"
+                    versionRange = "[26.1.2,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, lowRes.totalErrors, lowRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        assertTrue("modLoader = \"lowcodefml\"" in lowProj.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText())
+        assertTrue("loaderVersion = \"[1,)\"" in lowProj.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText())
+
+        val (_, badLoader) = runPipeline(
+            mapOf(
+                "src/main/resources/META-INF/neoforge.mods.toml" to """
+                    modLoader = "kotlinforforge"
+                    loaderVersion = "[5,)"
+                    license = "MIT"
+                    [[mods]]
+                    modId = "ktmod"
+                    version = "1.0.0"
+                    displayName = "KT Mod"
+                    [[dependencies.ktmod]]
+                    modId = "neoforge"
+                    type = "required"
+                    versionRange = "[26.1.2,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                """.trimIndent()
+            )
+        )
+        assertTrue(badLoader.totalErrors > 0, "Third-party kotlinforforge loader must be refused")
+    }
 }

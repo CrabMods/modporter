@@ -438,7 +438,7 @@ internal class Neo2612To1211ApiPass(
                         .filter { (it.startsWith("net.minecraft.") || it.startsWith("net.neoforged.neoforge.")) && it !in targetOwnerDots }
                         .distinct()
                         .sorted()
-                    val missingFields = collectMissingTargetFieldErrors(project, file, before, unit, afterUnit, lineStarts, allEdits)
+                    val missingFields = collectMissingTargetFieldErrors(project, file, unit, afterUnit, lineStarts, allEdits)
                     val isCertifiedShimFile = shimPlan.certifiedByFqn.values.any { it.file == file && !it.isMixin }
                     val fileApiErrors = missingImports.map { fq ->
                         "${project.relativize(file)}: Unsupported 26.1.2 API with no verified 1.21.1 backport rule: $fq"
@@ -756,6 +756,79 @@ internal class Neo2612To1211ApiPass(
             }
         }
 
+        // Wildcard-imported relocated/renamed types (e.g. `import net.minecraft.world.entity.*;` + `EntitySpawnReason`).
+        val wildcardPackages = unit.imports.filter { it.isAsterisk && !it.isStatic }.map { it.nameAsString }.toSet()
+        if (wildcardPackages.isNotEmpty()) {
+            val directSimpleImports = unit.imports.filter { !it.isAsterisk && !it.isStatic }
+                .map { it.nameAsString.substringAfterLast('.') }.toSet()
+            val localTypeNames = unit.findAll(TypeDeclaration::class.java).map { it.nameAsString }.toSet() +
+                unit.findAll(TypeParameter::class.java).map { it.nameAsString }.toSet()
+            val grouped = reverseTable.types.entries
+                .filter { (fq, _) -> fq.substringBeforeLast('.', "") in wildcardPackages }
+                .groupBy { (fq, _) -> fq.substringAfterLast('.') }
+            for ((srcSimple, candidates) in grouped) {
+                if (srcSimple in directSimpleImports || srcSimple in renamedSimple || srcSimple in localTypeNames) continue
+                val unique = candidates.singleOrNull() ?: continue
+                val (fromFq, targetFq) = unique
+                val targetSimple = targetFq.substringAfterLast('.')
+                val samePackage = fromFq.substringBeforeLast('.') == targetFq.substringBeforeLast('.')
+                if (targetSimple in localTypeNames) continue
+                if (unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString.substringAfterLast('.') == targetSimple && it.nameAsString != targetFq }) continue
+                val replacement = if (samePackage) targetSimple else targetFq
+                if (!symbols.resolved && !samePackage) continue
+
+                val valueShadow = unit.findAll(SimpleName::class.java).any {
+                    it.asString() in setOf(srcSimple, targetSimple) && it.parentNode.orElse(null).let { p ->
+                        p is VariableDeclarator || p is Parameter || p is EnumConstantDeclaration
+                    }
+                }
+                for (t in allTypes) {
+                    if (t.nameWithScope != srcSimple) continue
+                    if (symbols.resolved) {
+                        val resolvedQ = runCatching { t.resolve().asReferenceType().qualifiedName }.getOrNull()
+                        if (resolvedQ != fromFq) continue
+                    }
+                    addEdit(nodeEndOffset(t.name, srcSimple), srcSimple, replacement)
+                }
+                if (!valueShadow) {
+                    for (call in allCalls) {
+                        val sc = call.scope.orElse(null) ?: continue
+                        if (sc.toString() != srcSimple) continue
+                        if (symbols.resolved) {
+                            val resolvedQ = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull()
+                            if (resolvedQ != fromFq) continue
+                        }
+                        addEdit(nodeEndOffset(sc, srcSimple), srcSimple, replacement)
+                    }
+                    for (field in allFields) {
+                        if (field.scope.toString() != srcSimple) continue
+                        if (symbols.resolved) {
+                            val resolvedQ = runCatching {
+                                val v = field.resolve()
+                                when {
+                                    v.isField -> v.asField().declaringType().qualifiedName
+                                    v.isEnumConstant -> v.asEnumConstant().type.asReferenceType().qualifiedName
+                                    else -> null
+                                }
+                            }.getOrNull() ?: runCatching {
+                                field.scope.calculateResolvedType().asReferenceType().qualifiedName
+                            }.getOrNull()
+                            if (resolvedQ != fromFq) continue
+                        }
+                        addEdit(nodeEndOffset(field.scope, srcSimple), srcSimple, replacement)
+                    }
+                    for (ref in allRefs) {
+                        if (ref.scope.toString() != srcSimple) continue
+                        if (symbols.resolved) {
+                            val resolvedQ = runCatching { ref.resolve().declaringType().qualifiedName }.getOrNull()
+                            if (resolvedQ != fromFq) continue
+                        }
+                        addEdit(nodeEndOffset(ref.scope, srcSimple), srcSimple, replacement)
+                    }
+                }
+            }
+        }
+
         // Fully-qualified usages not covered by an import.
         for (t in allTypes) {
             val fq = t.nameWithScope
@@ -791,7 +864,6 @@ internal class Neo2612To1211ApiPass(
     private fun collectMissingTargetFieldErrors(
         project: Path,
         file: Path,
-        before: String,
         beforeUnit: CompilationUnit,
         afterUnit: CompilationUnit,
         lineStarts: List<Int>,
@@ -810,8 +882,14 @@ internal class Neo2612To1211ApiPass(
                 val pos = fa.name.begin.orElse(null) ?: continue
                 val start = lineStarts.getOrNull(pos.line - 1)?.plus(pos.column - 1) ?: continue
                 if (overlapsEdit(start, start + name.length)) continue
-                val resolvedField = runCatching { fa.resolve().asField() }.getOrNull() ?: continue
-                val rawOwner = runCatching { resolvedField.declaringType().qualifiedName }.getOrNull() ?: continue
+                val rawOwner = runCatching {
+                    val v = fa.resolve()
+                    when {
+                        v.isField -> v.asField().declaringType().qualifiedName
+                        v.isEnumConstant -> v.asEnumConstant().type.asReferenceType().qualifiedName
+                        else -> null
+                    }
+                }.getOrNull() ?: continue
                 if (!rawOwner.startsWith("net.minecraft.") && !rawOwner.startsWith("net.neoforged.neoforge.")) continue
                 val targetOwner = when {
                     rawOwner == oldIdentifier -> newResourceLocation

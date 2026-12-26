@@ -33,14 +33,14 @@ internal class Neo2612To1211MetadataPass(
     private val excluded = setOf(".git", ".gradle", "build", "out", "run", "runs")
     private val key = Regex("""^[ \t]*([A-Za-z_][A-Za-z_0-9]*)[ \t]*=[ \t]*(.*)$""")
     private val header = Regex("""^[ \t]*\[\[[ \t]*((?:[A-Za-z_0-9.]|"[A-Za-z_0-9.-]+"|'[A-Za-z_0-9.-]+'|"?\$\{[ \t]*[A-Za-z_][A-Za-z_0-9]*[ \t]*}"?|'?\$\{[ \t]*[A-Za-z_][A-Za-z_0-9]*[ \t]*}'?)+)[ \t]*]][ \t]*(?:#.*)?$""")
-    private val literal = Regex("""^(["'])([A-Za-z0-9_.,()\[\]-]+)\1[ \t]*(?:#.*)?$""")
+    private val literal = Regex("""^(["'])([A-Za-z0-9_.,()\[\]-]+|\*)\1[ \t]*(?:#.*)?$""")
     private val idPattern = Regex("[a-z][a-z0-9_]{1,63}")
     private val quotedText = Regex("""^(?:"((?:[^"\\\x00-\x08\x0A-\x1F\x7F]|\\[btnfr"\\])*)"|'([^'\x00-\x08\x0A-\x1F\x7F]*)')[ \t]*(?:#.*)?$""")
     private val resourceName = Regex("""^[a-zA-Z_0-9./-]+$""")
     private val bool = Regex("""^(?:true|false)[ \t]*(?:#.*)?$""")
     private val depKeys = setOf("modId", "type", "versionRange", "ordering", "side")
     private val externalLowerBound = Regex("""\[(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){0,3},\)""")
-    private val loaderLowerBound = Regex("""^\[26\.1(?:\.\d+(?:\.\d+)?)?(?:-[A-Za-z0-9._-]+)?,\)$""")
+    private val loaderLowerBound = Regex("""^\[26(?:\.1(?:\.\d+(?:\.\d+)?)?)?(?:-[A-Za-z0-9._-]+)?,\)$""")
 
     private val propInterpolation = Regex("""^\$\{[ \t]*([A-Za-z_][A-Za-z_0-9]*)[ \t]*}$""")
     private val anyInterpolation = Regex("""\$\{[ \t]*([A-Za-z_][A-Za-z_0-9]*)[ \t]*}""")
@@ -93,7 +93,8 @@ internal class Neo2612To1211MetadataPass(
         val text: String,
         val owner: String,
         val pendingDependencies: List<String>,
-        val accessTransformerFiles: List<Path> = emptyList()
+        val accessTransformerFiles: List<Path> = emptyList(),
+        val mixinFiles: List<Path> = emptyList()
     )
 
     private val relocatedTypeMap: Map<String, String> by lazy {
@@ -105,13 +106,65 @@ internal class Neo2612To1211MetadataPass(
         map["net.minecraft.world.entity.vehicle.boat.Boat"] = "net.minecraft.world.entity.vehicle.Boat"
         for (el in root.getValue("types").jsonArray) {
             val obj = el.jsonObject
-            val from = obj.getValue("from").jsonPrimitive.content
-            val to = obj.getValue("to").jsonPrimitive.content
-            if (from != "net.neoforged.neoforge.data.event.GatherDataEvent.Client") {
-                map.putIfAbsent(from, to)
+            val srcType = obj.getValue("from").jsonPrimitive.content
+            val dstType = obj.getValue("to").jsonPrimitive.content
+            if (srcType != "net.neoforged.neoforge.data.event.GatherDataEvent.Client") {
+                map.putIfAbsent(srcType, dstType)
             }
         }
         map
+    }
+
+    private fun rewriteMixinConfig(before: String, resourcesRoot: Path, project: Path): Pair<String, String?> {
+        val root = runCatching { Json.parseToJsonElement(before).jsonObject }.getOrElse {
+            throw IllegalArgumentException("Malformed Mixin config JSON: ${it.message}")
+        }
+        var current = before
+        var removedRefmap: String? = null
+        val compatEl = root["compatibilityLevel"]
+        if (compatEl != null) {
+            val prim = compatEl.jsonPrimitive
+            require(prim.isString) { "Mixin compatibilityLevel must be a string" }
+            val level = prim.content
+            if (level == "JAVA_25") {
+                val re = Regex("""("compatibilityLevel"\s*:\s*")JAVA_25(")""")
+                val replaced = re.replace(current) { m -> "${m.groupValues[1]}JAVA_21${m.groupValues[2]}" }
+                require(replaced != current) { "Failed to rewrite Mixin compatibilityLevel JAVA_25 -> JAVA_21" }
+                current = replaced
+            } else {
+                val major = Regex("""^JAVA_(\d+)$""").matchEntire(level)?.groupValues?.get(1)?.toIntOrNull()
+                if (major != null && major > 21) {
+                    throw IllegalArgumentException("Unsupported Mixin compatibilityLevel '$level' for NeoForge 1.21.1 (max JAVA_21)")
+                }
+            }
+        }
+        // In Mojang-mapped NeoForge (26.1.2 and 1.21.1 ModDevGradle), no Mixin AP refmap is generated.
+        // If a Mixin config declares a dangling `"refmap"` whose file does not exist in resources or generated
+        // resources (and build scripts do not configure a refmap generator), remove the dead key so Mixin does
+        // not emit a false warning at runtime. Preserve `"refmap"` untouched whenever the file exists.
+        val refmapEl = root["refmap"]
+        if (refmapEl != null && refmapEl.jsonPrimitive.isString) {
+            val refmapName = refmapEl.jsonPrimitive.content
+            val safePath = resourceName.matches(refmapName) && refmapName.split('/').none { it in setOf("", ".", "..") }
+            val existsInResources = safePath && listOf(
+                resourcesRoot,
+                project.resolve("src/main/resources"),
+                project.resolve("src/generated/resources")
+            ).any { dir -> Files.isRegularFile(dir.resolve(refmapName), NOFOLLOW_LINKS) }
+            val buildMentionsRefmap = listOf("build.gradle", "build.gradle.kts").any { bn ->
+                val bf = project.resolve(bn)
+                Files.isRegularFile(bf, NOFOLLOW_LINKS) && "refmap" in bf.readText()
+            }
+            if (safePath && !existsInResources && !buildMentionsRefmap) {
+                val lineRe = Regex("""(?m)^[ \t]*"refmap"[ \t]*:[ \t]*"${Regex.escape(refmapName)}"[ \t]*,?[ \t]*\r?\n""")
+                val next = lineRe.replace(current, "")
+                if (next != current && runCatching { Json.parseToJsonElement(next).jsonObject }.isSuccess) {
+                    current = next
+                    removedRefmap = refmapName
+                }
+            }
+        }
+        return current to removedRefmap
     }
 
     private fun rewriteAccessTransformerText(before: String): String {
@@ -146,6 +199,8 @@ internal class Neo2612To1211MetadataPass(
         val errors = mutableListOf<String>()
         val edits = mutableListOf<Edit>()
         val atEdits = mutableListOf<Triple<Path, String, String>>()
+        val mixinEdits = mutableListOf<Triple<Path, String, String>>()
+        val removedRefmapNotes = mutableListOf<String>()
         val gradleProps = readGradleProps(project)
         val foundFiles = mutableListOf<Path>()
         if (Files.isDirectory(project)) {
@@ -168,6 +223,16 @@ internal class Neo2612To1211MetadataPass(
                                 atEdits += Triple(atFile, atBefore, atAfter)
                             }
                         }
+                        for (mixinFile in translated.mixinFiles.distinct()) {
+                            val mixinBefore = mixinFile.readText()
+                            val (mixinAfter, removedRefmap) = rewriteMixinConfig(mixinBefore, src.parent.parent, project)
+                            if (mixinBefore != mixinAfter) {
+                                mixinEdits += Triple(mixinFile, mixinBefore, mixinAfter)
+                            }
+                            if (removedRefmap != null) {
+                                removedRefmapNotes += "${project.relativize(mixinFile).invariantSeparatorsPathString}: removed unbacked Mojang-mapped refmap '$removedRefmap'"
+                            }
+                        }
                     } catch (err: IllegalArgumentException) {
                         errors += "${project.relativize(src)}: ${err.message}"
                     }
@@ -185,13 +250,16 @@ internal class Neo2612To1211MetadataPass(
         }
         val changed = edits.filter { it.before != it.after }
         val uniqueAtEdits = atEdits.distinctBy { it.first.toAbsolutePath().normalize() }
+        val uniqueMixinEdits = mixinEdits.distinctBy { it.first.toAbsolutePath().normalize() }
         if (apply && errors.isEmpty()) {
             if (staging != null) {
                 changed.forEach { staging.stageTextWrite(it.file, it.before, it.after) }
                 uniqueAtEdits.forEach { (f, b, a) -> staging.stageTextWrite(f, b, a) }
+                uniqueMixinEdits.forEach { (f, b, a) -> staging.stageTextWrite(f, b, a) }
             } else {
                 changed.forEach { it.file.writeText(it.after) }
                 uniqueAtEdits.forEach { (f, _, a) -> f.writeText(a) }
+                uniqueMixinEdits.forEach { (f, _, a) -> f.writeText(a) }
             }
         }
         val notes = buildList {
@@ -199,6 +267,7 @@ internal class Neo2612To1211MetadataPass(
                 add(ReportNote("backport-javafml-owner", edits.single().owner))
             }
             pending.forEach { add(ReportNote("backport-external-dependency", it)) }
+            removedRefmapNotes.distinct().forEach { add(ReportNote("backport-mixin-refmap", it)) }
         }
         return PassResult(
             name,
@@ -213,6 +282,12 @@ internal class Neo2612To1211MetadataPass(
                     f, 1,
                     "Translate relocated 26.1.2 class names in Access Transformer to 1.21.1",
                     b, a, Confidence.HIGH, "backport-access-transformer-types"
+                )
+            } + uniqueMixinEdits.map { (f, b, a) ->
+                Change(
+                    f, 1,
+                    "Downgrade Mixin compatibilityLevel JAVA_25 -> JAVA_21 for NeoForge 1.21.1",
+                    b, a, Confidence.HIGH, "backport-mixin-compatibility-level"
                 )
             },
             errors = errors,
@@ -324,7 +399,7 @@ internal class Neo2612To1211MetadataPass(
 
         val root = blocks.first()
         require("license" in root.rows) { "Missing mod license metadata" }
-        require(root.read("modLoader") in setOf(null, "javafml")) { "Not a Java FML mod" }
+        require(root.read("modLoader") in setOf(null, "javafml", "lowcodefml")) { "Unsupported modLoader (expected javafml or lowcodefml)" }
         val modBlock = requireNotNull(blocks.filter { it.kind == Table.MOD }.singleOrNull()) {
             "Exactly one mod declaration is required"
         }
@@ -353,6 +428,7 @@ internal class Neo2612To1211MetadataPass(
         }
 
         val accessTransformerFiles = mutableListOf<Path>()
+        val mixinFiles = mutableListOf<Path>()
         for (builtin in blocks.filter { it.kind == Table.BUILTIN }) {
             val k = if (builtin.owner == "mixins") "config" else "file"
             val path = builtin.rows[k]?.value?.value
@@ -384,6 +460,8 @@ internal class Neo2612To1211MetadataPass(
             }
             if (builtin.owner == "accessTransformers") {
                 accessTransformerFiles.add(resolvedFile)
+            } else if (builtin.owner == "mixins") {
+                mixinFiles.add(resolvedFile)
             }
         }
 
@@ -391,27 +469,39 @@ internal class Neo2612To1211MetadataPass(
         val insert = mutableListOf<String>()
         if (root.read("modLoader") == null) insert += "modLoader = \"javafml\""
         if (root.read("loaderVersion") == null) insert += "loaderVersion = \"[1,)\""
-        else root.setIfLiteral("loaderVersion", setOf("[1,)", "[4,)", "[2,)"), "[1,)")
+        else {
+            val rawLoader = root.read("loaderVersion")
+            val loaderVersions = buildSet {
+                addAll(listOf("[1,)", "[2,)", "[4,)", "[10,)", "[11,)"))
+                if (rawLoader != null && Regex("""^\[(?:10|11)(?:\.\d+)*,\)$""").matches(rawLoader)) add(rawLoader)
+            }
+            root.setIfLiteral("loaderVersion", loaderVersions, "[1,)")
+        }
         if (insert.isNotEmpty()) changes += Triple(0, 0, insert.joinToString(lineBreak, postfix = lineBreak))
         val loaderRange = loader.read("versionRange")
         val loaderExpected = buildSet {
             add("[26.1.2.126,)")
             add("[26.1.2,)")
             add("[26.1,)")
+            add("[26,)")
             add("[21.1,)")
             if (loaderRange != null && (loaderLowerBound.matches(loaderRange) || Regex("""^\[26\.1\.2[^\]]*,\)$""").matches(loaderRange))) add(loaderRange)
         }
         loader.setIfLiteral("versionRange", loaderExpected, "[21.1,)")
         game?.setIfLiteral(
             "versionRange",
-            setOf("[26.1.2]", "[26.1.2,)", "[26.1.2,26.2)", "[26.1.1,)", "[26.1.1,26.2)", "[26.1,26.2)", "[26.1,)", "[1.21.1,1.22)"),
+            setOf(
+                "[26.1.2]", "[26.1.2,)", "[26.1.2,26.2)", "[26.1.2,26.2]",
+                "[26.1.1,)", "[26.1.1,26.2)", "[26.1.1,26.2]",
+                "[26.1,26.2)", "[26.1,26.2]", "[26.1,)", "[1.21.1,1.22)"
+            ),
             "[1.21.1,1.22)"
         )
 
         val output = StringBuilder(input).also { out ->
             changes.sortedByDescending { it.first }.forEach { (start, end, text) -> out.replace(start, end, text) }
         }.toString()
-        return Translation(output, mod, pendingDependencies, accessTransformerFiles)
+        return Translation(output, mod, pendingDependencies, accessTransformerFiles, mixinFiles)
     }
 
     companion object {

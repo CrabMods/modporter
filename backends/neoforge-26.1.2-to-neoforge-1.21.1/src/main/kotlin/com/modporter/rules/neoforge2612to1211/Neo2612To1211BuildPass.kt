@@ -27,7 +27,8 @@ internal class Neo2612To1211BuildPass(
     private val plugin = Regex("""(?m)^[ \t]*id[ \t]*\(?(?:[ \t]*)(['"])net\.neoforged\.moddev(?:\.repositories)?\1[ \t]*\)?[ \t]+version[ \t]+(['"])(2\.0\.1(?:[23]\d|4\d|5\d))\2""")
     private val pluginKotlin = Regex("""(?m)^[ \t]*id[ \t]*\([ \t]*"net\.neoforged\.moddev(?:\.repositories)?"[ \t]*\)[ \t]+version[ \t]+\(?[ \t]*"(2\.0\.1(?:[23]\d|4\d|5\d))"[ \t]*\)?""")
     private val unversionedModdev = Regex("""(?m)^[ \t]*id[ \t]*\(?(?:[ \t]*)(['"])net\.neoforged\.moddev\1[ \t]*\)?[ \t]*(?://.*)?$""")
-    private val java25 = Regex("""(?m)^[ \t]*(?:java\.toolchain\.languageVersion|toolchain\.languageVersion)[ \t]*=[ \t]*JavaLanguageVersion\.of\([ \t]*25[ \t]*\)""")
+    private val java25 = Regex("""(?m)^[ \t]*(?:(?:java\.)?toolchain\.)?languageVersion(?:[ \t]*=[ \t]*|\.set\([ \t]*)JavaLanguageVersion\.of\([ \t]*25[ \t]*\)\)?""")
+    private val javaCompat25 = Regex("""(?m)^[ \t]*(?:sourceCompatibility|targetCompatibility)[ \t]*=[ \t]*JavaVersion\.VERSION_25""")
     private val javaRelease25 = Regex("""(?m)^[ \t]*(?:options\.release(?:\.set)?|release\.set)\(?[ \t]*25[ \t]*\)?""")
     private val datagen = Regex("""(?m)^[ \t]*data[ \t]*\{[ \t]*\r?\n[ \t]*clientData\([ \t]*\)""")
     private val buildNames = setOf("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
@@ -85,7 +86,7 @@ internal class Neo2612To1211BuildPass(
                     }
                     // Update optional range pins only when exact canonical literals match.
                     var next = withNeo
-                    val mcRange = Regex("""(?m)^([ \t]*minecraft_version_range[ \t]*=[ \t]*)\[26\.1\.2(?:,26\.2\)|,?\)|\]|\))(?:[ \t]*)(?=\r?$)""")
+                    val mcRange = Regex("""(?m)^([ \t]*minecraft_version_range[ \t]*=[ \t]*)\[26\.1(?:\.[12])?(?:,26\.2[\)\]]|,?\)|\]|\))(?:[ \t]*)(?=\r?$)""")
                     if (mcRange.containsMatchIn(next)) {
                         next = mcRange.replace(next) { "${it.groupValues[1]}[1.21.1,1.22)" }
                     } else {
@@ -94,13 +95,17 @@ internal class Neo2612To1211BuildPass(
                             next = mcBareRange.replace(next) { "${it.groupValues[1]}1.21.1${it.groupValues[2]}" }
                         }
                     }
-                    val neoRange = Regex("""(?m)^([ \t]*(?:neo_version_range|neoforge_version_range)[ \t]*=[ \t]*)\[26\.1(?:\.\d+(?:\.\d+)?)?(?:-[A-Za-z0-9._-]+)?,\)([ \t]*)(?=\r?$)""")
+                    val neoRange = Regex("""(?m)^([ \t]*(?:neo_version_range|neoforge_version_range)[ \t]*=[ \t]*)\[26(?:\.1(?:\.\d+(?:\.\d+)?)?)?(?:-[A-Za-z0-9._-]+)?,\)([ \t]*)(?=\r?$)""")
                     if (neoRange.containsMatchIn(next)) {
                         next = neoRange.replace(next) { "${it.groupValues[1]}[21.1,)${it.groupValues[2]}" }
                     }
-                    val loaderRange = Regex("""(?m)^([ \t]*loader_version_range[ \t]*=[ \t]*)\[(?:2|4),\)([ \t]*)(?=\r?$)""")
+                    val loaderRange = Regex("""(?m)^([ \t]*loader_version_range[ \t]*=[ \t]*)\[(?:2|4|10|11)(?:\.\d+)*,\)([ \t]*)(?=\r?$)""")
                     if (loaderRange.containsMatchIn(next)) {
                         next = loaderRange.replace(next) { "${it.groupValues[1]}[1,)${it.groupValues[2]}" }
+                    }
+                    val javaProp = Regex("""(?m)^([ \t]*(?:java_version|javaVersion)[ \t]*=[ \t]*)25([ \t]*)(?=\r?$)""")
+                    if (javaProp.containsMatchIn(next)) {
+                        next = javaProp.replace(next) { "${it.groupValues[1]}21${it.groupValues[2]}" }
                     }
                     next
                 }
@@ -173,6 +178,7 @@ internal class Neo2612To1211BuildPass(
                                     }
                                 }
                                 java25.syntaxMatches().forEach { add(it.range to ("25" to "21")) }
+                                javaCompat25.syntaxMatches().forEach { add(it.range to ("VERSION_25" to "VERSION_21")) }
                                 javaRelease25.syntaxMatches().forEach { add(it.range to ("25" to "21")) }
                                 datagen.syntaxMatches().forEach { add(it.range to ("clientData" to "data")) }
                             }
