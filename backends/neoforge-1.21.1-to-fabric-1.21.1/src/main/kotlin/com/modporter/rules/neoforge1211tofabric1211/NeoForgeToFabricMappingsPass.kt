@@ -926,13 +926,93 @@ internal class NeoForgeToFabricMappingsPass(
                 }
             }
 
+            val builtInRegistryElementTypes = mapOf(
+                "BLOCK" to "net.minecraft.world.level.block.Block",
+                "ITEM" to "net.minecraft.world.item.Item",
+                "FLUID" to "net.minecraft.world.level.material.Fluid",
+                "ENTITY_TYPE" to "net.minecraft.world.entity.EntityType",
+                "BLOCK_ENTITY_TYPE" to "net.minecraft.world.level.block.entity.BlockEntityType",
+                "MOB_EFFECT" to "net.minecraft.world.effect.MobEffect",
+                "SOUND_EVENT" to "net.minecraft.sounds.SoundEvent",
+                "PARTICLE_TYPE" to "net.minecraft.core.particles.ParticleType",
+                "POTION" to "net.minecraft.world.item.alchemy.Potion",
+                "VILLAGER_PROFESSION" to "net.minecraft.world.entity.npc.VillagerProfession",
+                "MENU" to "net.minecraft.world.inventory.MenuType",
+                "RECIPE_TYPE" to "net.minecraft.world.item.crafting.RecipeType",
+                "RECIPE_SERIALIZER" to "net.minecraft.world.item.crafting.RecipeSerializer",
+                "CREATIVE_MODE_TAB" to "net.minecraft.world.item.CreativeModeTab",
+            )
+
+            fun resolveMethodRefSingleArgMojangType(mref: MethodReferenceExpr): String? {
+                val parentCall = mref.parentNode.orElse(null) as? MethodCallExpr ?: return null
+                if (parentCall.nameAsString !in setOf("filter", "map", "flatMap", "ifPresent", "anyMatch", "allMatch", "noneMatch", "forEach", "peek")) {
+                    return null
+                }
+                var srcExpr: Expression? = parentCall.scope.orElse(null)
+                while (true) {
+                    val curMc = srcExpr as? MethodCallExpr ?: break
+                    if (curMc.nameAsString !in setOf("stream", "parallelStream", "filter", "distinct", "sorted", "limit", "skip", "peek")) break
+                    srcExpr = curMc.scope.orElse(null)
+                }
+                val colExpr = srcExpr ?: return null
+                // 1. JavaParser SymbolSolver generic type argument on Optional<T> / Stream<T> / Collection<T>
+                val resolved = runCatching { colExpr.calculateResolvedType() }.getOrNull()
+                if (resolved != null && resolved.isReferenceType) {
+                    val tpVals = runCatching { resolved.asReferenceType().typeParametersValues() }.getOrNull()
+                    if (tpVals != null && tpVals.size == 1) {
+                        val tp = tpVals[0]
+                        if (tp.isReferenceType) {
+                            val qn = tp.asReferenceType().qualifiedName
+                            if (isMojangNs(qn)) return qn
+                        }
+                    }
+                }
+                // 2. BuiltInRegistries.<REG>.getOptional(...) -> exact Mojang element type
+                if (colExpr is MethodCallExpr && colExpr.nameAsString == "getOptional") {
+                    val regScope = colExpr.scope.orElse(null) as? FieldAccessExpr
+                    if (regScope != null && regScope.scope.toString().substringAfterLast('.') == "BuiltInRegistries") {
+                        builtInRegistryElementTypes[regScope.nameAsString]?.let { return it }
+                    }
+                }
+                // 3. Declared variable/field single generic type argument (e.g. Optional<Block> / List<TagKey<Block>>)
+                val colType: ClassOrInterfaceType? = when (colExpr) {
+                    is NameExpr -> findDeclaredTypeOfVar(colExpr.nameAsString, colExpr)
+                    is FieldAccessExpr -> if (colExpr.scope is ThisExpr) findDeclaredTypeOfVar(colExpr.nameAsString, colExpr) else null
+                    else -> null
+                }
+                val typeArgs = colType?.typeArguments?.orElse(null)
+                if (typeArgs != null && typeArgs.size == 1) {
+                    val argType = typeArgs[0]
+                    val cit = when {
+                        argType.isClassOrInterfaceType -> argType.asClassOrInterfaceType()
+                        argType.isWildcardType -> argType.asWildcardType().extendedType.orElse(null) as? ClassOrInterfaceType
+                        else -> null
+                    }
+                    val fqn = cit?.let { resolveTypeFqn(it) }
+                    if (fqn != null && isMojangNs(fqn)) return fqn
+                }
+                return null
+            }
+
             val plannedMethodRefs = mutableListOf<PlannedMethodRefRename>()
             for (mref in cu.findAll(MethodReferenceExpr::class.java)) {
                 val oldName = mref.identifier
-                val owner = resolveExprOwner(mref.scope) ?: continue
+                val scopeExpr = mref.scope
+                val owner = resolveExprOwner(scopeExpr)
+                    ?: (scopeExpr as? com.github.javaparser.ast.expr.TypeExpr)?.type?.asString()?.takeIf { !it.contains('.') }?.let { varName ->
+                        findDeclaredTypeOfVar(varName, mref)?.let { resolveTypeFqn(it) }
+                    }
+                    ?: continue
                 if (!isMojangNs(owner)) continue
-                val mapped = table.resolveUniqueMethod(owner, oldName, null, supertypes(owner)) ?: continue
-                if (mapped.yarnName != oldName) {
+                val supers = supertypes(owner)
+                var mapped = table.resolveUniqueMethod(owner, oldName, null, supers)
+                if (mapped == null) {
+                    val inferredArg = resolveMethodRefSingleArgMojangType(mref)
+                    if (inferredArg != null) {
+                        mapped = table.resolveUniqueMethod(owner, oldName, 1, supers, listOf(inferredArg))
+                    }
+                }
+                if (mapped != null && mapped.yarnName != oldName) {
                     plannedMethodRefs.add(PlannedMethodRefRename(mref, owner, oldName, mapped.yarnName))
                 }
             }

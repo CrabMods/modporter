@@ -115,6 +115,19 @@ public final class ModPorterPayloadContext {
         registerPlayToServer(id, codec, handler);
         registerPlayToClient(id, codec, handler);
     }
+
+    public static <T extends CustomPayload> void registerPlayBidirectional(
+        CustomPayload.Id<T> id,
+        PacketCodec<? super RegistryByteBuf, T> codec,
+        Supplier<Handler<T>> clientHandlerSupplier,
+        Handler<T> serverHandler
+    ) {
+        registerPlayToServer(id, codec, serverHandler);
+        PayloadTypeRegistry.playS2C().register(id, codec);
+        if (FabricLoader.getInstance().getEnvironmentType() == EnvType.CLIENT) {
+            ModPorterClientNetworking.registerPlayToClient(id, clientHandlerSupplier.get());
+        }
+    }
 }
 """
     }

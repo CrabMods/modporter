@@ -478,6 +478,14 @@ public final class ModPorterConfigSpec {
             return v;
         }
 
+        public <T> ConfigValue<T> define(String path, T defaultValue, Predicate<Object> validator) {
+            return define(path, defaultValue);
+        }
+
+        public <T> ConfigValue<T> define(List<String> path, T defaultValue, Predicate<Object> validator) {
+            return define(joinPath(path), defaultValue);
+        }
+
         public <T> ConfigValue<T> define(String path, Supplier<T> defaultSupplier, Predicate<Object> validator) {
             return define(path, defaultSupplier.get());
         }
@@ -557,12 +565,28 @@ public final class ModPorterConfigSpec {
             return defineList(joinPath(path), defaultSupplier.get(), elementValidator);
         }
 
+        public <T> ConfigValue<List<? extends T>> defineList(List<String> path, List<? extends T> defaultValue, Predicate<Object> elementValidator) {
+            return defineList(joinPath(path), defaultValue, elementValidator);
+        }
+
+        public <T> ConfigValue<List<? extends T>> defineList(List<String> path, Supplier<List<? extends T>> defaultSupplier, Predicate<Object> elementValidator) {
+            return defineList(joinPath(path), defaultSupplier.get(), elementValidator);
+        }
+
         public <T> ConfigValue<List<? extends T>> defineListAllowEmpty(String path, List<? extends T> defaultValue, Predicate<Object> elementValidator) {
             return defineList(path, defaultValue, elementValidator);
         }
 
         public <T> ConfigValue<List<? extends T>> defineListAllowEmpty(String path, Supplier<List<? extends T>> defaultSupplier, Predicate<Object> elementValidator) {
             return defineList(path, defaultSupplier.get(), elementValidator);
+        }
+
+        public <T> ConfigValue<List<? extends T>> defineListAllowEmpty(List<String> path, List<? extends T> defaultValue, Predicate<Object> elementValidator) {
+            return defineList(joinPath(path), defaultValue, elementValidator);
+        }
+
+        public <T> ConfigValue<List<? extends T>> defineListAllowEmpty(List<String> path, Supplier<List<? extends T>> defaultSupplier, Predicate<Object> elementValidator) {
+            return defineList(joinPath(path), defaultSupplier.get(), elementValidator);
         }
 
         public <T> Pair<T, ModPorterConfigSpec> configure(Function<Builder, T> consumer) {

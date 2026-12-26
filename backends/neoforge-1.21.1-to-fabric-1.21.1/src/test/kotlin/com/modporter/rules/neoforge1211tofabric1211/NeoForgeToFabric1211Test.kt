@@ -3192,4 +3192,413 @@ class NeoForgeToFabric1211Test {
         assertEquals(origNegText, negFile.readText(), "Refused project must not mutate recipe JSON on disk")
         assertFalse(negProj.resolve("src/main/resources/fabric.mod.json").isRegularFile(), "Refused project must not flush fabric.mod.json")
     }
+
+    @Test
+    fun `migrates wildcard fml import, 2-arg IEventBus ModContainer helpers, nested FMLClientSetupEvent listeners, and DeferredRegister init helpers`() {
+        val proj = tempDir.resolve("m9-bus-helpers-and-wildcard-fml")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/BlockReg.java" to """
+                    package com.example.demo;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.neoforge.registries.DeferredRegister;
+                    public class BlockReg {
+                        public static final DeferredRegister.Blocks BLOCKS = DeferredRegister.createBlocks("demo_mod");
+                        public static void init(IEventBus bus) {
+                            BLOCKS.register(bus);
+                        }
+                    }
+                """.trimIndent(),
+                "com/example/demo/DemoClient.java" to """
+                    package com.example.demo;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.fml.ModContainer;
+                    import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
+                    import net.neoforged.neoforge.client.event.ClientTickEvent;
+                    import net.neoforged.neoforge.common.NeoForge;
+                    public class DemoClient {
+                        public static long ticks = 0;
+                        public static void registerHandlers(IEventBus modBus, ModContainer modContainer) {
+                            modBus.addListener(DemoClient::clientSetup);
+                        }
+                        private static void clientSetup(final FMLClientSetupEvent event) {
+                            NeoForge.EVENT_BUS.addListener(DemoClient::tick);
+                        }
+                        public static void tick(ClientTickEvent.Post event) {
+                            ticks++;
+                        }
+                    }
+                """.trimIndent(),
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.neoforged.api.distmarker.Dist;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.fml.*;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.fml.loading.FMLEnvironment;
+                    @Mod("demo_mod")
+                    public class DemoMod {
+                        public DemoMod(IEventBus modBus, ModContainer modContainer) {
+                            if (FMLEnvironment.dist == Dist.CLIENT) DemoClient.registerHandlers(modBus, modContainer);
+                            addRegistries(modBus);
+                        }
+                        private void addRegistries(final IEventBus bus) {
+                            BlockReg.init(bus);
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val sdk = testSdk(deferFlushToFinalPass = true)
+        assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(proj).refusals.isEmpty())
+        val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+        val resRes = NeoForgeToFabricResourcePass(sdk).apply(proj)
+        assertTrue(resRes.refusals.isEmpty(), "Unexpected Resource refusals: ${resRes.refusals}")
+
+        val modOut = proj.resolve("src/main/java/com/example/demo/DemoMod.java").readText()
+        val clientOut = proj.resolve("src/main/java/com/example/demo/DemoClient.java").readText()
+        val regOut = proj.resolve("src/main/java/com/example/demo/BlockReg.java").readText()
+        assertFalse(modOut.contains("net.neoforged."), modOut)
+        assertTrue(modOut.contains("DemoClient.registerHandlers();"), modOut)
+        assertTrue(modOut.contains("addRegistries();"), modOut)
+        assertTrue(modOut.contains("BlockReg.init();"), modOut)
+        assertFalse(clientOut.contains("net.neoforged."), clientOut)
+        assertTrue(clientOut.contains("public static void registerHandlers()"), clientOut)
+        assertTrue(clientOut.contains("ClientTickEvents.END_CLIENT_TICK.register(client -> tick(client));"), clientOut)
+        assertTrue(regOut.contains("public static void init()"), regOut)
+    }
+
+    @Test
+    fun `migrates creative tab guard clauses and helper methods, RegisterGuiLayersEvent registerAboveAll, and BlockEvent BreakEvent with fail-closed refusals`() {
+        val posProj = tempDir.resolve("m9-creative-gui-break-pos")
+        writeNeoForgeProject(
+            posProj,
+            mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.neoforge.client.event.RegisterGuiLayersEvent;
+                    import net.neoforged.neoforge.common.NeoForge;
+                    import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
+                    import net.neoforged.neoforge.event.level.BlockEvent;
+                    import net.neoforged.neoforge.registries.DeferredItem;
+                    @Mod("demo_mod")
+                    public class DemoMod {
+                        public DemoMod(IEventBus bus) {
+                            bus.addListener(this::onTabGuard);
+                            bus.addListener(this::onTabHelper);
+                            bus.addListener(this::onGuiLayers);
+                            NeoForge.EVENT_BUS.register(this);
+                        }
+                        public void onTabGuard(BuildCreativeModeTabContentsEvent event) {
+                            var tab = event.getTabKey();
+                            if (tab != null) return;
+                            event.accept(null);
+                        }
+                        public void onTabHelper(BuildCreativeModeTabContentsEvent event) {
+                            if (event.getTabKey() == null) {
+                                addEntry(event, null);
+                            }
+                        }
+                        private void addEntry(BuildCreativeModeTabContentsEvent event, DeferredItem<Object> item) {
+                            event.insertAfter(null, item.get(), CreativeModeTab.TabVisibility.PARENT_AND_SEARCH_TABS);
+                        }
+                        public void onGuiLayers(RegisterGuiLayersEvent event) {
+                            event.registerAboveAll(null, (ctx, delta) -> {});
+                        }
+                        @SubscribeEvent
+                        public void onBreak(BlockEvent.BreakEvent event) {
+                            if (event.getPos() == null) {
+                                event.setCanceled(true);
+                                return;
+                            }
+                            System.out.println(event.getPlayer());
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val posSdk = testSdk(deferFlushToFinalPass = true)
+        assertTrue(NeoForgeToFabricGradleBuildPass(posSdk).apply(posProj).refusals.isEmpty())
+        val posApi = NeoForgeToFabricApiPass(posSdk).apply(posProj)
+        assertTrue(posApi.refusals.isEmpty(), "Unexpected API refusals: ${posApi.refusals}")
+        val posRes = NeoForgeToFabricResourcePass(posSdk).apply(posProj)
+        assertTrue(posRes.refusals.isEmpty(), "Unexpected Resource refusals: ${posRes.refusals}")
+        val out = posProj.resolve("src/main/java/com/example/demo/DemoMod.java").readText()
+        assertFalse(out.contains("net.neoforged."), out)
+        assertTrue(out.contains("ItemGroupEvents.modifyEntriesEvent("), out)
+        assertTrue(out.contains("private void addEntry(FabricItemGroupEntries event, Object item)"), out)
+        assertTrue(out.contains("event.addAfter(null, item);"), out)
+        assertTrue(out.contains("HudRenderCallback.EVENT.register("), out)
+        assertTrue(out.contains("PlayerBlockBreakEvents.BEFORE.register("), out)
+        assertTrue(out.contains("return false;"), out)
+        assertTrue(out.contains("return true;"), out)
+
+        // Negative: RegisterGuiLayersEvent.registerAbove (relative ordering) must fail closed with zero disk mutation!
+        val negProj = tempDir.resolve("m9-gui-layer-neg")
+        val origJava = """
+            package com.example.demo;
+            import net.neoforged.bus.api.IEventBus;
+            import net.neoforged.fml.common.Mod;
+            import net.neoforged.neoforge.client.event.RegisterGuiLayersEvent;
+            @Mod("demo_mod")
+            public class DemoMod {
+                public DemoMod(IEventBus bus) { bus.addListener(this::onGui); }
+                public void onGui(RegisterGuiLayersEvent e) { e.registerAbove(null, null, null); }
+            }
+        """.trimIndent()
+        writeNeoForgeProject(negProj, mapOf("com/example/demo/DemoMod.java" to origJava))
+        val negSdk = testSdk(deferFlushToFinalPass = true)
+        assertTrue(NeoForgeToFabricGradleBuildPass(negSdk).apply(negProj).refusals.isEmpty())
+        val negApi = NeoForgeToFabricApiPass(negSdk).apply(negProj)
+        assertTrue(negApi.refusals.any { it.ruleId == "neo2fabric.api.refuse-unmapped-event" }, "Expected refusal: ${negApi.refusals}")
+        NeoForgeToFabricResourcePass(negSdk).apply(negProj)
+        assertEquals(origJava, negProj.resolve("src/main/java/com/example/demo/DemoMod.java").readText(), "Zero disk mutation on refused GUI layer ordering")
+    }
+
+    @Test
+    fun `splits DirectionalPayloadHandler into side-safe client supplier and server handler and strips dead unused neoforge imports only`() {
+        val posProj = tempDir.resolve("m9-directional-and-dead-import-pos")
+        writeNeoForgeProject(
+            posProj,
+            mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.EventBusSubscriber;
+                    import net.neoforged.neoforge.event.entity.player.CanPlayerSleepEvent;
+                    import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
+                    import net.neoforged.neoforge.network.handling.DirectionalPayloadHandler;
+                    import net.neoforged.neoforge.network.handling.IPayloadContext;
+                    import net.neoforged.neoforge.network.registration.PayloadRegistrar;
+                    @EventBusSubscriber(modid = "demo_mod")
+                    public class DemoMod {
+                        @SubscribeEvent
+                        static void onNet(RegisterPayloadHandlersEvent event) {
+                            PayloadRegistrar registrar = event.registrar("1").optional();
+                            registrar.playBidirectional(null, null, new DirectionalPayloadHandler<>(DemoMod::handleClient, DemoMod::handleServer));
+                        }
+                        static void handleClient(Object pkt, IPayloadContext ctx) {}
+                        static void handleServer(Object pkt, IPayloadContext ctx) {}
+                    }
+                """.trimIndent(),
+            )
+        )
+        val posSdk = testSdk(deferFlushToFinalPass = true)
+        assertTrue(NeoForgeToFabricGradleBuildPass(posSdk).apply(posProj).refusals.isEmpty())
+        val posApi = NeoForgeToFabricApiPass(posSdk).apply(posProj)
+        assertTrue(posApi.refusals.isEmpty(), "Unexpected API refusals: ${posApi.refusals}")
+        val posRes = NeoForgeToFabricResourcePass(posSdk).apply(posProj)
+        assertTrue(posRes.refusals.isEmpty(), "Unexpected Resource refusals: ${posRes.refusals}")
+        val out = posProj.resolve("src/main/java/com/example/demo/DemoMod.java").readText()
+        assertFalse(out.contains("net.neoforged."), out)
+        assertTrue(out.contains("ModPorterPayloadContext.registerPlayBidirectional(null, null, () -> DemoMod::handleClient, DemoMod::handleServer);"), out)
+        val ctxOut = posProj.resolve("src/main/java/com/example/demo/ModPorterPayloadContext.java").readText()
+        assertTrue(ctxOut.contains("Supplier<Handler<T>> clientHandlerSupplier"), ctxOut)
+
+        // Negative: a USED unsupported neoforge import is never stripped and still refuses with zero disk mutation
+        val negProj = tempDir.resolve("m9-used-unsupported-import-neg")
+        val origNeg = """
+            package com.example.demo;
+            import net.neoforged.neoforge.event.entity.player.CanPlayerSleepEvent;
+            public class DemoMod {
+                public static Class<?> ref() { return CanPlayerSleepEvent.class; }
+            }
+        """.trimIndent()
+        writeNeoForgeProject(negProj, mapOf("com/example/demo/DemoMod.java" to origNeg))
+        val negSdk = testSdk(deferFlushToFinalPass = true)
+        assertTrue(NeoForgeToFabricGradleBuildPass(negSdk).apply(negProj).refusals.isEmpty())
+        NeoForgeToFabricApiPass(negSdk).apply(negProj)
+        val negRes = NeoForgeToFabricResourcePass(negSdk).apply(negProj)
+        assertTrue(negRes.refusals.any { it.ruleId == "neo2fabric.res.validate-clean-imports" }, "Expected refusal: ${negRes.refusals}")
+        assertEquals(origNeg, negProj.resolve("src/main/java/com/example/demo/DemoMod.java").readText())
+    }
+
+    @Test
+    fun `strips stale NeoForge refmap from mixin configs and provides 3-arg define and List-path defineListAllowEmpty overloads`() {
+        val cfgJava = NeoForgeToFabricConfigBridgeGenerator.renderJava("com.example.demo")
+        assertTrue(cfgJava.contains("define(String path, T defaultValue, Predicate<Object> validator)"), cfgJava)
+        assertTrue(cfgJava.contains("defineListAllowEmpty(List<String> path, Supplier<List<? extends T>> defaultSupplier, Predicate<Object> elementValidator)"), cfgJava)
+
+        val proj = tempDir.resolve("m9-mixin-refmap-strip")
+        writeNeoForgeProject(proj, mapOf("com/example/demo/DemoMod.java" to "package com.example.demo; public class DemoMod {}"))
+        val mixinCfg = proj.resolve("src/main/resources/demo_mod.mixins.json")
+        mixinCfg.writeText(
+            """
+            {
+              "required": true,
+              "package": "com.example.demo.mixin",
+              "compatibilityLevel": "JAVA_17",
+              "refmap": "stale_neoforge.refmap.json",
+              "mixins": []
+            }
+            """.trimIndent()
+        )
+        val sdk = testSdk(deferFlushToFinalPass = true)
+        assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(proj).refusals.isEmpty())
+        assertTrue(NeoForgeToFabricApiPass(sdk).apply(proj).refusals.isEmpty())
+        val res = NeoForgeToFabricResourcePass(sdk).apply(proj)
+        assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
+        val outMixin = mixinCfg.readText()
+        assertTrue(outMixin.contains("\"JAVA_21\""), outMixin)
+        assertFalse(outMixin.contains("stale_neoforge.refmap.json"), outMixin)
+        assertFalse(outMixin.contains("\"refmap\""), outMixin)
+    }
+
+    @Test
+    fun `disambiguates overloaded Mojang method references via Optional and BuiltInRegistries element type and strips BlockModelProvider datagen`() {
+        val table = NeoForgeToFabricSdkContext.MappingTable.fromTexts(
+            """
+            net.minecraft.world.level.block.state.BlockState -> dtd:
+                boolean is(net.minecraft.world.level.block.Block) -> a
+                boolean is(net.minecraft.tags.TagKey) -> a
+            net.minecraft.world.level.block.Block -> dfy:
+            net.minecraft.tags.TagKey -> awu:
+            net.minecraft.core.registries.BuiltInRegistries -> lt:
+                net.minecraft.core.DefaultedRegistry BLOCK -> e
+            net.minecraft.core.Registry -> jz:
+                java.util.Optional getOptional(net.minecraft.resources.ResourceLocation) -> b
+            net.minecraft.resources.ResourceLocation -> akr:
+            """.trimIndent(),
+            """
+            tiny	2	0	official	intermediary
+            c	dtd	net/minecraft/class_2680
+            	m	(Ldfy;)Z	a	method_27852
+            	m	(Lawu;)Z	a	method_26164
+            c	dfy	net/minecraft/class_2248
+            c	awu	net/minecraft/class_6862
+            c	lt	net/minecraft/class_7923
+            	f	Ljz;	e	field_41175
+            c	jz	net/minecraft/class_2378
+            	m	(Lakr;)Ljava/util/Optional;	b	method_17966
+            c	akr	net/minecraft/class_2960
+            """.trimIndent(),
+            """
+            tiny	2	0	intermediary	named
+            c	net/minecraft/class_2680	net/minecraft/block/BlockState
+            	m	(Lnet/minecraft/class_2248;)Z	method_27852	isOf
+            	m	(Lnet/minecraft/class_6862;)Z	method_26164	isIn
+            c	net/minecraft/class_2248	net/minecraft/block/Block
+            c	net/minecraft/class_6862	net/minecraft/registry/tag/TagKey
+            c	net/minecraft/class_7923	net/minecraft/registry/Registries
+            	f	Lnet/minecraft/class_2378;	field_41175	BLOCK
+            c	net/minecraft/class_2378	net/minecraft/registry/Registry
+            	m	(Lnet/minecraft/class_2960;)Ljava/util/Optional;	method_17966	getOrEmpty
+            c	net/minecraft/class_2960	net/minecraft/util/Identifier
+            """.trimIndent(),
+        )
+        val proj = tempDir.resolve("m9-methodref-overload-and-datagen")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/DemoCheck.java" to """
+                    package com.example.demo;
+                    import java.util.Optional;
+                    import net.minecraft.core.registries.BuiltInRegistries;
+                    import net.minecraft.resources.ResourceLocation;
+                    import net.minecraft.tags.TagKey;
+                    import net.minecraft.world.level.block.Block;
+                    import net.minecraft.world.level.block.state.BlockState;
+                    public class DemoCheck {
+                        public static boolean checkBlock(BlockState state, ResourceLocation id) {
+                            return BuiltInRegistries.BLOCK.getOptional(id).filter(state::is).isPresent();
+                        }
+                        public static boolean checkTag(BlockState state, Optional<TagKey<Block>> tagOpt) {
+                            return tagOpt.filter(state::is).isPresent();
+                        }
+                    }
+                """.trimIndent(),
+                "com/example/demo/datagen/MyBlockModels.java" to """
+                    package com.example.demo.datagen;
+                    import net.neoforged.neoforge.client.model.generators.BlockModelProvider;
+                    public class MyBlockModels extends BlockModelProvider {
+                        public MyBlockModels() { super(null, null, null); }
+                        protected void registerModels() {}
+                    }
+                """.trimIndent(),
+            )
+        )
+        // Pregenerated asset proves datagen is build-time-only
+        val genAsset = proj.resolve("src/main/resources/assets/demo_mod/models/block/test.json")
+        Files.createDirectories(genAsset.parent)
+        genAsset.writeText("{}")
+
+        val sdk = testSdk(table, deferFlushToFinalPass = true)
+        assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(proj).refusals.isEmpty())
+        val mapRes = NeoForgeToFabricMappingsPass(sdk).apply(proj)
+        assertTrue(mapRes.refusals.isEmpty(), "Unexpected mappings refusals: ${mapRes.refusals}")
+        val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+        val resRes = NeoForgeToFabricResourcePass(sdk).apply(proj)
+        assertTrue(resRes.refusals.isEmpty(), "Unexpected Resource refusals: ${resRes.refusals}")
+
+        val out = proj.resolve("src/main/java/com/example/demo/DemoCheck.java").readText()
+        assertTrue(out.contains("filter(state::isOf)"), out)
+        assertTrue(out.contains("filter(state::isIn)"), out)
+        assertFalse(proj.resolve("src/main/java/com/example/demo/datagen/MyBlockModels.java").isRegularFile())
+    }
+
+    @Test
+    fun `unwraps nested-generic DeferredHolder cleanly and fails closed with zero disk mutation on wildcard DeferredHolder iteration`() {
+        // Positive: nested generic inside DeferredHolder<R, CustomHolder<String, Integer>> splits on top-level comma
+        val posProj = tempDir.resolve("m9-nested-generic-deferred-holder")
+        writeNeoForgeProject(
+            posProj,
+            mapOf(
+                "com/example/demo/NestedHolderHelper.java" to """
+                    package com.example.demo;
+                    import net.neoforged.neoforge.registries.DeferredHolder;
+                    import java.util.Map;
+                    public class NestedHolderHelper {
+                        public static Map<String, Integer> unwrap(DeferredHolder<Map<String, Object>, Map<String, Integer>> holder) {
+                            return holder.get();
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val posSdk = testSdk(deferFlushToFinalPass = true)
+        assertTrue(NeoForgeToFabricGradleBuildPass(posSdk).apply(posProj).refusals.isEmpty())
+        assertTrue(NeoForgeToFabricMappingsPass(posSdk).apply(posProj).refusals.isEmpty())
+        assertTrue(NeoForgeToFabricApiPass(posSdk).apply(posProj).refusals.isEmpty())
+        assertTrue(NeoForgeToFabricResourcePass(posSdk).apply(posProj).refusals.isEmpty())
+        val posOut = posProj.resolve("src/main/java/com/example/demo/NestedHolderHelper.java").readText()
+        assertTrue(posOut.contains("unwrap(Map<String, Integer> holder)"), posOut)
+        assertTrue(posOut.contains("return holder;"), posOut)
+
+        // Negative: wildcard DeferredHolder<Item, ? extends Item> in for-each must NOT crash JavaParser;
+        // must fail closed with explicit refusal and zero disk mutations!
+        val negProj = tempDir.resolve("m9-wildcard-deferred-holder-refusal")
+        writeNeoForgeProject(
+            negProj,
+            mapOf(
+                "com/example/demo/WildcardIter.java" to """
+                    package com.example.demo;
+                    import java.util.Collection;
+                    import net.neoforged.neoforge.registries.DeferredHolder;
+                    public class WildcardIter {
+                        public static void scan(Collection<DeferredHolder<Object, ? extends Object>> entries) {
+                            for (DeferredHolder<Object, ? extends Object> holder : entries) {
+                                System.out.println(holder.get());
+                            }
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val beforeSnap = snapshotProjectTree(negProj)
+        val negSdk = testSdk(deferFlushToFinalPass = true)
+        val refusals = buildList {
+            addAll(NeoForgeToFabricGradleBuildPass(negSdk).apply(negProj).refusals)
+            addAll(NeoForgeToFabricMappingsPass(negSdk).apply(negProj).refusals)
+            addAll(NeoForgeToFabricApiPass(negSdk).apply(negProj).refusals)
+            addAll(NeoForgeToFabricResourcePass(negSdk).apply(negProj).refusals)
+        }
+        assertTrue(refusals.any { it.ruleId == "neo2fabric.res.validate-clean-imports" }, "Expected explicit refusal without JavaParser crash, got: $refusals")
+        assertEquals(beforeSnap, snapshotProjectTree(negProj), "Atomic staging must preserve zero disk mutations on wildcard DeferredHolder refusal")
+    }
 }

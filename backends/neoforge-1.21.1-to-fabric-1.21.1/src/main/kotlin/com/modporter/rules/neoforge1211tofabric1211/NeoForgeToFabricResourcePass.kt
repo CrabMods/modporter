@@ -632,14 +632,15 @@ internal class NeoForgeToFabricResourcePass(
             }
         }
 
-        // 3. Update *.mixins.json compatibilityLevel -> JAVA_21
+        // 3. Update *.mixins.json compatibilityLevel -> JAVA_21 and strip stale NeoForge refmap entries
         for (cfgPath in info.mixinConfigs) {
             val cfgText = sdk.readEffectiveText(root, cfgPath) ?: continue
             val obj = runCatching { Json.parseToJsonElement(cfgText).jsonObject.toMutableMap() }.getOrNull() ?: continue
+            var mixinChanged = false
             val oldCompat = obj["compatibilityLevel"]?.jsonPrimitive?.content
             if (oldCompat != "JAVA_21") {
                 obj["compatibilityLevel"] = JsonPrimitive("JAVA_21")
-                val rendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(obj)) + "\n"
+                mixinChanged = true
                 changes.add(
                     Change(
                         cfgPath,
@@ -651,6 +652,25 @@ internal class NeoForgeToFabricResourcePass(
                         "neo2fabric.res.mixin-compat",
                     )
                 )
+            }
+            val oldRefmap = (obj["refmap"] as? JsonPrimitive)?.content
+            if (oldRefmap != null) {
+                obj.remove("refmap")
+                mixinChanged = true
+                changes.add(
+                    Change(
+                        cfgPath,
+                        1,
+                        "Remove stale NeoForge refmap entry so Fabric Loom injects the generated refmap",
+                        "refmap=$oldRefmap",
+                        "(Loom managed refmap)",
+                        Confidence.HIGH,
+                        "neo2fabric.res.mixin-compat",
+                    )
+                )
+            }
+            if (mixinChanged) {
+                val rendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(obj)) + "\n"
                 accepted.add("neo2fabric.res.mixin-compat")
                 sdk.stageWrite(root, cfgPath, rendered)
             }

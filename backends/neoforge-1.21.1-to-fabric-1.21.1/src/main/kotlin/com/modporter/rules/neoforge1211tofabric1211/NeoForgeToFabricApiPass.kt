@@ -22,6 +22,7 @@ import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
+import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.IfStmt
@@ -77,6 +78,7 @@ internal class NeoForgeToFabricApiPass(
         "neo2fabric.api.loot-table",
         "neo2fabric.api.networking",
         "neo2fabric.api.menu-screens",
+        "neo2fabric.api.gui-layers",
         "neo2fabric.api.spawn-egg",
         "neo2fabric.api.event-hooks",
         "neo2fabric.api.server-holder",
@@ -136,6 +138,11 @@ internal class NeoForgeToFabricApiPass(
         "EntityLootTableProvider",
         "DataMapProvider",
         "RecipeProvider",
+        "BlockModelProvider",
+        "SoundDefinitionsProvider",
+        "ParticleDescriptionProvider",
+        "SpriteSourceProvider",
+        "AdvancementProvider",
     )
 
     private val deferredRegisterMap = mapOf(
@@ -678,6 +685,7 @@ public final class ModPorterServerHolder implements ModInitializer {
         // =========================================================================
         val convertedRegisterClasses = linkedMapOf<Pair<String, String>, DeferredRegInfo>()
         val convertedHelperClassesWithRegister = linkedSetOf<String>()
+        val convertedBusHelpers = linkedSetOf<Pair<String, String>>()
         val convertedHoldersByClass = linkedMapOf<String, MutableSet<String>>()
         val convertedHoldersByFqn = linkedMapOf<String, MutableSet<String>>()
 
@@ -699,7 +707,7 @@ public final class ModPorterServerHolder implements ModInitializer {
                     changes = changes,
                     accepted = accepted,
                 )
-                if (res.regFields.isNotEmpty() || res.holderFieldNames.isNotEmpty()) {
+                if (res.regFields.isNotEmpty() || res.holderFieldNames.isNotEmpty() || res.unwrappedAnyTypes || res.convertedBusMethodNames.isNotEmpty()) {
                     u.changed = true
                     u.migratedNeoImports.addAll(
                         listOf(
@@ -715,7 +723,12 @@ public final class ModPorterServerHolder implements ModInitializer {
                     for ((rf, rInfo) in res.regFields) {
                         convertedRegisterClasses[clsSimple to rf] = rInfo
                     }
-                    if (!isModClass) convertedHelperClassesWithRegister.add(clsSimple)
+                    for (bm in res.convertedBusMethodNames) {
+                        convertedBusHelpers.add(clsSimple to bm)
+                    }
+                    if (!isModClass && (res.regFields.isNotEmpty() || res.convertedBusMethodNames.isNotEmpty())) {
+                        convertedHelperClassesWithRegister.add(clsSimple)
+                    }
                     if (res.holderFieldNames.isNotEmpty()) {
                         convertedHoldersByClass.computeIfAbsent(clsSimple) { linkedSetOf() }.addAll(res.holderFieldNames)
                         convertedHoldersByFqn.computeIfAbsent(clsFqn) { linkedSetOf() }.addAll(res.holderFieldNames)
@@ -725,20 +738,23 @@ public final class ModPorterServerHolder implements ModInitializer {
         }
 
         // =========================================================================
-        // PHASE A.5: Separate helper classes with static 1-arg `(IEventBus bus)` methods
-        // invoking `bus.addListener(...)` / `NeoForge.EVENT_BUS.addListener(...)`
-        // (e.g. ModNetworking.register(modEventBus), ClientEventHandler.init(modEventBus))
+        // PHASE A.5: Helper methods taking `(IEventBus[, ModContainer])`
+        // invoking `bus.addListener(...)`, `NeoForge.EVENT_BUS.addListener(...)`,
+        // `container.registerConfig(...)`, or `SomeClass.REG.register(bus)`
+        // (e.g. ModNetworking.register(modEventBus), ClientHandler.registerHandlers(modBus, modContainer),
+        // or private `addRegistries(IEventBus)` helpers inside `@Mod` classes)
         // =========================================================================
-        val convertedBusHelpers = linkedSetOf<Pair<String, String>>()
         for (u in activeUnits) {
             if (u.refused) continue
             for (td in u.cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
-                if (td.annotations.any { it.nameAsString == "Mod" }) continue
+                val isModCls = td.annotations.any { it.nameAsString == "Mod" }
                 for (m in td.methods) {
-                    if (!m.isStatic || m.parameters.size != 1) continue
-                    if (m.parameters[0].typeAsString != "IEventBus") continue
+                    if (!isModCls && !m.isStatic) continue
+                    if (m.parameters.isEmpty()) continue
+                    if (!m.parameters.all { it.typeAsString in setOf("IEventBus", "ModContainer") }) continue
+                    val busParam = m.parameters.firstOrNull { it.typeAsString == "IEventBus" }?.nameAsString ?: continue
+                    val containerParam = m.parameters.firstOrNull { it.typeAsString == "ModContainer" }?.nameAsString
                     val body = m.body.orElse(null) ?: continue
-                    val busParam = m.parameters[0].nameAsString
                     val helperInitStmts = mutableListOf<String>()
                     val helperRefusals = mutableListOf<RuleRefusal>()
                     var convertedAny = false
@@ -747,37 +763,72 @@ public final class ModPorterServerHolder implements ModInitializer {
                     for (stmt in body.statements) {
                         val mc = (stmt as? com.github.javaparser.ast.stmt.ExpressionStmt)?.expression as? MethodCallExpr
                         val scopeStr = mc?.scope?.map { it.toString() }?.orElse("") ?: ""
-                        if (mc != null && (scopeStr == busParam || scopeStr == "NeoForge.EVENT_BUS") && mc.nameAsString == "addListener") {
-                            if (scopeStr == "NeoForge.EVENT_BUS") {
-                                u.migratedNeoImports.add("net.neoforged.neoforge.common.NeoForge")
+                        when {
+                            mc != null && (scopeStr == busParam || scopeStr == "NeoForge.EVENT_BUS") && mc.nameAsString == "addListener" -> {
+                                if (scopeStr == "NeoForge.EVENT_BUS") {
+                                    u.migratedNeoImports.add("net.neoforged.neoforge.common.NeoForge")
+                                }
+                                if (convertAddListenerCall(td, u, activeUnits, mc, helperInitStmts, helperRefusals, accepted, configBridgeFqn, netBridgeFqn)) {
+                                    convertedAny = true
+                                    accepted.add("neo2fabric.api.event-bridge")
+                                } else {
+                                    allClean = false
+                                }
                             }
-                            if (convertAddListenerCall(td, u, activeUnits, mc, helperInitStmts, helperRefusals, accepted, configBridgeFqn, netBridgeFqn)) {
+                            mc != null && containerParam != null && scopeStr == containerParam && mc.nameAsString == "registerConfig" && configBridgeFqn != null && defaultModId != null -> {
+                                u.addedImports.add(configBridgeFqn)
+                                val argsStr = mc.arguments.joinToString(", ") { it.toString() }
+                                helperInitStmts.add("ModPorterConfigSpec.register(\"$defaultModId\", $argsStr);")
                                 convertedAny = true
-                                accepted.add("neo2fabric.api.event-bridge")
-                            } else {
+                                accepted.add("neo2fabric.api.config-bridge")
+                            }
+                            mc != null && mc.nameAsString == "register" && mc.arguments.size == 1 && mc.arguments[0].toString() == busParam -> {
+                                if (scopeStr in convertedHelperClassesWithRegister) {
+                                    helperInitStmts.add("$scopeStr.register();")
+                                    convertedAny = true
+                                } else if (scopeStr.contains('.')) {
+                                    val ownerCls = scopeStr.substringBeforeLast('.')
+                                    if (ownerCls in convertedHelperClassesWithRegister) {
+                                        helperInitStmts.add("$ownerCls.register();")
+                                        convertedAny = true
+                                    } else {
+                                        allClean = false
+                                    }
+                                } else {
+                                    allClean = false
+                                }
+                            }
+                            mc != null && (scopeStr to mc.nameAsString) in convertedBusHelpers &&
+                                mc.arguments.isNotEmpty() &&
+                                mc.arguments.all { it.toString() == busParam || (containerParam != null && it.toString() == containerParam) } -> {
+                                helperInitStmts.add("$scopeStr.${mc.nameAsString}();")
+                                convertedAny = true
+                            }
+                            stmt.findAll(NameExpr::class.java).any { it.nameAsString == busParam || (containerParam != null && it.nameAsString == containerParam) } -> {
                                 allClean = false
                             }
-                        } else if (stmt.findAll(NameExpr::class.java).any { it.nameAsString == busParam }) {
-                            allClean = false
-                        } else {
-                            remainingStmts.add(stmt.clone())
+                            else -> {
+                                remainingStmts.add(stmt.clone())
+                            }
                         }
                     }
                     if (convertedAny && allClean && helperRefusals.isEmpty()) {
                         val mName = m.nameAsString
+                        val oldSig = m.parameters.joinToString(", ") { it.typeAsString }
                         m.setParameters(NodeList())
                         val newBody = BlockStmt()
                         for (st in remainingStmts) newBody.addStatement(st)
                         for (raw in helperInitStmts) newBody.addStatement(Java21Parser.parseStatement(raw))
                         m.setBody(newBody)
                         convertedBusHelpers.add(td.nameAsString to mName)
-                        if (mName == "register") {
+                        if (!isModCls && mName == "register") {
                             convertedHelperClassesWithRegister.add(td.nameAsString)
                         }
                         u.migratedNeoImports.add("net.neoforged.bus.api.IEventBus")
+                        if (containerParam != null) u.migratedNeoImports.add("net.neoforged.fml.ModContainer")
                         u.changed = true
                         val line = m.begin.map { it.line }.orElse(1)
-                        changes.add(Change(u.file, line, "Convert IEventBus helper method '${td.nameAsString}.$mName(IEventBus)' to 0-arg Fabric registrar", "$mName(IEventBus)", "$mName()", Confidence.HIGH, "neo2fabric.api.event-bridge"))
+                        changes.add(Change(u.file, line, "Convert IEventBus helper method '${td.nameAsString}.$mName($oldSig)' to 0-arg Fabric registrar", "$mName($oldSig)", "$mName()", Confidence.HIGH, "neo2fabric.api.event-bridge"))
                     }
                 }
             }
@@ -1364,7 +1415,7 @@ public final class ModPorterServerHolder implements ModInitializer {
                 }
 
                 // Convert any @SubscribeEvent methods directly on the @Mod class
-                convertSubscribedMethods(td, u, u, null, initStmts, refusals, accepted, configBridgeFqn, netBridgeFqn)
+                convertSubscribedMethods(td, u, u, null, initStmts, refusals, accepted, configBridgeFqn, netBridgeFqn, activeUnits)
 
                 val existingInit = td.methods.firstOrNull { it.nameAsString == initMethodName && it.parameters.isEmpty() }
                 val targetBlock = if (existingInit != null) {
@@ -1403,7 +1454,7 @@ public final class ModPorterServerHolder implements ModInitializer {
                 val isClient = distVal == "CLIENT"
                 val fqn = enclosingClassJvmFqn(pkgName, td)
                 val initStmts = mutableListOf<String>()
-                convertSubscribedMethods(td, u, u, null, initStmts, refusals, accepted, configBridgeFqn, netBridgeFqn)
+                convertSubscribedMethods(td, u, u, null, initStmts, refusals, accepted, configBridgeFqn, netBridgeFqn, activeUnits)
 
                 // Also attach any ModConfigEvent listeners collected in Phase 0.5!
                 val cfgInfo = configHandlersByClass[td.nameAsString]
@@ -1581,7 +1632,7 @@ public final class ModPorterServerHolder implements ModInitializer {
             )
             if (cu.imports.removeIf { imp ->
                     !imp.isAsterisk && !imp.isStatic &&
-                        imp.nameAsString in unusedMdkBoilerplateImports &&
+                        (imp.nameAsString in unusedMdkBoilerplateImports || imp.nameAsString.startsWith("net.neoforged.")) &&
                         !Regex("""\b${Regex.escape(imp.nameAsString.substringAfterLast('.'))}\b""").containsMatchIn(bodyText)
                 }
             ) {
@@ -1590,7 +1641,8 @@ public final class ModPorterServerHolder implements ModInitializer {
             if (u.changed) {
                 cu.imports.removeIf { imp ->
                     val n = imp.nameAsString
-                    n in u.migratedNeoImports ||
+                    (imp.isAsterisk && n == "net.neoforged.fml" && "net.neoforged.fml.ModContainer" in u.migratedNeoImports) ||
+                        n in u.migratedNeoImports ||
                         (n.startsWith("net.neoforged.neoforge.event.tick.ServerTickEvent") && "net.neoforged.neoforge.event.tick.ServerTickEvent" in u.migratedNeoImports) ||
                         (n.startsWith("net.neoforged.neoforge.event.tick.LevelTickEvent") && "net.neoforged.neoforge.event.tick.LevelTickEvent" in u.migratedNeoImports) ||
                         (n.startsWith("net.neoforged.neoforge.client.event.ClientTickEvent") && "net.neoforged.neoforge.client.event.ClientTickEvent" in u.migratedNeoImports) ||
@@ -1794,6 +1846,8 @@ public final class ModPorterServerHolder implements ModInitializer {
     private data class DeferredConversionResult(
         val regFields: Map<String, DeferredRegInfo>,
         val holderFieldNames: Set<String>,
+        val convertedBusMethodNames: Set<String> = emptySet(),
+        val unwrappedAnyTypes: Boolean = false,
     )
 
     private fun unwrapDeferredHolderTypeName(typeStr: String): String? {
@@ -1801,7 +1855,24 @@ public final class ModPorterServerHolder implements ModInitializer {
         val prefixes = listOf("DeferredBlock<", "DeferredItem<", "DeferredHolder<")
         if (prefixes.none { raw.startsWith(it) } || !raw.endsWith(">")) return null
         val inside = raw.substringAfter('<').substringBeforeLast('>')
-        return if (raw.startsWith("DeferredHolder<")) inside.substringAfterLast(',').trim() else inside.trim()
+        val inner = if (raw.startsWith("DeferredHolder<")) {
+            var depth = 0
+            var splitIdx = -1
+            for (i in inside.indices) {
+                when (inside[i]) {
+                    '<' -> depth++
+                    '>' -> depth--
+                    ',' -> if (depth == 0) splitIdx = i
+                }
+            }
+            if (splitIdx < 0) return null
+            inside.substring(splitIdx + 1).trim()
+        } else {
+            inside.trim()
+        }
+        // Wildcard type arguments (e.g. `? extends Item`) cannot be used as standalone variable/parameter/return types.
+        if (inner.isEmpty() || inner.startsWith("?")) return null
+        return inner
     }
 
     private fun unwrapRegisterLambda(expr: Expression, idExpr: String): String {
@@ -1874,11 +1945,11 @@ public final class ModPorterServerHolder implements ModInitializer {
             toRemove.add(fd)
         }
 
-        if (registerFields.isEmpty()) return DeferredConversionResult(emptyMap(), emptySet())
-
-        addedImports.add("net.minecraft.registry.Registry")
-        addedImports.add("net.minecraft.registry.Registries")
-        addedImports.add("net.minecraft.util.Identifier")
+        if (registerFields.isNotEmpty()) {
+            addedImports.add("net.minecraft.registry.Registry")
+            addedImports.add("net.minecraft.registry.Registries")
+            addedImports.add("net.minecraft.util.Identifier")
+        }
 
         val holderFieldNames = linkedSetOf<String>()
         for (fd in td.fields) {
@@ -1985,15 +2056,18 @@ public final class ModPorterServerHolder implements ModInitializer {
 
         // Convert helper methods using DeferredBlock<T> / DeferredItem<T> / DeferredHolder<R, T>
         // (e.g. registerBlock(String, Supplier<T>) / registerBlockItem(String, DeferredBlock<T>))
+        var unwrappedAnyTypes = false
         for (m in td.methods) {
             unwrapDeferredHolderTypeName(m.typeAsString)?.let { unwrapped ->
                 m.setType(unwrapped)
+                unwrappedAnyTypes = true
             }
             val unwrappedParams = mutableSetOf<String>()
             for (p in m.parameters) {
                 unwrapDeferredHolderTypeName(p.typeAsString)?.let { unwrapped ->
                     p.setType(unwrapped)
                     unwrappedParams.add(p.nameAsString)
+                    unwrappedAnyTypes = true
                 }
             }
             val returnsSupplier = m.typeAsString.trim().startsWith("Supplier<")
@@ -2069,11 +2143,13 @@ public final class ModPorterServerHolder implements ModInitializer {
 
         toRemove.forEach { it.remove() }
 
-        // Rewrite helper `public static void register(IEventBus eventBus) { ITEMS.register(eventBus); }` -> `public static void register() {}`
+        // Rewrite helper `public static void register/init(IEventBus eventBus) { ITEMS.register(eventBus); }` -> 0-arg `{}`
         var convertedExistingRegister = false
+        val convertedBusMethods = linkedSetOf<String>()
         for (m in td.methods) {
-            if (m.nameAsString == "register" && m.parameters.size == 1 && m.parameters[0].typeAsString == "IEventBus") {
+            if (m.isStatic && m.parameters.size == 1 && m.parameters[0].typeAsString == "IEventBus") {
                 val b = m.body.orElse(null) ?: continue
+                if (b.statements.isEmpty()) continue
                 val paramName = m.parameters[0].nameAsString
                 val onlyRegCalls = b.statements.all { st ->
                     val mc = (st as? ExpressionStmt)?.expression as? MethodCallExpr ?: return@all false
@@ -2084,19 +2160,20 @@ public final class ModPorterServerHolder implements ModInitializer {
                     m.setParameters(NodeList())
                     b.statements.clear()
                     migratedNeoImports.add("net.neoforged.bus.api.IEventBus")
-                    convertedExistingRegister = true
+                    convertedBusMethods.add(m.nameAsString)
+                    if (m.nameAsString == "register") convertedExistingRegister = true
                 }
             }
         }
 
-        if (!isModClass && !convertedExistingRegister &&
+        if (!isModClass && registerFields.isNotEmpty() && !convertedExistingRegister &&
             td.methods.none { it.nameAsString == "register" && it.parameters.isEmpty() }
         ) {
             val trigger = td.addMethod("register", Modifier.Keyword.PUBLIC, Modifier.Keyword.STATIC)
             trigger.setBody(BlockStmt())
         }
 
-        return DeferredConversionResult(registerFields.toMap(), holderFieldNames)
+        return DeferredConversionResult(registerFields.toMap(), holderFieldNames, convertedBusMethods, unwrappedAnyTypes)
     }
 
     private fun applyFactoryWithArg(factory: Expression, argCode: String): String {
@@ -2261,9 +2338,10 @@ public final class ModPorterServerHolder implements ModInitializer {
                             continue
                         }
                     }
-                    busParamName != null && (scopeStr to mc.nameAsString) in convertedBusHelpers &&
-                        mc.arguments.size == 1 && mc.arguments[0].toString() == busParamName -> {
-                        val callStmt = "$scopeStr.${mc.nameAsString}();"
+                    busParamName != null && (scopeStr.ifEmpty { td.nameAsString } to mc.nameAsString) in convertedBusHelpers &&
+                        mc.arguments.isNotEmpty() &&
+                        mc.arguments.all { it.toString() == busParamName || (containerParamName != null && it.toString() == containerParamName) } -> {
+                        val callStmt = if (scopeStr.isEmpty()) "${mc.nameAsString}();" else "$scopeStr.${mc.nameAsString}();"
                         if (callStmt !in initStmts) initStmts.add(callStmt)
                         continue
                     }
@@ -2305,7 +2383,7 @@ public final class ModPorterServerHolder implements ModInitializer {
                         val targetArg = mc.arguments.firstOrNull()
                         val targetExpr = targetArg?.toString()
                         if (targetExpr == "this") {
-                            convertSubscribedMethods(td, ownerUnit, ownerUnit, null, initStmts, refusals, accepted, configBridgeFqn, netBridgeFqn)
+                            convertSubscribedMethods(td, ownerUnit, ownerUnit, null, initStmts, refusals, accepted, configBridgeFqn, netBridgeFqn, activeUnits)
                         } else if (targetArg is ClassExpr) {
                             val targetSimple = targetArg.type.asString().substringAfterLast('.')
                             val match = activeUnits.firstNotNullOfOrNull { candUnit ->
@@ -2317,7 +2395,7 @@ public final class ModPorterServerHolder implements ModInitializer {
                             if (match != null) {
                                 val (candUnit, candTd) = match
                                 val subStmts = mutableListOf<String>()
-                                convertSubscribedMethods(candTd, candUnit, ownerUnit, "$targetSimple.", subStmts, refusals, accepted, configBridgeFqn, netBridgeFqn)
+                                convertSubscribedMethods(candTd, candUnit, ownerUnit, "$targetSimple.", subStmts, refusals, accepted, configBridgeFqn, netBridgeFqn, activeUnits)
                                 if (subStmts.isNotEmpty()) {
                                     candUnit.changed = true
                                     initStmts.addAll(subStmts)
@@ -2481,7 +2559,7 @@ public final class ModPorterServerHolder implements ModInitializer {
                 val scopeStr = mref.scope.toString()
                 if (scopeStr == "this" || scopeStr == td.nameAsString) {
                     val method = td.methods.firstOrNull { it.nameAsString == methodName } ?: return false
-                    val ok = emitEventRegistration(method, ownerUnit, ownerUnit, null, initStmts, refusals, accepted, configBridgeFqn, netBridgeFqn)
+                    val ok = emitEventRegistration(method, ownerUnit, ownerUnit, null, initStmts, refusals, accepted, configBridgeFqn, netBridgeFqn, activeUnits)
                     if (ok) {
                         method.annotations.firstOrNull { it.nameAsString == "SubscribeEvent" }?.let {
                             it.remove()
@@ -2496,7 +2574,7 @@ public final class ModPorterServerHolder implements ModInitializer {
                     for (candTd in candUnit.cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
                         if (candTd.nameAsString != targetSimple) continue
                         val method = candTd.methods.firstOrNull { it.nameAsString == methodName } ?: continue
-                        val ok = emitEventRegistration(method, candUnit, ownerUnit, "$scopeStr.", initStmts, refusals, accepted, configBridgeFqn, netBridgeFqn)
+                        val ok = emitEventRegistration(method, candUnit, ownerUnit, "$scopeStr.", initStmts, refusals, accepted, configBridgeFqn, netBridgeFqn, activeUnits)
                         if (ok) {
                             method.annotations.firstOrNull { it.nameAsString == "SubscribeEvent" }?.let {
                                 it.remove()
@@ -2535,10 +2613,11 @@ public final class ModPorterServerHolder implements ModInitializer {
         accepted: MutableList<String>,
         configBridgeFqn: String? = null,
         netBridgeFqn: String? = null,
+        activeUnits: List<ParsedUnit> = emptyList(),
     ) {
         for (method in td.methods.toList()) {
             val subAnn = method.annotations.firstOrNull { it.nameAsString == "SubscribeEvent" } ?: continue
-            if (emitEventRegistration(method, methodUnit, callerUnit, qualifierPrefix, initStmts, refusals, accepted, configBridgeFqn, netBridgeFqn)) {
+            if (emitEventRegistration(method, methodUnit, callerUnit, qualifierPrefix, initStmts, refusals, accepted, configBridgeFqn, netBridgeFqn, activeUnits)) {
                 subAnn.remove()
                 methodUnit.migratedNeoImports.add("net.neoforged.bus.api.SubscribeEvent")
                 accepted.add("neo2fabric.api.event-bridge")
@@ -2609,6 +2688,7 @@ public final class ModPorterServerHolder implements ModInitializer {
         accepted: MutableList<String>,
         configBridgeFqn: String? = null,
         netBridgeFqn: String? = null,
+        activeUnits: List<ParsedUnit> = emptyList(),
     ): Boolean {
         val param = method.parameters.singleOrNull() ?: return false
         val eventType = param.typeAsString
@@ -2620,18 +2700,32 @@ public final class ModPorterServerHolder implements ModInitializer {
         val line = method.begin.map { it.line }.orElse(1)
         val addedImports = methodUnit.addedImports
         val migratedNeoImports = methodUnit.migratedNeoImports
+        val enclosingType = method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
 
         return when {
             eventType in setOf("FMLCommonSetupEvent", "FMLClientSetupEvent", "FMLLoadCompleteEvent") -> {
                 for (stmt in body.findAll(ExpressionStmt::class.java).toList()) {
                     val mc = stmt.expression as? MethodCallExpr ?: continue
-                    val sc = mc.scope.orElse(null) as? NameExpr ?: continue
-                    if (sc.nameAsString == pName && mc.nameAsString == "enqueueWork" && mc.arguments.size == 1) {
+                    val scopeStr = mc.scope.map { it.toString() }.orElse("")
+                    if (scopeStr == pName && mc.nameAsString == "enqueueWork" && mc.arguments.size == 1) {
                         val arg = mc.arguments[0]
                         if (arg is LambdaExpr && arg.parameters.isEmpty()) {
                             stmt.replace(arg.body.clone())
                         } else {
                             stmt.setExpression(Java21Parser.parseExpression("($arg).run()"))
+                        }
+                    } else if (scopeStr == "NeoForge.EVENT_BUS" && mc.nameAsString == "addListener" && enclosingType != null && activeUnits.isNotEmpty()) {
+                        val nestedStmts = mutableListOf<String>()
+                        if (convertAddListenerCall(enclosingType, methodUnit, activeUnits, mc, nestedStmts, refusals, accepted, configBridgeFqn, netBridgeFqn)) {
+                            migratedNeoImports.add("net.neoforged.neoforge.common.NeoForge")
+                            accepted.add("neo2fabric.api.event-bridge")
+                            if (nestedStmts.size == 1) {
+                                stmt.replace(Java21Parser.parseStatement(nestedStmts[0]))
+                            } else {
+                                val blk = BlockStmt()
+                                nestedStmts.forEach { blk.addStatement(Java21Parser.parseStatement(it)) }
+                                stmt.replace(blk)
+                            }
                         }
                     }
                 }
@@ -2945,8 +3039,16 @@ public final class ModPorterServerHolder implements ModInitializer {
                                 emitted.add("ModPorterPayloadContext.registerPlayToServer(${step.arguments[0]}, ${step.arguments[1]}, ${step.arguments[2]});")
                             step.nameAsString == "playToClient" && step.arguments.size == 3 ->
                                 emitted.add("ModPorterPayloadContext.registerPlayToClient(${step.arguments[0]}, ${step.arguments[1]}, ${step.arguments[2]});")
-                            step.nameAsString == "playBidirectional" && step.arguments.size == 3 ->
-                                emitted.add("ModPorterPayloadContext.registerPlayBidirectional(${step.arguments[0]}, ${step.arguments[1]}, ${step.arguments[2]});")
+                            step.nameAsString == "playBidirectional" && step.arguments.size == 3 -> {
+                                val hArg = step.arguments[2]
+                                val dirOce = hArg as? ObjectCreationExpr
+                                if (dirOce != null && dirOce.type.nameAsString == "DirectionalPayloadHandler" && dirOce.arguments.size == 2) {
+                                    migratedNeoImports.add("net.neoforged.neoforge.network.handling.DirectionalPayloadHandler")
+                                    emitted.add("ModPorterPayloadContext.registerPlayBidirectional(${step.arguments[0]}, ${step.arguments[1]}, () -> ${dirOce.arguments[0]}, ${dirOce.arguments[1]});")
+                                } else {
+                                    emitted.add("ModPorterPayloadContext.registerPlayBidirectional(${step.arguments[0]}, ${step.arguments[1]}, ${step.arguments[2]});")
+                                }
+                            }
                             else -> {
                                 refusals.add(RuleRefusal("neo2fabric.api.refuse-networking", javaFile, line, "[UNSUPPORTED_LOADER_API] Unsupported PayloadRegistrar call '${step.nameAsString}' in '$mName'."))
                                 return false
@@ -2972,8 +3074,16 @@ public final class ModPorterServerHolder implements ModInitializer {
                                 emitted.add("ModPorterPayloadContext.registerPlayToServer(${step.arguments[0]}, ${step.arguments[1]}, ${step.arguments[2]});")
                             step.nameAsString == "playToClient" && step.arguments.size == 3 ->
                                 emitted.add("ModPorterPayloadContext.registerPlayToClient(${step.arguments[0]}, ${step.arguments[1]}, ${step.arguments[2]});")
-                            step.nameAsString == "playBidirectional" && step.arguments.size == 3 ->
-                                emitted.add("ModPorterPayloadContext.registerPlayBidirectional(${step.arguments[0]}, ${step.arguments[1]}, ${step.arguments[2]});")
+                            step.nameAsString == "playBidirectional" && step.arguments.size == 3 -> {
+                                val hArg = step.arguments[2]
+                                val dirOce = hArg as? ObjectCreationExpr
+                                if (dirOce != null && dirOce.type.nameAsString == "DirectionalPayloadHandler" && dirOce.arguments.size == 2) {
+                                    migratedNeoImports.add("net.neoforged.neoforge.network.handling.DirectionalPayloadHandler")
+                                    emitted.add("ModPorterPayloadContext.registerPlayBidirectional(${step.arguments[0]}, ${step.arguments[1]}, () -> ${dirOce.arguments[0]}, ${dirOce.arguments[1]});")
+                                } else {
+                                    emitted.add("ModPorterPayloadContext.registerPlayBidirectional(${step.arguments[0]}, ${step.arguments[1]}, ${step.arguments[2]});")
+                                }
+                            }
                             else -> {
                                 refusals.add(RuleRefusal("neo2fabric.api.refuse-networking", javaFile, line, "[UNSUPPORTED_LOADER_API] Unsupported PayloadRegistrar call '${step.nameAsString}' in '$mName'."))
                                 return false
@@ -3530,11 +3640,107 @@ public final class ModPorterServerHolder implements ModInitializer {
                 initStmts.add("ServerPlayerEvents.AFTER_RESPAWN.register((oldPlayer, newPlayer, alive) -> $callTarget(newPlayer, alive));")
                 true
             }
+            eventType == "RegisterGuiLayersEvent" -> {
+                val layerCalls = body.findAll(MethodCallExpr::class.java).filter { mc ->
+                    (mc.scope.orElse(null) as? NameExpr)?.nameAsString == pName
+                }
+                if (layerCalls.isEmpty() || !layerCalls.all { it.nameAsString == "registerAboveAll" && it.arguments.size == 2 }) {
+                    refusals.add(
+                        RuleRefusal(
+                            "neo2fabric.api.refuse-unmapped-event",
+                            javaFile,
+                            line,
+                            "[NON_LOSSLESS_FEATURE] RegisterGuiLayersEvent handler '$mName' uses relative layer ordering or unsupported calls; only registerAboveAll maps losslessly to Fabric HudRenderCallback."
+                        )
+                    )
+                    return false
+                }
+                for (mc in layerCalls) {
+                    val layerExpr = mc.arguments[1].toString()
+                    mc.replace(Java21Parser.parseExpression("HudRenderCallback.EVENT.register((_mpDrawCtx, _mpTickCounter) -> ($layerExpr).render(_mpDrawCtx, _mpTickCounter))"))
+                }
+                if (hasRemainingEventRefs(body, pName)) {
+                    refusals.add(RuleRefusal("neo2fabric.api.refuse-unmapped-event", javaFile, line, "[UNSUPPORTED_LOADER_API] Unsupported RegisterGuiLayersEvent member usage on '$pName' in '$mName'."))
+                    return false
+                }
+                migratedNeoImports.add("net.neoforged.neoforge.client.event.RegisterGuiLayersEvent")
+                addedImports.add("net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback")
+                accepted.add("neo2fabric.api.gui-layers")
+                method.setParameters(NodeList())
+                initStmts.add("$callTarget();")
+                true
+            }
+            eventType == "BlockEvent.BreakEvent" || (eventType == "BreakEvent" && methodUnit.cu.imports.any { it.nameAsString == "net.neoforged.neoforge.event.level.BlockEvent.BreakEvent" }) -> {
+                rewriteEventGetters(
+                    body,
+                    pName,
+                    mapOf(
+                        "getLevel" to "_mpWorld",
+                        "getPlayer" to "_mpPlayer",
+                        "getPos" to "_mpPos",
+                        "getState" to "_mpState",
+                    ),
+                )
+                for (es in body.findAll(ExpressionStmt::class.java).toList()) {
+                    val mc = es.expression as? MethodCallExpr ?: continue
+                    val sc = mc.scope.orElse(null) as? NameExpr ?: continue
+                    if (sc.nameAsString == pName && mc.nameAsString == "setCanceled" && mc.arguments.size == 1) {
+                        val argStr = mc.arguments[0].toString().trim()
+                        if (argStr == "true") {
+                            es.replace(Java21Parser.parseStatement("return false;"))
+                        }
+                    }
+                }
+                if (hasRemainingEventRefs(body, pName)) {
+                    refusals.add(RuleRefusal("neo2fabric.api.refuse-unmapped-event", javaFile, line, "[UNSUPPORTED_LOADER_API] Unsupported BlockEvent.BreakEvent member or delegation on '$pName' in '$mName'."))
+                    return false
+                }
+                for (rs in body.findAll(ReturnStmt::class.java).toList()) {
+                    if (rs.expression.isPresent) continue
+                    val enclosingLambda = rs.findAncestor(LambdaExpr::class.java).orElse(null)
+                    if (enclosingLambda != null && body.isAncestorOf(enclosingLambda)) continue
+                    val enclosingCallable = rs.findAncestor(CallableDeclaration::class.java).orElse(null)
+                    if (enclosingCallable !== method) continue
+                    rs.replace(Java21Parser.parseStatement("return true;"))
+                }
+                if (body.statements.lastOrNull() !is ReturnStmt) {
+                    body.addStatement(Java21Parser.parseStatement("return true;"))
+                }
+                migratedNeoImports.add("net.neoforged.neoforge.event.level.BlockEvent")
+                migratedNeoImports.add("net.neoforged.neoforge.event.level.BlockEvent.BreakEvent")
+                callerUnit.addedImports.add("net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents")
+                addedImports.addAll(
+                    listOf(
+                        "net.minecraft.world.World",
+                        "net.minecraft.entity.player.PlayerEntity",
+                        "net.minecraft.util.math.BlockPos",
+                        "net.minecraft.block.BlockState",
+                        "net.minecraft.block.entity.BlockEntity",
+                    )
+                )
+                method.setType(com.github.javaparser.ast.type.PrimitiveType.booleanType())
+                method.setParameters(
+                    NodeList(
+                        Parameter(Java21Parser.parseClassOrInterfaceType("World"), "_mpWorld"),
+                        Parameter(Java21Parser.parseClassOrInterfaceType("PlayerEntity"), "_mpPlayer"),
+                        Parameter(Java21Parser.parseClassOrInterfaceType("BlockPos"), "_mpPos"),
+                        Parameter(Java21Parser.parseClassOrInterfaceType("BlockState"), "_mpState"),
+                        Parameter(Java21Parser.parseClassOrInterfaceType("BlockEntity"), "_mpBlockEntity"),
+                    )
+                )
+                initStmts.add("PlayerBlockBreakEvents.BEFORE.register((world, player, pos, state, blockEntity) -> $callTarget(world, player, pos, state, blockEntity));")
+                true
+            }
             eventType == "BuildCreativeModeTabContentsEvent" -> {
-                val tabHooks = convertBuildCreativeTabBody(body, pName)
+                val helperMethodsToConvert = linkedSetOf<MethodDeclaration>()
+                val tabHooks = convertBuildCreativeTabBody(body, pName, enclosingType, helperMethodsToConvert)
                 if (tabHooks == null) {
                     refusals.add(RuleRefusal("neo2fabric.api.refuse-unmapped-event", javaFile, line, "[NON_LOSSLESS_FEATURE] BuildCreativeModeTabContentsEvent handler '$mName' uses non-trivial logic without a lossless automatic ItemGroupEvents mapping."))
                     return false
+                }
+                for (hm in helperMethodsToConvert) {
+                    rewriteCreativeTabHelperMethod(hm)
+                    addedImports.add("net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroupEntries")
                 }
                 migratedNeoImports.add("net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent")
                 addedImports.add("net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents")
@@ -3560,57 +3766,193 @@ public final class ModPorterServerHolder implements ModInitializer {
         }
     }
 
-    private fun extractTabKeyFromCond(cond: Expression, pName: String): String? {
+    private fun extractTabKeyFromCond(cond: Expression, pName: String, tabVarName: String? = null): String? {
+        val isTabExpr = { e: Expression ->
+            isZeroArgCallOn(e, pName, "getTabKey") || (tabVarName != null && e is NameExpr && e.nameAsString == tabVarName)
+        }
         if (cond is BinaryExpr && cond.operator == BinaryExpr.Operator.EQUALS) {
             return when {
-                isZeroArgCallOn(cond.left, pName, "getTabKey") -> cond.right.toString()
-                isZeroArgCallOn(cond.right, pName, "getTabKey") -> cond.left.toString()
+                isTabExpr(cond.left) -> cond.right.toString()
+                isTabExpr(cond.right) -> cond.left.toString()
                 else -> null
             }
         }
         if (cond is MethodCallExpr && cond.nameAsString == "equals" && cond.arguments.size == 1) {
             val sc = cond.scope.orElse(null) ?: return null
             return when {
-                isZeroArgCallOn(sc, pName, "getTabKey") -> cond.arguments[0].toString()
-                isZeroArgCallOn(cond.arguments[0], pName, "getTabKey") -> sc.toString()
+                isTabExpr(sc) -> cond.arguments[0].toString()
+                isTabExpr(cond.arguments[0]) -> sc.toString()
                 else -> null
             }
         }
         return null
     }
 
-    private fun convertCreativeTabIfChain(stmt: IfStmt, pName: String, out: MutableList<String>): Boolean {
-        val tabKeyExpr = extractTabKeyFromCond(stmt.condition, pName) ?: return false
-        val thenStmts = if (stmt.thenStmt.isBlockStmt) stmt.thenStmt.asBlockStmt().statements else listOf(stmt.thenStmt)
-        val addCalls = mutableListOf<String>()
-        for (ts in thenStmts) {
-            val es = ts as? ExpressionStmt ?: return false
-            val mc = es.expression as? MethodCallExpr ?: return false
-            val sc = mc.scope.orElse(null) as? NameExpr ?: return false
-            if (sc.nameAsString != pName) return false
-            when {
-                mc.nameAsString == "accept" && mc.arguments.size == 1 -> addCalls.add("entries.add(${mc.arguments[0]});")
-                mc.nameAsString == "acceptAll" && mc.arguments.size == 1 -> addCalls.add("(${mc.arguments[0]}).forEach(entries::add);")
-                mc.nameAsString == "insertAfter" && mc.arguments.size >= 2 -> addCalls.add("entries.addAfter(${mc.arguments[0]}, ${mc.arguments[1]});")
-                mc.nameAsString == "insertBefore" && mc.arguments.size >= 2 -> addCalls.add("entries.addBefore(${mc.arguments[0]}, ${mc.arguments[1]});")
-                else -> return false
+    private fun extractTabKeyFromNegatedCond(cond: Expression, pName: String, tabVarName: String? = null): String? {
+        val isTabExpr = { e: Expression ->
+            isZeroArgCallOn(e, pName, "getTabKey") || (tabVarName != null && e is NameExpr && e.nameAsString == tabVarName)
+        }
+        if (cond is BinaryExpr && cond.operator == BinaryExpr.Operator.NOT_EQUALS) {
+            return when {
+                isTabExpr(cond.left) -> cond.right.toString()
+                isTabExpr(cond.right) -> cond.left.toString()
+                else -> null
             }
         }
+        if (cond is com.github.javaparser.ast.expr.UnaryExpr && cond.operator == com.github.javaparser.ast.expr.UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
+            return extractTabKeyFromCond(cond.expression, pName, tabVarName)
+        }
+        return null
+    }
+
+    private fun formatCreativeInsertCall(entriesVar: String, isAfter: Boolean, args: List<Expression>): String {
+        val methodName = if (isAfter) "addAfter" else "addBefore"
+        if (args.size >= 3) {
+            val visStr = args[2].toString()
+            if (!visStr.endsWith("PARENT_AND_SEARCH_TABS")) {
+                return "$entriesVar.$methodName(${args[0]}, java.util.List.of(${args[1]}), $visStr);"
+            }
+        }
+        return "$entriesVar.$methodName(${args[0]}, ${args[1]});"
+    }
+
+    private fun isValidCreativeTabHelper(hm: MethodDeclaration): Boolean {
+        if (hm.parameters.isEmpty() || hm.parameters[0].typeAsString != "BuildCreativeModeTabContentsEvent") return false
+        val hBody = hm.body.orElse(null) ?: return false
+        val hpName = hm.parameters[0].nameAsString
+        val eventCalls = hBody.findAll(MethodCallExpr::class.java).filter { mc ->
+            (mc.scope.orElse(null) as? NameExpr)?.nameAsString == hpName
+        }
+        if (eventCalls.isEmpty()) return false
+        val allSupported = eventCalls.all { mc ->
+            (mc.nameAsString == "accept" && mc.arguments.size == 1) ||
+                (mc.nameAsString == "acceptAll" && mc.arguments.size == 1) ||
+                (mc.nameAsString == "insertAfter" && mc.arguments.size >= 2) ||
+                (mc.nameAsString == "insertBefore" && mc.arguments.size >= 2)
+        }
+        if (!allSupported) return false
+        val totalNameRefs = hBody.findAll(NameExpr::class.java).count { it.nameAsString == hpName }
+        return totalNameRefs == eventCalls.size
+    }
+
+    private fun rewriteCreativeTabHelperMethod(hm: MethodDeclaration) {
+        if (hm.parameters.isEmpty() || hm.parameters[0].typeAsString != "BuildCreativeModeTabContentsEvent") return
+        val hpName = hm.parameters[0].nameAsString
+        hm.parameters[0].setType(Java21Parser.parseClassOrInterfaceType("FabricItemGroupEntries"))
+        val hBody = hm.body.orElse(null) ?: return
+        for (es in hBody.findAll(ExpressionStmt::class.java).toList()) {
+            val mc = es.expression as? MethodCallExpr ?: continue
+            val sc = mc.scope.orElse(null) as? NameExpr ?: continue
+            if (sc.nameAsString != hpName) continue
+            when {
+                mc.nameAsString == "accept" && mc.arguments.size == 1 ->
+                    es.replace(Java21Parser.parseStatement("$hpName.add(${mc.arguments[0]});"))
+                mc.nameAsString == "acceptAll" && mc.arguments.size == 1 ->
+                    es.replace(Java21Parser.parseStatement("(${mc.arguments[0]}).forEach($hpName::add);"))
+                mc.nameAsString == "insertAfter" && mc.arguments.size >= 2 ->
+                    es.replace(Java21Parser.parseStatement(formatCreativeInsertCall(hpName, true, mc.arguments)))
+                mc.nameAsString == "insertBefore" && mc.arguments.size >= 2 ->
+                    es.replace(Java21Parser.parseStatement(formatCreativeInsertCall(hpName, false, mc.arguments)))
+            }
+        }
+    }
+
+    private fun convertCreativeTabStatements(
+        stmts: List<com.github.javaparser.ast.stmt.Statement>,
+        pName: String,
+        enclosingType: ClassOrInterfaceDeclaration?,
+        helperMethodsToConvert: MutableSet<MethodDeclaration>,
+    ): List<String>? {
+        val addCalls = mutableListOf<String>()
+        for (ts in stmts) {
+            val es = ts as? ExpressionStmt ?: return null
+            val mc = es.expression as? MethodCallExpr ?: return null
+            val sc = mc.scope.orElse(null)
+            if (sc is NameExpr && sc.nameAsString == pName) {
+                when {
+                    mc.nameAsString == "accept" && mc.arguments.size == 1 -> addCalls.add("entries.add(${mc.arguments[0]});")
+                    mc.nameAsString == "acceptAll" && mc.arguments.size == 1 -> addCalls.add("(${mc.arguments[0]}).forEach(entries::add);")
+                    mc.nameAsString == "insertAfter" && mc.arguments.size >= 2 -> addCalls.add(formatCreativeInsertCall("entries", true, mc.arguments))
+                    mc.nameAsString == "insertBefore" && mc.arguments.size >= 2 -> addCalls.add(formatCreativeInsertCall("entries", false, mc.arguments))
+                    else -> return null
+                }
+            } else if ((sc == null || sc is ThisExpr) && enclosingType != null &&
+                mc.arguments.isNotEmpty() && (mc.arguments[0] as? NameExpr)?.nameAsString == pName
+            ) {
+                val helper = enclosingType.methods.firstOrNull { hm ->
+                    hm.nameAsString == mc.nameAsString && hm.parameters.size == mc.arguments.size && isValidCreativeTabHelper(hm)
+                } ?: return null
+                helperMethodsToConvert.add(helper)
+                val restArgs = mc.arguments.drop(1).joinToString(", ") { it.toString() }
+                val prefix = if (sc is ThisExpr) "this." else ""
+                val callArgs = if (restArgs.isEmpty()) "entries" else "entries, $restArgs"
+                addCalls.add("$prefix${mc.nameAsString}($callArgs);")
+            } else {
+                return null
+            }
+        }
+        return addCalls
+    }
+
+    private fun convertCreativeTabIfChain(
+        stmt: IfStmt,
+        pName: String,
+        tabVarName: String?,
+        enclosingType: ClassOrInterfaceDeclaration?,
+        helperMethodsToConvert: MutableSet<MethodDeclaration>,
+        out: MutableList<String>,
+    ): Boolean {
+        val tabKeyExpr = extractTabKeyFromCond(stmt.condition, pName, tabVarName) ?: return false
+        val thenStmts = if (stmt.thenStmt.isBlockStmt) stmt.thenStmt.asBlockStmt().statements else listOf(stmt.thenStmt)
+        val addCalls = convertCreativeTabStatements(thenStmts, pName, enclosingType, helperMethodsToConvert) ?: return false
         out.add("ItemGroupEvents.modifyEntriesEvent($tabKeyExpr).register(entries -> { ${addCalls.joinToString(" ")} });")
         if (stmt.elseStmt.isPresent) {
             val elseS = stmt.elseStmt.get()
             if (elseS !is IfStmt) return false
-            return convertCreativeTabIfChain(elseS, pName, out)
+            return convertCreativeTabIfChain(elseS, pName, tabVarName, enclosingType, helperMethodsToConvert, out)
         }
         return true
     }
 
-    private fun convertBuildCreativeTabBody(body: BlockStmt, pName: String): List<String>? {
+    private fun convertBuildCreativeTabBody(
+        body: BlockStmt,
+        pName: String,
+        enclosingType: ClassOrInterfaceDeclaration? = null,
+        helperMethodsToConvert: MutableSet<MethodDeclaration> = linkedSetOf(),
+    ): List<String>? {
         if (body.statements.isEmpty()) return emptyList()
+        var startIdx = 0
+        var tabVarName: String? = null
+        val firstEs = body.statements[0] as? ExpressionStmt
+        val firstVde = firstEs?.expression as? com.github.javaparser.ast.expr.VariableDeclarationExpr
+        if (firstVde != null && firstVde.variables.size == 1) {
+            val v = firstVde.variables[0]
+            val init = v.initializer.orElse(null)
+            if (init != null && isZeroArgCallOn(init, pName, "getTabKey")) {
+                tabVarName = v.nameAsString
+                startIdx = 1
+            }
+        }
+        val remaining = body.statements.drop(startIdx)
+        if (remaining.isEmpty()) return emptyList()
+
+        // Guard-clause idiom: `if (tab != CreativeModeTabs.X) return; event.accept(...);`
+        val firstIf = remaining[0] as? IfStmt
+        if (firstIf != null && firstIf.elseStmt.isEmpty && remaining.size >= 2) {
+            val guardThen = if (firstIf.thenStmt.isBlockStmt) firstIf.thenStmt.asBlockStmt().statements else listOf(firstIf.thenStmt)
+            if (guardThen.size == 1 && guardThen[0] is ReturnStmt) {
+                val tabKeyExpr = extractTabKeyFromNegatedCond(firstIf.condition, pName, tabVarName)
+                if (tabKeyExpr != null) {
+                    val addCalls = convertCreativeTabStatements(remaining.drop(1), pName, enclosingType, helperMethodsToConvert) ?: return null
+                    return listOf("ItemGroupEvents.modifyEntriesEvent($tabKeyExpr).register(entries -> { ${addCalls.joinToString(" ")} });")
+                }
+            }
+        }
+
         val hooks = mutableListOf<String>()
-        for (stmt in body.statements) {
+        for (stmt in remaining) {
             if (stmt !is IfStmt) return null
-            if (!convertCreativeTabIfChain(stmt, pName, hooks)) return null
+            if (!convertCreativeTabIfChain(stmt, pName, tabVarName, enclosingType, helperMethodsToConvert, hooks)) return null
         }
         return hooks
     }
