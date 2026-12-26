@@ -2780,4 +2780,70 @@ class FabricToNeoForge1211MigrationTest {
         assertTrue(outMixin.contains("net.minecraft.world.item.Item instance = _f2nStack.getItem();"), outMixin)
         assertTrue(outMixin.contains("return original.call(_f2nStack);"), outMixin)
     }
+
+    @Test
+    fun `bridges Fabric-widened SimpleContainer items field read to NeoForge getItems without touching unrelated classes`() {
+        val sdkPair = createSyntheticSdkLock(tempDir)
+        val sdk = FabricToNeoForge1211SdkContext(sdkPair)
+        val proj = tempDir.resolve("m11-simplecontainer-items")
+        writeFabricProject(
+            proj,
+            mappingsLine = "mappings loom.officialMojangMappings()",
+            javaFiles = mapOf(
+                "com/example/demo/DemoSavedData.java" to """
+                    package com.example.demo;
+                    import net.minecraft.world.SimpleContainer;
+                    public class DemoSavedData {
+                        public SimpleContainer globalContainer = new SimpleContainer(54);
+                        public static class OtherBox { public Object items; }
+                        public Object loadBoth(OtherBox other) {
+                            var data = new DemoSavedData();
+                            Object a = data.globalContainer.items;
+                            Object b = globalContainer.items;
+                            Object c = other.items;
+                            return a != null ? b : c;
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val res = FabricToNeoForge1211MappingPass(sdk).apply(proj)
+        assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
+        val outJava = proj.resolve("src/main/java/com/example/demo/DemoSavedData.java").readText(UTF_8)
+        assertTrue(outJava.contains("data.globalContainer.getItems()"), outJava)
+        assertTrue(outJava.contains("globalContainer.getItems()"), outJava)
+        assertTrue(outJava.contains("other.items;"), outJava)
+        assertFalse(outJava.contains("other.getItems()"), outJava)
+
+        // Also verify ClientCommandRegistrationCallback sendFeedback/sendError rewrites without explicit FabricClientCommandSource import
+        val cmdProj = tempDir.resolve("m11-implicit-client-cmd-feedback")
+        writeFabricProject(
+            cmdProj,
+            javaFiles = mapOf(
+                "com/example/demo/DemoClientCmd.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ClientModInitializer;
+                    import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
+                    import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+                    public class DemoClientCmd implements ClientModInitializer {
+                        @Override
+                        public void onInitializeClient() {
+                            ClientCommandRegistrationCallback.EVENT.register((d, r) -> {
+                                d.register(ClientCommandManager.literal("demo").executes(ctx -> {
+                                    ctx.getSource().sendFeedback(null);
+                                    ctx.getSource().sendError(null);
+                                    return 1;
+                                }));
+                            });
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val cmdRes = FabricToNeoForge1211ApiPass(sdk).apply(cmdProj)
+        assertTrue(cmdRes.refusals.isEmpty(), "Unexpected client cmd refusals: ${cmdRes.refusals}")
+        val cmdJava = cmdProj.resolve("src/main/java/com/example/demo/DemoClientCmd.java").readText(UTF_8)
+        assertTrue(cmdJava.contains("ctx.getSource().sendSystemMessage(null)"), cmdJava)
+        assertTrue(cmdJava.contains("ctx.getSource().sendFailure(null)"), cmdJava)
+    }
 }

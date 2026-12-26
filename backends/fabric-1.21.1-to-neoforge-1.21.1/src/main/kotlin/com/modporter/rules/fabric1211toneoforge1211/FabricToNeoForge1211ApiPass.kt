@@ -603,7 +603,7 @@ internal class FabricToNeoForge1211ApiPass(
                     }
                 }
             }
-            if (hasClientCmdSrc) {
+            if (hasClientCmdSrc || hasClientCmdReg || hasClientCmdMgr) {
                 val clientCmdSrcVars = cu.findAll(com.github.javaparser.ast.body.Parameter::class.java)
                     .filter { it.typeAsString == "FabricClientCommandSource" }
                     .map { it.nameAsString }

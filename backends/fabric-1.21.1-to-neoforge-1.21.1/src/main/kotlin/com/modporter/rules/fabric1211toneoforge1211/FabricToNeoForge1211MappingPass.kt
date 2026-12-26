@@ -65,6 +65,7 @@ internal class FabricToNeoForge1211MappingPass(
         "f2n.1211.mapping.mixin-target-remap",
         "f2n.1211.mapping.mixin-neoforge-overload-bridge",
         "f2n.1211.mapping.mixin-neoforge-itemstack-hook-bridge",
+        "f2n.1211.mapping.neoforge-private-field-getter",
         "f2n.1211.mapping.entity-builder-build-null",
         "f2n.1211.mapping.refusal-ambiguous-mode",
         "f2n.1211.mapping.refusal-missing-tables",
@@ -131,7 +132,9 @@ internal class FabricToNeoForge1211MappingPass(
             )
             for (javaFile in info.allJavaFiles) {
                 val cu = offParser.parse(sdk.readProjectText(javaFile)).result.orElse(null) ?: continue
-                if (applyNeoForgeMixinOverloadBridges(cu, javaFile, changes, exec)) {
+                val bridgedMixin = applyNeoForgeMixinOverloadBridges(cu, javaFile, changes, exec)
+                val bridgedField = applyNeoForgePrivateFieldGetterBridges(cu, javaFile, changes, exec)
+                if (bridgedMixin || bridgedField) {
                     sdk.stageWrite(javaFile, cu.toString())
                 }
             }
@@ -1378,6 +1381,9 @@ internal class FabricToNeoForge1211MappingPass(
             if (applyNeoForgeMixinOverloadBridges(cu, javaFile, changes, exec)) {
                 fileModified = true
             }
+            if (applyNeoForgePrivateFieldGetterBridges(cu, javaFile, changes, exec)) {
+                fileModified = true
+            }
 
             if (fileModified) {
                 sdk.stageWrite(javaFile, cu.toString())
@@ -2071,6 +2077,134 @@ internal class FabricToNeoForge1211MappingPass(
                     break
                 }
             }
+        }
+        return modified
+    }
+
+    /**
+     * Bridges Fabric transitive-AW-widened public fields that remain private on NeoForge 1.21.1
+     * when NeoForge/Mojang exposes a paired-SDK-verified 1:1 public getter on the exact owner class
+     * (e.g., `net.minecraft.world.SimpleContainer#items` -> `getItems()`).
+     */
+    private fun applyNeoForgePrivateFieldGetterBridges(
+        cu: CompilationUnit,
+        javaFile: Path,
+        changes: MutableList<Change>,
+        exec: RuleExecution,
+    ): Boolean {
+        val getterByOwnerField = mapOf(
+            ("net.minecraft.world.SimpleContainer" to "items") to "getItems",
+        )
+        val trackedFieldNames = getterByOwnerField.keys.map { it.second }.toSet()
+        val fieldAccesses = cu.findAll(FieldAccessExpr::class.java).filter { it.nameAsString in trackedFieldNames }
+        if (fieldAccesses.isEmpty()) return false
+
+        val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
+        val explicitImports = linkedMapOf<String, String>()
+        val wildcardPkgs = linkedSetOf<String>()
+        for (imp in cu.imports) {
+            if (imp.isStatic) continue
+            if (imp.isAsterisk) wildcardPkgs.add(imp.nameAsString)
+            else explicitImports[imp.nameAsString.substringAfterLast('.')] = imp.nameAsString
+        }
+        val localTypes = linkedMapOf<String, String>()
+        for (td in cu.findAll(TypeDeclaration::class.java)) {
+            val fqn = if (pkg.isEmpty()) td.nameAsString else "$pkg.${td.nameAsString}"
+            localTypes[td.nameAsString] = fqn
+        }
+        fun resolveTypeFqn(raw: String): String {
+            val clean = raw.trim().substringBefore('<')
+            if (clean.contains('.')) return clean
+            localTypes[clean]?.let { return it }
+            explicitImports[clean]?.let { return it }
+            if (clean == "SimpleContainer" && "net.minecraft.world" in wildcardPkgs) {
+                return "net.minecraft.world.SimpleContainer"
+            }
+            return if (pkg.isEmpty()) clean else "$pkg.$clean"
+        }
+
+        val classFields = hashMapOf<Pair<String, String>, String>()
+        for (td in cu.findAll(TypeDeclaration::class.java)) {
+            val ownerFqn = if (pkg.isEmpty()) td.nameAsString else "$pkg.${td.nameAsString}"
+            for (fd in td.fields) {
+                val ft = fd.elementType as? ClassOrInterfaceType ?: continue
+                val fqn = resolveTypeFqn(buildTypeChain(ft))
+                for (v in fd.variables) {
+                    classFields[ownerFqn to v.nameAsString] = fqn
+                }
+            }
+        }
+
+        fun resolveExprFqn(expr: Expression, depth: Int = 0): String? {
+            if (depth > 8) return null
+            return when (expr) {
+                is EnclosedExpr -> resolveExprFqn(expr.inner, depth + 1)
+                is ObjectCreationExpr -> resolveTypeFqn(buildTypeChain(expr.type))
+                is CastExpr -> (expr.type as? ClassOrInterfaceType)?.let { resolveTypeFqn(buildTypeChain(it)) }
+                is ThisExpr -> expr.findAncestor(TypeDeclaration::class.java).orElse(null)?.let {
+                    if (pkg.isEmpty()) it.nameAsString else "$pkg.${it.nameAsString}"
+                }
+                is FieldAccessExpr -> {
+                    val scFqn = resolveExprFqn(expr.scope, depth + 1) ?: return null
+                    classFields[scFqn to expr.nameAsString]
+                }
+                is NameExpr -> {
+                    val vName = expr.nameAsString
+                    var cur: Node? = expr.parentNode.orElse(null)
+                    while (cur != null) {
+                        if (cur is com.github.javaparser.ast.stmt.BlockStmt) {
+                            for (st in cur.statements) {
+                                if (st.begin.isPresent && expr.begin.isPresent && st.begin.get().isAfter(expr.begin.get())) break
+                                val exprStmt = st as? com.github.javaparser.ast.stmt.ExpressionStmt ?: continue
+                                val vde = exprStmt.expression as? com.github.javaparser.ast.expr.VariableDeclarationExpr ?: continue
+                                for (vd in vde.variables) {
+                                    if (vd.nameAsString == vName) {
+                                        val vt = vd.type
+                                        if (vt is ClassOrInterfaceType) return resolveTypeFqn(buildTypeChain(vt))
+                                        if (vt is VarType) {
+                                            return vd.initializer.orElse(null)?.let { resolveExprFqn(it, depth + 1) }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (cur is CallableDeclaration<*>) {
+                            cur.parameters.firstOrNull { it.nameAsString == vName }?.let { p ->
+                                (p.type as? ClassOrInterfaceType)?.let { return resolveTypeFqn(buildTypeChain(it)) }
+                            }
+                        } else if (cur is TypeDeclaration<*>) {
+                            val ownerFqn = if (pkg.isEmpty()) cur.nameAsString else "$pkg.${cur.nameAsString}"
+                            classFields[ownerFqn to vName]?.let { return it }
+                        }
+                        cur = cur.parentNode.orElse(null)
+                    }
+                    null
+                }
+                else -> null
+            }
+        }
+
+        var modified = false
+        for (fa in fieldAccesses) {
+            val parentAssign = fa.parentNode.orElse(null) as? com.github.javaparser.ast.expr.AssignExpr
+            if (parentAssign != null && parentAssign.target === fa) continue
+            val ownerFqn = resolveExprFqn(fa.scope) ?: continue
+            val getter = getterByOwnerField[ownerFqn to fa.nameAsString] ?: continue
+            val line = fa.begin.map { it.line }.orElse(1)
+            val oldStr = fa.toString()
+            fa.replace(MethodCallExpr(fa.scope.clone(), getter))
+            changes.add(
+                Change(
+                    javaFile,
+                    line,
+                    "Replace private NeoForge field read '$ownerFqn#${fa.nameAsString}' with public getter '$getter()'",
+                    oldStr,
+                    "${fa.scope}.$getter()",
+                    Confidence.HIGH,
+                    "f2n.1211.mapping.neoforge-private-field-getter",
+                )
+            )
+            exec.match("f2n.1211.mapping.neoforge-private-field-getter", javaFile, line).accept()
+            modified = true
         }
         return modified
     }
