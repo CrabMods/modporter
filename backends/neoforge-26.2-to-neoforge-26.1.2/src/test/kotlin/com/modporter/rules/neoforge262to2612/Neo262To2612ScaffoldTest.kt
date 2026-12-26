@@ -618,13 +618,16 @@ class Neo262To2612ScaffoldTest {
             import net.minecraft.client.renderer.LevelRenderer;
             import org.spongepowered.asm.mixin.Mixin;
             import org.spongepowered.asm.mixin.gen.Invoker;
+            import net.minecraft.client.renderer.state.level.CameraRenderState;
             @Mixin(LevelRenderer.class)
             public interface BrokenInvoker {
                 @Invoker("submitHitOutline") void renderOutline();
                 @Invoker void callSubmitHitOutline();
                 @Invoker void invokeSubmitBlockOutline();
-                @org.spongepowered.asm.mixin.gen.Invoker(value = "compileSections(Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V")
-                void compile();
+                @org.spongepowered.asm.mixin.gen.Invoker(value = "compileSections")
+                void compile(net.minecraft.client.renderer.state.level.CameraRenderState state);
+                @Invoker void callCompileSections(CameraRenderState state);
+                @Invoker("compileSections(Lnet/minecraft/client/Camera;)V") void misleadingHint(CameraRenderState state);
                 String TARGET = "submitHitOutline";
                 @Invoker(TARGET) void callAllChanged();
             }
@@ -639,14 +642,15 @@ class Neo262To2612ScaffoldTest {
         peer.writeText(peerSource)
         val result = Neo262To2612ApiPass(context()).apply(dir)
         val failures = result.refusals
-        assertEquals(5, failures.size, failures.toString())
+        assertEquals(7, failures.size, failures.toString())
         assertTrue(failures.all {
             it.file == broken && it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_MIXIN_MISSING_TARGET &&
                 it.reason.contains("@Invoker") && it.reason.contains("LevelRenderer")
         })
         assertEquals(2, failures.count { it.reason.contains("target method 'submitHitOutline'") })
         assertTrue(failures.any { it.reason.contains("target method 'submitBlockOutline'") })
-        assertTrue(failures.any { it.reason.contains("target descriptor 'compileSections(") })
+        val removed = "compileSections(Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V"
+        assertEquals(3, failures.count { it.reason.contains("target descriptor '$removed'") })
         assertTrue(failures.any { it.reason.contains("non-literal") })
         assertEquals(source, broken.readText())
         assertEquals(peerSource, peer.readText())
@@ -661,6 +665,9 @@ class Neo262To2612ScaffoldTest {
             public interface BrokenInvoker {
                 @Invoker("allChanged") void callSubmitHitOutline();
                 @Invoker void callAllChanged();
+                @Invoker("compileSections") void compile(net.minecraft.client.Camera camera);
+                @Invoker void callCompileSections(net.minecraft.client.Camera camera);
+                @Invoker("$removed") void misleadingHint(net.minecraft.client.Camera camera);
             }
             """.trimIndent() + "\n"
         )
@@ -670,7 +677,7 @@ class Neo262To2612ScaffoldTest {
             package example;
             import net.minecraft.client.renderer.LevelRenderer;
             import org.spongepowered.asm.mixin.Mixin;
-            import org.spongepowered.asm.mixin.gen.*;
+            import org.spongepowered.asm.mixin.gen.Invoker;
             class LocalOnly {
                 @interface Invoker { String value(); }
                 @Mixin(LevelRenderer.class)
@@ -681,6 +688,49 @@ class Neo262To2612ScaffoldTest {
         val clean = Neo262To2612ApiPass(context()).apply(dir)
         assertTrue(clean.refusals.isEmpty(), clean.refusals.toString())
         assertTrue(peer.readText().contains("net.minecraft.world.entity.monster.Slime;"))
+    }
+
+    @Test
+    fun apiPassChecksInvokerScopeAndOnlyExactDeclaredSignatures(@TempDir dir: Path) {
+        val file = dir.resolve("src/main/java/example").createDirectories().resolve("Scopes.java")
+        for (importName in listOf("Invoker", "*")) {
+            val source = """
+                package example;
+                import net.minecraft.client.renderer.LevelRenderer;
+                import net.minecraft.client.renderer.state.level.CameraRenderState;
+                import org.spongepowered.asm.mixin.Mixin;
+                import org.spongepowered.asm.mixin.gen.$importName;
+                class Scopes {
+                    @interface Invoker { String value(); }
+                    @Mixin(LevelRenderer.class)
+                    interface Local {
+                        @Invoker("submitHitOutline") void untouched();
+                        @org.spongepowered.asm.mixin.gen.Invoker("submitBlockOutline") void fullyQualified();
+                    }
+                }
+                @Mixin(LevelRenderer.class)
+                interface Real {
+                    @Invoker("submitHitOutline") void imported();
+                    @Invoker("compileSections") void explicit(CameraRenderState state);
+                    @Invoker("compileSections") int differentReturn(CameraRenderState state);
+                    @Invoker("compileSections") void differentArray(CameraRenderState[] state);
+                    @Invoker("compileSections") void differentArity(CameraRenderState state, int count);
+                    @Invoker("compileSections") <CameraRenderState> void generic(CameraRenderState state);
+                }
+                @Mixin(LevelRenderer.class)
+                interface Other {
+                    class CameraRenderState {}
+                    @Invoker void callCompileSections(CameraRenderState state);
+                }
+            """.trimIndent() + "\n"
+            file.writeText(source)
+            val failures = Neo262To2612ApiPass(context()).apply(dir).refusals
+            val expected = listOf("fullyQualified", "imported", "explicit").map { name ->
+                source.lines().indexOfFirst { it.contains("void $name(") } + 1
+            }
+            assertEquals(expected, failures.map { it.line }.sorted(), failures.toString())
+            assertEquals(source, file.readText())
+        }
     }
 
     @Test
