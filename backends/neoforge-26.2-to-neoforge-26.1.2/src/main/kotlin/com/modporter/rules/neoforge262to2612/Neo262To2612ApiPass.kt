@@ -193,6 +193,7 @@ class Neo262To2612ApiPass internal constructor(
         add(RULE_GUI_TOAST_MANAGER)
         add(RULE_HUD_IS_HIDDEN)
         add(RULE_GAME_RENDERER_MAIN_CAMERA)
+        add(RULE_GAME_RENDERER_STATE)
         add(RULE_MINECRAFT_MAIN_RENDER_TARGET)
         add(RULE_LEVEL_EXTRACTOR)
         add(RULE_MOB_EFFECT_INSTANTANEOUS)
@@ -205,6 +206,7 @@ class Neo262To2612ApiPass internal constructor(
         add(RULE_TEXT_COLOR_CONSTANT)
         add(RULE_MUTABLE_COMPONENT_WITH_COLOR)
         add(RULE_ENTITY_SPAWN_REQUEST_UNWRAP)
+        add(RULE_CHUNK_ACCESS_POSTPROCESSING)
         add(RULE_GEODE_BLOCK_SETTINGS_TAG_KEY)
         add(RULE_ENTITY_SUB_PREDICATE_MAP_CODEC)
         add(RULE_REFUSE_HUD_API)
@@ -222,6 +224,7 @@ class Neo262To2612ApiPass internal constructor(
         add(RULE_REFUSE_TAG_APPENDER_ARITY)
         add(RULE_REFUSE_PARTICLE_RENDER_TYPE_SHORTHAND)
         add(RULE_REFUSE_ENTITY_SPAWN_REQUEST)
+        add(RULE_REFUSE_PIP_RENDERER_SUBMIT_NODE)
         add(RULE_REFUSE_VANILLA_262_CONTENT)
         add(RULE_REFUSE_MIXIN_MISSING_TARGET)
         add(RULE_PARSE_ERROR)
@@ -346,6 +349,9 @@ class Neo262To2612ApiPass internal constructor(
         val hasComponentImport = hasTypeInScope("Component", "net.minecraft.network.chat")
         val hasMutableComponentImport = hasTypeInScope("MutableComponent", "net.minecraft.network.chat")
         val hasEntitySpawnRequestImport = hasTypeInScope("EntitySpawnRequest", "net.minecraft.world.entity")
+        val hasPipRendererImport = hasTypeInScope("PictureInPictureRenderer", "net.minecraft.client.gui.render.pip")
+        val hasChunkAccessImport = CHUNK_ACCESS_SIMPLE_TO_PKG.any { (simple, pkg) -> hasTypeInScope(simple, pkg) }
+        val hasLevelImport = LEVEL_SIMPLE_TO_PKG.any { (simple, pkg) -> hasTypeInScope(simple, pkg) }
         val hasMixinImport = hasTypeInScope("Mixin", "org.spongepowered.asm.mixin")
 
         val importsToAdd = linkedSetOf<String>()
@@ -962,6 +968,22 @@ class Neo262To2612ApiPass internal constructor(
                 continue
             }
 
+            // 4.8b Reverse GameRenderer#gameRenderState() -> getGameRenderState()
+            // Bytecode-verified in mc-26.2-client.jar vs mc-26.1.2-client.jar.
+            if (name == "gameRenderState" && call.arguments.isEmpty() &&
+                isGameRendererReceiver(scope, call, fieldTypes, hasGameRendererImport, hasMinecraftImport, imports, packageName, locallyDeclared)
+            ) {
+                call.setName("getGameRenderState")
+                changed = true
+                changes += Change(
+                    file, call.begin.map { it.line }.orElse(1),
+                    "Backport GameRenderer#gameRenderState() to getGameRenderState()",
+                    "$scope.gameRenderState()", "$scope.getGameRenderState()",
+                    Confidence.HIGH, RULE_GAME_RENDERER_STATE,
+                )
+                continue
+            }
+
             // 4.9 Reverse <mc>.gameRenderer.mainRenderTarget() -> <mc>.getMainRenderTarget()
             if (name == "mainRenderTarget" && call.arguments.isEmpty() &&
                 scope is FieldAccessExpr && scope.nameAsString == "gameRenderer" &&
@@ -1186,6 +1208,22 @@ class Neo262To2612ApiPass internal constructor(
                 continue
             }
 
+            // 4.13f ChunkAccess#markPosForPostProcessing(BlockPos) -> markPosForPostprocessing(BlockPos)
+            // Bytecode-verified in mc-26.2-client.jar vs mc-26.1.2-client.jar (capitalization typo fixed in 26.2).
+            if (name == "markPosForPostProcessing" && call.arguments.size == 1 &&
+                isChunkAccessExpr(scope, call, fieldTypes, hasChunkAccessImport, hasLevelImport, locallyDeclared)
+            ) {
+                call.setName("markPosForPostprocessing")
+                changed = true
+                changes += Change(
+                    file, call.begin.map { it.line }.orElse(1),
+                    "Backport ChunkAccess#markPosForPostProcessing(BlockPos) to 26.1.2 markPosForPostprocessing(BlockPos)",
+                    "markPosForPostProcessing", "markPosForPostprocessing",
+                    Confidence.HIGH, RULE_CHUNK_ACCESS_POSTPROCESSING,
+                )
+                continue
+            }
+
             // 4.14 Fully-qualified & simple static call scopes on renamed types
             val movedCallScope = typeRenamesByFqn[scopeStr]
             if (movedCallScope != null) {
@@ -1229,8 +1267,11 @@ class Neo262To2612ApiPass internal constructor(
             }
         }
 
-        // 4b. Reverse TagsProvider<T> -> IntrinsicHolderTagsProvider<T>: unwrap <x>.builtInRegistryHolder().key()
+        // 4b. Reverse TagsProvider<T> -> IntrinsicHolderTagsProvider<T>: unwrap ResourceKey<T> arguments
+        // (direct .builtInRegistryHolder().key(), ResourceKey.create(Registries.*, BuiltInRegistries.*.getKey(x)),
+        // BuiltInRegistries.*.getResourceKey(x).orElseThrow(), proven same-class key(x) helpers, and DeferredHolder#getKey() -> get()).
         // Run after Step 4 so nested collection/tag expressions inside add(...) are already backported before unwrapping.
+        val keyHelperMethods = collectRegistryKeyHelperMethods(cu)
         for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
             if (call.parentNode.isEmpty) continue
             val scope = call.scope.orElse(null) ?: continue
@@ -1242,7 +1283,7 @@ class Neo262To2612ApiPass internal constructor(
                 var unwrappedAny = false
                 for (i in 0 until call.arguments.size) {
                     val arg = call.getArgument(i)
-                    val unwrapped = unwrapBuiltInRegistryHolderKey(arg) ?: continue
+                    val unwrapped = unwrapIntrinsicTagKeyArg(arg, call, fieldTypes, keyHelperMethods) ?: continue
                     call.setArgument(i, unwrapped)
                     unwrappedAny = true
                 }
@@ -1250,8 +1291,8 @@ class Neo262To2612ApiPass internal constructor(
                     changed = true
                     changes += Change(
                         file, call.begin.map { it.line }.orElse(1),
-                        "Unwrap .builtInRegistryHolder().key() inside IntrinsicHolderTagsProvider TagAppender.$name",
-                        "$name(...builtInRegistryHolder().key())", "$name(...)",
+                        "Backport ResourceKey<T> argument to intrinsic T inside IntrinsicHolderTagsProvider TagAppender.$name",
+                        "$name(ResourceKey<T>)", "$name(T)",
                         Confidence.HIGH, RULE_TAGS_PROVIDER_UNWRAP_KEY,
                     )
                 }
@@ -1521,6 +1562,18 @@ class Neo262To2612ApiPass internal constructor(
 
         // 6. MethodDeclaration overrides on MobEffect / InstantenousMobEffect subclasses
         for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (cls.extendedTypes.any { t ->
+                    val raw = t.nameWithScope
+                    raw == PIP_RENDERER_FQN || (raw == "PictureInPictureRenderer" && hasPipRendererImport && "PictureInPictureRenderer" !in locallyDeclared)
+                } && cls.methods.any { it.nameAsString == "renderToTexture" && it.parameters.size == 3 }
+            ) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_PIP_RENDERER_SUBMIT_NODE,
+                    file,
+                    cls.begin.map { it.line }.orElse(1),
+                    "[NON_LOSSLESS_FEATURE] 26.2 PictureInPictureRenderer uses 0-arg super() and 3-arg renderToTexture(state, PoseStack, SubmitNodeCollector), whereas 26.1.2 requires MultiBufferSource.BufferSource and 2-arg renderToTexture(state, PoseStack).",
+                )
+            }
             if (!extendsMobEffect(cls, hasMobEffectImport, hasInstantMobEffectImport, locallyDeclared)) continue
             for (method in cls.methods) {
                 val mName = method.nameAsString
@@ -1755,11 +1808,95 @@ class Neo262To2612ApiPass internal constructor(
     }
 
     private fun unwrapBuiltInRegistryHolderKey(expr: Expression): Expression? {
-        if (expr !is MethodCallExpr || expr.nameAsString != "key" || expr.arguments.isNotEmpty()) return null
-        val holderCall = expr.scope.orElse(null) as? MethodCallExpr ?: return null
-        if (holderCall.nameAsString != "builtInRegistryHolder" || holderCall.arguments.isNotEmpty()) return null
-        val target = holderCall.scope.orElse(null) ?: return null
-        return if (target is EnclosedExpr) target.inner.clone() else target.clone()
+        if (expr !is MethodCallExpr) return null
+        // 1. <x>.builtInRegistryHolder().key()
+        if (expr.nameAsString == "key" && expr.arguments.isEmpty()) {
+            val holderCall = expr.scope.orElse(null) as? MethodCallExpr ?: return null
+            if (holderCall.nameAsString != "builtInRegistryHolder" || holderCall.arguments.isNotEmpty()) return null
+            val target = holderCall.scope.orElse(null) ?: return null
+            return if (target is EnclosedExpr) target.inner.clone() else target.clone()
+        }
+        // 2. ResourceKey.create(Registries.<R>, BuiltInRegistries.<R>.getKey(<x>))
+        if (expr.nameAsString == "create" && expr.arguments.size == 2) {
+            val sc = expr.scope.orElse(null)?.toString()
+            if (sc == "ResourceKey" || sc == RESOURCE_KEY_FQN) {
+                val getKeyCall = expr.getArgument(1) as? MethodCallExpr ?: return null
+                if (getKeyCall.nameAsString == "getKey" && getKeyCall.arguments.size == 1) {
+                    val regScope = getKeyCall.scope.orElse(null)?.toString() ?: ""
+                    if (regScope.startsWith("BuiltInRegistries.") || regScope.startsWith("net.minecraft.core.registries.BuiltInRegistries.")) {
+                        val target = getKeyCall.getArgument(0)
+                        return if (target is EnclosedExpr) target.inner.clone() else target.clone()
+                    }
+                }
+            }
+        }
+        // 3. BuiltInRegistries.<R>.getResourceKey(<x>).orElseThrow(...)
+        if (expr.nameAsString == "orElseThrow" && expr.arguments.size <= 1) {
+            val inner = expr.scope.orElse(null) as? MethodCallExpr ?: return null
+            if (inner.nameAsString == "getResourceKey" && inner.arguments.size == 1) {
+                val regScope = inner.scope.orElse(null)?.toString() ?: ""
+                if (regScope.startsWith("BuiltInRegistries.") || regScope.startsWith("net.minecraft.core.registries.BuiltInRegistries.")) {
+                    val target = inner.getArgument(0)
+                    return if (target is EnclosedExpr) target.inner.clone() else target.clone()
+                }
+            }
+        }
+        return null
+    }
+
+    private fun collectRegistryKeyHelperMethods(cu: CompilationUnit): Set<String> {
+        val helpers = mutableSetOf<String>()
+        for (method in cu.findAll(com.github.javaparser.ast.body.MethodDeclaration::class.java)) {
+            if (method.parameters.size != 1) continue
+            val retType = method.type.asString()
+            if (!retType.startsWith("ResourceKey<") && !retType.startsWith("$RESOURCE_KEY_FQN<")) continue
+            val body = method.body.orElse(null) ?: continue
+            if (body.statements.size != 1) continue
+            val retStmt = body.statements[0] as? com.github.javaparser.ast.stmt.ReturnStmt ?: continue
+            val retExpr = retStmt.expression.orElse(null) ?: continue
+            val unwrapped = unwrapBuiltInRegistryHolderKey(retExpr) ?: continue
+            val paramName = method.parameters[0].nameAsString
+            if (unwrapped is NameExpr && unwrapped.nameAsString == paramName) {
+                helpers += method.nameAsString
+            }
+        }
+        return helpers
+    }
+
+    private fun unwrapIntrinsicTagKeyArg(
+        expr: Expression,
+        contextNode: com.github.javaparser.ast.Node,
+        fieldTypes: Map<String, String>,
+        keyHelperMethods: Set<String>,
+    ): Expression? {
+        unwrapBuiltInRegistryHolderKey(expr)?.let { return it }
+        if (expr !is MethodCallExpr) return null
+        // Same-class proven ResourceKey<T> helper call: key(x) / this.key(x) -> x
+        if (expr.arguments.size == 1 && expr.nameAsString in keyHelperMethods) {
+            val sc = expr.scope.orElse(null)
+            if (sc == null || sc is ThisExpr) {
+                val target = expr.getArgument(0)
+                return if (target is EnclosedExpr) target.inner.clone() else target.clone()
+            }
+        }
+        // DeferredBlock/DeferredItem/DeferredHolder#getKey() -> get() inside IntrinsicHolderTagsProvider
+        if (expr.nameAsString == "getKey" && expr.arguments.isEmpty()) {
+            val sc = expr.scope.orElse(null) ?: return null
+            val scStr = sc.toString()
+            if (scStr.startsWith("BuiltInRegistries.") || scStr.startsWith("net.minecraft.core.registries.BuiltInRegistries.")) {
+                return null
+            }
+            if (sc is NameExpr) {
+                val vt = resolveScopedVarType(sc.nameAsString, contextNode, fieldTypes)
+                if (vt != null && (vt.startsWith("Map.Entry") || vt.startsWith("Entry<") || vt == "Entry")) {
+                    return null
+                }
+            }
+            val cloned = expr.clone()
+            cloned.setName("get")
+            return cloned
+        }
+        return null
     }
 
     private fun unwrapHolderGetterGetOrThrow(
@@ -1975,6 +2112,41 @@ class Neo262To2612ApiPass internal constructor(
 
     private fun matchesType(typeName: String?, simple: String, fqn: String, hasImport: Boolean, locallyDeclared: Set<String>): Boolean =
         typeName != null && (typeName == fqn || (typeName == simple && hasImport && simple !in locallyDeclared))
+
+    private fun isChunkAccessExpr(
+        expr: Expression,
+        contextNode: com.github.javaparser.ast.Node,
+        fieldTypes: Map<String, String>,
+        hasChunkAccessImport: Boolean,
+        hasLevelImport: Boolean,
+        locallyDeclared: Set<String>,
+    ): Boolean = when (expr) {
+        is EnclosedExpr -> isChunkAccessExpr(expr.inner, contextNode, fieldTypes, hasChunkAccessImport, hasLevelImport, locallyDeclared)
+        is NameExpr -> {
+            val t = resolveScopedVarType(expr.nameAsString, contextNode, fieldTypes)
+            CHUNK_ACCESS_SIMPLE_TO_PKG.any { (simple, pkg) ->
+                matchesType(t, simple, "$pkg.$simple", hasChunkAccessImport, locallyDeclared)
+            }
+        }
+        is FieldAccessExpr -> expr.scope is ThisExpr && CHUNK_ACCESS_SIMPLE_TO_PKG.any { (simple, pkg) ->
+            matchesType(fieldTypes[expr.nameAsString], simple, "$pkg.$simple", hasChunkAccessImport, locallyDeclared)
+        }
+        is MethodCallExpr -> {
+            if (expr.nameAsString != "getChunk") false
+            else {
+                val recv = expr.scope.orElse(null)
+                val recvType = when (recv) {
+                    is NameExpr -> resolveScopedVarType(recv.nameAsString, contextNode, fieldTypes)
+                    is FieldAccessExpr -> if (recv.scope is ThisExpr) fieldTypes[recv.nameAsString] else null
+                    else -> null
+                }
+                LEVEL_SIMPLE_TO_PKG.any { (simple, pkg) ->
+                    matchesType(recvType, simple, "$pkg.$simple", hasLevelImport, locallyDeclared)
+                }
+            }
+        }
+        else -> false
+    }
 
     private fun isMutableComponentExpr(
         expr: Expression,
@@ -2566,6 +2738,7 @@ class Neo262To2612ApiPass internal constructor(
         const val RULE_GUI_TOAST_MANAGER = "neoforge-26.2-to-neoforge-26.1.2.api.gui-toast-manager"
         const val RULE_HUD_IS_HIDDEN = "neoforge-26.2-to-neoforge-26.1.2.api.hud-is-hidden"
         const val RULE_GAME_RENDERER_MAIN_CAMERA = "neoforge-26.2-to-neoforge-26.1.2.api.game-renderer-main-camera"
+        const val RULE_GAME_RENDERER_STATE = "neoforge-26.2-to-neoforge-26.1.2.api.game-renderer-state"
         const val RULE_MINECRAFT_MAIN_RENDER_TARGET = "neoforge-26.2-to-neoforge-26.1.2.api.minecraft-main-render-target"
         const val RULE_LEVEL_EXTRACTOR = "neoforge-26.2-to-neoforge-26.1.2.api.level-extractor-to-renderer"
         const val RULE_MOB_EFFECT_INSTANTANEOUS = "neoforge-26.2-to-neoforge-26.1.2.api.mob-effect-instantaneous-rename"
@@ -2578,6 +2751,7 @@ class Neo262To2612ApiPass internal constructor(
         const val RULE_TEXT_COLOR_CONSTANT = "neoforge-26.2-to-neoforge-26.1.2.api.text-color-constant"
         const val RULE_MUTABLE_COMPONENT_WITH_COLOR = "neoforge-26.2-to-neoforge-26.1.2.api.mutable-component-with-color"
         const val RULE_ENTITY_SPAWN_REQUEST_UNWRAP = "neoforge-26.2-to-neoforge-26.1.2.api.entity-spawn-request-unwrap"
+        const val RULE_CHUNK_ACCESS_POSTPROCESSING = "neoforge-26.2-to-neoforge-26.1.2.api.chunk-access-postprocessing"
         const val RULE_GEODE_BLOCK_SETTINGS_TAG_KEY = "neoforge-26.2-to-neoforge-26.1.2.api.geode-block-settings-tag-key"
         const val RULE_ENTITY_SUB_PREDICATE_MAP_CODEC = "neoforge-26.2-to-neoforge-26.1.2.api.entity-sub-predicate-map-codec"
 
@@ -2596,6 +2770,7 @@ class Neo262To2612ApiPass internal constructor(
         const val RULE_REFUSE_TAG_APPENDER_ARITY = "neoforge-26.2-to-neoforge-26.1.2.refuse.tag-appender-arity"
         const val RULE_REFUSE_PARTICLE_RENDER_TYPE_SHORTHAND = "neoforge-26.2-to-neoforge-26.1.2.refuse.particle-render-type-shorthand"
         const val RULE_REFUSE_ENTITY_SPAWN_REQUEST = "neoforge-26.2-to-neoforge-26.1.2.refuse.entity-spawn-request"
+        const val RULE_REFUSE_PIP_RENDERER_SUBMIT_NODE = "neoforge-26.2-to-neoforge-26.1.2.refuse.pip-renderer-submit-node"
         const val RULE_REFUSE_VANILLA_262_CONTENT = "neoforge-26.2-to-neoforge-26.1.2.refuse.vanilla-262-content"
         const val RULE_REFUSE_MIXIN_MISSING_TARGET = "neoforge-26.2-to-neoforge-26.1.2.refuse.mixin-missing-target"
         const val RULE_PARSE_ERROR = "neoforge-26.2-to-neoforge-26.1.2.refuse.java25-parse-error"
@@ -2621,6 +2796,7 @@ class Neo262To2612ApiPass internal constructor(
         private const val ENTITY_TYPE_FQN = "net.minecraft.world.entity.EntityType"
         private const val ENTITY_TYPES_FQN = "net.minecraft.world.entity.EntityTypes"
         private const val ENTITY_SPAWN_REQUEST_FQN = "net.minecraft.world.entity.EntitySpawnRequest"
+        private const val PIP_RENDERER_FQN = "net.minecraft.client.gui.render.pip.PictureInPictureRenderer"
         private const val TEXT_COLOR_FQN = "net.minecraft.network.chat.TextColor"
         private const val COMPONENT_FQN = "net.minecraft.network.chat.Component"
         private const val MUTABLE_COMPONENT_FQN = "net.minecraft.network.chat.MutableComponent"
@@ -2701,6 +2877,21 @@ class Neo262To2612ApiPass internal constructor(
         )
         private val MUTABLE_COMPONENT_CHAIN_METHODS = setOf(
             "append", "withStyle", "setStyle", "withColor", "copy", "plainCopy",
+        )
+        private val CHUNK_ACCESS_SIMPLE_TO_PKG = mapOf(
+            "ChunkAccess" to "net.minecraft.world.level.chunk",
+            "LevelChunk" to "net.minecraft.world.level.chunk",
+            "ProtoChunk" to "net.minecraft.world.level.chunk",
+            "ImposterProtoChunk" to "net.minecraft.world.level.chunk",
+        )
+        private val LEVEL_SIMPLE_TO_PKG = mapOf(
+            "Level" to "net.minecraft.world.level",
+            "ServerLevel" to "net.minecraft.server.level",
+            "LevelAccessor" to "net.minecraft.world.level",
+            "ServerLevelAccessor" to "net.minecraft.world.level",
+            "WorldGenLevel" to "net.minecraft.world.level",
+            "LevelReader" to "net.minecraft.world.level",
+            "ChunkSource" to "net.minecraft.world.level.chunk",
         )
         private val LEVEL_EXTRACTOR_TO_RENDERER_METHODS = setOf(
             "setBlocksDirty",

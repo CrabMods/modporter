@@ -1441,4 +1441,183 @@ class Neo262To2612ScaffoldTest {
         )
         assertEquals(badSrc, bad.readText())
     }
+
+    @Test
+    fun apiPassRefusesBindGroupLayoutsAnd262PictureInPictureRendererAndIgnoresShadowed(@TempDir dir: Path) {
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+        val bgl = pkg.resolve("PipelineBgl.java")
+        val bglSrc = """
+            package example;
+            import net.minecraft.client.renderer.BindGroupLayouts;
+            public class PipelineBgl {
+                public Object layout() { return BindGroupLayouts.DYNAMIC_TRANSFORMS; }
+            }
+        """.trimIndent() + "\n"
+        bgl.writeText(bglSrc)
+
+        val pip = pkg.resolve("MyPipRenderer.java")
+        val pipSrc = """
+            package example;
+            import net.minecraft.client.gui.render.pip.PictureInPictureRenderer;
+            public class MyPipRenderer extends PictureInPictureRenderer<Object> {
+                protected void renderToTexture(Object state, Object poseStack, Object collector) {}
+            }
+        """.trimIndent() + "\n"
+        pip.writeText(pipSrc)
+
+        val shadowed = pkg.resolve("ShadowedPip.java")
+        val shadowedSrc = """
+            package example;
+            public class ShadowedPip {
+                static abstract class PictureInPictureRenderer<T> {}
+                static class Sub extends PictureInPictureRenderer<Object> {
+                    protected void renderToTexture(Object a, Object b, Object c) {}
+                }
+            }
+        """.trimIndent() + "\n"
+        shadowed.writeText(shadowedSrc)
+
+        val res = Neo262To2612ApiPass(context()).apply(dir)
+        assertTrue(
+            res.refusals.any { it.file == bgl && it.ruleId == "neoforge-26.2-to-neoforge-26.1.2.refuse.bind-group-layout" },
+            "Expected bind-group-layout refusal: ${res.refusals}",
+        )
+        assertTrue(
+            res.refusals.any { it.file == pip && it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_PIP_RENDERER_SUBMIT_NODE },
+            "Expected pip-renderer-submit-node refusal: ${res.refusals}",
+        )
+        assertTrue(res.refusals.none { it.file == shadowed }, "Shadowed PictureInPictureRenderer must not be refused: ${res.refusals}")
+        assertEquals(bglSrc, bgl.readText())
+        assertEquals(pipSrc, pip.readText())
+        assertEquals(shadowedSrc, shadowed.readText())
+    }
+
+    @Test
+    fun resourcesPassAllowsGradleTemplatedPackMcmetaAndRefusesMalformedJson(@TempDir root: Path) {
+        val tmplDir = root.resolve("tmpl").createDirectories()
+        val tmplPack = tmplDir.resolve("src/main/resources").createDirectories().resolve("pack.mcmeta")
+        val tmplSrc = "{\n  \"pack\": {\n    \"description\": \"\${mod_id}\",\n    \"pack_format\": \${pack_format_number}\n  }\n}\n"
+        tmplPack.writeText(tmplSrc)
+        val okRes = Neo262To2612ResourcesPass(context()).apply(tmplDir)
+        assertEquals(0, okRes.errorCount, "Gradle-templated pack.mcmeta must not be refused: ${okRes.refusals}")
+        assertEquals(tmplSrc, tmplPack.readText())
+
+        val badDir = root.resolve("bad").createDirectories()
+        badDir.resolve("src/main/resources").createDirectories().resolve("pack.mcmeta").writeText("{not valid json")
+        val badRes = Neo262To2612ResourcesPass(context()).apply(badDir)
+        assertTrue(badRes.refusals.any { it.ruleId == Neo262To2612ResourcesPass.RULE_PACK_MCMETA_REFUSED })
+    }
+
+    @Test
+    fun apiPassBackportsChunkAccessPostProcessingAndIgnoresUnrelatedReceivers(@TempDir dir: Path) {
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+        val ok = pkg.resolve("Piece.java")
+        ok.writeText(
+            """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.WorldGenLevel;
+            import net.minecraft.world.level.chunk.ChunkAccess;
+            public class Piece {
+                public void mark(WorldGenLevel level, ChunkAccess chunk, BlockPos pos) {
+                    level.getChunk(pos).markPosForPostProcessing(pos);
+                    chunk.markPosForPostProcessing(pos);
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+        val unrelated = pkg.resolve("CustomChunk.java")
+        val unrelatedSrc = """
+            package example;
+            public class CustomChunk {
+                void markPosForPostProcessing(Object p) {}
+                public void test(CustomChunk c, Object p) { c.markPosForPostProcessing(p); }
+            }
+        """.trimIndent() + "\n"
+        unrelated.writeText(unrelatedSrc)
+
+        val res = Neo262To2612ApiPass(context()).apply(dir)
+        assertEquals(0, res.errorCount, "Unexpected refusals: ${res.refusals}")
+        val out = ok.readText()
+        assertTrue(out.contains("level.getChunk(pos).markPosForPostprocessing(pos);"), out)
+        assertTrue(out.contains("chunk.markPosForPostprocessing(pos);"), out)
+        assertEquals(unrelatedSrc, unrelated.readText())
+    }
+
+    @Test
+    fun apiPassUnwrapsIntrinsicTagsProviderKeyHelpersAndDeferredHolderGetKey(@TempDir dir: Path) {
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+        val f = pkg.resolve("MyTags.java")
+        f.writeText(
+            """
+            package example;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.core.registries.BuiltInRegistries;
+            import net.minecraft.core.registries.Registries;
+            import net.minecraft.data.PackOutput;
+            import net.minecraft.resources.ResourceKey;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.Blocks;
+            import net.neoforged.neoforge.common.data.BlockTagsProvider;
+            import java.util.Map;
+            import java.util.concurrent.CompletableFuture;
+            public class MyTags extends BlockTagsProvider {
+                public MyTags(PackOutput out, CompletableFuture<HolderLookup.Provider> lp) { super(out, lp, "ex"); }
+                private static ResourceKey<Block> keyA(Block b) { return b.builtInRegistryHolder().key(); }
+                private ResourceKey<Block> keyB(Block b) { return ResourceKey.create(Registries.BLOCK, BuiltInRegistries.BLOCK.getKey(b)); }
+                private static ResourceKey<Block> keyC(Block b) { return BuiltInRegistries.BLOCK.getResourceKey(b).orElseThrow(); }
+                @Override
+                protected void addTags(HolderLookup.Provider provider) {
+                    tag(null).add(keyA(Blocks.STONE)).add(keyB(Blocks.DIRT)).add(keyC(Blocks.OAK_LOG));
+                    tag(null).add(ModBlocks.FOO.getKey());
+                }
+                public Object keepMapEntry(Map.Entry<String, Block> e) { return e.getKey(); }
+            }
+            """.trimIndent() + "\n"
+        )
+        val res = Neo262To2612ApiPass(context()).apply(dir)
+        assertEquals(0, res.errorCount, "Unexpected refusals: ${res.refusals}")
+        val out = f.readText()
+        assertTrue(out.contains(".add(Blocks.STONE).add(Blocks.DIRT).add(Blocks.OAK_LOG)"), out)
+        assertTrue(out.contains("tag(null).add(ModBlocks.FOO.get())"), out)
+        assertTrue(out.contains("return e.getKey();"), out)
+    }
+
+    @Test
+    fun apiPassBackportsGameRendererGameRenderStateAndIgnoresShadowed(@TempDir dir: Path) {
+        val pos = dir.resolve("src/main/java/example/RenderClient.java")
+        pos.parent.createDirectories()
+        pos.writeText(
+            """
+            package example;
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.client.renderer.GameRenderer;
+            public class RenderClient {
+                private GameRenderer fieldRenderer;
+                Object fromMc() { return Minecraft.getInstance().gameRenderer.gameRenderState(); }
+                Object fromParam(GameRenderer gr) { return gr.gameRenderState(); }
+                Object fromField() { return this.fieldRenderer.gameRenderState(); }
+            }
+            """.trimIndent() + "\n"
+        )
+        val neg = dir.resolve("src/main/java/example/CustomRender.java")
+        neg.writeText(
+            """
+            package example;
+            public class CustomRender {
+                static class GameRenderer { Object gameRenderState() { return null; } }
+                Object keep(GameRenderer gr) { return gr.gameRenderState(); }
+            }
+            """.trimIndent() + "\n"
+        )
+        val res = Neo262To2612ApiPass(context()).apply(dir)
+        assertEquals(0, res.errorCount, "Unexpected refusals: ${res.refusals}")
+        assertEquals(3, res.changes.count { it.ruleId == Neo262To2612ApiPass.RULE_GAME_RENDERER_STATE })
+        val posOut = pos.readText()
+        assertTrue(posOut.contains("Minecraft.getInstance().gameRenderer.getGameRenderState()"), posOut)
+        assertTrue(posOut.contains("return gr.getGameRenderState();"), posOut)
+        assertTrue(posOut.contains("return this.fieldRenderer.getGameRenderState();"), posOut)
+        val negOut = neg.readText()
+        assertTrue(negOut.contains("return gr.gameRenderState();"), negOut)
+    }
 }

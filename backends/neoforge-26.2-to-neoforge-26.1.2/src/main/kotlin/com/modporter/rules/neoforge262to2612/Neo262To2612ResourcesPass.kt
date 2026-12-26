@@ -79,6 +79,9 @@ class Neo262To2612ResourcesPass internal constructor(
             val parsed = try {
                 Json.parseToJsonElement(cleaned).jsonObject
             } catch (e: Exception) {
+                if (isGradleTemplatedPackMcmeta(cleaned)) {
+                    continue
+                }
                 refusals += RuleRefusal(RULE_PACK_MCMETA_REFUSED, packMcmeta, 1, "[NON_LOSSLESS_FEATURE] Unparseable pack.mcmeta: ${e.message}")
                 continue
             }
@@ -234,6 +237,16 @@ class Neo262To2612ResourcesPass internal constructor(
         return updated.joinToString(eol) + if (trailing) eol else ""
     }
 
+    private fun isGradleTemplatedPackMcmeta(cleaned: String): Boolean {
+        if (!GRADLE_TEMPLATE_TOKEN.containsMatchIn(cleaned)) return false
+        val substituted = GRADLE_TEMPLATE_TOKEN.replace(cleaned, "0")
+        return try {
+            Json.parseToJsonElement(substituted).jsonObject["pack"] is JsonObject
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun auditVanilla262DataContent(resRoot: Path, refusals: MutableList<RuleRefusal>) {
         val dataDir = resRoot.resolve("data")
         if (!dataDir.isDirectory() || removedVanillaDataIds.isEmpty()) return
@@ -313,6 +326,7 @@ class Neo262To2612ResourcesPass internal constructor(
 
         private val AT_LINE = Regex("""^(\s*)([a-zA-Z0-9+-]+)(\s+)([A-Za-z0-9_.$]+)(.*)$""")
         private val JVM_CLASS_DESC = Regex("""L([A-Za-z0-9_$/]+);""")
+        private val GRADLE_TEMPLATE_TOKEN = Regex("""\$\{[A-Za-z0-9_.-]+\}""")
         private val AUDITED_DATA_CATEGORIES = setOf(
             "recipe", "recipes", "loot_table", "loot_tables", "loot_modifiers", "advancement", "advancements",
         )

@@ -620,6 +620,13 @@
       "targetName": "getMainCamera"
     },
     {
+      "owner": "net.minecraft.client.renderer.GameRenderer",
+      "name": "gameRenderState",
+      "parameters": [],
+      "targetOwner": "net.minecraft.client.renderer.GameRenderer",
+      "targetName": "getGameRenderState"
+    },
+    {
       "owner": "net.minecraft.client.gui.Gui",
       "name": "splashManager",
       "parameters": [],
@@ -653,6 +660,15 @@
       "parameters": [],
       "targetOwner": "net.minecraft.world.effect.MobEffect",
       "targetName": "isInstantenous"
+    },
+    {
+      "owner": "net.minecraft.world.level.chunk.ChunkAccess",
+      "name": "markPosForPostProcessing",
+      "parameters": [
+        "net.minecraft.core.BlockPos"
+      ],
+      "targetOwner": "net.minecraft.world.level.chunk.ChunkAccess",
+      "targetName": "markPosForPostprocessing"
     },
     {
       "owner": "net.minecraft.world.effect.MobEffect",
@@ -1908,6 +1924,11 @@
       "reason": "[NON_LOSSLESS_FEATURE] Blaze3D GpuFormat (26.2) expands beyond 26.1.2 TextureFormat and cannot be losslessly downgraded automatically."
     },
     {
+      "fqn": "com.mojang.blaze3d.pipeline.BindGroupLayout",
+      "ruleId": "neoforge-26.2-to-neoforge-26.1.2.refuse.bind-group-layout",
+      "reason": "[MISSING_TARGET_SDK] Blaze3D BindGroupLayout was introduced in Minecraft 26.2 and does not exist in 26.1.2."
+    },
+    {
       "fqn": "com.mojang.blaze3d.pipeline.BlendEquation",
       "ruleId": "neoforge-26.2-to-neoforge-26.1.2.refuse.blend-equation",
       "reason": "[MISSING_TARGET_SDK] Blaze3D BlendEquation does not exist in Minecraft 26.1.2."
@@ -1921,6 +1942,11 @@
       "fqn": "com.mojang.blaze3d.platform.BlendOp",
       "ruleId": "neoforge-26.2-to-neoforge-26.1.2.refuse.blend-op",
       "reason": "[MISSING_TARGET_SDK] Blaze3D BlendOp does not exist in Minecraft 26.1.2."
+    },
+    {
+      "fqn": "net.minecraft.client.renderer.BindGroupLayouts",
+      "ruleId": "neoforge-26.2-to-neoforge-26.1.2.refuse.bind-group-layout",
+      "reason": "[MISSING_TARGET_SDK] net.minecraft.client.renderer.BindGroupLayouts was introduced in Minecraft 26.2 and does not exist in 26.1.2."
     },
     {
       "fqn": "net.minecraft.client.renderer.extract.LevelExtractor",
