@@ -1,0 +1,19 @@
+{
+  "id": "minecraft.forge1122.target-goal",
+  "route": "forge-1.12.2-to-forge-1.16.5",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.entity.ai.EntityAITarget",
+  "to": "net.minecraft.entity.ai.goal.TargetGoal",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}
