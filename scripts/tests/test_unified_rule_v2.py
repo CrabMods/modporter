@@ -462,7 +462,8 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
         # Verify contract links are preserved across forward, backport, and ONE_WAY merges.
         self.assertEqual(by_route["forge-1.8.9-to-forge-1.12.2"]["contractLinkedCount"], 30)
         self.assertEqual(by_route["neoforge-1.21.1-to-forge-1.20.1"]["ruleCount"], 568)
-        self.assertGreaterEqual(by_route["forge-1.16.5-to-forge-1.18.2"]["contractLinkedCount"], 1)
+        self.assertEqual(by_route["forge-1.12.2-to-forge-1.16.5"]["contractLinkedCount"], 38)
+        self.assertEqual(by_route["forge-1.16.5-to-forge-1.18.2"]["contractLinkedCount"], 31)
         self.assertGreaterEqual(by_route["forge-1.20.1-to-forge-1.19.2"]["contractLinkedCount"], 3)
         self.assertGreaterEqual(by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contractLinkedCount"], 3)
 
@@ -508,11 +509,23 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
                 "contracts": 0,
                 "kinds": {"TYPE_RENAME": 568, "CALL_REWRITE": 3, "METADATA_MAPPING": 1, "RESOURCE_FORMAT": 23},
             },
+            "forge-1.12.2-to-forge-1.16.5": {
+                "total": 587,
+                "contracts": 38,
+                "kinds": {"TYPE_RENAME": 582, "METADATA_MAPPING": 1, "RESOURCE_FORMAT": 4},
+            },
+            "forge-1.16.5-to-forge-1.18.2": {
+                "total": 4571,
+                "contracts": 31,
+                "kinds": {"TYPE_RENAME": 4568, "RESOURCE_FORMAT": 3},
+            },
         }
         wave2_paths = [
             "scripts/tests/test_unified_rule_v2.py",
             "src/test/kotlin/com/modporter/rules/unified/Forge189To1122UnifiedShadowPilotTest.kt",
             "src/test/kotlin/com/modporter/rules/unified/Neo1211ToForge1201UnifiedShadowPilotTest.kt",
+            "src/test/kotlin/com/modporter/rules/unified/Forge1122To1165UnifiedShadowPilotTest.kt",
+            "src/test/kotlin/com/modporter/rules/unified/Forge1165To1182UnifiedShadowPilotTest.kt",
         ]
         sha_cache = {}
         for route_id, counts in expected.items():
