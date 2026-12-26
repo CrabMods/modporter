@@ -227,6 +227,10 @@ internal class Fabric2612YarnToOfficialPass(
         MethodRenameRule("hasPermissionLevel", "hasPermission", setOf("net.minecraft.server.command.ServerCommandSource"), setOf(1)),
         MethodRenameRule("getWorld", "getLevel", setOf("net.minecraft.server.command.ServerCommandSource"), setOf(0)),
         MethodRenameRule("nextBetween", "nextInt", setOf("net.minecraft.util.math.MathHelper"), setOf(3)),
+        MethodRenameRule("getOps", "createSerializationContext", setOf("net.minecraft.registry.DynamicRegistryManager", "net.minecraft.registry.RegistryWrapper.WrapperLookup"), setOf(1)),
+        MethodRenameRule("getRegistryManager", "registryAccess", setOf("net.minecraft.entity.Entity", "net.minecraft.world.World"), setOf(0)),
+        MethodRenameRule("getUuid", "getUUID", setOf("net.minecraft.entity.Entity"), setOf(0)),
+        MethodRenameRule("sendMessage", "displayClientMessage", setOf("net.minecraft.entity.player.PlayerEntity", "net.minecraft.client.network.ClientPlayerEntity", "net.minecraft.server.network.ServerPlayerEntity"), setOf(2)),
     )
 
     private val fieldRenameRules = listOf(
@@ -259,9 +263,13 @@ internal class Fabric2612YarnToOfficialPass(
         Triple("net.minecraft.util.Util", "getIoWorkerExecutor", "ioPool"),
     )
 
-    private val mixinAnnotationNames = setOf(
+    private val mixinMethodTargetAnnotations = setOf(
         "Inject", "Redirect", "ModifyArg", "ModifyArgs", "ModifyVariable",
-        "ModifyConstant", "ModifyExpressionValue", "WrapOperation", "WrapWithCondition",
+        "ModifyConstant", "ModifyExpressionValue", "ModifyReturnValue", "ModifyReceiver",
+        "WrapOperation", "WrapWithCondition", "WrapMethod",
+    )
+
+    private val mixinAnnotationNames = mixinMethodTargetAnnotations + setOf(
         "At", "Slice", "Accessor", "Invoker",
     )
 
@@ -767,7 +775,7 @@ internal class Fabric2612YarnToOfficialPass(
                             .map { it.nameAsString }.orElse(null)
                         val isAccessor = annSimple == "Accessor" && (pairName == null || pairName == "value")
                         val isMethodAttr = (annSimple == "Invoker" && (pairName == null || pairName == "value")) ||
-                            (annSimple in setOf("Inject", "Redirect", "ModifyArg", "ModifyArgs", "ModifyVariable", "ModifyConstant", "ModifyExpressionValue", "WrapOperation", "WrapWithCondition") && pairName == "method")
+                            (annSimple in mixinMethodTargetAnnotations && pairName == "method")
                         var v = if (mappings.isLoaded) {
                             mappings.remapMixinTargetString(
                                 raw = origV,

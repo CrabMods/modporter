@@ -3519,4 +3519,817 @@ class Fabric2612MigrationTest {
         val tip = yarnProj.resolve("src/main/java/com/synth/demo/TipHook.java").readText()
         assertTrue(tip.contains("stack.has(net.minecraft.core.component.DataComponents.FOOD)"), tip)
     }
+
+    @Test
+    fun `infers Brigadier executes CommandContext getSource preserves Java 25 org gradle java home and refuses removed ServerPlayer respawn and PlayerList loadPlayerData mixins`() {
+        val proj = tempDir.resolve("m8-brigadier-java25-home")
+        writeProject(
+            proj,
+            """mappings "net.fabricmc:yarn:1.21.1+build.3:v2"""",
+            mapOf(
+                "com/synth/demo/CmdReg.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+                    import net.minecraft.server.command.CommandManager;
+                    public class CmdReg {
+                        public static void reg() {
+                            CommandRegistrationCallback.EVENT.register((dispatcher, acc, env) ->
+                                dispatcher.register(CommandManager.literal("ping")
+                                    .requires(src -> src.hasPermissionLevel(2))
+                                    .executes(ctx -> {
+                                        Object w = ctx.getSource().getWorld();
+                                        return w != null ? 1 : 0;
+                                    }))
+                            );
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        proj.resolve("gradle.properties").writeText(
+            "minecraft_version=1.21.1\nyarn_mappings=1.21.1+build.3\nloader_version=0.18.4\nfabric_version=0.116.7+1.21.1\norg.gradle.java.home=/opt/jdks/jdk-25\n"
+        )
+        val sdkCtx = Fabric2612SdkContext(null)
+        assertTrue(Fabric2612YarnToOfficialPass(sdkCtx).apply(proj).refusals.isEmpty())
+        assertTrue(Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj).refusals.isEmpty())
+        assertTrue(Fabric2612GradleAndResourcePass(sdkCtx).apply(proj).refusals.isEmpty())
+
+        val cmd = proj.resolve("src/main/java/com/synth/demo/CmdReg.java").readText()
+        assertTrue(cmd.contains("ctx.getSource().getLevel()"), cmd)
+        assertTrue(cmd.contains("permissions().hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER)"), cmd)
+        val gp = proj.resolve("gradle.properties").readText()
+        assertTrue(gp.contains("org.gradle.java.home=/opt/jdks/jdk-25"), gp)
+
+        // Negative: ServerPlayer removed respawn fields/methods + PlayerList.loadPlayerData(ServerPlayer) MUST fail closed!
+        val negProj = tempDir.resolve("m8-respawn-mixin-neg")
+        writeProject(
+            negProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BadRespawnMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.core.BlockPos;
+                    import net.minecraft.server.level.ServerPlayer;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    @Mixin(ServerPlayer.class)
+                    public abstract class BadRespawnMixin {
+                        @Shadow private BlockPos respawnPosition;
+                        @Inject(method = "getRespawnPosition()Lnet/minecraft/core/BlockPos;", at = @At("HEAD"), cancellable = true)
+                        public void onPos(CallbackInfoReturnable<BlockPos> cir) {}
+                    }
+                """.trimIndent(),
+                "com/synth/demo/BadPlayerListMixin.java" to """
+                    package com.synth.demo;
+                    import com.llamalad7.mixinextras.injector.ModifyReturnValue;
+                    import java.util.Optional;
+                    import net.minecraft.nbt.CompoundTag;
+                    import net.minecraft.server.level.ServerPlayer;
+                    import net.minecraft.server.players.PlayerList;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    @Mixin(PlayerList.class)
+                    public abstract class BadPlayerListMixin {
+                        @ModifyReturnValue(method = "loadPlayerData", at = @At("RETURN"))
+                        public Optional<CompoundTag> onLoad(Optional<CompoundTag> orig, ServerPlayer player) { return orig; }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
+        val spRef = negRes.refusals.filter { it.ruleId == "fabric.h2.server-player-respawn-mixin" }
+        assertTrue(spRef.size == 3, negRes.refusals.toString())
+        assertTrue(spRef.any { it.reason.contains("MISSING_TARGET_SDK") && it.reason.contains("respawnPosition") }, spRef.toString())
+        assertTrue(spRef.any { it.reason.contains("MISSING_TARGET_SDK") && it.reason.contains("getRespawnPosition") }, spRef.toString())
+        assertTrue(spRef.any { it.reason.contains("NON_LOSSLESS_FEATURE") && it.reason.contains("loadPlayerData") }, spRef.toString())
+    }
+
+    @Test
+    fun `migrates ClickEvent HoverEvent MultiPlayerGameMode handleContainerInput Window handle Player sendMessage RegistryAccess getOps and VillagerData with fail-closed HoverEvent refusal`() {
+        val proj = tempDir.resolve("m8-chat-window-villager-pos")
+        writeProject(
+            proj,
+            """mappings "net.fabricmc:yarn:1.21.1+build.3:v2"""",
+            mapOf(
+                "com/synth/demo/UiHelper.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+                    import net.minecraft.client.MinecraftClient;
+                    import net.minecraft.entity.Entity;
+                    import net.minecraft.nbt.NbtOps;
+                    import net.minecraft.text.Text;
+                    public class UiHelper {
+                        public Object buildEvents(MinecraftClient client, Entity e) {
+                            client.player.sendMessage(Text.literal("hi"), false);
+                            ClientPlayConnectionEvents.JOIN.register((handler, sender, mc) -> {
+                                mc.player.sendMessage(Text.literal("joined"), false);
+                            });
+                            return e.getRegistryManager().getOps(NbtOps.INSTANCE);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val sdkCtx = Fabric2612SdkContext(null)
+        assertTrue(Fabric2612YarnToOfficialPass(sdkCtx).apply(proj).refusals.isEmpty())
+        assertTrue(Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj).refusals.isEmpty())
+        assertTrue(Fabric2612GradleAndResourcePass(sdkCtx).apply(proj).refusals.isEmpty())
+
+        val ui = proj.resolve("src/main/java/com/synth/demo/UiHelper.java").readText()
+        assertTrue(ui.contains("client.player.sendSystemMessage(Component.literal(\"hi\"))"), ui)
+        assertTrue(ui.contains("mc.player.sendSystemMessage(Component.literal(\"joined\"))"), ui)
+        assertTrue(ui.contains("e.registryAccess().createSerializationContext(NbtOps.INSTANCE)"), ui)
+
+        // Official ClickEvent, HoverEvent, Window.getWindow -> handle, MultiPlayerGameMode.handleInventoryMouseClick -> handleContainerInput, VillagerData
+        val offProj = tempDir.resolve("m8-off-win-gamemode-villager")
+        writeProject(
+            offProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/OffHelper.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.Minecraft;
+                    import net.minecraft.network.chat.ClickEvent;
+                    import net.minecraft.network.chat.Component;
+                    import net.minecraft.network.chat.HoverEvent;
+                    import net.minecraft.world.entity.npc.VillagerData;
+                    import net.minecraft.world.entity.npc.VillagerProfession;
+                    public class OffHelper {
+                        public boolean check(Minecraft mc, VillagerData data, ClickEvent.Action dynAct, String cmd) {
+                            ClickEvent c1 = new ClickEvent(ClickEvent.Action.RUN_COMMAND, cmd);
+                            ClickEvent c2 = new ClickEvent(dynAct, cmd);
+                            HoverEvent h1 = new HoverEvent(HoverEvent.Action.SHOW_TEXT, Component.literal("tip"));
+                            long h = mc.getWindow().getWindow();
+                            mc.gameMode.handleInventoryMouseClick(0, 1, 0, null, mc.player);
+                            VillagerProfession p = data.getProfession();
+                            return h > 0 && p != VillagerProfession.NONE && data.getLevel() > 0 && c1 != null && c2 != null && h1 != null;
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val offSdk = Fabric2612SdkContext(null)
+        assertTrue(Fabric2612VanillaAndFabricApiPass(offSdk).apply(offProj).refusals.isEmpty())
+        assertTrue(Fabric2612GradleAndResourcePass(offSdk).apply(offProj).refusals.isEmpty())
+        val oh = offProj.resolve("src/main/java/com/synth/demo/OffHelper.java").readText()
+        assertTrue(oh.contains("new ClickEvent.RunCommand(cmd)"), oh)
+        assertTrue(oh.contains("LegacyChatEvents.clickEvent(dynAct, cmd)"), oh)
+        assertTrue(oh.contains("new HoverEvent.ShowText(Component.literal(\"tip\"))"), oh)
+        assertTrue(Files.isRegularFile(offProj.resolve("src/main/java/com/synth/demo/modporter_compat/LegacyChatEvents.java")))
+        assertTrue(oh.contains("mc.getWindow().handle()"), oh)
+        assertTrue(oh.contains("mc.gameMode.handleContainerInput(0, 1, 0, null, mc.player)"), oh)
+        assertTrue(oh.contains("data.profession().value()"), oh)
+        assertTrue(oh.contains("BuiltInRegistries.VILLAGER_PROFESSION.getValue(") && oh.contains("VillagerProfession.NONE)"), oh)
+        assertTrue(oh.contains("data.level()"), oh)
+
+        // Negative: non-SHOW_TEXT HoverEvent MUST fail closed!
+        val negProj = tempDir.resolve("m8-hover-neg")
+        writeProject(
+            negProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BadHover.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.network.chat.HoverEvent;
+                    public class BadHover {
+                        public Object bad(HoverEvent.Action act, Object val) {
+                            return new HoverEvent(act, val);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
+        assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.chat-events-api" && it.reason.contains("NON_LOSSLESS_FEATURE") }, negRes.refusals.toString())
+    }
+
+    @Test
+    fun `migrates Entity ValueIO At target descriptors LootItemConditionType to MapCodec and ClientCommandManager to ClientCommands`() {
+        val proj = tempDir.resolve("m8-entity-at-loot-cond-client-cmd")
+        writeProject(
+            proj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/EntityAtMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.nbt.CompoundTag;
+                    import net.minecraft.world.entity.Entity;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    @Mixin(Entity.class)
+                    public abstract class EntityAtMixin {
+                        @Inject(method = "saveWithoutId", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/Entity;addAdditionalSaveData(Lnet/minecraft/nbt/CompoundTag;)V"))
+                        public void onSave(CompoundTag tag, CallbackInfoReturnable<CompoundTag> cir) {
+                            tag.putInt("k", 1);
+                        }
+                        @Inject(method = "load", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/Entity;readAdditionalSaveData(Lnet/minecraft/nbt/CompoundTag;)V"))
+                        public void onLoad(CompoundTag tag, CallbackInfo ci) {
+                            int v = tag.getInt("k");
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/DemoLootCond.java" to """
+                    package com.synth.demo;
+                    import com.mojang.serialization.MapCodec;
+                    import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
+                    import net.minecraft.world.level.storage.loot.LootContext;
+                    import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
+                    import net.minecraft.world.level.storage.loot.predicates.LootItemConditionType;
+                    public class DemoLootCond implements LootItemCondition {
+                        public static final DemoLootCond INSTANCE = new DemoLootCond();
+                        public static final LootItemConditionType TYPE = new LootItemConditionType(MapCodec.unit(INSTANCE));
+                        @Override
+                        public LootItemConditionType getType() { return TYPE; }
+                        @Override
+                        public boolean test(LootContext ctx) { return ClientCommandManager.literal("x") != null; }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/UnrelatedType.java" to """
+                    package com.synth.demo;
+                    public class UnrelatedType {
+                        public String getType() { return "ok"; }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val sdkCtx = Fabric2612SdkContext(null)
+        assertTrue(Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj).refusals.isEmpty())
+
+        val mx = proj.resolve("src/main/java/com/synth/demo/EntityAtMixin.java").readText()
+        assertTrue(mx.contains("Lnet/minecraft/world/entity/Entity;addAdditionalSaveData(Lnet/minecraft/world/level/storage/ValueOutput;)V"), mx)
+        assertTrue(mx.contains("Lnet/minecraft/world/entity/Entity;readAdditionalSaveData(Lnet/minecraft/world/level/storage/ValueInput;)V"), mx)
+
+        val lc = proj.resolve("src/main/java/com/synth/demo/DemoLootCond.java").readText()
+        assertTrue(lc.contains("public static final MapCodec<? extends LootItemCondition> TYPE = MapCodec.unit(INSTANCE);"), lc)
+        assertTrue(lc.contains("public MapCodec<? extends LootItemCondition> codec()"), lc)
+        assertTrue(lc.contains("ClientCommands.literal(\"x\")"), lc)
+        assertFalse(lc.contains("LootItemConditionType"), lc)
+
+        val ut = proj.resolve("src/main/java/com/synth/demo/UnrelatedType.java").readText()
+        assertTrue(ut.contains("public String getType()"), ut)
+    }
+
+    @Test
+    fun `migrates Objects requireNonNull ServerPlayer getUuid changeDimension playNotifySound SavedDataStorage save CompoundTag chained getString and BaseCommandBlock CloseableCommandBlockSource mixin`() {
+        val proj = tempDir.resolve("m8-tpa-async-pos")
+        writeProject(
+            proj,
+            """mappings "net.fabricmc:yarn:1.21.1+build.3:v2"""",
+            mapOf(
+                "com/synth/demo/TpCmd.java" to """
+                    package com.synth.demo;
+                    import java.util.Objects;
+                    import java.util.UUID;
+                    import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+                    import net.minecraft.server.command.CommandManager;
+                    public class TpCmd {
+                        public static void reg() {
+                            CommandRegistrationCallback.EVENT.register((dispatcher, acc, env) ->
+                                dispatcher.register(CommandManager.literal("tp").executes(ctx -> {
+                                    UUID id = Objects.requireNonNull(ctx.getSource().getPlayer()).getUuid();
+                                    return id != null ? 1 : 0;
+                                }))
+                            );
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val sdkCtx = Fabric2612SdkContext(null)
+        assertTrue(Fabric2612YarnToOfficialPass(sdkCtx).apply(proj).refusals.isEmpty())
+        assertTrue(Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj).refusals.isEmpty())
+        val tpSrc = proj.resolve("src/main/java/com/synth/demo/TpCmd.java").readText()
+        assertTrue(tpSrc.contains("Objects.requireNonNull(ctx.getSource().getPlayer()).getUUID()"), tpSrc)
+
+        // Official changeDimension, playNotifySound, SavedDataStorage.save, CompoundTag chained getString, and BaseCommandBlock mixin
+        val offProj = tempDir.resolve("m8-tpa-async-off")
+        writeProject(
+            offProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/OffTp.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.nbt.CompoundTag;
+                    import net.minecraft.server.level.ServerPlayer;
+                    import net.minecraft.sounds.SoundEvent;
+                    import net.minecraft.sounds.SoundSource;
+                    import net.minecraft.world.level.portal.DimensionTransition;
+                    import net.minecraft.world.level.storage.DimensionDataStorage;
+                    public class OffTp {
+                        public String run(ServerPlayer p, DimensionTransition tr, SoundEvent snd, DimensionDataStorage storage, CompoundTag root, String key) {
+                            p.changeDimension(tr);
+                            p.playNotifySound(snd, SoundSource.MASTER, 1.0f, 1.0f);
+                            storage.save();
+                            return root.getCompound(key).getString("lang");
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/CmdBlockMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.network.chat.Component;
+                    import net.minecraft.world.level.BaseCommandBlock;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(BaseCommandBlock.class)
+                    public class CmdBlockMixin {
+                        @Inject(method = "sendSystemMessage", at = @At("HEAD"))
+                        private void onMsg(Component c, CallbackInfo ci) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val offSdk = Fabric2612SdkContext(null)
+        assertTrue(Fabric2612VanillaAndFabricApiPass(offSdk).apply(offProj).refusals.isEmpty())
+        assertTrue(Fabric2612GradleAndResourcePass(offSdk).apply(offProj).refusals.isEmpty())
+        val ot = offProj.resolve("src/main/java/com/synth/demo/OffTp.java").readText()
+        assertTrue(ot.contains("p.teleport(tr);"), ot)
+        assertTrue(ot.contains("LegacyEntityAndServerQueries.playNotifySound(p, snd, SoundSource.MASTER, 1.0f, 1.0f);"), ot)
+        assertTrue(ot.contains("storage.saveAndJoin();"), ot)
+        assertTrue(ot.contains("root.getCompoundOrEmpty(key).getStringOr(\"lang\", \"\")"), ot)
+        assertTrue(Files.isRegularFile(offProj.resolve("src/main/java/com/synth/demo/modporter_compat/LegacyEntityAndServerQueries.java")))
+        val cb = offProj.resolve("src/main/java/com/synth/demo/CmdBlockMixin.java").readText()
+        assertTrue(cb.contains("""@Mixin(targets = "net.minecraft.world.level.BaseCommandBlock${'$'}CloseableCommandBlockSource")"""), cb)
+
+        // Negative: mixed BaseCommandBlock mixin & PlayerList.load(ServerPlayer) MUST refuse!
+        val negProj = tempDir.resolve("m8-cmdblock-playerlist-neg")
+        writeProject(
+            negProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BadCmdBlockMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.network.chat.Component;
+                    import net.minecraft.world.level.BaseCommandBlock;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(BaseCommandBlock.class)
+                    public abstract class BadCmdBlockMixin {
+                        @Shadow private String command;
+                        @Inject(method = "sendSystemMessage", at = @At("HEAD"))
+                        private void onMsg(Component c, CallbackInfo ci) {}
+                    }
+                """.trimIndent(),
+                "com/synth/demo/BadLoadMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.nbt.CompoundTag;
+                    import net.minecraft.server.level.ServerPlayer;
+                    import net.minecraft.server.players.PlayerList;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    @Mixin(PlayerList.class)
+                    public class BadLoadMixin {
+                        @Inject(method = "load", at = @At("RETURN"))
+                        private void onLoad(ServerPlayer p, CallbackInfoReturnable<CompoundTag> cir) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
+        assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.base-command-block-mixin" && it.reason.contains("NON_LOSSLESS_FEATURE") }, negRes.refusals.toString())
+        assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.server-player-respawn-mixin" && it.reason.contains("NON_LOSSLESS_FEATURE") }, negRes.refusals.toString())
+    }
+
+    @Test
+    fun `migrates MinecraftServer getProfileCache to services nameToIdCache with NameAndId accessors and henkelmax gradle properties with fail-closed guard`() {
+        val proj = tempDir.resolve("m8-profile-cache-henkelmax")
+        writeProject(
+            proj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/ProfileLookup.java" to """
+                    package com.synth.demo;
+                    import java.util.UUID;
+                    import net.minecraft.server.MinecraftServer;
+                    public class ProfileLookup {
+                        public String lookup(MinecraftServer server, String name, UUID uid) {
+                            final StringBuilder sb = new StringBuilder();
+                            if (server.getProfileCache() != null) {
+                                server.getProfileCache().get(name).ifPresent(p -> sb.append(p.getId()));
+                                server.getProfileCache().get(uid).ifPresent(p -> sb.append(p.getName()));
+                            }
+                            return sb.toString();
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        proj.resolve("gradle.properties").writeText(
+            """
+            java_version=21
+            java_toolchain_version=21
+            minecraft_version=1.21.1
+            minecraft_dependency=1.21.1
+            fabric_loom_version=1.17-SNAPSHOT
+            included_fabric_api_modules=\
+                fabric-api-base, \
+                fabric-resource-loader-v0, \
+                fabric-key-binding-api-v1
+            """.trimIndent() + "\n"
+        )
+        val sdkCtx = Fabric2612SdkContext(null)
+        assertTrue(Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj).refusals.isEmpty())
+        assertTrue(Fabric2612GradleAndResourcePass(sdkCtx).apply(proj).refusals.isEmpty())
+
+        val src = proj.resolve("src/main/java/com/synth/demo/ProfileLookup.java").readText()
+        assertTrue(src.contains("server.services().nameToIdCache() != null"), src)
+        assertTrue(src.contains("server.services().nameToIdCache().get(name).ifPresent(p -> sb.append(p.id()))"), src)
+        assertTrue(src.contains("server.services().nameToIdCache().get(uid).ifPresent(p -> sb.append(p.name()))"), src)
+
+        val gp = proj.resolve("gradle.properties").readText()
+        assertTrue(gp.contains("java_toolchain_version=25"), gp)
+        assertTrue(gp.contains("fabric_loom_version=1.17.21"), gp)
+        assertTrue(gp.contains("minecraft_dependency=>=26.1.2"), gp)
+        assertTrue(gp.contains("fabric-key-mapping-api-v1"), gp)
+        assertTrue(gp.contains("fabric-resource-loader-v1"), gp)
+
+        // Negative: accessing GameProfile.getProperties() on NameAndId cache result MUST fail closed!
+        val negProj = tempDir.resolve("m8-profile-cache-neg")
+        writeProject(
+            negProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BadProfileLookup.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.server.MinecraftServer;
+                    public class BadProfileLookup {
+                        public void bad(MinecraftServer server, String name) {
+                            server.getProfileCache().get(name).ifPresent(p -> p.getProperties());
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
+        assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.server-and-player-api" && it.reason.contains("NON_LOSSLESS_FEATURE") && it.reason.contains("getProperties") }, negRes.refusals.toString())
+    }
+
+    @Test
+    fun `migrates GameProfile record PacketSendListener ChannelFutureListener Player super ctor ServerPlayer server PlayerList canPlayerLogin NameAndId and DistanceManager TicketStorage mixins with fail-closed refusals`() {
+        val proj = tempDir.resolve("m8-gp-psl-pl-dm-pos")
+        writeProject(
+            proj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/ConnMixin.java" to """
+                    package com.synth.demo;
+                    import com.mojang.authlib.GameProfile;
+                    import net.minecraft.network.Connection;
+                    import net.minecraft.network.PacketSendListener;
+                    import net.minecraft.network.protocol.Packet;
+                    import net.minecraft.server.level.ServerPlayer;
+                    import net.minecraft.server.network.ServerCommonPacketListenerImpl;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Redirect;
+                    @Mixin(ServerCommonPacketListenerImpl.class)
+                    public abstract class ConnMixin {
+                        @Shadow public abstract GameProfile getOwner();
+                        @Redirect(method = "send(Lnet/minecraft/network/protocol/Packet;Lnet/minecraft/network/PacketSendListener;)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/network/Connection;send(Lnet/minecraft/network/protocol/Packet;Lnet/minecraft/network/PacketSendListener;Z)V"))
+                        private void onSend(Connection conn, Packet<?> p, PacketSendListener l, boolean b) {
+                            Object id = getOwner().getId();
+                            conn.send(p, l, b);
+                        }
+                        public Object srv(ServerPlayer sp) { return sp.server; }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/PlCtorMixin.java" to """
+                    package com.synth.demo;
+                    import com.mojang.authlib.GameProfile;
+                    import net.minecraft.core.BlockPos;
+                    import net.minecraft.server.level.ServerPlayer;
+                    import net.minecraft.world.entity.player.Player;
+                    import net.minecraft.world.level.Level;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    @Mixin(ServerPlayer.class)
+                    public abstract class PlCtorMixin extends Player {
+                        public PlCtorMixin(Level level, BlockPos pos, float f, GameProfile gp) {
+                            super(level, pos, f, gp);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/JoinMixin.java" to """
+                    package com.synth.demo;
+                    import com.mojang.authlib.GameProfile;
+                    import java.net.SocketAddress;
+                    import net.minecraft.network.chat.Component;
+                    import net.minecraft.server.players.PlayerList;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    @Mixin(PlayerList.class)
+                    public abstract class JoinMixin {
+                        @Shadow public abstract boolean isOp(GameProfile gp);
+                        @Inject(method = "canPlayerLogin", at = @At("HEAD"), cancellable = true)
+                        private void onJoin(SocketAddress addr, GameProfile gp, CallbackInfoReturnable<Component> cir) {
+                            if (!this.isOp(gp) && gp.getId() != null) {
+                                cir.setReturnValue(Component.literal(gp.getName()));
+                            }
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/DmMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.server.level.DistanceManager;
+                    import net.minecraft.server.level.Ticket;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(DistanceManager.class)
+                    public class DmMixin {
+                        @Inject(method = "addTicket(JLnet/minecraft/server/level/Ticket;)V", at = @At("HEAD"))
+                        private void onAdd(long pos, Ticket<?> t, CallbackInfo ci) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val sdkCtx = Fabric2612SdkContext(null)
+        assertTrue(Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj).refusals.isEmpty())
+
+        val conn = proj.resolve("src/main/java/com/synth/demo/ConnMixin.java").readText()
+        assertTrue(conn.contains("ChannelFutureListener"), conn)
+        assertTrue(conn.contains("Lio/netty/channel/ChannelFutureListener;"), conn)
+        assertTrue(conn.contains("getOwner().id()"), conn)
+        assertTrue(conn.contains("sp.level().getServer()"), conn)
+
+        val plCtor = proj.resolve("src/main/java/com/synth/demo/PlCtorMixin.java").readText()
+        assertTrue(plCtor.contains("super(level, gp);"), plCtor)
+
+        val join = proj.resolve("src/main/java/com/synth/demo/JoinMixin.java").readText()
+        assertTrue(join.contains("public abstract boolean isOp(NameAndId gp);"), join)
+        assertTrue(join.contains("private void onJoin(SocketAddress addr, NameAndId gp, CallbackInfoReturnable<Component> cir)"), join)
+        assertTrue(join.contains("if (!this.isOp(gp) && gp.id() != null)"), join)
+        assertTrue(join.contains("Component.literal(gp.name())"), join)
+
+        val dm = proj.resolve("src/main/java/com/synth/demo/DmMixin.java").readText()
+        assertTrue(dm.contains("@Mixin(TicketStorage.class)"), dm)
+        assertTrue(dm.contains("addTicket(JLnet/minecraft/server/level/Ticket;)Z"), dm)
+        assertTrue(dm.contains("private void onAdd(long pos, Ticket t, CallbackInfoReturnable<Boolean> ci)"), dm)
+
+        // Negative: canPlayerLogin accessing GameProfile.getProperties() + DistanceManager using ci MUST refuse!
+        val negProj = tempDir.resolve("m8-pl-dm-neg")
+        writeProject(
+            negProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BadJoinMixin.java" to """
+                    package com.synth.demo;
+                    import com.mojang.authlib.GameProfile;
+                    import java.net.SocketAddress;
+                    import net.minecraft.network.chat.Component;
+                    import net.minecraft.server.players.PlayerList;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    @Mixin(PlayerList.class)
+                    public class BadJoinMixin {
+                        @Inject(method = "canPlayerLogin", at = @At("HEAD"))
+                        private void badJoin(SocketAddress addr, GameProfile gp, CallbackInfoReturnable<Component> cir) {
+                            gp.getProperties();
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/BadDmMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.server.level.DistanceManager;
+                    import net.minecraft.server.level.Ticket;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(DistanceManager.class)
+                    public class BadDmMixin {
+                        @Inject(method = "addTicket(JLnet/minecraft/server/level/Ticket;)V", at = @At("HEAD"))
+                        private void badAdd(long pos, Ticket<?> t, CallbackInfo ci) { ci.cancel(); }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
+        assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.player-list-name-and-id-mixin" && it.reason.contains("NON_LOSSLESS_FEATURE") }, negRes.refusals.toString())
+        assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.distance-manager-ticket-mixin" && it.reason.contains("NON_LOSSLESS_FEATURE") }, negRes.refusals.toString())
+    }
+
+    @Test
+    fun `migrates BlockBehaviour entityInside mixins and subclass overrides to 26 1 2 InsideBlockEffectApplier with fail-closed LocalCapture refusal`() {
+        val proj = tempDir.resolve("m8-entity-inside-pos")
+        writeProject(
+            proj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/PortalMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.core.BlockPos;
+                    import net.minecraft.world.entity.Entity;
+                    import net.minecraft.world.level.Level;
+                    import net.minecraft.world.level.block.NetherPortalBlock;
+                    import net.minecraft.world.level.block.state.BlockState;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(NetherPortalBlock.class)
+                    public class PortalMixin {
+                        @Inject(method = "entityInside", at = @At("HEAD"), cancellable = true)
+                        private void onInside(BlockState state, Level level, BlockPos pos, Entity entity, CallbackInfo ci) {
+                            ci.cancel();
+                        }
+                        @Inject(method = "entityInside(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;)V", at = @At("TAIL"))
+                        private void onInsideDesc(BlockState state, Level level, BlockPos pos, Entity entity, CallbackInfo ci) {}
+                    }
+                """.trimIndent(),
+                "com/synth/demo/CustomBlock.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.core.BlockPos;
+                    import net.minecraft.world.entity.Entity;
+                    import net.minecraft.world.level.Level;
+                    import net.minecraft.world.level.block.Block;
+                    import net.minecraft.world.level.block.state.BlockState;
+                    public class CustomBlock extends Block {
+                        public CustomBlock(Properties props) { super(props); }
+                        @Override
+                        protected void entityInside(BlockState state, Level level, BlockPos pos, Entity entity) {
+                            super.entityInside(state, level, pos, entity);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/UnrelatedHelper.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.core.BlockPos;
+                    import net.minecraft.world.entity.Entity;
+                    import net.minecraft.world.level.Level;
+                    import net.minecraft.world.level.block.state.BlockState;
+                    public class UnrelatedHelper {
+                        public void entityInside(BlockState state, Level level, BlockPos pos, Entity entity) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val res = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(proj)
+        assertTrue(res.refusals.isEmpty(), res.refusals.toString())
+
+        val portal = proj.resolve("src/main/java/com/synth/demo/PortalMixin.java").readText()
+        assertTrue(portal.contains("import net.minecraft.world.entity.InsideBlockEffectApplier;"), portal)
+        assertTrue(portal.contains("InsideBlockEffectApplier modporter\$effectApplier, boolean modporter\$isPrecise, CallbackInfo ci"), portal)
+        assertTrue(portal.contains("entityInside(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/entity/InsideBlockEffectApplier;Z)V"), portal)
+
+        val custom = proj.resolve("src/main/java/com/synth/demo/CustomBlock.java").readText()
+        assertTrue(custom.contains("InsideBlockEffectApplier modporter\$effectApplier, boolean modporter\$isPrecise)"), custom)
+        assertTrue(custom.contains("super.entityInside(state, level, pos, entity, modporter\$effectApplier, modporter\$isPrecise);"), custom)
+
+        val unrelated = proj.resolve("src/main/java/com/synth/demo/UnrelatedHelper.java").readText()
+        assertFalse(unrelated.contains("InsideBlockEffectApplier"), unrelated)
+
+        // Negative: LocalCapture on entityInside MUST fail closed!
+        val negProj = tempDir.resolve("m8-entity-inside-neg")
+        writeProject(
+            negProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BadPortalMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.core.BlockPos;
+                    import net.minecraft.world.entity.Entity;
+                    import net.minecraft.world.level.Level;
+                    import net.minecraft.world.level.block.NetherPortalBlock;
+                    import net.minecraft.world.level.block.state.BlockState;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    import org.spongepowered.asm.mixin.injection.callback.LocalCapture;
+                    @Mixin(NetherPortalBlock.class)
+                    public class BadPortalMixin {
+                        @Inject(method = "entityInside", at = @At("TAIL"), locals = LocalCapture.CAPTURE_FAILHARD)
+                        private void badInside(BlockState state, Level level, BlockPos pos, Entity entity, CallbackInfo ci, int extra) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
+        assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.block-entity-inside" && it.reason.contains("NON_LOSSLESS_FEATURE") }, negRes.refusals.toString())
+    }
+
+    @Test
+    fun `remaps Yarn MixinExtras ModifyReturnValue targets and refuses removed MinecraftServer isPvpAllowed`() {
+        val mdir = tempDir.resolve("m8-mrv-mappings").also { Files.createDirectories(it) }
+        fun writeTinyJar(path: Path, tinyContent: String): Path {
+            java.util.jar.JarOutputStream(Files.newOutputStream(path)).use { jos ->
+                jos.putNextEntry(java.util.jar.JarEntry("mappings/mappings.tiny"))
+                jos.write(tinyContent.toByteArray())
+                jos.closeEntry()
+            }
+            return path
+        }
+        val interJar = writeTinyJar(
+            mdir.resolve("intermediary-1.21.1.jar"),
+            """
+            tiny	2	0	official	intermediary
+            c	srv	net/minecraft/class_3176
+            	m	(Ljava/util/function/Function;)Lsrv;	m1	method_29740
+            c	egw	net/minecraft/class_2643
+            	m	()Z	m2	method_11417
+            """.trimIndent() + "\n",
+        )
+        val yarnJar = writeTinyJar(
+            mdir.resolve("yarn-1.21.1.jar"),
+            """
+            tiny	2	0	intermediary	named
+            c	net/minecraft/class_3176	net/minecraft/server/MinecraftServer
+            	m	(Ljava/util/function/Function;)Lnet/minecraft/class_3176;	method_29740	startServer
+            c	net/minecraft/class_2643	net/minecraft/block/entity/EndGatewayBlockEntity
+            	m	()Z	method_11417	needsCooldownBeforeTeleporting
+            """.trimIndent() + "\n",
+        )
+        val mojTxt = mdir.resolve("mojang-client-mappings-1.21.1.txt")
+        mojTxt.writeText(
+            """
+            net.minecraft.server.MinecraftServer -> srv:
+                1:1:net.minecraft.server.MinecraftServer spin(java.util.function.Function) -> m1
+            net.minecraft.world.level.block.entity.TheEndGatewayBlockEntity -> egw:
+                1:1:boolean isCoolingDown() -> m2
+            """.trimIndent() + "\n",
+        )
+        val mappings = Fabric2612Mappings.loadFromFiles(interJar, yarnJar, mojTxt)
+        val yarnProj = tempDir.resolve("m8-yarn-mrv-pos")
+        writeProject(
+            yarnProj,
+            "mappings \"net.fabricmc:yarn:1.21.1+build.3:v2\"",
+            mapOf(
+                "com/synth/demo/GatewayMixin.java" to """
+                    package com.synth.demo;
+                    import com.llamalad7.mixinextras.injector.ModifyReturnValue;
+                    import net.minecraft.block.entity.EndGatewayBlockEntity;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    @Mixin(EndGatewayBlockEntity.class)
+                    public class GatewayMixin {
+                        @ModifyReturnValue(method = "needsCooldownBeforeTeleporting", at = @At("RETURN"))
+                        private boolean mod(boolean original) { return original; }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/ServerSpinMixin.java" to """
+                    package com.synth.demo;
+                    import com.llamalad7.mixinextras.injector.ModifyReturnValue;
+                    import net.minecraft.server.MinecraftServer;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    @Mixin(MinecraftServer.class)
+                    public class ServerSpinMixin {
+                        @ModifyReturnValue(method = "startServer", at = @At("RETURN"))
+                        private static MinecraftServer onStart(MinecraftServer s) { return s; }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val yarnRes = Fabric2612YarnToOfficialPass(Fabric2612SdkContext(null, mappings)).apply(yarnProj)
+        assertTrue(yarnRes.refusals.isEmpty(), yarnRes.refusals.toString())
+        val gw = yarnProj.resolve("src/main/java/com/synth/demo/GatewayMixin.java").readText()
+        assertTrue(gw.contains("@ModifyReturnValue(method = \"isCoolingDown\""), gw)
+        val srv = yarnProj.resolve("src/main/java/com/synth/demo/ServerSpinMixin.java").readText()
+        assertTrue(srv.contains("@ModifyReturnValue(method = \"spin\""), srv)
+
+        // Negative: MinecraftServer.isPvpAllowed() mixin AND call MUST fail closed with MISSING_TARGET_SDK!
+        val negProj = tempDir.resolve("m8-pvp-neg")
+        writeProject(
+            negProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/PvpMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.server.MinecraftServer;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    @Mixin(MinecraftServer.class)
+                    public class PvpMixin {
+                        @Inject(method = "isPvpAllowed", at = @At("HEAD"), cancellable = true)
+                        private void noPvp(CallbackInfoReturnable<Boolean> cir) { cir.setReturnValue(false); }
+                        public boolean check(MinecraftServer s) { return s.isPvpAllowed(); }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
+        val pvpRefusals = negRes.refusals.filter { it.ruleId == "fabric.h2.removed-minecraft-server-pvp-mixin" && it.reason.contains("MISSING_TARGET_SDK") }
+        assertEquals(2, pvpRefusals.size, negRes.refusals.toString())
+    }
 }

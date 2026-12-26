@@ -482,6 +482,9 @@ internal class Fabric2612Mappings(
             "net.minecraft.advancements.critereon.StatePropertiesPredicate" to "net.minecraft.advancements.criterion.StatePropertiesPredicate",
             "net.minecraft.advancements.critereon.TagPredicate" to "net.minecraft.advancements.criterion.TagPredicate",
             // Verified MC 1.21.2+ / 26.1.2 item, entity, client model subpackages & Fabric API 26.1.2 class renames
+            "net.fabricmc.fabric.api.client.command.v2.ClientCommandManager" to "net.fabricmc.fabric.api.client.command.v2.ClientCommands",
+            "net.minecraft.network.PacketSendListener" to "io.netty.channel.ChannelFutureListener",
+            "net.minecraft.client.gui.components.PlayerFaceRenderer" to "net.minecraft.client.gui.components.PlayerFaceExtractor",
             "net.minecraft.world.item.UseAnim" to "net.minecraft.world.item.ItemUseAnimation",
             "net.minecraft.world.entity.RelativeMovement" to "net.minecraft.world.entity.Relative",
             "net.minecraft.client.model.BatModel" to "net.minecraft.client.model.ambient.BatModel",

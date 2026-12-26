@@ -22,7 +22,10 @@ import kotlin.io.path.isRegularFile
  * Shared paired SDK context for a Fabric 1.21.1 (Yarn or Official) -> unobfuscated Fabric 26.1.2 run.
  * Provides JavaParser SymbolSolvers including in-memory nested Fabric API JiJ JARs (`META-INF/jars`).
  */
-internal class Fabric2612SdkContext(val sdkPair: SdkPair? = null) {
+internal class Fabric2612SdkContext(
+    val sdkPair: SdkPair? = null,
+    private val mappingsOverride: Fabric2612Mappings? = null,
+) {
     data class GeneratedJava(
         val relPath: String,
         val source: String,
@@ -33,7 +36,7 @@ internal class Fabric2612SdkContext(val sdkPair: SdkPair? = null) {
 
     data class ModInfo(val id: String, val version: String, val jar: Path)
 
-    val mappings: Fabric2612Mappings by lazy { Fabric2612Mappings.load(this) }
+    val mappings: Fabric2612Mappings by lazy { mappingsOverride ?: Fabric2612Mappings.load(this) }
 
     val targetModsById: Map<String, ModInfo> by lazy {
         val pair = sdkPair ?: return@lazy emptyMap()

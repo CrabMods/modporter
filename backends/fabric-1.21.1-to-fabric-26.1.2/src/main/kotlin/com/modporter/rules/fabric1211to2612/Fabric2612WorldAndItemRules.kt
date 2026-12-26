@@ -52,6 +52,10 @@ internal object Fabric2612WorldAndItemRules {
         "fabric.h2.block-properties-api",
         "fabric.h2.loot-and-predicate-api",
         "fabric.h2.block-render-layer-map",
+        "fabric.h2.chat-events-api",
+        "fabric.h2.villager-data-api",
+        "fabric.h2.loot-condition-codec",
+        "fabric.h2.game-profile-record",
     )
 
     private const val LEVEL = "net.minecraft.world.level.Level"
@@ -105,6 +109,24 @@ internal object Fabric2612WorldAndItemRules {
     private const val ITEM_PREDICATE_BUILDER_OLD = "net.minecraft.advancements.critereon.ItemPredicate.Builder"
     private const val RENDER_TYPE_OLD = "net.minecraft.client.renderer.RenderType"
     private const val RENDER_TYPE_NEW = "net.minecraft.client.renderer.rendertype.RenderType"
+    private const val CLICK_EVENT = "net.minecraft.network.chat.ClickEvent"
+    private const val HOVER_EVENT = "net.minecraft.network.chat.HoverEvent"
+    private const val MULTI_PLAYER_GAME_MODE = "net.minecraft.client.multiplayer.MultiPlayerGameMode"
+    private const val LOOT_ITEM_CONDITION = "net.minecraft.world.level.storage.loot.predicates.LootItemCondition"
+    private const val LOOT_ITEM_CONDITION_TYPE = "net.minecraft.world.level.storage.loot.predicates.LootItemConditionType"
+    private val VILLAGER_DATA_TYPES = setOf(
+        "net.minecraft.world.entity.npc.VillagerData",
+        "net.minecraft.world.entity.npc.villager.VillagerData",
+    )
+    private val VILLAGER_PROFESSION_TYPES = setOf(
+        "net.minecraft.world.entity.npc.VillagerProfession",
+        "net.minecraft.world.entity.npc.villager.VillagerProfession",
+    )
+    private val VILLAGER_PROFESSION_KEY_CONSTS = setOf(
+        "NONE", "ARMORER", "BUTCHER", "CARTOGRAPHER", "CLERIC", "FARMER",
+        "FISHERMAN", "FLETCHER", "LEATHERWORKER", "LIBRARIAN", "MASON",
+        "NITWIT", "SHEPHERD", "TOOLSMITH", "WEAPONSMITH",
+    )
 
     fun applyFileRules(
         file: Path,
@@ -123,6 +145,8 @@ internal object Fabric2612WorldAndItemRules {
         resourceRoots: List<Path> = emptyList(),
         legacyEntityQueriesFqn: String = "com.example.modporter_compat.LegacyEntityAndServerQueries",
         onNeedLegacyEntityQueries: () -> Unit = {},
+        legacyChatEventsFqn: String = "com.example.modporter_compat.LegacyChatEvents",
+        onNeedLegacyChatEvents: () -> Unit = {},
     ) {
         fun parseExpr(src: String): Expression =
             parser.parseExpression<Expression>(src).result.orElseThrow { IllegalStateException("Failed to parse expr: $src") }
@@ -604,6 +628,36 @@ internal object Fabric2612WorldAndItemRules {
                     mc.setName("getToastManager")
                     hitRules.add("fabric.h2.mc-class-moves")
                 }
+                "getId" -> if (mc.arguments.isEmpty() && scopeFqn == GAME_PROFILE) {
+                    mc.setName("id")
+                    hitRules.add("fabric.h2.game-profile-record")
+                }
+                "getName" -> if (mc.arguments.isEmpty() && scopeFqn == GAME_PROFILE) {
+                    mc.setName("name")
+                    hitRules.add("fabric.h2.game-profile-record")
+                }
+                "getProperties" -> if (mc.arguments.isEmpty() && scopeFqn == GAME_PROFILE) {
+                    mc.setName("properties")
+                    hitRules.add("fabric.h2.game-profile-record")
+                }
+                "handleInventoryMouseClick" -> if (mc.arguments.size == 5 && r.isSubtypeOrEqual(scopeFqn, setOf(MULTI_PLAYER_GAME_MODE))) {
+                    mc.setName("handleContainerInput")
+                    hitRules.add("fabric.h2.server-and-player-api")
+                }
+                "getProfession" -> if (mc.arguments.isEmpty() && r.isSubtypeOrEqual(scopeFqn, VILLAGER_DATA_TYPES)) {
+                    val recv = scope?.clone() ?: com.github.javaparser.ast.expr.ThisExpr()
+                    mc.replace(MethodCallExpr(MethodCallExpr(recv, "profession"), "value"))
+                    hitRules.add("fabric.h2.villager-data-api")
+                }
+                "getType" -> if (mc.arguments.isEmpty() && r.isSubtypeOrEqual(scopeFqn, VILLAGER_DATA_TYPES)) {
+                    val recv = scope?.clone() ?: com.github.javaparser.ast.expr.ThisExpr()
+                    mc.replace(MethodCallExpr(MethodCallExpr(recv, "type"), "value"))
+                    hitRules.add("fabric.h2.villager-data-api")
+                }
+                "getLevel" -> if (mc.arguments.isEmpty() && r.isSubtypeOrEqual(scopeFqn, VILLAGER_DATA_TYPES)) {
+                    mc.setName("level")
+                    hitRules.add("fabric.h2.villager-data-api")
+                }
                 "hasPermission" -> if (mc.arguments.size == 1 && r.isSubtypeOrEqual(scopeFqn, setOf(COMMAND_SOURCE_STACK, SHARED_SUGGESTION_PROVIDER))) {
                     val recv = scope?.clone() ?: com.github.javaparser.ast.expr.ThisExpr()
                     val arg0 = unwrap(mc.getArgument(0))
@@ -639,6 +693,70 @@ internal object Fabric2612WorldAndItemRules {
                         legacyEntityQueriesFqn
                     }
                     mc.replace(parseExpr("$helperRef.${mc.nameAsString}($recv)"))
+                    hitRules.add("fabric.h2.server-and-player-api")
+                }
+                "changeDimension" -> if (mc.arguments.size == 1 && r.isSubtypeOrEqual(scopeFqn, setOf(ENTITY))) {
+                    mc.setName("teleport")
+                    hitRules.add("fabric.h2.server-and-player-api")
+                }
+                "playNotifySound" -> if (mc.arguments.size == 4 && r.isSubtypeOrEqual(scopeFqn, setOf(SERVER_PLAYER))) {
+                    val recv = scope?.clone() ?: com.github.javaparser.ast.expr.ThisExpr()
+                    onNeedLegacyEntityQueries()
+                    val helperRef = if (r.isSimpleNameSafeAt(mc, "LegacyEntityAndServerQueries", legacyEntityQueriesFqn, willImportTarget = true, allowVarCollision = false)) {
+                        ensureImport(cu, legacyEntityQueriesFqn)
+                        "LegacyEntityAndServerQueries"
+                    } else {
+                        legacyEntityQueriesFqn
+                    }
+                    val a0 = mc.getArgument(0).clone()
+                    val a1 = mc.getArgument(1).clone()
+                    val a2 = mc.getArgument(2).clone()
+                    val a3 = mc.getArgument(3).clone()
+                    mc.replace(parseExpr("$helperRef.playNotifySound($recv, $a0, $a1, $a2, $a3)"))
+                    hitRules.add("fabric.h2.server-and-player-api")
+                }
+                "save" -> if (mc.arguments.isEmpty() && r.isSubtypeOrEqual(scopeFqn, setOf(DIMENSION_DATA_STORAGE, SAVED_DATA_STORAGE))) {
+                    mc.setName("saveAndJoin")
+                    hitRules.add("fabric.h2.saved-data-type")
+                }
+                "getProfileCache" -> if (mc.arguments.isEmpty() && r.isSubtypeOrEqual(scopeFqn, setOf(SERVER))) {
+                    val recv = scope?.clone() ?: com.github.javaparser.ast.expr.ThisExpr()
+                    val parentGet = mc.parentNode.orElse(null) as? MethodCallExpr
+                    if (parentGet != null && parentGet.scope.orElse(null) === mc &&
+                        parentGet.nameAsString == "get" && parentGet.arguments.size == 1
+                    ) {
+                        val optCall = parentGet.parentNode.orElse(null) as? MethodCallExpr
+                        if (optCall != null && optCall.scope.orElse(null) === parentGet &&
+                            optCall.nameAsString in setOf("ifPresent", "map", "flatMap") &&
+                            optCall.arguments.size == 1
+                        ) {
+                            val lam = optCall.getArgument(0) as? com.github.javaparser.ast.expr.LambdaExpr
+                            val pName = lam?.parameters?.singleOrNull()?.nameAsString
+                            if (lam != null && pName != null) {
+                                var unsupportedAccess = false
+                                for (inner in lam.body.findAll(MethodCallExpr::class.java).toList()) {
+                                    if (!inner.scope.map { it is NameExpr && it.nameAsString == pName }.orElse(false)) continue
+                                    when {
+                                        inner.nameAsString == "getId" && inner.arguments.isEmpty() -> inner.setName("id")
+                                        inner.nameAsString == "getName" && inner.arguments.isEmpty() -> inner.setName("name")
+                                        inner.nameAsString !in setOf("id", "name", "equals", "hashCode", "toString") -> {
+                                            unsupportedAccess = true
+                                            refusals.add(
+                                                RuleRefusal(
+                                                    "fabric.h2.server-and-player-api",
+                                                    file,
+                                                    inner.begin.map { it.line }.orElse(1),
+                                                    "[NON_LOSSLESS_FEATURE] MinecraftServer.services().nameToIdCache().get(...) returns Optional<NameAndId> in 26.1.2 (only id()/name() exist); unsupported GameProfile member '${inner.nameAsString}': $inner",
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                                if (unsupportedAccess) continue
+                            }
+                        }
+                    }
+                    mc.replace(MethodCallExpr(MethodCallExpr(recv, "services"), "nameToIdCache"))
                     hitRules.add("fabric.h2.server-and-player-api")
                 }
                 "displayClientMessage" -> if (mc.arguments.size == 2 && r.isSubtypeOrEqual(scopeFqn, setOf(PLAYER))) {
@@ -1121,6 +1239,187 @@ internal object Fabric2612WorldAndItemRules {
                 if (!stillRef) cu.imports.removeIf { !it.isStatic && it.nameAsString == fqn }
             }
         }
+
+        // 13. MC 26.1.2 sealed ClickEvent / HoverEvent record constructors (verified via ClickEvent / HoverEvent bytecode)
+        for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+            val typeFqn = r.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
+            if (typeFqn == CLICK_EVENT && oce.arguments.size == 2) {
+                val actionExpr = unwrap(oce.getArgument(0))
+                val valExpr = oce.getArgument(1).clone()
+                val actionConst = (actionExpr as? FieldAccessExpr)?.takeIf {
+                    r.resolveStaticTypeExpr(it.scope)?.replace('$', '.') == "$CLICK_EVENT.Action"
+                }?.nameAsString
+                val cePrefix = if (oce.type.scope.isPresent) CLICK_EVENT else "ClickEvent"
+                val replacement: Expression = when (actionConst) {
+                    "RUN_COMMAND" -> parseExpr("new $cePrefix.RunCommand($valExpr)")
+                    "SUGGEST_COMMAND" -> parseExpr("new $cePrefix.SuggestCommand($valExpr)")
+                    "OPEN_FILE" -> parseExpr("new $cePrefix.OpenFile($valExpr)")
+                    "COPY_TO_CLIPBOARD" -> parseExpr("new $cePrefix.CopyToClipboard($valExpr)")
+                    "CHANGE_PAGE" -> parseExpr("new $cePrefix.ChangePage(Integer.parseInt($valExpr))")
+                    "OPEN_URL" -> parseExpr("new $cePrefix.OpenUrl(java.net.URI.create($valExpr))")
+                    else -> {
+                        onNeedLegacyChatEvents()
+                        val helperRef = if (r.isSimpleNameSafeAt(oce, "LegacyChatEvents", legacyChatEventsFqn, willImportTarget = true, allowVarCollision = false)) {
+                            ensureImport(cu, legacyChatEventsFqn)
+                            "LegacyChatEvents"
+                        } else {
+                            legacyChatEventsFqn
+                        }
+                        parseExpr("$helperRef.clickEvent(${oce.getArgument(0).clone()}, $valExpr)")
+                    }
+                }
+                oce.replace(replacement)
+                hitRules.add("fabric.h2.chat-events-api")
+            } else if (typeFqn == HOVER_EVENT && oce.arguments.size == 2) {
+                val actionExpr = unwrap(oce.getArgument(0))
+                val actionConst = (actionExpr as? FieldAccessExpr)?.takeIf {
+                    r.resolveStaticTypeExpr(it.scope)?.replace('$', '.') == "$HOVER_EVENT.Action"
+                }?.nameAsString
+                if (actionConst == "SHOW_TEXT") {
+                    val hePrefix = if (oce.type.scope.isPresent) HOVER_EVENT else "HoverEvent"
+                    oce.replace(parseExpr("new $hePrefix.ShowText(${oce.getArgument(1).clone()})"))
+                    hitRules.add("fabric.h2.chat-events-api")
+                } else {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h2.chat-events-api",
+                            file,
+                            oce.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] HoverEvent became a sealed interface in 26.1.2; only HoverEvent.Action.SHOW_TEXT has a lossless 1-to-1 HoverEvent.ShowText mapping here: $oce",
+                        )
+                    )
+                }
+            }
+        }
+
+        // 14. MC 26.1.2 VillagerProfession.<CONST> constants became ResourceKey<VillagerProfession>
+        //     When compared (== / !=) against a VillagerProfession value, resolve via BuiltInRegistries.VILLAGER_PROFESSION.getValue(...)
+        for (be in cu.findAll(com.github.javaparser.ast.expr.BinaryExpr::class.java).toList()) {
+            if (be.operator != com.github.javaparser.ast.expr.BinaryExpr.Operator.EQUALS &&
+                be.operator != com.github.javaparser.ast.expr.BinaryExpr.Operator.NOT_EQUALS
+            ) continue
+            fun isVpConst(e: Expression): Boolean {
+                val fa = unwrap(e) as? FieldAccessExpr ?: return false
+                if (fa.nameAsString !in VILLAGER_PROFESSION_KEY_CONSTS) return false
+                return r.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') in VILLAGER_PROFESSION_TYPES
+            }
+            fun isVpValue(e: Expression): Boolean =
+                !isVpConst(e) && r.resolveExprType(e)?.replace('$', '.') in VILLAGER_PROFESSION_TYPES
+            if (isVpConst(be.right) && isVpValue(be.left)) {
+                be.setRight(parseExpr("$BUILT_IN_REGISTRIES.VILLAGER_PROFESSION.getValue(${be.right.clone()})"))
+                hitRules.add("fabric.h2.villager-data-api")
+            } else if (isVpConst(be.left) && isVpValue(be.right)) {
+                be.setLeft(parseExpr("$BUILT_IN_REGISTRIES.VILLAGER_PROFESSION.getValue(${be.left.clone()})"))
+                hitRules.add("fabric.h2.villager-data-api")
+            }
+        }
+
+        // 14b. MC 26.1.2 Player(Level, BlockPos, float, GameProfile) -> Player(Level, GameProfile)
+        //      and ServerPlayer.server private field -> player.level().getServer()
+        for (td in cu.findAll(TypeDeclaration::class.java)) {
+            if (!r.hasSuperType(td, setOf(PLAYER))) continue
+            for (ctor in td.members.filterIsInstance<ConstructorDeclaration>()) {
+                val superCall = ctor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt ?: continue
+                if (superCall.isThis || superCall.arguments.size != 4) continue
+                val a0Type = r.resolveExprType(superCall.getArgument(0))?.replace('$', '.') ?: continue
+                val a3Type = r.resolveExprType(superCall.getArgument(3))?.replace('$', '.') ?: continue
+                if (!r.isSubtypeOrEqual(a0Type, setOf(LEVEL)) || a3Type != GAME_PROFILE) continue
+                val hasSideEffect = listOf(superCall.getArgument(1), superCall.getArgument(2)).any { arg ->
+                    arg.findAll(MethodCallExpr::class.java).isNotEmpty() ||
+                        arg.findAll(ObjectCreationExpr::class.java).isNotEmpty() ||
+                        arg.findAll(AssignExpr::class.java).isNotEmpty()
+                }
+                if (hasSideEffect) {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h2.server-and-player-api",
+                            file,
+                            superCall.begin.map { it.line }.orElse(1),
+                            "[EVALUATION_ORDER_UNSAFE] Player constructor dropped (BlockPos, float) parameters in 26.1.2; dropped super(...) arguments have side effects: $superCall",
+                        )
+                    )
+                    continue
+                }
+                superCall.setArguments(NodeList(superCall.getArgument(0).clone(), superCall.getArgument(3).clone()))
+                hitRules.add("fabric.h2.server-and-player-api")
+            }
+        }
+        for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+            if (fa.nameAsString != "server") continue
+            val scopeFqn = r.resolveExprType(fa.scope)?.replace('$', '.') ?: continue
+            if (!r.isSubtypeOrEqual(scopeFqn, setOf(SERVER_PLAYER))) continue
+            val enclosingTd = fa.findAncestor(TypeDeclaration::class.java).orElse(null)
+            val hasShadowServer = enclosingTd != null &&
+                fa.scope is com.github.javaparser.ast.expr.ThisExpr &&
+                enclosingTd.members.filterIsInstance<FieldDeclaration>().any { fd ->
+                    fd.annotations.any { it.nameAsString.substringAfterLast('.') == "Shadow" } &&
+                        fd.variables.any { it.nameAsString == "server" }
+                }
+            if (hasShadowServer) continue
+            val parent = fa.parentNode.orElse(null)
+            if (parent is AssignExpr && parent.target === fa) {
+                refusals.add(
+                    RuleRefusal(
+                        "fabric.h2.server-and-player-api",
+                        file,
+                        fa.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] ServerPlayer.server became private final in 26.1.2 and cannot be assigned: $parent",
+                    )
+                )
+                continue
+            }
+            fa.replace(MethodCallExpr(MethodCallExpr(fa.scope.clone(), "level"), "getServer"))
+            hitRules.add("fabric.h2.server-and-player-api")
+        }
+
+        // 15. MC 26.1.2 LootItemConditionType removal (LootItemCondition.codec() returns MapCodec<? extends LootItemCondition> directly,
+        //     BuiltInRegistries.LOOT_CONDITION_TYPE registers MapCodec<? extends LootItemCondition> directly; verified via LootItemCondition bytecode).
+        var hadLootConditionTypeChange = false
+        for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+            val tf = r.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
+            if (tf == LOOT_ITEM_CONDITION_TYPE && oce.arguments.size == 1) {
+                oce.replace(oce.getArgument(0).clone())
+                hadLootConditionTypeChange = true
+                hitRules.add("fabric.h2.loot-condition-codec")
+            }
+        }
+        for (td in cu.findAll(TypeDeclaration::class.java)) {
+            if (!r.hasSuperType(td, setOf(LOOT_ITEM_CONDITION))) continue
+            for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                if (md.nameAsString == "getType" && md.parameters.isEmpty() &&
+                    r.resolveTypeFqn(md.type)?.replace('$', '.') == LOOT_ITEM_CONDITION_TYPE
+                ) {
+                    md.setName("codec")
+                    ensureImport(cu, "com.mojang.serialization.MapCodec")
+                    ensureImport(cu, LOOT_ITEM_CONDITION)
+                    md.setType(parseType("MapCodec<? extends LootItemCondition>"))
+                    hadLootConditionTypeChange = true
+                    hitRules.add("fabric.h2.loot-condition-codec")
+                }
+            }
+        }
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (mc.nameAsString == "getType" && mc.arguments.isEmpty()) {
+                val sf = mc.scope.map { r.resolveExprType(it)?.replace('$', '.') }.orElse(null)
+                if (sf != null && r.isSubtypeOrEqual(sf, setOf(LOOT_ITEM_CONDITION))) {
+                    mc.setName("codec")
+                    hadLootConditionTypeChange = true
+                    hitRules.add("fabric.h2.loot-condition-codec")
+                }
+            }
+        }
+        for (t in cu.findAll(ClassOrInterfaceType::class.java).toList()) {
+            if (r.resolveTypeFqn(t)?.replace('$', '.') == LOOT_ITEM_CONDITION_TYPE) {
+                ensureImport(cu, "com.mojang.serialization.MapCodec")
+                ensureImport(cu, LOOT_ITEM_CONDITION)
+                t.replace(parseType("MapCodec<? extends LootItemCondition>"))
+                hadLootConditionTypeChange = true
+                hitRules.add("fabric.h2.loot-condition-codec")
+            }
+        }
+        if (hadLootConditionTypeChange) {
+            cu.imports.removeIf { !it.isStatic && it.nameAsString == LOOT_ITEM_CONDITION_TYPE }
+        }
     }
 
     private fun verifyAllBlockTexturesBinaryAlpha(resourceRoots: List<Path>): String? {
@@ -1330,13 +1629,18 @@ public final class LegacySavedDataStorage {
     fun generateLegacyEntityAndServerQueriesSource(fqn: String): String = """package ${fqn.substringBeforeLast('.')};
 
 import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.protocol.game.ClientboundSoundPacket;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.Permissions;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.block.Blocks;
 
 /**
- * Evaluation-preserving Fabric 26.1.2 adapters for removed 1.21.1 Entity water/bubble queries
- * and numeric CommandSourceStack.hasPermission(int).
+ * Evaluation-preserving Fabric 26.1.2 adapters for removed 1.21.1 Entity water/bubble queries,
+ * ServerPlayer.playNotifySound, and numeric CommandSourceStack.hasPermission(int).
  */
 public final class LegacyEntityAndServerQueries {
     private LegacyEntityAndServerQueries() {}
@@ -1349,6 +1653,19 @@ public final class LegacyEntityAndServerQueries {
         return entity.isInWater() || entity.getInBlockState().is(Blocks.BUBBLE_COLUMN);
     }
 
+    public static void playNotifySound(ServerPlayer player, SoundEvent sound, SoundSource source, float volume, float pitch) {
+        player.connection.send(new ClientboundSoundPacket(
+            BuiltInRegistries.SOUND_EVENT.wrapAsHolder(sound),
+            source,
+            player.getX(),
+            player.getY(),
+            player.getZ(),
+            volume,
+            pitch,
+            player.getRandom().nextLong()
+        ));
+    }
+
     public static boolean hasPermission(CommandSourceStack source, int requiredLevel) {
         if (requiredLevel <= 0) {
             return true;
@@ -1359,6 +1676,32 @@ public final class LegacyEntityAndServerQueries {
             case 3 -> source.permissions().hasPermission(Permissions.COMMANDS_ADMIN);
             case 4 -> source.permissions().hasPermission(Permissions.COMMANDS_OWNER);
             default -> false;
+        };
+    }
+}
+"""
+
+    fun generateLegacyChatEventsSource(fqn: String): String = """package ${fqn.substringBeforeLast('.')};
+
+import java.net.URI;
+import java.util.Objects;
+import net.minecraft.network.chat.ClickEvent;
+
+/** Evaluation-preserving 26.1.2 factory for dynamic ClickEvent(ClickEvent.Action, String) construction. */
+public final class LegacyChatEvents {
+    private LegacyChatEvents() {}
+
+    public static ClickEvent clickEvent(ClickEvent.Action action, String value) {
+        Objects.requireNonNull(action, "action");
+        Objects.requireNonNull(value, "value");
+        return switch (action) {
+            case OPEN_URL -> new ClickEvent.OpenUrl(URI.create(value));
+            case OPEN_FILE -> new ClickEvent.OpenFile(value);
+            case RUN_COMMAND -> new ClickEvent.RunCommand(value);
+            case SUGGEST_COMMAND -> new ClickEvent.SuggestCommand(value);
+            case CHANGE_PAGE -> new ClickEvent.ChangePage(Integer.parseInt(value));
+            case COPY_TO_CLIPBOARD -> new ClickEvent.CopyToClipboard(value);
+            default -> throw new IllegalArgumentException("Unsupported 1.21.1 ClickEvent.Action for string value: " + action);
         };
     }
 }

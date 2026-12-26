@@ -739,15 +739,29 @@ internal class Fabric2612AstResolver(
                 resolveTypeFqn(t)?.let { return it }
             }
             is MethodCallExpr -> {
-                val scopeOpt = expr.scope
-                val ownerFqn = if (scopeOpt.isPresent) {
-                    resolveExprType(scopeOpt.get())
-                } else {
-                    val td = findEnclosingType(expr) ?: return null
-                    resolveMixinTargets(td).firstOrNull() ?: typeDeclFqn(td)
+                if (expr.nameAsString in setOf("requireNonNull", "requireNonNullElse", "requireNonNullElseGet") &&
+                    expr.arguments.isNotEmpty() &&
+                    expr.scope.map { it.toString().substringAfterLast('.') == "Objects" }.orElse(false)
+                ) {
+                    resolveExprType(expr.getArgument(0))?.let { return it }
                 }
-                if (ownerFqn != null) {
-                    lookupMethodReturnType(ownerFqn, expr.nameAsString, expr.arguments.size)?.let { return it }
+                val scopeOpt = expr.scope
+                if (scopeOpt.isPresent) {
+                    val scopeExpr = scopeOpt.get()
+                    if (scopeExpr is ThisExpr) {
+                        val td = findEnclosingType(expr)
+                        if (td != null) {
+                            lookupMethodReturnType(typeDeclFqn(td), expr.nameAsString, expr.arguments.size)?.let { return it }
+                        }
+                    }
+                    val ownerFqn = resolveExprType(scopeExpr)
+                    if (ownerFqn != null) {
+                        lookupMethodReturnType(ownerFqn, expr.nameAsString, expr.arguments.size)?.let { return it }
+                    }
+                } else {
+                    for (enc in enclosingClassChain(expr)) {
+                        lookupMethodReturnType(enc, expr.nameAsString, expr.arguments.size)?.let { return it }
+                    }
                 }
             }
         }
@@ -1109,13 +1123,23 @@ internal class Fabric2612AstResolver(
                             parentCall.nameAsString == "requires" &&
                             parentCall.arguments.size == 1 &&
                             parentCall.getArgument(0) === cur &&
-                            paramIdx == 0
+                            paramIdx == 0 &&
+                            isBrigadierCommandBuilderChain(parentCall.scope.orElse(null))
                         ) {
                             return if ("net.minecraft.util.Identifier" in knownTypeFqns) {
                                 "net.minecraft.server.command.ServerCommandSource"
                             } else {
                                 "net.minecraft.commands.CommandSourceStack"
                             }
+                        }
+                        if (parentCall != null &&
+                            parentCall.nameAsString == "executes" &&
+                            parentCall.arguments.size == 1 &&
+                            parentCall.getArgument(0) === cur &&
+                            paramIdx == 0 &&
+                            isBrigadierCommandBuilderChain(parentCall.scope.orElse(null))
+                        ) {
+                            return "com.mojang.brigadier.context.CommandContext"
                         }
                         if (parentCall != null &&
                             parentCall.nameAsString in setOf("filter", "anyMatch", "allMatch", "noneMatch", "map", "flatMap", "forEach") &&
@@ -1259,10 +1283,61 @@ internal class Fabric2612AstResolver(
                 3 -> "java.util.List"
                 else -> null
             }
+            "net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents" -> when (eventField) {
+                "JOIN" -> when (paramIdx) {
+                    0 -> if (isYarn) "net.minecraft.client.network.ClientPlayNetworkHandler" else "net.minecraft.client.multiplayer.ClientPacketListener"
+                    1 -> "net.fabricmc.fabric.api.networking.v1.PacketSender"
+                    2 -> if (isYarn) "net.minecraft.client.MinecraftClient" else "net.minecraft.client.Minecraft"
+                    else -> null
+                }
+                "INIT", "DISCONNECT" -> when (paramIdx) {
+                    0 -> if (isYarn) "net.minecraft.client.network.ClientPlayNetworkHandler" else "net.minecraft.client.multiplayer.ClientPacketListener"
+                    1 -> if (isYarn) "net.minecraft.client.MinecraftClient" else "net.minecraft.client.Minecraft"
+                    else -> null
+                }
+                else -> null
+            }
+            "net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents" -> when (eventField) {
+                "JOIN" -> when (paramIdx) {
+                    0 -> if (isYarn) "net.minecraft.server.network.ServerPlayNetworkHandler" else "net.minecraft.server.network.ServerGamePacketListenerImpl"
+                    1 -> "net.fabricmc.fabric.api.networking.v1.PacketSender"
+                    2 -> "net.minecraft.server.MinecraftServer"
+                    else -> null
+                }
+                "INIT", "DISCONNECT" -> when (paramIdx) {
+                    0 -> if (isYarn) "net.minecraft.server.network.ServerPlayNetworkHandler" else "net.minecraft.server.network.ServerGamePacketListenerImpl"
+                    1 -> "net.minecraft.server.MinecraftServer"
+                    else -> null
+                }
+                else -> null
+            }
             "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents" ->
                 if (paramIdx == 0) "net.minecraft.server.MinecraftServer" else null
             else -> null
         }
+    }
+
+    private fun isBrigadierCommandBuilderChain(expr: Expression?): Boolean {
+        var cur: Expression? = expr
+        while (cur is MethodCallExpr) {
+            if (cur.nameAsString in setOf("literal", "argument")) {
+                val scopeFqn = cur.scope.map { resolveStaticTypeExpr(it)?.replace('$', '.') }.orElse(null)
+                if (scopeFqn in setOf("net.minecraft.server.command.CommandManager", "net.minecraft.commands.Commands")) {
+                    return true
+                }
+            }
+            if (cur.nameAsString in setOf("requires", "then", "executes", "redirect", "fork", "forward", "suggests")) {
+                cur = cur.scope.orElse(null)
+            } else {
+                break
+            }
+        }
+        val baseFqn = cur?.let { resolveExprType(it)?.replace('$', '.') }
+        return baseFqn in setOf(
+            "com.mojang.brigadier.builder.ArgumentBuilder",
+            "com.mojang.brigadier.builder.LiteralArgumentBuilder",
+            "com.mojang.brigadier.builder.RequiredArgumentBuilder",
+        )
     }
 
     private fun isTagStreamChain(expr: Expression?): Boolean {
@@ -1369,6 +1444,7 @@ internal class Fabric2612AstResolver(
             "net.minecraft.registry.SimpleRegistry" to setOf("net.minecraft.registry.Registry"),
             "net.minecraft.registry.SimpleDefaultedRegistry" to setOf("net.minecraft.registry.DefaultedRegistry", "net.minecraft.registry.SimpleRegistry"),
             "net.minecraft.registry.Registry" to setOf("net.minecraft.util.collection.IndexedIterable"),
+            "net.minecraft.registry.DynamicRegistryManager" to setOf("net.minecraft.registry.RegistryWrapper.WrapperLookup"),
             "net.minecraft.block.Block" to setOf("net.minecraft.block.AbstractBlock"),
         )
 
@@ -1408,6 +1484,7 @@ internal class Fabric2612AstResolver(
             ("net.minecraft.entity.Entity" to "getEntityWorld") to "net.minecraft.world.World",
             ("net.minecraft.entity.LivingEntity" to "getMainHandStack") to "net.minecraft.item.ItemStack",
             ("net.minecraft.entity.LivingEntity" to "getOffHandStack") to "net.minecraft.item.ItemStack",
+            ("net.minecraft.entity.Entity" to "getRegistryManager") to "net.minecraft.registry.DynamicRegistryManager",
             ("net.minecraft.client.gui.DrawContext" to "getMatrices") to "net.minecraft.client.util.math.MatrixStack",
             ("net.minecraft.world.World" to "getGameRules") to "net.minecraft.world.GameRules",
             ("net.minecraft.world.World" to "getLevelProperties") to "net.minecraft.world.WorldProperties",
@@ -1435,6 +1512,9 @@ internal class Fabric2612AstResolver(
             ("net.minecraft.item.ItemGroup.Builder" to "noRenderedName") to "net.minecraft.item.ItemGroup.Builder",
             ("net.minecraft.item.ItemGroup.Builder" to "special") to "net.minecraft.item.ItemGroup.Builder",
             ("net.minecraft.item.ItemGroup.Builder" to "texture") to "net.minecraft.item.ItemGroup.Builder",
+            ("com.mojang.brigadier.context.CommandContext" to "getSource") to "net.minecraft.server.command.ServerCommandSource",
+            ("net.minecraft.server.command.ServerCommandSource" to "getPlayer") to "net.minecraft.server.network.ServerPlayerEntity",
+            ("net.minecraft.server.command.ServerCommandSource" to "getPlayerOrThrow") to "net.minecraft.server.network.ServerPlayerEntity",
         )
 
         val OFFICIAL_HIERARCHY: Map<String, Set<String>> = mapOf(
@@ -1447,6 +1527,7 @@ internal class Fabric2612AstResolver(
             "net.minecraft.server.level.ServerLevel" to setOf("net.minecraft.world.level.Level"),
             "net.minecraft.world.level.Level" to setOf("net.minecraft.world.level.LevelHeightAccessor"),
             "net.minecraft.world.level.block.Block" to setOf("net.minecraft.world.level.block.state.BlockBehaviour"),
+            "net.minecraft.world.level.block.NetherPortalBlock" to setOf("net.minecraft.world.level.block.Block"),
             "net.minecraft.network.RegistryFriendlyByteBuf" to setOf("net.minecraft.network.FriendlyByteBuf"),
             "net.minecraft.world.level.chunk.LevelChunk" to setOf("net.minecraft.world.level.chunk.ChunkAccess"),
             "net.minecraft.world.level.storage.PrimaryLevelData" to setOf("net.minecraft.world.level.storage.WorldData"),
@@ -1483,6 +1564,7 @@ internal class Fabric2612AstResolver(
             ("net.minecraft.client.Minecraft" to "player") to "net.minecraft.client.player.LocalPlayer",
             ("net.minecraft.client.Minecraft" to "level") to "net.minecraft.client.multiplayer.ClientLevel",
             ("net.minecraft.client.Minecraft" to "gui") to "net.minecraft.client.gui.Gui",
+            ("net.minecraft.client.Minecraft" to "gameMode") to "net.minecraft.client.multiplayer.MultiPlayerGameMode",
             ("net.minecraft.client.Minecraft" to "font") to "net.minecraft.client.gui.Font",
             ("net.minecraft.client.Minecraft" to "ON_OSX") to "boolean",
             ("net.minecraft.client.gui.screens.Screen" to "minecraft") to "net.minecraft.client.Minecraft",
@@ -1564,6 +1646,11 @@ internal class Fabric2612AstResolver(
             ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "sound") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
             ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "strength") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
             ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "pushReaction") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
+            ("com.mojang.brigadier.context.CommandContext" to "getSource") to "net.minecraft.commands.CommandSourceStack",
+            ("net.minecraft.commands.CommandSourceStack" to "getPlayer") to "net.minecraft.server.level.ServerPlayer",
+            ("net.minecraft.commands.CommandSourceStack" to "getPlayerOrThrow") to "net.minecraft.server.level.ServerPlayer",
+            ("net.minecraft.nbt.CompoundTag" to "getCompound") to "net.minecraft.nbt.CompoundTag",
+            ("net.minecraft.nbt.CompoundTag" to "getCompoundOrEmpty") to "net.minecraft.nbt.CompoundTag",
         )
     }
 }

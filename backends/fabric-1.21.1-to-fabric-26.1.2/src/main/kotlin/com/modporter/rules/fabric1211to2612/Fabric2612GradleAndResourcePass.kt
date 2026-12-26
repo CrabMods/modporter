@@ -155,6 +155,17 @@ internal class Fabric2612GradleAndResourcePass(
                 if (write) wrapperProps.writeText(updated)
             }
         }
+        val gradlewFile = root.resolve("gradlew")
+        if (write && gradlewFile.isRegularFile()) {
+            runCatching {
+                val perms = Files.getPosixFilePermissions(gradlewFile).toMutableSet()
+                if (perms.add(java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE)) {
+                    perms.add(java.nio.file.attribute.PosixFilePermission.GROUP_EXECUTE)
+                    perms.add(java.nio.file.attribute.PosixFilePermission.OTHERS_EXECUTE)
+                    Files.setPosixFilePermissions(gradlewFile, perms)
+                }
+            }
+        }
 
         // 3. gradle.properties (remove yarn_mappings, update versions from target SDK lock + dynamic build.gradle[.kts] property map)
         val buildFile = root.resolve("build.gradle").takeIf { it.isRegularFile() }
@@ -182,7 +193,23 @@ internal class Fabric2612GradleAndResourcePass(
             val nl = if (orig.contains("\r\n")) "\r\n" else "\n"
             val outLines = mutableListOf<String>()
             var changed = false
-            for ((idx, line) in orig.split(Regex("""\r?\n""")).withIndex()) {
+            val fabricApiModuleRenames = listOf(
+                "fabric-key-binding-api-v1" to "fabric-key-mapping-api-v1",
+                "fabric-item-group-api-v1" to "fabric-creativetab-api-v1",
+                "fabric-resource-loader-v0" to "fabric-resource-loader-v1",
+            )
+            for ((idx, rawLine) in orig.split(Regex("""\r?\n""")).withIndex()) {
+                var line = rawLine
+                if (!line.trimStart().startsWith("#")) {
+                    for ((oldMod, newMod) in fabricApiModuleRenames) {
+                        if (line.contains(oldMod)) {
+                            line = line.replace(oldMod, newMod)
+                            changes.add(Change(propsFile, idx + 1, "Rename Fabric API 26.1.2 module '$oldMod' -> '$newMod'", oldMod, newMod, Confidence.HIGH, "fabric.h2.gradle-properties"))
+                            accepted.add("fabric.h2.gradle-properties")
+                            changed = true
+                        }
+                    }
+                }
                 val m = Regex("""^(\s*)([A-Za-z0-9_.-]+)(\s*=\s*)(.+?)\s*$""").matchEntire(line)
                 if (m == null) {
                     outLines.add(line)
@@ -199,17 +226,24 @@ internal class Fabric2612GradleAndResourcePass(
                     continue
                 }
                 if (key == "org.gradle.java.home") {
-                    changes.add(Change(propsFile, idx + 1, "Remove hardcoded local org.gradle.java.home property so Java 25 build environment is respected", line, "(removed)", Confidence.HIGH, "fabric.h2.java-release"))
-                    accepted.add("fabric.h2.java-release")
-                    changed = true
-                    continue
+                    val trimmed = oldVal.trim()
+                    val isMachineLocalAbs = Regex("""^(?:[A-Za-z]:[/\\]|/)""").containsMatchIn(trimmed)
+                    val mentionsJava25 = Regex("""(?i)(?:jdk|java)[-_./\s]?25\b|\b25(?:\.\d+)+""").containsMatchIn(trimmed)
+                    if (isMachineLocalAbs && !mentionsJava25) {
+                        changes.add(Change(propsFile, idx + 1, "Remove machine-local non-Java-25 org.gradle.java.home property so Java 25 build environment is respected", line, "(removed)", Confidence.HIGH, "fabric.h2.java-release"))
+                        accepted.add("fabric.h2.java-release")
+                        changed = true
+                        continue
+                    }
                 }
                 val newVal: String? = when (key) {
                     "minecraft_version" -> "26.1.2"
-                    "loom_version" -> TARGET_LOOM_VERSION
-                    "java_version" -> if (oldVal in setOf("8", "16", "17", "21")) TARGET_JAVA.toString() else null
-                    "game_version_range", "minecraft_version_range" ->
+                    "loom_version", "fabric_loom_version" -> TARGET_LOOM_VERSION
+                    "java_version", "java_toolchain_version" -> if (oldVal in setOf("8", "16", "17", "21")) TARGET_JAVA.toString() else null
+                    "game_version_range", "minecraft_version_range", "minecraft_dependency" ->
                         if (Regex("""^(?:~|\^|>=|=)?1\.21(?:\.1|\.x)?(?:\s*<=?\s*1\.21(?:\.\d+)?)?$""").matches(oldVal.trim())) ">=26.1.2" else null
+                    "fabric_loader_version" -> sdk.targetModsById["fabricloader"]?.version
+                    "fabric_api_version" -> sdk.targetModsById["fabric-api"]?.version
                     else -> {
                         val modId = dynamicDepModByProp[key]
                         if (modId != null) {
@@ -243,7 +277,7 @@ internal class Fabric2612GradleAndResourcePass(
         if (settingsFile != null) {
             val origSettings = settingsFile.readText()
             var updatedSettings = origSettings
-            val settingsLoomWithVer = Regex("""id\s*\(?\s*(['"])(?:net\.fabricmc\.fabric-loom-remap|fabric-loom)\1\s*\)?(?:\s+version\s+(['"])[^'"]+\2|\.version\(\s*(['"])[^'"]+\3\s*\))""")
+            val settingsLoomWithVer = Regex("""(?m)id\s*\(?\s*(['"])(?:net\.fabricmc\.fabric-loom-remap|fabric-loom)\1\s*\)?(?:\s+version\s+(?:(['"])[^'"]+\2|[A-Za-z_][A-Za-z0-9_]*(?=\s*(?://.*)?$))|\.version\(\s*(['"])[^'"]+\3\s*\))""")
             val settingsLoomIdOnly = Regex("""(id\s*\(?\s*['"])(?:net\.fabricmc\.fabric-loom-remap|fabric-loom)(['"]\s*\)?)""")
             if (settingsLoomWithVer.containsMatchIn(updatedSettings)) {
                 val before = settingsLoomWithVer.find(updatedSettings)!!.value

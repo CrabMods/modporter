@@ -77,6 +77,12 @@ internal class Fabric2612VanillaAndFabricApiPass(
         "fabric.h2.model-mixin-moves",
         "fabric.h2.tooltip-lvt-capture",
         "fabric.h2.entity-value-io-mixin",
+        "fabric.h2.server-player-respawn-mixin",
+        "fabric.h2.base-command-block-mixin",
+        "fabric.h2.player-list-name-and-id-mixin",
+        "fabric.h2.distance-manager-ticket-mixin",
+        "fabric.h2.block-entity-inside",
+        "fabric.h2.removed-minecraft-server-pvp-mixin",
     ) + Fabric2612WorldAndItemRules.RULE_IDS + Fabric2612ClientUiAndModelRules.RULE_IDS
 
     private val removedRenderSystemCalls = setOf(
@@ -135,6 +141,7 @@ internal class Fabric2612VanillaAndFabricApiPass(
         var needSavedData = false
         var needLegacyEntityQueries = false
         var needLegacyEntityValueIo = false
+        var needLegacyChatEvents = false
         val clientRuleState = Fabric2612ClientUiAndModelRules.ClientRuleState()
         val compatPkg = "$basePkg.modporter_compat"
         val tintFqn = "$compatPkg.GuiTintState"
@@ -146,6 +153,7 @@ internal class Fabric2612VanillaAndFabricApiPass(
         val keyCategoriesFqn = "$compatPkg.LegacyKeyCategories"
         val legacyEntityQueriesFqn = "$compatPkg.LegacyEntityAndServerQueries"
         val legacyEntityValueIoFqn = "$compatPkg.LegacyEntityValueIo"
+        val legacyChatEventsFqn = "$compatPkg.LegacyChatEvents"
         val validModId = info.modId?.takeIf { it.matches(Regex("[a-z0-9_.-]+")) }
 
         val knownOfficialTypes = setOf(
@@ -248,6 +256,22 @@ internal class Fabric2612VanillaAndFabricApiPass(
             "net.minecraft.world.level.storage.SavedDataStorage",
             "net.minecraft.world.level.storage.ValueInput",
             "net.minecraft.world.level.storage.ValueOutput",
+            "net.minecraft.network.chat.ClickEvent",
+            "net.minecraft.network.chat.ClickEvent.Action",
+            "net.minecraft.network.chat.HoverEvent",
+            "net.minecraft.network.chat.HoverEvent.Action",
+            "net.minecraft.client.multiplayer.MultiPlayerGameMode",
+            "net.minecraft.world.entity.npc.VillagerData",
+            "net.minecraft.world.entity.npc.VillagerProfession",
+            "net.minecraft.world.entity.npc.villager.VillagerData",
+            "net.minecraft.world.entity.npc.villager.VillagerProfession",
+            "net.minecraft.world.level.storage.loot.predicates.LootItemCondition",
+            "net.minecraft.world.level.storage.loot.predicates.LootItemConditionType",
+            "net.minecraft.world.level.BaseCommandBlock",
+            "net.minecraft.world.level.BaseCommandBlock.CloseableCommandBlockSource",
+            "net.minecraft.server.level.DistanceManager",
+            "net.minecraft.world.level.TicketStorage",
+            "net.minecraft.server.players.NameAndId",
             "net.minecraft.util.datafix.DataFixTypes",
             "net.minecraft.server.level.Ticket",
             "net.minecraft.network.FriendlyByteBuf",
@@ -273,6 +297,7 @@ internal class Fabric2612VanillaAndFabricApiPass(
             "net.minecraft.advancements.critereon.ItemPredicate.Builder",
             "net.minecraft.world.level.block.state.BlockBehaviour",
             "net.minecraft.world.level.block.Blocks",
+            "net.minecraft.world.entity.InsideBlockEffectApplier",
             "net.minecraft.client.renderer.RenderType",
             "net.minecraft.client.renderer.rendertype.RenderType",
             "net.minecraft.client.renderer.item.ItemProperties",
@@ -404,6 +429,7 @@ internal class Fabric2612VanillaAndFabricApiPass(
                 compatPkg, { needSavedData = true },
                 info.resourceRoots,
                 legacyEntityQueriesFqn, { needLegacyEntityQueries = true },
+                legacyChatEventsFqn, { needLegacyChatEvents = true },
             )
             Fabric2612ClientUiAndModelRules.applyFileRules(
                 file, cu, r, parser, drawCompatFqn, itemVisualsFqn, clientRuleState, hitRules, refusals, ::ensureImport,
@@ -1280,6 +1306,179 @@ internal class Fabric2612VanillaAndFabricApiPass(
                             hitRules.add("fabric.h2.entity-value-io-mixin")
                         }
                     }
+                    // Also rewrite @At(target = ...) descriptors for Entity saveWithoutId/addAdditionalSaveData/load/readAdditionalSaveData
+                    val entityIoAtRewrites = mapOf(
+                        "Lnet/minecraft/world/entity/Entity;addAdditionalSaveData(Lnet/minecraft/nbt/CompoundTag;)V" to
+                            "Lnet/minecraft/world/entity/Entity;addAdditionalSaveData(Lnet/minecraft/world/level/storage/ValueOutput;)V",
+                        "Lnet/minecraft/world/entity/Entity;readAdditionalSaveData(Lnet/minecraft/nbt/CompoundTag;)V" to
+                            "Lnet/minecraft/world/entity/Entity;readAdditionalSaveData(Lnet/minecraft/world/level/storage/ValueInput;)V",
+                        "Lnet/minecraft/world/entity/Entity;saveWithoutId(Lnet/minecraft/nbt/CompoundTag;)Lnet/minecraft/nbt/CompoundTag;" to
+                            "Lnet/minecraft/world/entity/Entity;saveWithoutId(Lnet/minecraft/world/level/storage/ValueOutput;)V",
+                        "Lnet/minecraft/world/entity/Entity;load(Lnet/minecraft/nbt/CompoundTag;)V" to
+                            "Lnet/minecraft/world/entity/Entity;load(Lnet/minecraft/world/level/storage/ValueInput;)V",
+                    )
+                    for (ann in td.findAll(AnnotationExpr::class.java)) {
+                        for (lit in ann.findAll(StringLiteralExpr::class.java)) {
+                            val mappedTarget = entityIoAtRewrites[lit.value]
+                            if (mappedTarget != null) {
+                                lit.setString(mappedTarget)
+                                hitRules.add("fabric.h2.entity-value-io-mixin")
+                            }
+                        }
+                    }
+                }
+                // 13d. Explicit fail-closed guards for removed MC 1.21.1 ServerPlayer respawn fields/methods
+                //      and PlayerList.loadPlayerData(ServerPlayer -> NameAndId) in MC 26.1.2 bytecode.
+                if ("net.minecraft.server.level.ServerPlayer" in targets) {
+                    val removedRespawnFields = setOf("respawnDimension", "respawnPosition", "respawnAngle", "respawnForced")
+                    val removedRespawnMethods = setOf("getRespawnDimension", "getRespawnPosition", "getRespawnAngle", "isRespawnForced")
+                    for (fd in td.members.filterIsInstance<FieldDeclaration>()) {
+                        if (fd.annotations.none { it.nameAsString.substringAfterLast('.') == "Shadow" }) continue
+                        for (v in fd.variables) {
+                            if (v.nameAsString in removedRespawnFields) {
+                                refusals.add(
+                                    RuleRefusal(
+                                        "fabric.h2.server-player-respawn-mixin",
+                                        file,
+                                        v.begin.map { it.line }.orElse(1),
+                                        "[MISSING_TARGET_SDK] ServerPlayer field '${v.nameAsString}' was removed in 26.1.2 (replaced by ServerPlayer.RespawnConfig respawnConfig); cannot losslessly migrate mixin.",
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                        for (ann in md.annotations) {
+                            if (ann.nameAsString.substringAfterLast('.') !in setOf("Inject", "Redirect", "ModifyReturnValue", "Overwrite", "Invoker")) continue
+                            val lits = (ann as? NormalAnnotationExpr)?.pairs?.filter { it.nameAsString == "method" }
+                                ?.flatMap { it.value.findAll(StringLiteralExpr::class.java) }.orEmpty()
+                            for (lit in lits) {
+                                val mName = lit.value.substringBefore('(')
+                                if (mName in removedRespawnMethods) {
+                                    refusals.add(
+                                        RuleRefusal(
+                                            "fabric.h2.server-player-respawn-mixin",
+                                            file,
+                                            md.begin.map { it.line }.orElse(1),
+                                            "[MISSING_TARGET_SDK] ServerPlayer method '$mName' was removed in 26.1.2 (replaced by getRespawnConfig()); cannot losslessly migrate mixin.",
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                if ("net.minecraft.server.players.PlayerList" in targets) {
+                    val nameAndIdFqn = "net.minecraft.server.players.NameAndId"
+                    for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                        // @Shadow isOp/op/deop(GameProfile) -> NameAndId (verified via MC 26.1.2 PlayerList bytecode)
+                        if (md.annotations.any { it.nameAsString.substringAfterLast('.') == "Shadow" } &&
+                            md.nameAsString in setOf("isOp", "op", "deop") &&
+                            md.parameters.size == 1 &&
+                            r.resolveTypeFqn(md.parameters[0].type)?.replace('$', '.') == "com.mojang.authlib.GameProfile"
+                        ) {
+                            val nidRef = if (r.isSimpleNameSafeAt(md, "NameAndId", nameAndIdFqn, willImportTarget = true, allowVarCollision = true)) {
+                                ensureImport(cu, nameAndIdFqn)
+                                "NameAndId"
+                            } else {
+                                nameAndIdFqn
+                            }
+                            md.parameters[0].setType(parseType(nidRef))
+                            hitRules.add("fabric.h2.player-list-name-and-id-mixin")
+                            continue
+                        }
+                        // @Inject canPlayerLogin(SocketAddress, GameProfile -> NameAndId, CallbackInfoReturnable<Component>)
+                        val injectAnn = md.annotations.firstOrNull { it.nameAsString.substringAfterLast('.') == "Inject" } as? NormalAnnotationExpr
+                        val targetsCanLogin = injectAnn?.pairs?.any { p ->
+                            p.nameAsString == "method" && p.value.findAll(StringLiteralExpr::class.java).any { lit ->
+                                lit.value == "canPlayerLogin" || lit.value.startsWith("canPlayerLogin(")
+                            }
+                        } == true
+                        if (targetsCanLogin && md.parameters.size == 3 &&
+                            r.resolveTypeFqn(md.parameters[1].type)?.replace('$', '.') == "com.mojang.authlib.GameProfile"
+                        ) {
+                            val gpParam = md.parameters[1]
+                            val gpName = gpParam.nameAsString
+                            val body = md.body.orElse(null)
+                            if (body != null) {
+                                // Unwrap any new NameAndId(gpName) created earlier in WorldAndItemRules for this.isOp(gpName)
+                                for (oce in body.findAll(ObjectCreationExpr::class.java).toList()) {
+                                    if (oce.typeAsString.substringAfterLast('.') == "NameAndId" &&
+                                        oce.arguments.size == 1 &&
+                                        oce.getArgument(0).let { it is NameExpr && it.nameAsString == gpName }
+                                    ) {
+                                        oce.replace(NameExpr(gpName))
+                                    }
+                                }
+                                val gpRefs = body.findAll(NameExpr::class.java).filter { it.nameAsString == gpName }
+                                val allSupported = gpRefs.all { ne ->
+                                    val parent = ne.parentNode.orElse(null)
+                                    when {
+                                        parent is MethodCallExpr && parent.scope.orElse(null) === ne ->
+                                            parent.arguments.isEmpty() && parent.nameAsString in setOf("id", "getId", "name", "getName", "equals", "hashCode", "toString")
+                                        parent is MethodCallExpr && parent.arguments.size == 1 && parent.getArgument(0) === ne ->
+                                            parent.nameAsString in setOf("isOp", "op", "deop")
+                                        else -> false
+                                    }
+                                }
+                                if (!allSupported) {
+                                    refusals.add(
+                                        RuleRefusal(
+                                            "fabric.h2.player-list-name-and-id-mixin",
+                                            file,
+                                            md.begin.map { it.line }.orElse(1),
+                                            "[NON_LOSSLESS_FEATURE] PlayerList.canPlayerLogin changed parameter from GameProfile to NameAndId in 26.1.2; handler '${md.nameAsString}' accesses unsupported GameProfile members or escapes '$gpName'.",
+                                        )
+                                    )
+                                } else {
+                                    for (ne in gpRefs) {
+                                        val parent = ne.parentNode.orElse(null) as? MethodCallExpr ?: continue
+                                        if (parent.scope.orElse(null) === ne && parent.arguments.isEmpty()) {
+                                            if (parent.nameAsString == "getId") parent.setName("id")
+                                            else if (parent.nameAsString == "getName") parent.setName("name")
+                                        }
+                                    }
+                                    val nidRef = if (r.isSimpleNameSafeAt(md, "NameAndId", nameAndIdFqn, willImportTarget = true, allowVarCollision = true)) {
+                                        ensureImport(cu, nameAndIdFqn)
+                                        "NameAndId"
+                                    } else {
+                                        nameAndIdFqn
+                                    }
+                                    gpParam.setType(parseType(nidRef))
+                                    injectAnn?.pairs?.filter { it.nameAsString == "method" }?.flatMap { it.value.findAll(StringLiteralExpr::class.java) }?.forEach { lit ->
+                                        if (lit.value.contains("Lcom/mojang/authlib/GameProfile;")) {
+                                            lit.setString(lit.value.replace("Lcom/mojang/authlib/GameProfile;", "Lnet/minecraft/server/players/NameAndId;"))
+                                        }
+                                    }
+                                    hitRules.add("fabric.h2.player-list-name-and-id-mixin")
+                                }
+                            }
+                            continue
+                        }
+                        val targetsLoadPlayerData = md.annotations.any { ann ->
+                            ann.nameAsString.substringAfterLast('.') in setOf("Inject", "ModifyReturnValue", "Redirect", "ModifyVariable") &&
+                                (ann as? NormalAnnotationExpr)?.pairs?.any { p ->
+                                    p.nameAsString == "method" && p.value.findAll(StringLiteralExpr::class.java).any { lit ->
+                                        lit.value == "loadPlayerData" || lit.value.startsWith("loadPlayerData(") ||
+                                            lit.value == "load" || lit.value.startsWith("load(")
+                                    }
+                                } == true
+                        }
+                        if (!targetsLoadPlayerData) continue
+                        val hasServerPlayerParam = md.parameters.any { p ->
+                            r.resolveTypeFqn(p.type)?.replace('$', '.') == "net.minecraft.server.level.ServerPlayer"
+                        }
+                        if (hasServerPlayerParam) {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h2.server-player-respawn-mixin",
+                                    file,
+                                    md.begin.map { it.line }.orElse(1),
+                                    "[NON_LOSSLESS_FEATURE] PlayerList.loadPlayerData(ServerPlayer) changed to loadPlayerData(NameAndId) in 26.1.2; ServerPlayer instance is no longer available in this hook.",
+                                )
+                            )
+                        }
+                    }
                 }
                 // 14. @Mixin(mezz.jei.fabric.platform.RenderHelper.class) TooltipPositioner -> ClientTooltipPositioner
                 if ("mezz.jei.fabric.platform.RenderHelper" in targets) {
@@ -1315,6 +1514,15 @@ internal class Fabric2612VanillaAndFabricApiPass(
                             }
                         }
                     }
+                }
+            }
+            // Any remaining Window.getWindow() (raw GLFW handle, e.g. GLFW.glfwGetKey(client.getWindow().getWindow(), ...)) -> Window.handle()
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString == "getWindow" && mc.arguments.isEmpty() &&
+                    mc.scope.map { r.resolveExprType(it)?.replace('$', '.') == "com.mojang.blaze3d.platform.Window" }.orElse(false)
+                ) {
+                    mc.setName("handle")
+                    hitRules.add("fabric.h2.input-constants")
                 }
             }
             for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
@@ -1530,6 +1738,310 @@ internal class Fabric2612VanillaAndFabricApiPass(
                         }
                     }
                 }
+
+                // 17e. MC 26.1.2 BaseCommandBlock.sendSystemMessage moved to BaseCommandBlock.CloseableCommandBlockSource
+                //      (verified via MC 26.1.2 BaseCommandBlock$CloseableCommandBlockSource bytecode).
+                if (mixinTargets == setOf("net.minecraft.world.level.BaseCommandBlock")) {
+                    val injectorAnns = setOf("Inject", "Redirect", "ModifyArg", "ModifyArgs", "ModifyVariable", "ModifyConstant")
+                    val methodInjectors = td.members.filterIsInstance<MethodDeclaration>().flatMap { md ->
+                        md.annotations.filter { it.nameAsString.substringAfterLast('.') in injectorAnns }
+                    }
+                    val hasShadowOrAccessor = td.members.any { m ->
+                        m.annotations.any { it.nameAsString.substringAfterLast('.') in setOf("Shadow", "Accessor", "Invoker", "Overwrite") }
+                    }
+                    var hasSendSystemMessage = false
+                    var hasOtherTarget = false
+                    for (ann in methodInjectors) {
+                        val methodLits = when (ann) {
+                            is NormalAnnotationExpr -> ann.pairs.filter { it.nameAsString == "method" }
+                                .flatMap { it.value.findAll(StringLiteralExpr::class.java) }
+                            else -> emptyList()
+                        }
+                        if (methodLits.isEmpty()) {
+                            hasOtherTarget = true
+                        } else {
+                            for (lit in methodLits) {
+                                if (lit.value == "sendSystemMessage" || lit.value.startsWith("sendSystemMessage(")) {
+                                    hasSendSystemMessage = true
+                                } else {
+                                    hasOtherTarget = true
+                                }
+                            }
+                        }
+                    }
+                    if (hasSendSystemMessage) {
+                        if (hasOtherTarget || hasShadowOrAccessor) {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h2.base-command-block-mixin",
+                                    file,
+                                    td.begin.map { it.line }.orElse(1),
+                                    "[NON_LOSSLESS_FEATURE] @Mixin(BaseCommandBlock.class) mixes sendSystemMessage (moved to BaseCommandBlock.CloseableCommandBlockSource in 26.1.2) alongside other BaseCommandBlock members; cannot split across two targets automatically.",
+                                )
+                            )
+                        } else {
+                            val mixinAnn = td.annotations.firstOrNull { it.nameAsString.substringAfterLast('.') == "Mixin" }
+                            if (mixinAnn != null) {
+                                mixinAnn.replace(parseAnn("""@Mixin(targets = "net.minecraft.world.level.BaseCommandBlock${'$'}CloseableCommandBlockSource")"""))
+                            }
+                            val stillUsesBcb = cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "BaseCommandBlock" } ||
+                                cu.findAll(NameExpr::class.java).any { it.nameAsString == "BaseCommandBlock" }
+                            if (!stillUsesBcb) {
+                                cu.imports.removeIf { !it.isStatic && it.nameAsString == "net.minecraft.world.level.BaseCommandBlock" }
+                            }
+                            hitRules.add("fabric.h2.base-command-block-mixin")
+                        }
+                    }
+                }
+
+                // 17f. MC 26.1.2 DistanceManager.addTicket/removeTicket(long, Ticket) moved to TicketStorage
+                //      and changed return type void -> boolean (verified via MC 26.1.2 TicketStorage bytecode).
+                if (mixinTargets == setOf("net.minecraft.server.level.DistanceManager")) {
+                    val injectorAnns = setOf("Inject", "Redirect", "ModifyArg", "ModifyArgs", "ModifyVariable", "ModifyConstant")
+                    val methodInjectors = td.members.filterIsInstance<MethodDeclaration>().flatMap { md ->
+                        md.annotations.filter { it.nameAsString.substringAfterLast('.') in injectorAnns }.map { md to it }
+                    }
+                    val hasShadowOrAccessor = td.members.any { m ->
+                        m.annotations.any { it.nameAsString.substringAfterLast('.') in setOf("Shadow", "Accessor", "Invoker", "Overwrite") }
+                    }
+                    val ticketInjects = mutableListOf<Pair<MethodDeclaration, NormalAnnotationExpr>>()
+                    var hasOtherTarget = false
+                    for ((md, ann) in methodInjectors) {
+                        val isInject = ann.nameAsString.substringAfterLast('.') == "Inject" && ann is NormalAnnotationExpr
+                        val lits = (ann as? NormalAnnotationExpr)?.pairs?.filter { it.nameAsString == "method" }
+                            ?.flatMap { it.value.findAll(StringLiteralExpr::class.java) }.orEmpty()
+                        val allTicket = isInject && lits.isNotEmpty() && lits.all { lit ->
+                            lit.value == "addTicket" || lit.value == "removeTicket" ||
+                                lit.value == "addTicket(JLnet/minecraft/server/level/Ticket;)V" ||
+                                lit.value == "removeTicket(JLnet/minecraft/server/level/Ticket;)V"
+                        }
+                        if (allTicket) ticketInjects.add(md to (ann as NormalAnnotationExpr))
+                        else hasOtherTarget = true
+                    }
+                    if (ticketInjects.isNotEmpty()) {
+                        val anyCallbackUsed = ticketInjects.any { (md, _) ->
+                            val params = md.parameters
+                            if (params.size != 3) true
+                            else {
+                                val ciSimple = params[2].typeAsString.substringBefore('<').substringAfterLast('.')
+                                val ciName = params[2].nameAsString
+                                ciSimple != "CallbackInfo" ||
+                                    md.body.map { b -> b.findAll(NameExpr::class.java).any { it.nameAsString == ciName } }.orElse(true)
+                            }
+                        }
+                        if (hasOtherTarget || hasShadowOrAccessor || anyCallbackUsed) {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h2.distance-manager-ticket-mixin",
+                                    file,
+                                    td.begin.map { it.line }.orElse(1),
+                                    "[NON_LOSSLESS_FEATURE] @Mixin(DistanceManager.class) mixes addTicket/removeTicket (moved to TicketStorage returning boolean in 26.1.2) with other members or uses CallbackInfo.",
+                                )
+                            )
+                        } else {
+                            val tsFqn = "net.minecraft.world.level.TicketStorage"
+                            val mixinAnn = td.annotations.firstOrNull { it.nameAsString.substringAfterLast('.') == "Mixin" }
+                            if (mixinAnn != null) {
+                                for (ce in mixinAnn.findAll(ClassExpr::class.java).toList()) {
+                                    if (r.resolveTypeFqn(ce.type)?.replace('$', '.') == "net.minecraft.server.level.DistanceManager") {
+                                        val ref = if (r.isSimpleNameSafeAt(ce, "TicketStorage", tsFqn, willImportTarget = true, allowVarCollision = true)) {
+                                            ensureImport(cu, tsFqn)
+                                            "TicketStorage"
+                                        } else {
+                                            tsFqn
+                                        }
+                                        ce.setType(parseType(ref))
+                                    }
+                                }
+                            }
+                            val cirFqn = "org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable"
+                            for ((md, ann) in ticketInjects) {
+                                ann.pairs.filter { it.nameAsString == "method" }.flatMap { it.value.findAll(StringLiteralExpr::class.java) }.forEach { lit ->
+                                    if (lit.value == "addTicket(JLnet/minecraft/server/level/Ticket;)V") {
+                                        lit.setString("addTicket(JLnet/minecraft/server/level/Ticket;)Z")
+                                    } else if (lit.value == "removeTicket(JLnet/minecraft/server/level/Ticket;)V") {
+                                        lit.setString("removeTicket(JLnet/minecraft/server/level/Ticket;)Z")
+                                    }
+                                }
+                                val cirRef = if (r.isSimpleNameSafeAt(md, "CallbackInfoReturnable", cirFqn, willImportTarget = true, allowVarCollision = true)) {
+                                    ensureImport(cu, cirFqn)
+                                    "CallbackInfoReturnable<Boolean>"
+                                } else {
+                                    "$cirFqn<Boolean>"
+                                }
+                                md.parameters[2].setType(parseType(cirRef))
+                            }
+                            val stillUsesDm = cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "DistanceManager" } ||
+                                cu.findAll(NameExpr::class.java).any { it.nameAsString == "DistanceManager" }
+                            if (!stillUsesDm) {
+                                cu.imports.removeIf { !it.isStatic && it.nameAsString == "net.minecraft.server.level.DistanceManager" }
+                            }
+                            hitRules.add("fabric.h2.distance-manager-ticket-mixin")
+                        }
+                    }
+                }
+
+                // 17g. MC 26.1.2 BlockBehaviour.entityInside added (InsideBlockEffectApplier, boolean) parameters
+                //      (verified via MC 26.1.2 BlockBehaviour & NetherPortalBlock bytecode).
+                val blockBehaviourFqn = "net.minecraft.world.level.block.state.BlockBehaviour"
+                val applierFqn = "net.minecraft.world.entity.InsideBlockEffectApplier"
+                val oldEntityInsideDesc = "entityInside(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;)V"
+                val newEntityInsideDesc = "entityInside(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/entity/InsideBlockEffectApplier;Z)V"
+                fun isEntityInsideFourParams(params: List<com.github.javaparser.ast.body.Parameter>): Boolean =
+                    params.size >= 4 &&
+                        r.resolveTypeFqn(params[0].type)?.replace('$', '.') == "net.minecraft.world.level.block.state.BlockState" &&
+                        r.resolveTypeFqn(params[1].type)?.replace('$', '.') == "net.minecraft.world.level.Level" &&
+                        r.resolveTypeFqn(params[2].type)?.replace('$', '.') == "net.minecraft.core.BlockPos" &&
+                        r.resolveTypeFqn(params[3].type)?.replace('$', '.') == "net.minecraft.world.entity.Entity"
+                fun uniqueParamName(md: MethodDeclaration, base: String): String {
+                    val used = buildSet {
+                        md.parameters.forEach { add(it.nameAsString) }
+                        md.body.ifPresent { b ->
+                            b.findAll(com.github.javaparser.ast.expr.SimpleName::class.java).forEach { add(it.identifier) }
+                        }
+                    }
+                    if (base !in used) return base
+                    var i = 1
+                    while ("${base}_$i" in used) i++
+                    return "${base}_$i"
+                }
+                if (mixinTargets.isNotEmpty() && mixinTargets.all { r.isSubtypeOrEqual(it, setOf(blockBehaviourFqn)) }) {
+                    val injectorAnns = setOf("Inject", "Redirect", "ModifyArg", "ModifyArgs", "ModifyVariable", "ModifyConstant", "Overwrite")
+                    for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                        for (ann in md.annotations) {
+                            val annName = ann.nameAsString.substringAfterLast('.')
+                            if (annName !in injectorAnns) continue
+                            val lits = (ann as? NormalAnnotationExpr)?.pairs?.filter { it.nameAsString == "method" }
+                                ?.flatMap { it.value.findAll(StringLiteralExpr::class.java) }.orEmpty()
+                            val targetsEntityInside = (annName == "Overwrite" && md.nameAsString == "entityInside" && md.parameters.size == 4 && isEntityInsideFourParams(md.parameters)) ||
+                                lits.any { it.value == "entityInside" || it.value == oldEntityInsideDesc }
+                            if (!targetsEntityInside) continue
+                            if (annName == "Inject" && ann is NormalAnnotationExpr) {
+                                val hasLocalCapture = ann.pairs.any { p ->
+                                    p.nameAsString == "locals" && !p.value.toString().endsWith("NO_CAPTURE")
+                                }
+                                val params = md.parameters
+                                val alreadyUpdated = params.size == 7 &&
+                                    isEntityInsideFourParams(params) &&
+                                    r.resolveTypeFqn(params[4].type)?.replace('$', '.') == applierFqn &&
+                                    params[5].typeAsString == "boolean"
+                                if (alreadyUpdated) continue
+                                if (!hasLocalCapture && params.size == 5 &&
+                                    isEntityInsideFourParams(params) &&
+                                    params[4].typeAsString.substringBefore('<').substringAfterLast('.') == "CallbackInfo"
+                                ) {
+                                    val applierRef = if (r.isSimpleNameSafeAt(md, "InsideBlockEffectApplier", applierFqn, willImportTarget = true, allowVarCollision = true)) {
+                                        ensureImport(cu, applierFqn)
+                                        "InsideBlockEffectApplier"
+                                    } else {
+                                        applierFqn
+                                    }
+                                    val applierName = uniqueParamName(md, "modporter\$effectApplier")
+                                    val preciseName = uniqueParamName(md, "modporter\$isPrecise")
+                                    md.parameters.add(4, com.github.javaparser.ast.body.Parameter(parseType(applierRef), applierName))
+                                    md.parameters.add(5, com.github.javaparser.ast.body.Parameter(parseType("boolean"), preciseName))
+                                    lits.forEach { lit ->
+                                        if (lit.value == oldEntityInsideDesc) lit.setString(newEntityInsideDesc)
+                                    }
+                                    hitRules.add("fabric.h2.block-entity-inside")
+                                } else {
+                                    refusals.add(
+                                        RuleRefusal(
+                                            "fabric.h2.block-entity-inside",
+                                            file,
+                                            md.begin.map { it.line }.orElse(1),
+                                            "[NON_LOSSLESS_FEATURE] BlockBehaviour.entityInside added (InsideBlockEffectApplier, boolean) parameters in 26.1.2; @Inject '${md.nameAsString}' uses LocalCapture or non-standard parameters and cannot be rewritten losslessly.",
+                                        )
+                                    )
+                                }
+                            } else {
+                                refusals.add(
+                                    RuleRefusal(
+                                        "fabric.h2.block-entity-inside",
+                                        file,
+                                        md.begin.map { it.line }.orElse(1),
+                                        "[NON_LOSSLESS_FEATURE] BlockBehaviour.entityInside added (InsideBlockEffectApplier, boolean) parameters in 26.1.2; @$annName '${md.nameAsString}' cannot be migrated losslessly.",
+                                    )
+                                )
+                            }
+                        }
+                    }
+                } else if (mixinTargets.isEmpty() && r.hasSuperType(td, setOf(blockBehaviourFqn))) {
+                    for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                        if (md.nameAsString == "entityInside" && md.type.isVoidType &&
+                            md.parameters.size == 4 && isEntityInsideFourParams(md.parameters)
+                        ) {
+                            val applierRef = if (r.isSimpleNameSafeAt(md, "InsideBlockEffectApplier", applierFqn, willImportTarget = true, allowVarCollision = true)) {
+                                ensureImport(cu, applierFqn)
+                                "InsideBlockEffectApplier"
+                            } else {
+                                applierFqn
+                            }
+                            val applierName = uniqueParamName(md, "modporter\$effectApplier")
+                            val preciseName = uniqueParamName(md, "modporter\$isPrecise")
+                            md.parameters.add(com.github.javaparser.ast.body.Parameter(parseType(applierRef), applierName))
+                            md.parameters.add(com.github.javaparser.ast.body.Parameter(parseType("boolean"), preciseName))
+                            md.body.ifPresent { body ->
+                                for (mc in body.findAll(MethodCallExpr::class.java)) {
+                                    if (mc.nameAsString == "entityInside" && mc.arguments.size == 4 &&
+                                        mc.scope.map { it is com.github.javaparser.ast.expr.SuperExpr }.orElse(false)
+                                    ) {
+                                        mc.addArgument(NameExpr(applierName))
+                                        mc.addArgument(NameExpr(preciseName))
+                                    }
+                                }
+                            }
+                            hitRules.add("fabric.h2.block-entity-inside")
+                        }
+                    }
+                }
+
+                // 17h. MC 26.1.2 removed MinecraftServer.isPvpAllowed()/setPvpAllowed() (replaced by per-level GameRules.PVP)
+                //      (verified via MC 26.1.2 MinecraftServer & GameRules bytecode).
+                if ("net.minecraft.server.MinecraftServer" in mixinTargets) {
+                    val pvpAnns = setOf(
+                        "Inject", "Redirect", "ModifyArg", "ModifyArgs", "ModifyVariable", "ModifyConstant",
+                        "ModifyExpressionValue", "ModifyReturnValue", "ModifyReceiver",
+                        "WrapOperation", "WrapWithCondition", "WrapMethod", "Overwrite", "Invoker", "Accessor",
+                    )
+                    for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                        for (ann in md.annotations) {
+                            val annName = ann.nameAsString.substringAfterLast('.')
+                            if (annName !in pvpAnns) continue
+                            val lits = ann.findAll(StringLiteralExpr::class.java)
+                            val targetsPvp = (annName == "Overwrite" && md.nameAsString in setOf("isPvpAllowed", "setPvpAllowed")) ||
+                                lits.any { lit ->
+                                    val v = lit.value
+                                    v == "isPvpAllowed" || v.startsWith("isPvpAllowed(") ||
+                                        v == "setPvpAllowed" || v.startsWith("setPvpAllowed(")
+                                }
+                            if (targetsPvp) {
+                                refusals.add(
+                                    RuleRefusal(
+                                        "fabric.h2.removed-minecraft-server-pvp-mixin",
+                                        file,
+                                        md.begin.map { it.line }.orElse(1),
+                                        "[MISSING_TARGET_SDK] MinecraftServer.isPvpAllowed()/setPvpAllowed() were removed in MC 26.1.2 (replaced by per-level GameRules.PVP); mixin '${md.nameAsString}' cannot be mapped losslessly.",
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            for (mc in cu.findAll(MethodCallExpr::class.java)) {
+                if (mc.nameAsString !in setOf("isPvpAllowed", "setPvpAllowed")) continue
+                val sf = mc.scope.map { r.resolveExprType(it)?.replace('$', '.') }.orElse(null)
+                if (sf != null && r.isSubtypeOrEqual(sf, setOf("net.minecraft.server.MinecraftServer"))) {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h2.removed-minecraft-server-pvp-mixin",
+                            file,
+                            mc.begin.map { it.line }.orElse(1),
+                            "[MISSING_TARGET_SDK] MinecraftServer.${mc.nameAsString}() was removed in MC 26.1.2 (replaced by per-level GameRules.PVP) and has no server-wide lossless mapping.",
+                        )
+                    )
+                }
             }
 
             // 18. Rename ALL resolved Official 1.21.1 -> 26.1.2 type/static-type references & imports
@@ -1708,6 +2220,18 @@ internal class Fabric2612VanillaAndFabricApiPass(
                     source = Fabric2612WorldAndItemRules.generateLegacyEntityAndServerQueriesSource(legacyEntityQueriesFqn),
                     description = "Generate LegacyEntityAndServerQueries preserving 1.21.1 Entity water/bubble queries and CommandSourceStack.hasPermission(int)",
                     ruleId = "fabric.h2.server-and-player-api",
+                )
+            )
+        }
+
+        if (needLegacyChatEvents) {
+            sdk.recordGeneratedJava(
+                root,
+                Fabric2612SdkContext.GeneratedJava(
+                    relPath = legacyChatEventsFqn.replace('.', '/') + ".java",
+                    source = Fabric2612WorldAndItemRules.generateLegacyChatEventsSource(legacyChatEventsFqn),
+                    description = "Generate LegacyChatEvents bridging dynamic ClickEvent(Action, String) to sealed 26.1.2 ClickEvent records",
+                    ruleId = "fabric.h2.chat-events-api",
                 )
             )
         }
