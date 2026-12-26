@@ -60,6 +60,9 @@ public final class ModPorterConfigSpec {
 
     private ModPorterConfigSpec(List<ConfigValue<?>> values) {
         this.values = List.copyOf(values);
+        for (ConfigValue<?> entry : this.values) {
+            entry.owner = this;
+        }
     }
 
     public boolean isLoaded() {
@@ -229,6 +232,10 @@ public final class ModPorterConfigSpec {
         public static final class Reloading extends ModConfigEvent {
             public Reloading(ModConfig config) { super(config); }
         }
+
+        public static final class Unloading extends ModConfigEvent {
+            public Unloading(ModConfig config) { super(config); }
+        }
     }
 
     public static class ConfigValue<T> implements Supplier<T> {
@@ -237,6 +244,7 @@ public final class ModPorterConfigSpec {
         final List<String> comments;
         final T defaultValue;
         protected volatile T value;
+        volatile ModPorterConfigSpec owner;
 
         ConfigValue(String section, String key, List<String> comments, T defaultValue) {
             this.section = section;
@@ -255,7 +263,12 @@ public final class ModPorterConfigSpec {
 
         public void set(T value) { this.value = value; }
 
-        public void save() {}
+        public void save() {
+            ModPorterConfigSpec spec = this.owner;
+            if (spec != null) {
+                spec.save();
+            }
+        }
 
         @SuppressWarnings("unchecked")
         void parseAndApply(String raw) {

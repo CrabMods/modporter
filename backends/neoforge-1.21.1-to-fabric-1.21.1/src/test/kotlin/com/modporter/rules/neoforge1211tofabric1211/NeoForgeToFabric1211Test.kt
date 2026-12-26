@@ -2185,7 +2185,7 @@ class NeoForgeToFabric1211Test {
     }
 
     @Test
-    fun `writes SDK-diffed accesswidener into build gradle and fabric mod json and generates ModPorterConfigSpec save()`() {
+    fun `writes SDK-diffed accesswidener only for referenced members, refuses conflicting pre-existing AW, and generates ModPorterConfigSpec save() and Unloading`() {
         val proj = tempDir.resolve("sdk-aw-and-save")
         writeNeoForgeProject(
             proj,
@@ -2194,25 +2194,366 @@ class NeoForgeToFabric1211Test {
                     package com.example.demo;
                     import net.neoforged.fml.common.Mod;
                     @Mod("demo_mod")
-                    public class DemoMod {}
+                    public class DemoMod {
+                        Object ref() { return "goalSelector"; }
+                    }
                 """.trimIndent(),
             )
         )
         val sdk = NeoForgeToFabricSdkContext(null)
         assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(proj).refusals.isEmpty())
         sdk.addAutoAccessWidenerEntry(proj, "accessible\tfield\tnet/minecraft/entity/mob/MobEntity\tgoalSelector\tLnet/minecraft/entity/ai/goal/GoalSelector;")
+        sdk.addAutoAccessWidenerEntry(proj, "accessible\tfield\tnet/minecraft/entity/mob/MobEntity\tunreferencedSecretField\tI")
         assertTrue(NeoForgeToFabricApiPass(sdk).apply(proj).refusals.isEmpty())
         assertTrue(NeoForgeToFabricResourcePass(sdk).apply(proj).refusals.isEmpty())
 
         val awFile = proj.resolve("src/main/resources/demo_mod.accesswidener")
         assertTrue(awFile.isRegularFile(), "Expected generated accesswidener file")
-        assertTrue(awFile.readText().contains("accessible\tfield\tnet/minecraft/entity/mob/MobEntity\tgoalSelector"), awFile.readText())
+        val awText = awFile.readText()
+        assertTrue(awText.contains("accessible\tfield\tnet/minecraft/entity/mob/MobEntity\tgoalSelector"), awText)
+        assertFalse(awText.contains("unreferencedSecretField"), "Must NOT widen unreferenced vanilla members: $awText")
         val bgOut = proj.resolve("build.gradle").readText()
         assertTrue(bgOut.contains("accessWidenerPath = file(\"src/main/resources/demo_mod.accesswidener\")"), bgOut)
         val fmjOut = proj.resolve("src/main/resources/fabric.mod.json").readText()
         assertTrue(fmjOut.contains("\"accessWidener\": \"demo_mod.accesswidener\""), fmjOut)
 
+        // Negative test: conflicting pre-existing .accesswidener must refuse cleanly without clobbering
+        val conflictProj = tempDir.resolve("sdk-aw-conflict")
+        writeNeoForgeProject(
+            conflictProj,
+            mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.neoforged.fml.common.Mod;
+                    @Mod("demo_mod")
+                    public class DemoMod { Object ref() { return "goalSelector"; } }
+                """.trimIndent(),
+            )
+        )
+        val existingAw = conflictProj.resolve("src/main/resources/demo_mod.accesswidener")
+        existingAw.writeText("accessWidener\tv2\tnamed\naccessible\tclass\tnet/minecraft/block/Block\n")
+        val sdk2 = NeoForgeToFabricSdkContext(null)
+        NeoForgeToFabricGradleBuildPass(sdk2).apply(conflictProj)
+        sdk2.addAutoAccessWidenerEntry(conflictProj, "accessible\tfield\tnet/minecraft/entity/mob/MobEntity\tgoalSelector\tLnet/minecraft/entity/ai/goal/GoalSelector;")
+        NeoForgeToFabricApiPass(sdk2).apply(conflictProj)
+        val conflictRes = NeoForgeToFabricResourcePass(sdk2).apply(conflictProj)
+        assertTrue(
+            conflictRes.refusals.any { it.ruleId == "neo2fabric.res.refuse-access-transformer" && it.reason.contains("conflicts") },
+            "Expected pre-existing AW conflict refusal: ${conflictRes.refusals}"
+        )
+        assertTrue(existingAw.readText().contains("accessible\tclass\tnet/minecraft/block/Block"), "Must not overwrite conflicting AW")
+
         val cfgBridge = NeoForgeToFabricConfigBridgeGenerator.generate(proj.resolve("src/main/java"), "com.example.demo").readText()
         assertTrue(cfgBridge.contains("public void save()"), cfgBridge)
+        assertTrue(cfgBridge.contains("class Unloading extends ModConfigEvent"), cfgBridge)
+    }
+
+    @Test
+    fun `disambiguates PoseStack mulPose Quaternionf vs Matrix4f, converts helper register(IEventBus) networking, and bridges 1-arg typed addListener lambdas`() {
+        val table = NeoForgeToFabricSdkContext.MappingTable.fromTexts(
+            """
+            com.mojang.blaze3d.vertex.PoseStack -> fbi:
+                void mulPose(org.joml.Matrix4f) -> a
+                void mulPose(org.joml.Quaternionf) -> a
+            com.mojang.math.Axis -> a:
+                org.joml.Quaternionf rotationDegrees(float) -> rotationDegrees
+            """.trimIndent(),
+            """
+            tiny	2	0	official	intermediary
+            c	fbi	net/minecraft/class_4587
+            	m	(Lorg/joml/Matrix4f;)V	a	method_34425
+            	m	(Lorg/joml/Quaternionf;)V	a	method_22907
+            c	a	net/minecraft/class_7833
+            	m	(F)Lorg/joml/Quaternionf;	rotationDegrees	rotationDegrees
+            """.trimIndent(),
+            """
+            tiny	2	0	intermediary	named
+            c	net/minecraft/class_4587	net/minecraft/client/util/math/MatrixStack
+            	m	(Lorg/joml/Matrix4f;)V	method_34425	multiplyPositionMatrix
+            	m	(Lorg/joml/Quaternionf;)V	method_22907	multiply
+            c	net/minecraft/class_7833	net/minecraft/util/math/RotationAxis
+            	m	(F)Lorg/joml/Quaternionf;	rotationDegrees	rotationDegrees
+            """.trimIndent(),
+        )
+        val proj = tempDir.resolve("mulpose-and-helper-net")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import com.mojang.blaze3d.vertex.PoseStack;
+                    import com.mojang.math.Axis;
+                    import org.joml.Matrix4f;
+                    import org.joml.Quaternionf;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
+                    @Mod("demo_mod")
+                    public class DemoMod {
+                        public DemoMod(IEventBus bus) {
+                            DemoNet.register(bus);
+                            bus.addListener((FMLCommonSetupEvent e) -> e.enqueueWork(DemoMod::onReady));
+                        }
+                        public static void onReady() {}
+                        public static void render(PoseStack ps, Quaternionf q, Matrix4f m, Axis axis) {
+                            ps.mulPose(q);
+                            ps.mulPose(axis.rotationDegrees(90f));
+                            ps.mulPose(m);
+                        }
+                    }
+                """.trimIndent(),
+                "com/example/demo/DemoNet.java" to """
+                    package com.example.demo;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
+                    import net.neoforged.neoforge.network.registration.PayloadRegistrar;
+                    public class DemoNet {
+                        public static void register(IEventBus bus) {
+                            bus.addListener(DemoNet::registerPayloads);
+                        }
+                        private static void registerPayloads(RegisterPayloadHandlersEvent event) {
+                            PayloadRegistrar reg = event.registrar("demo_mod");
+                            reg.playToServer(null, null, (p, ctx) -> {});
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val sdk = NeoForgeToFabricSdkContext(null, table)
+        assertTrue(NeoForgeToFabricMappingsPass(sdk).apply(proj).refusals.isEmpty())
+        val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+
+        val modOut = proj.resolve("src/main/java/com/example/demo/DemoMod.java").readText()
+        assertTrue(modOut.contains("ps.multiply(q)"), modOut)
+        assertTrue(modOut.contains("ps.multiply(axis.rotationDegrees(90f))"), modOut)
+        assertTrue(modOut.contains("ps.multiplyPositionMatrix(m)"), modOut)
+        assertTrue(modOut.contains("DemoNet.register();"), modOut)
+        assertTrue(modOut.contains("DemoMod.onReady();"), modOut)
+
+        val netOut = proj.resolve("src/main/java/com/example/demo/DemoNet.java").readText()
+        assertTrue(netOut.contains("public static void register()"), netOut)
+        assertTrue(netOut.contains("ModPorterPayloadContext.registerPlayToServer"), netOut)
+    }
+
+    @Test
+    fun `maps wildcard joml mulPose, anonymous subclass overrides, Mixin Overwrite, properties-only metadata, and generic IEventBus helper init with ConfigValue save`() {
+        val table = NeoForgeToFabricSdkContext.MappingTable.fromTexts(
+            """
+            com.mojang.blaze3d.vertex.PoseStack -> fbi:
+                void mulPose(org.joml.Matrix4f) -> a
+                void mulPose(org.joml.Quaternionf) -> a
+            net.minecraft.world.item.Item -> cul:
+                void appendHoverText(net.minecraft.world.item.ItemStack,net.minecraft.world.item.Item${'$'}TooltipContext,java.util.List,net.minecraft.world.item.TooltipFlag) -> a
+            net.minecraft.world.item.Item${'$'}TooltipContext -> cul${'$'}b:
+            net.minecraft.world.item.ItemStack -> cuq:
+            net.minecraft.world.item.TooltipFlag -> cwm:
+            net.minecraft.world.entity.vehicle.Boat -> cov:
+                void clampRotation(net.minecraft.world.entity.Entity) -> a
+            net.minecraft.world.entity.Entity -> bsr:
+            """.trimIndent(),
+            """
+            tiny	2	0	official	intermediary
+            c	fbi	net/minecraft/class_4587
+            	m	(Lorg/joml/Matrix4f;)V	a	method_34425
+            	m	(Lorg/joml/Quaternionf;)V	a	method_22907
+            c	cul	net/minecraft/class_1792
+            	m	(Lcuq;Lcul${'$'}b;Ljava/util/List;Lcwm;)V	a	method_7851
+            c	cul${'$'}b	net/minecraft/class_1792${'$'}class_9635
+            c	cuq	net/minecraft/class_1799
+            c	cwm	net/minecraft/class_1836
+            c	cov	net/minecraft/class_1690
+            	m	(Lbsr;)V	a	method_7544
+            c	bsr	net/minecraft/class_1297
+            """.trimIndent(),
+            """
+            tiny	2	0	intermediary	named
+            c	net/minecraft/class_4587	net/minecraft/client/util/math/MatrixStack
+            	m	(Lorg/joml/Matrix4f;)V	method_34425	multiplyPositionMatrix
+            	m	(Lorg/joml/Quaternionf;)V	method_22907	multiply
+            c	net/minecraft/class_1792	net/minecraft/item/Item
+            	m	(Lnet/minecraft/class_1799;Lnet/minecraft/class_1792${'$'}class_9635;Ljava/util/List;Lnet/minecraft/class_1836;)V	method_7851	appendTooltip
+            c	net/minecraft/class_1792${'$'}class_9635	net/minecraft/item/Item${'$'}TooltipContext
+            c	net/minecraft/class_1799	net/minecraft/item/ItemStack
+            c	net/minecraft/class_1836	net/minecraft/item/tooltip/TooltipType
+            c	net/minecraft/class_1690	net/minecraft/entity/vehicle/BoatEntity
+            	m	(Lnet/minecraft/class_1297;)V	method_7544	clampPassengerYaw
+            c	net/minecraft/class_1297	net/minecraft/entity/Entity
+            """.trimIndent(),
+        )
+        val proj = tempDir.resolve("m7-wildcard-anon-overwrite-props")
+        Files.createDirectories(proj.resolve("src/main/java/com/example/m7"))
+        Files.createDirectories(proj.resolve("src/main/resources"))
+        proj.resolve("build.gradle").writeText(
+            """
+            plugins { id 'net.neoforged.moddev' version '1.0.14' }
+            """.trimIndent()
+        )
+        proj.resolve("gradle.properties").writeText(
+            """
+            mod_id=prop_only_mod
+            mod_version=1.2.3
+            mod_license=MIT
+            mod_name=Prop Only Mod
+            mod_authors=Alice, Bob
+            mod_group_id=com.example.m7
+            """.trimIndent()
+        )
+        proj.resolve("src/main/java/com/example/m7/M7Mod.java").writeText(
+            """
+            package com.example.m7;
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.TooltipFlag;
+            import net.neoforged.bus.api.IEventBus;
+            import net.neoforged.fml.common.Mod;
+            import net.neoforged.neoforge.common.ModConfigSpec;
+            import org.joml.*;
+            import java.util.List;
+            @Mod("prop_only_mod")
+            public class M7Mod {
+                public static final ModConfigSpec.BooleanValue ENABLED = new ModConfigSpec.Builder().define("enabled", true);
+                public M7Mod(IEventBus bus) {
+                    M7ClientHelper.init(bus);
+                    ENABLED.save();
+                }
+                public static void spin(PoseStack ps) {
+                    Quaternionf rot = new Quaternionf();
+                    ps.mulPose(rot);
+                    ps.mulPose(new Quaternionf().rotateAxis(1.0f, 0, 1, 0));
+                }
+                public static Item makeItem() {
+                    return new Item(null) {
+                        @Override
+                        public void appendHoverText(ItemStack stack, Item.TooltipContext ctx, List<Object> lines, TooltipFlag flag) {
+                            super.appendHoverText(stack, ctx, lines, flag);
+                        }
+                    };
+                }
+            }
+            """.trimIndent()
+        )
+        proj.resolve("src/main/java/com/example/m7/M7ClientHelper.java").writeText(
+            """
+            package com.example.m7;
+            import net.neoforged.bus.api.IEventBus;
+            import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
+            import net.neoforged.neoforge.common.NeoForge;
+            import net.neoforged.neoforge.event.tick.ServerTickEvent;
+            public class M7ClientHelper {
+                public static void init(IEventBus modEventBus) {
+                    modEventBus.addListener(M7ClientHelper::onSetup);
+                    NeoForge.EVENT_BUS.addListener(M7ClientHelper::onTick);
+                }
+                private static void onSetup(FMLCommonSetupEvent e) {}
+                private static void onTick(ServerTickEvent.Post e) {}
+            }
+            """.trimIndent()
+        )
+        proj.resolve("src/main/java/com/example/m7/M7BoatMixin.java").writeText(
+            """
+            package com.example.m7;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.entity.vehicle.Boat;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.Overwrite;
+            @Mixin(Boat.class)
+            public class M7BoatMixin {
+                @Overwrite
+                protected void clampRotation(Entity entity) {}
+            }
+            """.trimIndent()
+        )
+        val sdk = NeoForgeToFabricSdkContext(null, table)
+        assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(proj).refusals.isEmpty())
+        assertTrue(NeoForgeToFabricMappingsPass(sdk).apply(proj).refusals.isEmpty())
+        val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+        val resRes = NeoForgeToFabricResourcePass(sdk).apply(proj)
+        assertTrue(resRes.refusals.isEmpty(), "Unexpected Resource refusals: ${resRes.refusals}")
+
+        val modOut = proj.resolve("src/main/java/com/example/m7/M7Mod.java").readText()
+        assertTrue(modOut.contains("ps.multiply(rot)"), modOut)
+        assertTrue(modOut.contains("ps.multiply(new Quaternionf().rotateAxis(1.0f, 0, 1, 0))"), modOut)
+        assertTrue(modOut.contains("public void appendTooltip("), modOut)
+        assertTrue(modOut.contains("super.appendTooltip("), modOut)
+        assertTrue(modOut.contains("M7ClientHelper.init();"), modOut)
+
+        val helperOut = proj.resolve("src/main/java/com/example/m7/M7ClientHelper.java").readText()
+        assertTrue(helperOut.contains("public static void init()"), helperOut)
+        assertTrue(helperOut.contains("ServerTickEvents.END_SERVER_TICK.register"), helperOut)
+        assertFalse(helperOut.contains("net.neoforged."), helperOut)
+
+        val mixinOut = proj.resolve("src/main/java/com/example/m7/M7BoatMixin.java").readText()
+        assertTrue(mixinOut.contains("protected void clampPassengerYaw("), mixinOut)
+
+        val cfgOut = proj.resolve("src/main/java/com/example/m7/ModPorterConfigSpec.java").readText()
+        assertTrue(cfgOut.contains("public void save()"), cfgOut)
+
+        val fmj = proj.resolve("src/main/resources/fabric.mod.json").readText()
+        assertTrue(fmj.contains("\"id\": \"prop_only_mod\""), fmj)
+        assertTrue(fmj.contains("\"version\": \"1.2.3\""), fmj)
+        assertTrue(fmj.contains("\"license\": \"MIT\""), fmj)
+    }
+
+    @Test
+    fun `rewrites FMLEnvironment dist isClient and inline-FQN IPayloadContext or PacketDistributor while still failing closed on unsupported inline methods`() {
+        val proj = tempDir.resolve("inline-fqn-net-and-dist")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/DemoNetMod.java" to """
+                    package com.example.demo;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.fml.loading.FMLEnvironment;
+                    @Mod("demo_mod")
+                    public class DemoNetMod {
+                        public DemoNetMod(IEventBus bus) {
+                            if (FMLEnvironment.dist.isClient()) {
+                                System.out.println("client");
+                            }
+                            if (FMLEnvironment.dist.isDedicatedServer()) {
+                                System.out.println("server");
+                            }
+                        }
+                        public static void handle(Object p, net.neoforged.neoforge.network.handling.IPayloadContext ctx) {
+                            ctx.enqueueWork(() -> net.neoforged.neoforge.network.PacketDistributor.sendToPlayer(null, null));
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val sdk = NeoForgeToFabricSdkContext(null)
+        val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+        val out = proj.resolve("src/main/java/com/example/demo/DemoNetMod.java").readText()
+        assertTrue(out.contains("FabricLoader.getInstance().getEnvironmentType() == EnvType.CLIENT"), out)
+        assertTrue(out.contains("FabricLoader.getInstance().getEnvironmentType() == EnvType.SERVER"), out)
+        assertTrue(out.contains("ModPorterPayloadContext ctx"), out)
+        assertTrue(out.contains("ModPorterPacketDistributor.sendToPlayer("), out)
+        assertFalse(out.contains("net.neoforged."), out)
+
+        // Negative fail-closed check: inline-FQN IPayloadContext with unsupported .connection() still refuses!
+        val badProj = tempDir.resolve("inline-fqn-net-bad")
+        writeNeoForgeProject(
+            badProj,
+            mapOf(
+                "com/example/bad/BadNetMod.java" to """
+                    package com.example.bad;
+                    public class BadNetMod {
+                        public static void handle(Object p, net.neoforged.neoforge.network.handling.IPayloadContext ctx) {
+                            ctx.connection();
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val badRes = NeoForgeToFabricApiPass(NeoForgeToFabricSdkContext(null)).apply(badProj)
+        assertTrue(
+            badRes.refusals.any { it.ruleId == "neo2fabric.api.refuse-networking" && it.reason.contains("connection") },
+            "Expected fail-closed refusal for inline-FQN IPayloadContext.connection(): ${badRes.refusals}"
+        )
     }
 }

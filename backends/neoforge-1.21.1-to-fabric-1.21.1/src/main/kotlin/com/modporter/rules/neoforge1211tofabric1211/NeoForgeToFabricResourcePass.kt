@@ -74,8 +74,27 @@ internal class NeoForgeToFabricResourcePass(
         val notes = mutableListOf<ReportNote>()
         val accepted = mutableListOf<String>()
 
+        val cachedProps = sdk.cachedProperties(root) ?: info.properties
         val parsed = sdk.cachedModsToml(root) ?: info.parsedToml
         val primaryMod = parsed?.mods?.firstOrNull()
+            ?: cachedProps["mod_id"]?.takeIf { it.isNotBlank() }?.let { propModId ->
+                NeoForgeToFabricProjectLayout.ModTomlEntry(
+                    modId = propModId,
+                    version = cachedProps["mod_version"]?.takeIf { it.isNotBlank() }
+                        ?: cachedProps["version"]?.takeIf { it.isNotBlank() },
+                    displayName = cachedProps["mod_name"]?.takeIf { it.isNotBlank() } ?: propModId,
+                    description = cachedProps["mod_description"] ?: "",
+                    authors = cachedProps["mod_authors"]
+                        ?.split(',')
+                        ?.map { it.trim() }
+                        ?.filter { it.isNotEmpty() }
+                        .orEmpty(),
+                    license = cachedProps["mod_license"]?.takeIf { it.isNotBlank() },
+                    logoFile = null,
+                    issueTrackerUrl = null,
+                    displayUrl = null,
+                )
+            }
         val modId = primaryMod?.modId ?: info.primaryModId
         if (modId.isNullOrBlank()) {
             refusals.add(
@@ -105,7 +124,14 @@ internal class NeoForgeToFabricResourcePass(
                 }
             ).distinct()
         var accessWidenerName: String? = null
-        val autoAwEntries = sdk.autoAccessWidenerEntries(root).sorted()
+        val activeJavaText = info.allJavaFiles.joinToString("\n") { it.readText(UTF_8) }
+        val autoAwEntries = sdk.autoAccessWidenerEntries(root)
+            .filter { entry ->
+                val parts = entry.split('\t')
+                val memberName = parts.getOrNull(3)
+                memberName != null && Regex("""\b${Regex.escape(memberName)}\b""").containsMatchIn(activeJavaText)
+            }
+            .sorted()
         if (resolvedAts.isNotEmpty() || autoAwEntries.isNotEmpty()) {
             val awLines = linkedSetOf("accessWidener\tv2\tnamed")
             var awRefused = false
@@ -148,38 +174,53 @@ internal class NeoForgeToFabricResourcePass(
             if (!awRefused && awLines.size > 1) {
                 accessWidenerName = "$modId.accesswidener"
                 val awPath = info.primaryResourceRoot.resolve(accessWidenerName)
-                val awSourceLabel = if (resolvedAts.isNotEmpty()) "META-INF/accesstransformer.cfg" else "NeoForge SDK bytecode visibility diff"
-                changes.add(
-                    Change(
-                        awPath,
-                        1,
-                        "Generate Fabric v2 named accesswidener from lossless AT / SDK bytecode visibility diff",
-                        awSourceLabel,
-                        accessWidenerName,
-                        Confidence.HIGH,
-                        "neo2fabric.res.access-widener",
+                val desiredAwText = awLines.joinToString("\n") + "\n"
+                if (awPath.isRegularFile() && awPath.readText(UTF_8).replace("\r\n", "\n") != desiredAwText) {
+                    refusals.add(
+                        RuleRefusal(
+                            "neo2fabric.res.refuse-access-transformer",
+                            awPath,
+                            1,
+                            "[AMBIGUOUS_TARGET] Pre-existing access widener '$accessWidenerName' conflicts with generated entries; refusing to overwrite."
+                        )
                     )
-                )
-                accepted.add("neo2fabric.res.access-widener")
-                sdk.setAccessWidener(root, accessWidenerName)
-                if (write) {
-                    Files.createDirectories(awPath.parent)
-                    awPath.writeText(awLines.joinToString("\n") + "\n", UTF_8)
-                    resolvedAts.forEach { Files.deleteIfExists(it) }
-                    // Ensure build.gradle wires loom.accessWidenerPath when generated from SDK diff without an explicit AT file
-                    val buildGradleFile = root.resolve("build.gradle")
-                    if (buildGradleFile.isRegularFile()) {
-                        val bgTxt = buildGradleFile.readText(UTF_8)
-                        val awLine = "    accessWidenerPath = file(\"src/main/resources/$accessWidenerName\")"
-                        if (!bgTxt.contains("accessWidenerPath")) {
-                            val updated = if (bgTxt.contains("loom {\n")) {
-                                bgTxt.replaceFirst("loom {\n", "loom {\n$awLine\n")
-                            } else if (bgTxt.contains("loom {\r\n")) {
-                                bgTxt.replaceFirst("loom {\r\n", "loom {\r\n$awLine\r\n")
-                            } else {
-                                "$bgTxt\nloom {\n$awLine\n}\n"
+                    awRefused = true
+                    accessWidenerName = null
+                }
+                if (!awRefused && accessWidenerName != null) {
+                    val awSourceLabel = if (resolvedAts.isNotEmpty()) "META-INF/accesstransformer.cfg" else "NeoForge SDK bytecode visibility diff"
+                    changes.add(
+                        Change(
+                            awPath,
+                            1,
+                            "Generate Fabric v2 named accesswidener from lossless AT / SDK bytecode visibility diff",
+                            awSourceLabel,
+                            accessWidenerName,
+                            Confidence.HIGH,
+                            "neo2fabric.res.access-widener",
+                        )
+                    )
+                    accepted.add("neo2fabric.res.access-widener")
+                    sdk.setAccessWidener(root, accessWidenerName)
+                    if (write) {
+                        Files.createDirectories(awPath.parent)
+                        awPath.writeText(desiredAwText, UTF_8)
+                        resolvedAts.forEach { Files.deleteIfExists(it) }
+                        // Ensure build.gradle wires loom.accessWidenerPath when generated from SDK diff without an explicit AT file
+                        val buildGradleFile = root.resolve("build.gradle")
+                        if (buildGradleFile.isRegularFile()) {
+                            val bgTxt = buildGradleFile.readText(UTF_8)
+                            val awLine = "    accessWidenerPath = file(\"src/main/resources/$accessWidenerName\")"
+                            if (!bgTxt.contains("accessWidenerPath")) {
+                                val updated = if (bgTxt.contains("loom {\n")) {
+                                    bgTxt.replaceFirst("loom {\n", "loom {\n$awLine\n")
+                                } else if (bgTxt.contains("loom {\r\n")) {
+                                    bgTxt.replaceFirst("loom {\r\n", "loom {\r\n$awLine\r\n")
+                                } else {
+                                    "$bgTxt\nloom {\n$awLine\n}\n"
+                                }
+                                buildGradleFile.writeText(updated, UTF_8)
                             }
-                            buildGradleFile.writeText(updated, UTF_8)
                         }
                     }
                 }
@@ -315,16 +356,16 @@ internal class NeoForgeToFabricResourcePass(
             }
         }
 
-        // 2. META-INF/neoforge.mods.toml -> fabric.mod.json
+        // 2. META-INF/neoforge.mods.toml (or source gradle.properties mod metadata) -> fabric.mod.json
         val fmjPath = info.primaryResourceRoot.resolve("fabric.mod.json")
-        if (parsed != null && primaryMod != null) {
-            val cachedProps = sdk.cachedProperties(root) ?: info.properties
+        if (primaryMod != null) {
             val resolvedVersion = primaryMod.version?.takeIf { it.isNotBlank() }
                 ?: cachedProps["mod_version"]?.takeIf { it.isNotBlank() }
                 ?: cachedProps["version"]?.takeIf { it.isNotBlank() }
                 ?: info.explicitBuildVersion
             val resolvedLicense = primaryMod.license?.takeIf { it.isNotBlank() }
-                ?: parsed.license?.takeIf { it.isNotBlank() }
+                ?: parsed?.license?.takeIf { it.isNotBlank() }
+                ?: cachedProps["mod_license"]?.takeIf { it.isNotBlank() }
             if (resolvedVersion.isNullOrBlank()) {
                 refusals.add(
                     RuleRefusal(
@@ -395,14 +436,14 @@ internal class NeoForgeToFabricResourcePass(
                         put("minecraft", JsonPrimitive("~1.21.1"))
                         put("java", JsonPrimitive(">=21"))
                         put("fabric-api", JsonPrimitive("*"))
-                        for (dep in parsed.dependenciesByMod[primaryMod.modId].orEmpty()) {
+                        for (dep in parsed?.dependenciesByMod?.get(primaryMod.modId).orEmpty()) {
                             if (dep.modId in setOf("neoforge", "minecraft", "forge")) continue
                             if (dep.type == "required") {
                                 put(dep.modId, JsonPrimitive(dep.versionRange?.let(::mavenRangeToSemver) ?: "*"))
                             }
                         }
                     })
-                    val recommends = parsed.dependenciesByMod[primaryMod.modId].orEmpty().filter { it.type == "optional" && it.modId !in setOf("neoforge", "minecraft") }
+                    val recommends = parsed?.dependenciesByMod?.get(primaryMod.modId).orEmpty().filter { it.type == "optional" && it.modId !in setOf("neoforge", "minecraft") }
                     if (recommends.isNotEmpty()) {
                         put("suggests", buildJsonObject {
                             for (dep in recommends) {
@@ -410,7 +451,7 @@ internal class NeoForgeToFabricResourcePass(
                             }
                         })
                     }
-                    val breaks = parsed.dependenciesByMod[primaryMod.modId].orEmpty().filter { it.type == "incompatible" }
+                    val breaks = parsed?.dependenciesByMod?.get(primaryMod.modId).orEmpty().filter { it.type == "incompatible" }
                     if (breaks.isNotEmpty()) {
                         put("breaks", buildJsonObject {
                             for (dep in breaks) {

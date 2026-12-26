@@ -476,7 +476,8 @@ internal class NeoForgeToFabricApiPass(
             }
         }
 
-        val defaultModId = sdk.cachedModsToml(root)?.mods?.firstOrNull()?.modId ?: info.primaryModId
+        val origProps = sdk.cachedProperties(root) ?: info.properties
+        val defaultModId = sdk.cachedModsToml(root)?.mods?.firstOrNull()?.modId ?: info.primaryModId ?: origProps["mod_id"]
         if (defaultModId.isNullOrBlank()) {
             refusals.add(
                 RuleRefusal(
@@ -539,11 +540,17 @@ internal class NeoForgeToFabricApiPass(
 
         // PHASE 0.6: Detect ServerLifecycleHooks.getCurrentServer() or PacketDistributor.sendToAllPlayers() -> generate ModPorterServerHolder
         val usesPacketDistributor = activeUnits.any { u ->
-            !u.refused && u.cu.imports.any { it.nameAsString == "net.neoforged.neoforge.network.PacketDistributor" }
+            !u.refused && (
+                u.cu.imports.any { it.nameAsString == "net.neoforged.neoforge.network.PacketDistributor" } ||
+                    u.cu.findAll(MethodCallExpr::class.java).any { mc ->
+                        mc.scope.map { it.toString() }.orElse("") == "net.neoforged.neoforge.network.PacketDistributor"
+                    }
+                )
         }
         val usesSendToAllPlayers = usesPacketDistributor && activeUnits.any { u ->
             !u.refused && u.cu.findAll(MethodCallExpr::class.java).any { mc ->
-                mc.scope.map { it.toString() }.orElse("") == "PacketDistributor" && mc.nameAsString == "sendToAllPlayers"
+                val sc = mc.scope.map { it.toString() }.orElse("")
+                (sc == "PacketDistributor" || sc == "net.neoforged.neoforge.network.PacketDistributor") && mc.nameAsString == "sendToAllPlayers"
             }
         }
         val usesServerLifecycleHooks = usesSendToAllPlayers || activeUnits.any { u ->
@@ -598,8 +605,11 @@ public final class ModPorterServerHolder implements ModInitializer {
             "net.neoforged.neoforge.network.handling.IPayloadHandler",
             "net.neoforged.neoforge.network.PacketDistributor",
         )
-        val usesNetworking = activeUnits.any { u ->
-            !u.refused && u.cu.imports.any { it.nameAsString in networkingImports }
+        val usesNetworking = usesPacketDistributor || activeUnits.any { u ->
+            !u.refused && (
+                u.cu.imports.any { it.nameAsString in networkingImports } ||
+                    u.cu.findAll(ClassOrInterfaceType::class.java).any { it.asString() in networkingImports }
+                )
         }
         val netBridgePkg: String? = if (usesNetworking) {
             val netPkg = activeUnits.firstNotNullOfOrNull { u ->
@@ -711,6 +721,65 @@ public final class ModPorterServerHolder implements ModInitializer {
         }
 
         // =========================================================================
+        // PHASE A.5: Separate helper classes with static 1-arg `(IEventBus bus)` methods
+        // invoking `bus.addListener(...)` / `NeoForge.EVENT_BUS.addListener(...)`
+        // (e.g. ModNetworking.register(modEventBus), ClientEventHandler.init(modEventBus))
+        // =========================================================================
+        val convertedBusHelpers = linkedSetOf<Pair<String, String>>()
+        for (u in activeUnits) {
+            if (u.refused) continue
+            for (td in u.cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                if (td.annotations.any { it.nameAsString == "Mod" }) continue
+                for (m in td.methods) {
+                    if (!m.isStatic || m.parameters.size != 1) continue
+                    if (m.parameters[0].typeAsString != "IEventBus") continue
+                    val body = m.body.orElse(null) ?: continue
+                    val busParam = m.parameters[0].nameAsString
+                    val helperInitStmts = mutableListOf<String>()
+                    val helperRefusals = mutableListOf<RuleRefusal>()
+                    var convertedAny = false
+                    var allClean = true
+                    val remainingStmts = mutableListOf<com.github.javaparser.ast.stmt.Statement>()
+                    for (stmt in body.statements) {
+                        val mc = (stmt as? com.github.javaparser.ast.stmt.ExpressionStmt)?.expression as? MethodCallExpr
+                        val scopeStr = mc?.scope?.map { it.toString() }?.orElse("") ?: ""
+                        if (mc != null && (scopeStr == busParam || scopeStr == "NeoForge.EVENT_BUS") && mc.nameAsString == "addListener") {
+                            if (scopeStr == "NeoForge.EVENT_BUS") {
+                                u.migratedNeoImports.add("net.neoforged.neoforge.common.NeoForge")
+                            }
+                            if (convertAddListenerCall(td, u, activeUnits, mc, helperInitStmts, helperRefusals, accepted, configBridgeFqn, netBridgeFqn)) {
+                                convertedAny = true
+                                accepted.add("neo2fabric.api.event-bridge")
+                            } else {
+                                allClean = false
+                            }
+                        } else if (stmt.findAll(NameExpr::class.java).any { it.nameAsString == busParam }) {
+                            allClean = false
+                        } else {
+                            remainingStmts.add(stmt.clone())
+                        }
+                    }
+                    if (convertedAny && allClean && helperRefusals.isEmpty()) {
+                        val mName = m.nameAsString
+                        m.setParameters(NodeList())
+                        val newBody = BlockStmt()
+                        for (st in remainingStmts) newBody.addStatement(st)
+                        for (raw in helperInitStmts) newBody.addStatement(Java21Parser.parseStatement(raw))
+                        m.setBody(newBody)
+                        convertedBusHelpers.add(td.nameAsString to mName)
+                        if (mName == "register") {
+                            convertedHelperClassesWithRegister.add(td.nameAsString)
+                        }
+                        u.migratedNeoImports.add("net.neoforged.bus.api.IEventBus")
+                        u.changed = true
+                        val line = m.begin.map { it.line }.orElse(1)
+                        changes.add(Change(u.file, line, "Convert IEventBus helper method '${td.nameAsString}.$mName(IEventBus)' to 0-arg Fabric registrar", "$mName(IEventBus)", "$mName()", Confidence.HIGH, "neo2fabric.api.event-bridge"))
+                    }
+                }
+            }
+        }
+
+        // =========================================================================
         // PHASE B: Loader env, FMLPaths, SimpleTier, Tags, ConfigBridge, @Mod,
         // @EventBusSubscriber, @GameTestHolder, events, and cross-file .get() unwrap
         // =========================================================================
@@ -769,11 +838,16 @@ public final class ModPorterServerHolder implements ModInitializer {
 
             // 1.5. Networking bridge rewrites (IPayloadContext, IPayloadHandler, PacketDistributor) with fail-closed validation
             if (netBridgeFqn != null) {
-                if (hasImport("net.neoforged.neoforge.network.handling.IPayloadContext")) {
+                val hasInlineCtxFqn = cu.findAll(ClassOrInterfaceType::class.java)
+                    .any { it.asString() == "net.neoforged.neoforge.network.handling.IPayloadContext" }
+                if (hasImport("net.neoforged.neoforge.network.handling.IPayloadContext") || hasInlineCtxFqn) {
                     val allowedCtxMethods = setOf("enqueueWork", "player", "reply", "disconnect")
                     var ctxRefused = false
                     for (m in cu.findAll(MethodDeclaration::class.java)) {
-                        val ctxParams = m.parameters.filter { it.typeAsString == "IPayloadContext" }.map { it.nameAsString }.toSet()
+                        val ctxParams = m.parameters.filter {
+                            it.typeAsString == "IPayloadContext" ||
+                                it.typeAsString == "net.neoforged.neoforge.network.handling.IPayloadContext"
+                        }.map { it.nameAsString }.toSet()
                         if (ctxParams.isEmpty()) continue
                         val b = m.body.orElse(null) ?: continue
                         for (mc in b.findAll(MethodCallExpr::class.java)) {
@@ -793,7 +867,10 @@ public final class ModPorterServerHolder implements ModInitializer {
                         }
                     }
                     for (lam in cu.findAll(LambdaExpr::class.java)) {
-                        val ctxParams = lam.parameters.filter { it.typeAsString == "IPayloadContext" }.map { it.nameAsString }.toSet()
+                        val ctxParams = lam.parameters.filter {
+                            it.typeAsString == "IPayloadContext" ||
+                                it.typeAsString == "net.neoforged.neoforge.network.handling.IPayloadContext"
+                        }.map { it.nameAsString }.toSet()
                         if (ctxParams.isEmpty()) continue
                         for (mc in lam.body.findAll(MethodCallExpr::class.java)) {
                             val sc = mc.scope.orElse(null) as? NameExpr ?: continue
@@ -816,16 +893,21 @@ public final class ModPorterServerHolder implements ModInitializer {
                         continue
                     }
                     for (t in cu.findAll(ClassOrInterfaceType::class.java)) {
-                        if (t.nameAsString == "IPayloadContext") t.setName("ModPorterPayloadContext")
+                        if (t.nameAsString == "IPayloadContext" && (t.scope.isEmpty || t.asString() == "net.neoforged.neoforge.network.handling.IPayloadContext")) {
+                            t.removeScope()
+                            t.setName("ModPorterPayloadContext")
+                        }
                     }
                     u.migratedNeoImports.add("net.neoforged.neoforge.network.handling.IPayloadContext")
                     u.addedImports.add(netBridgeFqn)
                     u.changed = true
                     accepted.add("neo2fabric.api.networking")
                 }
-                if (hasImport("net.neoforged.neoforge.network.handling.IPayloadHandler")) {
+                val hasInlineHandlerFqn = cu.findAll(ClassOrInterfaceType::class.java)
+                    .any { it.asString() == "net.neoforged.neoforge.network.handling.IPayloadHandler" }
+                if (hasImport("net.neoforged.neoforge.network.handling.IPayloadHandler") || hasInlineHandlerFqn) {
                     for (t in cu.findAll(ClassOrInterfaceType::class.java)) {
-                        if (t.nameAsString == "IPayloadHandler") {
+                        if (t.nameAsString == "IPayloadHandler" && (t.scope.isEmpty || t.asString() == "net.neoforged.neoforge.network.handling.IPayloadHandler")) {
                             t.setScope(ClassOrInterfaceType(null, "ModPorterPayloadContext"))
                             t.setName("Handler")
                         }
@@ -835,7 +917,9 @@ public final class ModPorterServerHolder implements ModInitializer {
                     u.changed = true
                     accepted.add("neo2fabric.api.networking")
                 }
-                if (packetDistFqn != null && hasImport("net.neoforged.neoforge.network.PacketDistributor")) {
+                val hasInlineDistFqn = cu.findAll(MethodCallExpr::class.java)
+                    .any { it.scope.map { s -> s.toString() }.orElse("") == "net.neoforged.neoforge.network.PacketDistributor" }
+                if (packetDistFqn != null && (hasImport("net.neoforged.neoforge.network.PacketDistributor") || hasInlineDistFqn)) {
                     val supportedDistMethods = setOf(
                         "sendToServer",
                         "sendToPlayer",
@@ -848,8 +932,8 @@ public final class ModPorterServerHolder implements ModInitializer {
                     )
                     var distRefused = false
                     for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
-                        val sc = mc.scope.orElse(null) as? NameExpr ?: continue
-                        if (sc.nameAsString != "PacketDistributor") continue
+                        val scStr = mc.scope.map { it.toString() }.orElse("")
+                        if (scStr != "PacketDistributor" && scStr != "net.neoforged.neoforge.network.PacketDistributor") continue
                         if (mc.nameAsString !in supportedDistMethods) {
                             val line = mc.begin.map { it.line }.orElse(1)
                             refusals.add(
@@ -896,6 +980,30 @@ public final class ModPorterServerHolder implements ModInitializer {
                             u.migratedNeoImports.add("net.neoforged.fml.ModList")
                             u.changed = true
                             changes.add(Change(javaFile, line, "Replace ModList.get().isLoaded with FabricLoader.getInstance().isModLoaded", "ModList.get().isLoaded", "FabricLoader.getInstance().isModLoaded", Confidence.HIGH, "neo2fabric.api.loader-env"))
+                            accepted.add("neo2fabric.api.loader-env")
+                        }
+                        (scopeStr == "FMLEnvironment.dist" || scopeStr == "FMLLoader.getDist()") &&
+                            call.nameAsString == "isClient" && call.arguments.isEmpty() -> {
+                            val line = call.begin.map { it.line }.orElse(1)
+                            call.replace(Java21Parser.parseExpression("(FabricLoader.getInstance().getEnvironmentType() == EnvType.CLIENT)"))
+                            u.addedImports.add("net.fabricmc.loader.api.FabricLoader")
+                            u.addedImports.add("net.fabricmc.api.EnvType")
+                            u.migratedNeoImports.add("net.neoforged.fml.loading.FMLEnvironment")
+                            u.migratedNeoImports.add("net.neoforged.fml.loading.FMLLoader")
+                            u.changed = true
+                            changes.add(Change(javaFile, line, "Replace $scopeStr.isClient() with FabricLoader EnvType.CLIENT check", "$scopeStr.isClient()", "(FabricLoader.getInstance().getEnvironmentType() == EnvType.CLIENT)", Confidence.HIGH, "neo2fabric.api.loader-env"))
+                            accepted.add("neo2fabric.api.loader-env")
+                        }
+                        (scopeStr == "FMLEnvironment.dist" || scopeStr == "FMLLoader.getDist()") &&
+                            call.nameAsString == "isDedicatedServer" && call.arguments.isEmpty() -> {
+                            val line = call.begin.map { it.line }.orElse(1)
+                            call.replace(Java21Parser.parseExpression("(FabricLoader.getInstance().getEnvironmentType() == EnvType.SERVER)"))
+                            u.addedImports.add("net.fabricmc.loader.api.FabricLoader")
+                            u.addedImports.add("net.fabricmc.api.EnvType")
+                            u.migratedNeoImports.add("net.neoforged.fml.loading.FMLEnvironment")
+                            u.migratedNeoImports.add("net.neoforged.fml.loading.FMLLoader")
+                            u.changed = true
+                            changes.add(Change(javaFile, line, "Replace $scopeStr.isDedicatedServer() with FabricLoader EnvType.SERVER check", "$scopeStr.isDedicatedServer()", "(FabricLoader.getInstance().getEnvironmentType() == EnvType.SERVER)", Confidence.HIGH, "neo2fabric.api.loader-env"))
                             accepted.add("neo2fabric.api.loader-env")
                         }
                         scopeStr == "FMLLoader" && call.nameAsString == "getDist" -> {
@@ -1238,6 +1346,7 @@ public final class ModPorterServerHolder implements ModInitializer {
                         containerParamName = containerParamName,
                         ownRegNames = ownRegNames,
                         convertedHelperClassesWithRegister = convertedHelperClassesWithRegister,
+                        convertedBusHelpers = convertedBusHelpers,
                         defaultModId = defaultModId,
                         configBridgeFqn = configBridgeFqn,
                         netBridgeFqn = netBridgeFqn,
@@ -2009,6 +2118,7 @@ public final class ModPorterServerHolder implements ModInitializer {
         containerParamName: String?,
         ownRegNames: Set<String>,
         convertedHelperClassesWithRegister: Set<String>,
+        convertedBusHelpers: Set<Pair<String, String>>,
         defaultModId: String,
         configBridgeFqn: String?,
         netBridgeFqn: String?,
@@ -2038,6 +2148,7 @@ public final class ModPorterServerHolder implements ModInitializer {
                     containerParamName = containerParamName,
                     ownRegNames = ownRegNames,
                     convertedHelperClassesWithRegister = convertedHelperClassesWithRegister,
+                    convertedBusHelpers = convertedBusHelpers,
                     defaultModId = defaultModId,
                     configBridgeFqn = configBridgeFqn,
                     netBridgeFqn = netBridgeFqn,
@@ -2060,6 +2171,7 @@ public final class ModPorterServerHolder implements ModInitializer {
                         containerParamName = containerParamName,
                         ownRegNames = ownRegNames,
                         convertedHelperClassesWithRegister = convertedHelperClassesWithRegister,
+                        convertedBusHelpers = convertedBusHelpers,
                         defaultModId = defaultModId,
                         configBridgeFqn = configBridgeFqn,
                         netBridgeFqn = netBridgeFqn,
@@ -2110,6 +2222,12 @@ public final class ModPorterServerHolder implements ModInitializer {
                             }
                             continue
                         }
+                    }
+                    busParamName != null && (scopeStr to mc.nameAsString) in convertedBusHelpers &&
+                        mc.arguments.size == 1 && mc.arguments[0].toString() == busParamName -> {
+                        val callStmt = "$scopeStr.${mc.nameAsString}();"
+                        if (callStmt !in initStmts) initStmts.add(callStmt)
+                        continue
                     }
                     mc.nameAsString == "register" && busParamName != null &&
                         mc.arguments.size == 1 && mc.arguments[0].toString() == busParamName -> {
@@ -2187,6 +2305,102 @@ public final class ModPorterServerHolder implements ModInitializer {
         }
     }
 
+    private fun convertInlineEventLambda(
+        ownerUnit: ParsedUnit,
+        eventType: String,
+        handlerArg: LambdaExpr,
+        initStmts: MutableList<String>,
+    ): Boolean {
+        if (handlerArg.parameters.size != 1) return false
+        val pName = handlerArg.parameters[0].nameAsString
+        val bodyBlock = if (handlerArg.body.isBlockStmt) {
+            handlerArg.body.asBlockStmt().clone()
+        } else {
+            BlockStmt().apply { addStatement(handlerArg.body.clone()) }
+        }
+        return when {
+            eventType in setOf("FMLCommonSetupEvent", "FMLClientSetupEvent", "FMLLoadCompleteEvent") -> {
+                for (stmt in bodyBlock.findAll(ExpressionStmt::class.java).toList()) {
+                    val mc = stmt.expression as? MethodCallExpr ?: continue
+                    val sc = mc.scope.orElse(null) as? NameExpr ?: continue
+                    if (sc.nameAsString == pName && mc.nameAsString == "enqueueWork" && mc.arguments.size == 1) {
+                        val arg = mc.arguments[0]
+                        if (arg is LambdaExpr && arg.parameters.isEmpty()) {
+                            stmt.replace(arg.body.clone())
+                        } else if (arg is MethodReferenceExpr) {
+                            stmt.setExpression(Java21Parser.parseExpression("${arg.scope}.${arg.identifier}()"))
+                        } else {
+                            stmt.setExpression(Java21Parser.parseExpression("($arg).run()"))
+                        }
+                    }
+                }
+                if (hasRemainingEventRefs(bodyBlock, pName)) return false
+                ownerUnit.migratedNeoImports.add("net.neoforged.fml.event.lifecycle.$eventType")
+                for (st in bodyBlock.statements) initStmts.add(st.toString())
+                true
+            }
+            eventType in lifecycleEventMap -> {
+                val (hook, fqn) = lifecycleEventMap[eventType]!!
+                val safeParam = if (bodyBlock.toString().contains("server")) "_mpServer" else "server"
+                rewriteEventGetters(bodyBlock, pName, mapOf("getServer" to safeParam))
+                if (hasRemainingEventRefs(bodyBlock, pName)) return false
+                ownerUnit.migratedNeoImports.add("net.neoforged.neoforge.event.server.$eventType")
+                ownerUnit.addedImports.add(fqn)
+                initStmts.add("$hook.register($safeParam -> $bodyBlock);")
+                true
+            }
+            eventType in tickEventMap -> {
+                val (hook, fqn) = tickEventMap[eventType]!!
+                val isClient = eventType.startsWith("ClientTickEvent")
+                val isLevel = eventType.startsWith("LevelTickEvent")
+                val safeParam = when {
+                    isClient -> "_mpClient"
+                    isLevel -> "_mpWorld"
+                    else -> "_mpServer"
+                }
+                if (isLevel) {
+                    rewriteEventGetters(bodyBlock, pName, mapOf("getLevel" to safeParam))
+                } else if (!isClient) {
+                    rewriteEventGetters(bodyBlock, pName, mapOf("getServer" to safeParam))
+                }
+                if (hasRemainingEventRefs(bodyBlock, pName)) return false
+                when {
+                    isClient -> ownerUnit.migratedNeoImports.add("net.neoforged.neoforge.client.event.ClientTickEvent")
+                    isLevel -> ownerUnit.migratedNeoImports.add("net.neoforged.neoforge.event.tick.LevelTickEvent")
+                    else -> ownerUnit.migratedNeoImports.add("net.neoforged.neoforge.event.tick.ServerTickEvent")
+                }
+                ownerUnit.addedImports.add(fqn)
+                initStmts.add("$hook.register($safeParam -> $bodyBlock);")
+                true
+            }
+            eventType in playerConnEventMap -> {
+                val (hook, fqn) = playerConnEventMap[eventType]!!
+                val isJoin = eventType.endsWith("PlayerLoggedInEvent")
+                rewriteEventGetters(bodyBlock, pName, mapOf("getEntity" to "_mpHandler.getPlayer()"))
+                if (hasRemainingEventRefs(bodyBlock, pName)) return false
+                ownerUnit.migratedNeoImports.add("net.neoforged.neoforge.event.entity.player.PlayerEvent")
+                ownerUnit.addedImports.add(fqn)
+                val params = if (isJoin) "(_mpHandler, _mpSender, _mpServer)" else "(_mpHandler, _mpServer)"
+                initStmts.add("$hook.register($params -> $bodyBlock);")
+                true
+            }
+            eventType == "RegisterKeyMappingsEvent" -> {
+                for (mc in bodyBlock.findAll(MethodCallExpr::class.java).toList()) {
+                    val sc = mc.scope.orElse(null) as? NameExpr ?: continue
+                    if (sc.nameAsString == pName && mc.nameAsString == "register" && mc.arguments.size == 1) {
+                        mc.replace(Java21Parser.parseExpression("KeyBindingHelper.registerKeyBinding(${mc.arguments[0]})"))
+                    }
+                }
+                if (hasRemainingEventRefs(bodyBlock, pName)) return false
+                ownerUnit.migratedNeoImports.add("net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent")
+                ownerUnit.addedImports.add("net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper")
+                for (st in bodyBlock.statements) initStmts.add(st.toString())
+                true
+            }
+            else -> false
+        }
+    }
+
     private fun convertAddListenerCall(
         td: ClassOrInterfaceDeclaration,
         ownerUnit: ParsedUnit,
@@ -2221,66 +2435,17 @@ public final class ModPorterServerHolder implements ModInitializer {
                 }
                 return false
             }
+            if (arg is LambdaExpr && arg.parameters.size == 1 && !arg.parameters[0].type.isUnknownType) {
+                return convertInlineEventLambda(ownerUnit, arg.parameters[0].typeAsString, arg, initStmts)
+            }
             return false
         }
         if (mc.arguments.size == 2) {
             val clsArg = mc.arguments[0] as? ClassExpr ?: return false
             val eventType = clsArg.type.asString()
             val handlerArg = mc.arguments[1]
-            if (handlerArg is LambdaExpr && handlerArg.parameters.size == 1) {
-                val pName = handlerArg.parameters[0].nameAsString
-                val bodyBlock = if (handlerArg.body.isBlockStmt) {
-                    handlerArg.body.asBlockStmt().clone()
-                } else {
-                    BlockStmt().apply { addStatement(handlerArg.body.clone()) }
-                }
-                when {
-                    eventType in lifecycleEventMap -> {
-                        val (hook, fqn) = lifecycleEventMap[eventType]!!
-                        val safeParam = if (bodyBlock.toString().contains("server")) "_mpServer" else "server"
-                        rewriteEventGetters(bodyBlock, pName, mapOf("getServer" to safeParam))
-                        if (hasRemainingEventRefs(bodyBlock, pName)) return false
-                        ownerUnit.migratedNeoImports.add("net.neoforged.neoforge.event.server.$eventType")
-                        ownerUnit.addedImports.add(fqn)
-                        initStmts.add("$hook.register($safeParam -> $bodyBlock);")
-                        return true
-                    }
-                    eventType in tickEventMap -> {
-                        val (hook, fqn) = tickEventMap[eventType]!!
-                        val isClient = eventType.startsWith("ClientTickEvent")
-                        val isLevel = eventType.startsWith("LevelTickEvent")
-                        val safeParam = when {
-                            isClient -> "_mpClient"
-                            isLevel -> "_mpWorld"
-                            else -> "_mpServer"
-                        }
-                        if (isLevel) {
-                            rewriteEventGetters(bodyBlock, pName, mapOf("getLevel" to safeParam))
-                        } else if (!isClient) {
-                            rewriteEventGetters(bodyBlock, pName, mapOf("getServer" to safeParam))
-                        }
-                        if (hasRemainingEventRefs(bodyBlock, pName)) return false
-                        when {
-                            isClient -> ownerUnit.migratedNeoImports.add("net.neoforged.neoforge.client.event.ClientTickEvent")
-                            isLevel -> ownerUnit.migratedNeoImports.add("net.neoforged.neoforge.event.tick.LevelTickEvent")
-                            else -> ownerUnit.migratedNeoImports.add("net.neoforged.neoforge.event.tick.ServerTickEvent")
-                        }
-                        ownerUnit.addedImports.add(fqn)
-                        initStmts.add("$hook.register($safeParam -> $bodyBlock);")
-                        return true
-                    }
-                    eventType in playerConnEventMap -> {
-                        val (hook, fqn) = playerConnEventMap[eventType]!!
-                        val isJoin = eventType.endsWith("PlayerLoggedInEvent")
-                        rewriteEventGetters(bodyBlock, pName, mapOf("getEntity" to "_mpHandler.getPlayer()"))
-                        if (hasRemainingEventRefs(bodyBlock, pName)) return false
-                        ownerUnit.migratedNeoImports.add("net.neoforged.neoforge.event.entity.player.PlayerEvent")
-                        ownerUnit.addedImports.add(fqn)
-                        val params = if (isJoin) "(_mpHandler, _mpSender, _mpServer)" else "(_mpHandler, _mpServer)"
-                        initStmts.add("$hook.register($params -> $bodyBlock);")
-                        return true
-                    }
-                }
+            if (handlerArg is LambdaExpr) {
+                return convertInlineEventLambda(ownerUnit, eventType, handlerArg, initStmts)
             }
         }
         return false

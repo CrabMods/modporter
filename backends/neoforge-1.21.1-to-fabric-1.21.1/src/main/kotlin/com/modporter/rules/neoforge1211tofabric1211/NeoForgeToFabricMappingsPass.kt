@@ -291,12 +291,16 @@ internal class NeoForgeToFabricMappingsPass(
             // Collect imports before mutating so lexical resolution stays accurate
             val explicitImports = linkedMapOf<String, String>()
             val wildcardMojangPackages = mutableListOf<String>()
+            val allWildcardPackages = mutableListOf<String>()
             val staticImports = linkedMapOf<String, Pair<String, String>>()
             for (imp in cu.imports) {
                 val fqn = imp.nameAsString
                 when {
                     !imp.isStatic && !imp.isAsterisk -> explicitImports[fqn.substringAfterLast('.')] = fqn
-                    !imp.isStatic && imp.isAsterisk && isMojangNs(fqn) -> wildcardMojangPackages.add(fqn)
+                    !imp.isStatic && imp.isAsterisk -> {
+                        allWildcardPackages.add(fqn)
+                        if (isMojangNs(fqn)) wildcardMojangPackages.add(fqn)
+                    }
                     imp.isStatic && !imp.isAsterisk -> {
                         val owner = fqn.substringBeforeLast('.')
                         val member = fqn.substringAfterLast('.')
@@ -313,6 +317,22 @@ internal class NeoForgeToFabricMappingsPass(
                 for (wpkg in wildcardMojangPackages) {
                     val candidate = "$wpkg.$simple"
                     if (table.mapClass(candidate) != null) return candidate
+                }
+                return null
+            }
+
+            fun resolveAnyDeclaredTypeSimple(simple: String): String? {
+                resolveDeclaredTypeSimple(simple)?.let { return it }
+                for (wpkg in allWildcardPackages) {
+                    val candidate = "$wpkg.$simple"
+                    if (srcIndex?.hasClass(candidate) == true) return candidate
+                    if (wpkg == "org.joml" && simple in setOf(
+                            "Quaternionf", "Quaterniond", "Quaternionfc", "Quaterniondc",
+                            "Matrix4f", "Matrix4fc", "Matrix3f", "Matrix3fc",
+                            "Vector3f", "Vector3fc", "Vector3d", "Vector4f", "Vector2f", "AxisAngle4f"
+                        )
+                    ) return candidate
+                    if (runCatching { Class.forName(candidate) }.isSuccess) return candidate
                 }
                 return null
             }
@@ -406,6 +426,12 @@ internal class NeoForgeToFabricMappingsPass(
                 var cur: Node? = node.parentNode.orElse(null)
                 while (true) {
                     val n = cur ?: break
+                    if (n is ObjectCreationExpr && n.anonymousClassBody.isPresent) {
+                        val baseMoj = resolveTypeFqn(n.type)?.takeIf(::isMojangNs)
+                        if (baseMoj != null) {
+                            return (listOf(baseMoj) + supertypes(baseMoj)).distinct()
+                        }
+                    }
                     if (n is TypeDeclaration<*>) {
                         val direct = directParentMojangTypes(n)
                         if (direct.isNotEmpty()) {
@@ -619,6 +645,48 @@ internal class NeoForgeToFabricMappingsPass(
 
             fun resolveExprOwner(expr: Expression?): String? = resolveMojangOwners(expr).firstOrNull()
 
+            fun resolveAnyExprFqn(expr: Expression): String? {
+                resolveExprOwner(expr)?.let { return it }
+                val resolved = runCatching { expr.calculateResolvedType() }.getOrNull()
+                if (resolved != null) {
+                    if (resolved.isReferenceType) return resolved.asReferenceType().qualifiedName
+                    if (resolved.isPrimitive) return resolved.asPrimitive().describe()
+                }
+                return when (expr) {
+                    is NameExpr -> findDeclaredTypeOfVar(expr.nameAsString, expr)?.let { cit ->
+                        resolveTypeFqn(cit) ?: resolveAnyDeclaredTypeSimple(cit.nameAsString) ?: cit.nameWithScope
+                    }
+                    is ObjectCreationExpr -> resolveTypeFqn(expr.type)
+                        ?: resolveAnyDeclaredTypeSimple(expr.type.nameAsString)
+                        ?: expr.type.nameWithScope
+                    is MethodCallExpr -> {
+                        val sc = expr.scope.orElse(null) ?: return null
+                        val scOwners = resolveMojangOwners(sc)
+                        val scMoj = scOwners.firstOrNull()
+                        if (scMoj != null) {
+                            val supers = (scOwners.drop(1) + scOwners.flatMap { supertypes(it) }).distinct()
+                            val mapped = table.resolveUniqueMethod(scMoj, expr.nameAsString, expr.arguments.size, supers)
+                            mapped?.let { NeoForgeToFabricSdkContext.MappingTable.descriptorReturnType(it.mojangDesc) }
+                        } else {
+                            val scAny = resolveAnyExprFqn(sc)
+                            when {
+                                scAny == "org.joml.Quaternionf" && expr.nameAsString in setOf(
+                                    "rotateX", "rotateY", "rotateZ", "rotateXYZ", "rotateYXZ",
+                                    "rotateAxis", "mul", "normalize", "conjugate", "invert",
+                                    "slerp", "nlerp", "rotationX", "rotationY", "rotationZ",
+                                    "rotationXYZ", "rotationAxis"
+                                ) -> "org.joml.Quaternionf"
+                                scAny == "org.joml.Matrix4f" && expr.nameAsString in setOf(
+                                    "mul", "translate", "rotate", "scale", "identity", "invert", "transpose"
+                                ) -> "org.joml.Matrix4f"
+                                else -> null
+                            }
+                        }
+                    }
+                    else -> null
+                }
+            }
+
             // =========================================================================
             // PHASE 1: READ-ONLY ANALYSIS ON PRISTINE MOJANG AST
             // =========================================================================
@@ -716,7 +784,7 @@ internal class NeoForgeToFabricMappingsPass(
                         (0 until rd.numberOfParams).map { idx -> rd.getParam(idx).type.erasure().describe().substringBefore('<') }
                     }.getOrNull()
                 } ?: if (call.arguments.isNotEmpty()) {
-                    val inferred = call.arguments.map { arg -> resolveExprOwner(arg) }
+                    val inferred = call.arguments.map { arg -> resolveAnyExprFqn(arg) }
                     if (inferred.all { it != null }) inferred.filterNotNull() else null
                 } else null
                 val ownerList = resolveMojangOwners(scopeExpr).ifEmpty {
@@ -849,6 +917,47 @@ internal class NeoForgeToFabricMappingsPass(
                         val cand = table.resolveUniqueMethod(sup, oldName, method.parameters.size, emptyList(), paramTypeFqns)
                         if (cand != null && !hasOverrideAnn) {
                             // For overrides omitting @Override, require exact parameter type match to avoid renaming unrelated overloads
+                            if (paramTypeFqns == null) null
+                            else if (NeoForgeToFabricSdkContext.MappingTable.descriptorParamTypes(cand.mojangDesc) == paramTypeFqns) cand
+                            else null
+                        } else cand
+                    } ?: continue
+                    if (mapped.yarnName != oldName) {
+                        plannedOverrides.add(PlannedOverrideRename(method, oldName, mapped.yarnName))
+                    }
+                }
+            }
+            for (oce in cu.findAll(ObjectCreationExpr::class.java)) {
+                val anonBody = oce.anonymousClassBody.orElse(null) ?: continue
+                val baseMoj = resolveTypeFqn(oce.type)?.takeIf(::isMojangNs) ?: continue
+                val allSupers = (listOf(baseMoj) + supertypes(baseMoj)).distinct()
+                for (member in anonBody) {
+                    val method = member as? MethodDeclaration ?: continue
+                    val hasOverrideAnn = method.annotations.any { it.nameAsString == "Override" }
+                    if (!hasOverrideAnn && (method.isPrivate || method.isStatic)) continue
+                    val oldName = method.nameAsString
+                    if (oldName == "onDestroyedByPlayer" && method.parameters.size == 6 &&
+                        ("net.minecraft.world.level.block.Block" in allSupers || "net.minecraft.world.level.block.state.BlockBehaviour" in allSupers)
+                    ) {
+                        val line = method.begin.map { it.line }.orElse(1)
+                        refusals.add(
+                            RuleRefusal(
+                                "neo2fabric.map.refuse-neoforge-extension",
+                                javaFile,
+                                line,
+                                "[UNSUPPORTED_LOADER_API] NeoForge IBlockExtension.onDestroyedByPlayer override in anonymous '${oce.type.nameAsString}' has no lossless equivalent on Fabric Block."
+                            )
+                        )
+                        continue
+                    }
+                    val paramTypeFqns = method.parameters.mapNotNull { p ->
+                        val t = p.type
+                        if (t.isClassOrInterfaceType) resolveTypeFqn(t.asClassOrInterfaceType())
+                        else t.asString()
+                    }.takeIf { it.size == method.parameters.size }
+                    val mapped = allSupers.firstNotNullOfOrNull { sup ->
+                        val cand = table.resolveUniqueMethod(sup, oldName, method.parameters.size, emptyList(), paramTypeFqns)
+                        if (cand != null && !hasOverrideAnn) {
                             if (paramTypeFqns == null) null
                             else if (NeoForgeToFabricSdkContext.MappingTable.descriptorParamTypes(cand.mojangDesc) == paramTypeFqns) cand
                             else null
@@ -1415,9 +1524,9 @@ internal class NeoForgeToFabricMappingsPass(
                 }
             }
 
-            // Map @Shadow methods, @Accessor, @Invoker, and injector annotations
+            // Map @Shadow / @Overwrite methods, @Accessor, @Invoker, and injector annotations
             for (method in td.methods) {
-                if (method.annotations.any { it.nameAsString == "Shadow" }) {
+                if (method.annotations.any { it.nameAsString == "Shadow" || it.nameAsString == "Overwrite" }) {
                     val oldName = method.nameAsString
                     val paramTypeFqns = method.parameters.mapNotNull { p ->
                         val t = p.type
