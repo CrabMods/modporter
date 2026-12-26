@@ -104,6 +104,6 @@ internal class Neo2612ToolComponentConstructors(
         private const val TOOL_RULE = "net.minecraft.world.item.component.Tool.Rule"
         private const val BLOCK_TAG = "net.minecraft.tags.TagKey<net.minecraft.world.level.block.Block>"
         private val RULE_FACTORIES = setOf("minesAndDrops", "deniesDrops", "overrideSpeed")
-        val names = listOf(TOOL, "Tool.Rule", "minesAndDrops", "deniesDrops", "overrideSpeed")
+        val names = listOf(TOOL, "Tool", "Tool.Rule", "minesAndDrops", "deniesDrops", "overrideSpeed")
     }
 }

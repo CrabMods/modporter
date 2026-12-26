@@ -81,11 +81,7 @@ internal class Neo2612DataComponentContracts {
                 ?: runCatching { creation.type.resolve().asReferenceType().qualifiedName }.getOrNull()
                 ?: continue
             when (owner) {
-                TOOL -> if (creation.arguments.size == 3 && (ctor == null || ctor.numberOfParams == 3)) {
-                    actions += creation to {
-                        creation.addArgument(BooleanLiteralExpr(true))
-                    }
-                }
+                // Neo2612ToolComponentConstructors owns Tool calls, including poly-expression arguments.
                 POTION_CONTENTS -> {
                     val pkg = unit.packageDeclaration.map { it.nameAsString }.orElse("")
                     val isLegacyPotionUtils = pkg.startsWith("com.modporter.generated.") && pkg.endsWith(".compat") &&
@@ -535,7 +531,6 @@ internal class Neo2612DataComponentContracts {
     private data class ComponentValueAdapter(val toHelper: String, val fromHelper: String)
 
     companion object {
-        private const val TOOL = "net.minecraft.world.item.component.Tool"
         private const val POTION_CONTENTS = "net.minecraft.world.item.alchemy.PotionContents"
         private const val ADVENTURE_MODE_PREDICATE = "net.minecraft.world.item.AdventureModePredicate"
         private const val ITEM_ATTRIBUTE_MODIFIERS = "net.minecraft.world.item.component.ItemAttributeModifiers"
@@ -575,7 +570,7 @@ internal class Neo2612DataComponentContracts {
         )
 
         val names = listOf(
-            "Tool", "PotionContents", "AdventureModePredicate", "ItemAttributeModifiers",
+            "PotionContents", "AdventureModePredicate", "ItemAttributeModifiers",
             "DyedItemColor", "ItemEnchantments", "CustomData", "WrittenBookContent",
             "ResolvableProfile", "CustomModelData", "DataComponentPatch", "ChargedProjectiles",
             "BundleContents", "ItemContainerContents", "LockCode",

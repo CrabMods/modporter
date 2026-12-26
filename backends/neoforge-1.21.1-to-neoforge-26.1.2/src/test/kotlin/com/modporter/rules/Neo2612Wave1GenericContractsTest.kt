@@ -154,6 +154,33 @@ class Neo2612Wave1GenericContractsTest {
     )
 
     @Test
+    fun `only the Minecraft Tool constructor receives a single creative flag in the full pass`() {
+        val sample = """
+            package example;
+            import java.util.List;
+            import net.minecraft.world.item.component.Tool;
+            class ToolInputs {
+                static class Other {
+                    static class Tool {
+                        Tool(int a, float b, int c) {}
+                    }
+                }
+                Object make(List<Tool.Rule> rules) {
+                    var unrelated = new Other.Tool(1, 1.0F, 1);
+                    var explicit = new Tool(rules, 2.0F, 2, false);
+                    return new Tool(rules, 1.0F, 1);
+                }
+            }
+        """
+        val (_, migrated) = migrate(mapOf("example/ToolInputs.java" to sample))
+        val out = migrated.getValue("example/ToolInputs.java")
+        assertContains(out, "return new Tool(rules, 1.0F, 1, true);")
+        assertContains(out, "new Tool(rules, 2.0F, 2, false)")
+        assertContains(out, "new Other.Tool(1, 1.0F, 1)")
+        assertFalse("true, true" in out, out)
+    }
+
+    @Test
     fun `NBT collections and DataComponent contracts migrate cleanly without reflection`() {
         val sample = """
             package example;
