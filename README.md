@@ -6,8 +6,8 @@ pipelines. Choose a source and target to preview changes to Java code, Gradle
 builds and resources before converting a copy of your project.
 
 <!-- modporter:auto:header-links:start -->
-**[Component ZIP](https://github.com/CrabMods/modporter/releases/download/v0.5.16/modporter-0.5.16-components.zip)** ·
-**[Download v0.5.16](https://github.com/CrabMods/modporter/releases/tag/v0.5.16)** ·
+**[Component ZIP](https://github.com/CrabMods/modporter/releases/download/v0.5.17/modporter-0.5.17-components.zip)** ·
+**[Download v0.5.17](https://github.com/CrabMods/modporter/releases/tag/v0.5.17)** ·
 **[Interactive Showcase](https://crabmods.com/tools/modporter)** ·
 **[Tested Mods (41)](docs/tested-mods.json)** ·
 **[Architecture](docs/ARCHITECTURE.md)** ·
@@ -33,6 +33,7 @@ builds and resources before converting a copy of your project.
 | **NeoForge `1.21.1` -> Forge `1.20.1`** | Experimental | Forge `47.4.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental` | Pending strict suite |
 | **NeoForge `1.21.1` -> NeoForge `26.1.2`** | Experimental | NeoForge `26.1.2.126`, Java `25`, unobfuscated, Gradle `9.2.1`, ModDevGradle `2.0.148` | `--experimental` | **11** mods (2 two-hop, 9 prepared; [v0.5.1](docs/strict-0.5.1.json): `33` lanes) |
 | **NeoForge `26.1.2` -> NeoForge `1.21.1`** | Experimental | NeoForge `21.1.230`, Java `21`, Gradle `8.14.4`, ModDevGradle `2.0.140` | `--experimental` | Pending strict suite |
+| **NeoForge `26.2` -> NeoForge `26.1.2`** | Experimental | NeoForge `26.1.2.126`, Java `25`, unobfuscated, Gradle `9.2.1`, ModDevGradle `2.0.148` | `--experimental` | Pending strict suite |
 
 *Multi-hop `1.20.1 -> 26.1.2` runs sequentially (`1.20.1 -> 1.21.1`, then `1.21.1 -> 26.1.2`); verified end-to-end on Construction Wand, InstantWorldMirror.*
 <!-- modporter:auto:routes:end -->
@@ -40,7 +41,7 @@ builds and resources before converting a copy of your project.
 ## Quick Start
 
 <!-- modporter:auto:quickstart:start -->
-Download one [component ZIP](https://github.com/CrabMods/modporter/releases/download/v0.5.16/modporter-0.5.16-components.zip) for all **14** bundled migration pipelines. Requires **Java 17+**.
+Download one [component ZIP](https://github.com/CrabMods/modporter/releases/download/v0.5.17/modporter-0.5.17-components.zip) for all **15** bundled migration pipelines. Requires **Java 17+**.
 Keep `core/`, `lib/`, `components/` and `components.lock.json` together. The launcher loads the pipeline selected by `--from` and `--to`.
 Extract each release into a new directory to avoid mixing component versions.
 
@@ -48,8 +49,8 @@ Extract each release into a new directory to avoid mixing component versions.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$zip = 'modporter-0.5.16-components.zip'
-$url = 'https://github.com/CrabMods/modporter/releases/download/v0.5.16/' + $zip
+$zip = 'modporter-0.5.17-components.zip'
+$url = 'https://github.com/CrabMods/modporter/releases/download/v0.5.17/' + $zip
 Invoke-WebRequest $url -OutFile $zip
 Invoke-WebRequest "$url.sha256" -OutFile "$zip.sha256"
 $expected = (Get-Content -Raw "$zip.sha256").Split(" ")[0]
@@ -66,12 +67,12 @@ Use `.\modporter-cli\modporter.cmd` in place of `./modporter-cli/modporter` in t
 On macOS, replace `sha256sum -c` with `shasum -a 256 -c`. Stop if any installation step fails.
 
 ```sh
-# 1. Download, verify and extract v0.5.16 in a fresh directory
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.16/modporter-0.5.16-components.zip &&
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.16/modporter-0.5.16-components.zip.sha256 &&
-sha256sum -c modporter-0.5.16-components.zip.sha256 &&
+# 1. Download, verify and extract v0.5.17 in a fresh directory
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.17/modporter-0.5.17-components.zip &&
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.17/modporter-0.5.17-components.zip.sha256 &&
+sha256sum -c modporter-0.5.17-components.zip.sha256 &&
 test ! -e ./modporter-cli &&
-unzip -q modporter-0.5.16-components.zip -d ./modporter-cli &&
+unzip -q modporter-0.5.17-components.zip -d ./modporter-cli &&
 ./modporter-cli/modporter routes
 
 # 2. Inspect the project and preview a pipeline
@@ -139,6 +140,11 @@ export MODPORTER_JAVA_25_HOME=/path/to/jdk-25
 export MODPORTER_JAVA_25_HOME=/path/to/jdk-25
 ./modporter-cli/modporter port --src ./my-mod --out ./out-1.21.1 \
   --from neoforge@26.1.2 --to neoforge@1.21.1 --experimental
+
+# 3o. NeoForge 26.2 -> NeoForge 26.1.2 (Experimental; JDK 25 source -> Java 25 / Gradle 9.2.1)
+export MODPORTER_JAVA_25_HOME=/path/to/jdk-25
+./modporter-cli/modporter port --src ./my-mod --out ./out-26.1.2 \
+  --from neoforge@26.2 --to neoforge@26.1.2 --experimental
 ```
 
 - Set `MODPORTER_JAVA_21_HOME` / `MODPORTER_JAVA_25_HOME` when those JDKs are not your active `JAVA_HOME`. Keep `--out` outside `--src`. Prepare `sdk.json` for [forge@1.7.10 -> forge@1.8.9](docs/legacy-world-validation.md), [forge@1.8.9 -> forge@1.12.2](docs/forge1122-world-validation.md), [forge@1.12.2 -> forge@1.16.5](docs/forge1165-world-validation.md), [forge@1.16.5 -> forge@1.18.2](docs/forge1182-world-validation.md), [forge@1.18.2 -> forge@1.19.2](docs/forge1192-world-validation.md), [forge@1.19.2 -> forge@1.20.1](docs/forge1201-world-validation.md), [fabric@1.20.1 -> fabric@1.21.1](docs/fabric-world-validation.md), [forge@1.20.1 -> forge@1.19.2](docs/forge1192-backport-world-validation.md), `fabric@1.21.1 -> neoforge@1.21.1`, [fabric@1.21.1 -> fabric@26.1.2](docs/fabric-world-validation.md).

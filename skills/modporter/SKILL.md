@@ -1,6 +1,6 @@
 ---
 name: modporter
-description: Migrate Minecraft Java Edition mods across Forge 1.7.10 -> Forge 1.8.9 (experimental), Forge 1.8.9 -> Forge 1.12.2 (experimental), Forge 1.12.2 -> Forge 1.16.5 (experimental), Forge 1.16.5 -> Forge 1.18.2 (experimental), Forge 1.18.2 -> Forge 1.19.2 (experimental), Forge 1.19.2 -> Forge 1.20.1 (experimental), Fabric 1.20.1 -> Fabric 1.21.1 (experimental), Forge 1.20.1 -> Forge 1.19.2 (experimental), Forge 1.20.1 -> NeoForge 1.21.1, Fabric 1.21.1 -> NeoForge 1.21.1 (experimental), Fabric 1.21.1 -> Fabric 26.1.2 (experimental), NeoForge 1.21.1 -> Forge 1.20.1 (experimental), NeoForge 1.21.1 -> NeoForge 26.1.2 (experimental), NeoForge 26.1.2 -> NeoForge 1.21.1 (experimental) using ModPorter's deterministic CLI. Use when a user asks to inspect, plan, port, or automate a mod migration between these routes.
+description: Migrate Minecraft Java Edition mods across Forge 1.7.10 -> Forge 1.8.9 (experimental), Forge 1.8.9 -> Forge 1.12.2 (experimental), Forge 1.12.2 -> Forge 1.16.5 (experimental), Forge 1.16.5 -> Forge 1.18.2 (experimental), Forge 1.18.2 -> Forge 1.19.2 (experimental), Forge 1.19.2 -> Forge 1.20.1 (experimental), Fabric 1.20.1 -> Fabric 1.21.1 (experimental), Forge 1.20.1 -> Forge 1.19.2 (experimental), Forge 1.20.1 -> NeoForge 1.21.1, Fabric 1.21.1 -> NeoForge 1.21.1 (experimental), Fabric 1.21.1 -> Fabric 26.1.2 (experimental), NeoForge 1.21.1 -> Forge 1.20.1 (experimental), NeoForge 1.21.1 -> NeoForge 26.1.2 (experimental), NeoForge 26.1.2 -> NeoForge 1.21.1 (experimental), NeoForge 26.2 -> NeoForge 26.1.2 (experimental) using ModPorter's deterministic CLI. Use when a user asks to inspect, plan, port, or automate a mod migration between these routes.
 ---
 
 # ModPorter CLI Migration Skill
@@ -26,6 +26,7 @@ Use `modporter` to run deterministic, rule-based migrations of Minecraft mod sou
 | `neoforge@1.21.1` | `forge@1.20.1` | Experimental | Forge `47.4.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental` |
 | `neoforge@1.21.1` | `neoforge@26.1.2` | Experimental | NeoForge `26.1.2.126`, Java `25`, unobfuscated, Gradle `9.2.1`, ModDevGradle `2.0.148` | `--experimental` |
 | `neoforge@26.1.2` | `neoforge@1.21.1` | Experimental | NeoForge `21.1.230`, Java `21`, Gradle `8.14.4`, ModDevGradle `2.0.140` | `--experimental` |
+| `neoforge@26.2` | `neoforge@26.1.2` | Experimental | NeoForge `26.1.2.126`, Java `25`, unobfuscated, Gradle `9.2.1`, ModDevGradle `2.0.148` | `--experimental` |
 
 For `forge@1.20.1` -> `neoforge@26.1.2`, run the two single-edge hops sequentially and inspect/build the `1.21.1` intermediate output before hopping to `26.1.2`.
 <!-- modporter:auto:skill-routes:end -->
@@ -33,14 +34,14 @@ For `forge@1.20.1` -> `neoforge@26.1.2`, run the two single-edge hops sequential
 <!-- modporter:auto:skill-workflow:start -->
 ## 1. Verify and extract the component ZIP
 
-Use the [published ZIP](https://github.com/CrabMods/modporter/releases/download/v0.5.16/modporter-0.5.16-components.zip) with Java 17+. Verify its companion `.zip.sha256`. Stop on failure. Use a fresh extraction directory for each version.
+Use the [published ZIP](https://github.com/CrabMods/modporter/releases/download/v0.5.17/modporter-0.5.17-components.zip) with Java 17+. Verify its companion `.zip.sha256`. Stop on failure. Use a fresh extraction directory for each version.
 
 ```sh
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.16/modporter-0.5.16-components.zip &&
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.16/modporter-0.5.16-components.zip.sha256 &&
-sha256sum -c modporter-0.5.16-components.zip.sha256 &&
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.17/modporter-0.5.17-components.zip &&
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.17/modporter-0.5.17-components.zip.sha256 &&
+sha256sum -c modporter-0.5.17-components.zip.sha256 &&
 test ! -e ./modporter-cli &&
-unzip -q modporter-0.5.16-components.zip -d ./modporter-cli &&
+unzip -q modporter-0.5.17-components.zip -d ./modporter-cli &&
 ./modporter-cli/modporter routes
 ```
 
@@ -50,8 +51,8 @@ On macOS, use `shasum -a 256 -c` for the checksum.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$zip = 'modporter-0.5.16-components.zip'
-$url = 'https://github.com/CrabMods/modporter/releases/download/v0.5.16/' + $zip
+$zip = 'modporter-0.5.17-components.zip'
+$url = 'https://github.com/CrabMods/modporter/releases/download/v0.5.17/' + $zip
 Invoke-WebRequest $url -OutFile $zip
 Invoke-WebRequest "$url.sha256" -OutFile "$zip.sha256"
 $expected = (Get-Content -Raw "$zip.sha256").Split(" ")[0]
@@ -82,6 +83,7 @@ Keep the bundled components together. Use `routes` to check the installed pipeli
 - **`neoforge@1.21.1` -> `forge@1.20.1`**: Set `MODPORTER_JAVA_21_HOME` (source Java 21 classpath resolution and target Java 17 / Gradle 8.8 compile gate).
 - **`neoforge@1.21.1` -> `neoforge@26.1.2`**: Set `MODPORTER_JAVA_21_HOME` and `MODPORTER_JAVA_25_HOME` (source Java 21 classpath resolution and target Java 25 / Gradle 9.2.1 compile gate).
 - **`neoforge@26.1.2` -> `neoforge@1.21.1`**: Set `MODPORTER_JAVA_25_HOME` (source Java 25 classpath resolution and target Java 21 / Gradle 8.14.4 compile gate).
+- **`neoforge@26.2` -> `neoforge@26.1.2`**: Set `MODPORTER_JAVA_25_HOME` (source Java 25 classpath resolution and target Java 25 / Gradle 9.2.1 compile gate).
 
 ## 3. Standard Migration Workflow
 
@@ -109,6 +111,7 @@ Keep the bundled components together. Use `routes` to check the installed pipeli
 ./modporter-cli/modporter plan --src ./input-mod --from neoforge@1.21.1 --to forge@1.20.1
 ./modporter-cli/modporter plan --src ./input-mod --from neoforge@1.21.1 --to neoforge@26.1.2
 ./modporter-cli/modporter plan --src ./input-mod --from neoforge@26.1.2 --to neoforge@1.21.1
+./modporter-cli/modporter plan --src ./input-mod --from neoforge@26.2 --to neoforge@26.1.2
 ```
 
 3. **Run migration into a fresh output directory** (never overwrite the original source tree):
@@ -253,6 +256,14 @@ Keep the bundled components together. Use `routes` to check the installed pipeli
   --out ./out-neoforge-1.21.1 \
   --from neoforge@26.1.2 \
   --to neoforge@1.21.1 \
+  --experimental
+
+# Route: NeoForge 26.2 -> NeoForge 26.1.2 (Experimental)
+./modporter-cli/modporter port \
+  --src ./input-mod \
+  --out ./out-neoforge-26.1.2 \
+  --from neoforge@26.2 \
+  --to neoforge@26.1.2 \
   --experimental
 ```
 

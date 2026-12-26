@@ -24,6 +24,7 @@ backends/
   neoforge-1.21.1-to-forge-1.20.1/       neoforge@1.21.1 -> forge@1.20.1 (EXPERIMENTAL; Gradle subproject :backend-neoforge-1211-to-forge-1201)
   neoforge-1.21.1-to-neoforge-26.1.2/    neoforge@1.21.1 -> neoforge@26.1.2 (EXPERIMENTAL; Gradle subproject :backend-neoforge-2612)
   neoforge-26.1.2-to-neoforge-1.21.1/    neoforge@26.1.2 -> neoforge@1.21.1 (EXPERIMENTAL; Gradle subproject :backend-neoforge-2612-to-1211)
+  neoforge-26.2-to-neoforge-26.1.2/      neoforge@26.2 -> neoforge@26.1.2 (EXPERIMENTAL; Gradle subproject :backend-neoforge-262-to-2612)
 ```
 <!-- modporter:auto:arch-layout:end -->
 
@@ -77,6 +78,7 @@ components. Registered profiles (synced from `platforms/profiles.json`):
 | `fabric@1.21.1` | Java `21` | `yarn` | `0.18.4` | Gradle `9.7.0`, net.fabricmc.fabric-loom-remap `1.18.2` | data `48`, res `34` |
 | `neoforge@26.1.2` | Java `25` | `unobfuscated` | `26.1.2.126` | Gradle `9.2.1`, ModDevGradle `2.0.148` | data `101.1`, res `84.0` |
 | `fabric@26.1.2` | Java `25` | `unobfuscated` | `0.19.5` | Gradle `9.5.0`, net.fabricmc.fabric-loom `1.17.21` | data `101.1`, res `84.0` |
+| `neoforge@26.2` | Java `25` | `unobfuscated` | `26.2.0.95` | Gradle `9.2.1`, ModDevGradle `2.0.151` | data `107.1`, res `88.0` |
 <!-- modporter:auto:arch-profiles:end -->
 
 `ProjectInspector` reads static build/property/import evidence without evaluating
@@ -108,6 +110,7 @@ The current registered routes (synced from `routes/migrations.json` and `rules/p
 | `neoforge@1.21.1` | `forge@1.20.1` | `EXPERIMENTAL` | `neoforge1211-forge1201` | `forge-1.20.1-backport-strict` | `--experimental` |
 | `neoforge@1.21.1` | `neoforge@26.1.2` | `EXPERIMENTAL` | `neoforge1211-neoforge2612` | `neoforge-26.1.2` | `--experimental` |
 | `neoforge@26.1.2` | `neoforge@1.21.1` | `EXPERIMENTAL` | `neoforge2612-neoforge1211` | `neoforge-1.21.1-backport-strict` | `--experimental` |
+| `neoforge@26.2` | `neoforge@26.1.2` | `EXPERIMENTAL` | `neoforge262-neoforge2612` | `neoforge-26.1.2` | `--experimental` |
 <!-- modporter:auto:arch-routes:end -->
 
 `plan` can show planned or experimental edges, without modifying a project.
@@ -312,7 +315,7 @@ checks remain the canonical build gate. The frozen 0.4.0 strict record remains
 historical evidence for its exact tool bytes; architecture tests do not refresh it.
 
 <!-- modporter:auto:arch-validation:start -->
-Current strict coverage across **14** registered routes (**41** mods in [tested-mods.json](tested-mods.json), milestone `v0.5.8`):
+Current strict coverage across **15** registered routes (**41** mods in [tested-mods.json](tested-mods.json), milestone `v0.5.8`):
 
 - `forge@1.7.10 -> forge@1.8.9` (`EXPERIMENTAL`): **7** mods ([v0.5.5](strict-0.5.5.json): `7/7`, `46` blocks, `114` items, `2` creatures)
 - `forge@1.8.9 -> forge@1.12.2` (`EXPERIMENTAL`): **13** mods ([v0.5.8](strict-0.5.8.json): `13/13`, `230` blocks, `385` items, `75` creatures)
@@ -328,6 +331,7 @@ Current strict coverage across **14** registered routes (**41** mods in [tested-
 - `neoforge@1.21.1 -> forge@1.20.1` (`EXPERIMENTAL`): Pending strict suite
 - `neoforge@1.21.1 -> neoforge@26.1.2` (`EXPERIMENTAL`): **11** mods (2 two-hop, 9 prepared; [v0.5.1](strict-0.5.1.json): `33` lanes)
 - `neoforge@26.1.2 -> neoforge@1.21.1` (`EXPERIMENTAL`): Pending strict suite
+- `neoforge@26.2 -> neoforge@26.1.2` (`EXPERIMENTAL`): Pending strict suite
 - Sequential multi-hop `1.20.1 -> 26.1.2`: verified end-to-end on Construction Wand, InstantWorldMirror.
 <!-- modporter:auto:arch-validation:end -->
 

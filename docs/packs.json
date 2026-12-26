@@ -213,5 +213,11 @@
       "net.fabricmc.fabric.api.",
       "fabric.mod.json"
     ]
+  },
+  {
+    "id": "neoforge262-neoforge2612",
+    "revision": 1,
+    "from": "neoforge@26.2",
+    "to": "neoforge@26.1.2"
   }
 ]
