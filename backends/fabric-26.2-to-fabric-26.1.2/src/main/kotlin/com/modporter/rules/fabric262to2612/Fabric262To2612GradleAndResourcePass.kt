@@ -96,6 +96,7 @@ internal class Fabric262To2612GradleAndResourcePass(
             "net.fabricmc:fabric-loader:" to ("fabricloader" to "net.fabricmc:fabric-loader"),
             "mezz.jei:jei-26.2-fabric:" to ("jei" to "mezz.jei:jei-26.1.2-fabric"),
             "com.terraformersmc:modmenu:" to ("modmenu" to "com.terraformersmc:modmenu"),
+            "maven.modrinth:modmenu:" to ("modmenu" to "maven.modrinth:modmenu"),
             "me.shedaniel.cloth:cloth-config-fabric:" to ("cloth-config" to "me.shedaniel.cloth:cloth-config-fabric"),
             "me.shedaniel:RoughlyEnoughItems-fabric:" to ("roughlyenoughitems" to "me.shedaniel:RoughlyEnoughItems-fabric"),
             "eu.pb4:placeholder-api:" to ("placeholder-api" to "eu.pb4:placeholder-api"),
@@ -393,7 +394,7 @@ internal class Fabric262To2612GradleAndResourcePass(
                     }
                     val tgt = sdk.targetModsById[modId]
                     if (tgt == null) {
-                        if (sdk.sdkPair != null) {
+                        if (sdk.sdkPair != null || sdk.targetModsById.isNotEmpty()) {
                             exec.match(RULE_DEPENDENCY_COORD, buildFile, lineNo).refuse(
                                 "[MISSING_TARGET_SDK] Missing target $TARGET_MC_VERSION SDK JAR for coordinate '${m.value}' (mod id '$modId')."
                             )
@@ -712,7 +713,7 @@ internal class Fabric262To2612GradleAndResourcePass(
                     if (transitive262.isNotEmpty()) {
                         reported.add(coordKey)
                         exec.match(RULE_TRANSITIVE_262_DEPENDENCY, buildFile, lineNo).refuse(
-                            "[MISSING_TARGET_SDK] Third-party dependency '$coordKey' transitively requires 26.2 dependency(ies) ${transitive262.joinToString(", ")} in cached POM/Gradle metadata, which conflicts with target Fabric $TARGET_MC_VERSION SDK."
+                            "[MISSING_TARGET_SDK] Third-party dependency '$coordKey' requires incompatible 26.2 dependency(ies) ${transitive262.joinToString(", ")} in cached POM/Gradle/JAR metadata, which conflicts with target Fabric $TARGET_MC_VERSION SDK."
                         )
                     }
                 }

@@ -172,6 +172,7 @@ internal class Fabric262To2612SdkContext(
     fun findCachedTransitive262Deps(group: String, artifact: String, version: String): List<String> {
         if (group.isBlank() || artifact.isBlank() || version.isBlank() || version.contains('$')) return emptyList()
         val metadataFiles = linkedSetOf<Path>()
+        val jarFiles = linkedSetOf<Path>()
 
         val gradleHomes = mutableListOf<Path>()
         if (gradleCacheRootOverride != null) {
@@ -193,6 +194,8 @@ internal class Fabric262To2612SdkContext(
                             val fn = p.fileName.toString()
                             if (fn.endsWith(".pom") || fn.endsWith(".module")) {
                                 metadataFiles.add(p)
+                            } else if (fn.endsWith(".jar") && !fn.endsWith("-sources.jar") && !fn.endsWith("-javadoc.jar")) {
+                                jarFiles.add(p)
                             }
                         }
                     }
@@ -208,11 +211,13 @@ internal class Fabric262To2612SdkContext(
                 if (m2Dir.isDirectory()) {
                     val pom = m2Dir.resolve("$artifact-$version.pom")
                     if (pom.isRegularFile()) metadataFiles.add(pom)
+                    val jar = m2Dir.resolve("$artifact-$version.jar")
+                    if (jar.isRegularFile()) jarFiles.add(jar)
                 }
             }
         }
 
-        if (metadataFiles.isEmpty()) return emptyList()
+        if (metadataFiles.isEmpty() && jarFiles.isEmpty()) return emptyList()
         val hits = linkedSetOf<String>()
         for (mf in metadataFiles) {
             val text = runCatching { mf.readText(UTF_8) }.getOrNull() ?: continue
@@ -223,7 +228,105 @@ internal class Fabric262To2612SdkContext(
                 collect262DepsFromGradleModule(text, hits)
             }
         }
+        for (jf in jarFiles) {
+            collect262DepsFromFabricModJar(jf, hits)
+        }
         return hits.sorted()
+    }
+
+    private fun collect262DepsFromFabricModJar(jarPath: Path, out: MutableSet<String>) {
+        fun inspectFmjJson(rawJson: String) {
+            val root = runCatching { Json.parseToJsonElement(rawJson).jsonObject }.getOrNull() ?: return
+            val modId = (root["id"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() } ?: "unknown"
+            val deps = root["depends"] as? JsonObject ?: return
+            val mcEl = deps["minecraft"] ?: return
+            val clauses = when (mcEl) {
+                is JsonPrimitive -> listOf(mcEl.content)
+                is JsonArray -> mcEl.mapNotNull { (it as? JsonPrimitive)?.content }
+                else -> emptyList()
+            }.filter { it.isNotBlank() }
+            if (clauses.isEmpty()) return
+            // Refuse only when the cached JAR's fabric.mod.json specifically requires 26.2 (accepts 26.2 and excludes 26.1.2)
+            val accepts2612 = clauses.any { fabricMcRangeAccepts(it, 26, 1, 2) }
+            val accepts262 = clauses.any { fabricMcRangeAccepts(it, 26, 2, 0) }
+            if (!accepts2612 && accepts262) {
+                out.add("fabric.mod.json:$modId(minecraft=${clauses.joinToString(" || ")})")
+            }
+        }
+
+        runCatching {
+            JarFile(jarPath.toFile()).use { jf ->
+                jf.getJarEntry("fabric.mod.json")?.let { e ->
+                    inspectFmjJson(jf.getInputStream(e).readBytes().toString(UTF_8))
+                }
+                val entries = jf.entries()
+                while (entries.hasMoreElements()) {
+                    val e = entries.nextElement()
+                    if (!e.isDirectory && e.name.startsWith("META-INF/jars/") && e.name.endsWith(".jar")) {
+                        val nestedBytes = jf.getInputStream(e).use { it.readBytes() }
+                        readZipEntry(nestedBytes, "fabric.mod.json")?.let { fmjBytes ->
+                            inspectFmjJson(fmjBytes.toString(UTF_8))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun fabricMcRangeAccepts(rangeExpr: String, tMaj: Int, tMin: Int, tPat: Int): Boolean {
+        val tokens = rangeExpr.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return true
+        return tokens.all { fabricMcSinglePredicateAccepts(it, tMaj, tMin, tPat) }
+    }
+
+    private fun fabricMcSinglePredicateAccepts(pred: String, tMaj: Int, tMin: Int, tPat: Int): Boolean {
+        val p = pred.trim()
+        if (p == "*" || p == "x" || p == "X") return true
+        val m = Regex("""^(>=|<=|>|<|=|~|\^)?(\d+)(?:\.(\d+|x|X|\*))?(?:\.(\d+|x|X|\*))?(-[A-Za-z0-9._-]+)?(?:\+[A-Za-z0-9._-]+)?$""")
+            .matchEntire(p) ?: return true
+        val op = m.groupValues[1]
+        val maj = m.groupValues[2].toIntOrNull() ?: return true
+        val minRaw = m.groupValues[3]
+        val patRaw = m.groupValues[4]
+        val pre = m.groupValues[5]
+        val isMinWild = minRaw.isEmpty() || minRaw.equals("x", true) || minRaw == "*"
+        val isPatWild = patRaw.isEmpty() || patRaw.equals("x", true) || patRaw == "*"
+        val min = if (isMinWild) 0 else minRaw.toIntOrNull() ?: return true
+        val pat = if (isPatWild) 0 else patRaw.toIntOrNull() ?: return true
+        val isPre = pre.isNotEmpty()
+
+        // Compare target (tMaj, tMin, tPat, non-prerelease) against bound (maj, min, pat, isPre)
+        fun cmpTargetVs(bMaj: Int, bMin: Int, bPat: Int, bPre: Boolean): Int {
+            if (tMaj != bMaj) return tMaj.compareTo(bMaj)
+            if (tMin != bMin) return tMin.compareTo(bMin)
+            if (tPat != bPat) return tPat.compareTo(bPat)
+            return if (bPre) 1 else 0
+        }
+
+        val cmp = cmpTargetVs(maj, min, pat, isPre)
+        return when (op) {
+            ">=" -> cmp >= 0
+            ">" -> cmp > 0
+            "<=" -> cmp <= 0
+            "<" -> cmp < 0
+            "~" -> {
+                if (cmp < 0) false
+                else if (minRaw.isEmpty()) tMaj == maj
+                else tMaj == maj && tMin == min
+            }
+            "^" -> {
+                if (cmp < 0) false
+                else if (maj > 0) tMaj == maj
+                else if (min > 0) tMaj == maj && tMin == min
+                else tMaj == maj && tMin == min && tPat == pat
+            }
+            "=", "" -> {
+                if (minRaw.equals("x", true) || minRaw == "*") tMaj == maj
+                else if (patRaw.equals("x", true) || patRaw == "*") tMaj == maj && tMin == min
+                else cmp == 0
+            }
+            else -> true
+        }
     }
 
     private fun collect262DepsFromPom(pomXml: String, out: MutableSet<String>) {

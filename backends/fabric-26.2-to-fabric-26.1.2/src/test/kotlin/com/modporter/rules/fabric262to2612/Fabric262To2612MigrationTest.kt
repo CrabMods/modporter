@@ -2358,6 +2358,136 @@ class Fabric262To2612MigrationTest {
     }
 
     @Test
+    fun `refuses cached third-party Fabric mod JAR whose fabric_mod_json depends_minecraft excludes 26_1_2 while accepting 26_1_2-compatible JARs`() {
+        val fakeGradleHome = tempDir.resolve("fake-gradle-jij-cache")
+        // Negative: dev.xpple:clientarguments:1.13.1 whose JAR fabric.mod.json requires minecraft >=26.2-rc.1 <26.3 (empty POM!)
+        val badCacheDir = fakeGradleHome.resolve("caches/modules-2/files-2.1/dev.xpple/clientarguments/1.13.1/abc123")
+        Files.createDirectories(badCacheDir)
+        val badJar = badCacheDir.resolve("clientarguments-1.13.1.jar")
+        JarOutputStream(Files.newOutputStream(badJar)).use { jos ->
+            jos.putNextEntry(JarEntry("fabric.mod.json"))
+            jos.write(
+                """{"schemaVersion":1,"id":"clientarguments","version":"1.13.1","environment":"client","depends":{"minecraft":">=26.2-rc.1 <26.3"}}"""
+                    .toByteArray()
+            )
+            jos.closeEntry()
+        }
+
+        // Positive: compatible third-party Fabric library whose fabric.mod.json accepts >=26.1 <26.3
+        val okCacheDir = fakeGradleHome.resolve("caches/modules-2/files-2.1/com.example/compatlib/1.0.0/def456")
+        Files.createDirectories(okCacheDir)
+        val okJar = okCacheDir.resolve("compatlib-1.0.0.jar")
+        JarOutputStream(Files.newOutputStream(okJar)).use { jos ->
+            jos.putNextEntry(JarEntry("fabric.mod.json"))
+            jos.write(
+                """{"schemaVersion":1,"id":"compatlib","version":"1.0.0","depends":{"minecraft":">=26.1-alpha.8 <26.3"}}"""
+                    .toByteArray()
+            )
+            jos.closeEntry()
+        }
+
+        // Positive 2: legacy 26.1 compile-only stub (minecraft=26.1, does NOT target 26.2) -> not misclassified as 26.2 dep
+        val stubCacheDir = fakeGradleHome.resolve("caches/modules-2/files-2.1/curse.maven/configured-457570/7820635/ghi789")
+        Files.createDirectories(stubCacheDir)
+        val stubJar = stubCacheDir.resolve("configured-457570-7820635.jar")
+        JarOutputStream(Files.newOutputStream(stubJar)).use { jos ->
+            jos.putNextEntry(JarEntry("fabric.mod.json"))
+            jos.write("""{"schemaVersion":1,"id":"configured","version":"2.6.0","depends":{"minecraft":"26.1"}}""".toByteArray())
+            jos.closeEntry()
+        }
+
+        val loaderJar = writeSyntheticModJar(tempDir.resolve("loader-jij-mc.jar"), "fabricloader", "0.19.5")
+        val fapiJar = writeSyntheticModJar(tempDir.resolve("fapi-jij-mc.jar"), "fabric-api", "0.155.5+26.1.2")
+        val modmenuJar = writeSyntheticModJar(tempDir.resolve("modmenu-jij-mc.jar"), "modmenu", "18.0.0")
+        val sdkBad = Fabric262To2612SdkContext(
+            targetClasspathOverride = listOf(loaderJar, fapiJar, modmenuJar),
+            gradleCacheRootOverride = fakeGradleHome,
+        )
+
+        val dirBad = tempDir.resolve("dep-jar-262-mc-bad")
+        writeProject(dirBad)
+        val buildBad = dirBad.resolve("build.gradle")
+        buildBad.writeText(
+            """
+            plugins { id 'net.fabricmc.fabric-loom' version '1.20.2' }
+            dependencies {
+                minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
+                implementation "net.fabricmc:fabric-loader:${'$'}{project.loader_version}"
+                implementation "net.fabricmc.fabric-api:fabric-api:${'$'}{project.fabric_version}"
+                implementation "dev.xpple:clientarguments:1.13.1"
+                include "dev.xpple:clientarguments:1.13.1"
+            }
+            """.trimIndent() + "\n"
+        )
+        val origBuildBad = buildBad.readText()
+        val resBad = Fabric262To2612GradleAndResourcePass(sdkBad).apply(dirBad)
+        assertTrue(
+            resBad.refusals.any {
+                it.ruleId == Fabric262To2612GradleAndResourcePass.RULE_TRANSITIVE_262_DEPENDENCY &&
+                    it.reason.contains("[MISSING_TARGET_SDK]") &&
+                    it.reason.contains("clientarguments") &&
+                    it.reason.contains(">=26.2-rc.1 <26.3")
+            },
+            "${resBad.refusals}"
+        )
+        assertEquals(origBuildBad, buildBad.readText())
+
+        val sdkOk = Fabric262To2612SdkContext(
+            targetClasspathOverride = listOf(loaderJar, fapiJar, modmenuJar),
+            gradleCacheRootOverride = fakeGradleHome,
+        )
+        val dirOk = tempDir.resolve("dep-jar-2612-mc-ok")
+        writeProject(dirOk)
+        dirOk.resolve("build.gradle").writeText(
+            """
+            plugins { id 'net.fabricmc.fabric-loom' version '1.20.2' }
+            dependencies {
+                minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
+                implementation "net.fabricmc:fabric-loader:${'$'}{project.loader_version}"
+                implementation "net.fabricmc.fabric-api:fabric-api:${'$'}{project.fabric_version}"
+                implementation "com.example:compatlib:1.0.0"
+                include "com.example:compatlib:1.0.0"
+                modCompileOnly "curse.maven:configured-457570:7820635"
+                implementation "maven.modrinth:modmenu:20.0.1"
+            }
+            """.trimIndent() + "\n"
+        )
+        val resOk = Fabric262To2612GradleAndResourcePass(sdkOk).apply(dirOk)
+        assertTrue(resOk.refusals.isEmpty(), "${resOk.refusals}")
+        assertTrue(dirOk.resolve("build.gradle").readText().contains("maven.modrinth:modmenu:18.0.0"))
+
+        val sdkMissingModmenu = Fabric262To2612SdkContext(
+            targetClasspathOverride = listOf(loaderJar, fapiJar),
+            gradleCacheRootOverride = fakeGradleHome,
+        )
+        val dirMissingModmenu = tempDir.resolve("dep-jar-missing-modmenu")
+        writeProject(dirMissingModmenu)
+        val buildMissing = dirMissingModmenu.resolve("build.gradle")
+        buildMissing.writeText(
+            """
+            plugins { id 'net.fabricmc.fabric-loom' version '1.20.2' }
+            dependencies {
+                minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
+                implementation "net.fabricmc:fabric-loader:${'$'}{project.loader_version}"
+                implementation "net.fabricmc.fabric-api:fabric-api:${'$'}{project.fabric_version}"
+                implementation "maven.modrinth:modmenu:20.0.1"
+            }
+            """.trimIndent() + "\n"
+        )
+        val origBuildMissing = buildMissing.readText()
+        val resMissing = Fabric262To2612GradleAndResourcePass(sdkMissingModmenu).apply(dirMissingModmenu)
+        assertTrue(
+            resMissing.refusals.any {
+                it.ruleId == Fabric262To2612GradleAndResourcePass.RULE_DEPENDENCY_COORD &&
+                    it.reason.contains("[MISSING_TARGET_SDK]") &&
+                    it.reason.contains("modmenu")
+            },
+            "${resMissing.refusals}"
+        )
+        assertEquals(origBuildMissing, buildMissing.readText())
+    }
+
+    @Test
     fun `refuses unparseable Java source cleanly`() {
         val dir = tempDir.resolve("bad-java")
         writeProject(
