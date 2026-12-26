@@ -38,6 +38,13 @@ internal object Fabric2612ClientUiAndModelRules {
         "fabric.h2.selection-list-api",
         "fabric.h2.item-model-properties",
         "fabric.h2.key-mapping-api",
+        "fabric.h2.gl-util-to-gpu-device",
+        "fabric.h2.game-renderer-distance",
+        "fabric.h2.client-level-cloud-height",
+        "fabric.h2.world-render-events",
+        "fabric.h2.client-chat-and-camera-api",
+        "fabric.h2.delta-tracker-timer",
+        "fabric.h2.screen-events-api",
     )
 
     private const val GUI_GRAPHICS = "net.minecraft.client.gui.GuiGraphics"
@@ -62,6 +69,17 @@ internal object Fabric2612ClientUiAndModelRules {
     private const val KEY_MAPPING = "net.minecraft.client.KeyMapping"
     private const val KEY_BINDING_HELPER = "net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper"
     private const val KEY_MAPPING_HELPER = "net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper"
+    private const val GL_UTIL = "com.mojang.blaze3d.platform.GlUtil"
+    private const val GAME_RENDERER = "net.minecraft.client.renderer.GameRenderer"
+    private const val CLIENT_LEVEL = "net.minecraft.client.multiplayer.ClientLevel"
+    private const val WORLD_RENDER_EVENTS = "net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents"
+    private const val LEVEL_RENDER_EVENTS = "net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents"
+    private const val CHAT_COMPONENT = "net.minecraft.client.gui.components.ChatComponent"
+    private const val CAMERA = "net.minecraft.client.Camera"
+    private const val CLIENT_INPUT = "net.minecraft.client.player.ClientInput"
+    private const val LEGACY_INPUT = "net.minecraft.client.player.Input"
+    private const val DELTA_TRACKER_TIMER = "net.minecraft.client.DeltaTracker.Timer"
+    private const val SCREEN_EVENTS = "net.fabricmc.fabric.api.client.screen.v1.ScreenEvents"
 
     private val KEY_CATEGORY_CONSTANTS = mapOf(
         "CATEGORY_MOVEMENT" to "MOVEMENT",
@@ -82,6 +100,7 @@ internal object Fabric2612ClientUiAndModelRules {
         var needGuiDrawCompat: Boolean = false,
         var needItemVisuals: Boolean = false,
         var needKeyCategories: Boolean = false,
+        var needLegacyClientLevelCompat: Boolean = false,
     )
 
     fun applyFileRules(
@@ -97,6 +116,7 @@ internal object Fabric2612ClientUiAndModelRules {
         ensureImport: (CompilationUnit, String) -> Unit,
         keyCategoriesFqn: String = "com.example.modporter_compat.LegacyKeyCategories",
         modIdForKeys: String? = null,
+        legacyClientLevelFqn: String = "com.example.modporter_compat.LegacyClientLevelCompat",
     ) {
         fun parseExpr(src: String): Expression =
             parser.parseExpression<Expression>(src).result.orElseThrow { IllegalStateException("Failed to parse expr: $src") }
@@ -168,8 +188,8 @@ internal object Fabric2612ClientUiAndModelRules {
         // 3. AbstractSelectionList / ObjectSelectionList & Entry 26.1.2 API migration
         migrateSelectionLists(file, cu, r, hitRules, refusals, ::parseExpr, ::parseMethod)
 
-        // 4. ItemProperties.register(...) -> LegacyItemVisuals.registerProperty(...) + KeyMapping API
-        migrateItemProperties(file, cu, r, itemVisualsFqn, keyCategoriesFqn, modIdForKeys, state, hitRules, refusals, ensureImport, ::parseExpr)
+        // 4. ItemProperties.register(...) -> LegacyItemVisuals.registerProperty(...) + KeyMapping + Client APIs
+        migrateItemProperties(file, cu, r, itemVisualsFqn, keyCategoriesFqn, modIdForKeys, legacyClientLevelFqn, state, hitRules, refusals, ensureImport, ::parseExpr)
     }
 
     private enum class InputKind(
@@ -515,6 +535,7 @@ internal object Fabric2612ClientUiAndModelRules {
         itemVisualsFqn: String,
         keyCategoriesFqn: String,
         modIdForKeys: String?,
+        legacyClientLevelFqn: String,
         state: ClientRuleState,
         hitRules: MutableSet<String>,
         refusals: MutableList<RuleRefusal>,
@@ -630,7 +651,284 @@ internal object Fabric2612ClientUiAndModelRules {
             oce.setArgument(lastIdx, parseExpr("$helperRef.of(\"$modIdForKeys\", ${catArg.clone()})"))
             hitRules.add("fabric.h2.key-mapping-api")
         }
+
+        // 6. com.mojang.blaze3d.platform.GlUtil -> RenderSystem.getDevice() GPU queries (bytecode-verified GpuDevice)
+        var touchedGlUtil = false
+        var refusedGlUtil = false
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            val scope = mc.scope.orElse(null) ?: continue
+            val ownerFqn = r.resolveStaticTypeExpr(scope)?.replace('$', '.') ?: continue
+            if (ownerFqn != GL_UTIL) continue
+            val deviceMethod = if (mc.arguments.isEmpty()) {
+                when (mc.nameAsString) {
+                    "getRenderer" -> "getRenderer"
+                    "getOpenGLVersion" -> "getVersion"
+                    "getVendor" -> "getVendor"
+                    else -> null
+                }
+            } else null
+            if (deviceMethod != null) {
+                mc.replace(parseExpr("com.mojang.blaze3d.systems.RenderSystem.getDevice().$deviceMethod()"))
+                touchedGlUtil = true
+                hitRules.add("fabric.h2.gl-util-to-gpu-device")
+            } else {
+                refusedGlUtil = true
+                refusals.add(
+                    RuleRefusal(
+                        "fabric.h2.gl-util-to-gpu-device",
+                        file,
+                        mc.begin.map { it.line }.orElse(1),
+                        "[MISSING_TARGET_SDK] GlUtil.${mc.nameAsString}() was removed in MC 26.1.2 and has no verified lossless GpuDevice replacement: $mc",
+                    )
+                )
+            }
+        }
+        if (touchedGlUtil && !refusedGlUtil) {
+            val stillGlUtil = cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "GlUtil" } ||
+                cu.findAll(NameExpr::class.java).any { it.nameAsString == "GlUtil" }
+            if (!stillGlUtil) cu.imports.removeIf { !it.isStatic && it.nameAsString == GL_UTIL }
+        }
+
+        // 7. GameRenderer.getRenderDistance() -> Minecraft.getInstance().options.getEffectiveRenderDistance() * 16.0F
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (mc.nameAsString != "getRenderDistance" || mc.arguments.isNotEmpty()) continue
+            val scope = mc.scope.orElse(null) ?: continue
+            val scopeFqn = r.resolveExprType(scope)?.replace('$', '.') ?: continue
+            if (!r.isSubtypeOrEqual(scopeFqn, setOf(GAME_RENDERER))) continue
+            mc.replace(parseExpr("(net.minecraft.client.Minecraft.getInstance().options.getEffectiveRenderDistance() * 16.0F)"))
+            hitRules.add("fabric.h2.game-renderer-distance")
+        }
+
+        // 8. ClientLevel.effects().getCloudHeight() -> LegacyClientLevelCompat.getCloudHeight(clientLevel)
+        //    (bytecode-verified against MC 26.1.2 LevelRenderer & DimensionTypes: ARGB.alpha(CLOUD_COLOR) > 0 ? CLOUD_HEIGHT : Float.NaN)
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (mc.nameAsString != "effects" || mc.arguments.isNotEmpty()) continue
+            val scope = mc.scope.orElse(null) ?: continue
+            val scopeFqn = r.resolveExprType(scope)?.replace('$', '.') ?: continue
+            if (!r.isSubtypeOrEqual(scopeFqn, setOf(CLIENT_LEVEL))) continue
+            val parent = mc.parentNode.orElse(null) as? MethodCallExpr
+            if (parent != null && parent.scope.orElse(null) === mc && parent.nameAsString == "getCloudHeight" && parent.arguments.isEmpty()) {
+                state.needLegacyClientLevelCompat = true
+                val helperRef = if (r.isSimpleNameSafeAt(parent, "LegacyClientLevelCompat", legacyClientLevelFqn, willImportTarget = true, allowVarCollision = false)) {
+                    ensureImport(cu, legacyClientLevelFqn)
+                    "LegacyClientLevelCompat"
+                } else {
+                    legacyClientLevelFqn
+                }
+                parent.replace(parseExpr("$helperRef.getCloudHeight(${scope.clone()})"))
+                hitRules.add("fabric.h2.client-level-cloud-height")
+            } else {
+                refusals.add(
+                    RuleRefusal(
+                        "fabric.h2.client-level-cloud-height",
+                        file,
+                        mc.begin.map { it.line }.orElse(1),
+                        "[MISSING_TARGET_SDK] ClientLevel.effects() / DimensionSpecialEffects was removed in MC 26.1.2; only .effects().getCloudHeight() has a verified lossless EnvironmentAttributes mapping.",
+                    )
+                )
+            }
+        }
+
+        // 9. Fabric API 26.1.2 WorldRenderEvents.START.register(unusedCtx -> ...) -> LevelRenderEvents.START_MAIN.register(...)
+        var touchedWorldRenderEvents = false
+        var refusedWorldRenderEvents = false
+        for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+            val ownerFqn = r.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') ?: continue
+            if (ownerFqn != WORLD_RENDER_EVENTS) continue
+            val parentCall = fa.parentNode.orElse(null) as? MethodCallExpr
+            val lambda = if (fa.nameAsString == "START" &&
+                parentCall != null &&
+                parentCall.scope.orElse(null) === fa &&
+                parentCall.nameAsString == "register" &&
+                parentCall.arguments.size == 1
+            ) {
+                parentCall.getArgument(0) as? com.github.javaparser.ast.expr.LambdaExpr
+            } else null
+            val singleParam = lambda?.parameters?.singleOrNull()
+            val ctxUnused = singleParam != null &&
+                singleParam.type.isUnknownType &&
+                lambda.body.findAll(NameExpr::class.java).none { it.nameAsString == singleParam.nameAsString }
+            if (ctxUnused) {
+                val targetRef = if (r.isSimpleNameSafeAt(fa, "LevelRenderEvents", LEVEL_RENDER_EVENTS, willImportTarget = true, allowVarCollision = false)) {
+                    ensureImport(cu, LEVEL_RENDER_EVENTS)
+                    "LevelRenderEvents"
+                } else {
+                    LEVEL_RENDER_EVENTS
+                }
+                fa.replace(parseExpr("$targetRef.START_MAIN"))
+                touchedWorldRenderEvents = true
+                hitRules.add("fabric.h2.world-render-events")
+            } else {
+                refusedWorldRenderEvents = true
+                refusals.add(
+                    RuleRefusal(
+                        "fabric.h2.world-render-events",
+                        file,
+                        fa.begin.map { it.line }.orElse(1),
+                        "[MISSING_TARGET_SDK] Fabric API WorldRenderEvents.${fa.nameAsString} was removed in 26.1.2 (replaced by LevelRenderEvents with incompatible LevelTerrainRenderContext); only WorldRenderEvents.START with an unused context lambda maps losslessly to LevelRenderEvents.START_MAIN.",
+                    )
+                )
+            }
+        }
+        if (touchedWorldRenderEvents && !refusedWorldRenderEvents) {
+            val stillWre = cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "WorldRenderEvents" } ||
+                cu.findAll(NameExpr::class.java).any { it.nameAsString == "WorldRenderEvents" }
+            if (!stillWre) cu.imports.removeIf { !it.isStatic && it.nameAsString == WORLD_RENDER_EVENTS }
+        }
+
+        // 10. Client ChatComponent, Camera, and ClientInput 26.1.2 API migrations (all bytecode-verified)
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            val scope = mc.scope.orElse(null) ?: continue
+            val scopeFqn = r.resolveExprType(scope)?.replace('$', '.') ?: continue
+            if (mc.nameAsString == "addMessage" && mc.arguments.size == 1 && r.isSubtypeOrEqual(scopeFqn, setOf(CHAT_COMPONENT))) {
+                mc.setName("addClientSystemMessage")
+                hitRules.add("fabric.h2.client-chat-and-camera-api")
+            } else if (mc.nameAsString == "getPosition" && mc.arguments.isEmpty() && r.isSubtypeOrEqual(scopeFqn, setOf(CAMERA))) {
+                mc.setName("position")
+                hitRules.add("fabric.h2.client-chat-and-camera-api")
+            }
+        }
+        val inputFieldMap = mapOf(
+            "jumping" to "jump",
+            "shiftKeyDown" to "shift",
+            "up" to "forward",
+            "down" to "backward",
+            "left" to "left",
+            "right" to "right",
+        )
+        for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+            val keyMethod = inputFieldMap[fa.nameAsString] ?: continue
+            val scopeFqn = r.resolveExprType(fa.scope)?.replace('$', '.') ?: continue
+            if (!r.isSubtypeOrEqual(scopeFqn, setOf(CLIENT_INPUT, LEGACY_INPUT))) continue
+            val parent = fa.parentNode.orElse(null)
+            if (parent is AssignExpr && parent.target === fa) {
+                refusals.add(
+                    RuleRefusal(
+                        "fabric.h2.client-chat-and-camera-api",
+                        file,
+                        fa.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] ClientInput.keyPresses is an immutable Input record in MC 26.1.2; cannot assign field '${fa.nameAsString}': $parent",
+                    )
+                )
+                continue
+            }
+            fa.replace(parseExpr("${fa.scope.clone()}.keyPresses.$keyMethod()"))
+            hitRules.add("fabric.h2.client-chat-and-camera-api")
+        }
+
+        // 11. DeltaTracker.Timer.advanceTime(long, boolean) -> advanceGameTime(long) / advanceRealTime(long)
+        //     Bytecode-verified against MC 1.21.1 DeltaTracker$Timer vs MC 26.1.2 DeltaTracker$Timer.
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (mc.nameAsString != "advanceTime" || mc.arguments.size != 2) continue
+            val scope = mc.scope.orElse(null) ?: continue
+            val scopeFqn = r.resolveExprType(scope)?.replace('$', '.') ?: continue
+            if (!r.isSubtypeOrEqual(scopeFqn, setOf(DELTA_TRACKER_TIMER))) continue
+            val msArg = mc.getArgument(0)
+            val tickArg = mc.getArgument(1) as? BooleanLiteralExpr
+            val isStmt = mc.parentNode.orElse(null) is ExpressionStmt
+            when {
+                tickArg != null && tickArg.value -> {
+                    mc.setName("advanceGameTime")
+                    mc.arguments.removeAt(1)
+                    hitRules.add("fabric.h2.delta-tracker-timer")
+                }
+                tickArg != null && !tickArg.value && isStmt -> {
+                    mc.setName("advanceRealTime")
+                    mc.arguments.removeAt(1)
+                    hitRules.add("fabric.h2.delta-tracker-timer")
+                }
+                else -> {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h2.delta-tracker-timer",
+                            file,
+                            mc.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] DeltaTracker.Timer.advanceTime(long, boolean) was split into int advanceGameTime(long) and void advanceRealTime(long) in MC 26.1.2; cannot losslessly migrate non-constant boolean or value-used false call: ${msArg}, ${mc.getArgument(1)}",
+                        )
+                    )
+                }
+            }
+        }
+
+        // 12. Fabric API 26.1.2 ScreenEvents.beforeRender/afterRender -> beforeExtract/afterExtract
+        //     Bytecode-verified against fabric-screen-api-v1-5.1.0+981dd9b24c.jar (identical 5-arg SAM signature).
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (mc.arguments.size != 1) continue
+            val newName = when (mc.nameAsString) {
+                "beforeRender" -> "beforeExtract"
+                "afterRender" -> "afterExtract"
+                else -> null
+            } ?: continue
+            val scope = mc.scope.orElse(null) ?: continue
+            val ownerFqn = r.resolveStaticTypeExpr(scope)?.replace('$', '.') ?: continue
+            if (ownerFqn != SCREEN_EVENTS) continue
+            mc.setName(newName)
+            hitRules.add("fabric.h2.screen-events-api")
+        }
+        for (cd in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            val impls = cd.implementedTypes.mapNotNull { r.resolveTypeFqn(it)?.replace('$', '.') }
+            val implBefore = impls.any { it == "$SCREEN_EVENTS.BeforeRender" || it == "$SCREEN_EVENTS.BeforeExtract" }
+            val implAfter = impls.any { it == "$SCREEN_EVENTS.AfterRender" || it == "$SCREEN_EVENTS.AfterExtract" }
+            if (!implBefore && !implAfter) continue
+            for (md in cd.methods) {
+                if (implBefore && md.nameAsString == "beforeRender" && md.parameters.size == 5) {
+                    md.setName("beforeExtract")
+                    hitRules.add("fabric.h2.screen-events-api")
+                } else if (implAfter && md.nameAsString == "afterRender" && md.parameters.size == 5) {
+                    md.setName("afterExtract")
+                    hitRules.add("fabric.h2.screen-events-api")
+                }
+            }
+        }
+        for (cit in cu.findAll(ClassOrInterfaceType::class.java).toList()) {
+            val newSimple = when (cit.nameAsString) {
+                "BeforeRender" -> "BeforeExtract"
+                "AfterRender" -> "AfterExtract"
+                else -> null
+            } ?: continue
+            val resolved = r.resolveTypeFqn(cit)?.replace('$', '.') ?: continue
+            if (resolved == "$SCREEN_EVENTS.${cit.nameAsString}") {
+                cit.setName(newSimple)
+                hitRules.add("fabric.h2.screen-events-api")
+            }
+        }
+        for (imp in cu.imports.toList()) {
+            if (imp.isStatic || imp.isAsterisk) continue
+            when (imp.nameAsString) {
+                "$SCREEN_EVENTS.BeforeRender" -> {
+                    imp.setName("$SCREEN_EVENTS.BeforeExtract")
+                    hitRules.add("fabric.h2.screen-events-api")
+                }
+                "$SCREEN_EVENTS.AfterRender" -> {
+                    imp.setName("$SCREEN_EVENTS.AfterExtract")
+                    hitRules.add("fabric.h2.screen-events-api")
+                }
+            }
+        }
     }
+
+    fun generateLegacyClientLevelCompatSource(fqn: String): String = """package ${fqn.substringBeforeLast('.')};
+
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.util.ARGB;
+import net.minecraft.world.attribute.EnvironmentAttributeSystem;
+import net.minecraft.world.attribute.EnvironmentAttributes;
+
+/**
+ * Generated Fabric 26.1.2 helper preserving 1.21.1 ClientLevel.effects().getCloudHeight()
+ * via EnvironmentAttributes.CLOUD_COLOR & CLOUD_HEIGHT (verified against LevelRenderer & DimensionTypes).
+ */
+public final class LegacyClientLevelCompat {
+    private LegacyClientLevelCompat() {}
+
+    public static float getCloudHeight(ClientLevel level) {
+        EnvironmentAttributeSystem attrs = level.environmentAttributes();
+        return ARGB.alpha(attrs.getDimensionValue(EnvironmentAttributes.CLOUD_COLOR)) > 0
+            ? attrs.getDimensionValue(EnvironmentAttributes.CLOUD_HEIGHT)
+            : Float.NaN;
+    }
+}
+"""
 
     fun generateLegacyKeyCategoriesSource(fqn: String): String = """package ${fqn.substringBeforeLast('.')};
 

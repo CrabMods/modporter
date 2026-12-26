@@ -754,6 +754,29 @@ internal class Fabric2612AstResolver(
                 val scopeOpt = expr.scope
                 if (scopeOpt.isPresent) {
                     val scopeExpr = scopeOpt.get()
+                    // Unwrap Optional<Resource>.get() / .orElseThrow() when produced by ResourceProvider/ResourceManager.getResource(...)
+                    if (expr.nameAsString in setOf("get", "orElseThrow") && expr.arguments.isEmpty() && scopeExpr is MethodCallExpr) {
+                        val innerName = scopeExpr.nameAsString
+                        if (innerName == "getResource" && scopeExpr.arguments.size == 1) {
+                            val innerOwner = scopeExpr.scope.map { resolveExprType(it) }.orElse(null)
+                            if (innerOwner != null && isSubtypeOrEqual(
+                                    innerOwner,
+                                    setOf(
+                                        "net.minecraft.server.packs.resources.ResourceProvider",
+                                        "net.minecraft.server.packs.resources.ResourceManager",
+                                        "net.minecraft.resource.ResourceFactory",
+                                        "net.minecraft.resource.ResourceManager",
+                                    ),
+                                )
+                            ) {
+                                return if ("net.minecraft.util.Identifier" in knownTypeFqns) {
+                                    "net.minecraft.resource.Resource"
+                                } else {
+                                    "net.minecraft.server.packs.resources.Resource"
+                                }
+                            }
+                        }
+                    }
                     if (scopeExpr is ThisExpr) {
                         val td = findEnclosingType(expr)
                         if (td != null) {
@@ -1022,6 +1045,41 @@ internal class Fabric2612AstResolver(
         return null
     }
 
+    private fun isDescendantOrSelf(node: Node, ancestor: Node): Boolean {
+        var cur: Node? = node
+        while (cur != null) {
+            if (cur === ancestor) return true
+            cur = cur.parentNode.orElse(null)
+        }
+        return false
+    }
+
+    private fun unwrapParen(expr: Expression): Expression {
+        var cur = expr
+        while (cur is EnclosedExpr) cur = cur.inner
+        return cur
+    }
+
+    private fun isAlwaysExitsStmt(stmt: com.github.javaparser.ast.stmt.Statement): Boolean = when (stmt) {
+        is com.github.javaparser.ast.stmt.ReturnStmt,
+        is com.github.javaparser.ast.stmt.ThrowStmt,
+        is com.github.javaparser.ast.stmt.ContinueStmt,
+        is com.github.javaparser.ast.stmt.BreakStmt -> true
+        is BlockStmt -> stmt.statements.lastOrNull()?.let { isAlwaysExitsStmt(it) } == true
+        else -> false
+    }
+
+    private fun findPositiveTypePattern(expr: Expression, varName: String): com.github.javaparser.ast.expr.TypePatternExpr? =
+        when (val u = unwrapParen(expr)) {
+            is com.github.javaparser.ast.expr.InstanceOfExpr ->
+                u.pattern.orElse(null)?.let { it as? com.github.javaparser.ast.expr.TypePatternExpr }?.takeIf { it.nameAsString == varName }
+            is com.github.javaparser.ast.expr.BinaryExpr ->
+                if (u.operator == com.github.javaparser.ast.expr.BinaryExpr.Operator.AND) {
+                    findPositiveTypePattern(u.left, varName) ?: findPositiveTypePattern(u.right, varName)
+                } else null
+            else -> null
+        }
+
     private fun findDeclaredVariableType(anchor: Node, varName: String, includeMixinTargetFields: Boolean = true): String? {
         var cur: Node? = anchor
         while (cur != null) {
@@ -1036,7 +1094,25 @@ internal class Fabric2612AstResolver(
                                 val v = expr.variables.firstOrNull { it.nameAsString == varName }
                                 if (v != null) return resolveVarDeclType(v)
                             }
+                        } else if (stmt is com.github.javaparser.ast.stmt.IfStmt && stmt.elseStmt.isEmpty) {
+                            val cond = stmt.condition
+                            val unwrapped = if (cond is com.github.javaparser.ast.expr.UnaryExpr && cond.operator == com.github.javaparser.ast.expr.UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
+                                unwrapParen(cond.expression)
+                            } else null
+                            if (unwrapped != null && isAlwaysExitsStmt(stmt.thenStmt)) {
+                                findPositiveTypePattern(unwrapped, varName)?.let { return resolveTypeFqn(it.type) }
+                            }
                         }
+                    }
+                }
+                is com.github.javaparser.ast.stmt.IfStmt -> {
+                    if (isDescendantOrSelf(anchor, cur.thenStmt)) {
+                        findPositiveTypePattern(cur.condition, varName)?.let { return resolveTypeFqn(it.type) }
+                    }
+                }
+                is com.github.javaparser.ast.expr.BinaryExpr -> {
+                    if (cur.operator == com.github.javaparser.ast.expr.BinaryExpr.Operator.AND && isDescendantOrSelf(anchor, cur.right)) {
+                        findPositiveTypePattern(cur.left, varName)?.let { return resolveTypeFqn(it.type) }
                     }
                 }
                 is ForEachStmt -> {
@@ -1069,6 +1145,14 @@ internal class Fabric2612AstResolver(
                                 val v = expr.variables.firstOrNull { it.nameAsString == varName }
                                 if (v != null) return resolveVarDeclType(v)
                             }
+                        } else if (stmt is com.github.javaparser.ast.stmt.IfStmt && stmt.elseStmt.isEmpty) {
+                            val cond = stmt.condition
+                            val unwrapped = if (cond is com.github.javaparser.ast.expr.UnaryExpr && cond.operator == com.github.javaparser.ast.expr.UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
+                                unwrapParen(cond.expression)
+                            } else null
+                            if (unwrapped != null && isAlwaysExitsStmt(stmt.thenStmt)) {
+                                findPositiveTypePattern(unwrapped, varName)?.let { return resolveTypeFqn(it.type) }
+                            }
                         }
                     }
                 }
@@ -1082,6 +1166,64 @@ internal class Fabric2612AstResolver(
                         if (!p.type.isUnknownType) return resolveTypeFqn(p.type)
                         val paramIdx = cur.parameters.indexOf(p)
                         val parentCall = cur.parentNode.orElse(null) as? MethodCallExpr
+                        if (parentCall != null &&
+                            parentCall.nameAsString in setOf("withStyle", "styled") &&
+                            parentCall.arguments.size == 1 &&
+                            parentCall.getArgument(0) === cur &&
+                            paramIdx == 0
+                        ) {
+                            val styleScope = parentCall.scope.map { resolveExprType(it)?.replace('$', '.') }.orElse(null)
+                            if (styleScope != null && isSubtypeOrEqual(
+                                    styleScope,
+                                    setOf(
+                                        "net.minecraft.network.chat.MutableComponent",
+                                        "net.minecraft.network.chat.Component",
+                                        "net.minecraft.text.MutableText",
+                                        "net.minecraft.text.Text",
+                                    ),
+                                )
+                            ) {
+                                return if ("net.minecraft.util.Identifier" in knownTypeFqns) {
+                                    "net.minecraft.text.Style"
+                                } else {
+                                    "net.minecraft.network.chat.Style"
+                                }
+                            }
+                        }
+                        if (cur.parameters.size == 6 && paramIdx in 0..5) {
+                            val pNode = cur.parentNode.orElse(null)
+                            val declType = when (pNode) {
+                                is VariableDeclarator -> resolveTypeFqn(pNode.type)?.replace('$', '.')
+                                is CastExpr -> resolveTypeFqn(pNode.type)?.replace('$', '.')
+                                else -> null
+                            }
+                            if (declType in setOf(
+                                    "net.minecraft.core.cauldron.CauldronInteraction",
+                                    "net.minecraft.block.cauldron.CauldronBehavior",
+                                )
+                            ) {
+                                val isYarnMode = "net.minecraft.util.Identifier" in knownTypeFqns
+                                return if (isYarnMode) {
+                                    listOf(
+                                        "net.minecraft.block.BlockState",
+                                        "net.minecraft.world.World",
+                                        "net.minecraft.util.math.BlockPos",
+                                        "net.minecraft.entity.player.PlayerEntity",
+                                        "net.minecraft.util.Hand",
+                                        "net.minecraft.item.ItemStack",
+                                    )[paramIdx]
+                                } else {
+                                    listOf(
+                                        "net.minecraft.world.level.block.state.BlockState",
+                                        "net.minecraft.world.level.Level",
+                                        "net.minecraft.core.BlockPos",
+                                        "net.minecraft.world.entity.player.Player",
+                                        "net.minecraft.world.InteractionHand",
+                                        "net.minecraft.world.item.ItemStack",
+                                    )[paramIdx]
+                                }
+                            }
+                        }
                         if (parentCall != null &&
                             parentCall.nameAsString == "registerGlobalReceiver" &&
                             parentCall.arguments.size == 2 &&
@@ -1461,6 +1603,13 @@ internal class Fabric2612AstResolver(
             "net.minecraft.network.chat.FormattedText",
             "net.minecraft.network.chat.Style",
             "net.minecraft.network.chat.ComponentContents",
+            "net.minecraft.client.DeltaTracker",
+            "net.minecraft.client.DeltaTracker.Timer",
+            "net.fabricmc.fabric.api.client.screen.v1.ScreenEvents",
+            "net.fabricmc.fabric.api.client.screen.v1.ScreenEvents.BeforeRender",
+            "net.fabricmc.fabric.api.client.screen.v1.ScreenEvents.AfterRender",
+            "net.fabricmc.fabric.api.client.screen.v1.ScreenEvents.BeforeExtract",
+            "net.fabricmc.fabric.api.client.screen.v1.ScreenEvents.AfterExtract",
         )
 
         fun stripGenerics(raw: String): String {
@@ -1633,8 +1782,8 @@ internal class Fabric2612AstResolver(
             "net.minecraft.core.RegistryAccess.Frozen" to setOf("net.minecraft.core.RegistryAccess"),
             "net.minecraft.network.chat.MutableComponent" to setOf("net.minecraft.network.chat.Component"),
             "net.minecraft.network.chat.Component" to setOf("net.minecraft.network.chat.FormattedText"),
+            "net.minecraft.server.packs.resources.ResourceManager" to setOf("net.minecraft.server.packs.resources.ResourceProvider"),
             "net.minecraft.client.gui.GuiGraphicsExtractor" to setOf("net.minecraft.client.gui.GuiGraphics"),
-            "org.joml.Matrix3x2fStack" to setOf("com.mojang.blaze3d.vertex.PoseStack"),
             "net.minecraft.client.gui.screens.Screen" to setOf("net.minecraft.client.gui.components.events.AbstractContainerEventHandler"),
             "net.minecraft.client.gui.components.events.AbstractContainerEventHandler" to setOf("net.minecraft.client.gui.components.events.ContainerEventHandler"),
             "net.minecraft.client.gui.components.events.ContainerEventHandler" to setOf("net.minecraft.client.gui.components.events.GuiEventListener"),
@@ -1656,11 +1805,14 @@ internal class Fabric2612AstResolver(
             ("net.minecraft.client.Minecraft" to "player") to "net.minecraft.client.player.LocalPlayer",
             ("net.minecraft.client.Minecraft" to "level") to "net.minecraft.client.multiplayer.ClientLevel",
             ("net.minecraft.client.Minecraft" to "gui") to "net.minecraft.client.gui.Gui",
+            ("net.minecraft.client.Minecraft" to "gameRenderer") to "net.minecraft.client.renderer.GameRenderer",
+            ("net.minecraft.client.Minecraft" to "options") to "net.minecraft.client.Options",
             ("net.minecraft.client.Minecraft" to "gameMode") to "net.minecraft.client.multiplayer.MultiPlayerGameMode",
             ("net.minecraft.client.Minecraft" to "font") to "net.minecraft.client.gui.Font",
             ("net.minecraft.client.Minecraft" to "ON_OSX") to "boolean",
+            ("net.minecraft.client.player.LocalPlayer" to "input") to "net.minecraft.client.player.ClientInput",
             ("net.minecraft.client.gui.screens.Screen" to "minecraft") to "net.minecraft.client.Minecraft",
-            ("net.minecraft.client.gui.GuiGraphics" to "pose") to "com.mojang.blaze3d.vertex.PoseStack",
+            ("net.minecraft.client.gui.GuiGraphics" to "pose") to "org.joml.Matrix3x2fStack",
             ("net.minecraft.client.gui.GuiGraphicsExtractor" to "pose") to "org.joml.Matrix3x2fStack",
             ("net.minecraft.server.level.ServerPlayer" to "connection") to "net.minecraft.server.network.ServerGamePacketListenerImpl",
             ("net.minecraft.core.registries.BuiltInRegistries" to "ITEM") to "net.minecraft.core.DefaultedRegistry",
@@ -1687,6 +1839,14 @@ internal class Fabric2612AstResolver(
             ("net.minecraft.client.Minecraft" to "getResourceManager") to "net.minecraft.server.packs.resources.ResourceManager",
             ("net.minecraft.client.Minecraft" to "getSoundManager") to "net.minecraft.client.sounds.SoundManager",
             ("net.minecraft.client.Minecraft" to "getCameraEntity") to "net.minecraft.world.entity.Entity",
+            ("net.minecraft.client.renderer.GameRenderer" to "getMainCamera") to "net.minecraft.client.Camera",
+            ("net.minecraft.client.gui.Gui" to "getChat") to "net.minecraft.client.gui.components.ChatComponent",
+            ("net.minecraft.world.entity.Entity" to "getVehicle") to "net.minecraft.world.entity.Entity",
+            ("net.minecraft.network.chat.Component" to "literal") to "net.minecraft.network.chat.MutableComponent",
+            ("net.minecraft.network.chat.Component" to "translatable") to "net.minecraft.network.chat.MutableComponent",
+            ("net.minecraft.network.chat.Component" to "empty") to "net.minecraft.network.chat.MutableComponent",
+            ("net.minecraft.network.chat.MutableComponent" to "append") to "net.minecraft.network.chat.MutableComponent",
+            ("net.minecraft.network.chat.MutableComponent" to "withStyle") to "net.minecraft.network.chat.MutableComponent",
             ("net.minecraft.world.entity.player.Player" to "getInventory") to "net.minecraft.world.entity.player.Inventory",
             ("net.minecraft.world.entity.player.Player" to "getFoodData") to "net.minecraft.world.food.FoodData",
             ("net.minecraft.world.entity.Entity" to "level") to "net.minecraft.world.level.Level",
@@ -1713,7 +1873,7 @@ internal class Fabric2612AstResolver(
             ("net.minecraft.world.level.storage.WorldData" to "overworldData") to "net.minecraft.world.level.storage.PrimaryLevelData",
             ("net.minecraft.world.food.FoodProperties.StatusEffectEntry" to "effect") to "net.minecraft.world.effect.MobEffectInstance",
             ("net.minecraft.world.food.FoodProperties.PossibleEffect" to "effect") to "net.minecraft.world.effect.MobEffectInstance",
-            ("net.minecraft.client.gui.GuiGraphics" to "pose") to "com.mojang.blaze3d.vertex.PoseStack",
+            ("net.minecraft.client.gui.GuiGraphics" to "pose") to "org.joml.Matrix3x2fStack",
             ("net.minecraft.client.gui.GuiGraphicsExtractor" to "pose") to "org.joml.Matrix3x2fStack",
             ("net.minecraft.resources.ResourceLocation" to "fromNamespaceAndPath") to "net.minecraft.resources.ResourceLocation",
             ("net.minecraft.resources.ResourceLocation" to "parse") to "net.minecraft.resources.ResourceLocation",

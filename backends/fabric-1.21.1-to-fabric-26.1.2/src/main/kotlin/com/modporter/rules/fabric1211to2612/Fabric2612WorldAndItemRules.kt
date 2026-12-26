@@ -59,6 +59,9 @@ internal object Fabric2612WorldAndItemRules {
         "fabric.h2.player-inventory-api",
         "fabric.h2.sound-and-packet-api",
         "fabric.h2.resource-and-texture-api",
+        "fabric.h2.entity-type-tag",
+        "fabric.h2.cauldron-interaction",
+        "fabric.h2.mc2612-common-api",
     )
 
     private const val LEVEL = "net.minecraft.world.level.Level"
@@ -124,6 +127,15 @@ internal object Fabric2612WorldAndItemRules {
     private const val CLICK_EVENT = "net.minecraft.network.chat.ClickEvent"
     private const val HOVER_EVENT = "net.minecraft.network.chat.HoverEvent"
     private const val MULTI_PLAYER_GAME_MODE = "net.minecraft.client.multiplayer.MultiPlayerGameMode"
+    private const val ENTITY_TYPE = "net.minecraft.world.entity.EntityType"
+    private const val TAG_KEY = "net.minecraft.tags.TagKey"
+    private const val CAULDRON_INTERACTION = "net.minecraft.core.cauldron.CauldronInteraction"
+    private const val CAULDRON_INTERACTIONS = "net.minecraft.core.cauldron.CauldronInteractions"
+    private const val BLOCKS = "net.minecraft.world.level.block.Blocks"
+    private const val MOB_EFFECTS = "net.minecraft.world.effect.MobEffects"
+    private const val ENCHANTMENT_INSTANCE = "net.minecraft.world.item.enchantment.EnchantmentInstance"
+    private const val JUKEBOX_SONG = "net.minecraft.world.item.JukeboxSong"
+    private const val SOUND_EVENTS = "net.minecraft.sounds.SoundEvents"
     private const val LOOT_ITEM_CONDITION = "net.minecraft.world.level.storage.loot.predicates.LootItemCondition"
     private const val LOOT_ITEM_CONDITION_TYPE = "net.minecraft.world.level.storage.loot.predicates.LootItemConditionType"
     private val VILLAGER_DATA_TYPES = setOf(
@@ -159,6 +171,8 @@ internal object Fabric2612WorldAndItemRules {
         onNeedLegacyEntityQueries: () -> Unit = {},
         legacyChatEventsFqn: String = "com.example.modporter_compat.LegacyChatEvents",
         onNeedLegacyChatEvents: () -> Unit = {},
+        cauldronInvokerFqn: String = "com.example.mixin.CauldronDispatcherInvoker",
+        onNeedCauldronInvoker: () -> Unit = {},
     ) {
         fun parseExpr(src: String): Expression =
             parser.parseExpression<Expression>(src).result.orElseThrow { IllegalStateException("Failed to parse expr: $src") }
@@ -506,6 +520,78 @@ internal object Fabric2612WorldAndItemRules {
                     INTERACTION_RESULT
                 }
                 md.setType(parseType(retTypeStr))
+                hadItemInteractionResultEdit = true
+                hitRules.add("fabric.h2.item-interaction-result")
+            }
+        }
+        // 5c. CauldronInteraction lambdas returning ItemInteractionResult -> InteractionResult (MC 1.21.2+)
+        for (lambda in cu.findAll(com.github.javaparser.ast.expr.LambdaExpr::class.java).toList()) {
+            if (lambda.parameters.size != 6) continue
+            val pNode = lambda.parentNode.orElse(null)
+            val declType = when (pNode) {
+                is VariableDeclarator -> r.resolveTypeFqn(pNode.type)?.replace('$', '.')
+                is com.github.javaparser.ast.expr.CastExpr -> r.resolveTypeFqn(pNode.type)?.replace('$', '.')
+                else -> null
+            }
+            if (declType != CAULDRON_INTERACTION) continue
+            val levelParam = lambda.parameters[1].nameAsString
+            val plannedExprs = mutableListOf<Pair<Expression, Expression>>()
+            var failedLambda = false
+            for (call in lambda.body.findAll(MethodCallExpr::class.java)) {
+                val scope = call.scope.orElse(null) ?: continue
+                val staticOwner = r.resolveStaticTypeExpr(scope)?.replace('$', '.')
+                if (staticOwner == ITEM_INTERACTION_RESULT) {
+                    val irRef = if (r.isSimpleNameSafeAt(call, "InteractionResult", INTERACTION_RESULT, willImportTarget = true, allowVarCollision = false)) {
+                        usedInteractionResult = true
+                        "InteractionResult"
+                    } else INTERACTION_RESULT
+                    if (call.nameAsString == "sidedSuccess" && call.arguments.size == 1) {
+                        val flag = call.getArgument(0)
+                        plannedExprs.add(call to parseExpr("((${flag.clone()}) ? $irRef.SUCCESS : $irRef.CONSUME)"))
+                    } else {
+                        failedLambda = true
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric.h2.item-interaction-result",
+                                file,
+                                call.begin.map { it.line }.orElse(1),
+                                "[NON_LOSSLESS_FEATURE] Unsupported ItemInteractionResult static call '${call.nameAsString}' in CauldronInteraction: $call",
+                            )
+                        )
+                    }
+                }
+            }
+            for (fa in lambda.body.findAll(FieldAccessExpr::class.java)) {
+                val scopeOwner = r.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') ?: continue
+                if (scopeOwner != ITEM_INTERACTION_RESULT) continue
+                val irRef = if (r.isSimpleNameSafeAt(fa, "InteractionResult", INTERACTION_RESULT, willImportTarget = true, allowVarCollision = false)) {
+                    usedInteractionResult = true
+                    "InteractionResult"
+                } else INTERACTION_RESULT
+                val repl = when (fa.nameAsString) {
+                    "PASS_TO_DEFAULT_BLOCK_INTERACTION" -> parseExpr("$irRef.TRY_WITH_EMPTY_HAND")
+                    "SKIP_DEFAULT_BLOCK_INTERACTION" -> parseExpr("$irRef.PASS")
+                    "CONSUME" -> parseExpr("$irRef.CONSUME")
+                    "CONSUME_PARTIAL" -> parseExpr("$irRef.CONSUME.withoutItem()")
+                    "FAIL" -> parseExpr("$irRef.FAIL")
+                    "SUCCESS" -> parseExpr("($levelParam.isClientSide() ? $irRef.SUCCESS : $irRef.SUCCESS_SERVER)")
+                    else -> {
+                        failedLambda = true
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric.h2.item-interaction-result",
+                                file,
+                                fa.begin.map { it.line }.orElse(1),
+                                "[NON_LOSSLESS_FEATURE] Unknown ItemInteractionResult constant '${fa.nameAsString}' in CauldronInteraction: $fa",
+                            )
+                        )
+                        null
+                    }
+                }
+                if (repl != null) plannedExprs.add(fa to repl)
+            }
+            if (!failedLambda && plannedExprs.isNotEmpty()) {
+                for ((orig, repl) in plannedExprs) orig.replace(repl)
                 hadItemInteractionResultEdit = true
                 hitRules.add("fabric.h2.item-interaction-result")
             }
@@ -1706,6 +1792,190 @@ internal object Fabric2612WorldAndItemRules {
         if (hadLootConditionTypeChange) {
             cu.imports.removeIf { !it.isStatic && it.nameAsString == LOOT_ITEM_CONDITION_TYPE }
         }
+
+        // 24. EntityType.is(TagKey) -> EntityType.builtInRegistryHolder().is(TagKey) (removed in MC 26.1.2; bytecode-identical)
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (mc.nameAsString != "is" || mc.arguments.size != 1) continue
+            val scope = mc.scope.orElse(null) ?: continue
+            val scopeFqn = r.resolveExprType(scope)?.replace('$', '.') ?: continue
+            if (!r.isSubtypeOrEqual(scopeFqn, setOf(ENTITY_TYPE))) continue
+            val argType = r.resolveExprType(mc.getArgument(0))?.replace('$', '.')
+            if (argType != TAG_KEY) continue
+            mc.setScope(MethodCallExpr(scope.clone(), "builtInRegistryHolder"))
+            hitRules.add("fabric.h2.entity-type-tag")
+        }
+
+        // 25. CauldronInteraction.{EMPTY,WATER,LAVA,POWDER_SNOW}.map().put(item, action) ->
+        //     ((CauldronDispatcherInvoker) CauldronInteractions.<CONST>).modporter$put(item, action)
+        //     Fail closed on any other .map() usage (26.1.2 Dispatcher splits items & tags).
+        val cauldronConsts = setOf("EMPTY", "WATER", "LAVA", "POWDER_SNOW")
+        val staticImportedCauldronConsts = linkedMapOf<String, com.github.javaparser.ast.ImportDeclaration>()
+        for (imp in cu.imports) {
+            if (imp.isStatic && !imp.isAsterisk) {
+                val fqn = imp.nameAsString
+                for (c in cauldronConsts) {
+                    if (fqn == "$CAULDRON_INTERACTION.$c") {
+                        staticImportedCauldronConsts[c] = imp
+                    }
+                }
+            }
+        }
+        val cauldronRefNodes = mutableListOf<Pair<Expression, String>>()
+        for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+            if (fa.nameAsString !in cauldronConsts) continue
+            val owner = r.resolveStaticTypeExpr(fa.scope)?.replace('$', '.')
+            if (owner == CAULDRON_INTERACTION) {
+                cauldronRefNodes.add(fa to fa.nameAsString)
+            }
+        }
+        for (ne in cu.findAll(NameExpr::class.java).toList()) {
+            if (ne.nameAsString in staticImportedCauldronConsts && !r.isLocalOrParamOrOwnField(ne, ne.nameAsString)) {
+                cauldronRefNodes.add(ne to ne.nameAsString)
+            }
+        }
+        var touchedCauldron = false
+        var refusedCauldron = false
+        for ((refExpr, constName) in cauldronRefNodes) {
+            val mapCall = refExpr.parentNode.orElse(null) as? MethodCallExpr
+            val putCall = if (mapCall != null && mapCall.scope.orElse(null) === refExpr &&
+                mapCall.nameAsString == "map" && mapCall.arguments.isEmpty()
+            ) {
+                mapCall.parentNode.orElse(null) as? MethodCallExpr
+            } else null
+            if (putCall != null && putCall.scope.orElse(null) === mapCall &&
+                putCall.nameAsString == "put" && putCall.arguments.size == 2
+            ) {
+                onNeedCauldronInvoker()
+                val invokerSimple = cauldronInvokerFqn.substringAfterLast('.')
+                val invokerRef = if (r.isSimpleNameSafeAt(putCall, invokerSimple, cauldronInvokerFqn, willImportTarget = true, allowVarCollision = false)) {
+                    ensureImport(cu, cauldronInvokerFqn)
+                    invokerSimple
+                } else cauldronInvokerFqn
+                val itemArg = putCall.getArgument(0).clone()
+                val actionArg = putCall.getArgument(1).clone()
+                putCall.replace(parseExpr("(($invokerRef) $CAULDRON_INTERACTIONS.$constName).modporter\$put($itemArg, $actionArg)"))
+                touchedCauldron = true
+                hitRules.add("fabric.h2.cauldron-interaction")
+            } else {
+                refusedCauldron = true
+                refusals.add(
+                    RuleRefusal(
+                        "fabric.h2.cauldron-interaction",
+                        file,
+                        refExpr.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] CauldronInteraction.$constName moved to CauldronInteractions.$constName (Dispatcher splits items & tags in 26.1.2); only .map().put(item, action) has a lossless registration mapping.",
+                    )
+                )
+            }
+        }
+        if (touchedCauldron && !refusedCauldron) {
+            for ((constName, imp) in staticImportedCauldronConsts) {
+                if (cu.findAll(NameExpr::class.java).none { it.nameAsString == constName }) {
+                    imp.remove()
+                }
+            }
+        }
+
+        // 26. Bytecode-verified MC 26.1.2 common API renames:
+        //     Blocks.CHAIN -> Blocks.IRON_CHAIN, MobEffects legacy field names, SoundEvents renames & GENERIC_EAT Holder,
+        //     EnchantmentInstance record accessors, JukeboxSong.fromStack(reg, stack) -> fromStack(stack).
+        val mobEffectRenames = mapOf(
+            "MOVEMENT_SPEED" to "SPEED",
+            "MOVEMENT_SLOWDOWN" to "SLOWNESS",
+            "DIG_SPEED" to "HASTE",
+            "DIG_SLOWDOWN" to "MINING_FATIGUE",
+            "DAMAGE_BOOST" to "STRENGTH",
+            "HEAL" to "INSTANT_HEALTH",
+            "HARM" to "INSTANT_DAMAGE",
+            "JUMP" to "JUMP_BOOST",
+            "CONFUSION" to "NAUSEA",
+            "DAMAGE_RESISTANCE" to "RESISTANCE",
+        )
+        val soundEventRenames = mapOf(
+            "LEASH_KNOT_PLACE" to "LEAD_TIED",
+            "LEASH_KNOT_BREAK" to "LEAD_BREAK",
+        )
+        for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+            val staticOwner = r.resolveStaticTypeExpr(fa.scope)?.replace('$', '.')
+            if (staticOwner == BLOCKS && fa.nameAsString == "CHAIN") {
+                fa.setName("IRON_CHAIN")
+                hitRules.add("fabric.h2.mc2612-common-api")
+                continue
+            }
+            if (staticOwner == MOB_EFFECTS) {
+                val mapped = mobEffectRenames[fa.nameAsString]
+                if (mapped != null) {
+                    fa.setName(mapped)
+                    hitRules.add("fabric.h2.mc2612-common-api")
+                    continue
+                }
+            }
+            if (staticOwner == SOUND_EVENTS) {
+                val mapped = soundEventRenames[fa.nameAsString]
+                if (mapped != null) {
+                    fa.setName(mapped)
+                    hitRules.add("fabric.h2.mc2612-common-api")
+                    continue
+                }
+                if (fa.nameAsString == "GENERIC_EAT") {
+                    val parentCall = fa.parentNode.orElse(null) as? MethodCallExpr
+                    if (parentCall != null && parentCall.nameAsString in setOf("playSound", "playLocalSound", "playNotifySound") &&
+                        parentCall.arguments.any { it === fa }
+                    ) {
+                        fa.replace(MethodCallExpr(fa.clone(), "value"))
+                        hitRules.add("fabric.h2.mc2612-common-api")
+                        continue
+                    }
+                }
+            }
+            val exprOwner = r.resolveExprType(fa.scope)?.replace('$', '.')
+            if (exprOwner == ENCHANTMENT_INSTANCE && fa.nameAsString in setOf("enchantment", "level")) {
+                val parent = fa.parentNode.orElse(null)
+                if (parent is AssignExpr && parent.target === fa) {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h2.mc2612-common-api",
+                            file,
+                            fa.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] EnchantmentInstance became a Java record in 26.1.2; cannot assign field '${fa.nameAsString}'.",
+                        )
+                    )
+                } else {
+                    fa.replace(MethodCallExpr(fa.scope.clone(), fa.nameAsString))
+                    hitRules.add("fabric.h2.mc2612-common-api")
+                }
+            }
+        }
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (mc.nameAsString == "fromStack" && mc.arguments.size == 2) {
+                val owner = mc.scope.map { r.resolveStaticTypeExpr(it)?.replace('$', '.') }.orElse(null)
+                if (owner == JUKEBOX_SONG) {
+                    val dropped = mc.getArgument(0)
+                    val isSafeDrop = isSafeRegistryAccessDrop(dropped)
+                    if (!isSafeDrop) {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric.h2.mc2612-common-api",
+                                file,
+                                mc.begin.map { it.line }.orElse(1),
+                                "[EVALUATION_ORDER_UNSAFE] Dropping argument 0 of JukeboxSong.fromStack(registryAccess, stack) may skip side effects: $dropped",
+                            )
+                        )
+                    } else {
+                        mc.arguments.removeAt(0)
+                        hitRules.add("fabric.h2.mc2612-common-api")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun isSafeRegistryAccessDrop(expr: Expression): Boolean = when (val u = unwrap(expr)) {
+        is NameExpr, is com.github.javaparser.ast.expr.ThisExpr, is com.github.javaparser.ast.expr.NullLiteralExpr -> true
+        is FieldAccessExpr -> isSafeRegistryAccessDrop(u.scope)
+        is MethodCallExpr -> u.nameAsString in setOf("registryAccess", "level", "getServer", "overworld") &&
+            u.arguments.isEmpty() && u.scope.map { isSafeRegistryAccessDrop(it) }.orElse(true)
+        else -> false
     }
 
     private fun verifyAllBlockTexturesBinaryAlpha(resourceRoots: List<Path>): String? {

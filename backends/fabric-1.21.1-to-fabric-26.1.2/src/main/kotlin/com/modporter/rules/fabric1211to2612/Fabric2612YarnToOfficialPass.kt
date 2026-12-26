@@ -431,20 +431,39 @@ internal class Fabric2612YarnToOfficialPass(
                     }
                 }
             }
+            val cuPkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
+            val collidingSimpleNames = buildSet {
+                for (td in cu.types) add(td.nameAsString)
+                for (f in allTypes.keys) {
+                    val pkg = f.substringBeforeLast('.', "")
+                    if (pkg == cuPkg) add(f.substringAfterLast('.'))
+                }
+            }
+            fun isImportSafe(targetFqn: String): Boolean {
+                val targetPkg = targetFqn.substringBeforeLast('.', "")
+                if (targetPkg == cuPkg) return true
+                return targetFqn.substringAfterLast('.') !in collidingSimpleNames
+            }
             for (imp in cu.imports) {
                 if (imp.isStatic) continue
                 val fqn = imp.nameAsString
                 if (imp.isAsterisk && fqn == "net.minecraft.text") {
-                    importedTargets.add("net.minecraft.network.chat.contents.PlainTextContents")
-                    importedTargets.add("net.minecraft.util.FormattedCharSequence")
-                    importedTargets.add("net.minecraft.util.FormattedCharSink")
+                    for (t in listOf(
+                        "net.minecraft.network.chat.contents.PlainTextContents",
+                        "net.minecraft.util.FormattedCharSequence",
+                        "net.minecraft.util.FormattedCharSink",
+                    )) {
+                        if (isImportSafe(t)) importedTargets.add(t)
+                    }
                     for ((y, o) in curatedCoreTypes) {
-                        if (y.startsWith("net.minecraft.text.")) importedTargets.add(o.replace('$', '.'))
+                        val t = o.replace('$', '.')
+                        if (y.startsWith("net.minecraft.text.") && isImportSafe(t)) importedTargets.add(t)
                     }
                 } else if (!imp.isAsterisk) {
                     val mapped = fullMap[fqn]
-                    if (mapped != null) importedTargets.add(mapped)
-                    else importedTargets.add(fqn)
+                    if (mapped != null) {
+                        if (isImportSafe(mapped)) importedTargets.add(mapped)
+                    } else importedTargets.add(fqn)
                 }
             }
 
@@ -846,7 +865,14 @@ internal class Fabric2612YarnToOfficialPass(
                 fileChanged = true
             }
 
-            // 6. Rewrite ImportDeclaration AST nodes (expand Yarn wildcards like net.minecraft.block.*, net.minecraft.item.*, net.minecraft.text.*, and remap static imports)
+            // 6. Rewrite ImportDeclaration AST nodes (expand Yarn wildcards like net.minecraft.block.*, net.minecraft.item.*, net.minecraft.text.*, and remap static imports + static Yarn fields)
+            val cuPkgForImports = cu.packageDeclaration.map { it.nameAsString }.orElse("")
+            val collidingSimples = buildSet {
+                for (td in cu.types) add(td.nameAsString)
+                for (f in allTypes.keys) {
+                    if (f.substringBeforeLast('.', "") == cuPkgForImports) add(f.substringAfterLast('.'))
+                }
+            }
             for (imp in cu.imports.toList()) {
                 val fqn = imp.nameAsString
                 if (imp.isStatic) {
@@ -859,9 +885,22 @@ internal class Fabric2612YarnToOfficialPass(
                     } else if ('.' in fqn) {
                         val owner = fqn.substringBeforeLast('.')
                         val member = fqn.substringAfterLast('.')
-                        val mappedOwner = fullMap[owner]
-                        if (mappedOwner != null && mappedOwner != owner) {
-                            imp.setName("$mappedOwner.$member")
+                        val mappedOwner = fullMap[owner] ?: owner
+                        val mappedMember = fieldRenameRules.firstOrNull {
+                            it.yarnName == member && resolver.isSubtypeOrEqual(owner, it.owners)
+                        }?.officialName
+                            ?: (if (mappings.isLoaded) mappings.lookupField(owner, member) { resolver.superTypesOf(it) } else null)
+                            ?: member
+                        if (mappedOwner != owner || mappedMember != member) {
+                            imp.setName("$mappedOwner.$mappedMember")
+                            if (mappedMember != member) {
+                                for (ne in cu.findAll(NameExpr::class.java).toList()) {
+                                    if (ne.nameAsString == member && !resolver.isLocalOrParamOrOwnField(ne, member)) {
+                                        ne.setName(mappedMember)
+                                    }
+                                }
+                                accepted.add("fabric.h2.yarn-to-official-member")
+                            }
                             fileChanged = true
                         }
                     }
@@ -869,9 +908,13 @@ internal class Fabric2612YarnToOfficialPass(
                 }
                 if (imp.isAsterisk && fqn == "net.minecraft.text") {
                     imp.setName("net.minecraft.network.chat")
-                    cu.addImport("net.minecraft.network.chat.contents.PlainTextContents")
-                    cu.addImport("net.minecraft.util.FormattedCharSequence")
-                    cu.addImport("net.minecraft.util.FormattedCharSink")
+                    for (t in listOf(
+                        "net.minecraft.network.chat.contents.PlainTextContents",
+                        "net.minecraft.util.FormattedCharSequence",
+                        "net.minecraft.util.FormattedCharSink",
+                    )) {
+                        if (t.substringAfterLast('.') !in collidingSimples) cu.addImport(t)
+                    }
                     fileChanged = true
                 } else if (imp.isAsterisk && imp in plan.wildcardImportReplacements) {
                     val expanded = plan.wildcardImportReplacements.getValue(imp)
@@ -879,7 +922,8 @@ internal class Fabric2612YarnToOfficialPass(
                     if (expanded.isNotEmpty() || pkgMoved) {
                         imp.remove()
                         for (targetFqn in expanded) {
-                            if (cu.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == targetFqn }) {
+                            val simple = targetFqn.substringAfterLast('.')
+                            if (simple !in collidingSimples && cu.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == targetFqn }) {
                                 cu.addImport(targetFqn)
                             }
                         }
@@ -888,7 +932,15 @@ internal class Fabric2612YarnToOfficialPass(
                 } else if (!imp.isAsterisk) {
                     val mapped = fullMap[fqn]
                     if (mapped != null && mapped != fqn) {
-                        imp.setName(mapped)
+                        val simple = mapped.substringAfterLast('.')
+                        val targetPkg = mapped.substringBeforeLast('.', "")
+                        if (targetPkg != cuPkgForImports && simple in collidingSimples) {
+                            imp.remove()
+                        } else if (cu.imports.any { !it.isStatic && !it.isAsterisk && it !== imp && it.nameAsString == mapped }) {
+                            imp.remove()
+                        } else {
+                            imp.setName(mapped)
+                        }
                         fileChanged = true
                     }
                 }

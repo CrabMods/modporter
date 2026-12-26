@@ -558,6 +558,8 @@ internal class Fabric2612GradleAndResourcePass(
                 Regex("""\bmodLocalRuntime\b""") to "runtimeOnly",
                 Regex("""\bartifact\(remapJar\)""") to "artifact(jar)",
                 Regex("""\bmainArtifact\(\s*remapJar\s*\)""") to "mainArtifact(jar)",
+                Regex("""\bmainPublication\s+remapJar\b""") to "mainPublication jar",
+                Regex("""\bmainPublication\(\s*remapJar\s*\)""") to "mainPublication(jar)",
                 Regex("""\breleaseAssets\s*=\s*remapJar\b""") to "releaseAssets = jar",
                 Regex("""\bupload\(\s*([^,\r\n]+),\s*remapJar\s*\)""") to "upload($1, jar)",
                 Regex("""\bmainArtifact\(\s*remapShadowJar\s*\)""") to "mainArtifact(shadowJar)",
@@ -604,6 +606,46 @@ internal class Fabric2612GradleAndResourcePass(
                     changes.add(Change(buildFile, 1, "Migrate Loom remapping config/task to unobfuscated equivalent: $rep", rx.pattern, rep, Confidence.HIGH, "fabric.h2.unobf-configs"))
                     accepted.add("fabric.h2.unobf-configs")
                 }
+            }
+            // Generalize Loom 1.17 unobfuscated custom source-set mod configs (e.g. modGametestImplementation -> gametestImplementation)
+            val customModConfigRx = Regex("""\bmod([A-Z][A-Za-z0-9]*)(Implementation|Api|CompileOnlyApi|CompileOnly|RuntimeOnly)\b""")
+            val customModConfigReplaced = customModConfigRx.replace(updated) { m ->
+                val ss = m.groupValues[1]
+                val suffix = m.groupValues[2]
+                if (ss == "CompileOnly") m.value else ss.replaceFirstChar { it.lowercase() } + suffix
+            }
+            if (customModConfigReplaced != updated) {
+                updated = customModConfigReplaced
+                changes.add(Change(buildFile, 1, "Migrate Loom custom source-set mod<SourceSet>* configuration to unobfuscated Gradle configuration", "mod<SourceSet>*", "<sourceSet>*", Confidence.HIGH, "fabric.h2.unobf-configs"))
+                accepted.add("fabric.h2.unobf-configs")
+            }
+            val customModLocalRuntimeRx = Regex("""\bmod([A-Z][A-Za-z0-9]*)LocalRuntime\b""")
+            val customModLocalRuntimeReplaced = customModLocalRuntimeRx.replace(updated) { m ->
+                m.groupValues[1].replaceFirstChar { it.lowercase() } + "RuntimeOnly"
+            }
+            if (customModLocalRuntimeReplaced != updated) {
+                updated = customModLocalRuntimeReplaced
+                changes.add(Change(buildFile, 1, "Migrate Loom custom source-set mod<SourceSet>LocalRuntime to <sourceSet>RuntimeOnly", "mod<SourceSet>LocalRuntime", "<sourceSet>RuntimeOnly", Confidence.HIGH, "fabric.h2.unobf-configs"))
+                accepted.add("fabric.h2.unobf-configs")
+            }
+            // Strip Parchment version lookup / repository helper lines in Groovy build scripts (MC 26.1.2 is unobfuscated; Parchment mappings do not exist)
+            if (!isKtsBuild && (updated.contains("getLatestParchmentVersions") || updated.contains("parchment(") || Regex("""(?m)^\s*parchment\(\s*\)\s*$""").containsMatchIn(updated))) {
+                var pUpdated = updated
+                pUpdated = Regex("""(?m)^[ \t]*def\s*\(\s*parchmentMcVersion\s*,\s*parchmentDate\s*\)\s*=\s*getLatestParchmentVersions\([^\r\n]*\)[ \t]*\r?\n?""").replace(pUpdated, "")
+                pUpdated = Regex("""(?m)^[ \t]*ext\.parchment(?:McVersion|Date)\s*=[^\r\n]*\r?\n?""").replace(pUpdated, "")
+                pUpdated = Regex("""(?m)^[ \t]*parchment\(\s*\)[ \t]*\r?\n?""").replace(pUpdated, "")
+                if (pUpdated != updated) {
+                    updated = pUpdated
+                    changes.add(Change(buildFile, 1, "Remove obsolete Parchment mapping lookups/repositories for unobfuscated MC 26.1.2", "getLatestParchmentVersions / parchment()", "(removed)", Confidence.HIGH, "fabric.h2.unobf-configs"))
+                    accepted.add("fabric.h2.unobf-configs")
+                }
+            }
+            // Rewrite/strip top-level `remapJar { ... }` blocks for unobfuscated Loom 1.17.21
+            val remapBlockUpdated = migrateTopLevelRemapJarBlocks(updated)
+            if (remapBlockUpdated != updated) {
+                updated = remapBlockUpdated
+                changes.add(Change(buildFile, 1, "Migrate/remove obsolete remapJar { ... } configuration block for unobfuscated Loom 1.17.21", "remapJar { ... }", "(migrated)", Confidence.HIGH, "fabric.h2.unobf-configs"))
+                accepted.add("fabric.h2.unobf-configs")
             }
             // Retarget Maven coordinates (e.g., jei-1.21.1-fabric -> jei-26.1.2-fabric)
             for ((oldPrefix, modPair) in DEP_MOD_BY_COORD) {
@@ -684,6 +726,19 @@ internal class Fabric2612GradleAndResourcePass(
                     accepted.add("fabric.h2.unobf-configs")
                     stage(hf, updatedHf)
                 }
+            }
+        }
+
+        // 4c. Upgrade gradle/gradle-daemon-jvm.properties toolchainVersion (17/21 -> 25) for Gradle 9 + Java 25
+        val daemonJvmProps = root.resolve("gradle/gradle-daemon-jvm.properties")
+        if (daemonJvmProps.isRegularFile()) {
+            val origDj = readStaged(daemonJvmProps)
+            val djRx = Regex("""(?m)^(toolchainVersion\s*=\s*)(?:17|21)\s*$""")
+            if (djRx.containsMatchIn(origDj)) {
+                val updDj = djRx.replace(origDj, "$1$TARGET_JAVA")
+                changes.add(Change(daemonJvmProps, 1, "Upgrade Gradle daemon JVM toolchainVersion to $TARGET_JAVA for Fabric 26.1.2", "toolchainVersion=21", "toolchainVersion=$TARGET_JAVA", Confidence.HIGH, "fabric.h2.java-release"))
+                accepted.add("fabric.h2.java-release")
+                stage(daemonJvmProps, updDj)
             }
         }
 
@@ -1094,7 +1149,6 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                         val origName = tokens[3]
                         val origDesc = tokens[4]
                         val mappedOwner = mapAwClass(origOwner)
-                        val mappedDesc = mappings.remapInternalDescriptor(origDesc, ::mapAwClass)
                         val mappedName = if (info.mappingMode == Fabric2612ProjectLayout.MappingMode.YARN && mappings.isLoaded) {
                             mappings.lookupFieldExact(origOwner, origName, origDesc)
                                 ?: if (origOwner.startsWith("net/minecraft/") && origName.startsWith("field_")) {
@@ -1103,6 +1157,15 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                                     origName
                                 } else origName
                         } else origName
+                        val rawMappedDesc = mappings.remapInternalDescriptor(origDesc, ::mapAwClass)
+                        val mappedDesc = if (mappedOwner == "net/minecraft/client/gui/GuiGraphicsExtractor" &&
+                            mappedName == "pose" &&
+                            rawMappedDesc == "Lcom/mojang/blaze3d/vertex/PoseStack;"
+                        ) {
+                            "Lorg/joml/Matrix3x2fStack;"
+                        } else {
+                            rawMappedDesc
+                        }
                         if (mappedOwner != origOwner || mappedName != origName || mappedDesc != origDesc) awChanged = true
                         outLines.add("${tokens[0]}\tfield\t$mappedOwner\t$mappedName\t$mappedDesc")
                     }
@@ -1116,7 +1179,6 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                         val origName = tokens[3]
                         val origDesc = tokens[4]
                         val mappedOwner = mapAwClass(origOwner)
-                        val mappedDesc = mappings.remapInternalDescriptor(origDesc, ::mapAwClass)
                         val mappedName = if (origName == "<init>" || origName == "<clinit>") {
                             origName
                         } else if (info.mappingMode == Fabric2612ProjectLayout.MappingMode.YARN && mappings.isLoaded) {
@@ -1127,6 +1189,15 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                                     origName
                                 } else origName
                         } else origName
+                        val rawMappedDesc = mappings.remapInternalDescriptor(origDesc, ::mapAwClass)
+                        val mappedDesc = if (mappedOwner == "net/minecraft/client/gui/GuiGraphicsExtractor" &&
+                            mappedName == "pose" &&
+                            rawMappedDesc == "()Lcom/mojang/blaze3d/vertex/PoseStack;"
+                        ) {
+                            "()Lorg/joml/Matrix3x2fStack;"
+                        } else {
+                            rawMappedDesc
+                        }
                         if (mappedOwner != origOwner || mappedName != origName || mappedDesc != origDesc) awChanged = true
                         outLines.add("${tokens[0]}\tmethod\t$mappedOwner\t$mappedName\t$mappedDesc")
                     }
@@ -1661,6 +1732,57 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
             if (javaBlockStartDepth != null && depth <= javaBlockStartDepth) {
                 javaBlockStartDepth = null
             }
+        }
+        val rendered = out.joinToString(nl)
+        return if (trailingNl) "$rendered$nl" else rendered
+    }
+
+    private fun migrateTopLevelRemapJarBlocks(text: String): String {
+        val nl = if (text.contains("\r\n")) "\r\n" else "\n"
+        val trailingNl = text.endsWith("\n")
+        val lines = text.split(Regex("""\r?\n""")).let { if (trailingNl && it.isNotEmpty() && it.last().isEmpty()) it.dropLast(1) else it }
+        val startRx = Regex("""^([ \t]*)(remapJar|remapSourcesJar)\s*\{\s*$""")
+        val out = mutableListOf<String>()
+        var i = 0
+        while (i < lines.size) {
+            val m = startRx.matchEntire(lines[i])
+            if (m == null) {
+                out.add(lines[i])
+                i++
+                continue
+            }
+            val indent = m.groupValues[1]
+            val taskName = m.groupValues[2]
+            var depth = braceDelta(lines[i])
+            var j = i + 1
+            val body = mutableListOf<String>()
+            while (j < lines.size && depth > 0) {
+                depth += braceDelta(lines[j])
+                if (depth > 0) body.add(lines[j])
+                j++
+            }
+            val meaningful = body.map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("//") && !it.startsWith("*") && !it.startsWith("/*") }
+            val isRemapOnly = meaningful.isNotEmpty() && meaningful.all { stmt ->
+                Regex("""^(?:dependsOn|mustRunAfter|inputFile|input|addNestedDependencies|remapAccessWidener|injectAccessWidener|nestedJars|atAccessWideners)\b""").containsMatchIn(stmt)
+            }
+            val isArchiveOnly = meaningful.isNotEmpty() && meaningful.all { stmt ->
+                Regex("""^(?:archiveFileName|archiveBaseName|archiveAppendix|archiveClassifier|archiveVersion|duplicatesStrategy|destinationDirectory|from)\b""").containsMatchIn(stmt)
+            }
+            when {
+                isRemapOnly -> {
+                    // Drop obsolete remapping-only block (unobfuscated Loom 1.17.21 uses jar/shadowJar directly)
+                }
+                isArchiveOnly -> {
+                    val targetTask = if (taskName == "remapJar") "jar" else "sourcesJar"
+                    out.add("$indent$targetTask {")
+                    out.addAll(body)
+                    out.add("$indent}")
+                }
+                else -> {
+                    for (k in i until j) out.add(lines[k])
+                }
+            }
+            i = j
         }
         val rendered = out.joinToString(nl)
         return if (trailingNl) "$rendered$nl" else rendered

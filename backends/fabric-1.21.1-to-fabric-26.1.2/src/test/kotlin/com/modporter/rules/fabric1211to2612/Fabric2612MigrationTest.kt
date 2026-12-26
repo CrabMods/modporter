@@ -5295,4 +5295,736 @@ class Fabric2612MigrationTest {
         val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
         assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.game-renderer-pick-mixin" && it.reason.contains("NON_LOSSLESS_FEATURE") }, negRes.refusals.toString())
     }
+
+    @Test
+    fun `migrates GlUtil GpuDevice GameRenderer renderDistance withStyle lambda Optional Resource get and fails closed on unknown GlUtil methods`() {
+        val posProj = tempDir.resolve("m11-glutil-tiers-pos")
+        writeProject(
+            posProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/ClientProbe.java" to """
+                    package com.synth.demo;
+                    import com.mojang.blaze3d.platform.GlUtil;
+                    import java.io.IOException;
+                    import java.io.InputStream;
+                    import net.minecraft.client.Minecraft;
+                    import net.minecraft.network.chat.Component;
+                    import net.minecraft.resources.ResourceLocation;
+                    import net.minecraft.server.packs.resources.ResourceManager;
+                    public class ClientProbe {
+                        public String info() {
+                            float d = Minecraft.getInstance().gameRenderer.getRenderDistance();
+                            Component c = Component.literal("hi").withStyle(s -> s.withUnderline(true));
+                            return d + ":" + c.getString() + ":" + GlUtil.getRenderer() + ":" + GlUtil.getOpenGLVersion() + ":" + GlUtil.getVendor();
+                        }
+                        public InputStream load(ResourceManager rm, ResourceLocation id) throws IOException {
+                            return rm.getResource(id).get().getInputStream();
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val posRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(posProj)
+        assertTrue(posRes.refusals.isEmpty(), posRes.refusals.toString())
+        val out = posProj.resolve("src/main/java/com/synth/demo/ClientProbe.java").readText()
+        assertFalse(out.contains("import com.mojang.blaze3d.platform.GlUtil;"), out)
+        assertTrue(out.contains("RenderSystem.getDevice().getRenderer()"), out)
+        assertTrue(out.contains("RenderSystem.getDevice().getVersion()"), out)
+        assertTrue(out.contains("RenderSystem.getDevice().getVendor()"), out)
+        assertTrue(out.contains("Minecraft.getInstance().options.getEffectiveRenderDistance() * 16.0F"), out)
+        assertTrue(out.contains("s.withUnderlined(true)"), out)
+        assertTrue(out.contains("rm.getResource(id).get().open()"), out)
+
+        val negProj = tempDir.resolve("m11-glutil-tiers-neg")
+        writeProject(
+            negProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BadGlUtil.java" to """
+                    package com.synth.demo;
+                    import com.mojang.blaze3d.platform.GlUtil;
+                    public class BadGlUtil {
+                        public String cpu() { return GlUtil.getCpuInfo(); }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
+        assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.gl-util-to-gpu-device" && it.reason.contains("MISSING_TARGET_SDK") }, negRes.refusals.toString())
+    }
+
+    @Test
+    fun `migrates ClientLevel effects getCloudHeight via LegacyClientLevelCompat and fails closed on other DimensionSpecialEffects calls`() {
+        val posProj = tempDir.resolve("m11-cloud-height-pos")
+        writeProject(
+            posProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/CloudCheck.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.multiplayer.ClientLevel;
+                    import net.minecraft.world.level.Level;
+                    public class CloudCheck {
+                        public static float cloudY(Level level) {
+                            if (level instanceof ClientLevel clientLevel) {
+                                return clientLevel.effects().getCloudHeight();
+                            }
+                            return 0.0F;
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val sdkCtx = Fabric2612SdkContext(null)
+        val posRes = Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(posProj)
+        assertTrue(posRes.refusals.isEmpty(), posRes.refusals.toString())
+        val out = posProj.resolve("src/main/java/com/synth/demo/CloudCheck.java").readText()
+        assertTrue(out.contains("LegacyClientLevelCompat.getCloudHeight(clientLevel)"), out)
+        assertTrue(sdkCtx.generatedJava(posProj.toAbsolutePath().normalize()).any { it.relPath.endsWith("LegacyClientLevelCompat.java") })
+
+        val negProj = tempDir.resolve("m11-cloud-height-neg")
+        writeProject(
+            negProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BadEffects.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.multiplayer.ClientLevel;
+                    public class BadEffects {
+                        public Object sky(ClientLevel level) { return level.effects().skyType(); }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
+        assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.client-level-cloud-height" && it.reason.contains("MISSING_TARGET_SDK") }, negRes.refusals.toString())
+    }
+
+    @Test
+    fun `migrates WorldRenderEvents START unused-ctx lambda to LevelRenderEvents START_MAIN and fails closed when ctx is used or event unsupported`() {
+        val posProj = tempDir.resolve("m11-wre-pos")
+        writeProject(
+            posProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/RenderHook.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
+                    public class RenderHook {
+                        public void init() {
+                            WorldRenderEvents.START.register((ctx) -> {
+                                System.out.println("tick");
+                            });
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val posRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(posProj)
+        assertTrue(posRes.refusals.isEmpty(), posRes.refusals.toString())
+        val out = posProj.resolve("src/main/java/com/synth/demo/RenderHook.java").readText()
+        assertTrue(out.contains("import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;"), out)
+        assertFalse(out.contains("WorldRenderEvents"), out)
+        assertTrue(out.contains("LevelRenderEvents.START_MAIN.register("), out)
+
+        val negProj = tempDir.resolve("m11-wre-neg")
+        writeProject(
+            negProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BadRenderHook.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
+                    public class BadRenderHook {
+                        public void init() {
+                            WorldRenderEvents.START.register((ctx) -> {
+                                System.out.println(ctx.camera());
+                            });
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
+        assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.world-render-events" && it.reason.contains("MISSING_TARGET_SDK") }, negRes.refusals.toString())
+    }
+
+    @Test
+    fun `migrates EntityType is TagKey CauldronInteraction map put via CauldronDispatcherInvoker ItemInteractionResult lambda and fails closed on unsupported map access`() {
+        val posProj = tempDir.resolve("m11-entity-cauldron-pos")
+        writeProject(
+            posProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/MyTags.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.tags.TagKey;
+                    import net.minecraft.world.entity.EntityType;
+                    public class MyTags {
+                        public static final TagKey<EntityType<?>> SKIP = null;
+                    }
+                """.trimIndent(),
+                "com/synth/demo/CauldronAndEntity.java" to """
+                    package com.synth.demo;
+                    import static net.minecraft.core.cauldron.CauldronInteraction.WATER;
+                    import net.minecraft.core.cauldron.CauldronInteraction;
+                    import net.minecraft.world.ItemInteractionResult;
+                    import net.minecraft.world.entity.Entity;
+                    import net.minecraft.world.item.Items;
+                    public class CauldronAndEntity {
+                        public static final CauldronInteraction ACTION = (state, level, pos, player, hand, stack) -> {
+                            return ItemInteractionResult.sidedSuccess(level.isClientSide);
+                        };
+                        public void register(Entity e) {
+                            if (e.getType().is(MyTags.SKIP)) {
+                                WATER.map().put(Items.SAND, ACTION);
+                            }
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val sdkCtx = Fabric2612SdkContext(null)
+        val posRes = Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(posProj)
+        assertTrue(posRes.refusals.isEmpty(), posRes.refusals.toString())
+        val out = posProj.resolve("src/main/java/com/synth/demo/CauldronAndEntity.java").readText()
+        assertTrue(out.contains("e.getType().builtInRegistryHolder().is(MyTags.SKIP)"), out)
+        assertTrue(out.contains("CauldronDispatcherInvoker"), out)
+        assertTrue(out.contains("CauldronInteractions.WATER).modporter\$put(Items.SAND, ACTION)"), out)
+        assertTrue(out.contains("InteractionResult.SUCCESS : InteractionResult.CONSUME"), out)
+        assertFalse(out.contains("ItemInteractionResult"), out)
+        assertTrue(sdkCtx.commonMixins(posProj.toAbsolutePath().normalize()).contains("CauldronDispatcherInvoker"))
+
+        val negProj = tempDir.resolve("m11-cauldron-neg")
+        writeProject(
+            negProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BadCauldron.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.core.cauldron.CauldronInteraction;
+                    public class BadCauldron {
+                        public int size() { return CauldronInteraction.WATER.map().size(); }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
+        assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.cauldron-interaction" && it.reason.contains("NON_LOSSLESS_FEATURE") }, negRes.refusals.toString())
+    }
+
+    @Test
+    fun `separates 2D GuiGraphics Matrix3x2fStack from 3D PoseStack migrates Official GuiGraphics setColor 9-arg blitSprite and preserves 3D PoseStack`() {
+        val proj = tempDir.resolve("m11-pose-2d-3d")
+        writeProject(
+            proj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/HudAndHand.java" to """
+                    package com.synth.demo;
+                    import com.mojang.blaze3d.vertex.PoseStack;
+                    import com.mojang.math.Axis;
+                    import net.minecraft.client.gui.GuiGraphics;
+                    import net.minecraft.resources.ResourceLocation;
+                    public class HudAndHand {
+                        public void drawHud(GuiGraphics gg, ResourceLocation sprite) {
+                            PoseStack m = gg.pose();
+                            m.pushPose();
+                            m.translate(10, 20, 0);
+                            m.mulPose(Axis.ZP.rotationDegrees(45.0F));
+                            gg.setColor(1f, 0.5f, 0.5f, 1f);
+                            gg.blitSprite(sprite, 9, 9, 1, 0, 10, 20, 8, 9);
+                            m.popPose();
+                        }
+                        public void render3D(PoseStack poseStack) {
+                            poseStack.pushPose();
+                            poseStack.translate(1.0, 2.0, 3.0);
+                            poseStack.mulPose(Axis.YP.rotationDegrees(90.0F));
+                            poseStack.popPose();
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val res = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(proj)
+        assertTrue(res.refusals.isEmpty(), res.refusals.toString())
+        val out = proj.resolve("src/main/java/com/synth/demo/HudAndHand.java").readText()
+        // 2D GUI pose converted to Matrix3x2fStack
+        assertTrue(out.contains("Matrix3x2fStack m = gg.pose();"), out)
+        assertTrue(out.contains("m.pushMatrix();"), out)
+        assertTrue(out.contains("m.translate(10, 20);"), out)
+        assertTrue(out.contains("m.rotate(((float) Math.toRadians(45.0F)));"), out)
+        assertTrue(out.contains("GuiTintState.setColor(1f, 0.5f, 0.5f, 1f);"), out)
+        assertTrue(out.contains("gg.blitSprite(RenderPipelines.GUI_TEXTURED, sprite, 9, 9, 1, 0, 10, 20, 8, 9, GuiTintState.color());"), out)
+        // 3D PoseStack strictly preserved!
+        assertTrue(out.contains("public void render3D(PoseStack poseStack)"), out)
+        assertTrue(out.contains("poseStack.pushPose();"), out)
+        assertTrue(out.contains("poseStack.translate(1.0, 2.0, 3.0);"), out)
+        assertTrue(out.contains("poseStack.mulPose(Axis.YP.rotationDegrees(90.0F));"), out)
+        assertTrue(out.contains("poseStack.popPose();"), out)
+    }
+
+    @Test
+    fun `migrates gradle-daemon-jvm toolchainVersion remapJar blocks Parchment removal common 2612 API renames and prevents same-CU import collisions`() {
+        val proj = tempDir.resolve("m11-gradle-and-common-api")
+        writeProject(
+            proj,
+            """
+                def (parchmentMcVersion, parchmentDate) = getLatestParchmentVersions(minecraftRelease)
+                ext.parchmentMcVersion = parchmentMcVersion
+                ext.parchmentDate = parchmentDate
+                repositories {
+                    parchment()
+                }
+                dependencies {
+                    minecraft "com.mojang:minecraft:1.21.1"
+                    mappings loom.layered() {
+                        officialMojangMappings()
+                        parchment("org.parchmentmc.data:parchment-1.21.1:2024.08.04@zip")
+                    }
+                }
+                remapJar {
+                    dependsOn(shadowJar)
+                    mustRunAfter(shadowJar)
+                    inputFile = file(shadowJar.archivePath)
+                }
+                unifiedPublishing {
+                    mainPublication remapJar
+                }
+            """.trimIndent(),
+            mapOf(
+                "com/synth/demo/TrimMaterial.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.Camera;
+                    import net.minecraft.client.gui.components.ChatComponent;
+                    import net.minecraft.client.player.LocalPlayer;
+                    import net.minecraft.core.RegistryAccess;
+                    import net.minecraft.network.chat.Component;
+                    import net.minecraft.sounds.SoundEvents;
+                    import net.minecraft.sounds.SoundSource;
+                    import net.minecraft.world.effect.MobEffects;
+                    import net.minecraft.world.item.ItemStack;
+                    import net.minecraft.world.item.JukeboxSong;
+                    import net.minecraft.world.item.armortrim.TrimMaterial;
+                    import net.minecraft.world.item.enchantment.EnchantmentInstance;
+                    import net.minecraft.world.level.Level;
+                    import net.minecraft.world.level.block.Blocks;
+                    public class TrimMaterial {
+                        public Object check(Level lvl, LocalPlayer p, Camera cam, ChatComponent chat, EnchantmentInstance ei, ItemStack st) {
+                            chat.addMessage(Component.literal("ok"));
+                            lvl.playSound(p, p.blockPosition(), SoundEvents.GENERIC_EAT, SoundSource.PLAYERS, 1f, 1f);
+                            lvl.playSound(p, p.blockPosition(), SoundEvents.LEASH_KNOT_PLACE, SoundSource.NEUTRAL, 1f, 1f);
+                            boolean j = p.input.jumping;
+                            var song = JukeboxSong.fromStack(lvl.registryAccess(), st);
+                            return "" + Blocks.CHAIN + MobEffects.MOVEMENT_SLOWDOWN + cam.getPosition() + ei.enchantment + ei.level + j + song;
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        Files.createDirectories(proj.resolve("gradle"))
+        proj.resolve("gradle/gradle-daemon-jvm.properties").writeText("toolchainVersion=21\n")
+
+        val sdkCtx = Fabric2612SdkContext(null)
+        val aRes = Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj)
+        assertTrue(aRes.refusals.isEmpty(), aRes.refusals.toString())
+        val gRes = Fabric2612GradleAndResourcePass(sdkCtx).apply(proj)
+        assertTrue(gRes.refusals.isEmpty(), gRes.refusals.toString())
+
+        val javaOut = proj.resolve("src/main/java/com/synth/demo/TrimMaterial.java").readText()
+        assertFalse(javaOut.contains("import net.minecraft.world.item.equipment.trim.TrimMaterial;"), "Must not collide with own class TrimMaterial: $javaOut")
+        assertTrue(javaOut.contains("chat.addClientSystemMessage("), javaOut)
+        assertTrue(javaOut.contains("SoundEvents.GENERIC_EAT.value()"), javaOut)
+        assertTrue(javaOut.contains("SoundEvents.LEAD_TIED"), javaOut)
+        assertTrue(javaOut.contains("p.input.keyPresses.jump()"), javaOut)
+        assertTrue(javaOut.contains("JukeboxSong.fromStack(st)"), javaOut)
+        assertTrue(javaOut.contains("Blocks.IRON_CHAIN"), javaOut)
+        assertTrue(javaOut.contains("MobEffects.SLOWNESS"), javaOut)
+        assertTrue(javaOut.contains("cam.position()"), javaOut)
+        assertTrue(javaOut.contains("ei.enchantment()"), javaOut)
+        assertTrue(javaOut.contains("ei.level()"), javaOut)
+
+        val djOut = proj.resolve("gradle/gradle-daemon-jvm.properties").readText()
+        assertTrue(djOut.contains("toolchainVersion=25"), djOut)
+        val bgOut = proj.resolve("build.gradle").readText()
+        assertFalse(bgOut.contains("getLatestParchmentVersions"), bgOut)
+        assertFalse(bgOut.contains("parchment()"), bgOut)
+        assertFalse(bgOut.contains("remapJar {"), bgOut)
+        assertTrue(bgOut.contains("mainPublication jar"), bgOut)
+
+        // Negative: assigning ClientInput.jumping (immutable record in 26.1.2) MUST fail closed!
+        val negProj = tempDir.resolve("m11-input-assign-neg")
+        writeProject(
+            negProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BadInput.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.player.LocalPlayer;
+                    public class BadInput {
+                        public void force(LocalPlayer p) { p.input.jumping = true; }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
+        assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.client-chat-and-camera-api" && it.reason.contains("NON_LOSSLESS_FEATURE") }, negRes.refusals.toString())
+    }
+
+    @Test
+    fun `migrates Player init mixin dropping unused BlockPos and float params and fails closed if referenced`() {
+        val posProj = tempDir.resolve("m11-player-ctor-pos")
+        writeProject(
+            posProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/PlayerInitMixin.java" to """
+                    package com.synth.demo;
+                    import com.mojang.authlib.GameProfile;
+                    import net.minecraft.core.BlockPos;
+                    import net.minecraft.world.entity.player.Player;
+                    import net.minecraft.world.level.Level;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(Player.class)
+                    public abstract class PlayerInitMixin {
+                        @Inject(at = @At("TAIL"), method = "<init>")
+                        private void onConstruct(Level level, BlockPos pos, float yaw, GameProfile profile, CallbackInfo ci) {
+                            System.out.println(profile.getName());
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val posRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(posProj)
+        assertTrue(posRes.refusals.isEmpty(), posRes.refusals.toString())
+        val out = posProj.resolve("src/main/java/com/synth/demo/PlayerInitMixin.java").readText()
+        assertTrue(out.contains("onConstruct(Level level, GameProfile profile, CallbackInfo ci)"), out)
+        assertFalse(out.contains("BlockPos"), out)
+        assertTrue(out.contains("profile.name()"), out)
+
+        val negProj = tempDir.resolve("m11-player-ctor-neg")
+        writeProject(
+            negProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BadPlayerInitMixin.java" to """
+                    package com.synth.demo;
+                    import com.mojang.authlib.GameProfile;
+                    import net.minecraft.core.BlockPos;
+                    import net.minecraft.world.entity.player.Player;
+                    import net.minecraft.world.level.Level;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(Player.class)
+                    public abstract class BadPlayerInitMixin {
+                        @Inject(at = @At("TAIL"), method = "<init>")
+                        private void onConstruct(Level level, BlockPos pos, float yaw, GameProfile profile, CallbackInfo ci) {
+                            System.out.println(pos);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
+        assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.player-ctor-mixin" && it.reason.contains("NON_LOSSLESS_FEATURE") }, negRes.refusals.toString())
+    }
+
+    @Test
+    fun `migrates DeltaTracker Timer advanceTime true and unused false and fails closed on dynamic or value-used false`() {
+        val posProj = tempDir.resolve("m11-delta-tracker-pos")
+        writeProject(
+            posProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/TickDriver.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.DeltaTracker;
+                    public class TickDriver {
+                        public static DeltaTracker.Timer timer = null;
+                        public int run(long now) {
+                            timer.advanceTime(now, false);
+                            return timer.advanceTime(now, true);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val posRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(posProj)
+        assertTrue(posRes.refusals.isEmpty(), posRes.refusals.toString())
+        val out = posProj.resolve("src/main/java/com/synth/demo/TickDriver.java").readText()
+        assertTrue(out.contains("timer.advanceRealTime(now);"), out)
+        assertTrue(out.contains("return timer.advanceGameTime(now);"), out)
+
+        val negProj = tempDir.resolve("m11-delta-tracker-neg")
+        writeProject(
+            negProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BadTickDriver.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.DeltaTracker;
+                    public class BadTickDriver {
+                        public int run(DeltaTracker.Timer timer, long now, boolean flag) {
+                            int a = timer.advanceTime(now, flag);
+                            int b = timer.advanceTime(now, false);
+                            return a + b;
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
+        assertEquals(2, negRes.refusals.count { it.ruleId == "fabric.h2.delta-tracker-timer" && it.reason.contains("NON_LOSSLESS_FEATURE") }, negRes.refusals.toString())
+    }
+
+    @Test
+    fun `updates unused Entity interact Shadow to 3-arg Vec3 signature and fails closed if called`() {
+        val posProj = tempDir.resolve("m11-entity-interact-pos")
+        writeProject(
+            posProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/EntityMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.world.InteractionHand;
+                    import net.minecraft.world.InteractionResult;
+                    import net.minecraft.world.entity.Entity;
+                    import net.minecraft.world.entity.player.Player;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    @Mixin(Entity.class)
+                    public abstract class EntityMixin {
+                        @Shadow public abstract InteractionResult interact(Player player, InteractionHand hand);
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val posRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(posProj)
+        assertTrue(posRes.refusals.isEmpty(), posRes.refusals.toString())
+        val out = posProj.resolve("src/main/java/com/synth/demo/EntityMixin.java").readText()
+        assertTrue(out.contains("import net.minecraft.world.phys.Vec3;"), out)
+        assertTrue(out.contains("interact(Player player, InteractionHand hand, Vec3 modporter\$location)"), out)
+
+        val negProj = tempDir.resolve("m11-entity-interact-neg")
+        writeProject(
+            negProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BadEntityMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.world.InteractionHand;
+                    import net.minecraft.world.InteractionResult;
+                    import net.minecraft.world.entity.Entity;
+                    import net.minecraft.world.entity.player.Player;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    @Mixin(Entity.class)
+                    public abstract class BadEntityMixin {
+                        @Shadow public abstract InteractionResult interact(Player player, InteractionHand hand);
+                        public InteractionResult proxy(Player p, InteractionHand h) {
+                            return interact(p, h);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
+        assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.entity-interact-shadow" && it.reason.contains("NON_LOSSLESS_FEATURE") }, negRes.refusals.toString())
+    }
+
+    @Test
+    fun `migrates Fabric ScreenEvents beforeRender and afterRender to beforeExtract and afterExtract`() {
+        val proj = tempDir.resolve("m11-screen-events")
+        writeProject(
+            proj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/OverlayHook.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+                    import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents.AfterRender;
+                    import net.minecraft.client.gui.GuiGraphics;
+                    import net.minecraft.client.gui.screens.Screen;
+                    public class OverlayHook implements AfterRender {
+                        public void bind(Screen screen) {
+                            ScreenEvents.beforeRender(screen).register((s, g, mx, my, dt) -> {});
+                            ScreenEvents.afterRender(screen).register(this);
+                        }
+                        @Override
+                        public void afterRender(Screen screen, GuiGraphics gg, int mx, int my, float dt) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val res = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(proj)
+        assertTrue(res.refusals.isEmpty(), res.refusals.toString())
+        val out = proj.resolve("src/main/java/com/synth/demo/OverlayHook.java").readText()
+        assertTrue(out.contains("import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents.AfterExtract;"), out)
+        assertTrue(out.contains("implements AfterExtract"), out)
+        assertTrue(out.contains("ScreenEvents.beforeExtract(screen).register("), out)
+        assertTrue(out.contains("ScreenEvents.afterExtract(screen).register(this);"), out)
+        assertTrue(out.contains("public void afterExtract(Screen screen, GuiGraphicsExtractor gg"), out)
+    }
+
+    @Test
+    fun `migrates custom source-set Loom mod configurations like modGametestImplementation and LootContextParam`() {
+        val proj = tempDir.resolve("m11-custom-mod-configs")
+        writeProject(
+            proj,
+            """
+                dependencies {
+                    minecraft "com.mojang:minecraft:1.21.1"
+                    mappings loom.officialMojangMappings()
+                    modImplementation "net.fabricmc:fabric-loader:0.16.0"
+                    modGametestImplementation "net.fabricmc.fabric-api:fabric-client-gametest-api-v1:2.0.0"
+                    modDatagenLocalRuntime "com.example:extra:1.0"
+                }
+            """.trimIndent(),
+            mapOf(
+                "com/synth/demo/LootHelper.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.world.level.storage.loot.parameters.LootContextParam;
+                    public class LootHelper {
+                        public LootContextParam<?> key;
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val sdkCtx = Fabric2612SdkContext(null)
+        val aRes = Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj)
+        assertTrue(aRes.refusals.isEmpty(), aRes.refusals.toString())
+        val gRes = Fabric2612GradleAndResourcePass(sdkCtx).apply(proj)
+        assertTrue(gRes.refusals.isEmpty(), gRes.refusals.toString())
+        val bgOut = proj.resolve("build.gradle").readText()
+        assertTrue(bgOut.contains("gametestImplementation \"net.fabricmc.fabric-api:fabric-client-gametest-api-v1:2.0.0\""), bgOut)
+        assertTrue(bgOut.contains("datagenRuntimeOnly \"com.example:extra:1.0\""), bgOut)
+        val javaOut = proj.resolve("src/main/java/com/synth/demo/LootHelper.java").readText()
+        assertTrue(javaOut.contains("import net.minecraft.util.context.ContextKey;"), javaOut)
+        assertTrue(javaOut.contains("public ContextKey<?> key;"), javaOut)
+    }
+
+    @Test
+    fun `refuses removed MC 2612 Player eat and PauseScreen onDisconnect mixin targets fail-closed`() {
+        val proj = tempDir.resolve("m11-removed-mixin-targets")
+        writeProject(
+            proj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BadPlayerEatMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.world.entity.player.Player;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Redirect;
+                    @Mixin(Player.class)
+                    public abstract class BadPlayerEatMixin {
+                        @Redirect(method = "eat", at = @At("HEAD"))
+                        private void onEat() {}
+                    }
+                """.trimIndent(),
+                "com/synth/demo/BadPauseMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.gui.screens.PauseScreen;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(PauseScreen.class)
+                    public abstract class BadPauseMixin {
+                        @Inject(method = "onDisconnect", at = @At("TAIL"))
+                        private void onDisc(CallbackInfo ci) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val res = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(proj)
+        assertEquals(2, res.refusals.count { it.ruleId == "fabric.h2.removed-mc-mixin-targets" && it.reason.contains("MISSING_TARGET_SDK") }, res.refusals.toString())
+    }
+
+    @Test
+    fun `places generated compat helpers outside nested client mixin packages to prevent SpongeMixin IllegalClassLoadError`() {
+        val proj = tempDir.resolve("m11-compat-outside-mixin-pkg")
+        writeProject(
+            proj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/ClientInit.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.KeyMapping;
+                    public class ClientInit {
+                        public KeyMapping mk() {
+                            return new KeyMapping("key.demo.open", 65, "category.demo.main");
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        // Configure nested mixin package com.synth.demo.mixin.client (like split client-only mixin configs)
+        proj.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","mixins":[{"config":"demo.client.mixins.json","environment":"client"}]}""",
+        )
+        proj.resolve("src/main/resources/demo.client.mixins.json").writeText(
+            """{"required":true,"package":"com.synth.demo.mixin.client","client":[]}""",
+        )
+        val sdkCtx = Fabric2612SdkContext(null)
+        val res = Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj)
+        assertTrue(res.refusals.isEmpty(), res.refusals.toString())
+        val out = proj.resolve("src/main/java/com/synth/demo/ClientInit.java").readText()
+        assertTrue(out.contains("import com.synth.demo.modporter_compat.LegacyKeyCategories;"), out)
+        assertFalse(out.contains("com.synth.demo.mixin.client.modporter_compat"), out)
+        val generated = sdkCtx.generatedJava(proj.toAbsolutePath().normalize())
+        assertTrue(generated.any { it.relPath == "com/synth/demo/modporter_compat/LegacyKeyCategories.java" }, generated.map { it.relPath }.toString())
+    }
+
+    @Test
+    fun `refuses legacy BlockStateBase handleNeighborChanged and LeavesBlock updateShape mixin signatures fail-closed`() {
+        val proj = tempDir.resolve("m11-block-state-mixin-refusal")
+        writeProject(
+            proj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BlockStateBaseMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.core.BlockPos;
+                    import net.minecraft.world.level.Level;
+                    import net.minecraft.world.level.block.Block;
+                    import net.minecraft.world.level.block.state.BlockBehaviour.BlockStateBase;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(BlockStateBase.class)
+                    public class BlockStateBaseMixin {
+                        @Inject(method = "handleNeighborChanged", at = @At("TAIL"))
+                        private void onNeighbor(Level level, BlockPos pos, Block block, BlockPos fromPos, boolean moved, CallbackInfo ci) {}
+                    }
+                """.trimIndent(),
+                "com/synth/demo/LeavesMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.core.BlockPos;
+                    import net.minecraft.core.Direction;
+                    import net.minecraft.world.level.LevelAccessor;
+                    import net.minecraft.world.level.block.LeavesBlock;
+                    import net.minecraft.world.level.block.state.BlockState;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    @Mixin(LeavesBlock.class)
+                    public class LeavesMixin {
+                        @Inject(method = "updateShape", at = @At("HEAD"), cancellable = true)
+                        private void onUpdate(BlockState s, Direction d, BlockState n, LevelAccessor la, BlockPos p, BlockPos np, CallbackInfoReturnable<BlockState> cir) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val res = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(proj)
+        assertEquals(2, res.refusals.count { it.ruleId == "fabric.h2.removed-mc-mixin-targets" && it.reason.contains("NON_LOSSLESS_FEATURE") }, res.refusals.toString())
+    }
 }
