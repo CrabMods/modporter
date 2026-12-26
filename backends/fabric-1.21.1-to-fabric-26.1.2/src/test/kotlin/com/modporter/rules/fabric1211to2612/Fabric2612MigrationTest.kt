@@ -5147,4 +5147,152 @@ class Fabric2612MigrationTest {
         assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.boat-mixin" && it.reason.contains("MISSING_TARGET_SDK") }, negRes.refusals.toString())
         assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.conventional-tags-v2" && it.reason.contains("MISSING_TARGET_SDK") }, negRes.refusals.toString())
     }
+
+    @Test
+    fun `resolves inherited superclass and anonymous subclass ClientLevel fields for level random height and dimension rules`() {
+        val proj = tempDir.resolve("m10-anon-super-field")
+        writeProject(
+            proj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BaseSound.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.multiplayer.ClientLevel;
+                    public abstract class BaseSound {
+                        protected ClientLevel level;
+                        public abstract int compute();
+                    }
+                """.trimIndent(),
+                "com/synth/demo/SubSound.java" to """
+                    package com.synth.demo;
+                    public abstract class SubSound extends BaseSound {}
+                """.trimIndent(),
+                "com/synth/demo/UseSound.java" to """
+                    package com.synth.demo;
+                    public class UseSound {
+                        public BaseSound make() {
+                            return new SubSound() {
+                                @Override
+                                public int compute() {
+                                    int r = level.random.nextInt(10);
+                                    int hi = level.getMaxBuildHeight() - level.getMinBuildHeight();
+                                    return r + hi + level.dimension().location().hashCode();
+                                }
+                            };
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val res = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(proj)
+        assertTrue(res.refusals.isEmpty(), res.refusals.toString())
+        val out = proj.resolve("src/main/java/com/synth/demo/UseSound.java").readText()
+        assertTrue(out.contains("level.getRandom().nextInt(10)"), out)
+        assertTrue(out.contains("level.getMaxY()"), out)
+        assertTrue(out.contains("level.getMinY()"), out)
+        assertTrue(out.contains("level.dimension().identifier()"), out)
+    }
+
+    @Test
+    fun `folds concatenated Yarn mixin target strings and refuses Boat checkFallDamage status with zero disk diff`() {
+        val proj = tempDir.resolve("m10-concat-boat-refusal")
+        writeProject(
+            proj,
+            """mappings "net.fabricmc:yarn:1.21.1+build.3:v2"""",
+            mapOf(
+                "com/synth/demo/BoatConcatMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.entity.vehicle.BoatEntity;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Redirect;
+                    @Mixin(BoatEntity.class)
+                    public class BoatConcatMixin {
+                        @Redirect(method = "checkFallDamage", at = @At(value = "FIELD", target = "Lnet/minecraft/entity/vehicle/BoatEntity;" + "status:Lnet/minecraft/entity/vehicle/BoatEntity${'$'}Location;"))
+                        private BoatEntity.Location onStatus(BoatEntity boat) { return BoatEntity.Location.ON_LAND; }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val origJava = proj.resolve("src/main/java/com/synth/demo/BoatConcatMixin.java").readText()
+        val origGradle = proj.resolve("build.gradle").readText()
+        val fullSdk = Fabric2612SdkContext(null, deferFlush = true)
+        val passes = listOf(
+            Fabric2612YarnToOfficialPass(fullSdk),
+            Fabric2612VanillaAndFabricApiPass(fullSdk),
+            Fabric2612GradleAndResourcePass(fullSdk),
+            Fabric2612ValidationPass(fullSdk),
+        )
+        val allRefusals = passes.flatMap { it.apply(proj).refusals }
+        assertTrue(allRefusals.any { it.ruleId == "fabric.h2.boat-mixin" && it.reason.contains("MISSING_TARGET_SDK") }, allRefusals.toString())
+        assertEquals(origJava, proj.resolve("src/main/java/com/synth/demo/BoatConcatMixin.java").readText())
+        assertEquals(origGradle, proj.resolve("build.gradle").readText())
+    }
+
+    @Test
+    fun `migrates GameRenderer pick 4-arg mixin to static LocalPlayer pick and fails closed on mixed or shadowed GameRenderer mixins`() {
+        val posProj = tempDir.resolve("m10-gamerenderer-pick-pos")
+        writeProject(
+            posProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/PickMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.renderer.GameRenderer;
+                    import net.minecraft.world.entity.Entity;
+                    import net.minecraft.world.phys.HitResult;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.ModifyVariable;
+                    @Mixin(GameRenderer.class)
+                    public class PickMixin {
+                        private boolean flag = false;
+                        @ModifyVariable(method = "pick", at = @At(value = "INVOKE_ASSIGN", target = "Lnet/minecraft/world/phys/HitResult;getLocation()Lnet/minecraft/world/phys/Vec3;"), ordinal = 0)
+                        private HitResult capture(HitResult hit, Entity camera, double blockRange, double entityRange, float dt) {
+                            flag = hit != null;
+                            return hit;
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val posRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(posProj)
+        assertTrue(posRes.refusals.isEmpty(), posRes.refusals.toString())
+        val out = posProj.resolve("src/main/java/com/synth/demo/PickMixin.java").readText()
+        assertTrue(out.contains("import net.minecraft.client.player.LocalPlayer;"), out)
+        assertFalse(out.contains("import net.minecraft.client.renderer.GameRenderer;"), out)
+        assertTrue(out.contains("@Mixin(LocalPlayer.class)"), out)
+        assertTrue(out.contains("private static boolean flag = false;"), out)
+        assertTrue(out.contains("private static HitResult capture("), out)
+        assertTrue(out.contains("""method = "pick(Lnet/minecraft/world/entity/Entity;DDF)Lnet/minecraft/world/phys/HitResult;""""), out)
+
+        val negProj = tempDir.resolve("m10-gamerenderer-pick-neg")
+        writeProject(
+            negProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BadPickMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.renderer.GameRenderer;
+                    import net.minecraft.world.phys.HitResult;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.ModifyVariable;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(GameRenderer.class)
+                    public class BadPickMixin {
+                        @Shadow private float fov;
+                        @ModifyVariable(method = "pick", at = @At(value = "INVOKE_ASSIGN", target = "Lnet/minecraft/world/phys/HitResult;getLocation()Lnet/minecraft/world/phys/Vec3;"), ordinal = 0)
+                        private HitResult capture(HitResult hit) { return hit; }
+                        @Inject(method = "tick", at = @At("HEAD"))
+                        private void onTick(CallbackInfo ci) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
+        assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.game-renderer-pick-mixin" && it.reason.contains("NON_LOSSLESS_FEATURE") }, negRes.refusals.toString())
+    }
 }

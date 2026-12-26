@@ -86,6 +86,7 @@ internal class Fabric2612VanillaAndFabricApiPass(
         "fabric.h2.boat-mixin",
         "fabric.h2.entity-mixin-superclass-moves",
         "fabric.h2.conventional-tags-v2",
+        "fabric.h2.game-renderer-pick-mixin",
         "fabric.h2.panorama-screenshot",
     ) + Fabric2612WorldAndItemRules.RULE_IDS + Fabric2612ClientUiAndModelRules.RULE_IDS
 
@@ -2565,6 +2566,88 @@ internal class Fabric2612VanillaAndFabricApiPass(
                             cu.imports.removeIf { !it.isStatic && it.nameAsString in cowTargets }
                         }
                         hitRules.add("fabric.h2.entity-mixin-superclass-moves")
+                    }
+                }
+
+                // 17n. MC 26.1.2 GameRenderer.pick(Entity, double, double, float) -> private static LocalPlayer.pick(Entity, double, double, float)
+                //      Verified via MC 26.1.2 javap -c LocalPlayer.pick: identical bytecode, LVT & injection points; owner moved to LocalPlayer as static.
+                val gameRendererFqn = "net.minecraft.client.renderer.GameRenderer"
+                if (gameRendererFqn in mixinTargets) {
+                    val mixinInjectorAnns = setOf("Inject", "Redirect", "ModifyVariable", "ModifyArg", "ModifyArgs", "ModifyConstant", "ModifyExpressionValue", "ModifyReceiver", "ModifyReturnValue", "WrapOperation", "WrapWithCondition")
+                    val allMixinMethods = td.members.filterIsInstance<MethodDeclaration>().filter { md ->
+                        md.annotations.any { it.nameAsString.substringAfterLast('.') in mixinInjectorAnns }
+                    }
+                    fun isPick4Target(md: MethodDeclaration): Boolean {
+                        val methods = md.annotations.filterIsInstance<NormalAnnotationExpr>()
+                            .flatMap { it.pairs.filter { p -> p.nameAsString == "method" } }
+                            .flatMap { it.value.findAll(StringLiteralExpr::class.java) }
+                            .map { it.value }
+                        return methods.any { it == "pick" || it == "pick(Lnet/minecraft/world/entity/Entity;DDF)Lnet/minecraft/world/phys/HitResult;" }
+                    }
+                    val pickMethods = allMixinMethods.filter(::isPick4Target)
+                    if (pickMethods.isNotEmpty()) {
+                        val is4ArgPickShape = pickMethods.any { md ->
+                            val annStr = md.annotations.joinToString(" ") { it.toString() }
+                            annStr.contains("HitResult;") || annStr.contains("ProjectileUtil;getEntityHitResult") ||
+                                md.parameters.any { p -> p.typeAsString.substringAfterLast('.') in setOf("HitResult", "EntityHitResult") }
+                        }
+                        val hasShadows = td.members.any { m ->
+                            m.annotations.any { it.nameAsString.substringAfterLast('.') in setOf("Shadow", "Accessor", "Invoker") }
+                        }
+                        val hasThisOrSuper = pickMethods.any { md ->
+                            md.findAll(com.github.javaparser.ast.expr.ThisExpr::class.java).isNotEmpty() ||
+                                md.findAll(com.github.javaparser.ast.expr.SuperExpr::class.java).isNotEmpty()
+                        }
+                        val allFieldsPrivate = td.members.filterIsInstance<com.github.javaparser.ast.body.FieldDeclaration>().all { it.isPrivate }
+                        val singleTargetOnlyPick = mixinTargets.size == 1 && allMixinMethods.size == pickMethods.size
+                        if (is4ArgPickShape && singleTargetOnlyPick && !hasShadows && !hasThisOrSuper && allFieldsPrivate) {
+                            val localPlayerFqn = "net.minecraft.client.player.LocalPlayer"
+                            ensureImport(cu, localPlayerFqn)
+                            for (ann in td.annotations) {
+                                if (ann.nameAsString.substringAfterLast('.') != "Mixin") continue
+                                for (ce in ann.findAll(com.github.javaparser.ast.expr.ClassExpr::class.java)) {
+                                    if (ce.typeAsString.substringAfterLast('.') == "GameRenderer") {
+                                        ce.setType(ClassOrInterfaceType(null, "LocalPlayer"))
+                                    }
+                                }
+                            }
+                            for (fd in td.members.filterIsInstance<com.github.javaparser.ast.body.FieldDeclaration>()) {
+                                if (!fd.isStatic) {
+                                    fd.addModifier(com.github.javaparser.ast.Modifier.Keyword.STATIC)
+                                }
+                            }
+                            for (md in pickMethods) {
+                                if (!md.isStatic) {
+                                    md.addModifier(com.github.javaparser.ast.Modifier.Keyword.STATIC)
+                                }
+                                for (ann in md.annotations.filterIsInstance<NormalAnnotationExpr>()) {
+                                    for (pair in ann.pairs) {
+                                        if (pair.nameAsString == "method") {
+                                            for (lit in pair.value.findAll(StringLiteralExpr::class.java)) {
+                                                if (lit.value == "pick") {
+                                                    lit.setString("pick(Lnet/minecraft/world/entity/Entity;DDF)Lnet/minecraft/world/phys/HitResult;")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            val stillUsesGr = td.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "GameRenderer" } ||
+                                td.findAll(NameExpr::class.java).any { it.nameAsString == "GameRenderer" }
+                            if (!stillUsesGr) {
+                                cu.imports.removeIf { !it.isStatic && it.nameAsString == gameRendererFqn }
+                            }
+                            hitRules.add("fabric.h2.game-renderer-pick-mixin")
+                        } else {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h2.game-renderer-pick-mixin",
+                                    file,
+                                    td.begin.map { it.line }.orElse(1),
+                                    "[NON_LOSSLESS_FEATURE] GameRenderer.pick(...) moved to static LocalPlayer.pick(...) / Minecraft.pick(float) in MC 26.1.2; mixin '${td.nameAsString}' cannot be moved losslessly (mixed targets, @Shadow/this access, non-private fields, or non-4-arg pick).",
+                                )
+                            )
+                        }
                     }
                 }
             }

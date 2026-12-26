@@ -1178,12 +1178,31 @@ internal class Fabric2612AstResolver(
                         return null
                     }
                 }
+                is ObjectCreationExpr -> {
+                    val body = cur.anonymousClassBody.orElse(null)
+                    if (body != null) {
+                        for (m in body) {
+                            if (m is FieldDeclaration) {
+                                val v = m.variables.firstOrNull { it.nameAsString == varName }
+                                if (v != null) return resolveVarDeclType(v)
+                            }
+                        }
+                        if (includeMixinTargetFields) {
+                            resolveTypeFqn(cur.type)?.let { superFqn ->
+                                lookupFieldType(superFqn, varName)?.let { return it }
+                            }
+                        }
+                    }
+                }
                 is TypeDeclaration<*> -> {
                     for (fd in cur.members.filterIsInstance<FieldDeclaration>()) {
                         val v = fd.variables.firstOrNull { it.nameAsString == varName }
                         if (v != null) return resolveVarDeclType(v)
                     }
                     if (includeMixinTargetFields) {
+                        for (sup in superTypesOf(typeDeclFqn(cur))) {
+                            lookupFieldType(sup, varName)?.let { return it }
+                        }
                         for (tgt in resolveMixinTargets(cur)) {
                             lookupFieldType(tgt, varName)?.let { return it }
                         }

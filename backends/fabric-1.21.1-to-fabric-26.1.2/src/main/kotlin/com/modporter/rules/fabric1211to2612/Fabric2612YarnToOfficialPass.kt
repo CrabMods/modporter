@@ -103,6 +103,9 @@ internal class Fabric2612YarnToOfficialPass(
         "net.minecraft.entity.effect.StatusEffects" to "net.minecraft.world.effect.MobEffects",
         "net.minecraft.entity.player.HungerManager" to "net.minecraft.world.food.FoodData",
         "net.minecraft.entity.player.PlayerEntity" to "net.minecraft.world.entity.player.Player",
+        "net.minecraft.entity.vehicle.BoatEntity" to "net.minecraft.world.entity.vehicle.Boat",
+        "net.minecraft.entity.vehicle.BoatEntity.Location" to "net.minecraft.world.entity.vehicle.Boat.Status",
+        "net.minecraft.entity.vehicle.BoatEntity\$Location" to "net.minecraft.world.entity.vehicle.Boat\$Status",
         "net.minecraft.entity.ItemEntity" to "net.minecraft.world.entity.item.ItemEntity",
         "net.minecraft.item.Item" to "net.minecraft.world.item.Item",
         "net.minecraft.item.Item\$Settings" to "net.minecraft.world.item.Item\$Properties",
@@ -770,10 +773,30 @@ internal class Fabric2612YarnToOfficialPass(
                         }
                     }
                 }
+                fun evalConstStringConcat(expr: com.github.javaparser.ast.expr.Expression): String? = when (expr) {
+                    is StringLiteralExpr -> expr.value
+                    is com.github.javaparser.ast.expr.EnclosedExpr -> evalConstStringConcat(expr.inner)
+                    is com.github.javaparser.ast.expr.BinaryExpr -> if (expr.operator == com.github.javaparser.ast.expr.BinaryExpr.Operator.PLUS) {
+                        val l = evalConstStringConcat(expr.left)
+                        val r = evalConstStringConcat(expr.right)
+                        if (l != null && r != null) l + r else null
+                    } else null
+                    else -> null
+                }
                 for (ann in td.findAll(AnnotationExpr::class.java)) {
                     if (ann in alreadyRemappedAnns) continue
                     val annSimple = ann.nameAsString.substringAfterLast('.')
                     if (annSimple !in mixinAnnotationNames) continue
+                    // Fold compile-time string concatenations ("Lfoo;" + "bar:Lb;") inside Mixin annotation attributes
+                    // so full owner+member descriptors remap cleanly in one piece.
+                    for (be in ann.findAll(com.github.javaparser.ast.expr.BinaryExpr::class.java).toList()) {
+                        if (be.parentNode.orElse(null) is com.github.javaparser.ast.expr.BinaryExpr) continue
+                        val folded = evalConstStringConcat(be) ?: continue
+                        if (folded.contains("Lnet/minecraft/") || folded.contains("Lcom/mojang/")) {
+                            be.replace(StringLiteralExpr(folded))
+                            fileChanged = true
+                        }
+                    }
                     for (lit in ann.findAll(StringLiteralExpr::class.java)) {
                         val origV = lit.value
                         val pairName = lit.findAncestor(com.github.javaparser.ast.expr.MemberValuePair::class.java)
