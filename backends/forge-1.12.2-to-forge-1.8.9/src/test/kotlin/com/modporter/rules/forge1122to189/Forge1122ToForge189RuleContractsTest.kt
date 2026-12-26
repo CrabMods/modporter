@@ -1662,5 +1662,106 @@ public class ScreenSub extends GuiScreen {
         )
         valPass.apply(srgAtBogusProj)
         assertEquals(bogusSrc, Files.readString(srgAtBogusPkg.resolve("ScreenSub.java"), UTF_8), "Zero disk mutation on bogus SRG AT refusal")
+
+        // @Mod(modid) template-token & mcmod.info contract (catches unexpanded @id@/${modid} and mcmod.info conflicts atomically!)
+        val buildPass = Forge1122ToForge189GradleBuildPass(ctx)
+        val resPass = Forge1122ToForge189ResourcePass(ctx)
+
+        // 1. Positive: exact case-sensitive `replace '@ID@'` in build.gradle matches `Reference.MOD_ID = "@ID@"`
+        val tokOkProj = tmp.resolve("mod-tok-ok")
+        val tokOkPkg = tokOkProj.resolve("src/main/java/com/example")
+        val tokOkRes = tokOkProj.resolve("src/main/resources")
+        Files.createDirectories(tokOkPkg)
+        Files.createDirectories(tokOkRes)
+        Files.writeString(
+            tokOkProj.resolve("build.gradle"),
+            """buildscript {
+    repositories { maven { url = 'https://maven.minecraftforge.net' } }
+    dependencies { classpath 'net.minecraftforge.gradle:ForgeGradle:2.1-20211118.174922-42' }
+}
+apply plugin: 'net.minecraftforge.gradle.forge'
+minecraft {
+    version = '1.8.9-11.15.1.2318-1.8.9'
+    mappings = 'stable_22'
+    runDir = 'run'
+    replace '@ID@', 'cleanmod'
+}
+tasks.withType(JavaCompile) { options.encoding = 'UTF-8' }
+jar.finalizedBy('reobfJar')
+""",
+            UTF_8,
+        )
+        Files.writeString(tokOkRes.resolve("mcmod.info"), """[{"modid":"cleanmod","mcversion":"1.12.2"}]""", UTF_8)
+        Files.writeString(tokOkPkg.resolve("Ref.java"), "package com.example;\npublic class Ref { public static final String MOD_ID = \"@ID@\"; }\n", UTF_8)
+        Files.writeString(tokOkPkg.resolve("CleanMod.java"), "package com.example;\nimport net.minecraftforge.fml.common.Mod;\n@Mod(modid = Ref.MOD_ID)\npublic class CleanMod {}\n", UTF_8)
+        assertEquals(0, buildPass.apply(tokOkProj).errorCount)
+        assertEquals(0, resPass.apply(tokOkProj).errorCount)
+        assertEquals(0, typedPass.apply(tokOkProj).errorCount)
+        assertEquals(0, valPass.apply(tokOkProj).errorCount, "Matched case-sensitive @ID@ token replacement must pass")
+
+        // 2. Negative (a): unexpanded lowercase `@id@` when build.gradle only replaces `@ID@` (exact EofitgTweaks failure mode)
+        val tokCaseProj = tmp.resolve("mod-tok-case-mismatch")
+        val tokCasePkg = tokCaseProj.resolve("src/main/java/com/example")
+        val tokCaseRes = tokCaseProj.resolve("src/main/resources")
+        Files.createDirectories(tokCasePkg)
+        Files.createDirectories(tokCaseRes)
+        val tokCaseBuild = """buildscript {
+    repositories { maven { url = 'https://maven.minecraftforge.net' } }
+    dependencies { classpath 'net.minecraftforge.gradle:ForgeGradle:3.+' }
+}
+apply plugin: 'net.minecraftforge.gradle'
+minecraft { mappings channel: 'stable', version: '39-1.12' }
+task modporterPrepareReplacedSources {
+    doLast { content = content.replace('@ID@', 'eofitgtweaks') }
+}
+"""
+        val tokCaseMcmod = """[{"modid":"eofitgtweaks","mcversion":"1.12.2"}]"""
+        Files.writeString(tokCaseProj.resolve("build.gradle"), tokCaseBuild, UTF_8)
+        Files.writeString(tokCaseRes.resolve("mcmod.info"), tokCaseMcmod, UTF_8)
+        Files.writeString(tokCasePkg.resolve("Ref.java"), "package com.example;\npublic class Ref { public static final String MOD_ID = \"@id@\"; }\n", UTF_8)
+        Files.writeString(tokCasePkg.resolve("BrokenMod.java"), "package com.example;\nimport net.minecraftforge.fml.common.Mod;\n@Mod(modid = Ref.MOD_ID)\npublic class BrokenMod {}\n", UTF_8)
+        buildPass.apply(tokCaseProj)
+        resPass.apply(tokCaseProj)
+        typedPass.apply(tokCaseProj)
+        val tokCaseOut = valPass.apply(tokCaseProj)
+        assertTrue(
+            tokCaseOut.refusals.any { it.ruleId == Forge1122ToForge189ValidationPass.RULE_MOD_METADATA_CONTRACT && "@id@" in it.reason },
+            "Unexpanded @id@ token without case-sensitive build replacement must refuse fail-closed: ${tokCaseOut.refusals}",
+        )
+        assertEquals(tokCaseBuild, Files.readString(tokCaseProj.resolve("build.gradle"), UTF_8), "Zero disk mutation on Pass 4 @id@ refusal")
+        assertEquals(tokCaseMcmod, Files.readString(tokCaseRes.resolve("mcmod.info"), UTF_8), "Zero disk mutation on mcmod.info when Pass 4 refuses")
+
+        // 3. Negative (b): literal `${modid}` placeholder without replacement + conflicting `mcmod.info`
+        val conflictProj = tmp.resolve("mod-meta-conflict")
+        val conflictPkg = conflictProj.resolve("src/main/java/com/example")
+        val conflictRes = conflictProj.resolve("src/main/resources")
+        Files.createDirectories(conflictPkg)
+        Files.createDirectories(conflictRes)
+        val conflictBuild = """buildscript {
+    repositories { maven { url = 'https://maven.minecraftforge.net' } }
+    dependencies { classpath 'net.minecraftforge.gradle:ForgeGradle:3.+' }
+}
+apply plugin: 'net.minecraftforge.gradle'
+minecraft { mappings channel: 'stable', version: '39-1.12' }
+"""
+        val conflictMcmod = """[{"modid":"differentmod","mcversion":"1.12.2"}]"""
+        Files.writeString(conflictProj.resolve("build.gradle"), conflictBuild, UTF_8)
+        Files.writeString(conflictRes.resolve("mcmod.info"), conflictMcmod, UTF_8)
+        Files.writeString(conflictPkg.resolve("ModA.java"), "package com.example;\nimport net.minecraftforge.fml.common.Mod;\n@Mod(modid = \"realmod\")\npublic class ModA {}\n", UTF_8)
+        Files.writeString(conflictPkg.resolve("ModB.java"), "package com.example;\nimport net.minecraftforge.fml.common.Mod;\n@Mod(modid = \"\${modid}\")\npublic class ModB {}\n", UTF_8)
+        buildPass.apply(conflictProj)
+        resPass.apply(conflictProj)
+        typedPass.apply(conflictProj)
+        val conflictOut = valPass.apply(conflictProj)
+        assertTrue(
+            conflictOut.refusals.any { it.ruleId == Forge1122ToForge189ValidationPass.RULE_MOD_METADATA_CONTRACT && "conflicts with mcmod.info" in it.reason },
+            "@Mod(modid) vs mcmod.info conflict must refuse fail-closed: ${conflictOut.refusals}",
+        )
+        assertTrue(
+            conflictOut.refusals.any { it.ruleId == Forge1122ToForge189ValidationPass.RULE_MOD_METADATA_CONTRACT && "\${modid}" in it.reason },
+            "Unexpanded \${modid} in @Mod(modid) must refuse fail-closed: ${conflictOut.refusals}",
+        )
+        assertEquals(conflictBuild, Files.readString(conflictProj.resolve("build.gradle"), UTF_8), "Zero disk mutation on metadata conflict refusal")
+        assertEquals(conflictMcmod, Files.readString(conflictRes.resolve("mcmod.info"), UTF_8), "Zero disk mutation on mcmod.info conflict refusal")
     }
 }

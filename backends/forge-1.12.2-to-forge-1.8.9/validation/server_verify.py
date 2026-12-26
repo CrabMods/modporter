@@ -11,11 +11,18 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import threading
 import time
 import urllib.request
+import zipfile
+
+_SCRIPTS_DIR = Path(__file__).resolve().parents[3] / "scripts"
+if _SCRIPTS_DIR.is_dir() and str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+from strict_artifacts import runtime_payload  # noqa: E402
 
 FORGE_189_VERSION = "1.8.9-11.15.1.2318-1.8.9"
 FORGE_INSTALLER_URL = (
@@ -33,6 +40,205 @@ OVERLOAD_RE = re.compile(r"Can't keep up! Did the system time change, or is the 
 MOD_STATE_RE = re.compile(r"^\s*([ULCHIJADE]{5,7})\s+([^\s{]+)\{([^}]+)\}\s+\[([^\]]+)\]")
 FML_SENT_EVENT_RE = re.compile(r"Sent event (FMLPostInitializationEvent|FMLServerStartedEvent|FMLServerStoppedEvent) to mod ([^\s]+)")
 FML_LOADED_COUNT_RE = re.compile(r"Forge Mod Loader has successfully loaded (\d+) mods")
+TEMPLATE_TOKEN_RE = re.compile(r"(@[^@\s]+@|\$\{[^}]+\}|%[^%\s]+%)")
+VALID_MODID_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+MCMOD_MODID_RE = re.compile(r'"modid"\s*:\s*"([^"]+)"')
+
+
+def _skip_element_value(data: bytes, pos: int) -> int:
+    tag = chr(data[pos])
+    pos += 1
+    if tag in "BCDFIJSZs":
+        return pos + 2
+    if tag == "e":
+        return pos + 4
+    if tag == "c":
+        return pos + 2
+    if tag == "@":
+        _, pos = _parse_annotation(data, pos, {})
+        return pos
+    if tag == "[":
+        count = struct.unpack_from(">H", data, pos)[0]
+        pos += 2
+        for _ in range(count):
+            pos = _skip_element_value(data, pos)
+        return pos
+    raise ValueError(f"Unsupported JVM annotation element tag {tag!r}")
+
+
+def _parse_annotation(data: bytes, pos: int, cp: dict[int, object]) -> tuple[tuple[str | None, dict[str, object]], int]:
+    type_idx, num_pairs = struct.unpack_from(">HH", data, pos)
+    pos += 4
+    desc = cp.get(type_idx)
+    values: dict[str, object] = {}
+    for _ in range(num_pairs):
+        name_idx = struct.unpack_from(">H", data, pos)[0]
+        pos += 2
+        key = cp.get(name_idx)
+        tag = chr(data[pos])
+        if tag == "s":
+            val_idx = struct.unpack_from(">H", data, pos + 1)[0]
+            pos += 3
+            if isinstance(key, str):
+                values[key] = cp.get(val_idx)
+        elif tag == "Z":
+            val_idx = struct.unpack_from(">H", data, pos + 1)[0]
+            pos += 3
+            if isinstance(key, str):
+                values[key] = bool(cp.get(val_idx))
+        else:
+            pos = _skip_element_value(data, pos)
+    return (desc if isinstance(desc, str) else None, values), pos
+
+
+def _parse_class_mod_annotations(class_bytes: bytes) -> list[dict[str, object]]:
+    """Parse JVM §4.7.16 RuntimeVisibleAnnotations for @net.minecraftforge.fml.common.Mod directly from bytecode."""
+    if len(class_bytes) < 10 or struct.unpack_from(">I", class_bytes, 0)[0] != 0xCAFEBABE:
+        return []
+    pos = 8
+    cp_count = struct.unpack_from(">H", class_bytes, pos)[0]
+    pos += 2
+    cp: dict[int, object] = {}
+    idx = 1
+    while idx < cp_count:
+        tag = class_bytes[pos]
+        pos += 1
+        if tag == 1:  # Utf8
+            length = struct.unpack_from(">H", class_bytes, pos)[0]
+            pos += 2
+            cp[idx] = class_bytes[pos:pos + length].decode("utf-8", errors="replace")
+            pos += length
+        elif tag == 3:  # Integer
+            cp[idx] = struct.unpack_from(">i", class_bytes, pos)[0]
+            pos += 4
+        elif tag == 4:  # Float
+            pos += 4
+        elif tag in (5, 6):  # Long, Double (occupy two CP slots)
+            pos += 8
+            idx += 1
+        elif tag in (7, 8, 16, 19, 20):  # Class, String, MethodType, Module, Package
+            pos += 2
+        elif tag in (9, 10, 11, 12, 17, 18):  # Fieldref, Methodref, InterfaceMethodref, NameAndType, Dynamic, InvokeDynamic
+            pos += 4
+        elif tag == 15:  # MethodHandle
+            pos += 3
+        else:
+            return []
+        idx += 1
+
+    # Skip access_flags(2), this_class(2), super_class(2), interfaces
+    pos += 6
+    iface_count = struct.unpack_from(">H", class_bytes, pos)[0]
+    pos += 2 + 2 * iface_count
+    # Skip fields & methods
+    for _ in range(2):
+        member_count = struct.unpack_from(">H", class_bytes, pos)[0]
+        pos += 2
+        for _ in range(member_count):
+            pos += 6
+            attr_count = struct.unpack_from(">H", class_bytes, pos)[0]
+            pos += 2
+            for _ in range(attr_count):
+                _, attr_len = struct.unpack_from(">HI", class_bytes, pos)
+                pos += 6 + attr_len
+
+    # Class attributes -> RuntimeVisibleAnnotations
+    mods: list[dict[str, object]] = []
+    class_attr_count = struct.unpack_from(">H", class_bytes, pos)[0]
+    pos += 2
+    for _ in range(class_attr_count):
+        attr_name_idx, attr_len = struct.unpack_from(">HI", class_bytes, pos)
+        pos += 6
+        attr_end = pos + attr_len
+        if cp.get(attr_name_idx) == "RuntimeVisibleAnnotations":
+            ann_count = struct.unpack_from(">H", class_bytes, pos)[0]
+            cur = pos + 2
+            for _ in range(ann_count):
+                (desc, values), cur = _parse_annotation(class_bytes, cur, cp)
+                if desc == "Lnet/minecraftforge/fml/common/Mod;":
+                    mods.append({
+                        "modid": values.get("modid"),
+                        "clientSideOnly": bool(values.get("clientSideOnly", False)),
+                    })
+        pos = attr_end
+    return mods
+
+
+def inspect_jar_mod_metadata(jar_path: Path) -> dict[str, object]:
+    """Extract compiled @Mod bytecode annotations and concrete mcmod.info modids from a built mod JAR."""
+    compiled_mods: list[dict[str, object]] = []
+    mcmod_ids: list[str] = []
+    with zipfile.ZipFile(jar_path) as zf:
+        names = zf.namelist()
+        if "mcmod.info" in names:
+            raw = zf.read("mcmod.info").decode("utf-8", errors="replace")
+            for m in MCMOD_MODID_RE.finditer(raw):
+                val = m.group(1).strip()
+                if val and not TEMPLATE_TOKEN_RE.search(val):
+                    mcmod_ids.append(val)
+        for name in names:
+            if not name.endswith(".class"):
+                continue
+            raw_cls = zf.read(name)
+            if b"Lnet/minecraftforge/fml/common/Mod;" not in raw_cls:
+                continue
+            for entry in _parse_class_mod_annotations(raw_cls):
+                compiled_mods.append({"class": name[:-6].replace("/", "."), **entry})
+    return {
+        "compiledMods": compiled_mods,
+        "mcmodInfoModIds": mcmod_ids,
+    }
+
+
+def audit_mod_jar_metadata(
+    jar_path: Path,
+    expected_modid: str | None = None,
+    client_side_only: bool = False,
+) -> tuple[dict[str, object], list[str]]:
+    """Fail-closed audit of compiled @Mod(modid) bytecode vs mcmod.info and expected mod ID."""
+    meta = inspect_jar_mod_metadata(jar_path)
+    findings: list[str] = []
+    compiled = meta["compiledMods"]
+    mcmod_ids = meta["mcmodInfoModIds"]
+
+    if expected_modid and (TEMPLATE_TOKEN_RE.search(expected_modid) or not VALID_MODID_RE.match(expected_modid)):
+        findings.append(f"jar-metadata: expected_modid '{expected_modid}' is invalid or contains an unexpanded template token")
+
+    if not compiled:
+        findings.append(f"jar-metadata: no compiled @Mod annotation found in {jar_path.name}")
+        return meta, findings
+
+    valid_compiled_ids: list[str] = []
+    for entry in compiled:
+        mid = entry.get("modid")
+        cls_name = entry.get("class")
+        if not isinstance(mid, str) or not mid:
+            findings.append(f"jar-metadata: compiled @Mod on {cls_name} is missing a string modid")
+            continue
+        if TEMPLATE_TOKEN_RE.search(mid):
+            findings.append(f"jar-metadata: compiled @Mod(modid='{mid}') on {cls_name} contains an unexpanded template token")
+            continue
+        if not VALID_MODID_RE.match(mid):
+            findings.append(f"jar-metadata: compiled @Mod(modid='{mid}') on {cls_name} has invalid Forge modid syntax")
+            continue
+        valid_compiled_ids.append(mid)
+        if mcmod_ids and not any(m.lower() == mid.lower() for m in mcmod_ids):
+            findings.append(
+                f"jar-metadata: compiled @Mod(modid='{mid}') on {cls_name} conflicts with mcmod.info modid(s) {mcmod_ids}"
+            )
+
+    if expected_modid and valid_compiled_ids:
+        if not any(mid.lower() == expected_modid.lower() for mid in valid_compiled_ids):
+            findings.append(
+                f"jar-metadata: expected_modid '{expected_modid}' does not match compiled @Mod modid(s) {valid_compiled_ids}"
+            )
+
+    if client_side_only and not any(bool(e.get("clientSideOnly")) for e in compiled):
+        findings.append(
+            f"jar-metadata: --client-side-only was requested, but compiled @Mod bytecode in {jar_path.name} does not set clientSideOnly=true"
+        )
+
+    return meta, findings
 
 
 def _sha256(path: Path) -> str:
@@ -340,10 +546,17 @@ def main() -> None:
     work = args.work.resolve()
     _stage_runtime_dir(template, work, mod_jars)
 
+    jar_meta_findings: list[str] = []
+    jar_metadata: list[dict[str, object]] = []
+    for p in mod_jars:
+        meta, mf = audit_mod_jar_metadata(p, args.expected_modid, args.client_side_only)
+        jar_metadata.append({"jar": p.name, **meta})
+        jar_meta_findings.extend(mf)
+
     boot1 = _run_single_boot(work, java8, "boot1")
     boot2 = _run_single_boot(work, java8, "boot2")
 
-    findings = audit_against_vanilla(boot1, vanilla["boot1"]) + audit_against_vanilla(boot2, vanilla["boot2"])
+    findings = jar_meta_findings + audit_against_vanilla(boot1, vanilla["boot1"]) + audit_against_vanilla(boot2, vanilla["boot2"])
     if boot1["latestLogSha256"] and boot1["latestLogSha256"] == boot2["latestLogSha256"]:
         findings.append("boot2: latest.log digest matches boot1 (stale log)")
 
@@ -373,13 +586,28 @@ def main() -> None:
                 findings.append(f"boot2: expected modid '{args.expected_modid}' not Available in FML loaded mods")
 
     passed = len(findings) == 0
+    control_file = cache_dir / "vanilla-1.8.9-control.json"
+    verification_scope = (
+        "client-side-only-server-compatible" if args.client_side_only else "server-loaded"
+    )
     receipt = {
         "schema": "modporter.forge189-server-verify.v1",
         "policy": "verified-upstream-and-vanilla.v2",
         "verificationTier": "Linux Candidate Verified (pending final Windows Client Strict)",
+        "verificationScope": verification_scope,
+        "clientRuntimeVerified": False,
         "forgeVersion": FORGE_189_VERSION,
         "passed": passed,
-        "modJars": [{"name": p.name, "sha256": _sha256(p)} for p in mod_jars],
+        "vanillaControlSha256": _sha256(control_file) if control_file.is_file() else None,
+        "modJars": [
+            {
+                "name": p.name,
+                "sha256": _sha256(p),
+                "runtimePayloadSha256": runtime_payload(p),
+            }
+            for p in mod_jars
+        ],
+        "jarMetadata": jar_metadata,
         "expectedModId": args.expected_modid,
         "loadedNonBuiltinMods": non_builtin,
         "blockingFindingCount": len(findings),

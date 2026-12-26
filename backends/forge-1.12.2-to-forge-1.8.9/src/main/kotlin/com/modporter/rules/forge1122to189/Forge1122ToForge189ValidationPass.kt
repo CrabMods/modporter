@@ -2,9 +2,13 @@ package com.modporter.rules.forge1122to189
 
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.NormalAnnotationExpr
+import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ProjectScopedPass
@@ -29,11 +33,18 @@ internal class Forge1122ToForge189ValidationPass(
     override val registeredRuleIds = setOf(
         RULE_RESIDUAL_1122_IMPORT,
         RULE_BUILD_CONTRACT,
+        RULE_MOD_METADATA_CONTRACT,
     )
 
     companion object {
         const val RULE_RESIDUAL_1122_IMPORT = "forge1122-189.validation.residual-1122-import"
         const val RULE_BUILD_CONTRACT = "forge1122-189.validation.build-contract"
+        const val RULE_MOD_METADATA_CONTRACT = "forge1122-189.validation.mod-metadata-contract"
+
+        private val TEMPLATE_TOKEN_RE = Regex("""(@[^@\s]+@|\$\{[^}]+\}|%[^%\s]+%)""")
+        private val VALID_MODID_RE = Regex("""^[A-Za-z0-9_.-]+$""")
+        private val BUILD_REPLACE_TOKEN_RE = Regex("""\b(?:replace|replaceToken)\s*\(?\s*['"]([^'"]+)['"]\s*,""")
+        private val MCMOD_MODID_RE = Regex(""""modid"\s*:\s*"([^"]+)"""")
 
         private val FORBIDDEN_1122_PREFIXES = listOf(
             "net.minecraft.util.math.",
@@ -104,9 +115,11 @@ internal class Forge1122ToForge189ValidationPass(
                 .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8),
         )
 
+        val parsedUnits = linkedMapOf<Path, CompilationUnit>()
         for (file in Forge1122BackportJavaLayout.javaFiles(project, includeTests = false)) {
             val text = staging.readUtf8(file)
             val cu = parser.parse(text).result.orElse(null) ?: continue
+            parsedUnits[file] = cu
             val rel = project.relativize(file)
             val seen = hashSetOf<Pair<Int, String>>()
 
@@ -209,6 +222,11 @@ internal class Forge1122ToForge189ValidationPass(
             }
         }
 
+        // Validate @Mod(modid) template-token expansion & mcmod.info consistency across staged sources.
+        if (!staging.blocked) {
+            validateModMetadataContract(project, staging, parsedUnits, refusals)
+        }
+
         if (refusals.isNotEmpty()) {
             staging.markBlocked()
         }
@@ -220,5 +238,108 @@ internal class Forge1122ToForge189ValidationPass(
         sdkContext.clearStagingFor(project)
 
         return PassResult(name, emptyList(), refusals = refusals, registeredRuleIds = registeredRuleIds)
+    }
+
+    private fun validateModMetadataContract(
+        project: Path,
+        staging: Forge1122BackportSdkContext.CrossPassStaging,
+        parsedUnits: Map<Path, CompilationUnit>,
+        refusals: MutableList<RuleRefusal>,
+    ) {
+        val stringConsts = hashMapOf<Pair<String?, String>, String>()
+        for (cu in parsedUnits.values) {
+            for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                val clsName = cls.nameAsString
+                for (fd in cls.fields) {
+                    val isConst = (fd.isStatic && fd.isFinal) || cls.isInterface
+                    if (!isConst || fd.elementType.asString() != "String") continue
+                    for (v in fd.variables) {
+                        val lit = v.initializer.orElse(null) as? StringLiteralExpr ?: continue
+                        val value = lit.asString()
+                        stringConsts[clsName to v.nameAsString] = value
+                        stringConsts.putIfAbsent(null to v.nameAsString, value)
+                    }
+                }
+            }
+        }
+
+        val buildFile = project.resolve("build.gradle")
+        val configuredBuildTokens = hashSetOf<String>()
+        if (staging.exists(buildFile)) {
+            val uncommentedBuild = SourceMask.mask(staging.readUtf8(buildFile), literals = false)
+            for (m in BUILD_REPLACE_TOKEN_RE.findAll(uncommentedBuild)) {
+                configuredBuildTokens += m.groupValues[1]
+            }
+        }
+
+        val concreteMcmodIds = linkedSetOf<String>()
+        for (resRoot in Forge1122BackportJavaLayout.resourceRoots(project)) {
+            val mcmod = resRoot.resolve("mcmod.info")
+            if (!staging.exists(mcmod)) continue
+            val content = staging.readUtf8(mcmod)
+            for (m in MCMOD_MODID_RE.findAll(content)) {
+                val id = m.groupValues[1].trim()
+                if (id.isNotEmpty() && !TEMPLATE_TOKEN_RE.containsMatchIn(id)) {
+                    concreteMcmodIds += id
+                }
+            }
+        }
+
+        for ((file, cu) in parsedUnits) {
+            val rel = project.relativize(file)
+            for (ann in cu.findAll(NormalAnnotationExpr::class.java)) {
+                val annName = ann.nameAsString
+                if (annName != "Mod" && annName != "net.minecraftforge.fml.common.Mod") continue
+                val modidExpr = ann.pairs.firstOrNull { it.nameAsString == "modid" }?.value ?: continue
+                val line = ann.begin.map { it.line }.orElse(1)
+                val enclCls = ann.findAncestor(ClassOrInterfaceDeclaration::class.java).map { it.nameAsString }.orElse(null)
+                val resolvedModId: String? = when (modidExpr) {
+                    is StringLiteralExpr -> modidExpr.asString()
+                    is NameExpr -> stringConsts[enclCls to modidExpr.nameAsString] ?: stringConsts[null to modidExpr.nameAsString]
+                    is FieldAccessExpr -> {
+                        val ownerSimple = modidExpr.scope.toString().substringAfterLast('.')
+                        stringConsts[ownerSimple to modidExpr.nameAsString] ?: stringConsts[null to modidExpr.nameAsString]
+                    }
+                    else -> null
+                }
+                if (resolvedModId == null) continue
+
+                val placeholders = TEMPLATE_TOKEN_RE.findAll(resolvedModId).map { it.value }.toList()
+                if (placeholders.isNotEmpty()) {
+                    val missingTokens = placeholders.filter { it !in configuredBuildTokens }
+                    if (missingTokens.isNotEmpty()) {
+                        refusals += Forge1122BackportNameResolution.refusal(
+                            RULE_MOD_METADATA_CONTRACT,
+                            rel,
+                            line,
+                            RefusalCategory.UNSUPPORTED_LOADER_API,
+                            "Unexpanded template token(s) ${missingTokens.joinToString(", ")} in @Mod(modid = \"$resolvedModId\") have no matching case-sensitive source replacement in build.gradle",
+                        )
+                    }
+                    continue
+                }
+
+                if (!VALID_MODID_RE.matches(resolvedModId)) {
+                    refusals += Forge1122BackportNameResolution.refusal(
+                        RULE_MOD_METADATA_CONTRACT,
+                        rel,
+                        line,
+                        RefusalCategory.UNSUPPORTED_LOADER_API,
+                        "Invalid @Mod(modid = \"$resolvedModId\") contains characters unsupported by Forge 1.8.9 mod metadata",
+                    )
+                    continue
+                }
+
+                if (concreteMcmodIds.isNotEmpty() && concreteMcmodIds.none { it.equals(resolvedModId, ignoreCase = true) }) {
+                    refusals += Forge1122BackportNameResolution.refusal(
+                        RULE_MOD_METADATA_CONTRACT,
+                        rel,
+                        line,
+                        RefusalCategory.UNSUPPORTED_LOADER_API,
+                        "@Mod(modid = \"$resolvedModId\") conflicts with mcmod.info modid(s): ${concreteMcmodIds.joinToString(", ")}",
+                    )
+                }
+            }
+        }
     }
 }
