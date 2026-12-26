@@ -47,6 +47,119 @@ internal class Fabric1192GradleBuildPass(
             "rei_version" to "roughlyenoughitems",
         )
 
+        private val LOOM_PLUGIN_ID_RX = Regex("""^(?:net\.fabricmc\.)?fabric-loom(?:-remap)?$""")
+        private val OLD_JAVA_VERSION_CONSTS = setOf("VERSION_8", "VERSION_1_8", "VERSION_11", "VERSION_16")
+        private val OLD_JAVA_RELEASE_NUMS = setOf("8", "11", "16")
+
+        private data class PluginDeclMatch(
+            val pluginId: String,
+            val startOffset: Int,
+            val versionEndOffset: Int?,
+            val line: Int,
+        )
+
+        private fun matchPluginIdDeclaration(stmt: List<Fabric1192GradleDsl.Token>): PluginDeclMatch? {
+            if (stmt.isEmpty()) return null
+            val t0 = stmt[0]
+            if (t0.kind != Fabric1192GradleDsl.Kind.IDENT || t0.text != "id") return null
+            var idx = 1
+            val hasIdParen = idx < stmt.size && stmt[idx].kind == Fabric1192GradleDsl.Kind.LPAREN
+            if (hasIdParen) idx++
+            if (idx >= stmt.size) return null
+            val idTok = stmt[idx]
+            if (idTok.kind != Fabric1192GradleDsl.Kind.STRING || idTok.isMultilineString) return null
+            idx++
+            if (hasIdParen) {
+                if (idx >= stmt.size || stmt[idx].kind != Fabric1192GradleDsl.Kind.RPAREN) return null
+                idx++
+            }
+            if (idx >= stmt.size) {
+                return PluginDeclMatch(idTok.unquoted, t0.start, null, t0.line)
+            }
+            // Optional '.' before 'version' (Kotlin DSL id("...").version("..."))
+            if (stmt[idx].kind == Fabric1192GradleDsl.Kind.DOT) idx++
+            if (idx < stmt.size && stmt[idx].kind == Fabric1192GradleDsl.Kind.IDENT && stmt[idx].text == "version") {
+                idx++
+                val hasVerParen = idx < stmt.size && stmt[idx].kind == Fabric1192GradleDsl.Kind.LPAREN
+                if (hasVerParen) idx++
+                if (idx >= stmt.size) return null
+                val verTok = stmt[idx]
+                if (verTok.kind != Fabric1192GradleDsl.Kind.STRING || verTok.isMultilineString) return null
+                idx++
+                var versionEnd = verTok.end
+                if (hasVerParen) {
+                    if (idx >= stmt.size || stmt[idx].kind != Fabric1192GradleDsl.Kind.RPAREN) return null
+                    versionEnd = stmt[idx].end
+                    idx++
+                }
+                // Trailing tokens in statement may only be `apply false` / `apply(false)`
+                if (idx < stmt.size && !(stmt[idx].kind == Fabric1192GradleDsl.Kind.IDENT && stmt[idx].text == "apply")) {
+                    return null
+                }
+                return PluginDeclMatch(idTok.unquoted, t0.start, versionEnd, t0.line)
+            }
+            if (stmt[idx].kind == Fabric1192GradleDsl.Kind.IDENT && stmt[idx].text == "apply") {
+                return PluginDeclMatch(idTok.unquoted, t0.start, null, t0.line)
+            }
+            return null
+        }
+
+        private fun isApplyIdeaStatement(stmt: List<Fabric1192GradleDsl.Token>): Boolean {
+            if (stmt.size < 4) return false
+            if (stmt[0].kind != Fabric1192GradleDsl.Kind.IDENT || stmt[0].text != "apply") return false
+            // Groovy: apply plugin: 'idea'
+            if (stmt[1].kind == Fabric1192GradleDsl.Kind.IDENT && stmt[1].text == "plugin" &&
+                stmt[2].kind == Fabric1192GradleDsl.Kind.COLON &&
+                stmt[3].kind == Fabric1192GradleDsl.Kind.STRING && !stmt[3].isMultilineString && stmt[3].unquoted == "idea"
+            ) return true
+            // Kotlin/Groovy: apply(plugin = "idea") or apply(plugin: 'idea')
+            if (stmt.size >= 6 &&
+                stmt[1].kind == Fabric1192GradleDsl.Kind.LPAREN &&
+                stmt[2].kind == Fabric1192GradleDsl.Kind.IDENT && stmt[2].text == "plugin" &&
+                (stmt[3].kind == Fabric1192GradleDsl.Kind.EQ || stmt[3].kind == Fabric1192GradleDsl.Kind.COLON) &&
+                stmt[4].kind == Fabric1192GradleDsl.Kind.STRING && !stmt[4].isMultilineString && stmt[4].unquoted == "idea" &&
+                stmt[5].kind == Fabric1192GradleDsl.Kind.RPAREN
+            ) return true
+            return false
+        }
+
+        private fun hasTopLevelAssignment(stmt: List<Fabric1192GradleDsl.Token>): Boolean {
+            val first = stmt.firstOrNull() ?: return false
+            if (first.kind == Fabric1192GradleDsl.Kind.IDENT && first.text in setOf("def", "val", "var", "final")) {
+                return true
+            }
+            var paren = 0
+            var bracket = 0
+            for (t in stmt) {
+                when (t.kind) {
+                    Fabric1192GradleDsl.Kind.LPAREN -> paren++
+                    Fabric1192GradleDsl.Kind.RPAREN -> if (paren > 0) paren--
+                    Fabric1192GradleDsl.Kind.LBRACKET -> bracket++
+                    Fabric1192GradleDsl.Kind.RBRACKET -> if (bracket > 0) bracket--
+                    Fabric1192GradleDsl.Kind.EQ -> if (paren == 0 && bracket == 0) return true
+                    else -> {}
+                }
+            }
+            return false
+        }
+
+        private fun expandLineRemovalSpan(src: String, startOffset: Int, endOffset: Int): Pair<Int, Int> {
+            var lineStart = startOffset
+            while (lineStart > 0 && (src[lineStart - 1] == ' ' || src[lineStart - 1] == '\t')) lineStart--
+            val atStartOfLine = lineStart == 0 || src[lineStart - 1] == '\n' || src[lineStart - 1] == '\r'
+            var lineEnd = endOffset
+            while (lineEnd < src.length && (src[lineEnd] == ' ' || src[lineEnd] == '\t')) lineEnd++
+            val atEndOfLine = lineEnd == src.length || src[lineEnd] == '\n' || src[lineEnd] == '\r'
+            return if (atStartOfLine && atEndOfLine) {
+                if (lineEnd < src.length) {
+                    if (src[lineEnd] == '\r' && lineEnd + 1 < src.length && src[lineEnd + 1] == '\n') lineEnd += 2 else lineEnd += 1
+                }
+                lineStart to lineEnd
+            } else {
+                startOffset to endOffset
+            }
+        }
+
         private val DEP_MOD_BY_COORD = listOf(
             "net.fabricmc.fabric-api:fabric-api:" to ("fabric-api" to "net.fabricmc.fabric-api:fabric-api"),
             "net.fabricmc:fabric-loader:" to ("fabricloader" to "net.fabricmc:fabric-loader"),
@@ -197,157 +310,256 @@ internal class Fabric1192GradleBuildPass(
             if (changed) pendingWrites[propsFile.toAbsolutePath().normalize()] = updatedLines.joinToString(nl)
         }
 
-        // 3. build.gradle / build.gradle.kts
+        // 3. build.gradle / build.gradle.kts (comment-, string-, and brace-scope-aware Gradle DSL pass)
         val buildFile = root.resolve(if (info.isKotlinDsl) "build.gradle.kts" else "build.gradle")
         if (buildFile.isRegularFile()) {
             val orig = sdk.readEffectiveText(buildFile)
-            var updated = orig
-
-            val loomRegex = if (info.isKotlinDsl) {
-                Regex("""id\s*\(\s*(['"])fabric-loom\1\s*\)\s+version\s+(['"])[^'"]+\2""")
-            } else {
-                Regex("""id\s+(['"])fabric-loom\1\s+version\s+(['"])[^'"]+\2""")
-            }
-            val targetLoomDecl = if (info.isKotlinDsl) {
-                """id("$TARGET_LOOM_PLUGIN") version "$TARGET_LOOM_VERSION""""
-            } else {
-                "id '$TARGET_LOOM_PLUGIN' version '$TARGET_LOOM_VERSION'"
-            }
-            if (loomRegex.containsMatchIn(updated)) {
-                val before = loomRegex.find(updated)!!.value
-                val replaced = loomRegex.replace(updated, targetLoomDecl)
-                if (replaced != updated) {
-                    changes.add(Change(buildFile, 1, "Pin Fabric Loom plugin to $TARGET_LOOM_PLUGIN $TARGET_LOOM_VERSION", before, targetLoomDecl, Confidence.HIGH, "fabric.1192.loom-plugin"))
-                    accepted.add("fabric.1192.loom-plugin")
-                    updated = replaced
-                }
-            }
-
-            val quiltflowerRegex = Regex("""(?m)^[ \t]*id\s*\(?\s*['"]io\.github\.juuxel\.loom-quiltflower['"]\s*\)?\s+version\s*\(?\s*['"][^'"]+['"]\s*\)?[ \t]*\r?\n?""")
-            if (quiltflowerRegex.containsMatchIn(updated)) {
-                val before = quiltflowerRegex.find(updated)!!.value.trim()
-                updated = quiltflowerRegex.replace(updated, "")
-                changes.add(Change(buildFile, 1, "Remove obsolete dev-only loom-quiltflower plugin", before, "(removed)", Confidence.HIGH, "fabric.1192.loom-plugin"))
-                accepted.add("fabric.1192.loom-plugin")
-            }
-
-            val hasIdeaBlock = Regex("""(?m)^[ \t]*idea\s*\{""").containsMatchIn(updated)
-            val hasIdeaPlugin = Regex("""id\s*\(?\s*['"]idea['"]\s*\)?|apply\s+plugin\s*:\s*['"]idea['"]""").containsMatchIn(updated)
-            if (hasIdeaBlock && !hasIdeaPlugin) {
-                val pluginsOpen = Regex("""(?m)^([ \t]*plugins\s*\{[ \t]*\r?\n)""").find(updated)
-                val ideaDecl = if (info.isKotlinDsl) "    idea\n" else "    id 'idea'\n"
-                val replaced = if (pluginsOpen != null) {
-                    updated.replaceRange(pluginsOpen.range.last + 1, pluginsOpen.range.last + 1, ideaDecl)
-                } else if (!info.isKotlinDsl) {
-                    "apply plugin: 'idea'\n$updated"
-                } else updated
-                if (replaced != updated) {
-                    updated = replaced
-                    changes.add(Change(buildFile, 1, "Apply Gradle 'idea' plugin explicitly for Loom $TARGET_LOOM_VERSION", "idea { ... }", ideaDecl.trim(), Confidence.HIGH, "fabric.1192.loom-plugin"))
-                    accepted.add("fabric.1192.loom-plugin")
-                }
-            }
-
-            val javaUpdates = listOf(
-                Regex("""JavaVersion\.VERSION_(?:8|1_8|11|16)\b""") to "JavaVersion.VERSION_$TARGET_JAVA",
-                Regex("""options\.release\s*=\s*(?:8|11|16)\b""") to "options.release = $TARGET_JAVA",
-            )
-            for ((rx, rep) in javaUpdates) {
-                if (rx.containsMatchIn(updated)) {
-                    val before = rx.find(updated)!!.value
-                    updated = rx.replace(updated, rep)
-                    changes.add(Change(buildFile, 1, "Ensure Java release $TARGET_JAVA for Fabric 1.18.2", before, rep, Confidence.HIGH, "fabric.1192.java-release"))
-                    accepted.add("fabric.1192.java-release")
-                }
-            }
-
-            for ((oldPrefix, modPair) in DEP_MOD_BY_COORD) {
-                val (modId, newGroupArt) = modPair
-                val coordRegex = Regex("""(['"])${Regex.escape(oldPrefix)}([^'"]+)\1""")
-                for (m in coordRegex.findAll(updated).toList()) {
-                    val oldVer = m.groupValues[2]
-                    if (oldVer.startsWith("\${")) {
-                        if (newGroupArt != oldPrefix.removeSuffix(":")) {
-                            val replacement = "${m.groupValues[1]}$newGroupArt:$oldVer${m.groupValues[1]}"
-                            updated = updated.replace(m.value, replacement)
-                            changes.add(Change(buildFile, 1, "Retarget Maven artifact coordinate for $modId to 1.18.2", m.value, replacement, Confidence.HIGH, "fabric.1192.dependency-coord"))
-                            accepted.add("fabric.1192.dependency-coord")
-                        }
-                        continue
-                    }
-                    val targetMod = sdk.targetModsById[modId]
-                    if (targetMod == null) {
-                        if (sdk.sdkPair != null) {
-                            refusals.add(RuleRefusal("fabric.1192.dependency-coord", buildFile, 1, "[MISSING_TARGET_SDK] Missing target 1.18.2 SDK JAR for dependency coordinate '$oldPrefix$oldVer' (mod id '$modId')."))
-                        }
-                        continue
-                    }
-                    val replacement = "${m.groupValues[1]}$newGroupArt:${targetMod.version}${m.groupValues[1]}"
-                    if (replacement != m.value) {
-                        updated = updated.replace(m.value, replacement)
-                        changes.add(Change(buildFile, 1, "Update hardcoded dependency coordinate for $modId from target 1.18.2 SDK lock", m.value, replacement, Confidence.HIGH, "fabric.1192.dependency-coord"))
-                        accepted.add("fabric.1192.dependency-coord")
-                    }
-                }
-            }
-
-            val cmdV2ModuleRx = Regex("""fabricApi\.module\s*\(\s*(['"])fabric-command-api-v2\1""")
-            if (cmdV2ModuleRx.containsMatchIn(updated)) {
-                val m = cmdV2ModuleRx.find(updated)!!
-                val q = m.groupValues[1]
-                val rep = "fabricApi.module(${q}fabric-command-api-v1$q"
-                updated = cmdV2ModuleRx.replace(updated, rep)
-                changes.add(Change(buildFile, 1, "Backport split Fabric API module fabric-command-api-v2 to fabric-command-api-v1", m.value, rep, Confidence.HIGH, "fabric.1192.dependency-coord"))
-                accepted.add("fabric.1192.dependency-coord")
-            }
-
-            val lootV2ModuleRx = Regex("""fabricApi\.module\s*\(\s*(['"])fabric-loot-api-v2\1""")
-            if (lootV2ModuleRx.containsMatchIn(updated)) {
+            val nl = if (orig.contains("\r\n")) "\r\n" else "\n"
+            val dsl = Fabric1192GradleDsl.parse(orig, info.isKotlinDsl)
+            if (dsl.unbalancedBraces) {
                 refusals.add(
                     RuleRefusal(
-                        "fabric.1192.dependency-coord",
+                        "fabric.1192.loom-plugin",
                         buildFile,
                         1,
-                        "[NON_LOSSLESS_FEATURE] Split Fabric API module 'fabric-loot-api-v2' does not exist in Fabric API 1.18.2."
+                        "[UNSUPPORTED_LOADER_API] Unbalanced braces in ${buildFile.fileName}; refusing Gradle DSL rewrite fail-closed."
                     )
                 )
-            }
-
-            val deprecatedClassifierRx = Regex("""(?m)^([ \t]*)classifier\s*=\s*(.+)$""")
-            if (deprecatedClassifierRx.containsMatchIn(updated)) {
-                val m = deprecatedClassifierRx.find(updated)!!
-                val replaced = deprecatedClassifierRx.replace(updated) { mr -> "${mr.groupValues[1]}archiveClassifier = ${mr.groupValues[2]}" }
-                if (replaced != updated) {
-                    updated = replaced
-                    changes.add(Change(buildFile, 1, "Update Gradle 7 removed Jar.classifier property to archiveClassifier for Gradle $TARGET_GRADLE_VERSION", m.value.trim(), "archiveClassifier = ${m.groupValues[2].trim()}", Confidence.HIGH, "fabric.1192.gradle-wrapper"))
-                    accepted.add("fabric.1192.gradle-wrapper")
+            } else {
+                val edits = mutableListOf<Fabric1192GradleDsl.TextEdit>()
+                val targetLoomDecl = if (info.isKotlinDsl) {
+                    """id("$TARGET_LOOM_PLUGIN") version "$TARGET_LOOM_VERSION""""
+                } else {
+                    "id '$TARGET_LOOM_PLUGIN' version '$TARGET_LOOM_VERSION'"
                 }
-            }
 
-            val mcCoord = Regex("""(['"])com\.mojang:minecraft:1\.19\.2\1""")
-            if (mcCoord.containsMatchIn(updated)) {
-                val m = mcCoord.find(updated)!!
-                val q = m.groupValues[1]
-                val rep = "${q}com.mojang:minecraft:1.18.2$q"
-                updated = mcCoord.replace(updated, rep)
-                changes.add(Change(buildFile, 1, "Update hardcoded Minecraft dependency to 1.18.2", m.value, rep, Confidence.HIGH, "fabric.1192.dependency-coord"))
-                accepted.add("fabric.1192.dependency-coord")
-            }
-            val yarnVer = sdk.targetYarnVersion
-            if (yarnVer != null) {
-                val yarnCoord = Regex("""(['"])net\.fabricmc:yarn:1\.19\.2\+build\.\d+(:v2)?\1""")
-                if (yarnCoord.containsMatchIn(updated)) {
-                    val m = yarnCoord.find(updated)!!
-                    val q = m.groupValues[1]
-                    val v2 = m.groupValues[2]
-                    val rep = "${q}net.fabricmc:yarn:$yarnVer$v2$q"
-                    updated = yarnCoord.replace(updated, rep)
-                    changes.add(Change(buildFile, 1, "Update hardcoded Yarn mappings coordinate to $yarnVer", m.value, rep, Confidence.HIGH, "fabric.1192.dependency-coord"))
-                    accepted.add("fabric.1192.dependency-coord")
+                // 3a. Top-level plugins { ... } block: fabric-loom pin & obsolete loom-quiltflower removal
+                val topPluginsBlocks = dsl.topLevelBlocksNamed("plugins")
+                var hasIdeaInPlugins = false
+                for (pluginsBlock in topPluginsBlocks) {
+                    for (stmtStart in dsl.directStatementStartsIn(pluginsBlock)) {
+                        val stmtEnd = dsl.statementEndIdx(stmtStart)
+                        val stmt = dsl.codeTokens.subList(stmtStart, stmtEnd)
+                        if (stmt.isEmpty()) continue
+
+                        if (info.isKotlinDsl && stmt.size == 1 && stmt[0].kind == Fabric1192GradleDsl.Kind.IDENT && stmt[0].text == "idea") {
+                            hasIdeaInPlugins = true
+                            continue
+                        }
+                        val decl = matchPluginIdDeclaration(stmt) ?: continue
+                        if (decl.pluginId == "idea") {
+                            hasIdeaInPlugins = true
+                            continue
+                        }
+                        if (decl.versionEndOffset != null && LOOM_PLUGIN_ID_RX.matches(decl.pluginId)) {
+                            val before = orig.substring(decl.startOffset, decl.versionEndOffset)
+                            if (before != targetLoomDecl) {
+                                edits.add(Fabric1192GradleDsl.TextEdit(decl.startOffset, decl.versionEndOffset, targetLoomDecl))
+                                changes.add(Change(buildFile, decl.line, "Pin Fabric Loom plugin to $TARGET_LOOM_PLUGIN $TARGET_LOOM_VERSION", before, targetLoomDecl, Confidence.HIGH, "fabric.1192.loom-plugin"))
+                                accepted.add("fabric.1192.loom-plugin")
+                            }
+                        } else if (decl.pluginId == "io.github.juuxel.loom-quiltflower") {
+                            val stmtLastOffset = stmt.last().end
+                            val before = orig.substring(decl.startOffset, stmtLastOffset).trim()
+                            val (rmStart, rmEnd) = expandLineRemovalSpan(orig, decl.startOffset, stmtLastOffset)
+                            edits.add(Fabric1192GradleDsl.TextEdit(rmStart, rmEnd, ""))
+                            changes.add(Change(buildFile, decl.line, "Remove obsolete dev-only loom-quiltflower plugin", before, "(removed)", Confidence.HIGH, "fabric.1192.loom-plugin"))
+                            accepted.add("fabric.1192.loom-plugin")
+                        }
+                    }
                 }
-            }
 
-            if (updated != orig) pendingWrites[buildFile.toAbsolutePath().normalize()] = updated
+                // 3b. Top-level idea { ... } block requires explicit 'idea' plugin in Loom 1.8.13
+                val hasIdeaBlock = dsl.topLevelBlocksNamed("idea").isNotEmpty()
+                val hasTopLevelApplyIdea = dsl.topLevelStatementStarts().any { s ->
+                    isApplyIdeaStatement(dsl.codeTokens.subList(s, dsl.statementEndIdx(s)))
+                }
+                if (hasIdeaBlock && !hasIdeaInPlugins && !hasTopLevelApplyIdea) {
+                    val ideaDecl = if (info.isKotlinDsl) "    idea$nl" else "    id 'idea'$nl"
+                    val firstPlugins = topPluginsBlocks.firstOrNull()
+                    if (firstPlugins != null) {
+                        val afterBrace = firstPlugins.lbraceOffset + 1
+                        var insPos = afterBrace
+                        while (insPos < orig.length && (orig[insPos] == ' ' || orig[insPos] == '\t')) insPos++
+                        val insertion = if (insPos < orig.length && (orig[insPos] == '\n' || orig[insPos] == '\r')) {
+                            if (orig[insPos] == '\r' && insPos + 1 < orig.length && orig[insPos + 1] == '\n') insPos += 2 else insPos += 1
+                            ideaDecl
+                        } else {
+                            if (info.isKotlinDsl) " idea;" else " id 'idea';"
+                        }
+                        edits.add(Fabric1192GradleDsl.TextEdit(insPos, insPos, insertion))
+                        changes.add(Change(buildFile, dsl.codeTokens[firstPlugins.lbraceTokenIdx].line, "Apply Gradle 'idea' plugin explicitly for Loom $TARGET_LOOM_VERSION", "idea { ... }", ideaDecl.trim(), Confidence.HIGH, "fabric.1192.loom-plugin"))
+                        accepted.add("fabric.1192.loom-plugin")
+                    } else if (!info.isKotlinDsl) {
+                        val applyLine = "apply plugin: 'idea'$nl"
+                        edits.add(Fabric1192GradleDsl.TextEdit(0, 0, applyLine))
+                        changes.add(Change(buildFile, 1, "Apply Gradle 'idea' plugin explicitly for Loom $TARGET_LOOM_VERSION", "idea { ... }", applyLine.trim(), Confidence.HIGH, "fabric.1192.loom-plugin"))
+                        accepted.add("fabric.1192.loom-plugin")
+                    }
+                }
+
+                // 3c. Java release compatibility (code tokens only, outside ext/repositories/publishing/buildscript)
+                val code = dsl.codeTokens
+                for (i in code.indices) {
+                    if (dsl.isInsideExcludedBlock(i)) continue
+                    val t0 = code[i]
+                    if (t0.kind == Fabric1192GradleDsl.Kind.IDENT && t0.text == "JavaVersion" &&
+                        i + 2 < code.size &&
+                        code[i + 1].kind == Fabric1192GradleDsl.Kind.DOT &&
+                        code[i + 2].kind == Fabric1192GradleDsl.Kind.IDENT &&
+                        code[i + 2].text in OLD_JAVA_VERSION_CONSTS
+                    ) {
+                        val t2 = code[i + 2]
+                        val before = orig.substring(t0.start, t2.end)
+                        val rep = "JavaVersion.VERSION_$TARGET_JAVA"
+                        edits.add(Fabric1192GradleDsl.TextEdit(t0.start, t2.end, rep))
+                        changes.add(Change(buildFile, t0.line, "Ensure Java release $TARGET_JAVA for Fabric 1.18.2", before, rep, Confidence.HIGH, "fabric.1192.java-release"))
+                        accepted.add("fabric.1192.java-release")
+                    } else if (t0.kind == Fabric1192GradleDsl.Kind.IDENT && t0.text == "options" &&
+                        i + 4 < code.size &&
+                        code[i + 1].kind == Fabric1192GradleDsl.Kind.DOT &&
+                        code[i + 2].kind == Fabric1192GradleDsl.Kind.IDENT && code[i + 2].text == "release" &&
+                        code[i + 3].kind == Fabric1192GradleDsl.Kind.EQ &&
+                        code[i + 4].kind == Fabric1192GradleDsl.Kind.NUMBER && code[i + 4].text in OLD_JAVA_RELEASE_NUMS
+                    ) {
+                        val t4 = code[i + 4]
+                        val before = orig.substring(t0.start, t4.end)
+                        val rep = "options.release = $TARGET_JAVA"
+                        edits.add(Fabric1192GradleDsl.TextEdit(t0.start, t4.end, rep))
+                        changes.add(Change(buildFile, t0.line, "Ensure Java release $TARGET_JAVA for Fabric 1.18.2", before, rep, Confidence.HIGH, "fabric.1192.java-release"))
+                        accepted.add("fabric.1192.java-release")
+                    } else if (t0.kind == Fabric1192GradleDsl.Kind.IDENT && t0.text == "options" &&
+                        i + 7 < code.size &&
+                        code[i + 1].kind == Fabric1192GradleDsl.Kind.DOT &&
+                        code[i + 2].kind == Fabric1192GradleDsl.Kind.IDENT && code[i + 2].text == "release" &&
+                        code[i + 3].kind == Fabric1192GradleDsl.Kind.DOT &&
+                        code[i + 4].kind == Fabric1192GradleDsl.Kind.IDENT && code[i + 4].text == "set" &&
+                        code[i + 5].kind == Fabric1192GradleDsl.Kind.LPAREN &&
+                        code[i + 6].kind == Fabric1192GradleDsl.Kind.NUMBER && code[i + 6].text in OLD_JAVA_RELEASE_NUMS &&
+                        code[i + 7].kind == Fabric1192GradleDsl.Kind.RPAREN
+                    ) {
+                        val t7 = code[i + 7]
+                        val before = orig.substring(t0.start, t7.end)
+                        val rep = "options.release.set($TARGET_JAVA)"
+                        edits.add(Fabric1192GradleDsl.TextEdit(t0.start, t7.end, rep))
+                        changes.add(Change(buildFile, t0.line, "Ensure Java release $TARGET_JAVA for Fabric 1.18.2", before, rep, Confidence.HIGH, "fabric.1192.java-release"))
+                        accepted.add("fabric.1192.java-release")
+                    }
+                }
+
+                // 3d. Dependencies strictly inside project dependencies { ... } blocks
+                val yarnVer = sdk.targetYarnVersion
+                val yarnCoordRx = Regex("""^net\.fabricmc:yarn:1\.19\.2\+build\.\d+(:v2)?$""")
+                for (depBlock in dsl.projectDependencyBlocks()) {
+                    for (stmtStart in dsl.directStatementStartsIn(depBlock)) {
+                        val stmtEnd = dsl.statementEndIdx(stmtStart)
+                        val stmt = code.subList(stmtStart, stmtEnd)
+                        if (stmt.isEmpty() || hasTopLevelAssignment(stmt)) continue
+
+                        for (k in stmt.indices) {
+                            val tok = stmt[k]
+                            // fabricApi.module('fabric-command-api-v2', ...) / ('fabric-loot-api-v2', ...)
+                            if (tok.kind == Fabric1192GradleDsl.Kind.IDENT && tok.text == "fabricApi" &&
+                                k + 4 < stmt.size &&
+                                stmt[k + 1].kind == Fabric1192GradleDsl.Kind.DOT &&
+                                stmt[k + 2].kind == Fabric1192GradleDsl.Kind.IDENT && stmt[k + 2].text == "module" &&
+                                stmt[k + 3].kind == Fabric1192GradleDsl.Kind.LPAREN &&
+                                stmt[k + 4].kind == Fabric1192GradleDsl.Kind.STRING && !stmt[k + 4].isMultilineString
+                            ) {
+                                val modTok = stmt[k + 4]
+                                when (modTok.unquoted) {
+                                    "fabric-command-api-v2" -> {
+                                        val rep = "${modTok.quote}fabric-command-api-v1${modTok.quote}"
+                                        edits.add(Fabric1192GradleDsl.TextEdit(modTok.start, modTok.end, rep))
+                                        changes.add(Change(buildFile, modTok.line, "Backport split Fabric API module fabric-command-api-v2 to fabric-command-api-v1", modTok.text, rep, Confidence.HIGH, "fabric.1192.dependency-coord"))
+                                        accepted.add("fabric.1192.dependency-coord")
+                                    }
+                                    "fabric-loot-api-v2" -> {
+                                        refusals.add(
+                                            RuleRefusal(
+                                                "fabric.1192.dependency-coord",
+                                                buildFile,
+                                                modTok.line,
+                                                "[NON_LOSSLESS_FEATURE] Split Fabric API module 'fabric-loot-api-v2' does not exist in Fabric API 1.18.2."
+                                            )
+                                        )
+                                    }
+                                }
+                                continue
+                            }
+
+                            if (tok.kind != Fabric1192GradleDsl.Kind.STRING || tok.isMultilineString) continue
+                            val unq = tok.unquoted
+                            var matchedCoord = false
+                            for ((oldPrefix, modPair) in DEP_MOD_BY_COORD) {
+                                if (!unq.startsWith(oldPrefix)) continue
+                                matchedCoord = true
+                                val (modId, newGroupArt) = modPair
+                                val oldVer = unq.removePrefix(oldPrefix)
+                                if (oldVer.startsWith("\${")) {
+                                    if (newGroupArt != oldPrefix.removeSuffix(":")) {
+                                        val rep = "${tok.quote}$newGroupArt:$oldVer${tok.quote}"
+                                        edits.add(Fabric1192GradleDsl.TextEdit(tok.start, tok.end, rep))
+                                        changes.add(Change(buildFile, tok.line, "Retarget Maven artifact coordinate for $modId to 1.18.2", tok.text, rep, Confidence.HIGH, "fabric.1192.dependency-coord"))
+                                        accepted.add("fabric.1192.dependency-coord")
+                                    }
+                                    break
+                                }
+                                val targetMod = sdk.targetModsById[modId]
+                                if (targetMod == null) {
+                                    if (sdk.sdkPair != null) {
+                                        refusals.add(RuleRefusal("fabric.1192.dependency-coord", buildFile, tok.line, "[MISSING_TARGET_SDK] Missing target 1.18.2 SDK JAR for dependency coordinate '$oldPrefix$oldVer' (mod id '$modId')."))
+                                    }
+                                    break
+                                }
+                                val rep = "${tok.quote}$newGroupArt:${targetMod.version}${tok.quote}"
+                                if (rep != tok.text) {
+                                    edits.add(Fabric1192GradleDsl.TextEdit(tok.start, tok.end, rep))
+                                    changes.add(Change(buildFile, tok.line, "Update hardcoded dependency coordinate for $modId from target 1.18.2 SDK lock", tok.text, rep, Confidence.HIGH, "fabric.1192.dependency-coord"))
+                                    accepted.add("fabric.1192.dependency-coord")
+                                }
+                                break
+                            }
+                            if (matchedCoord) continue
+
+                            if (unq == "com.mojang:minecraft:1.19.2") {
+                                val rep = "${tok.quote}com.mojang:minecraft:1.18.2${tok.quote}"
+                                edits.add(Fabric1192GradleDsl.TextEdit(tok.start, tok.end, rep))
+                                changes.add(Change(buildFile, tok.line, "Update hardcoded Minecraft dependency to 1.18.2", tok.text, rep, Confidence.HIGH, "fabric.1192.dependency-coord"))
+                                accepted.add("fabric.1192.dependency-coord")
+                            } else if (yarnVer != null) {
+                                val ym = yarnCoordRx.matchEntire(unq)
+                                if (ym != null) {
+                                    val v2 = ym.groupValues[1]
+                                    val rep = "${tok.quote}net.fabricmc:yarn:$yarnVer$v2${tok.quote}"
+                                    edits.add(Fabric1192GradleDsl.TextEdit(tok.start, tok.end, rep))
+                                    changes.add(Change(buildFile, tok.line, "Update hardcoded Yarn mappings coordinate to $yarnVer", tok.text, rep, Confidence.HIGH, "fabric.1192.dependency-coord"))
+                                    accepted.add("fabric.1192.dependency-coord")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3e. Deprecated Jar.classifier -> archiveClassifier strictly inside archive task blocks
+                for (archBlock in dsl.archiveTaskBlocks()) {
+                    for (stmtStart in dsl.directStatementStartsIn(archBlock)) {
+                        val stmtEnd = dsl.statementEndIdx(stmtStart)
+                        if (stmtEnd - stmtStart < 2) continue
+                        val t0 = code[stmtStart]
+                        val t1 = code[stmtStart + 1]
+                        if (t0.kind == Fabric1192GradleDsl.Kind.IDENT && t0.text == "classifier" && t1.kind == Fabric1192GradleDsl.Kind.EQ) {
+                            edits.add(Fabric1192GradleDsl.TextEdit(t0.start, t0.end, "archiveClassifier"))
+                            val linePreview = orig.substring(t0.start, code[stmtEnd - 1].end).trim()
+                            changes.add(Change(buildFile, t0.line, "Update Gradle 7 removed Jar.classifier property to archiveClassifier for Gradle $TARGET_GRADLE_VERSION", linePreview, linePreview.replaceFirst("classifier", "archiveClassifier"), Confidence.HIGH, "fabric.1192.gradle-wrapper"))
+                            accepted.add("fabric.1192.gradle-wrapper")
+                        }
+                    }
+                }
+
+                val updated = Fabric1192GradleDsl.applyEdits(orig, edits)
+                if (updated != orig) pendingWrites[buildFile.toAbsolutePath().normalize()] = updated
+            }
         }
 
         if (refusals.isNotEmpty()) {

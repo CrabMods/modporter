@@ -19,6 +19,7 @@ import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
+import com.github.javaparser.ast.expr.TypeExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ForEachStmt
@@ -207,6 +208,7 @@ internal class Fabric1192AstResolver(
                 if (root != null && findDeclaredVariableType(root, root.nameAsString) != null) null
                 else extractQualifiedNameChain(expr)?.let { resolveQualifiedTypeFqn(it, expr) }
             }
+            is TypeExpr -> resolveTypeFqn(expr.type)
             else -> null
         }
 
@@ -688,6 +690,7 @@ internal class Fabric1192AstResolver(
                     "net.minecraft.client.util.math.MatrixStack",
                     "net.minecraft.client.render.WorldRenderer",
                     "net.minecraft.client.render.BackgroundRenderer",
+                    "net.minecraft.client.render.LightmapTextureManager",
                     "net.minecraft.client.render.Camera",
                     "net.minecraft.server.world.ServerChunkManager",
                     "net.minecraft.command.argument.BlockArgumentParser",
@@ -700,6 +703,9 @@ internal class Fabric1192AstResolver(
                     "com.mojang.authlib.minecraft.MinecraftSessionService",
                     "com.mojang.authlib.GameProfileRepository",
                     "net.minecraft.util.UserCache",
+                    "net.minecraft.util.registry.Registry",
+                    "net.minecraft.server.ServerMetadata",
+                    "net.minecraft.world.event.GameEvent",
                     "org.spongepowered.asm.mixin.Mixin",
                 )
             )

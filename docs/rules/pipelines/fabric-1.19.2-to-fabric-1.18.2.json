@@ -11,6 +11,7 @@
     "Fabric1192AstResolver.kt",
     "Fabric1192SdkContext.kt",
     "Fabric1192Mappings.kt",
+    "Fabric1192GradleDsl.kt",
     "Fabric1192GradleBuildPass.kt",
     "Fabric1192TypedApiPass.kt",
     "Fabric1192ResourceAndValidationPass.kt"

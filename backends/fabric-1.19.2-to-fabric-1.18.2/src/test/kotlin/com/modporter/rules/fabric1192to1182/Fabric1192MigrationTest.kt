@@ -533,6 +533,12 @@ class Fabric1192MigrationTest {
                         public BufferedReader direct(Resource res) throws Exception {
                             return res.getReader();
                         }
+                        public java.util.Set<Identifier> keys(ResourceManager manager) {
+                            for (Identifier id : manager.findResources("attrs", p -> p.getPath().endsWith(".json")).keySet()) {
+                                System.out.println(id);
+                            }
+                            return manager.findResources("attrs", p -> p.getPath().endsWith(".json")).keySet();
+                        }
                     }
                 """.trimIndent(),
             ),
@@ -547,6 +553,8 @@ class Fabric1192MigrationTest {
         assertTrue(java.contains("Identifier key = __mpResId;"), java)
         assertTrue(java.contains("manager.getResource(__mpResId).getInputStream()"), java)
         assertTrue(java.contains("res.getInputStream()"), java)
+        assertTrue(java.contains("for (Identifier id : manager.findResources(\"attrs\", p -> p.endsWith(\".json\")))"), java)
+        assertTrue(java.contains("return new java.util.LinkedHashSet<>(manager.findResources(\"attrs\", p -> p.endsWith(\".json\")));"), java)
         assertFalse(java.contains(".getReader()"), java)
 
         val badProj = tempDir.resolve("res-mgr-ns-proj")
@@ -1318,5 +1326,351 @@ class Fabric1192MigrationTest {
         val ctxBad = Fabric1192SdkContext(null)
         val rBad = Fabric1192TypedApiPass(ctxBad).analyze(badProj)
         assertTrue(rBad.refusals.any { it.ruleId == "fabric.1192.mixin.background-renderer-apply-fog" && it.reason.contains("tickDelta") }, "${rBad.refusals}")
+    }
+
+    @Test
+    fun `backports Text method references EnclosedExpr command lambda Mixin World 11-arg ctor Mixin method Random desc and Registry PAINTING_VARIANT`() {
+        val dstPool = ClassPool(true)
+        val itemStack18 = dstPool.makeClass("net.minecraft.item.ItemStack")
+        val sp18 = dstPool.makeClass("net.minecraft.server.network.ServerPlayerEntity")
+        itemStack18.addMethod(CtNewMethod.make("public boolean damage(int amount, java.util.Random r, net.minecraft.server.network.ServerPlayerEntity p) { return false; }", itemStack18))
+        val reg18 = dstPool.makeClass("net.minecraft.util.registry.Registry")
+        reg18.addField(CtField.make("public static final Object PAINTING_MOTIVE = null;", reg18))
+        val pm18 = dstPool.makeClass("net.minecraft.entity.decoration.painting.PaintingMotive")
+        val dstJar = tempDir.resolve("m5-target.jar")
+        JarOutputStream(Files.newOutputStream(dstJar)).use { jos ->
+            for (c in listOf(itemStack18, sp18, reg18, pm18)) {
+                jos.putNextEntry(JarEntry(c.name.replace('.', '/') + ".class"))
+                jos.write(c.toBytecode())
+                jos.closeEntry()
+            }
+        }
+        val sdkCtx = Fabric1192SdkContext(null, targetIndexOverride = Fabric1192SdkContext.BytecodeIndex(listOf(dstJar)))
+
+        val proj = tempDir.resolve("m5-rules-proj")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/M5RulesDemo.java" to """
+                    package com.synth.demo;
+                    import java.util.List;
+                    import java.util.function.Supplier;
+                    import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+                    import net.minecraft.entity.decoration.painting.PaintingVariant;
+                    import net.minecraft.text.Text;
+                    import net.minecraft.util.registry.Registry;
+                    public class M5RulesDemo {
+                        public List<Text> mapLore(List<String> lines) {
+                            return lines.stream().map(Text::literal).map(t -> (Text) t).toList();
+                        }
+                        public Supplier<Text> emptySupplier() {
+                            return Text::empty;
+                        }
+                        public Object paintingReg() {
+                            return Registry.PAINTING_VARIANT;
+                        }
+                        public void regCmd() {
+                            CommandRegistrationCallback.EVENT.register(((dispatcher, registryAccess, env) -> {
+                                if (env.dedicated) System.out.println(dispatcher);
+                            }));
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/ServerWorldExtraMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.server.world.ServerWorld;
+                    import net.minecraft.world.World;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    @Mixin(ServerWorld.class)
+                    public abstract class ServerWorldExtraMixin extends World {
+                        private final Object extra;
+                        protected ServerWorldExtraMixin(Object a, Object b, Object c, Object d, boolean e, boolean f, long g, int maxChained, Object extra) {
+                            super(a, b, c, d, e, f, g, maxChained);
+                            this.extra = extra;
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/ItemDamageMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.server.network.ServerPlayerEntity;
+                    import net.minecraft.util.math.random.Random;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    @Mixin(ItemStack.class)
+                    public class ItemDamageMixin {
+                        @Inject(at = @At("HEAD"), method = "damage(ILnet/minecraft/util/math/random/Random;Lnet/minecraft/server/network/ServerPlayerEntity;)Z")
+                        public void onDmg(int amount, Random random, ServerPlayerEntity player, CallbackInfoReturnable<Boolean> cir) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(0, Fabric1192TypedApiPass(sdkCtx).apply(proj).errorCount)
+        assertEquals(0, Fabric1192ResourceAndValidationPass(sdkCtx).apply(proj).errorCount)
+
+        val demo = proj.resolve("src/main/java/com/synth/demo/M5RulesDemo.java").readText()
+        assertTrue(demo.contains("LiteralText::new"), demo)
+        assertTrue(demo.contains("() -> new LiteralText(\"\")"), demo)
+        assertTrue(demo.contains("Registry.PAINTING_MOTIVE"), demo)
+        assertTrue(demo.contains("import net.fabricmc.fabric.api.command.v1.CommandRegistrationCallback;"), demo)
+        assertTrue(demo.contains("(dispatcher, dedicated) ->"), demo)
+
+        val sw = proj.resolve("src/main/java/com/synth/demo/ServerWorldExtraMixin.java").readText()
+        assertTrue(sw.contains("super(a, b, c, d, e, f, g);"), sw)
+        assertFalse(sw.contains("maxChained"), sw)
+
+        val dmg = proj.resolve("src/main/java/com/synth/demo/ItemDamageMixin.java").readText()
+        assertTrue(dmg.contains("damage(ILjava/util/Random;Lnet/minecraft/server/network/ServerPlayerEntity;)Z"), dmg)
+        assertTrue(dmg.contains("import java.util.Random;"), dmg)
+
+        // Negative: GameEvent.Emitter and ServerMetadata signed-chat preview methods refuse fail-closed
+        val negProj = tempDir.resolve("m5-neg-proj")
+        writeSyntheticProject(
+            negProj,
+            mapOf(
+                "com/synth/demo/ChatPreviewUse.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.server.ServerMetadata;
+                    import net.minecraft.world.event.GameEvent;
+                    public class ChatPreviewUse {
+                        public Object emitter(GameEvent.Emitter e) { return e; }
+                        public boolean check(ServerMetadata m) { return m.shouldPreviewChat(); }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rNeg = Fabric1192TypedApiPass(Fabric1192SdkContext(null)).analyze(negProj)
+        assertTrue(rNeg.refusals.any { it.reason.contains("GameEvent.Emitter") && it.reason.contains("[NON_LOSSLESS_FEATURE]") }, "${rNeg.refusals}")
+        assertTrue(rNeg.refusals.any { it.reason.contains("shouldPreviewChat") && it.reason.contains("[NON_LOSSLESS_FEATURE]") }, "${rNeg.refusals}")
+
+        // Split environment source sets + net.fabricmc.fabric-loom-remap plugin rewrite
+        val splitProj = tempDir.resolve("m5-split-env-proj")
+        writeSyntheticProject(
+            splitProj,
+            mapOf("com/synth/demo/MainSide.java" to "package com.synth.demo; import net.minecraft.text.Text; public class MainSide { Text t() { return Text.literal(\"m\"); } }"),
+        )
+        splitProj.resolve("build.gradle").writeText(
+            """
+            plugins {
+                id 'net.fabricmc.fabric-loom-remap' version "${'$'}{loom_version}"
+            }
+            loom {
+                splitEnvironmentSourceSets()
+            }
+            dependencies {
+                minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
+                mappings "net.fabricmc:yarn:${'$'}{project.yarn_mappings}:v2"
+                modImplementation "net.fabricmc.fabric-api:fabric-api:${'$'}{project.fabric_version}"
+            }
+            """.trimIndent() + "\n"
+        )
+        val clientFile = splitProj.resolve("src/client/java/com/synth/demo/ClientSide.java")
+        Files.createDirectories(clientFile.parent)
+        clientFile.writeText("package com.synth.demo; import net.minecraft.text.Text; public class ClientSide { Text t() { return Text.translatable(\"k\"); } }\n")
+        val splitCtx = Fabric1192SdkContext(null)
+        assertEquals(0, Fabric1192GradleBuildPass(splitCtx).apply(splitProj).errorCount)
+        assertEquals(0, Fabric1192TypedApiPass(splitCtx).apply(splitProj).errorCount)
+        assertEquals(0, Fabric1192ResourceAndValidationPass(splitCtx).apply(splitProj).errorCount)
+        assertTrue(splitProj.resolve("build.gradle").readText().contains("id 'fabric-loom' version '1.8.13'"))
+        assertTrue(clientFile.readText().contains("new TranslatableText(\"k\")"), clientFile.readText())
+
+        // LightmapTextureManager#update LocalCapture LVT refusal (negative) vs NO_CAPTURE (positive)
+        val lmBadProj = tempDir.resolve("m5-lightmap-lvt-bad")
+        writeSyntheticProject(
+            lmBadProj,
+            mapOf(
+                "com/synth/demo/LightmapBadMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.render.LightmapTextureManager;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    import org.spongepowered.asm.mixin.injection.callback.LocalCapture;
+                    @Mixin(LightmapTextureManager.class)
+                    public class LightmapBadMixin {
+                        @Inject(method = {"update"}, at = @At("HEAD"), locals = LocalCapture.CAPTURE_FAILHARD)
+                        private void onUpdate(float delta, CallbackInfo ci) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rLmBad = Fabric1192TypedApiPass(Fabric1192SdkContext(null)).analyze(lmBadProj)
+        assertTrue(rLmBad.refusals.any { it.ruleId == "fabric.1192.mixin.lightmap-lvt-capture" && it.reason.contains("CAPTURE_FAILHARD") }, "${rLmBad.refusals}")
+
+        val lmOkProj = tempDir.resolve("m5-lightmap-lvt-ok")
+        writeSyntheticProject(
+            lmOkProj,
+            mapOf(
+                "com/synth/demo/LightmapOkMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.render.LightmapTextureManager;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    import org.spongepowered.asm.mixin.injection.callback.LocalCapture;
+                    @Mixin(LightmapTextureManager.class)
+                    public class LightmapOkMixin {
+                        @Inject(method = "update", at = @At("HEAD"), locals = LocalCapture.NO_CAPTURE)
+                        private void onUpdate(float delta, CallbackInfo ci) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(0, Fabric1192TypedApiPass(Fabric1192SdkContext(null)).analyze(lmOkProj).errorCount)
+    }
+
+    @Test
+    fun `rewrites fabric-loom and Gradle DSL rules only in valid scoped blocks leaving comments strings ext and assignments untouched`() {
+        val groovyProj = tempDir.resolve("gradle-dsl-scope-groovy")
+        writeSyntheticProject(groovyProj, mapOf("com/synth/demo/Stub.java" to "package com.synth.demo; public class Stub {}"))
+        groovyProj.resolve("build.gradle").writeText(
+            """
+            // id 'fabric-loom' version '0.11.0'
+            /*
+            plugins {
+                id 'fabric-loom' version '0.11.0'
+            }
+            */
+            plugins {
+                id 'fabric-loom' version '1.0.1'
+                def fakeInPlugins = id 'fabric-loom' version '0.12.1'
+                // id 'io.github.juuxel.loom-quiltflower' version '1.7.3'
+            }
+
+            def message = id 'fabric-loom' version '0.12.1'
+            def escapedSingle = 'id \'fabric-loom\' version \'0.11.0\' {'
+            def escapedDouble = "id \"fabric-loom\" version \"0.11.0\" ${'$'}{map['}']}"
+            def tripleDouble = ""${'"'}
+            plugins {
+                id 'fabric-loom' version '0.11.0'
+            }
+            ""${'"'}
+            def tripleSingle = '''
+            plugins {
+                id 'fabric-loom' version '0.11.0'
+            }
+            '''
+
+            ext {
+                loomSnippet = "id 'fabric-loom' version '0.11.0'"
+                classifier = "custom-ext"
+                oldMc = "com.mojang:minecraft:1.19.2"
+                oldJava = JavaVersion.VERSION_11
+                fakeLoot = fabricApi.module('fabric-loot-api-v2', '0.77.0+1.19.2')
+                fakeMappings = "officialMojangMappings()"
+            }
+
+            repositories {
+                maven {
+                    name = "id 'fabric-loom' version '0.11.0'"
+                }
+            }
+
+            dependencies {
+                minecraft "com.mojang:minecraft:1.19.2"
+                mappings "net.fabricmc:yarn:${'$'}{project.yarn_mappings}:v2"
+                // mappings loom.officialMojangMappings()
+                modImplementation "net.fabricmc.fabric-api:fabric-api:${'$'}{project.fabric_version}"
+                def unusedCoord = "com.mojang:minecraft:1.19.2"
+            }
+
+            java {
+                sourceCompatibility = JavaVersion.VERSION_11
+                targetCompatibility = JavaVersion.VERSION_17
+            }
+
+            task sourcesJar(type: Jar) {
+                classifier = "sources"
+            }
+
+            publishing {
+                publications {
+                    mavenJava(MavenPublication) {
+                        artifact(sourcesJar) {
+                            classifier = 'pub-sources'
+                        }
+                    }
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+        val ctx = Fabric1192SdkContext(null)
+        val rBuild = Fabric1192GradleBuildPass(ctx).apply(groovyProj)
+        assertEquals(0, rBuild.errorCount, "Unexpected build refusals: ${rBuild.refusals}")
+        val rTyped = Fabric1192TypedApiPass(ctx).apply(groovyProj)
+        assertEquals(0, rTyped.errorCount, "Unexpected typed refusals: ${rTyped.refusals}")
+        val rRes = Fabric1192ResourceAndValidationPass(ctx).apply(groovyProj)
+        assertEquals(0, rRes.errorCount, "Unexpected resource refusals: ${rRes.refusals}")
+
+        val out = groovyProj.resolve("build.gradle").readText()
+        // Real top-level plugins declaration rewritten
+        assertTrue(out.contains("    id 'fabric-loom' version '1.8.13'"), out)
+        // Exact audit counterexamples preserved verbatim
+        assertTrue(out.contains("def message = id 'fabric-loom' version '0.12.1'"), out)
+        assertTrue(out.contains("def fakeInPlugins = id 'fabric-loom' version '0.12.1'"), out)
+        assertTrue(out.contains("// id 'fabric-loom' version '0.11.0'"), out)
+        assertTrue(out.contains("/*\nplugins {\n    id 'fabric-loom' version '0.11.0'\n}\n*/"), out)
+        assertTrue(out.contains("def escapedSingle = 'id \\'fabric-loom\\' version \\'0.11.0\\' {'"), out)
+        assertTrue(out.contains("""def escapedDouble = "id \"fabric-loom\" version \"0.11.0\" ${'$'}{map['}']}""""), out)
+        assertTrue(out.contains("\"\"\"\nplugins {\n    id 'fabric-loom' version '0.11.0'\n}\n\"\"\""), out)
+        assertTrue(out.contains("'''\nplugins {\n    id 'fabric-loom' version '0.11.0'\n}\n'''"), out)
+        assertTrue(out.contains("// id 'io.github.juuxel.loom-quiltflower' version '1.7.3'"), out)
+        // ext / repositories / publishing untouched
+        assertTrue(out.contains("loomSnippet = \"id 'fabric-loom' version '0.11.0'\""), out)
+        assertTrue(out.contains("classifier = \"custom-ext\""), out)
+        assertTrue(out.contains("oldMc = \"com.mojang:minecraft:1.19.2\""), out)
+        assertTrue(out.contains("oldJava = JavaVersion.VERSION_11"), out)
+        assertTrue(out.contains("fakeLoot = fabricApi.module('fabric-loot-api-v2', '0.77.0+1.19.2')"), out)
+        assertTrue(out.contains("name = \"id 'fabric-loom' version '0.11.0'\""), out)
+        assertTrue(out.contains("classifier = 'pub-sources'"), out)
+        assertTrue(out.contains("def unusedCoord = \"com.mojang:minecraft:1.19.2\""), out)
+        // Real scoped declarations rewritten
+        assertTrue(out.contains("minecraft \"com.mojang:minecraft:1.18.2\""), out)
+        assertTrue(out.contains("sourceCompatibility = JavaVersion.VERSION_17"), out)
+        assertTrue(out.contains("archiveClassifier = \"sources\""), out)
+
+        // Kotlin DSL nested block comment + raw triple-quoted string + real plugins {} block
+        val ktsProj = tempDir.resolve("gradle-dsl-scope-kts")
+        writeSyntheticProject(ktsProj, mapOf("com/synth/demo/Stub.java" to "package com.synth.demo; public class Stub {}"))
+        Files.delete(ktsProj.resolve("build.gradle"))
+        val tq = "\"\"\""
+        ktsProj.resolve("build.gradle.kts").writeText(
+            """
+            /* outer /* nested plugins { id("fabric-loom") version "0.11.0" } */ still comment */
+            plugins {
+                id("fabric-loom") version "1.0.1"
+            }
+            val msg = ${tq}id("fabric-loom") version "0.11.0" ${tq}
+            dependencies {
+                minecraft("com.mojang:minecraft:1.19.2")
+                mappings("net.fabricmc:yarn:${'$'}{project.property("yarn_mappings")}:v2")
+            }
+            """.trimIndent() + "\n"
+        )
+        val ktsCtx = Fabric1192SdkContext(null)
+        assertEquals(0, Fabric1192GradleBuildPass(ktsCtx).apply(ktsProj).errorCount)
+        assertEquals(0, Fabric1192ResourceAndValidationPass(ktsCtx).apply(ktsProj).errorCount)
+        val ktsOut = ktsProj.resolve("build.gradle.kts").readText()
+        assertTrue(ktsOut.contains("""    id("fabric-loom") version "1.8.13""""), ktsOut)
+        assertTrue(ktsOut.contains("""/* outer /* nested plugins { id("fabric-loom") version "0.11.0" } */ still comment */"""), ktsOut)
+        assertTrue(ktsOut.contains("val msg = ${tq}id(\"fabric-loom\") version \"0.11.0\" ${tq}"), ktsOut)
+        assertTrue(ktsOut.contains("""minecraft("com.mojang:minecraft:1.18.2")"""), ktsOut)
+
+        // Negative: unbalanced braces in build.gradle -> fail-closed refusal with zero disk edits
+        val badBraceProj = tempDir.resolve("gradle-dsl-unbalanced")
+        writeSyntheticProject(badBraceProj, mapOf("com/synth/demo/Stub.java" to "package com.synth.demo; public class Stub {}"))
+        val brokenBuild = "plugins {\n    id 'fabric-loom' version '1.0.1'\ndependencies {\n    mappings \"net.fabricmc:yarn:1.19.2+build.28:v2\"\n}\n"
+        badBraceProj.resolve("build.gradle").writeText(brokenBuild)
+        val propsBefore = badBraceProj.resolve("gradle.properties").readText()
+        val badCtx = Fabric1192SdkContext(null)
+        val rBad = Fabric1192GradleBuildPass(badCtx).apply(badBraceProj)
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.1192.loom-plugin" && it.reason.contains("Unbalanced braces") }, "${rBad.refusals}")
+        assertEquals(0, Fabric1192ResourceAndValidationPass(badCtx).apply(badBraceProj).errorCount)
+        assertEquals(brokenBuild, badBraceProj.resolve("build.gradle").readText())
+        assertEquals(propsBefore, badBraceProj.resolve("gradle.properties").readText())
     }
 }

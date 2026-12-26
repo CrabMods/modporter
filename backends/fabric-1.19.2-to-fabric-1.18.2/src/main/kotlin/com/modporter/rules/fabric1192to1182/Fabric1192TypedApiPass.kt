@@ -8,10 +8,12 @@ import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.expr.ArrayInitializerExpr
 import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.ClassExpr
+import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.LambdaExpr
@@ -66,6 +68,7 @@ internal class Fabric1192TypedApiPass(
         "fabric.1192.mixin.client-main",
         "fabric.1192.mixin.integrated-server-init",
         "fabric.1192.mixin.background-renderer-apply-fog",
+        "fabric.1192.mixin.lightmap-lvt-capture",
         "fabric.1192.dimension.record-accessors",
         "fabric.1192.game-options.getter-to-field",
         "fabric.1192.block-arg-parser",
@@ -86,6 +89,7 @@ internal class Fabric1192TypedApiPass(
         "fabric.1192.command.registry-access-arg",
         "fabric.1192.api.class-rename",
         "fabric.1192.api.method-rename",
+        "fabric.1192.api.field-rename",
         "fabric.1192.refusal.non-lossless",
         "fabric.1192.refusal.missing-target-member",
     )
@@ -96,6 +100,28 @@ internal class Fabric1192TypedApiPass(
         private const val MC_RANDOM_DESC = "Lnet/minecraft/util/math/random/Random;"
         private const val JAVA_RANDOM_DESC = "Ljava/util/Random;"
         private val MIXIN_TARGET_RX = Regex("""^L([A-Za-z0-9_$/]+);([A-Za-z0-9_<>]+)(\([^)]*\).*)$""")
+        private val MIXIN_METHOD_DESC_RX = Regex("""^(?:L([A-Za-z0-9_$/]+);)?([A-Za-z0-9_<>]+)(\([^)]*\).*)$""")
+        private val MIXIN_HOOK_ANN_NAMES = setOf(
+            "Inject", "Redirect", "ModifyArg", "ModifyArgs", "ModifyVariable", "ModifyConstant",
+            "org.spongepowered.asm.mixin.injection.Inject",
+            "org.spongepowered.asm.mixin.injection.Redirect",
+            "org.spongepowered.asm.mixin.injection.ModifyArg",
+            "org.spongepowered.asm.mixin.injection.ModifyArgs",
+            "org.spongepowered.asm.mixin.injection.ModifyVariable",
+            "org.spongepowered.asm.mixin.injection.ModifyConstant",
+        )
+
+        private val STATIC_FIELD_RENAMES: Map<Pair<String, String>, String> = mapOf(
+            ("net.minecraft.util.registry.Registry" to "PAINTING_VARIANT") to "PAINTING_MOTIVE",
+            ("net.minecraft.util.registry.Registry" to "PAINTING_VARIANT_KEY") to "PAINTING_MOTIVE_KEY",
+        )
+
+        private val SERVER_METADATA_CHAT_SIGNING_METHODS = setOf(
+            "setPreviewsChat",
+            "shouldPreviewChat",
+            "setSecureChatEnforced",
+            "isSecureChatEnforced",
+        )
 
         private const val FAPI_CMD_V2 = "net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback"
         private const val FAPI_CMD_V1 = "net.fabricmc.fabric.api.command.v1.CommandRegistrationCallback"
@@ -280,6 +306,7 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
             "net.minecraft.world.gen.structure.StructureType" to "1.19.2 StructureType does not map losslessly to 1.18.2 StructureFeature.",
             "net.minecraft.structure.StructureSet" to "1.19.2 StructureSet API changed incompatibly from 1.18.2.",
             "net.minecraft.world.poi.PointOfInterestTypes" to "1.19.2 PointOfInterestTypes registry class does not exist in 1.18.2 (POI registration changed incompatibly).",
+            "net.minecraft.world.event.GameEvent.Emitter" to "1.19.2 GameEvent.Emitter context class does not exist in 1.18.2.",
             "net.minecraft.util.ApiServices" to "1.19.2 ApiServices bundle does not exist in 1.18.2 (replaced separate MinecraftSessionService, GameProfileRepository, UserCache).",
             "net.fabricmc.fabric.api.loot.v2.LootTableEvents" to "Fabric LootTableEvents v2 does not exist in Fabric API 1.18.2; migrate manually to LootTableLoadingCallback v1.",
         )
@@ -308,11 +335,24 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
             return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
         }
 
-        val strippedBuild = info.buildGradleText?.let { Fabric1192ProjectLayout.stripBuildComments(it) }
-        val hasObjectBuilderDep = strippedBuild != null && (
-            Regex("""net\.fabricmc\.fabric-api:fabric-api:""").containsMatchIn(strippedBuild) ||
-                strippedBuild.contains("fabric-object-builder-api-v1")
-        )
+        val hasObjectBuilderDep = info.buildGradleText?.let { buildText ->
+            val dsl = Fabric1192GradleDsl.parse(buildText, info.isKotlinDsl)
+            val code = dsl.codeTokens
+            dsl.projectDependencyBlocks().any { depBlock ->
+                dsl.directStatementStartsIn(depBlock).any { s ->
+                    val stmt = code.subList(s, dsl.statementEndIdx(s))
+                    if (stmt.isEmpty()) return@any false
+                    val lead = stmt[0]
+                    if (lead.kind == Fabric1192GradleDsl.Kind.IDENT && lead.text in setOf("def", "val", "var")) return@any false
+                    stmt.any { tok ->
+                        tok.kind == Fabric1192GradleDsl.Kind.STRING && !tok.isMultilineString && (
+                            tok.unquoted.contains("net.fabricmc.fabric-api:fabric-api:") ||
+                                tok.unquoted == "fabric-object-builder-api-v1"
+                            )
+                    }
+                }
+            }
+        } ?: false
 
         val parserCfg = ParserConfiguration()
             .setCharacterEncoding(UTF_8)
@@ -646,6 +686,29 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
                     }
                 }
             }
+            // Text::literal / Text::translatable / Text::empty method references -> LiteralText::new etc.
+            for (mref in cu.findAll(MethodReferenceExpr::class.java).toList()) {
+                if (mref.parentNode.isEmpty) continue
+                val staticScope = resolver.resolveStaticTypeExpr(mref.scope)?.replace('$', '.') ?: continue
+                if (staticScope != "net.minecraft.text.Text") continue
+                val line = mref.begin.map { it.line }.orElse(1)
+                val wasQualified = mref.scope is TypeExpr && (mref.scope as TypeExpr).type is ClassOrInterfaceType &&
+                    ((mref.scope as TypeExpr).type as ClassOrInterfaceType).scope.isPresent
+                if (mref.identifier == "empty") {
+                    val before = mref.toString()
+                    val litType = classTypeNode(mref, "net.minecraft.text.LiteralText", wasQualified)
+                    val lambda = LambdaExpr(NodeList(), ExpressionStmt(ObjectCreationExpr(null, litType, NodeList(StringLiteralExpr("")))), true)
+                    mref.replace(lambda)
+                    mark("fabric.1192.text.empty", line, "Backport Text::empty method reference to () -> new LiteralText(\"\")", before, lambda.toString())
+                    continue
+                }
+                val ctorFqn = TEXT_FACTORY_TO_CTOR[mref.identifier] ?: continue
+                val before = mref.toString()
+                val ctorType = classTypeNode(mref, ctorFqn, wasQualified)
+                val replacement = MethodReferenceExpr(TypeExpr(ctorType), NodeList(), "new")
+                mref.replace(replacement)
+                mark("fabric.1192.text.factory-to-ctor", line, "Backport Text::${mref.identifier} method reference to ${ctorFqn.substringAfterLast('.')}::new", before, replacement.toString())
+            }
 
             // -----------------------------------------------------------------
             // 3. net.minecraft.util.math.random.Random -> java.util.Random (factories, imports, types, Mixin @At)
@@ -677,21 +740,56 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
                 }
                 for (ann in cu.findAll(NormalAnnotationExpr::class.java)) {
                     val annName = ann.nameAsString
-                    if (annName != "At" && annName != "org.spongepowered.asm.mixin.injection.At") continue
-                    for (pair in ann.pairs) {
-                        if (pair.nameAsString != "target") continue
-                        val raw = extractConstString(pair.value) ?: continue
-                        if (MC_RANDOM_DESC !in raw) continue
-                        val m = MIXIN_TARGET_RX.matchEntire(raw) ?: continue
-                        val ownerBin = m.groupValues[1].replace('/', '.')
-                        val methodName = m.groupValues[2]
-                        val desc = m.groupValues[3]
-                        if (targetIdx.hasMethod(ownerBin, methodName, desc)) continue
-                        val newDesc = desc.replace(MC_RANDOM_DESC, JAVA_RANDOM_DESC)
-                        if (!targetIdx.hasMethod(ownerBin, methodName, newDesc)) continue
-                        val updated = "L${m.groupValues[1]};$methodName$newDesc"
-                        pair.setValue(StringLiteralExpr(updated))
-                        mark("fabric.1192.random.mixin-target", pair.begin.map { it.line }.orElse(1), "Backport Mixin @At target descriptor MC Random -> java.util.Random", raw, updated)
+                    if (annName == "At" || annName == "org.spongepowered.asm.mixin.injection.At") {
+                        for (pair in ann.pairs) {
+                            if (pair.nameAsString != "target") continue
+                            val raw = extractConstString(pair.value) ?: continue
+                            if (MC_RANDOM_DESC !in raw) continue
+                            val m = MIXIN_TARGET_RX.matchEntire(raw) ?: continue
+                            val ownerBin = m.groupValues[1].replace('/', '.')
+                            val methodName = m.groupValues[2]
+                            val desc = m.groupValues[3]
+                            if (targetIdx.hasMethod(ownerBin, methodName, desc)) continue
+                            val newDesc = desc.replace(MC_RANDOM_DESC, JAVA_RANDOM_DESC)
+                            if (!targetIdx.hasMethod(ownerBin, methodName, newDesc)) continue
+                            val updated = "L${m.groupValues[1]};$methodName$newDesc"
+                            pair.setValue(StringLiteralExpr(updated))
+                            mark("fabric.1192.random.mixin-target", pair.begin.map { it.line }.orElse(1), "Backport Mixin @At target descriptor MC Random -> java.util.Random", raw, updated)
+                        }
+                    } else if (annName in MIXIN_HOOK_ANN_NAMES) {
+                        val enclosingCls = ann.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                        val mixinTargetOwner = enclosingCls?.annotations?.firstNotNullOfOrNull { ma ->
+                            if (ma.nameAsString != "Mixin" && ma.nameAsString != "org.spongepowered.asm.mixin.Mixin") return@firstNotNullOfOrNull null
+                            val ce = when (ma) {
+                                is SingleMemberAnnotationExpr -> ma.memberValue as? ClassExpr
+                                is NormalAnnotationExpr -> ma.pairs.firstOrNull { it.nameAsString == "value" }?.value as? ClassExpr
+                                else -> null
+                            }
+                            ce?.let { resolver.resolveTypeFqn(it.type)?.replace('$', '.') }
+                        }
+                        for (pair in ann.pairs) {
+                            if (pair.nameAsString != "method") continue
+                            val exprs: List<Expression> = when (val v = pair.value) {
+                                is ArrayInitializerExpr -> v.values.toList()
+                                else -> listOf(v)
+                            }
+                            for (expr in exprs) {
+                                val raw = extractConstString(expr) ?: continue
+                                if (MC_RANDOM_DESC !in raw) continue
+                                val m = MIXIN_METHOD_DESC_RX.matchEntire(raw) ?: continue
+                                val explicitOwnerSlash = m.groupValues[1]
+                                val ownerBin = if (explicitOwnerSlash.isNotEmpty()) explicitOwnerSlash.replace('/', '.') else (mixinTargetOwner ?: continue)
+                                val methodName = m.groupValues[2]
+                                val desc = m.groupValues[3]
+                                if (targetIdx.hasMethod(ownerBin, methodName, desc)) continue
+                                val newDesc = desc.replace(MC_RANDOM_DESC, JAVA_RANDOM_DESC)
+                                if (!targetIdx.hasMethod(ownerBin, methodName, newDesc)) continue
+                                val prefix = if (explicitOwnerSlash.isNotEmpty()) "L$explicitOwnerSlash;" else ""
+                                val updated = "$prefix$methodName$newDesc"
+                                expr.replace(StringLiteralExpr(updated))
+                                mark("fabric.1192.random.mixin-target", expr.begin.map { it.line }.orElse(1), "Backport Mixin @$annName method descriptor MC Random -> java.util.Random", raw, updated)
+                            }
+                        }
                     }
                 }
             }
@@ -779,12 +877,20 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
                         if (superCall.isThis || superCall.arguments.size != 8) continue
                         val line = superCall.begin.map { it.line }.orElse(1)
                         val arg8 = superCall.arguments[7]
-                        if (isMixin && ctor.parameters.size == 8 && arg8 is NameExpr && arg8.nameAsString == ctor.parameters[7].nameAsString) {
+                        if (isMixin) {
                             val before = superCall.toString()
-                            ctor.parameters.removeAt(7)
                             superCall.arguments.removeAt(7)
-                            mark("fabric.1192.world.mixin-super-ctor", line, "Drop trailing maxChainedNeighborUpdates parameter from @Mixin World constructor for 1.18.2", before, superCall.toString())
-                        } else if (!isMixin) {
+                            if (arg8 is NameExpr) {
+                                val paramIdx = ctor.parameters.indexOfFirst { it.nameAsString == arg8.nameAsString }
+                                if (paramIdx >= 0) {
+                                    val stillReferenced = ctor.body.findAll(NameExpr::class.java).any { it.nameAsString == arg8.nameAsString }
+                                    if (!stillReferenced) {
+                                        ctor.parameters.removeAt(paramIdx)
+                                    }
+                                }
+                            }
+                            mark("fabric.1192.world.mixin-super-ctor", line, "Drop trailing maxChainedNeighborUpdates argument from @Mixin World super constructor for 1.18.2", before, superCall.toString())
+                        } else {
                             addUniqueRefusal("fabric.1192.world.mixin-super-ctor", line, "[NON_LOSSLESS_FEATURE] Custom non-Mixin World subclass '${cls.nameAsString}' passes 8th arg maxChainedNeighborUpdates absent in 1.18.2.")
                         }
                     }
@@ -822,7 +928,9 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
                 if (resolver.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') != FAPI_CMD_V2) continue
                 hasCmdV2 = true
                 val line = mc.begin.map { it.line }.orElse(1)
-                val arg0 = mc.arguments[0]
+                var unwrappedArg: Expression = mc.arguments[0]
+                while (unwrappedArg is EnclosedExpr) unwrappedArg = unwrappedArg.inner
+                val arg0 = unwrappedArg
                 if (arg0 is LambdaExpr && arg0.parameters.size == 3) {
                     val accessParam = arg0.parameters[1].nameAsString
                     val envParam = arg0.parameters[2].nameAsString
@@ -1060,6 +1168,52 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
                     }
                 }
 
+                // ResourceManager#findResources(dir, id -> id.getPath()...).keySet() -> 1.18.2 findResources(dir, path -> path...) (or LinkedHashSet if Set required)
+                if (mc.nameAsString == "keySet" && mc.arguments.isEmpty() && sc is MethodCallExpr &&
+                    sc.nameAsString == "findResources" && sc.arguments.size == 2
+                ) {
+                    val mgrExpr = sc.scope.orElse(null)
+                    val mgrType = mgrExpr?.let { resolver.resolveExprType(it, sdkIdx)?.replace('$', '.') }
+                    if (resolver.isSubtypeOf(mgrType, "net.minecraft.resource.ResourceManager", sdkIdx)) {
+                        val pred = sc.arguments[1] as? LambdaExpr
+                        if (pred == null || pred.parameters.size != 1) {
+                            addUniqueRefusal("fabric.1192.resource.manager-api", line, "[NON_LOSSLESS_FEATURE] ResourceManager#findResources predicate '${sc.arguments[1]}' cannot be statically mapped to 1.18.2 Predicate<String>.")
+                            continue
+                        }
+                        val predParam = pred.parameters[0].nameAsString
+                        val predParamRefs = pred.body.findAll(NameExpr::class.java).filter { it.nameAsString == predParam }
+                        val allGetPath = predParamRefs.isNotEmpty() && predParamRefs.all { nr ->
+                            val p = nr.parentNode.orElse(null) as? MethodCallExpr
+                            p != null && p.scope.orElse(null) === nr && p.nameAsString == "getPath" && p.arguments.isEmpty()
+                        }
+                        if (!allGetPath) {
+                            addUniqueRefusal("fabric.1192.resource.manager-api", line, "[NON_LOSSLESS_FEATURE] ResourceManager#findResources predicate uses Identifier beyond getPath(); 1.18.2 only supplies path String.")
+                            continue
+                        }
+                        val before = mc.toString()
+                        for (nr in predParamRefs) {
+                            val getPathCall = nr.parentNode.orElse(null) as? MethodCallExpr ?: continue
+                            getPathCall.replace(NameExpr(predParam))
+                        }
+                        val parent = mc.parentNode.orElse(null)
+                        val collectionSufficient = (parent is ForEachStmt && parent.iterable === mc) ||
+                            (parent is MethodCallExpr && parent.scope.orElse(null) === mc &&
+                                parent.nameAsString in setOf("stream", "forEach", "iterator", "size", "isEmpty", "contains", "containsAll", "toArray"))
+                        val replacement: Expression = if (collectionSufficient) {
+                            sc.clone()
+                        } else {
+                            ObjectCreationExpr(
+                                null,
+                                resolver.buildQualifiedType("java.util.LinkedHashSet").setDiamondOperator(),
+                                NodeList(sc.clone())
+                            )
+                        }
+                        mc.replace(replacement)
+                        mark("fabric.1192.resource.manager-api", line, "Backport 1.19.2 ResourceManager#findResources(...).keySet() to 1.18.2 Collection<Identifier>", before, replacement.toString())
+                        continue
+                    }
+                }
+
                 // Standalone Resource#getReader() -> new BufferedReader(new InputStreamReader(res.getInputStream(), UTF_8))
                 if (mc.nameAsString == "getReader" && mc.arguments.isEmpty() && sc != null &&
                     resolver.isSubtypeOf(scType, "net.minecraft.resource.Resource", sdkIdx)
@@ -1248,6 +1402,18 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
                         mark("fabric.1192.gui.screen-clear-and-init", line, "Backport Screen#clearAndInit() to exact 1.18.2 sequence clearChildren(); setFocused(null); init();", before, block.toString())
                         continue
                     }
+                }
+
+                // 1.19.2 ServerMetadata signed chat preview methods have no 1.18.2 equivalent
+                if (mc.nameAsString in SERVER_METADATA_CHAT_SIGNING_METHODS &&
+                    resolver.isSubtypeOf(scType, "net.minecraft.server.ServerMetadata", sdkIdx)
+                ) {
+                    addUniqueRefusal(
+                        "fabric.1192.refusal.non-lossless",
+                        line,
+                        "[NON_LOSSLESS_FEATURE] ServerMetadata#${mc.nameAsString}(...) is a 1.19.2 signed-chat preview API absent in 1.18.2."
+                    )
+                    continue
                 }
 
                 // Exact 1-to-1 inverse method renames
@@ -1506,6 +1672,41 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
                         }
                     }
                 }
+                val targetsLightmap = cls.annotations.any { ann ->
+                    val an = ann.nameAsString
+                    if (an != "Mixin" && an != "org.spongepowered.asm.mixin.Mixin") return@any false
+                    val ce = when (ann) {
+                        is SingleMemberAnnotationExpr -> ann.memberValue as? ClassExpr
+                        is NormalAnnotationExpr -> ann.pairs.firstOrNull { it.nameAsString == "value" }?.value as? ClassExpr
+                        else -> null
+                    }
+                    ce != null && resolver.resolveTypeFqn(ce.type)?.replace('$', '.') == "net.minecraft.client.render.LightmapTextureManager"
+                }
+                if (targetsLightmap) {
+                    for (md in cls.methods) {
+                        val hookAnn = md.annotations.filterIsInstance<NormalAnnotationExpr>().firstOrNull {
+                            it.nameAsString == "Inject" || it.nameAsString == "org.spongepowered.asm.mixin.injection.Inject"
+                        } ?: continue
+                        val methodPair = hookAnn.pairs.firstOrNull { it.nameAsString == "method" } ?: continue
+                        val methodExprs = when (val mv = methodPair.value) {
+                            is ArrayInitializerExpr -> mv.values.toList()
+                            else -> listOf(mv)
+                        }
+                        val targetsUpdate = methodExprs.any { ex ->
+                            val raw = extractConstString(ex) ?: return@any false
+                            raw == "update" || raw == "update(F)V" || raw.endsWith(";update(F)V")
+                        }
+                        if (!targetsUpdate) continue
+                        val localsPair = hookAnn.pairs.firstOrNull { it.nameAsString == "locals" } ?: continue
+                        val localsText = localsPair.value.toString().trim()
+                        if (localsText.endsWith("NO_CAPTURE")) continue
+                        addUniqueRefusal(
+                            "fabric.1192.mixin.lightmap-lvt-capture",
+                            md.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] @Inject on LightmapTextureManager#update with '$localsText' captures 1.19.2 Darkness-effect LVT slots that do not exist in 1.18.2."
+                        )
+                    }
+                }
                 val parents = resolver.collectHierarchyFqns(cls, sdkIdx)
                 if ("net.minecraft.client.gui.widget.EntryListWidget" in parents) {
                     val has4ArgOverride = cls.methods.any { it.nameAsString == "renderList" && it.parameters.size == 4 }
@@ -1598,6 +1799,24 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
                         mark("fabric.1192.api.class-rename", line, "Remove backported import $oldFqn", oldFqn, "(removed)")
                     }
                 }
+            }
+
+            // -----------------------------------------------------------------
+            // 8b. Declarative 1-to-1 static field renames (SDK-verified when targetIdx present)
+            // -----------------------------------------------------------------
+            for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+                val ownerFqn = resolver.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') ?: continue
+                val newField = STATIC_FIELD_RENAMES[ownerFqn to fa.nameAsString] ?: continue
+                if (targetIdx != null && !targetIdx.hasField(ownerFqn, newField)) continue
+                val before = fa.toString()
+                fa.setName(newField)
+                mark(
+                    "fabric.1192.api.field-rename",
+                    fa.begin.map { it.line }.orElse(1),
+                    "Backport static field ${ownerFqn.substringAfterLast('.')}.${before.substringAfterLast('.')} to $newField",
+                    before,
+                    fa.toString(),
+                )
             }
 
             // -----------------------------------------------------------------

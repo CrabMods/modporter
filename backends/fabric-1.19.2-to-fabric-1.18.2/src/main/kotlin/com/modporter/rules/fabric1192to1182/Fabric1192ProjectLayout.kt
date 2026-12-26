@@ -82,12 +82,39 @@ internal object Fabric1192ProjectLayout {
             .replace(Regex("""/\*.*?\*/""", RegexOption.DOT_MATCHES_ALL), "")
             .replace(Regex("""//[^\r\n]*"""), "")
 
-    fun detectMappingMode(buildText: String?): MappingMode {
+    fun detectMappingMode(buildText: String?, isKotlinDsl: Boolean = false): MappingMode {
         if (buildText == null) return MappingMode.UNKNOWN
-        val stripped = stripBuildComments(buildText)
-        val hasYarn = Regex("""\bmappings\s*\(?\s*['"]net\.fabricmc:yarn:""").containsMatchIn(stripped) ||
-            Regex("""\byarn\s*\(\s*['"]""").containsMatchIn(stripped)
-        val hasOfficial = Regex("""\bofficialMojangMappings\s*\(\s*\)""").containsMatchIn(stripped)
+        val dsl = Fabric1192GradleDsl.parse(buildText, isKotlinDsl)
+        var hasYarn = false
+        var hasOfficial = false
+        val code = dsl.codeTokens
+        for (depBlock in dsl.projectDependencyBlocks()) {
+            for (stmtStart in dsl.directStatementStartsIn(depBlock)) {
+                val stmtEnd = dsl.statementEndIdx(stmtStart)
+                val stmt = code.subList(stmtStart, stmtEnd)
+                if (stmt.isEmpty()) continue
+                val first = stmt[0]
+                if (first.kind == Fabric1192GradleDsl.Kind.IDENT && first.text in setOf("def", "val", "var")) continue
+                for (k in stmt.indices) {
+                    val tok = stmt[k]
+                    if (tok.kind == Fabric1192GradleDsl.Kind.STRING && !tok.isMultilineString && tok.unquoted.startsWith("net.fabricmc:yarn:")) {
+                        hasYarn = true
+                    } else if (tok.kind == Fabric1192GradleDsl.Kind.IDENT && tok.text == "yarn" &&
+                        k + 2 < stmt.size &&
+                        stmt[k + 1].kind == Fabric1192GradleDsl.Kind.LPAREN &&
+                        stmt[k + 2].kind == Fabric1192GradleDsl.Kind.STRING && !stmt[k + 2].isMultilineString
+                    ) {
+                        hasYarn = true
+                    } else if (tok.kind == Fabric1192GradleDsl.Kind.IDENT && tok.text == "officialMojangMappings" &&
+                        k + 2 < stmt.size &&
+                        stmt[k + 1].kind == Fabric1192GradleDsl.Kind.LPAREN &&
+                        stmt[k + 2].kind == Fabric1192GradleDsl.Kind.RPAREN
+                    ) {
+                        hasOfficial = true
+                    }
+                }
+            }
+        }
         return when {
             hasYarn && hasOfficial -> MappingMode.AMBIGUOUS
             hasYarn -> MappingMode.YARN
@@ -110,7 +137,21 @@ internal object Fabric1192ProjectLayout {
         val javaRels = linkedSetOf("src/main/java")
         val resRels = linkedSetOf("src/main/resources")
         if (buildText != null) {
-            for (m in SRC_DIR_PLUS_EQ.findAll(buildText)) {
+            val dsl = Fabric1192GradleDsl.parse(buildText, isKotlinDsl)
+            val code = dsl.codeTokens
+            val hasSplitEnv = code.indices.any { i ->
+                !dsl.isInsideExcludedBlock(i) &&
+                    code[i].kind == Fabric1192GradleDsl.Kind.IDENT && code[i].text == "splitEnvironmentSourceSets" &&
+                    i + 2 < code.size &&
+                    code[i + 1].kind == Fabric1192GradleDsl.Kind.LPAREN &&
+                    code[i + 2].kind == Fabric1192GradleDsl.Kind.RPAREN
+            }
+            if (hasSplitEnv) {
+                javaRels.add("src/client/java")
+                resRels.add("src/client/resources")
+            }
+            val strippedBuild = stripBuildComments(buildText)
+            for (m in SRC_DIR_PLUS_EQ.findAll(strippedBuild)) {
                 val target = if (m.groupValues[1] == "java") javaRels else resRels
                 for (lit in QUOTED_LITERAL.findAll(m.groupValues[2])) {
                     val rel = lit.groupValues[1].trim()
@@ -158,7 +199,7 @@ internal object Fabric1192ProjectLayout {
             resourceRoots = resRoots,
             fabricModJson = fabricModJson,
             modId = modId,
-            mappingMode = detectMappingMode(buildText),
+            mappingMode = detectMappingMode(buildText, isKotlinDsl),
             mixinDeclarations = mixins,
             properties = parseProperties(root, textProvider),
             buildGradleText = buildText,
