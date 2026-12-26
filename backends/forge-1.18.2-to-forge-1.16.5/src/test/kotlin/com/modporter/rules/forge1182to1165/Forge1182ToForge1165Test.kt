@@ -265,7 +265,13 @@ class Forge1182ToForge1165Test {
                         "getName" to "()Ljava/lang/String;",
                     ),
                 ),
-                "net.minecraft.world.item.ItemStack" to classBytes("net.minecraft.world.item.ItemStack"),
+                "net.minecraft.world.InteractionHand" to classBytes("net.minecraft.world.InteractionHand"),
+                "net.minecraft.world.item.ItemStack" to classBytes(
+                    "net.minecraft.world.item.ItemStack",
+                    methods = listOf(
+                        "hurtAndBreak" to "(ILnet/minecraft/world/entity/LivingEntity;Ljava/util/function/Consumer;)V",
+                    ),
+                ),
                 "net.minecraft.world.item.Item" to classBytes(
                     "net.minecraft.world.item.Item",
                     fields = listOf("MAX_BAR_WIDTH" to "I"),
@@ -315,6 +321,7 @@ class Forge1182ToForge1165Test {
                     fields = listOf("DATA_EFFECT_COLOR_ID" to "Ljava/lang/Object;"),
                     methods = listOf(
                         "updateFallFlying" to "()V",
+                        "broadcastBreakEvent" to "(Lnet/minecraft/world/InteractionHand;)V",
                         "getEquipmentSlotForItem" to "(Lnet/minecraft/world/item/ItemStack;)Lnet/minecraft/world/entity/EquipmentSlot;",
                     ),
                 ),
@@ -325,7 +332,7 @@ class Forge1182ToForge1165Test {
                 "net.minecraft.world.entity.EquipmentSlot" to classBytes("net.minecraft.world.entity.EquipmentSlot"),
                 "net.minecraft.world.entity.player.Player" to classBytes(
                     "net.minecraft.world.entity.player.Player",
-                    superFqn = "net.minecraft.world.entity.Entity",
+                    superFqn = "net.minecraft.world.entity.LivingEntity",
                     methods = listOf(
                         "getReachDistance" to "()D",
                         "getAttackRange" to "()D",
@@ -1013,7 +1020,13 @@ class Forge1182ToForge1165Test {
                     "net.minecraft.item.DyeColor",
                     methods = listOf("getTranslationKey" to "()Ljava/lang/String;"),
                 ),
-                "net.minecraft.item.ItemStack" to classBytes("net.minecraft.item.ItemStack"),
+                "net.minecraft.util.Hand" to classBytes("net.minecraft.util.Hand"),
+                "net.minecraft.item.ItemStack" to classBytes(
+                    "net.minecraft.item.ItemStack",
+                    methods = listOf(
+                        "damageItem" to "(ILnet/minecraft/entity/LivingEntity;Ljava/util/function/Consumer;)V",
+                    ),
+                ),
                 "net.minecraft.item.Item" to classBytes(
                     "net.minecraft.item.Item",
                     interfaces = listOf("net.minecraftforge.common.extensions.IForgeItem"),
@@ -1047,6 +1060,7 @@ class Forge1182ToForge1165Test {
                     fields = listOf("POTION_EFFECTS" to "Ljava/lang/Object;"),
                     methods = listOf(
                         "getAttributeValue" to "(Ljava/lang/Object;)D",
+                        "sendBreakAnimation" to "(Lnet/minecraft/util/Hand;)V",
                         "updateElytra" to "()V",
                     ),
                 ),
@@ -3880,8 +3894,27 @@ class Forge1182ToForge1165Test {
         val upperProps = gradlePass.rewriteProperties("MC_VERSION=1.18.2\nFORGE_VERSION=40.1.84\n")
         assertTrue("MC_VERSION=1.16.5" in upperProps, upperProps)
         assertTrue("FORGE_VERSION=36.2.42" in upperProps, upperProps)
-        val archBuild = gradlePass.rewriteGradle8ArchiveProps("jar {\n    appendix MC_VERSION\n}\n")
+        val archBuild = gradlePass.rewriteGradle8ArchiveProps(
+            """
+            jar {
+                appendix MC_VERSION
+                classifier = 'dev'
+            }
+            publishing {
+                publications {
+                    mavenJava(MavenPublication) {
+                        artifact(reobfArtifact) {
+                            classifier = null
+                        }
+                    }
+                }
+            }
+            """.trimIndent(),
+        )
         assertTrue("archiveAppendix = MC_VERSION" in archBuild, archBuild)
+        assertTrue("archiveClassifier = 'dev'" in archBuild, archBuild)
+        assertTrue("classifier = null" in archBuild, archBuild)
+        assertFalse("archiveClassifier = null" in archBuild, archBuild)
 
         val okProj = tempDir.resolve("m10-plopper-ok")
         val okDir = okProj.resolve("src/main/java/com/example/m10plop")
@@ -3995,5 +4028,43 @@ class Forge1182ToForge1165Test {
         )
         val negRes = pass.analyze(negProj)
         assertTrue(negRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "saveWithoutMetadata" in it }, negRes.errors.toString())
+    }
+
+    @Test
+    fun `Mixin config downgrades minVersion 0_8_5 to 0_8_4 and ItemStack hurtAndBreak infers Consumer lambda parameter type`() {
+        val pair = makeSdkPair()
+        val gradlePass = Forge1182ToForge1165GradleBuildPass(Forge1182BackportSdkContext(pair))
+        val mixinOut = gradlePass.rewriteMixinConfig("""{"required":true,"minVersion":"0.8.5","compatibilityLevel":"JAVA_17"}""")
+        assertTrue(""""minVersion":"0.8.4"""" in mixinOut, mixinOut)
+        assertTrue(""""compatibilityLevel":"JAVA_8"""" in mixinOut, mixinOut)
+        // Older 0.8 minVersion is preserved untouched
+        val mixinOld = gradlePass.rewriteMixinConfig("""{"minVersion":"0.8","compatibilityLevel":"JAVA_8"}""")
+        assertEquals("""{"minVersion":"0.8","compatibilityLevel":"JAVA_8"}""", mixinOld)
+
+        val proj = tempDir.resolve("m11-hurt-lambda")
+        val dir = proj.resolve("src/main/java/com/example/m11hurt")
+        Files.createDirectories(dir)
+        val file = dir.resolve("CompassItem.java")
+        Files.writeString(
+            file,
+            """
+            package com.example.m11hurt;
+
+            import net.minecraft.world.InteractionHand;
+            import net.minecraft.world.entity.player.Player;
+            import net.minecraft.world.item.ItemStack;
+
+            public class CompassItem {
+                public void use(ItemStack stack, Player player, InteractionHand hand) {
+                    stack.hurtAndBreak(1, player, (p) -> p.broadcastBreakEvent(hand));
+                }
+            }
+            """.trimIndent(),
+        )
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val res = pass.apply(proj)
+        assertTrue(res.errors.isEmpty(), "Unexpected errors: ${res.errors}")
+        val out = Files.readString(file)
+        assertTrue("stack.damageItem(1, player, (p) -> p.sendBreakAnimation(hand));" in out, out)
     }
 }

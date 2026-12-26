@@ -1284,6 +1284,15 @@ internal class Forge1182ToForge1165TypedApiPass(
             if (paramIndex == 1) return "com.mojang.blaze3d.vertex.PoseStack"
         }
 
+        // 0c. ItemStack#hurtAndBreak(int amount, T entity, Consumer<T> onBroken) -> lambda param 0 inherits arg 1's LivingEntity subtype
+        if (paramIndex == 0 && callName == "hurtAndBreak" && parentCall.arguments.size == 3 && parentCall.arguments[2] === lambda) {
+            val stackOwner = resolveOwnerType(callScope, simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, enclosingTypeAncestors)
+            if (stackOwner == "net.minecraft.world.item.ItemStack") {
+                resolveOwnerType(parentCall.arguments[1], simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, enclosingTypeAncestors)?.let { return it }
+                return "net.minecraft.world.entity.LivingEntity"
+            }
+        }
+
         // 1. Predicate<T>.and(t -> ...) / or(t -> ...) on an SDK field
         if (callName in setOf("and", "or") && callScope is FieldAccessExpr) {
             val fieldOwner = resolveOwnerType(callScope.scope, simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, enclosingTypeAncestors) ?: return null

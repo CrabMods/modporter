@@ -283,18 +283,63 @@ internal class Forge1182ToForge1165GradleBuildPass(
     }
 
     internal fun rewriteGradle8ArchiveProps(source: String): String {
-        var text = source
-        // Gradle 8 Jar/AbstractArchiveTask property renames (removed in Gradle 8); match string literals or property identifiers
-        text = text.replace(Regex("""(?m)^([ \t]*)classifier(?:[ \t]*=[ \t]*|[ \t]+|[ \t]*\([ \t]*)(['"][^'"]*['"]|[A-Za-z_][A-Za-z0-9_.]*)[ \t]*\)?""")) {
-            "${it.groupValues[1]}archiveClassifier = ${it.groupValues[2]}"
+        val nl = if ("\r\n" in source) "\r\n" else "\n"
+        val hadTrailingNl = source.endsWith("\n")
+        val lines = source.split(Regex("""\r?\n""")).let { if (hadTrailingNl && it.lastOrNull() == "") it.dropLast(1) else it }
+        val classifierRe = Regex("""^([ \t]*)classifier(?:[ \t]*=[ \t]*|[ \t]+|[ \t]*\([ \t]*)(['"][^'"]*['"]|[A-Za-z_][A-Za-z0-9_.]*)[ \t]*\)?""")
+        val appendixRe = Regex("""^([ \t]*)appendix(?:[ \t]*=[ \t]*|[ \t]+|[ \t]*\([ \t]*)(['"][^'"]*['"]|[A-Za-z_][A-Za-z0-9_.]*)[ \t]*\)?""")
+        val baseNameRe = Regex("""^([ \t]*)baseName(?:[ \t]*=[ \t]*|[ \t]+|[ \t]*\([ \t]*)(['"][^'"]*['"]|[A-Za-z_][A-Za-z0-9_.]*)[ \t]*\)?""")
+        val skipBlockStartRe = Regex("""\b(?:publishing|artifact)\b[^{]*\{""")
+
+        var braceDepth = 0
+        val skipStartDepths = ArrayDeque<Int>()
+        val out = ArrayList<String>(lines.size)
+
+        for (rawLine in lines) {
+            val depthBefore = braceDepth
+            val opensSkipBlock = skipBlockStartRe.containsMatchIn(rawLine)
+            if (opensSkipBlock) {
+                skipStartDepths.addLast(depthBefore)
+            }
+
+            var line = rawLine
+            if (skipStartDepths.isEmpty()) {
+                // Gradle 8 Jar/AbstractArchiveTask property renames (MavenArtifact#classifier inside publishing/artifact blocks is preserved)
+                line = classifierRe.replace(line) { "${it.groupValues[1]}archiveClassifier = ${it.groupValues[2]}" }
+                line = appendixRe.replace(line) { "${it.groupValues[1]}archiveAppendix = ${it.groupValues[2]}" }
+                line = baseNameRe.replace(line) { "${it.groupValues[1]}archiveBaseName = ${it.groupValues[2]}" }
+            }
+            out += line
+
+            // Track brace balance outside string literals and line comments
+            var inSingle = false
+            var inDouble = false
+            var i = 0
+            while (i < rawLine.length) {
+                val c = rawLine[i]
+                if (!inSingle && !inDouble && c == '/' && i + 1 < rawLine.length && rawLine[i + 1] == '/') break
+                if (c == '\\' && (inSingle || inDouble)) {
+                    i += 2
+                    continue
+                }
+                when {
+                    c == '\'' && !inDouble -> inSingle = !inSingle
+                    c == '"' && !inSingle -> inDouble = !inDouble
+                    !inSingle && !inDouble && c == '{' -> braceDepth++
+                    !inSingle && !inDouble && c == '}' -> {
+                        if (braceDepth > 0) braceDepth--
+                        while (skipStartDepths.isNotEmpty() && braceDepth <= skipStartDepths.last()) {
+                            skipStartDepths.removeLast()
+                        }
+                    }
+                }
+                i++
+            }
+            if (opensSkipBlock && braceDepth <= depthBefore && skipStartDepths.isNotEmpty() && skipStartDepths.last() == depthBefore) {
+                skipStartDepths.removeLast()
+            }
         }
-        text = text.replace(Regex("""(?m)^([ \t]*)appendix(?:[ \t]*=[ \t]*|[ \t]+|[ \t]*\([ \t]*)(['"][^'"]*['"]|[A-Za-z_][A-Za-z0-9_.]*)[ \t]*\)?""")) {
-            "${it.groupValues[1]}archiveAppendix = ${it.groupValues[2]}"
-        }
-        text = text.replace(Regex("""(?m)^([ \t]*)baseName(?:[ \t]*=[ \t]*|[ \t]+|[ \t]*\([ \t]*)(['"][^'"]*['"]|[A-Za-z_][A-Za-z0-9_.]*)[ \t]*\)?""")) {
-            "${it.groupValues[1]}archiveBaseName = ${it.groupValues[2]}"
-        }
-        return text
+        return out.joinToString(nl) + if (hadTrailingNl) nl else ""
     }
 
     internal fun rewriteSettingsGradle(source: String): String {
@@ -406,8 +451,13 @@ internal class Forge1182ToForge1165GradleBuildPass(
     }
 
     internal fun rewriteMixinConfig(source: String): String {
-        return source.replace(
+        var text = source.replace(
             Regex("""("compatibilityLevel"\s*:\s*")JAVA_1[1-9](")"""),
         ) { "${it.groupValues[1]}JAVA_8${it.groupValues[2]}" }
+        // Forge 1.16.5 (36.2.42) ships Mixin 0.8.4; 1.18.2 configs declaring minVersion 0.8.5 fail to load on 1.16.5.
+        text = text.replace(
+            Regex("""("minVersion"\s*:\s*")0\.8\.5(")"""),
+        ) { "${it.groupValues[1]}0.8.4${it.groupValues[2]}" }
+        return text
     }
 }
