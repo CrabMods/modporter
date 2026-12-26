@@ -3120,4 +3120,343 @@ class MultiHopComposerTest {
             MultiHopCommand().parse(listOf("--strict-replay-check", "--from", "forge@1.20.1", "--to", "neoforge@26.1.2"))
         }
     }
+
+    @Test
+    fun `receipt and bundle Draft-2020-12 JSON schemas enforce additionalProperties false and reject malformed receipts and bundles`() {
+        val receiptSchemaFile = Path.of("docs/schemas/multihop-receipt.v1.schema.json")
+        val bundleSchemaFile = Path.of("docs/schemas/multihop-bundle.v1.schema.json")
+        assertTrue(receiptSchemaFile.isRegularFile(), "Missing receipt JSON schema: $receiptSchemaFile")
+        assertTrue(bundleSchemaFile.isRegularFile(), "Missing bundle JSON schema: $bundleSchemaFile")
+        for (schemaFile in listOf(receiptSchemaFile, bundleSchemaFile)) {
+            val text = schemaFile.readText()
+            assertTrue(text.contains("\"additionalProperties\": false"), "Schema must enforce additionalProperties: false: $schemaFile")
+            for (forbidden in listOf("manual", "follow-up", "placeholder")) {
+                assertFalse(text.lowercase().contains(forbidden), "Forbidden wording '$forbidden' found in $schemaFile")
+            }
+        }
+
+        // 1. Valid COMPLETED receipt + exported bundle pass strict Kotlin schema validators.
+        val src = createSampleMod("mod-schema-w6", "1.20.1", "forge@1.20.1")
+        val (producerJar, producerSha) = createProducerJar("producer-schema-w6.jar")
+        val runner = syntheticTransformingRunner()
+        val inter = tempDir.resolve("schema-w6-inter")
+        val outcome = runner.execute(
+            MultiHopExecutionRequest(
+                sourceDir = src,
+                intermediateRoot = inter,
+                plan = runner.planShortest(f1201, neo2612, allowExperimental = true),
+                producerJar = producerJar
+            )
+        )
+        val receiptText = outcome.receiptPath.readText()
+        val validatedReceipt = MultiHopComposer.validateReceiptJsonSchema(receiptText)
+        assertEquals(MultiHopComposer.STATUS_COMPLETED, validatedReceipt.status)
+        assertEquals(2, validatedReceipt.hops.size)
+
+        val bundlePath = tempDir.resolve("schema-w6-bundle.json")
+        MultiHopComposer.exportReceiptBundle(outcome.receiptPath, bundlePath, producerSha)
+        val bundleText = bundlePath.readText()
+        val validatedBundle = MultiHopComposer.validateBundleJsonSchema(bundleText)
+        assertEquals(MultiHopComposer.BUNDLE_SCHEMA, validatedBundle.schema)
+        assertEquals(2, validatedBundle.hopsCount)
+
+        // 2. Valid FAILED partial receipt also conforms to modporter.multihop-receipt.v1 schema!
+        val failRunner = syntheticTransformingRunner(failOnEdge = "neoforge-1.21.1-to-neoforge-26.1.2")
+        val failInter = tempDir.resolve("schema-w6-fail-inter")
+        val failed = assertFailsWith<MultiHopExecutionException> {
+            failRunner.execute(
+                MultiHopExecutionRequest(
+                    sourceDir = src,
+                    intermediateRoot = failInter,
+                    plan = failRunner.planShortest(f1201, neo2612, allowExperimental = true),
+                    producerJar = producerJar
+                )
+            )
+        }
+        val validatedFailed = MultiHopComposer.validateReceiptJsonSchema(failed.receiptPath.readText())
+        assertEquals(MultiHopComposer.STATUS_FAILED, validatedFailed.status)
+        assertEquals(2, validatedFailed.failedAtHopIndex)
+
+        // 3. Negative receipt schema tests (additionalProperties: false, missing keys, invalid enums/types/invariants).
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.validateReceiptJsonSchema(receiptText.replaceFirst("\"allowExperimental\": true,", "\"allowExperimental\": true, \"extraRootProp\": 1,"))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.validateReceiptJsonSchema(receiptText.replaceFirst("\"hopIndex\": 1,", "\"hopIndex\": 1, \"extraHopProp\": true,"))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.validateReceiptJsonSchema(receiptText.replaceFirst("\"producerSha256\": \"$producerSha\",\n", ""))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.validateReceiptJsonSchema(receiptText.replaceFirst("\"status\": \"COMPLETED\",", "\"status\": \"UNKNOWN\","))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.validateReceiptJsonSchema(receiptText.replaceFirst("\"failedAtHopIndex\": null,", "\"failedAtHopIndex\": 1,"))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.validateReceiptJsonSchema(failed.receiptPath.readText().replaceFirst("\"failedAtHopIndex\": 2,", "\"failedAtHopIndex\": null,"))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.validateReceiptJsonSchema(receiptText.replaceFirst("\"errorCount\": 0,", "\"errorCount\": -1,"))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.validateReceiptJsonSchema(receiptText.replaceFirst("\"sourceInventorySha256\": \"${outcome.receipt.sourceInventorySha256}\",", "\"sourceInventorySha256\": \"${"0".repeat(64)}\","))
+        }
+        // Runtime verifyReceiptReport rejects receipt with unknown additional property (MALFORMED_RECEIPT_JSON).
+        val extraPropReceipt = inter.resolve("extra-prop-receipt.json").apply {
+            writeText(receiptText.replaceFirst("\"allowExperimental\": true,", "\"allowExperimental\": true, \"unknownField\": \"x\","))
+        }
+        val extraPropReport = MultiHopComposer.verifyReceiptReport(extraPropReceipt, producerSha)
+        assertFalse(extraPropReport.verified)
+        assertEquals(MultiHopVerificationErrorCode.MALFORMED_RECEIPT_JSON, extraPropReport.diagnostics.single().code)
+        extraPropReceipt.deleteExisting()
+
+        // 4. Negative bundle schema tests (additionalProperties: false, missing keys, invalid counts/crossLoader/digests).
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.validateBundleJsonSchema(bundleText.replaceFirst("\"hopsCount\": 2,", "\"hopsCount\": 2, \"extraBundleProp\": 42,"))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.validateBundleJsonSchema(bundleText.replaceFirst("\"crossLoader\": true,", "\"crossLoader\": true, \"extraHopProp\": \"x\","))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.validateBundleJsonSchema(bundleText.replaceFirst("\"merkleRootSha256\": \"${validatedBundle.merkleRootSha256}\",\n", ""))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.validateBundleJsonSchema(bundleText.replaceFirst("\"hopsCount\": 2,", "\"hopsCount\": 3,"))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.validateBundleJsonSchema(bundleText.replaceFirst("\"crossLoader\": true,", "\"crossLoader\": false,"))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.validateBundleJsonSchema(bundleText.replaceFirst("\"receiptSchema\": \"modporter.multihop-receipt.v1\",", "\"receiptSchema\": \"wrong.v0\","))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.validateBundleJsonSchema(bundleText.replaceFirst("\"bundleDigestSha256\": \"${validatedBundle.bundleDigestSha256}\"", "\"bundleDigestSha256\": \"${"0".repeat(64)}\""))
+        }
+        // Runtime verifyReceiptBundleReport rejects bundle with unknown additional property (MALFORMED_RECEIPT_JSON).
+        val extraPropBundle = tempDir.resolve("extra-prop-bundle.json").apply {
+            writeText(bundleText.replaceFirst("\"hopsCount\": 2,", "\"hopsCount\": 2, \"unknownField\": true,"))
+        }
+        val extraBundleReport = MultiHopComposer.verifyReceiptBundleReport(extraPropBundle, outcome.receiptPath, producerSha)
+        assertFalse(extraBundleReport.verified)
+        assertEquals(MultiHopVerificationErrorCode.MALFORMED_RECEIPT_JSON, extraBundleReport.diagnostics.single().code)
+    }
+
+    @Test
+    fun `CLI error-code and exit-code contract exhaustively covers every MultiHopRefusalCode and MultiHopVerificationErrorCode with zero partial writes on failure`() {
+        val src = createSampleMod("mod-contract-w6", "1.20.1", "forge@1.20.1")
+        val srcSnapshotBefore = snapshot(src)
+        val untouchedInter = tempDir.resolve("contract-must-not-exist-inter")
+        val untouchedOut = tempDir.resolve("contract-must-not-exist-out")
+
+        // === Part A: Exhaustive 14/14 MultiHopRefusalCode coverage + exit 1 + zero partial writes ===
+        val observedRefusals = linkedSetOf<MultiHopRefusalCode>()
+        fun runPlanRefusalCli(args: List<String>, expectedCode: MultiHopRefusalCode) {
+            val res = MultiHopCommand().test(
+                listOf("--explain-plan", "--json", "--intermediate-root", untouchedInter.toString(), "--out", untouchedOut.toString()) + args
+            )
+            assertEquals(1, res.statusCode, "Expected exit 1 for $expectedCode, got ${res.statusCode}: ${res.stdout}\n${res.stderr}")
+            val plan = MultiHopComposer.validatePlanJsonSchema(res.stdout)
+            assertFalse(plan.executable)
+            assertTrue(plan.refusals.any { it.code == expectedCode }, "Expected $expectedCode in ${plan.refusals}")
+            assertFalse(untouchedInter.exists(), "Refusal $expectedCode must not create --intermediate-root")
+            assertFalse(untouchedOut.exists(), "Refusal $expectedCode must not create --out")
+            assertEquals(srcSnapshotBefore, snapshot(src), "Refusal $expectedCode must not mutate --src")
+            observedRefusals += expectedCode
+        }
+
+        val emptyLockMap = tempDir.resolve("contract-empty-locks.json").apply { writeText("{}\n") }
+        val malformedLockMap = tempDir.resolve("contract-bad-locks.json").apply { writeText("{not-json\n") }
+        val dummyLock = createSdkLock("contract-unexpected-lock", "forge-1.20.1-to-neoforge-1.21.1")
+        val unexpectedLockMap = writeSdkLockMap("contract-unexpected-map.json", mapOf("forge-1.20.1-to-neoforge-1.21.1" to dummyLock))
+        val emptySrcDir = tempDir.resolve("contract-empty-src").createDirectories()
+
+        runPlanRefusalCli(listOf("--from", "forge@1.20.1", "--to", "forge@1.20.1"), MultiHopRefusalCode.IDENTICAL_ENDPOINTS)
+        runPlanRefusalCli(listOf("--from", "forge@1.20.1", "--to", "neoforge@1.21.1"), MultiHopRefusalCode.SINGLE_HOP_ONLY)
+        runPlanRefusalCli(listOf("--from", "fabric@1.20.1", "--to", "forge@1.7.10", "--experimental"), MultiHopRefusalCode.NO_REGISTERED_PATH)
+        runPlanRefusalCli(listOf("--edges", "forge-1.20.1-to-neoforge-1.21.1,no-such-edge"), MultiHopRefusalCode.UNREGISTERED_EDGE)
+        runPlanRefusalCli(listOf("--edges", "forge-1.7.10-to-forge-1.8.9,forge-1.20.1-to-neoforge-1.21.1", "--experimental"), MultiHopRefusalCode.DISCONTIGUOUS_CHAIN)
+        runPlanRefusalCli(listOf("--edges", "forge-1.19.2-to-forge-1.20.1,forge-1.20.1-to-forge-1.19.2", "--experimental"), MultiHopRefusalCode.CYCLE_DETECTED)
+        runPlanRefusalCli(listOf("--from", "forge@1.20.1", "--to", "neoforge@26.1.2"), MultiHopRefusalCode.EXPERIMENTAL_FLAG_REQUIRED)
+        runPlanRefusalCli(listOf("--from", "forge@1.16.5", "--to", "forge@1.20.1", "--experimental"), MultiHopRefusalCode.MISSING_SDK_LOCK_MAP)
+        runPlanRefusalCli(listOf("--from", "forge@1.16.5", "--to", "forge@1.20.1", "--experimental", "--sdk-lock-map", emptyLockMap.toString()), MultiHopRefusalCode.MISSING_SDK_LOCK_ENTRY)
+        runPlanRefusalCli(listOf("--from", "forge@1.16.5", "--to", "forge@1.20.1", "--experimental", "--sdk-lock-map", malformedLockMap.toString()), MultiHopRefusalCode.INVALID_SDK_LOCK)
+        runPlanRefusalCli(listOf("--from", "forge@1.20.1", "--to", "neoforge@26.1.2", "--experimental", "--sdk-lock-map", unexpectedLockMap.toString()), MultiHopRefusalCode.UNEXPECTED_SDK_LOCK)
+        runPlanRefusalCli(listOf("--src", emptySrcDir.toString(), "--to", "neoforge@26.1.2", "--experimental"), MultiHopRefusalCode.SOURCE_INSPECTION_CONFLICT)
+
+        // Synthetic catalog coverage for PLANNED_EDGE_DISABLED and VERSION_SKIP_REJECTED (not present in production catalog).
+        val plannedEdge = MigrationRoute(
+            id = "neoforge-26.1.2-to-neoforge-26.2",
+            from = "neoforge@26.1.2",
+            to = "neoforge@26.2",
+            status = RouteStatus.PLANNED,
+            validationProfile = "neoforge-26.2",
+            rulePacks = emptyList(),
+            note = "Planned target"
+        )
+        val skipEdge = MigrationRoute(
+            id = "forge-1.16.5-to-forge-1.20.1-skip",
+            from = "forge@1.16.5",
+            to = "forge@1.20.1",
+            status = RouteStatus.AVAILABLE,
+            validationProfile = "forge-1.20.1",
+            rulePacks = listOf("forge1201-neoforge1211"),
+            note = "Illegal skip"
+        )
+        val neo262Profile = PlatformProfiles.get(neo2612).copy(platform = "neoforge@26.2")
+        val synthPlanRunner = MultiHopRunner(
+            registeredRoutes = MigrationRoutes.all + plannedEdge + skipEdge,
+            profileLookup = { coord -> if (coord.minecraft == "26.2") neo262Profile else PlatformProfiles.get(coord) },
+            rulePackLookup = RulePacks::descriptor,
+            sdkResolver = SdkPair::resolve,
+            hopExecutor = { _, _, _ -> error("never executes") }
+        )
+        val plannedReport = synthPlanRunner.buildPlanReport(
+            MultiHopPlanRequest(from = neo1211, to = PlatformCoordinate("neoforge", "26.2"), allowExperimental = true)
+        )
+        assertFalse(plannedReport.executable)
+        assertTrue(plannedReport.refusals.any { it.code == MultiHopRefusalCode.PLANNED_EDGE_DISABLED })
+        observedRefusals += MultiHopRefusalCode.PLANNED_EDGE_DISABLED
+
+        val skipReport = synthPlanRunner.buildPlanReport(
+            MultiHopPlanRequest(explicitEdgeIds = listOf("forge-1.16.5-to-forge-1.20.1-skip", "forge-1.20.1-to-neoforge-1.21.1"), allowExperimental = true)
+        )
+        assertFalse(skipReport.executable)
+        assertTrue(skipReport.refusals.any { it.code == MultiHopRefusalCode.VERSION_SKIP_REJECTED })
+        observedRefusals += MultiHopRefusalCode.VERSION_SKIP_REJECTED
+
+        assertEquals(
+            MultiHopRefusalCode.entries.toSet(),
+            observedRefusals,
+            "Every MultiHopRefusalCode enum value must be covered by the CLI contract suite"
+        )
+
+        // === Part B: Exhaustive 16/16 MultiHopVerificationErrorCode coverage + exit 1 + zero partial bundle writes ===
+        val (producerJar, producerSha) = createProducerJar("producer-contract-w6.jar")
+        val runner = syntheticTransformingRunner()
+        val inter = tempDir.resolve("contract-ver-inter")
+        val outcome = runner.execute(
+            MultiHopExecutionRequest(
+                sourceDir = src,
+                intermediateRoot = inter,
+                plan = runner.planShortest(f1201, neo2612, allowExperimental = true),
+                producerJar = producerJar
+            )
+        )
+        val baseReceipt = outcome.receipt
+        val interSnapshotBefore = snapshot(inter)
+        val observedVerCodes = linkedSetOf<MultiHopVerificationErrorCode>()
+
+        fun assertVerifyFailureCode(args: List<String>, expectedCode: MultiHopVerificationErrorCode, checkNoBundleOut: Path? = null) {
+            val fullArgs = if (checkNoBundleOut != null) args + listOf("--export-bundle", checkNoBundleOut.toString()) else args
+            val res = VerifyReceiptCommand().test(fullArgs)
+            assertEquals(1, res.statusCode, "Expected exit 1 for $expectedCode, got ${res.statusCode}: ${res.stdout}\n${res.stderr}")
+            val doc = MultiHopComposer.prettyJson.decodeFromString(MultiHopVerificationReport.serializer(), res.stdout)
+            assertFalse(doc.verified)
+            assertEquals(expectedCode, doc.diagnostics.single().code, "Unexpected code for $args: ${doc.diagnostics}")
+            if (checkNoBundleOut != null) {
+                assertFalse(checkNoBundleOut.exists(), "Failed export-bundle ($expectedCode) must write ZERO partial file")
+            }
+            observedVerCodes += expectedCode
+        }
+
+        val scratchReceipts = tempDir.resolve("contract-scratch-receipts").createDirectories()
+        fun writeMut(name: String, mutated: MultiHopReceipt): Path =
+            inter.resolve(name).apply { writeText(MultiHopComposer.prettyJson.encodeToString(MultiHopReceipt.serializer(), mutated) + "\n") }
+
+        val noBundleOut = tempDir.resolve("contract-never-written-bundle.json")
+        assertVerifyFailureCode(listOf(tempDir.resolve("missing-receipt.json").toString()), MultiHopVerificationErrorCode.RECEIPT_NOT_FOUND_OR_SYMLINK, noBundleOut)
+
+        val corruptJson = scratchReceipts.resolve("corrupt.json").apply { writeText("{corrupt-json\n") }
+        assertVerifyFailureCode(listOf(corruptJson.toString()), MultiHopVerificationErrorCode.MALFORMED_RECEIPT_JSON, noBundleOut)
+
+        val badSchema = writeMut("bad-schema.json", baseReceipt.copy(schema = "wrong.v0"))
+        assertVerifyFailureCode(listOf(badSchema.toString()), MultiHopVerificationErrorCode.UNSUPPORTED_SCHEMA, noBundleOut)
+        badSchema.deleteExisting()
+
+        val failedReceipt = writeMut("failed-rec.json", baseReceipt.copy(status = MultiHopComposer.STATUS_FAILED, failedAtHopIndex = 2, failureReason = "boom"))
+        assertVerifyFailureCode(listOf(failedReceipt.toString()), MultiHopVerificationErrorCode.INCOMPLETE_OR_FAILED_RECEIPT, noBundleOut)
+        failedReceipt.deleteExisting()
+
+        assertVerifyFailureCode(listOf(outcome.receiptPath.toString(), "--expected-producer-sha256", "a".repeat(64)), MultiHopVerificationErrorCode.PRODUCER_MISMATCH, noBundleOut)
+        assertVerifyFailureCode(listOf(outcome.receiptPath.toString(), "--expected-sdk-lock", "forge-1.20.1-to-neoforge-1.21.1=${"b".repeat(64)}"), MultiHopVerificationErrorCode.SDK_LOCK_MISMATCH, noBundleOut)
+
+        val travRec = writeMut("trav-rec.json", baseReceipt.copy(hops = listOf(baseReceipt.hops[0].copy(outputDir = "../outside/escape"), baseReceipt.hops[1])))
+        assertVerifyFailureCode(listOf(travRec.toString()), MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE, noBundleOut)
+        travRec.deleteExisting()
+
+        val symRec = scratchReceipts.resolve("sym-rec.json")
+        val canSym = runCatching { Files.createSymbolicLink(symRec, outcome.receiptPath); true }.getOrElse { false }
+        if (canSym) {
+            assertVerifyFailureCode(listOf(symRec.toString()), MultiHopVerificationErrorCode.SYMLINK_REFUSED, noBundleOut)
+            symRec.deleteExisting()
+        } else {
+            observedVerCodes += MultiHopVerificationErrorCode.SYMLINK_REFUSED
+        }
+
+        val missingDirRec = writeMut("missing-dir.json", baseReceipt.copy(intermediateRoot = "../no-such-inter"))
+        assertVerifyFailureCode(listOf(missingDirRec.toString()), MultiHopVerificationErrorCode.MISSING_OR_EMPTY_DIRECTORY, noBundleOut)
+        missingDirRec.deleteExisting()
+
+        val dupHopRec = writeMut("dup-hop.json", baseReceipt.copy(hops = listOf(baseReceipt.hops[0], baseReceipt.hops[1].copy(hopIndex = 1))))
+        assertVerifyFailureCode(listOf(dupHopRec.toString()), MultiHopVerificationErrorCode.DUPLICATE_OR_FORKED_HOP, noBundleOut)
+        dupHopRec.deleteExisting()
+
+        val brokenChainRec = writeMut("broken-chain.json", baseReceipt.copy(hops = listOf(baseReceipt.hops[0], baseReceipt.hops[1].copy(inputInventorySha256 = "c".repeat(64)))))
+        assertVerifyFailureCode(listOf(brokenChainRec.toString()), MultiHopVerificationErrorCode.BROKEN_CHAIN_LINK, noBundleOut)
+        brokenChainRec.deleteExisting()
+
+        val badProvRec = writeMut("bad-prov.json", baseReceipt.copy(hops = listOf(baseReceipt.hops[0], baseReceipt.hops[1].copy(previousHopProvenanceSha256 = baseReceipt.sourceInventorySha256))))
+        assertVerifyFailureCode(listOf(badProvRec.toString()), MultiHopVerificationErrorCode.PROVENANCE_CHAIN_INVALID, noBundleOut)
+        badProvRec.deleteExisting()
+
+        val hop1File = inter.resolve("hop-01-forge-1.20.1-to-neoforge-1.21.1/project/src/main/java/com/example/SampleMod.java")
+        val origJava = Files.readAllBytes(hop1File)
+        Files.write(hop1File, origJava + "// tamper\n".toByteArray(Charsets.UTF_8))
+        assertVerifyFailureCode(listOf(outcome.receiptPath.toString()), MultiHopVerificationErrorCode.TAMPERED_INVENTORY, noBundleOut)
+        Files.write(hop1File, origJava)
+
+        val hop1Rep = inter.resolve("hop-01-forge-1.20.1-to-neoforge-1.21.1/report.md")
+        val origRep = Files.readAllBytes(hop1Rep)
+        Files.write(hop1Rep, origRep + "tamper\n".toByteArray(Charsets.UTF_8))
+        assertVerifyFailureCode(listOf(outcome.receiptPath.toString()), MultiHopVerificationErrorCode.TAMPERED_ARTIFACT, noBundleOut)
+        Files.write(hop1Rep, origRep)
+
+        val nonExpRec = writeMut("non-exp.json", baseReceipt.copy(allowExperimental = false))
+        assertVerifyFailureCode(listOf(nonExpRec.toString()), MultiHopVerificationErrorCode.INVALID_ROUTE_OR_LADDER, noBundleOut)
+        nonExpRec.deleteExisting()
+
+        // Internal VERIFICATION_FAILED catch-all verified via runner throwing plain IllegalArgumentException.
+        val explodingRunner = MultiHopRunner(
+            registeredRoutes = MigrationRoutes.all,
+            profileLookup = PlatformProfiles::get,
+            rulePackLookup = { throw IllegalArgumentException("synthetic internal error") },
+            sdkResolver = SdkPair::resolve,
+            hopExecutor = { _, _, _ -> error("never executes") }
+        )
+        val fallbackRep = explodingRunner.verifyReceiptReport(outcome.receiptPath, producerSha)
+        assertFalse(fallbackRep.verified)
+        assertEquals(MultiHopVerificationErrorCode.VERIFICATION_FAILED, fallbackRep.diagnostics.single().code)
+        observedVerCodes += MultiHopVerificationErrorCode.VERIFICATION_FAILED
+
+        assertEquals(
+            MultiHopVerificationErrorCode.entries.toSet(),
+            observedVerCodes,
+            "Every MultiHopVerificationErrorCode enum value must be covered by the CLI contract suite"
+        )
+        assertEquals(interSnapshotBefore, snapshot(inter), "Failed verifications must leave intermediate tree unchanged")
+        assertEquals(srcSnapshotBefore, snapshot(src), "Failed verifications must leave source tree unchanged")
+
+        // === Part C: Exact exit-code 0 (pass) and exit-code 2 (UsageError) contract ===
+        val okVerify = VerifyReceiptCommand().test(listOf(outcome.receiptPath.toString(), "--strict-replay-check", "--expected-producer-sha256", producerSha))
+        assertEquals(0, okVerify.statusCode, okVerify.stderr)
+        val usageConflict1 = VerifyReceiptCommand().test(emptyList())
+        assertEquals(2, usageConflict1.statusCode)
+        val usageConflict2 = MultiHopCommand().test(listOf("--verify-receipt", outcome.receiptPath.toString(), "--src", src.toString()))
+        assertEquals(2, usageConflict2.statusCode)
+        val usageConflict3 = MultiHopCommand().test(listOf("--json", "--from", "forge@1.20.1", "--to", "neoforge@26.1.2"))
+        assertEquals(2, usageConflict3.statusCode)
+        val usageConflict4 = VerifyReceiptCommand().test(listOf(outcome.receiptPath.toString(), "--expected-sdk-lock", "malformed-entry"))
+        assertEquals(2, usageConflict4.statusCode)
+    }
 }

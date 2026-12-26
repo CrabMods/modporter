@@ -1,0 +1,238 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://modporter.dev/schemas/multihop-receipt.v1.schema.json",
+  "title": "ModPorter Multi-Hop Composition Receipt (modporter.multihop-receipt.v1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "status",
+    "from",
+    "to",
+    "allowExperimental",
+    "plannedEdges",
+    "sourceDir",
+    "sourceInventorySha256",
+    "intermediateRoot",
+    "finalOutputDir",
+    "finalOutputInventorySha256",
+    "producerVersion",
+    "producerSha256",
+    "producerJarPath",
+    "failedAtHopIndex",
+    "failureReason",
+    "hops"
+  ],
+  "properties": {
+    "schema": {
+      "const": "modporter.multihop-receipt.v1"
+    },
+    "status": {
+      "type": "string",
+      "enum": ["COMPLETED", "FAILED"]
+    },
+    "from": {
+      "type": "string",
+      "pattern": "^(forge|neoforge|fabric)@[0-9][A-Za-z0-9.+_-]*$"
+    },
+    "to": {
+      "type": "string",
+      "pattern": "^(forge|neoforge|fabric)@[0-9][A-Za-z0-9.+_-]*$"
+    },
+    "allowExperimental": {
+      "type": "boolean"
+    },
+    "plannedEdges": {
+      "type": "array",
+      "minItems": 2,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "sourceDir": {
+      "type": "string",
+      "minLength": 1
+    },
+    "sourceInventorySha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "intermediateRoot": {
+      "type": "string",
+      "minLength": 1
+    },
+    "finalOutputDir": {
+      "type": ["string", "null"],
+      "minLength": 1
+    },
+    "finalOutputInventorySha256": {
+      "$ref": "#/$defs/nullableSha256"
+    },
+    "producerVersion": {
+      "type": "string",
+      "minLength": 1
+    },
+    "producerSha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "producerJarPath": {
+      "type": ["string", "null"],
+      "minLength": 1
+    },
+    "failedAtHopIndex": {
+      "type": ["integer", "null"],
+      "minimum": 1
+    },
+    "failureReason": {
+      "type": ["string", "null"],
+      "minLength": 1
+    },
+    "hops": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/hopRecord"
+      }
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "nullableSha256": {
+      "type": ["string", "null"],
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "hopRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hopIndex",
+        "edgeId",
+        "from",
+        "to",
+        "routeStatus",
+        "validationProfile",
+        "rulePackRevisions",
+        "producerSha256",
+        "sdkLockPath",
+        "sdkLockSha256",
+        "inputDir",
+        "outputDir",
+        "inputInventorySha256",
+        "outputInventorySha256",
+        "previousHopProvenanceSha256",
+        "hopProvenanceSha256",
+        "reportPath",
+        "reportSha256",
+        "ruleReportPath",
+        "ruleReportSha256",
+        "errorCount",
+        "refusalCount",
+        "skippedCount",
+        "changeCount",
+        "status"
+      ],
+      "properties": {
+        "hopIndex": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "edgeId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "from": {
+          "type": "string",
+          "pattern": "^(forge|neoforge|fabric)@[0-9][A-Za-z0-9.+_-]*$"
+        },
+        "to": {
+          "type": "string",
+          "pattern": "^(forge|neoforge|fabric)@[0-9][A-Za-z0-9.+_-]*$"
+        },
+        "routeStatus": {
+          "type": "string",
+          "enum": ["AVAILABLE", "EXPERIMENTAL", "PLANNED"]
+        },
+        "validationProfile": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rulePackRevisions": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "producerSha256": {
+          "$ref": "#/$defs/nullableSha256"
+        },
+        "sdkLockPath": {
+          "type": ["string", "null"],
+          "minLength": 1
+        },
+        "sdkLockSha256": {
+          "$ref": "#/$defs/nullableSha256"
+        },
+        "inputDir": {
+          "type": "string",
+          "minLength": 1
+        },
+        "outputDir": {
+          "type": "string",
+          "minLength": 1
+        },
+        "inputInventorySha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "outputInventorySha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "previousHopProvenanceSha256": {
+          "$ref": "#/$defs/nullableSha256"
+        },
+        "hopProvenanceSha256": {
+          "$ref": "#/$defs/nullableSha256"
+        },
+        "reportPath": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reportSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "ruleReportPath": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ruleReportSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "errorCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "refusalCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skippedCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "changeCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PASSED", "FAILED"]
+        }
+      }
+    }
+  }
+}

@@ -1204,6 +1204,161 @@ class MultiHopReceiptVerifierTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Invalid refusal code"):
             vmr.validate_explain_plan_json(bad_code)
 
+    def test_receipt_and_bundle_json_schemas_enforce_additional_properties_false_and_negative_cases(self):
+        for schema_path, def_name in (
+            (vmr.RECEIPT_SCHEMA_PATH, "hopRecord"),
+            (vmr.BUNDLE_SCHEMA_PATH, "bundleHopEntry"),
+        ):
+            text = schema_path.read_text(encoding="utf-8")
+            doc = json.loads(text)
+            self.assertEqual(doc["$schema"], "https://json-schema.org/draft/2020-12/schema")
+            self.assertIs(doc["additionalProperties"], False)
+            self.assertIs(doc["$defs"][def_name]["additionalProperties"], False)
+            for forbidden in ("manual", "follow-up", "placeholder"):
+                self.assertNotIn(forbidden, text.lower())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            r2_path, r2_doc, _, inter2, prod2 = _build_valid_chain(
+                base / "two",
+                ["forge-1.20.1-to-neoforge-1.21.1", "neoforge-1.21.1-to-neoforge-26.1.2"],
+                allow_experimental=True,
+            )
+            bundle_path = base / "bundles" / "b2.json"
+            bundle_doc = vmr.export_multihop_bundle(r2_path, bundle_path, expected_producer_sha256=prod2)
+
+            # Positive receipt (COMPLETED + FAILED) and bundle schema validations + CLI exit 0.
+            self.assertEqual(vmr.validate_receipt_json_schema(r2_doc)["status"], "COMPLETED")
+            self.assertEqual(vmr.validate_bundle_json_schema(bundle_doc)["hopsCount"], 2)
+            self.assertEqual(vmr.main(["--validate-receipt-schema", str(r2_path)]), 0)
+            self.assertEqual(vmr.main(["--validate-bundle-schema", str(bundle_path)]), 0)
+
+            failed_doc = copy.deepcopy(r2_doc)
+            failed_doc["status"] = "FAILED"
+            failed_doc["failedAtHopIndex"] = 2
+            failed_doc["failureReason"] = "Hop 2 failed closed"
+            failed_doc["finalOutputDir"] = None
+            failed_doc["finalOutputInventorySha256"] = None
+            failed_doc["hops"][1]["status"] = "FAILED"
+            failed_doc["hops"][1]["errorCount"] = 1
+            self.assertEqual(vmr.validate_receipt_json_schema(failed_doc)["status"], "FAILED")
+
+            # Negative receipt schema tests (additionalProperties: false, missing keys, invalid enums/invariants).
+            extra_rec = copy.deepcopy(r2_doc)
+            extra_rec["extraRootProp"] = 123
+            with self.assertRaisesRegex(ValueError, "violate schema"):
+                vmr.validate_receipt_json_schema(extra_rec)
+            p_extra_rec = inter2 / "extra-rec.json"
+            p_extra_rec.write_bytes(json.dumps(extra_rec, indent=2).encode("utf-8"))
+            self.assertEqual(vmr.main(["--validate-receipt-schema", str(p_extra_rec)]), 1)
+            with self.assertRaisesRegex(ValueError, "unknown additional properties"):
+                vmr.verify_multihop_receipt(p_extra_rec, expected_producer_sha256=prod2)
+            p_extra_rec.unlink()
+
+            extra_hop = copy.deepcopy(r2_doc)
+            extra_hop["hops"][0]["extraHopProp"] = True
+            with self.assertRaisesRegex(ValueError, "violate schema"):
+                vmr.validate_receipt_json_schema(extra_hop)
+            p_extra_hop = inter2 / "extra-hop.json"
+            p_extra_hop.write_bytes(json.dumps(extra_hop, indent=2).encode("utf-8"))
+            with self.assertRaisesRegex(ValueError, "unknown additional properties"):
+                vmr.verify_multihop_receipt(p_extra_hop, expected_producer_sha256=prod2)
+            p_extra_hop.unlink()
+
+            missing_rec = copy.deepcopy(r2_doc)
+            del missing_rec["producerSha256"]
+            with self.assertRaisesRegex(ValueError, "violate schema"):
+                vmr.validate_receipt_json_schema(missing_rec)
+
+            bad_status = copy.deepcopy(r2_doc)
+            bad_status["status"] = "UNKNOWN"
+            with self.assertRaisesRegex(ValueError, "Invalid receipt status"):
+                vmr.validate_receipt_json_schema(bad_status)
+
+            bad_comp = copy.deepcopy(r2_doc)
+            bad_comp["failedAtHopIndex"] = 1
+            with self.assertRaisesRegex(ValueError, "must not carry failure metadata"):
+                vmr.validate_receipt_json_schema(bad_comp)
+
+            bad_fail = copy.deepcopy(failed_doc)
+            bad_fail["failedAtHopIndex"] = None
+            with self.assertRaisesRegex(ValueError, "FAILED receipt must record"):
+                vmr.validate_receipt_json_schema(bad_fail)
+
+            zero_sha = copy.deepcopy(r2_doc)
+            zero_sha["sourceInventorySha256"] = "0" * 64
+            with self.assertRaisesRegex(ValueError, "Invalid or zero SHA-256"):
+                vmr.validate_receipt_json_schema(zero_sha)
+
+            # Negative bundle schema tests (additionalProperties: false, missing keys, invalid counts/crossLoader).
+            extra_b = copy.deepcopy(bundle_doc)
+            extra_b["extraBundleProp"] = "bad"
+            with self.assertRaisesRegex(ValueError, "violate schema"):
+                vmr.validate_bundle_json_schema(extra_b)
+            p_extra_b = base / "bundles" / "extra-b.json"
+            p_extra_b.write_bytes(json.dumps(extra_b, indent=2).encode("utf-8"))
+            self.assertEqual(vmr.main(["--validate-bundle-schema", str(p_extra_b)]), 1)
+            with self.assertRaisesRegex(ValueError, "unknown additional properties"):
+                vmr.verify_multihop_bundle(p_extra_b, expected_producer_sha256=prod2)
+
+            extra_bh = copy.deepcopy(bundle_doc)
+            extra_bh["hops"][0]["extraHopProp"] = 1
+            with self.assertRaisesRegex(ValueError, "violate schema"):
+                vmr.validate_bundle_json_schema(extra_bh)
+            p_extra_bh = base / "bundles" / "extra-bh.json"
+            p_extra_bh.write_bytes(json.dumps(extra_bh, indent=2).encode("utf-8"))
+            with self.assertRaisesRegex(ValueError, "unknown additional properties"):
+                vmr.verify_multihop_bundle(p_extra_bh, expected_producer_sha256=prod2)
+
+            missing_b = copy.deepcopy(bundle_doc)
+            del missing_b["merkleRootSha256"]
+            with self.assertRaisesRegex(ValueError, "violate schema"):
+                vmr.validate_bundle_json_schema(missing_b)
+
+            bad_cnt = copy.deepcopy(bundle_doc)
+            bad_cnt["hopsCount"] = 3
+            with self.assertRaisesRegex(ValueError, "hopsCount disagrees"):
+                vmr.validate_bundle_json_schema(bad_cnt)
+
+            bad_xl = copy.deepcopy(bundle_doc)
+            bad_xl["hops"][0]["crossLoader"] = False
+            with self.assertRaisesRegex(ValueError, "crossLoader disagrees"):
+                vmr.validate_bundle_json_schema(bad_xl)
+
+    def test_cli_exit_code_contract_and_zero_partial_writes_on_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            r2_path, _, _, inter2, prod2 = _build_valid_chain(
+                base / "two",
+                ["forge-1.20.1-to-neoforge-1.21.1", "neoforge-1.21.1-to-neoforge-26.1.2"],
+                allow_experimental=True,
+            )
+            # Exit 0 on valid strict-replay + bundle export + bundle verify.
+            ok_bundle = base / "bundles" / "ok.json"
+            self.assertEqual(vmr.main([str(r2_path), "--strict-replay-check", "--expected-producer-sha256", prod2]), 0)
+            self.assertEqual(vmr.main([str(r2_path), "--export-bundle", str(ok_bundle), "--expected-producer-sha256", prod2]), 0)
+            self.assertTrue(ok_bundle.is_file())
+            self.assertEqual(vmr.main(["--bundle", str(ok_bundle), "--expected-producer-sha256", prod2]), 0)
+
+            # Exit 1 with ZERO partial bundle written on producer mismatch or tampered inventory.
+            never_written = base / "bundles" / "must-not-exist.json"
+            self.assertEqual(
+                vmr.main([str(r2_path), "--export-bundle", str(never_written), "--expected-producer-sha256", "a" * 64]),
+                1,
+            )
+            self.assertFalse(never_written.exists())
+
+            hop1_java = inter2 / "hop-01-forge-1.20.1-to-neoforge-1.21.1/project/src/main/java/example/ModMain.java"
+            orig_bytes = hop1_java.read_bytes()
+            hop1_java.write_bytes(orig_bytes + b"// tamper\n")
+            self.assertEqual(
+                vmr.main([str(r2_path), "--export-bundle", str(never_written), "--expected-producer-sha256", prod2]),
+                1,
+            )
+            self.assertFalse(never_written.exists())
+            hop1_java.write_bytes(orig_bytes)
+            self.assertEqual(vmr.main([str(r2_path), "--strict-replay-check", "--expected-producer-sha256", prod2]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

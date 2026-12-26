@@ -597,6 +597,33 @@ object MultiHopComposer {
     )
     private val PLAN_TRANSITION_KEYS = setOf("hopIndex", "edgeId", "from", "to", "changed")
     private val PLAN_REFUSAL_KEYS = setOf("code", "message", "edgeId")
+    private val RECEIPT_ROOT_KEYS = setOf(
+        "schema", "status", "from", "to", "allowExperimental", "plannedEdges", "sourceDir",
+        "sourceInventorySha256", "intermediateRoot", "finalOutputDir", "finalOutputInventorySha256",
+        "producerVersion", "producerSha256", "producerJarPath", "failedAtHopIndex",
+        "failureReason", "hops"
+    )
+    private val RECEIPT_HOP_KEYS = setOf(
+        "hopIndex", "edgeId", "from", "to", "routeStatus", "validationProfile",
+        "rulePackRevisions", "producerSha256", "sdkLockPath", "sdkLockSha256", "inputDir",
+        "outputDir", "inputInventorySha256", "outputInventorySha256",
+        "previousHopProvenanceSha256", "hopProvenanceSha256", "reportPath", "reportSha256",
+        "ruleReportPath", "ruleReportSha256", "errorCount", "refusalCount", "skippedCount",
+        "changeCount", "status"
+    )
+    private val BUNDLE_ROOT_KEYS = setOf(
+        "schema", "receiptSchema", "receiptPath", "receiptSha256", "from", "to",
+        "allowExperimental", "plannedEdges", "hopsCount", "producerSha256",
+        "sourceInventorySha256", "finalOutputInventorySha256", "merkleRootSha256",
+        "distinctHopTreeCount", "distinctReportCount", "distinctRuleReportCount", "hops",
+        "bundleDigestSha256"
+    )
+    private val BUNDLE_HOP_KEYS = setOf(
+        "crossLoader", "edgeId", "from", "hopIndex", "hopProvenanceSha256", "inputDir",
+        "inputInventorySha256", "outputDir", "outputInventorySha256",
+        "previousHopProvenanceSha256", "reportPath", "reportSha256", "ruleReportPath",
+        "ruleReportSha256", "sdkLockSha256", "to"
+    )
     private val VALID_LOADERS = setOf("forge", "neoforge", "fabric")
     private val VALID_SDK_STATUSES = setOf(
         SDK_STATUS_NOT_REQUIRED, SDK_STATUS_VERIFIED, SDK_STATUS_MISSING,
@@ -850,6 +877,216 @@ object MultiHopComposer {
         for ((idx, refusal) in report.refusals.withIndex()) {
             require(refusal.message.isNotBlank()) { "Plan refusal[$idx] message must not be blank" }
         }
+    }
+
+    /**
+     * Validates a raw `modporter.multihop-receipt.v1` JSON string against `docs/schemas/multihop-receipt.v1.schema.json`
+     * (exact key sets with `additionalProperties: false`, raw JSON types, enums, and status invariants).
+     */
+    fun validateReceiptJsonSchema(rawJson: String): MultiHopReceipt {
+        val element = try {
+            strictJson.parseToJsonElement(rawJson)
+        } catch (error: Exception) {
+            throw IllegalArgumentException("Malformed multi-hop receipt JSON: ${error.message}", error)
+        }
+        val root = element as? JsonObject
+            ?: throw IllegalArgumentException("Multi-hop receipt JSON root must be an object")
+        require(root.keys == RECEIPT_ROOT_KEYS) {
+            val missing = (RECEIPT_ROOT_KEYS - root.keys).sorted()
+            val extra = (root.keys - RECEIPT_ROOT_KEYS).sorted()
+            "Multi-hop receipt JSON root keys violate modporter.multihop-receipt.v1 schema (missing=$missing, extra=$extra)"
+        }
+        val schemaPrim = root["schema"] as? JsonPrimitive
+        require(schemaPrim != null && schemaPrim.isString && schemaPrim.content == RECEIPT_SCHEMA) {
+            "Multi-hop receipt schema must be '$RECEIPT_SCHEMA'"
+        }
+        val expPrim = root["allowExperimental"] as? JsonPrimitive
+        require(expPrim != null && !expPrim.isString && expPrim.booleanOrNull != null) {
+            "Multi-hop receipt allowExperimental must be a boolean"
+        }
+        val hopsArr = root["hops"] as? JsonArray
+            ?: throw IllegalArgumentException("Multi-hop receipt hops must be an array")
+        require(hopsArr.isNotEmpty()) { "Multi-hop receipt hops must contain at least 1 hop" }
+        for ((idx, hopElem) in hopsArr.withIndex()) {
+            val hopObj = hopElem as? JsonObject
+                ?: throw IllegalArgumentException("Multi-hop receipt hops[$idx] must be an object")
+            require(hopObj.keys == RECEIPT_HOP_KEYS) {
+                val missing = (RECEIPT_HOP_KEYS - hopObj.keys).sorted()
+                val extra = (hopObj.keys - RECEIPT_HOP_KEYS).sorted()
+                "Multi-hop receipt hops[$idx] keys violate schema (missing=$missing, extra=$extra)"
+            }
+            val revObj = hopObj["rulePackRevisions"] as? JsonObject
+                ?: throw IllegalArgumentException("Multi-hop receipt hops[$idx].rulePackRevisions must be an object")
+            require(revObj.isNotEmpty()) { "Multi-hop receipt hops[$idx].rulePackRevisions must not be empty" }
+            for ((packId, revElem) in revObj) {
+                val revPrim = revElem as? JsonPrimitive
+                val revVal = revPrim?.takeIf { !it.isString }?.intOrNull
+                require(revVal != null && revVal >= 1) {
+                    "Multi-hop receipt hops[$idx].rulePackRevisions['$packId'] must be an integer >= 1"
+                }
+            }
+            for (countKey in listOf("hopIndex", "errorCount", "refusalCount", "skippedCount", "changeCount")) {
+                val prim = hopObj[countKey] as? JsonPrimitive
+                val intVal = prim?.takeIf { !it.isString }?.intOrNull
+                require(intVal != null && (if (countKey == "hopIndex") intVal >= 1 else intVal >= 0)) {
+                    "Multi-hop receipt hops[$idx].$countKey must be a valid integer"
+                }
+            }
+        }
+
+        val decoded = try {
+            strictJson.decodeFromString(MultiHopReceipt.serializer(), rawJson)
+        } catch (error: Exception) {
+            throw IllegalArgumentException("Multi-hop receipt JSON violates modporter.multihop-receipt.v1 schema: ${error.message}", error)
+        }
+        require(decoded.status == STATUS_COMPLETED || decoded.status == STATUS_FAILED) {
+            "Multi-hop receipt status must be COMPLETED or FAILED: '${decoded.status}'"
+        }
+        PlatformCoordinate.parse(decoded.from)
+        PlatformCoordinate.parse(decoded.to)
+        require(decoded.plannedEdges.size >= 2 && decoded.plannedEdges.all { it.isNotBlank() } &&
+            decoded.plannedEdges.distinct().size == decoded.plannedEdges.size) {
+            "Multi-hop receipt plannedEdges must have at least 2 unique non-blank edges"
+        }
+        require(decoded.sourceDir.isNotBlank() && decoded.intermediateRoot.isNotBlank() && decoded.producerVersion.isNotBlank()) {
+            "Multi-hop receipt sourceDir, intermediateRoot, and producerVersion must be non-blank"
+        }
+        requireValidSha256(decoded.sourceInventorySha256, "sourceInventorySha256")
+        requireValidSha256(decoded.producerSha256, "producerSha256")
+        if (decoded.finalOutputInventorySha256 != null) {
+            requireValidSha256(decoded.finalOutputInventorySha256, "finalOutputInventorySha256")
+        }
+        if (decoded.status == STATUS_COMPLETED) {
+            require(decoded.failedAtHopIndex == null && decoded.failureReason == null) {
+                "COMPLETED multi-hop receipt must have null failedAtHopIndex and failureReason"
+            }
+            require(decoded.hops.size >= 2) { "COMPLETED multi-hop receipt must have at least 2 hops" }
+        } else {
+            require(decoded.failedAtHopIndex != null && decoded.failedAtHopIndex >= 1 && !decoded.failureReason.isNullOrBlank()) {
+                "FAILED multi-hop receipt must record failedAtHopIndex >= 1 and non-blank failureReason"
+            }
+        }
+        for ((idx, hop) in decoded.hops.withIndex()) {
+            val expectedIdx = idx + 1
+            require(hop.hopIndex == expectedIdx) { "Non-consecutive receipt hopIndex at $idx: ${hop.hopIndex}" }
+            require(hop.edgeId.isNotBlank() && hop.validationProfile.isNotBlank()) {
+                "Receipt hop $expectedIdx edgeId and validationProfile must be non-blank"
+            }
+            PlatformCoordinate.parse(hop.from)
+            PlatformCoordinate.parse(hop.to)
+            require(hop.routeStatus in setOf(RouteStatus.AVAILABLE.name, RouteStatus.EXPERIMENTAL.name, RouteStatus.PLANNED.name)) {
+                "Receipt hop $expectedIdx invalid routeStatus: '${hop.routeStatus}'"
+            }
+            require(hop.status == HOP_STATUS_PASSED || hop.status == HOP_STATUS_FAILED) {
+                "Receipt hop $expectedIdx invalid status: '${hop.status}'"
+            }
+            requireValidSha256(hop.inputInventorySha256, "hop[$expectedIdx].inputInventorySha256")
+            requireValidSha256(hop.outputInventorySha256, "hop[$expectedIdx].outputInventorySha256")
+            requireValidSha256(hop.reportSha256, "hop[$expectedIdx].reportSha256")
+            requireValidSha256(hop.ruleReportSha256, "hop[$expectedIdx].ruleReportSha256")
+            hop.producerSha256?.let { requireValidSha256(it, "hop[$expectedIdx].producerSha256") }
+            hop.sdkLockSha256?.let { requireValidSha256(it, "hop[$expectedIdx].sdkLockSha256") }
+            hop.previousHopProvenanceSha256?.let { requireValidSha256(it, "hop[$expectedIdx].previousHopProvenanceSha256") }
+            hop.hopProvenanceSha256?.let { requireValidSha256(it, "hop[$expectedIdx].hopProvenanceSha256") }
+        }
+        return decoded
+    }
+
+    /**
+     * Validates a raw `modporter.multihop-bundle.v1` JSON string against `docs/schemas/multihop-bundle.v1.schema.json`
+     * (exact key sets with `additionalProperties: false`, raw JSON types, digests, and hop consistency).
+     */
+    fun validateBundleJsonSchema(rawJson: String): MultiHopReceiptBundle {
+        val element = try {
+            strictJson.parseToJsonElement(rawJson)
+        } catch (error: Exception) {
+            throw IllegalArgumentException("Malformed multi-hop bundle JSON: ${error.message}", error)
+        }
+        val root = element as? JsonObject
+            ?: throw IllegalArgumentException("Multi-hop bundle JSON root must be an object")
+        require(root.keys == BUNDLE_ROOT_KEYS) {
+            val missing = (BUNDLE_ROOT_KEYS - root.keys).sorted()
+            val extra = (root.keys - BUNDLE_ROOT_KEYS).sorted()
+            "Multi-hop bundle JSON root keys violate modporter.multihop-bundle.v1 schema (missing=$missing, extra=$extra)"
+        }
+        val schemaPrim = root["schema"] as? JsonPrimitive
+        require(schemaPrim != null && schemaPrim.isString && schemaPrim.content == BUNDLE_SCHEMA) {
+            "Multi-hop bundle schema must be '$BUNDLE_SCHEMA'"
+        }
+        val recSchemaPrim = root["receiptSchema"] as? JsonPrimitive
+        require(recSchemaPrim != null && recSchemaPrim.isString && recSchemaPrim.content == RECEIPT_SCHEMA) {
+            "Multi-hop bundle receiptSchema must be '$RECEIPT_SCHEMA'"
+        }
+        val expPrim = root["allowExperimental"] as? JsonPrimitive
+        require(expPrim != null && !expPrim.isString && expPrim.booleanOrNull != null) {
+            "Multi-hop bundle allowExperimental must be a boolean"
+        }
+        val hopsArr = root["hops"] as? JsonArray
+            ?: throw IllegalArgumentException("Multi-hop bundle hops must be an array")
+        require(hopsArr.size >= 2) { "Multi-hop bundle hops must contain at least 2 hops" }
+        for ((idx, hopElem) in hopsArr.withIndex()) {
+            val hopObj = hopElem as? JsonObject
+                ?: throw IllegalArgumentException("Multi-hop bundle hops[$idx] must be an object")
+            require(hopObj.keys == BUNDLE_HOP_KEYS) {
+                val missing = (BUNDLE_HOP_KEYS - hopObj.keys).sorted()
+                val extra = (hopObj.keys - BUNDLE_HOP_KEYS).sorted()
+                "Multi-hop bundle hops[$idx] keys violate schema (missing=$missing, extra=$extra)"
+            }
+            val crossPrim = hopObj["crossLoader"] as? JsonPrimitive
+            require(crossPrim != null && !crossPrim.isString && crossPrim.booleanOrNull != null) {
+                "Multi-hop bundle hops[$idx].crossLoader must be a boolean"
+            }
+            val idxPrim = hopObj["hopIndex"] as? JsonPrimitive
+            val idxVal = idxPrim?.takeIf { !it.isString }?.intOrNull
+            require(idxVal != null && idxVal == idx + 1) {
+                "Multi-hop bundle hops[$idx].hopIndex must be ${idx + 1}"
+            }
+        }
+
+        val decoded = try {
+            strictJson.decodeFromString(MultiHopReceiptBundle.serializer(), rawJson)
+        } catch (error: Exception) {
+            throw IllegalArgumentException("Multi-hop bundle JSON violates modporter.multihop-bundle.v1 schema: ${error.message}", error)
+        }
+        PlatformCoordinate.parse(decoded.from)
+        PlatformCoordinate.parse(decoded.to)
+        require(decoded.receiptPath.isNotBlank()) { "Multi-hop bundle receiptPath must be non-blank" }
+        requireValidSha256(decoded.receiptSha256, "receiptSha256")
+        requireValidSha256(decoded.producerSha256, "producerSha256")
+        requireValidSha256(decoded.sourceInventorySha256, "sourceInventorySha256")
+        requireValidSha256(decoded.finalOutputInventorySha256, "finalOutputInventorySha256")
+        requireValidSha256(decoded.merkleRootSha256, "merkleRootSha256")
+        requireValidSha256(decoded.bundleDigestSha256, "bundleDigestSha256")
+        require(decoded.hopsCount == decoded.hops.size && decoded.hopsCount >= 2) {
+            "Multi-hop bundle hopsCount (${decoded.hopsCount}) disagrees with hops (${decoded.hops.size})"
+        }
+        require(decoded.plannedEdges.size == decoded.hopsCount && decoded.plannedEdges.distinct().size == decoded.hopsCount) {
+            "Multi-hop bundle plannedEdges must contain ${decoded.hopsCount} unique edges"
+        }
+        require(decoded.distinctHopTreeCount == decoded.hopsCount &&
+            decoded.distinctReportCount == decoded.hopsCount &&
+            decoded.distinctRuleReportCount == decoded.hopsCount) {
+            "Multi-hop bundle distinct counts must equal hopsCount (${decoded.hopsCount})"
+        }
+        for ((idx, hop) in decoded.hops.withIndex()) {
+            val expectedIdx = idx + 1
+            val parsedFrom = PlatformCoordinate.parse(hop.from)
+            val parsedTo = PlatformCoordinate.parse(hop.to)
+            require(hop.edgeId.isNotBlank() && hop.edgeId == decoded.plannedEdges[idx]) {
+                "Multi-hop bundle hop $expectedIdx edgeId disagrees with plannedEdges"
+            }
+            require(hop.crossLoader == (parsedFrom.loader != parsedTo.loader)) {
+                "Multi-hop bundle hop $expectedIdx crossLoader disagrees with coordinates"
+            }
+            requireValidSha256(hop.inputInventorySha256, "hop[$expectedIdx].inputInventorySha256")
+            requireValidSha256(hop.outputInventorySha256, "hop[$expectedIdx].outputInventorySha256")
+            requireValidSha256(hop.previousHopProvenanceSha256, "hop[$expectedIdx].previousHopProvenanceSha256")
+            requireValidSha256(hop.hopProvenanceSha256, "hop[$expectedIdx].hopProvenanceSha256")
+            requireValidSha256(hop.reportSha256, "hop[$expectedIdx].reportSha256")
+            requireValidSha256(hop.ruleReportSha256, "hop[$expectedIdx].ruleReportSha256")
+            hop.sdkLockSha256?.let { requireValidSha256(it, "hop[$expectedIdx].sdkLockSha256") }
+        }
+        return decoded
     }
 
     fun execute(request: MultiHopExecutionRequest): MultiHopExecutionResult =
@@ -2743,7 +2980,9 @@ internal class MultiHopRunner(
             bundleDigestSha256 = ""
         )
         val signed = unsigned.copy(bundleDigestSha256 = MultiHopComposer.computeBundleDigestSha256(unsigned))
-        canonicalBundleOut.writeText(MultiHopComposer.formatBundleJson(signed) + "\n")
+        val rendered = MultiHopComposer.formatBundleJson(signed)
+        MultiHopComposer.validateBundleJsonSchema(rendered)
+        canonicalBundleOut.writeText(rendered + "\n")
         return MultiHopBundleExportResult(signed, canonicalBundleOut, verified)
     }
 
@@ -3225,7 +3464,9 @@ internal class MultiHopRunner(
     }
 
     private fun writeReceipt(path: Path, receipt: MultiHopReceipt) {
-        path.writeText(MultiHopComposer.prettyJson.encodeToString(MultiHopReceipt.serializer(), receipt) + "\n")
+        val rendered = MultiHopComposer.prettyJson.encodeToString(MultiHopReceipt.serializer(), receipt)
+        MultiHopComposer.validateReceiptJsonSchema(rendered)
+        path.writeText(rendered + "\n")
     }
 
     private fun hopDirName(hopNumber: Int, edgeId: String): String {

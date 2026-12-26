@@ -97,21 +97,23 @@ class PlanCommand : CliktCommand(name = "plan", help = "Plan registered version 
     }
 }
 
+private fun multiHopUsageError(message: String): Nothing = throw UsageError(message, statusCode = 2)
+
 internal fun parseExpectedSdkLockEntries(entries: List<String>): Map<String, String> {
     val parsed = linkedMapOf<String, String>()
     for (entry in entries) {
         val eq = entry.indexOf('=')
         if (eq <= 0 || eq == entry.lastIndex) {
-            throw UsageError("Invalid --expected-sdk-lock '$entry'; expected <edge-id>=<sha256>.")
+            multiHopUsageError("Invalid --expected-sdk-lock '$entry'; expected <edge-id>=<sha256>.")
         }
         val edgeId = entry.substring(0, eq).trim()
         val sha = entry.substring(eq + 1).trim()
         if (edgeId.isEmpty() || sha.isEmpty()) {
-            throw UsageError("Invalid --expected-sdk-lock '$entry'; expected <edge-id>=<sha256>.")
+            multiHopUsageError("Invalid --expected-sdk-lock '$entry'; expected <edge-id>=<sha256>.")
         }
         val prev = parsed.put(edgeId, sha)
         if (prev != null && prev != sha) {
-            throw UsageError("Conflicting --expected-sdk-lock values for '$edgeId'.")
+            multiHopUsageError("Conflicting --expected-sdk-lock values for '$edgeId'.")
         }
     }
     return parsed
@@ -130,7 +132,7 @@ internal fun runDryRunReceiptVerification(
 ) {
     val expectedSdkLocks = parseExpectedSdkLockEntries(expectedSdkLockEntries)
     if (bundlePath != null && exportBundlePath != null) {
-        throw UsageError("Specify either --bundle or --export-bundle, not both.")
+        multiHopUsageError("Specify either --bundle or --export-bundle, not both.")
     }
     val report = when {
         bundlePath != null -> MultiHopComposer.verifyReceiptBundleReport(
@@ -141,7 +143,7 @@ internal fun runDryRunReceiptVerification(
             expectedSdkLockMapFile = expectedSdkLockMapFile
         )
         exportBundlePath != null -> {
-            val targetReceipt = receiptPath ?: throw UsageError("--export-bundle requires a receipt path.")
+            val targetReceipt = receiptPath ?: multiHopUsageError("--export-bundle requires a receipt path.")
             try {
                 val exported = MultiHopComposer.exportReceiptBundle(
                     receiptPath = targetReceipt,
@@ -198,7 +200,7 @@ internal fun runDryRunReceiptVerification(
             }
         }
         else -> {
-            val targetReceipt = receiptPath ?: throw UsageError("Specify a receipt file path or --bundle <bundle.json>.")
+            val targetReceipt = receiptPath ?: multiHopUsageError("Specify a receipt file path or --bundle <bundle.json>.")
             MultiHopComposer.verifyReceiptReport(
                 receiptPath = targetReceipt,
                 expectedProducerSha256 = expectedProducerSha256,
@@ -261,11 +263,11 @@ class VerifyReceiptCommand : CliktCommand(
     override fun run() {
         val target = when {
             receiptArg != null && receiptOption != null ->
-                throw UsageError("Specify either positional RECEIPT or --receipt, not both.")
+                multiHopUsageError("Specify either positional RECEIPT or --receipt, not both.")
             receiptArg != null -> receiptArg
             receiptOption != null -> receiptOption
             bundle != null -> null
-            else -> throw UsageError("Specify a receipt file path via positional RECEIPT, --receipt <path>, or --bundle <bundle.json>.")
+            else -> multiHopUsageError("Specify a receipt file path via positional RECEIPT, --receipt <path>, or --bundle <bundle.json>.")
         }
         runDryRunReceiptVerification(
             receiptPath = target,
@@ -380,14 +382,14 @@ class MultiHopCommand : CliktCommand(
         val bundleToVerify = verifyBundle
         if (listOfNotNull(receiptToVerify, receiptToVerifyJson).size > 1 ||
             (receiptToVerify != null && bundleToVerify != null)) {
-            throw UsageError("Specify at most one of --verify-receipt, --verify-bundle, or --verify-multihop-receipt.")
+            multiHopUsageError("Specify at most one of --verify-receipt, --verify-bundle, or --verify-multihop-receipt.")
         }
         val hasExecOrPlanOptions = listOfNotNull(
             src, intermediateRoot, out, from, to, edges, sdkLockMap, portCatalog, receipt, producerJar, planOut
         ).isNotEmpty() || planJson || explainPlan || experimental || offline || addToolCredit || !resolveDeps
         if (receiptToVerifyJson != null || bundleToVerify != null) {
             if (hasExecOrPlanOptions) {
-                throw UsageError("--verify-receipt / --verify-bundle cannot be combined with composition execution or planning options.")
+                multiHopUsageError("--verify-receipt / --verify-bundle cannot be combined with composition execution or planning options.")
             }
             runDryRunReceiptVerification(
                 receiptPath = receiptToVerifyJson,
@@ -403,14 +405,14 @@ class MultiHopCommand : CliktCommand(
             return
         }
         if (strictReplayCheck || exportBundle != null) {
-            throw UsageError("--strict-replay-check and --export-bundle require --verify-receipt.")
+            multiHopUsageError("--strict-replay-check and --export-bundle require --verify-receipt.")
         }
         if (expectedSdkLocks.isNotEmpty() || expectedSdkLockMap != null) {
-            throw UsageError("--expected-sdk-lock and --expected-sdk-lock-map require --verify-receipt or --verify-bundle.")
+            multiHopUsageError("--expected-sdk-lock and --expected-sdk-lock-map require --verify-receipt or --verify-bundle.")
         }
         if (receiptToVerify != null) {
             if (hasExecOrPlanOptions || jsonOutput) {
-                throw UsageError("--verify-multihop-receipt cannot be combined with composition execution or planning options.")
+                multiHopUsageError("--verify-multihop-receipt cannot be combined with composition execution or planning options.")
             }
             val verified = migrationUsage { MultiHopComposer.verifyReceipt(receiptToVerify, expectedProducerSha256) }
             echo("Verified multi-hop receipt: ${verified.receiptPath}")
@@ -419,20 +421,20 @@ class MultiHopCommand : CliktCommand(
             return
         }
         if (expectedProducerSha256 != null) {
-            throw UsageError("--expected-producer-sha256 requires --verify-receipt, --verify-bundle, or --verify-multihop-receipt.")
+            multiHopUsageError("--expected-producer-sha256 requires --verify-receipt, --verify-bundle, or --verify-multihop-receipt.")
         }
         val dryRunPlanMode = planJson || explainPlan
         if (planOut != null && !dryRunPlanMode) {
-            throw UsageError("--plan-out requires --plan-json or --explain-plan.")
+            multiHopUsageError("--plan-out requires --plan-json or --explain-plan.")
         }
         if (jsonOutput && !dryRunPlanMode) {
-            throw UsageError("--json requires --explain-plan, --plan-json, --verify-receipt, or --verify-bundle.")
+            multiHopUsageError("--json requires --explain-plan, --plan-json, --verify-receipt, or --verify-bundle.")
         }
 
         val explicitEdgeIds = edges?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
         if (dryRunPlanMode) {
             if (explicitEdgeIds == null && to == null) {
-                throw UsageError("Specify --to (shortest adjacent chain) or --edges <id1,id2,...> with --plan-json / --explain-plan.")
+                multiHopUsageError("Specify --to (shortest adjacent chain) or --edges <id1,id2,...> with --plan-json / --explain-plan.")
             }
             val explicitFrom = from?.takeUnless { it == "auto" }?.let { migrationUsage { PlatformCoordinate.parse(it) } }
             val explicitTo = to?.let { migrationUsage { PlatformCoordinate.parse(it) } }
@@ -478,7 +480,7 @@ class MultiHopCommand : CliktCommand(
                     }
                     val resolvedOut = existing.toRealPath().resolve(existing.relativize(normalizedOut))
                     if (resolvedOut.startsWith(canonicalSrc)) {
-                        throw UsageError("--plan-out must not be inside the source project.")
+                        multiHopUsageError("--plan-out must not be inside the source project.")
                     }
                 }
                 normalizedOut.parent?.createDirectories()
@@ -493,10 +495,10 @@ class MultiHopCommand : CliktCommand(
             return
         }
 
-        val sourcePath = src ?: throw UsageError("--src is required unless using --verify-receipt, --verify-multihop-receipt, --plan-json, or --explain-plan.")
-        val hopRoot = intermediateRoot ?: throw UsageError("--intermediate-root is required for multi-hop composition.")
+        val sourcePath = src ?: multiHopUsageError("--src is required unless using --verify-receipt, --verify-multihop-receipt, --plan-json, or --explain-plan.")
+        val hopRoot = intermediateRoot ?: multiHopUsageError("--intermediate-root is required for multi-hop composition.")
         if (explicitEdgeIds == null && to == null) {
-            throw UsageError("Specify --to (shortest adjacent chain) or --edges <id1,id2,...>.")
+            multiHopUsageError("Specify --to (shortest adjacent chain) or --edges <id1,id2,...>.")
         }
 
         val inspection = migrationUsage { ProjectInspector.inspectMigrationSource(sourcePath) }

@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://modporter.dev/schemas/multihop-bundle.v1.schema.json",
+  "title": "ModPorter Multi-Hop Receipt Bundle (modporter.multihop-bundle.v1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "receiptSchema",
+    "receiptPath",
+    "receiptSha256",
+    "from",
+    "to",
+    "allowExperimental",
+    "plannedEdges",
+    "hopsCount",
+    "producerSha256",
+    "sourceInventorySha256",
+    "finalOutputInventorySha256",
+    "merkleRootSha256",
+    "distinctHopTreeCount",
+    "distinctReportCount",
+    "distinctRuleReportCount",
+    "hops",
+    "bundleDigestSha256"
+  ],
+  "properties": {
+    "schema": {
+      "const": "modporter.multihop-bundle.v1"
+    },
+    "receiptSchema": {
+      "const": "modporter.multihop-receipt.v1"
+    },
+    "receiptPath": {
+      "type": "string",
+      "minLength": 1
+    },
+    "receiptSha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "from": {
+      "type": "string",
+      "pattern": "^(forge|neoforge|fabric)@[0-9][A-Za-z0-9.+_-]*$"
+    },
+    "to": {
+      "type": "string",
+      "pattern": "^(forge|neoforge|fabric)@[0-9][A-Za-z0-9.+_-]*$"
+    },
+    "allowExperimental": {
+      "type": "boolean"
+    },
+    "plannedEdges": {
+      "type": "array",
+      "minItems": 2,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "hopsCount": {
+      "type": "integer",
+      "minimum": 2
+    },
+    "producerSha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "sourceInventorySha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "finalOutputInventorySha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "merkleRootSha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "distinctHopTreeCount": {
+      "type": "integer",
+      "minimum": 2
+    },
+    "distinctReportCount": {
+      "type": "integer",
+      "minimum": 2
+    },
+    "distinctRuleReportCount": {
+      "type": "integer",
+      "minimum": 2
+    },
+    "hops": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "$ref": "#/$defs/bundleHopEntry"
+      }
+    },
+    "bundleDigestSha256": {
+      "$ref": "#/$defs/sha256"
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "nullableSha256": {
+      "type": ["string", "null"],
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "bundleHopEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "crossLoader",
+        "edgeId",
+        "from",
+        "hopIndex",
+        "hopProvenanceSha256",
+        "inputDir",
+        "inputInventorySha256",
+        "outputDir",
+        "outputInventorySha256",
+        "previousHopProvenanceSha256",
+        "reportPath",
+        "reportSha256",
+        "ruleReportPath",
+        "ruleReportSha256",
+        "sdkLockSha256",
+        "to"
+      ],
+      "properties": {
+        "crossLoader": {
+          "type": "boolean"
+        },
+        "edgeId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "from": {
+          "type": "string",
+          "pattern": "^(forge|neoforge|fabric)@[0-9][A-Za-z0-9.+_-]*$"
+        },
+        "hopIndex": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "hopProvenanceSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "inputDir": {
+          "type": "string",
+          "minLength": 1
+        },
+        "inputInventorySha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "outputDir": {
+          "type": "string",
+          "minLength": 1
+        },
+        "outputInventorySha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "previousHopProvenanceSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "reportPath": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reportSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "ruleReportPath": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ruleReportSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "sdkLockSha256": {
+          "$ref": "#/$defs/nullableSha256"
+        },
+        "to": {
+          "type": "string",
+          "pattern": "^(forge|neoforge|fabric)@[0-9][A-Za-z0-9.+_-]*$"
+        }
+      }
+    }
+  }
+}

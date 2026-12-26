@@ -26,6 +26,8 @@ RECEIPT_SCHEMA = "modporter.multihop-receipt.v1"
 BUNDLE_SCHEMA = "modporter.multihop-bundle.v1"
 PLAN_SCHEMA = "modporter.multihop-plan.v1"
 PLAN_SCHEMA_PATH = ROOT / "docs" / "schemas" / "multihop-plan.v1.schema.json"
+RECEIPT_SCHEMA_PATH = ROOT / "docs" / "schemas" / "multihop-receipt.v1.schema.json"
+BUNDLE_SCHEMA_PATH = ROOT / "docs" / "schemas" / "multihop-bundle.v1.schema.json"
 SHA256_RX = re.compile(r"^[a-f0-9]{64}$")
 ZERO_SHA256 = "0" * 64
 COORD_RX = re.compile(r"^(forge|neoforge|fabric)@([0-9][A-Za-z0-9.+_-]*)$")
@@ -422,6 +424,162 @@ def validate_explain_plan_json(raw_or_doc: str | dict) -> dict:
     return doc
 
 
+def _load_schema_keys(schema_path: Path, def_name: str) -> tuple[set[str], set[str]]:
+    schema_doc = json.loads(schema_path.read_text(encoding="utf-8"))
+    return set(schema_doc["required"]), set(schema_doc["$defs"][def_name]["required"])
+
+
+def validate_receipt_json_schema(raw_or_doc: str | dict) -> dict:
+    """Validate a modporter.multihop-receipt.v1 JSON document against docs/schemas/multihop-receipt.v1.schema.json."""
+    if isinstance(raw_or_doc, str):
+        try:
+            doc = json.loads(raw_or_doc)
+        except Exception as exc:
+            raise ValueError(f"Malformed multi-hop receipt JSON: {exc}") from exc
+    else:
+        doc = raw_or_doc
+    _require(isinstance(doc, dict), "Multi-hop receipt JSON root must be an object")
+
+    root_required, hop_required = _load_schema_keys(RECEIPT_SCHEMA_PATH, "hopRecord")
+    _require(
+        set(doc.keys()) == root_required,
+        f"Multi-hop receipt JSON root keys violate schema "
+        f"(missing={sorted(root_required - set(doc.keys()))}, extra={sorted(set(doc.keys()) - root_required)})",
+    )
+    _require(doc["schema"] == RECEIPT_SCHEMA, f"Multi-hop receipt schema must be {RECEIPT_SCHEMA!r}")
+    _require(doc["status"] in ("COMPLETED", "FAILED"), f"Invalid receipt status: {doc['status']!r}")
+    _parse_coordinate(doc["from"], "from")
+    _parse_coordinate(doc["to"], "to")
+    _require(type(doc["allowExperimental"]) is bool, "Multi-hop receipt allowExperimental must be boolean")
+    planned = doc["plannedEdges"]
+    _require(
+        isinstance(planned, list)
+        and len(planned) >= 2
+        and all(isinstance(e, str) and bool(e.strip()) for e in planned)
+        and len(set(planned)) == len(planned),
+        "Multi-hop receipt plannedEdges must have at least 2 unique non-blank edges",
+    )
+    for req_str in ("sourceDir", "intermediateRoot", "producerVersion"):
+        _require(isinstance(doc[req_str], str) and bool(doc[req_str].strip()), f"Multi-hop receipt {req_str} must be non-blank string")
+    _validate_sha256(doc["sourceInventorySha256"], "sourceInventorySha256")
+    _validate_sha256(doc["producerSha256"], "producerSha256")
+    for nullable_str in ("finalOutputDir", "producerJarPath", "failureReason"):
+        val = doc[nullable_str]
+        _require(val is None or (isinstance(val, str) and bool(val.strip())), f"Multi-hop receipt {nullable_str} must be null or non-blank string")
+    if doc["finalOutputInventorySha256"] is not None:
+        _validate_sha256(doc["finalOutputInventorySha256"], "finalOutputInventorySha256")
+    failed_idx = doc["failedAtHopIndex"]
+    _require(failed_idx is None or (type(failed_idx) is int and failed_idx >= 1), "Invalid failedAtHopIndex")
+
+    hops = doc["hops"]
+    _require(isinstance(hops, list) and len(hops) >= 1, "Multi-hop receipt hops must be a non-empty list")
+    if doc["status"] == "COMPLETED":
+        _require(failed_idx is None and doc["failureReason"] is None, "COMPLETED receipt must not carry failure metadata")
+        _require(len(hops) >= 2, "COMPLETED receipt must contain at least 2 hops")
+    else:
+        _require(
+            type(failed_idx) is int and failed_idx >= 1 and isinstance(doc["failureReason"], str) and bool(doc["failureReason"].strip()),
+            "FAILED receipt must record failedAtHopIndex >= 1 and non-blank failureReason",
+        )
+
+    for idx, hop in enumerate(hops):
+        expected_idx = idx + 1
+        _require(isinstance(hop, dict) and set(hop.keys()) == hop_required, f"Multi-hop receipt hops[{idx}] keys violate schema")
+        _require(type(hop["hopIndex"]) is int and hop["hopIndex"] == expected_idx, f"Non-consecutive receipt hopIndex at {idx}")
+        for req_str in ("edgeId", "validationProfile", "inputDir", "outputDir", "reportPath", "ruleReportPath"):
+            _require(isinstance(hop[req_str], str) and bool(hop[req_str].strip()), f"Invalid hops[{idx}].{req_str}")
+        _parse_coordinate(hop["from"], f"hops[{idx}].from")
+        _parse_coordinate(hop["to"], f"hops[{idx}].to")
+        _require(hop["routeStatus"] in VALID_ROUTE_TO_COMPONENT_STATUS, f"Invalid hops[{idx}].routeStatus")
+        _require(hop["status"] in ("PASSED", "FAILED"), f"Invalid hops[{idx}].status")
+        revs = hop["rulePackRevisions"]
+        _require(
+            isinstance(revs, dict) and bool(revs) and all(isinstance(k, str) and type(v) is int and v >= 1 for k, v in revs.items()),
+            f"Invalid hops[{idx}].rulePackRevisions",
+        )
+        for sha_key in ("inputInventorySha256", "outputInventorySha256", "reportSha256", "ruleReportSha256"):
+            _validate_sha256(hop[sha_key], f"hops[{idx}].{sha_key}")
+        for null_sha in ("producerSha256", "sdkLockSha256", "previousHopProvenanceSha256", "hopProvenanceSha256"):
+            if hop[null_sha] is not None:
+                _validate_sha256(hop[null_sha], f"hops[{idx}].{null_sha}")
+        if hop["sdkLockPath"] is not None:
+            _require(isinstance(hop["sdkLockPath"], str) and bool(hop["sdkLockPath"].strip()), f"Invalid hops[{idx}].sdkLockPath")
+        for count_key in ("errorCount", "refusalCount", "skippedCount", "changeCount"):
+            _require(type(hop[count_key]) is int and hop[count_key] >= 0, f"Invalid hops[{idx}].{count_key}")
+    return doc
+
+
+def validate_bundle_json_schema(raw_or_doc: str | dict) -> dict:
+    """Validate a modporter.multihop-bundle.v1 JSON document against docs/schemas/multihop-bundle.v1.schema.json."""
+    if isinstance(raw_or_doc, str):
+        try:
+            doc = json.loads(raw_or_doc)
+        except Exception as exc:
+            raise ValueError(f"Malformed multi-hop bundle JSON: {exc}") from exc
+    else:
+        doc = raw_or_doc
+    _require(isinstance(doc, dict), "Multi-hop bundle JSON root must be an object")
+
+    root_required, hop_required = _load_schema_keys(BUNDLE_SCHEMA_PATH, "bundleHopEntry")
+    _require(
+        set(doc.keys()) == root_required,
+        f"Multi-hop bundle JSON root keys violate schema "
+        f"(missing={sorted(root_required - set(doc.keys()))}, extra={sorted(set(doc.keys()) - root_required)})",
+    )
+    _require(doc["schema"] == BUNDLE_SCHEMA, f"Multi-hop bundle schema must be {BUNDLE_SCHEMA!r}")
+    _require(doc["receiptSchema"] == RECEIPT_SCHEMA, f"Multi-hop bundle receiptSchema must be {RECEIPT_SCHEMA!r}")
+    _require(isinstance(doc["receiptPath"], str) and bool(doc["receiptPath"].strip()), "Multi-hop bundle receiptPath must be non-blank")
+    _parse_coordinate(doc["from"], "from")
+    _parse_coordinate(doc["to"], "to")
+    _require(type(doc["allowExperimental"]) is bool, "Multi-hop bundle allowExperimental must be boolean")
+    for sha_key in (
+        "receiptSha256",
+        "producerSha256",
+        "sourceInventorySha256",
+        "finalOutputInventorySha256",
+        "merkleRootSha256",
+        "bundleDigestSha256",
+    ):
+        _validate_sha256(doc[sha_key], sha_key)
+
+    hops = doc["hops"]
+    _require(isinstance(hops, list) and len(hops) >= 2, "Multi-hop bundle hops must contain at least 2 hops")
+    _require(type(doc["hopsCount"]) is int and doc["hopsCount"] == len(hops), "Multi-hop bundle hopsCount disagrees with hops")
+    planned = doc["plannedEdges"]
+    _require(
+        isinstance(planned, list)
+        and len(planned) == len(hops)
+        and all(isinstance(e, str) and bool(e.strip()) for e in planned)
+        and len(set(planned)) == len(hops),
+        "Multi-hop bundle plannedEdges must contain unique edges matching hopsCount",
+    )
+    for count_key in ("distinctHopTreeCount", "distinctReportCount", "distinctRuleReportCount"):
+        _require(type(doc[count_key]) is int and doc[count_key] == len(hops), f"Multi-hop bundle {count_key} must equal hopsCount")
+
+    for idx, hop in enumerate(hops):
+        expected_idx = idx + 1
+        _require(isinstance(hop, dict) and set(hop.keys()) == hop_required, f"Multi-hop bundle hops[{idx}] keys violate schema")
+        _require(type(hop["hopIndex"]) is int and hop["hopIndex"] == expected_idx, f"Non-consecutive bundle hopIndex at {idx}")
+        _require(isinstance(hop["edgeId"], str) and hop["edgeId"] == planned[idx], f"Bundle hops[{idx}].edgeId disagrees with plannedEdges")
+        fl, _ = _parse_coordinate(hop["from"], f"hops[{idx}].from")
+        tl, _ = _parse_coordinate(hop["to"], f"hops[{idx}].to")
+        _require(type(hop["crossLoader"]) is bool and hop["crossLoader"] == (fl != tl), f"Bundle hops[{idx}].crossLoader disagrees with coordinates")
+        for req_str in ("inputDir", "outputDir", "reportPath", "ruleReportPath"):
+            _require(isinstance(hop[req_str], str) and bool(hop[req_str].strip()), f"Invalid bundle hops[{idx}].{req_str}")
+        for sha_key in (
+            "inputInventorySha256",
+            "outputInventorySha256",
+            "previousHopProvenanceSha256",
+            "hopProvenanceSha256",
+            "reportSha256",
+            "ruleReportSha256",
+        ):
+            _validate_sha256(hop[sha_key], f"hops[{idx}].{sha_key}")
+        if hop["sdkLockSha256"] is not None:
+            _validate_sha256(hop["sdkLockSha256"], f"hops[{idx}].sdkLockSha256")
+    return doc
+
+
 def verify_multihop_receipt(
     receipt_path: Path,
     *,
@@ -445,6 +603,9 @@ def verify_multihop_receipt(
         raise ValueError(f"Malformed multi-hop receipt JSON ({receipt_file}): {exc}") from exc
 
     _require(isinstance(receipt, dict), "Multi-hop receipt root must be a JSON object")
+    allowed_receipt_root, allowed_receipt_hop = _load_schema_keys(RECEIPT_SCHEMA_PATH, "hopRecord")
+    extra_root_keys = sorted(set(receipt.keys()) - allowed_receipt_root)
+    _require(not extra_root_keys, f"Multi-hop receipt contains unknown additional properties: {extra_root_keys}")
     _require(
         receipt.get("schema") == RECEIPT_SCHEMA,
         f"Unsupported multi-hop receipt schema: {receipt.get('schema')!r} (expected {RECEIPT_SCHEMA!r})",
@@ -507,6 +668,9 @@ def verify_multihop_receipt(
 
     hops = receipt.get("hops")
     _require(isinstance(hops, list) and all(isinstance(h, dict) for h in hops), "Receipt hops must be a list of objects")
+    for idx, hop in enumerate(hops):
+        extra_hop_keys = sorted(set(hop.keys()) - allowed_receipt_hop)
+        _require(not extra_hop_keys, f"Multi-hop receipt hops[{idx}] contains unknown additional properties: {extra_hop_keys}")
     seen_hop_indices: set[int] = set()
     for hop in hops:
         hop_idx_val = hop.get("hopIndex")
@@ -1016,6 +1180,18 @@ def verify_multihop_bundle(
         raise ValueError(f"Malformed multi-hop receipt bundle JSON ({bfile}): {exc}") from exc
 
     _require(isinstance(bundle, dict), "Multi-hop receipt bundle root must be a JSON object")
+    allowed_bundle_root, allowed_bundle_hop = _load_schema_keys(BUNDLE_SCHEMA_PATH, "bundleHopEntry")
+    extra_bundle_keys = sorted(set(bundle.keys()) - allowed_bundle_root)
+    _require(not extra_bundle_keys, f"Multi-hop receipt bundle contains unknown additional properties: {extra_bundle_keys}")
+    raw_bundle_hops = bundle.get("hops")
+    if isinstance(raw_bundle_hops, list):
+        for idx, b_hop in enumerate(raw_bundle_hops):
+            if isinstance(b_hop, dict):
+                extra_bh_keys = sorted(set(b_hop.keys()) - allowed_bundle_hop)
+                _require(
+                    not extra_bh_keys,
+                    f"Multi-hop bundle hops[{idx}] contains unknown additional properties: {extra_bh_keys}",
+                )
     _require(bundle.get("schema") == BUNDLE_SCHEMA, f"Unsupported multi-hop bundle schema: {bundle.get('schema')!r}")
     _require(bundle.get("receiptSchema") == RECEIPT_SCHEMA, f"Unsupported receiptSchema in bundle: {bundle.get('receiptSchema')!r}")
 
@@ -1073,6 +1249,8 @@ def verify_multihop_bundle(
     )
     bundle_hops = bundle.get("hops")
     _require(isinstance(bundle_hops, list) and len(bundle_hops) == len(receipt["hops"]), "Multi-hop bundle hop count disagrees with receipt")
+    for idx, b_hop in enumerate(bundle_hops):
+        _require(isinstance(b_hop, dict), f"Multi-hop bundle hops[{idx}] must be an object")
     for b_hop, r_hop in zip(bundle_hops, receipt["hops"]):
         fl, _ = _parse_coordinate(r_hop["from"], "from")
         tl, _ = _parse_coordinate(r_hop["to"], "to")
@@ -1111,11 +1289,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--export-bundle", type=Path, help="Export verified modporter.multihop-bundle.v1 manifest")
     parser.add_argument("--bundle", type=Path, help="Verify a modporter.multihop-bundle.v1 manifest")
     parser.add_argument("--validate-explain-plan", type=Path, help="Validate a modporter.multihop-plan.v1 JSON file against schema")
+    parser.add_argument("--validate-receipt-schema", type=Path, help="Validate a modporter.multihop-receipt.v1 JSON file against schema")
+    parser.add_argument("--validate-bundle-schema", type=Path, help="Validate a modporter.multihop-bundle.v1 JSON file against schema")
     args = parser.parse_args(argv)
     try:
         if args.validate_explain_plan is not None:
             doc = validate_explain_plan_json(args.validate_explain_plan.read_text(encoding="utf-8"))
             print(json.dumps({"valid": True, "schema": doc["schema"], "executable": doc["executable"], "hops": len(doc["hops"])}, indent=2, sort_keys=True))
+            return 0
+        if args.validate_receipt_schema is not None:
+            doc = validate_receipt_json_schema(args.validate_receipt_schema.read_text(encoding="utf-8"))
+            print(json.dumps({"valid": True, "schema": doc["schema"], "status": doc["status"], "hops": len(doc["hops"])}, indent=2, sort_keys=True))
+            return 0
+        if args.validate_bundle_schema is not None:
+            doc = validate_bundle_json_schema(args.validate_bundle_schema.read_text(encoding="utf-8"))
+            print(json.dumps({"valid": True, "schema": doc["schema"], "hopsCount": doc["hopsCount"], "bundleDigestSha256": doc["bundleDigestSha256"]}, indent=2, sort_keys=True))
             return 0
         if args.bundle is not None:
             summary = verify_multihop_bundle(

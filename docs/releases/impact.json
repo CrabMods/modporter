@@ -32,14 +32,14 @@
       "reason": "Registers additive opt-in compose and verify-receipt CLI commands without altering existing single-step commands."
     },
     "src/main/kotlin/com/modporter/cli/VersionCommands.kt": {
-      "blob": "6eab13357d3566d4e7e31f3c9e46ca5221393975",
+      "blob": "cafcf82af2ec8b74ccda3245038ed6e8f56aeac8",
       "routes": [],
-      "reason": "Implements additive opt-in multi-hop compose CLI command, --explain-plan --json, --verify-receipt, --strict-replay-check, and receipt bundle export/verify commands."
+      "reason": "Implements additive opt-in multi-hop compose and verify-receipt CLI commands with exit-code 0/1/2 contract, --explain-plan --json, --strict-replay-check, and receipt bundle export/verify."
     },
     "src/main/kotlin/com/modporter/routes/MultiHopComposer.kt": {
-      "blob": "3bfae141d3fca47ef8cb5f3a24cf7a87c7eb0a03",
+      "blob": "88393fcd1911c15924065371be689353ba898f22",
       "routes": [],
-      "reason": "Additive opt-in multi-hop composition executor with 26.2 ladder, cross-loader adjacency proofs, --explain-plan JSON schema validation, strict replay Merkle checks, and bundle export/verify (not invoked by existing single-step routes)."
+      "reason": "Additive opt-in multi-hop composition executor with 26.2 ladder, cross-loader adjacency proofs, --explain-plan / receipt / bundle Draft-2020-12 JSON schema validators, strict replay Merkle checks, and bundle export/verify (not invoked by existing single-step routes)."
     }
   }
 }
