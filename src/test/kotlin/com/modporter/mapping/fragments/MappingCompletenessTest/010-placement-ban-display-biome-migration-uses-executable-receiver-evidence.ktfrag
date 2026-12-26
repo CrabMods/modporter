@@ -123,7 +123,7 @@
         assertTrue(
             body.contains("val executableCode = maskJavaCommentsAndLiterals(source)") &&
                 body.contains("val executableDirection = maskJavaCommentsAndLiterals(explicit)") &&
-                body.contains(".findAll(candidateExec)") &&
+                body.contains(".findAll(executableCode)") &&
                 body.contains("javaTypeBody(executableCode, packetClassName)"),
             "Nested SimpleChannel direction inference must inspect executable Java only"
         )

@@ -36,35 +36,6 @@ class ContainerRecipeArgumentsTest {
     }
 
     @Test
-    fun `wildcard imports resolve the grid in a mapped recipe but never shadowed types`() {
-        val file = directory.resolve("src/main/java/example/Recipes.java")
-        file.parent.createDirectories()
-        val source = """
-            package example;
-            import java.util.Optional;
-            import net.minecraft.world.inventory.*;
-            import net.minecraft.world.item.crafting.*;
-            import net.minecraft.world.level.Level;
-            class Recipes {
-                boolean check(Optional<? extends Recipe<?>> saved, Level level) {
-                    CraftingContainer grid = makeGrid();
-                    return saved.map(item -> (CraftingRecipe) item)
-                        .filter(item -> item.matches(grid, level)).isPresent();
-                }
-            }
-        """.trimIndent()
-        for (shadow in listOf("", "import other.CraftingContainer;", "class CraftingContainer {}", "class CraftingRecipe {}")) {
-            val text = if (shadow.startsWith("import")) source.replace("import java.util.Optional;", "import java.util.Optional;\n$shadow")
-                else source + "\n$shadow"
-            file.writeText(text)
-            val receipt = StructuralRefactorPass().apply(directory)
-            assertTrue(receipt.errors.isEmpty(), receipt.errors.joinToString("\n"))
-            val expected = if (shadow.isEmpty()) "grid.asCraftInput()" else "grid"
-            assertTrue(file.readText().contains("item.matches($expected, level)"), file.readText())
-        }
-    }
-
-    @Test
     fun `optional crafting recipes receive crafting input without changing unrelated matches`() {
         val file = directory.resolve("src/main/java/example/Recipes.java")
         file.parent.createDirectories()

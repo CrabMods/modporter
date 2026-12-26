@@ -1196,7 +1196,8 @@ public final class ${candidate.simpleName} implements Ingredient.Value {
             }.filter { path ->
                 val relative = projectDir.relativize(path)
                     .toString().replace('\\', '/')
-                !com.modporter.core.transforms.util.JavaSourceText.isInBuildOutputDirectory(relative) &&
+                !relative.startsWith("build/") &&
+                    !relative.contains("/build/") &&
                     !relative.startsWith("src/references/") &&
                     !relative.contains("/src/references/")
             }.sorted().toList()

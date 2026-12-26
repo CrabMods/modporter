@@ -529,7 +529,7 @@
         assertTrue(
             body.contains("""rewriteExecutableJavaNew(result, "AttributeModifier")""") &&
                 body.contains("args.size == 3") &&
-                body.contains("args.size == 4") &&
+                body.contains("args.size != 4") &&
                 body.contains("idAliases[legacyId] = id") &&
                 body.contains("legacyName.endsWith(\".toString()\")") &&
                 body.contains("declaredModClassIdExpression") &&

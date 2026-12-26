@@ -33,8 +33,7 @@ internal data class ProjectValueFacts(
     val getters: Map<String, Map<String, String>> = emptyMap(),
     val methods: Map<String, Map<String, List<Method>>> = emptyMap(),
     val parents: Map<String, String> = emptyMap(),
-    val types: Set<String> = emptySet(),
-    val interfaces: Map<String, Set<String>> = emptyMap()
+    val types: Set<String> = emptySet()
 ) {
     data class Method(val returnType: String, val parameterTypes: List<String>)
 
@@ -58,7 +57,6 @@ internal data class ProjectValueFacts(
             val getters = mutableMapOf<String, MutableMap<String, String>>()
             val methods = mutableMapOf<String, MutableMap<String, MutableList<Method>>>()
             val parents = mutableMapOf<String, String>()
-            val interfaces = mutableMapOf<String, MutableSet<String>>()
             val types = mutableSetOf<String>()
             val units = sources.map { (_, text) ->
                 val code = maskJavaCommentsAndLiterals(text)
@@ -149,10 +147,9 @@ internal data class ProjectValueFacts(
                     return "$base<${arguments.joinToString(",")}>"
                 }
                 for (block in blocks) {
-                    val owner = ownerAt(block.bodyStart)?.also(types::add)
+                    ownerAt(block.bodyStart)?.let(types::add)
                     val header = code.substring(block.declarationStart, block.bodyStart)
-                    val isInterface = Regex("""\binterface\s+${Regex.escape(block.name)}\b""").containsMatchIn(header)
-                    val declaration = Regex("""\b(?:class|interface|record)\s+${Regex.escape(block.name)}\b""").find(header) ?: continue
+                    val declaration = Regex("""\bclass\s+${Regex.escape(block.name)}\b""").find(header) ?: continue
                     var cursor = declaration.range.last + 1
                     while (header.getOrNull(cursor)?.isWhitespace() == true) cursor++
                     if (header.getOrNull(cursor) == '<') {
@@ -163,57 +160,23 @@ internal data class ProjectValueFacts(
                             if (c == '>' && --depth == 0) break
                         }
                     }
-                    if (!isInterface && header.getOrNull(cursor) == '(') {
-                        var depth = 0
-                        while (cursor < header.length) {
-                            val c = header[cursor++]
-                            if (c == '(') depth++
-                            if (c == ')' && --depth == 0) break
-                        }
+                    val parent = Regex("""^\s*extends\s+([\w$.]+)""").find(header.substring(cursor))?.groupValues?.get(1) ?: continue
+                    val first = parent.substringBefore('.')
+                    val samePackage = if (pkg.isBlank()) parent else "$pkg.$parent"
+                    val qualified = when {
+                        imports[first] != null -> imports.getValue(first) + parent.removePrefix(first)
+                        '.' in parent && parent.first().isLowerCase() -> parent
+                        // a same-package type shadows an on-demand import
+                        projectTypes[first]?.contains(if (pkg.isBlank()) first else "$pkg.$first") == true -> samePackage
+                        '.' !in parent -> onDemandImports
+                            .map { "$it.$parent" }
+                            .filter { TargetMembers.hasClass(it) || projectTypes[first]?.contains(it) == true }
+                            .distinct()
+                            .singleOrNull()
+                            ?: samePackage
+                        else -> samePackage
                     }
-                    fun resolveHeaderType(rawHeaderType: String): String {
-                        val stripped = rawHeaderType.substringBefore('<').trim()
-                        val first = stripped.substringBefore('.')
-                        val samePackage = if (pkg.isBlank()) stripped else "$pkg.$stripped"
-                        return when {
-                            imports[first] != null -> imports.getValue(first) + stripped.removePrefix(first)
-                            '.' in stripped && stripped.first().isLowerCase() -> stripped
-                            // a same-package type shadows an on-demand import
-                            projectTypes[first]?.contains(if (pkg.isBlank()) first else "$pkg.$first") == true -> samePackage
-                            '.' !in stripped -> onDemandImports
-                                .map { "$it.$stripped" }
-                                .filter { TargetMembers.hasClass(it) || projectTypes[first]?.contains(it) == true }
-                                .distinct()
-                                .singleOrNull()
-                                ?: samePackage
-                            else -> samePackage
-                        }
-                    }
-                    val tail = header.substring(cursor)
-                    if (owner != null) {
-                        val extendsMatch = Regex("""\bextends\s+(.+?)(?=\s+\bimplements\b|\s*$)""").find(tail)
-                        if (extendsMatch != null) {
-                            val extRaw = extendsMatch.groupValues[1].trim()
-                            if (isInterface) {
-                                JavaSourceText.splitTopLevelArgs(extRaw)
-                                    .mapNotNull { arg -> arg.trim().takeIf { it.isNotEmpty() }?.let(::resolveHeaderType) }
-                                    .forEach { interfaces.getOrPut(owner) { linkedSetOf() } += it }
-                            } else {
-                                val parent = Regex("""^([\w$.]+)""").find(extRaw)?.groupValues?.get(1)
-                                if (parent != null) {
-                                    parents[owner] = resolveHeaderType(parent)
-                                }
-                            }
-                        }
-                        if (!isInterface) {
-                            val implMatch = Regex("""\bimplements\s+(.+)$""").find(tail)
-                            if (implMatch != null) {
-                                JavaSourceText.splitTopLevelArgs(implMatch.groupValues[1].trim())
-                                    .mapNotNull { arg -> arg.trim().takeIf { it.isNotEmpty() }?.let(::resolveHeaderType) }
-                                    .forEach { interfaces.getOrPut(owner) { linkedSetOf() } += it }
-                            }
-                        }
-                    }
+                    ownerAt(block.bodyStart)?.let { parents[it] = qualified }
                 }
                 val type = """((?:[A-Za-z_$][\w$]*\.)*[A-Za-z_$][\w$]*(?:\s*<[^;=(){}]*>)?(?:\s*\[\])?)"""
                 val field = Regex("""(?m)(?:^|(?<=[;{}]))[ \t]*(?:(?:public|protected|private|static|final|volatile|transient)\s+)*$type\s+([A-Za-z_$][\w$]*)\s*(?:=[^;]*)?;""")
@@ -275,14 +238,7 @@ internal data class ProjectValueFacts(
                         Method(returnType, parameterTypes)
                 }
             }
-            ProjectValueFacts(
-                fields,
-                getters,
-                methods,
-                parents,
-                types,
-                interfaces.mapValues { it.value.toSet() }
-            )
+            ProjectValueFacts(fields, getters, methods, parents, types)
         }
 
         private val primitives = setOf(

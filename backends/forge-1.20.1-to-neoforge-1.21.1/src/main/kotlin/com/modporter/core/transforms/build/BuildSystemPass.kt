@@ -758,10 +758,7 @@ class BuildSystemPass(
         }
         val pins = portCandidates.verifyFor(targetProfile.coordinate)
         if (pins.isEmpty()) return DependencyCatalogSnapshot(buildReceiptSha256(bytes), entries)
-        val candidates = pins.flatMap { pin ->
-            val sha = buildReceiptSha256(Json.encodeToString(pin.entry))
-            pin.entry.sourceModules().map { DependencyCatalogEntry(it, sha) }
-        }
+        val candidates = pins.map { DependencyCatalogEntry(it.entry.sourceModule, buildReceiptSha256(Json.encodeToString(it.entry))) }
         val combined = entries.filter { entry -> candidates.none { it.forgePrefix == entry.forgePrefix } } + candidates
         // Keep the accepted base-catalog identity; each selected override is bound by its own
         // decision's catalogEntrySha256, including source, artifact and receipt identities.
@@ -1960,10 +1957,7 @@ tasks.register('sourceJar', Jar) {
                 val original = javaFile.readText()
                 val codeWithStringArguments = maskJavaCommentsAndTextBlocks(original)
                 if (!codeWithStringArguments.contains("StructureTemplatePool.class") ||
-                    (!codeWithStringArguments.contains("\"f_210560_\"") &&
-                        !codeWithStringArguments.contains("\"templates\"") &&
-                        !codeWithStringArguments.contains("\"f_210559_\"") &&
-                        !codeWithStringArguments.contains("\"rawTemplates\""))) {
+                    (!codeWithStringArguments.contains("\"f_210560_\"") && !codeWithStringArguments.contains("\"f_210559_\""))) {
                     return@forEach
                 }
 
@@ -2024,14 +2018,13 @@ tasks.register('sourceJar', Jar) {
             "${match.groupValues[1].trim()}.$newFieldName = ${match.groupValues[2].trim()};"
         }
 
-        val fieldLiteral = "(?:${Regex.escape(oldFieldName)}|${Regex.escape(newFieldName)})"
         val multiline = Regex(
-            """(?m)^([ \t]*)Field\s+$variableName\s*=\s*ObfuscationReflectionHelper\.findField\(\s*\r?\n[ \t]*StructureTemplatePool\.class,\s*"$fieldLiteral"\);\s*(?://[^\r\n]*)?"""
+            """(?m)^([ \t]*)Field\s+$variableName\s*=\s*ObfuscationReflectionHelper\.findField\(\s*\r?\n[ \t]*StructureTemplatePool\.class,\s*"${Regex.escape(oldFieldName)}"\);\s*(?://[^\r\n]*)?"""
         )
         result = replaceCommentAndTextBlockMaskedRegex(result, multiline) { "" }
 
         val singleLine = Regex(
-            """(?m)^([ \t]*)Field\s+$variableName\s*=\s*ObfuscationReflectionHelper\.findField\(\s*StructureTemplatePool\.class,\s*"$fieldLiteral"\s*\);\s*(?://[^\r\n]*)?"""
+            """(?m)^([ \t]*)Field\s+$variableName\s*=\s*ObfuscationReflectionHelper\.findField\(\s*StructureTemplatePool\.class,\s*"${Regex.escape(oldFieldName)}"\s*\);\s*(?://[^\r\n]*)?"""
         )
         result = replaceCommentAndTextBlockMaskedRegex(result, singleLine) { "" }
         result = replaceExecutableRegex(result, Regex("""(?m)^[ \t]*$variableName\.setAccessible\(true\);\s*\r?\n""")) { "" }
@@ -3013,7 +3006,7 @@ public static void $methodName(EntityRenderersEvent.AddLayers $eventParam) {
                 val invokerImports = linkedSetOf<String>()
                 bindings.firstOrNull {
                     it.targetClassSimple == "LivingEntity" &&
-                        (it.obfuscatedMethodName == "m_5592_" || it.obfuscatedMethodName == "getDeathSound") &&
+                        it.obfuscatedMethodName == "m_5592_" &&
                         it.parameterTypeSimples.isEmpty()
                 }?.let { binding ->
                     val replaced = replaceLivingEntityDeathSoundMethodHandle(modified, binding.handleFieldName)
@@ -3039,7 +3032,7 @@ public static void $methodName(EntityRenderersEvent.AddLayers $eventParam) {
                 }
                 bindings.firstOrNull {
                     it.targetClassSimple == "HangingEntity" &&
-                        (it.obfuscatedMethodName == "m_6022_" || it.obfuscatedMethodName == "setDirection") &&
+                        it.obfuscatedMethodName == "m_6022_" &&
                         it.parameterTypeSimples == listOf("Direction")
                 }?.let { binding ->
                     val replaced = replaceHangingEntitySetDirectionMethodHandle(modified, binding.handleFieldName)

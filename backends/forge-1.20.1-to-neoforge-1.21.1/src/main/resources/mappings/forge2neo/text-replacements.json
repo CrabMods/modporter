@@ -347,7 +347,7 @@
     {
       "id": "deferred-ForgeRegistries-BIOMES",
       "pattern": "\\bDeferredRegister\\s*\\.\\s*create\\s*\\(\\s*(?:net\\.minecraftforge\\.registries\\.)?ForgeRegistries\\s*\\.\\s*BIOMES\\s*,",
-      "replacement": "DeferredRegister.create(Registries.BIOME,",
+      "replacement": "DeferredRegister.create(Registries.BIOME,"
       "description": "Use the dynamic biome registry key for deferred registration",
       "fileGlob": "*.java",
       "isRegex": true
@@ -441,26 +441,10 @@
       "isRegex": true
     },
     {
-      "id": "fqn-ForgeRegistries-ITEMS",
-      "pattern": "net\\.(?:minecraftforge|neoforged\\.neoforge)\\.registries\\.ForgeRegistries\\.ITEMS",
-      "replacement": "net.minecraft.core.registries.BuiltInRegistries.ITEM",
-      "description": "FQN ForgeRegistries.ITEMS -> net.minecraft.core.registries.BuiltInRegistries.ITEM",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
       "id": "cls-ForgeRegistries-ITEMS",
       "pattern": "ForgeRegistries\\.ITEMS",
       "replacement": "BuiltInRegistries.ITEM",
       "description": "ForgeRegistries.ITEMS -> BuiltInRegistries.ITEM (non-DeferredRegister context)",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
-      "id": "fqn-ForgeRegistries-BLOCKS",
-      "pattern": "net\\.(?:minecraftforge|neoforged\\.neoforge)\\.registries\\.ForgeRegistries\\.BLOCKS",
-      "replacement": "net.minecraft.core.registries.BuiltInRegistries.BLOCK",
-      "description": "FQN ForgeRegistries.BLOCKS -> net.minecraft.core.registries.BuiltInRegistries.BLOCK",
       "fileGlob": "*.java",
       "isRegex": true
     },
@@ -473,26 +457,10 @@
       "isRegex": true
     },
     {
-      "id": "fqn-ForgeRegistries-ENTITY_TYPES",
-      "pattern": "net\\.(?:minecraftforge|neoforged\\.neoforge)\\.registries\\.ForgeRegistries\\s*\\.\\s*ENTITY_TYPES",
-      "replacement": "net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE",
-      "description": "FQN ForgeRegistries.ENTITY_TYPES -> net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
       "id": "cls-ForgeRegistries-ENTITY_TYPES",
       "pattern": "ForgeRegistries\\.ENTITY_TYPES",
       "replacement": "BuiltInRegistries.ENTITY_TYPE",
       "description": "ForgeRegistries.ENTITY_TYPES -> BuiltInRegistries.ENTITY_TYPE",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
-      "id": "fqn-ForgeRegistries-FLUIDS",
-      "pattern": "net\\.(?:minecraftforge|neoforged\\.neoforge)\\.registries\\.ForgeRegistries\\.FLUIDS",
-      "replacement": "net.minecraft.core.registries.BuiltInRegistries.FLUID",
-      "description": "FQN ForgeRegistries.FLUIDS -> net.minecraft.core.registries.BuiltInRegistries.FLUID",
       "fileGlob": "*.java",
       "isRegex": true
     },
@@ -505,26 +473,10 @@
       "isRegex": true
     },
     {
-      "id": "fqn-ForgeRegistries-POTIONS",
-      "pattern": "net\\.(?:minecraftforge|neoforged\\.neoforge)\\.registries\\.ForgeRegistries\\.POTIONS",
-      "replacement": "net.minecraft.core.registries.BuiltInRegistries.POTION",
-      "description": "FQN ForgeRegistries.POTIONS -> net.minecraft.core.registries.BuiltInRegistries.POTION",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
       "id": "cls-ForgeRegistries-POTIONS",
       "pattern": "ForgeRegistries\\.POTIONS",
       "replacement": "BuiltInRegistries.POTION",
       "description": "ForgeRegistries.POTIONS -> BuiltInRegistries.POTION",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
-      "id": "fqn-ForgeRegistries-PAINTING_VARIANTS",
-      "pattern": "net\\.(?:minecraftforge|neoforged\\.neoforge)\\.registries\\.ForgeRegistries\\.PAINTING_VARIANTS",
-      "replacement": "net.minecraft.core.registries.BuiltInRegistries.PAINTING_VARIANT",
-      "description": "FQN ForgeRegistries.PAINTING_VARIANTS -> net.minecraft.core.registries.BuiltInRegistries.PAINTING_VARIANT",
       "fileGlob": "*.java",
       "isRegex": true
     },
@@ -537,26 +489,10 @@
       "isRegex": true
     },
     {
-      "id": "fqn-ForgeRegistries-SOUND_EVENTS",
-      "pattern": "net\\.(?:minecraftforge|neoforged\\.neoforge)\\.registries\\.ForgeRegistries\\.SOUND_EVENTS",
-      "replacement": "net.minecraft.core.registries.BuiltInRegistries.SOUND_EVENT",
-      "description": "FQN ForgeRegistries.SOUND_EVENTS -> net.minecraft.core.registries.BuiltInRegistries.SOUND_EVENT",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
       "id": "cls-ForgeRegistries-SOUND_EVENTS",
       "pattern": "ForgeRegistries\\.SOUND_EVENTS",
       "replacement": "BuiltInRegistries.SOUND_EVENT",
       "description": "ForgeRegistries.SOUND_EVENTS -> BuiltInRegistries.SOUND_EVENT",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
-      "id": "fqn-ForgeRegistries-MENU_TYPES",
-      "pattern": "net\\.(?:minecraftforge|neoforged\\.neoforge)\\.registries\\.ForgeRegistries\\.MENU_TYPES",
-      "replacement": "net.minecraft.core.registries.BuiltInRegistries.MENU",
-      "description": "FQN ForgeRegistries.MENU_TYPES -> net.minecraft.core.registries.BuiltInRegistries.MENU",
       "fileGlob": "*.java",
       "isRegex": true
     },
@@ -569,26 +505,10 @@
       "isRegex": true
     },
     {
-      "id": "fqn-ForgeRegistries-BLOCK_ENTITY_TYPES",
-      "pattern": "net\\.(?:minecraftforge|neoforged\\.neoforge)\\.registries\\.ForgeRegistries\\.BLOCK_ENTITY_TYPES",
-      "replacement": "net.minecraft.core.registries.BuiltInRegistries.BLOCK_ENTITY_TYPE",
-      "description": "FQN ForgeRegistries.BLOCK_ENTITY_TYPES -> net.minecraft.core.registries.BuiltInRegistries.BLOCK_ENTITY_TYPE",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
       "id": "cls-ForgeRegistries-BLOCK_ENTITY_TYPES",
       "pattern": "ForgeRegistries\\.BLOCK_ENTITY_TYPES",
       "replacement": "BuiltInRegistries.BLOCK_ENTITY_TYPE",
       "description": "ForgeRegistries.BLOCK_ENTITY_TYPES -> BuiltInRegistries.BLOCK_ENTITY_TYPE",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
-      "id": "fqn-ForgeRegistries-MOB_EFFECTS",
-      "pattern": "net\\.(?:minecraftforge|neoforged\\.neoforge)\\.registries\\.ForgeRegistries\\.MOB_EFFECTS",
-      "replacement": "net.minecraft.core.registries.BuiltInRegistries.MOB_EFFECT",
-      "description": "FQN ForgeRegistries.MOB_EFFECTS -> net.minecraft.core.registries.BuiltInRegistries.MOB_EFFECT",
       "fileGlob": "*.java",
       "isRegex": true
     },
@@ -601,14 +521,6 @@
       "isRegex": true
     },
     {
-      "id": "fqn-ForgeRegistries-ENCHANTMENTS",
-      "pattern": "net\\.(?:minecraftforge|neoforged\\.neoforge)\\.registries\\.ForgeRegistries\\.ENCHANTMENTS",
-      "replacement": "net.minecraft.core.registries.BuiltInRegistries.ENCHANTMENT",
-      "description": "FQN ForgeRegistries.ENCHANTMENTS -> net.minecraft.core.registries.BuiltInRegistries.ENCHANTMENT",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
       "id": "cls-ForgeRegistries-ENCHANTMENTS",
       "pattern": "ForgeRegistries\\.ENCHANTMENTS",
       "replacement": "BuiltInRegistries.ENCHANTMENT",
@@ -617,26 +529,10 @@
       "isRegex": true
     },
     {
-      "id": "fqn-ForgeRegistries-PARTICLE_TYPES",
-      "pattern": "net\\.(?:minecraftforge|neoforged\\.neoforge)\\.registries\\.ForgeRegistries\\.PARTICLE_TYPES",
-      "replacement": "net.minecraft.core.registries.BuiltInRegistries.PARTICLE_TYPE",
-      "description": "FQN ForgeRegistries.PARTICLE_TYPES -> net.minecraft.core.registries.BuiltInRegistries.PARTICLE_TYPE",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
       "id": "cls-ForgeRegistries-PARTICLE_TYPES",
       "pattern": "ForgeRegistries\\.PARTICLE_TYPES",
       "replacement": "BuiltInRegistries.PARTICLE_TYPE",
       "description": "ForgeRegistries.PARTICLE_TYPES -> BuiltInRegistries.PARTICLE_TYPE",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
-      "id": "fqn-ForgeRegistries-RECIPE_SERIALIZERS",
-      "pattern": "net\\.(?:minecraftforge|neoforged\\.neoforge)\\.registries\\.ForgeRegistries\\.RECIPE_SERIALIZERS",
-      "replacement": "net.minecraft.core.registries.BuiltInRegistries.RECIPE_SERIALIZER",
-      "description": "FQN ForgeRegistries.RECIPE_SERIALIZERS -> net.minecraft.core.registries.BuiltInRegistries.RECIPE_SERIALIZER",
       "fileGlob": "*.java",
       "isRegex": true
     },
@@ -762,7 +658,7 @@
     },
     {
       "id": "cls-RegistryObject-to-DeferredHolder-nested",
-      "pattern": "RegistryObject<([\\w.]+<[^<>]+>)>",
+      "pattern": "RegistryObject<(\\w+<[^<>]+>)>",
       "replacement": "DeferredHolder<$1, $1>",
       "description": "RegistryObject<A<B>> -> DeferredHolder<A<B>, A<B>> (nested generic)",
       "fileGlob": "*.java",
@@ -770,7 +666,7 @@
     },
     {
       "id": "cls-RegistryObject-to-DeferredHolder",
-      "pattern": "RegistryObject<([\\w.]+)>",
+      "pattern": "RegistryObject<(\\w+)>",
       "replacement": "DeferredHolder<$1, $1>",
       "description": "RegistryObject<T> -> DeferredHolder<T, T> (2 type params required)",
       "fileGlob": "*.java",
@@ -1349,14 +1245,6 @@
       "isRegex": true
     },
     {
-      "id": "mobeffectinstance-geteffect-holder-variable-fqn",
-      "pattern": "net\\.minecraft\\.world\\.effect\\.MobEffect\\s+(\\w+)\\s*=\\s*(\\w+)\\.getEffect\\(\\);",
-      "replacement": "net.minecraft.core.Holder<net.minecraft.world.effect.MobEffect> $1 = $2.getEffect();",
-      "description": "FQN MobEffectInstance.getEffect() returns Holder<MobEffect> in 1.21",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
       "id": "mobeffectinstance-geteffect-holder-variable",
       "pattern": "MobEffect\\s+(\\w+)\\s*=\\s*(\\w+)\\.getEffect\\(\\);",
       "replacement": "Holder<MobEffect> $1 = $2.getEffect();",
@@ -1550,9 +1438,9 @@
     },
     {
       "id": "registry-getValue",
-      "pattern": "(BuiltInRegistries\\.\\w+|NeoForgeRegistries\\.\\w+)\\s*\\.getValue\\(",
+      "pattern": "(BuiltInRegistries\\.\\w+|NeoForgeRegistries\\.\\w+)\\.getValue\\(",
       "replacement": "$1.get(",
-      "description": "Registry.getValue() -> Registry.get() (renamed in 1.21, only for registry instances; allows multiline receiver)",
+      "description": "Registry.getValue() -> Registry.get() (renamed in 1.21, only for registry instances)",
       "fileGlob": "*.java",
       "isRegex": true
     },
@@ -1908,33 +1796,9 @@
     },
     {
       "id": "itemhandlerhelper-copystackwithsize",
-      "pattern": "(?:net\\.(?:minecraftforge|neoforged\\.neoforge)\\.items\\.)?ItemHandlerHelper\\.copyStackWithSize\\(([^,;\\r\\n]+),\\s*([^\\)]+)\\)",
+      "pattern": "ItemHandlerHelper\\.copyStackWithSize\\(([^,;\\r\\n]+),\\s*([^\\)]+)\\)",
       "replacement": "$1.copyWithCount($2)",
       "description": "ItemHandlerHelper.copyStackWithSize() -> ItemStack.copyWithCount()",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
-      "id": "itemhandlerhelper-canitemstacksstack",
-      "pattern": "(?:net\\.(?:minecraftforge|neoforged\\.neoforge)\\.items\\.)?ItemHandlerHelper\\.canItemStacksStack\\(",
-      "replacement": "net.minecraft.world.item.ItemStack.isSameItemSameComponents(",
-      "description": "ItemHandlerHelper.canItemStacksStack -> ItemStack.isSameItemSameComponents in 1.21",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
-      "id": "server-getserverdirectory-redundant-topath",
-      "pattern": "\\.getServerDirectory\\(\\)\\.toPath\\(\\)",
-      "replacement": ".getServerDirectory()",
-      "description": "MinecraftServer#getServerDirectory() already returns Path in 1.21",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
-      "id": "living-shield-block-setshieldtakesdamage-false",
-      "pattern": "\\.setShieldTakesDamage\\(\\s*false\\s*\\)",
-      "replacement": ".setShieldDamage(0.0F)",
-      "description": "LivingShieldBlockEvent#setShieldTakesDamage(false) -> setShieldDamage(0.0F) in 1.21",
       "fileGlob": "*.java",
       "isRegex": true
     },
@@ -3051,54 +2915,6 @@
       "isRegex": true
     },
     {
-      "id": "tick-event-nested-import-render",
-      "pattern": "import net\\.(?:minecraftforge|neoforged\\.neoforge)\\.event\\.TickEvent\\.RenderTickEvent;",
-      "replacement": "import net.neoforged.neoforge.client.event.RenderFrameEvent;",
-      "description": "Nested TickEvent.RenderTickEvent import -> net.neoforged.neoforge.client.event.RenderFrameEvent (before the qualified rename turns the import into a wrong package)",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
-      "id": "fqn-TickEvent-ClientTickEvent",
-      "pattern": "net\\.(?:minecraftforge|neoforged\\.neoforge)\\.event\\.TickEvent\\.ClientTickEvent",
-      "replacement": "net.neoforged.neoforge.client.event.ClientTickEvent.Post",
-      "description": "Fully qualified TickEvent.ClientTickEvent -> net.neoforged.neoforge.client.event.ClientTickEvent.Post (1.21)",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
-      "id": "fqn-TickEvent-ServerTickEvent",
-      "pattern": "net\\.(?:minecraftforge|neoforged\\.neoforge)\\.event\\.TickEvent\\.ServerTickEvent",
-      "replacement": "net.neoforged.neoforge.event.tick.ServerTickEvent.Post",
-      "description": "Fully qualified TickEvent.ServerTickEvent -> net.neoforged.neoforge.event.tick.ServerTickEvent.Post (1.21)",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
-      "id": "fqn-TickEvent-LevelTickEvent",
-      "pattern": "net\\.(?:minecraftforge|neoforged\\.neoforge)\\.event\\.TickEvent\\.LevelTickEvent",
-      "replacement": "net.neoforged.neoforge.event.tick.LevelTickEvent.Post",
-      "description": "Fully qualified TickEvent.LevelTickEvent -> net.neoforged.neoforge.event.tick.LevelTickEvent.Post (1.21)",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
-      "id": "fqn-TickEvent-PlayerTickEvent",
-      "pattern": "net\\.(?:minecraftforge|neoforged\\.neoforge)\\.event\\.TickEvent\\.PlayerTickEvent",
-      "replacement": "net.neoforged.neoforge.event.tick.PlayerTickEvent.Post",
-      "description": "Fully qualified TickEvent.PlayerTickEvent -> net.neoforged.neoforge.event.tick.PlayerTickEvent.Post (1.21)",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
-      "id": "fqn-TickEvent-RenderTickEvent",
-      "pattern": "net\\.(?:minecraftforge|neoforged\\.neoforge)\\.event\\.TickEvent\\.RenderTickEvent",
-      "replacement": "net.neoforged.neoforge.client.event.RenderFrameEvent.Post",
-      "description": "Fully qualified TickEvent.RenderTickEvent -> net.neoforged.neoforge.client.event.RenderFrameEvent.Post (1.21)",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
       "id": "tick-event-player-rename",
       "pattern": "TickEvent.PlayerTickEvent",
       "replacement": "PlayerTickEvent.Post",
@@ -3197,38 +3013,6 @@
       "fileGlob": "*.java"
     },
     {
-      "id": "screen-renderDirtBackground-to-renderMenuBackground",
-      "pattern": "\\brenderDirtBackground\\s*\\(",
-      "replacement": "renderMenuBackground(",
-      "description": "Screen#renderDirtBackground(GuiGraphics) -> renderMenuBackground(GuiGraphics) in 1.21.1",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
-      "id": "block-getShadeBrightness-to-blockstate",
-      "pattern": "\\b([A-Za-z_$][\\w$]*)\\.getBlock\\(\\)\\.getShadeBrightness\\(\\s*\\1\\s*,\\s*",
-      "replacement": "$1.getShadeBrightness(",
-      "description": "state.getBlock().getShadeBrightness(state, level, pos) -> state.getShadeBrightness(level, pos) (BlockBehaviour method is protected in 1.21.1)",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
-      "id": "itemstack-getItem-instanceof-isCorrectToolForDrops",
-      "pattern": "\\b([A-Za-z_$][\\w$]*)\\.getItem\\(\\)\\s+instanceof\\s+((?:net\\.minecraft\\.world\\.item\\.)?(?:DiggerItem|TieredItem|PickaxeItem|AxeItem|ShovelItem|HoeItem|SwordItem|ShearsItem))\\s+([A-Za-z_$][\\w$]*)\\s*&&\\s*\\3\\.isCorrectToolForDrops\\(\\s*([^,)]+)\\s*\\)",
-      "replacement": "$1.getItem() instanceof $2 $3 && $3.isCorrectToolForDrops($1, $4)",
-      "description": "Item#isCorrectToolForDrops takes (ItemStack, BlockState) in 1.21.1 (preserves instanceof guard)",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
-      "id": "itemstack-getItem-isCorrectToolForDrops",
-      "pattern": "\\b([A-Za-z_$][\\w$]*)\\.getItem\\(\\)\\.isCorrectToolForDrops\\(\\s*([^,)]+)\\s*\\)",
-      "replacement": "$1.isCorrectToolForDrops($2)",
-      "description": "ItemStack#getItem().isCorrectToolForDrops(state) -> ItemStack#isCorrectToolForDrops(state) in 1.21.1",
-      "fileGlob": "*.java",
-      "isRegex": true
-    },
-    {
       "id": "tick-event-rename",
       "pattern": "TickEvent.ClientTickEvent",
       "replacement": "ClientTickEvent",
@@ -3248,6 +3032,14 @@
       "replacement": "LevelTickEvent",
       "description": "TickEvent.LevelTickEvent -> LevelTickEvent (1.21)",
       "fileGlob": "*.java"
+    },
+    {
+      "id": "tick-event-nested-import-render",
+      "pattern": "import net\\.(?:minecraftforge|neoforged\\.neoforge)\\.event\\.TickEvent\\.RenderTickEvent;",
+      "replacement": "import net.neoforged.neoforge.client.event.RenderFrameEvent;",
+      "description": "Nested TickEvent.RenderTickEvent import -> net.neoforged.neoforge.client.event.RenderFrameEvent (before the qualified rename turns the import into a wrong package)",
+      "fileGlob": "*.java",
+      "isRegex": true
     },
     {
       "id": "tick-event-nested-render-parameter",
@@ -3357,9 +3149,9 @@
     },
     {
       "id": "bufferbuilder-begin-to-tesselator-begin",
-      "pattern": "(?m)^(\\s*)(\\w+)\\.begin\\(([^,;\\r\\n]*(?:VertexFormat|Mode|DefaultVertexFormat|QUADS|TRIANGLES|LINES|DEBUG_LINES)[^;\\r\\n]*,\\s*[^;\\r\\n]+)\\);",
+      "pattern": "(?m)^(\\s*)(\\w+)\\.begin\\(([^;]+)\\);",
       "replacement": "$1$2 = Tesselator.getInstance().begin($3);",
-      "description": "BufferBuilder.begin(mode, format) -> Tesselator.getInstance().begin(mode, format) in 1.21",
+      "description": "BufferBuilder.begin(...) -> Tesselator.getInstance().begin(...) in 1.21",
       "fileGlob": "*.java",
       "isRegex": true
     },
@@ -3405,10 +3197,10 @@
     },
     {
       "id": "vertex-endvertex-remove",
-      "pattern": "\\)\\.endVertex\\(\\)",
-      "replacement": ")",
+      "pattern": "\\.endVertex\\(\\)",
+      "replacement": "",
       "isRegex": true,
-      "description": "Remove chained .endVertex() calls - standalone receiver calls are removed by EndVertexRemover in Pass 2",
+      "description": "Remove .endVertex() calls - no longer needed in 1.21",
       "fileGlob": "*.java"
     },
     {

@@ -1867,7 +1867,7 @@ internal fun StructuralRefactorPass.resourceLocationNamespaceExpression(expressi
         return null
     }
     resourceLocationFactoryNamespaceExpression(trimmed, ownerSource, srcDir)?.let { return it }
-    return usableSimpleChannelNamespaceExpression(trimmed, ownerSource, srcDir)
+    return usableSimpleChannelNamespaceExpression(trimmed, ownerSource)
 }
 
 internal fun StructuralRefactorPass.resourceLocationFactoryNamespaceExpression(expression: String, ownerSource: String, srcDir: Path): String? {
@@ -1960,17 +1960,13 @@ internal fun StructuralRefactorPass.resourceLocationCallNamespace(expression: St
     return args.firstOrNull()?.trim()?.takeIf { it.isNotBlank() }
 }
 
-internal fun StructuralRefactorPass.usableSimpleChannelNamespaceExpression(
-    expression: String,
-    ownerSource: String,
-    srcDir: Path? = null
-): String? {
+internal fun StructuralRefactorPass.usableSimpleChannelNamespaceExpression(expression: String, ownerSource: String): String? {
     val trimmed = expression.trim()
     if (Regex("\"[^\"]+\"").matches(trimmed)) return trimmed
-    if (Regex("""(?:[a-z_][\w]*\.)+[A-Z_$][\w$]*\.(?i:MOD_?ID|ID)""").matches(trimmed)) {
+    if (Regex("""(?:[a-z_][\w]*\.)+[A-Z_$][\w$]*\.(?:MOD_ID|MODID|ID)""").matches(trimmed)) {
         return trimmed
     }
-    val ownerConstant = Regex("""([A-Z_$][\w$]*)\.(?i:(MOD_?ID|ID))""").matchEntire(trimmed)
+    val ownerConstant = Regex("""([A-Z_$][\w$]*)\.(MOD_ID|MODID|ID)""").matchEntire(trimmed)
     if (ownerConstant != null) {
         val owner = ownerConstant.groupValues[1]
         val field = ownerConstant.groupValues[2]
@@ -1979,16 +1975,6 @@ internal fun StructuralRefactorPass.usableSimpleChannelNamespaceExpression(
             ?.groupValues
             ?.get(1)
             ?.let { return "$it.$field" }
-        val samePackageExpr = packageNameOf(ownerSource)
-            .takeIf { it.isNotBlank() }
-            ?.let { "$it.$owner.$field" }
-            ?: "$owner.$field"
-        if (classNameOfJavaSource(ownerSource) == owner) {
-            return samePackageExpr
-        }
-        if (srcDir != null && resolveJavaOwnerSource(owner, ownerSource, srcDir) != null) {
-            return samePackageExpr
-        }
     }
     return null
 }
@@ -2105,22 +2091,6 @@ internal fun StructuralRefactorPass.cleanupLegacyPayloadContextReferences(
         result,
         Regex("""(?m)^[ \t]*if\s*\(\s*!\s*\w+\.get\(\)\.getDirection\(\)\.getReceptionSide\(\)\.is(?:Server|Client)\(\)\s*\)\s*return;\s*\r?\n""")
     ) { "" }
-    result = replaceExecutableRegex(
-        result,
-        Regex("""(?ms)^[ \t]*if\s*\(\s*(?:\w+\.get\(\)\.getDirection\(\)|\w+\.flow\(\))\s*!=\s*(?:net\.(?:minecraftforge|neoforged\.neoforge)\.network\.)?NetworkDirection\.PLAY_TO_(?:CLIENT|SERVER)\s*\)\s*\{(?:[ \t]*(?://[^\r\n]*)?\r?\n)*[ \t]*return;\s*\r?\n[ \t]*\}\s*\r?\n?""")
-    ) { "" }
-    result = replaceExecutableRegex(
-        result,
-        Regex("""(?m)^[ \t]*if\s*\(\s*(?:\w+\.get\(\)\.getDirection\(\)|\w+\.flow\(\))\s*!=\s*(?:net\.(?:minecraftforge|neoforged\.neoforge)\.network\.)?NetworkDirection\.PLAY_TO_(?:CLIENT|SERVER)\s*\)\s*return;\s*\r?\n?""")
-    ) { "" }
-    result = replaceExecutableRegex(
-        result,
-        Regex("""\bServerPlayer\s+([A-Za-z_$][\w$]*)\s*=\s*(\w+)\.get\(\)\.getSender\(\)\s*;""")
-    ) { match ->
-        val name = match.groupValues[1]
-        val ctx = match.groupValues[2]
-        "ServerPlayer $name = $ctx.player() instanceof ServerPlayer modporterSp ? modporterSp : null;"
-    }
     result = replaceExecutableRegex(
         result,
         Regex("""\b(\w+)\.get\(\)\.getSender\(\)""")
@@ -2559,109 +2529,46 @@ internal fun StructuralRefactorPass.migrateKnownNestedSimpleChannelNetworking(pr
     val srcDir = projectDir.resolve("src/main/java")
     if (!srcDir.exists()) return changes
 
-    val javaFiles = walkJavaSourceRoots(srcDir).filter { it.extension == "java" }.toList()
-    val projectSources = javaFiles.associateWith { it.readText() }.toMutableMap()
-    val allSourceTexts = projectSources.values.toList()
-
-    data class PendingChannel(
-        val file: Path,
-        val original: String,
-        val packageName: String,
-        val ownerClassName: String,
-        val channelNames: Set<String>,
-        val modIdExpression: String,
-        val protocolExpression: String,
-        val packets: List<NestedSimpleChannelPacketInfo>
-    )
-
-    val pendingChannels = mutableListOf<PendingChannel>()
-    for (file in javaFiles) {
-        val original = projectSources[file] ?: continue
-        val executableCode = maskJavaCommentsAndLiterals(original)
-        if (!executableCode.contains("SimpleChannel") ||
-            !executableCode.contains("NetworkRegistry.newSimpleChannel") ||
-            !executableCode.contains(".registerMessage(")) {
-            continue
-        }
-        val packageName = packageNameOf(original)
-        val ownerClassName = classNameOfJavaSource(original) ?: continue
-        val channelNames = nestedSimpleChannelNames(original)
-        if (channelNames.isEmpty()) continue
-        val modIdExpression = nestedSimpleChannelModIdExpression(original) ?: continue
-        val protocolExpression = nestedSimpleChannelProtocolExpression(original) ?: continue
-        val packets = nestedSimpleChannelPackets(file, original, packageName, ownerClassName, channelNames, projectSources, allSourceTexts)
-        if (packets.isEmpty() || packets.any { it.direction == null }) continue
-        pendingChannels += PendingChannel(file, original, packageName, ownerClassName, channelNames, modIdExpression, protocolExpression, packets)
-    }
-    if (pendingChannels.isEmpty()) return changes
-
-    // Disambiguate payload paths only when two distinct migrated packets share the same simple name.
-    val simpleNameCounts = pendingChannels
-        .flatMap { it.packets }
-        .groupBy { payloadPathName(it.packetClassName) }
-        .mapValues { it.value.size }
-    val resolvedChannels = pendingChannels.map { channel ->
-        val disambiguated = channel.packets.map { packet ->
-            val baseName = payloadPathName(packet.packetClassName)
-            if ((simpleNameCounts[baseName] ?: 0) > 1) {
-                val prefixOwner = packet.holderClassName ?: channel.ownerClassName
-                val prefix = payloadPathName(prefixOwner).ifBlank { "channel" }
-                packet.copy(payloadNameOverride = "${prefix}_${baseName}")
-            } else {
-                packet
+    walkJavaSourceRoots(srcDir)
+        .filter { it.extension == "java" }
+        .forEach { file ->
+            val original = file.readText()
+            val executableCode = maskJavaCommentsAndLiterals(original)
+            if (!executableCode.contains("SimpleChannel") ||
+                !executableCode.contains("NetworkRegistry.newSimpleChannel") ||
+                !executableCode.contains(".registerMessage(")) {
+                return@forEach
             }
-        }
-        channel.copy(packets = disambiguated)
-    }
+            val packageName = packageNameOf(original)
+            val ownerClassName = classNameOfJavaSource(original) ?: return@forEach
+            val channelNames = nestedSimpleChannelNames(original)
+            if (channelNames.isEmpty()) return@forEach
+            val modIdExpression = nestedSimpleChannelModIdExpression(original) ?: return@forEach
+            val protocolExpression = nestedSimpleChannelProtocolExpression(original) ?: return@forEach
+            val packets = nestedSimpleChannelPackets(file, original, packageName, ownerClassName, channelNames)
+            if (packets.isEmpty() || packets.any { it.direction == null }) return@forEach
 
-    val modifiedFiles = mutableSetOf<Path>()
-    for (channel in resolvedChannels) {
-        var migratedOwner = projectSources[channel.file] ?: channel.original
-        val packetChanges = mutableListOf<Change>()
-        for (packet in channel.packets) {
-            val targetFile = packet.targetFile
-            val isSameFile = targetFile == channel.file
-            val targetOriginal = if (isSameFile) migratedOwner else (projectSources[targetFile] ?: continue)
-            var targetMigrated = migrateNestedSimpleChannelPacketSource(targetOriginal, packet, channel.modIdExpression)
-            targetMigrated = migrateLegacyPayloadHandlerContext(targetMigrated, packet.toPacketClassInfo(channel.modIdExpression), packetChanges)
-            targetMigrated = cleanupLegacyPayloadContextReferences(targetMigrated, packet.toPacketClassInfo(channel.modIdExpression), packetChanges)
-            if (isSameFile) {
-                migratedOwner = targetMigrated
-            } else if (targetMigrated != targetOriginal) {
-                listOf(
-                    "net.minecraftforge.network.NetworkDirection",
-                    "net.neoforged.neoforge.network.NetworkDirection",
-                    "net.minecraftforge.network.NetworkEvent",
-                    "net.neoforged.neoforge.network.NetworkEvent",
-                    "java.util.function.Supplier"
-                ).forEach { imp ->
-                    val stripped = removeImportIfPresent(targetMigrated, imp)
-                    val simple = imp.substringAfterLast('.')
-                    val bodyWithoutImports = maskJavaCommentsAndLiterals(stripped)
-                        .replace(Regex("""(?m)^\s*import\s+[^;]+;\s*\r?\n?"""), "")
-                    if (!Regex("""\b${Regex.escape(simple)}\b""").containsMatchIn(bodyWithoutImports)) {
-                        targetMigrated = stripped
-                    }
-                }
-                projectSources[targetFile] = targetMigrated
-                modifiedFiles.add(targetFile)
+            var migrated = original
+            packets.forEach { packet ->
+                migrated = migrateNestedSimpleChannelPacketSource(migrated, packet, modIdExpression)
+                migrated = migrateLegacyPayloadHandlerContext(migrated, packet.toPacketClassInfo(modIdExpression), changes)
+                migrated = cleanupLegacyPayloadContextReferences(migrated, packet.toPacketClassInfo(modIdExpression), changes)
             }
-        }
-        migratedOwner = insertNestedSimpleChannelPayloadRegistration(
-            migratedOwner,
-            channel.ownerClassName,
-            channel.modIdExpression,
-            channel.protocolExpression,
-            channel.packets
-        )
-        migratedOwner = rewriteNestedSimpleChannelSendCalls(migratedOwner, channel.channelNames)
-        migratedOwner = removeNestedSimpleChannelLegacySetup(migratedOwner, channel.channelNames, channel.packets)
-        if (migratedOwner != (projectSources[channel.file] ?: channel.original)) {
-            projectSources[channel.file] = migratedOwner
-            modifiedFiles.add(channel.file)
-            changes.addAll(packetChanges)
+            migrated = insertNestedSimpleChannelPayloadRegistration(
+                migrated,
+                ownerClassName,
+                modIdExpression,
+                protocolExpression,
+                packets
+            )
+            migrated = rewriteNestedSimpleChannelSendCalls(migrated, channelNames)
+            migrated = removeNestedSimpleChannelLegacySetup(migrated, channelNames, packets)
+            if (migrated == original) return@forEach
+            if (!dryRun) {
+                file.writeText(migrated)
+            }
             changes.add(Change(
-                file = channel.file,
+                file = file,
                 line = 1,
                 description = "Migrate nested SimpleChannel packet classes to CustomPacketPayload registrations",
                 before = "SimpleChannel + static inner packet classes",
@@ -2670,26 +2577,7 @@ internal fun StructuralRefactorPass.migrateKnownNestedSimpleChannelNetworking(pr
                 ruleId = "struct-nested-simplechannel-payloads"
             ))
         }
-    }
 
-    // Rewrite cross-file sends targeting migrated channel owners.
-    val crossChannelNames = resolvedChannels.flatMap { ch ->
-        ch.channelNames.map { "${ch.ownerClassName}.$it" }
-    }.toSet()
-    for (file in javaFiles) {
-        val current = projectSources[file] ?: continue
-        val rewritten = rewriteNestedSimpleChannelSendCalls(current, crossChannelNames)
-        if (rewritten != current) {
-            projectSources[file] = rewritten
-            modifiedFiles.add(file)
-        }
-    }
-
-    if (!dryRun) {
-        for (file in modifiedFiles) {
-            projectSources[file]?.let { file.writeText(it) }
-        }
-    }
     return changes
 }
 
@@ -2702,17 +2590,11 @@ internal data class NestedSimpleChannelPacketInfo(
     val handlerExpression: String,
     val direction: String?,
     val registrationText: String,
-    val idVariable: String?,
-    val targetFile: Path = file,
-    val holderClassName: String? = null,
-    val payloadNameOverride: String? = null
+    val idVariable: String?
 ) {
-    val qualifiedPacketName: String
-        get() = holderClassName?.let { "$it.$packetClassName" } ?: packetClassName
-
     fun toPacketClassInfo(namespaceExpression: String): PacketClassInfo =
         PacketClassInfo(
-            file = targetFile,
+            file = file,
             className = packetClassName,
             packageName = packageName,
             encodeParamName = packetClassName.replaceFirstChar { it.lowercase() },
@@ -2741,27 +2623,10 @@ internal fun StructuralRefactorPass.nestedSimpleChannelPackets(
     source: String,
     packageName: String,
     ownerClassName: String,
-    channelNames: Set<String>,
-    projectSources: Map<Path, String> = mapOf(file to source),
-    allSourceTexts: List<String> = listOf(source)
+    channelNames: Set<String>
 ): List<NestedSimpleChannelPacketInfo> {
     val executableCode = maskJavaCommentsAndLiterals(source)
     val packets = mutableListOf<NestedSimpleChannelPacketInfo>()
-    fun resolveSiblingHolder(holderName: String): Pair<Path, String>? {
-        val samePackageCandidate = file.parent?.resolve("$holderName.java")
-        if (samePackageCandidate != null && samePackageCandidate in projectSources) {
-            return samePackageCandidate to projectSources.getValue(samePackageCandidate)
-        }
-        val importedFqn = Regex("""(?m)^\s*import\s+([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\.${Regex.escape(holderName)})\s*;""")
-            .find(executableCode)?.groupValues?.get(1)
-        if (importedFqn != null) {
-            val suffix = importedFqn.replace('.', '/') + ".java"
-            projectSources.entries.firstOrNull { it.key.toString().replace('\\', '/').endsWith(suffix) }?.let {
-                return it.key to it.value
-            }
-        }
-        return null
-    }
     for (channelName in channelNames) {
         val callName = "$channelName.registerMessage"
         var cursor = 0
@@ -2779,32 +2644,17 @@ internal fun StructuralRefactorPass.nestedSimpleChannelPackets(
                 cursor = closeParen + 1
                 continue
             }
-            val rawTarget = args[1].removeSuffix(".class").trim()
-            val packetClassName = rawTarget.substringAfterLast('.').trim()
-            val holderCandidate = rawTarget.substringBeforeLast('.', "").substringAfterLast('.').trim().takeIf { it.isNotEmpty() && it != ownerClassName }
-            var targetFile = file
-            var targetSource = source
-            var holderClassName: String? = null
-            if (packetClassName.isBlank()) {
+            val packetClassName = args[1].removeSuffix(".class").substringAfterLast('.').trim()
+            if (packetClassName.isBlank() || findTypeDeclarationStart(executableCode, packetClassName) == null) {
                 cursor = closeParen + 1
                 continue
             }
-            if (findTypeDeclarationStart(executableCode, packetClassName) == null) {
-                val resolved = holderCandidate?.let(::resolveSiblingHolder)
-                if (resolved == null || findTypeDeclarationStart(maskJavaCommentsAndLiterals(resolved.second), packetClassName) == null) {
-                    cursor = closeParen + 1
-                    continue
-                }
-                targetFile = resolved.first
-                targetSource = resolved.second
-                holderClassName = holderCandidate
-            }
-            val bufferType = nestedPacketBufferType(targetSource, packetClassName)
+            val bufferType = nestedPacketBufferType(source, packetClassName)
             if (bufferType == null) {
                 cursor = closeParen + 1
                 continue
             }
-            val direction = nestedPacketDirection(targetSource, packetClassName, args.getOrNull(5), holderClassName ?: ownerClassName, allSourceTexts)
+            val direction = nestedPacketDirection(source, packetClassName, args.getOrNull(5))
             packets.add(
                 NestedSimpleChannelPacketInfo(
                     file = file,
@@ -2818,15 +2668,13 @@ internal fun StructuralRefactorPass.nestedSimpleChannelPackets(
                     idVariable = Regex("""^([A-Za-z_$][\w$]*)\s*\+\+$""")
                         .matchEntire(args[0])
                         ?.groupValues
-                        ?.get(1),
-                    targetFile = targetFile,
-                    holderClassName = holderClassName
+                        ?.get(1)
                 )
             )
             cursor = closeParen + 1
         }
     }
-    return packets.distinctBy { it.qualifiedPacketName }
+    return packets.distinctBy { it.packetClassName }
 }
 
 internal fun StructuralRefactorPass.nestedPacketBufferType(source: String, packetClassName: String): String? {
@@ -2849,13 +2697,7 @@ internal fun StructuralRefactorPass.javaTypeBody(source: String, typeName: Strin
     return source.substring(openBrace + 1, closeBrace)
 }
 
-internal fun StructuralRefactorPass.nestedPacketDirection(
-    source: String,
-    packetClassName: String,
-    directionArg: String?,
-    holderClassName: String? = null,
-    allSourceTexts: List<String> = listOf(source)
-): String? {
+internal fun StructuralRefactorPass.nestedPacketDirection(source: String, packetClassName: String, directionArg: String?): String? {
     val executableCode = maskJavaCommentsAndLiterals(source)
     directionArg?.let { explicit ->
         val executableDirection = maskJavaCommentsAndLiterals(explicit)
@@ -2865,72 +2707,36 @@ internal fun StructuralRefactorPass.nestedPacketDirection(
             else -> null
         }
     }
-    val namesToMatch = buildList {
-        add(Regex.escape(packetClassName))
-        if (holderClassName != null) add(Regex.escape("$holderClassName.$packetClassName"))
-    }
-    val nameAlt = namesToMatch.joinToString("|")
-    val qualifiedNameAlt = """(?:[a-z_][\w$]*\.)*(?:$nameAlt)"""
-    val detectedDirections = mutableSetOf<String>()
-    val sendMethodNames = Regex("""\.?(sendToServer|sendToPlayer|sendToPlayersTrackingEntity|sendToPlayersTrackingEntityAndSelf|sendToPlayersTrackingChunk|sendToAllPlayers|sendToPlayersInDimension|sendTo|send)\s*\(""")
-    for (candidateSource in allSourceTexts) {
-        val candidateExec = maskJavaCommentsAndLiterals(candidateSource)
-        if (!candidateExec.contains(packetClassName)) continue
-        val payloadVariables = Regex("""\b(?:$qualifiedNameAlt)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+(?:$qualifiedNameAlt)\s*\(""")
-            .findAll(candidateExec)
-            .map { it.groupValues[1] }
-            .toSet()
-        val payloadPattern = Regex("""(?:new\s+(?:$qualifiedNameAlt)\s*\(|${payloadVariables.joinToString("|") { """\b${Regex.escape(it)}\b""" }.ifBlank { "(?!)" }})""")
-        var searchCursor = 0
-        while (true) {
-            val match = sendMethodNames.find(candidateExec, searchCursor) ?: break
-            val openParen = candidateExec.indexOf('(', match.range.first)
-            if (openParen < 0) {
-                searchCursor = match.range.last + 1
-                continue
-            }
-            val closeParen = findMatchingParen(candidateExec, openParen)
-            if (closeParen < 0) {
-                searchCursor = openParen + 1
-                continue
-            }
-            val methodName = match.groupValues[1]
-            val statement = candidateExec.substring(match.range.first, closeParen + 1)
-            searchCursor = closeParen + 1
-            if (!payloadPattern.containsMatchIn(statement)) continue
-            when {
-                methodName == "sendToServer" -> detectedDirections += "playToServer"
-                statement.contains("NetworkDirection.PLAY_TO_CLIENT") -> detectedDirections += "playToClient"
-                statement.contains("NetworkDirection.PLAY_TO_SERVER") -> detectedDirections += "playToServer"
-                statement.contains("PacketDistributor.SERVER") -> detectedDirections += "playToServer"
-                methodName == "sendToPlayer" ||
-                    methodName == "sendToPlayersTrackingEntity" ||
-                    methodName == "sendToPlayersTrackingEntityAndSelf" ||
-                    methodName == "sendToPlayersTrackingChunk" ||
-                    methodName == "sendToAllPlayers" ||
-                    methodName == "sendToPlayersInDimension" ||
-                    statement.contains("PacketDistributor.PLAYER") ||
-                    statement.contains("PacketDistributor.TRACKING_ENTITY") ||
-                    statement.contains("PacketDistributor.TRACKING_CHUNK") ||
-                    statement.contains("PacketDistributor.DIMENSION") ||
-                    statement.contains("PacketDistributor.ALL") -> detectedDirections += "playToClient"
-            }
+    val payloadVariables = Regex("""\b${Regex.escape(packetClassName)}\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+${Regex.escape(packetClassName)}\s*\(""")
+        .findAll(executableCode)
+        .map { it.groupValues[1] }
+        .toSet()
+    val payloadPattern = """(?:new\s+${Regex.escape(packetClassName)}\s*\(|${payloadVariables.joinToString("|") { Regex.escape(it) }.ifBlank { "(?!)" }})"""
+    val sendStatements = Regex("""(?s)\b[A-Za-z_$][\w$]*\.send(?:To)?\s*\((.*?)\)\s*;""")
+        .findAll(executableCode)
+        .map { it.value }
+        .filter { Regex(payloadPattern).containsMatchIn(it) }
+        .toList()
+    val directions = sendStatements.mapNotNull { statement ->
+        when {
+            statement.contains("NetworkDirection.PLAY_TO_CLIENT") -> "playToClient"
+            statement.contains("NetworkDirection.PLAY_TO_SERVER") -> "playToServer"
+            statement.contains("PacketDistributor.SERVER") -> "playToServer"
+            statement.contains("PacketDistributor.PLAYER") ||
+                statement.contains("PacketDistributor.TRACKING_ENTITY") ||
+                statement.contains("PacketDistributor.TRACKING_CHUNK") ||
+                statement.contains("PacketDistributor.ALL") -> "playToClient"
+            else -> null
         }
-    }
-    if (detectedDirections.size == 1) return detectedDirections.single()
+    }.toSet()
+    if (directions.size == 1) return directions.single()
 
     val body = javaTypeBody(executableCode, packetClassName)
-    if (body != null) {
-        val hasClientDir = Regex("""NetworkDirection\.PLAY_TO_CLIENT\b""").containsMatchIn(body)
-        val hasServerDir = Regex("""NetworkDirection\.PLAY_TO_SERVER\b""").containsMatchIn(body)
-        if (hasClientDir && !hasServerDir) return "playToClient"
-        if (hasServerDir && !hasClientDir) return "playToServer"
-        val hasClientCue = body.contains("net.minecraft.client.") ||
+    if (body != null &&
+        (body.contains("net.minecraft.client.") ||
             body.contains("Minecraft.getInstance()") ||
-            Regex("""\b[A-Za-z_$][\w$]*Screen\b""").containsMatchIn(body) ||
-            Regex("""\b[A-Za-z_$][\w$]*Client[A-Za-z_$][\w$]*\b""").containsMatchIn(body)
-        if (hasClientCue) return "playToClient"
-        if (body.contains(".getSender()") || body.contains(".player()")) return "playToServer"
+            Regex("""\b[A-Za-z_$][\w$]*Client[A-Za-z_$][\w$]*\b""").containsMatchIn(body))) {
+        return "playToClient"
     }
     return null
 }
@@ -2938,13 +2744,13 @@ internal fun StructuralRefactorPass.nestedPacketDirection(
 internal fun StructuralRefactorPass.nestedSimpleChannelModIdExpression(source: String): String? {
     val args = nestedSimpleChannelArgs(source) ?: return null
     val idExpression = args.firstOrNull()?.trim()?.takeIf { it.isNotBlank() } ?: return null
-    Regex("""new\s+(?:net\.minecraft\.resources\.)?ResourceLocation\s*\(\s*([^,]+)\s*,""")
+    Regex("""new\s+ResourceLocation\s*\(\s*([^,]+)\s*,""")
         .find(idExpression)
         ?.groupValues
         ?.get(1)
         ?.trim()
         ?.let { return it }
-    Regex("""(?:net\.minecraft\.resources\.)?ResourceLocation\.fromNamespaceAndPath\s*\(\s*([^,]+)\s*,""")
+    Regex("""ResourceLocation\.fromNamespaceAndPath\s*\(\s*([^,]+)\s*,""")
         .find(idExpression)
         ?.groupValues
         ?.get(1)
@@ -3000,7 +2806,7 @@ internal fun StructuralRefactorPass.migrateNestedSimpleChannelPacketSource(
             "StreamCodec.of((buf, message) -> ${packet.packetClassName}.encode(message, buf), ${packet.packetClassName}::decode)"
         )
     }
-    result = Regex("""(?:java\.util\.function\.)?Supplier\s*<\s*(?:net\.(?:minecraftforge|neoforged\.neoforge)\.network\.)?NetworkEvent\.Context\s*>\s+([A-Za-z_$][\w$]*)""")
+    result = Regex("""Supplier\s*<\s*NetworkEvent\.Context\s*>\s+([A-Za-z_$][\w$]*)""")
         .replace(result, "IPayloadContext $1")
     result = Regex("""\b([A-Za-z_$][\w$]*)\.get\(\)\.enqueueWork\s*\(""")
         .replace(result, "$1.enqueueWork(")
@@ -3036,7 +2842,7 @@ internal fun StructuralRefactorPass.insertNestedPacketPayloadMembers(
         body.contains("Type<${packet.packetClassName}> TYPE")) {
         return source
     }
-    val payloadName = packet.payloadNameOverride ?: payloadPathName(packet.packetClassName)
+    val payloadName = payloadPathName(packet.packetClassName)
     val insert = """
 
         public static final CustomPacketPayload.Type<${packet.packetClassName}> TYPE =
@@ -3068,10 +2874,9 @@ internal fun StructuralRefactorPass.insertNestedSimpleChannelPayloadRegistration
     result = addImportIfMissing(result, "net.neoforged.neoforge.network.registration.PayloadRegistrar")
     result = addEventBusSubscriberAnnotation(result, ownerClassName, modIdExpression)
     val registrations = packets.joinToString("\n") { packet ->
-        val ref = packet.qualifiedPacketName
         """        registrar.${packet.direction}(
-                $ref.TYPE,
-                $ref.STREAM_CODEC,
+                ${packet.packetClassName}.TYPE,
+                ${packet.packetClassName}.STREAM_CODEC,
                 ${packet.handlerExpression}
         );"""
     }
@@ -3105,12 +2910,6 @@ internal fun StructuralRefactorPass.rewriteNestedSimpleChannelSendCalls(source: 
 internal fun StructuralRefactorPass.rewriteSimpleChannelSendCallsInText(source: String, channelNames: Set<String>): String {
     var result = source
     for (channelName in channelNames) {
-        if (channelName.contains('.')) {
-            result = replaceExecutableRegex(
-                result,
-                Regex("""(?<![\w$])(?:[a-z_][\w$]*\.)+${Regex.escape(channelName)}(?=\s*\.\s*(?:sendTo|sendToServer|send)\s*\()""")
-            ) { channelName }
-        }
         result = rewriteJavaInvocation(result, "$channelName.sendTo") { args ->
             if (args.size < 3) return@rewriteJavaInvocation null
             val payload = args[0].trim()
@@ -3128,31 +2927,13 @@ internal fun StructuralRefactorPass.rewriteSimpleChannelSendCallsInText(source: 
                 else -> null
             }
         }
-        result = rewriteJavaInvocation(result, "$channelName.sendToServer") { args ->
-            if (args.size != 1) return@rewriteJavaInvocation null
-            val payload = args[0].trim()
-            val castPayload = if (
-                Regex("""^[A-Za-z_$][\w$]*$""").matches(payload) &&
-                Regex("""\b(?:java\.lang\.)?Object\s+${Regex.escape(payload)}\s*[),;=]""").containsMatchIn(result)
-            ) {
-                "(net.minecraft.network.protocol.common.custom.CustomPacketPayload) $payload"
-            } else {
-                payload
-            }
-            "PacketDistributor.sendToServer($castPayload)"
-        }
         result = rewriteJavaInvocation(result, "$channelName.send") { args ->
             if (args.size < 2) return@rewriteJavaInvocation null
             val target = args[0].trim()
             val payload = args[1].trim()
-            val supplierTarget = Regex("""(?:net\.(?:minecraftforge|neoforged\.neoforge)\.network\.)?PacketDistributor\.([A-Z_]+)\.with\s*\(\s*\(\)\s*->\s*(.+)\s*\)""")
-                .matchEntire(target)
-            val dimensionMethodRef = Regex("""(?:net\.(?:minecraftforge|neoforged\.neoforge)\.network\.)?PacketDistributor\.DIMENSION\.with\s*\(\s*([A-Za-z_$][\w$.]*)\s*::\s*dimension\s*\)""")
+            val supplierTarget = Regex("""PacketDistributor\.([A-Z_]+)\.with\s*\(\s*\(\)\s*->\s*(.+)\s*\)""")
                 .matchEntire(target)
             when {
-                dimensionMethodRef != null -> {
-                    "PacketDistributor.sendToPlayersInDimension(${dimensionMethodRef.groupValues[1].trim()}, $payload)"
-                }
                 supplierTarget != null -> {
                     val distributor = supplierTarget.groupValues[1]
                     val receiver = supplierTarget.groupValues[2].trim()
@@ -3161,12 +2942,11 @@ internal fun StructuralRefactorPass.rewriteSimpleChannelSendCallsInText(source: 
                         "TRACKING_ENTITY" -> "PacketDistributor.sendToPlayersTrackingEntity($receiver, $payload)"
                         "TRACKING_ENTITY_AND_SELF" -> "PacketDistributor.sendToPlayersTrackingEntityAndSelf($receiver, $payload)"
                         "TRACKING_CHUNK" -> "PacketDistributor.sendToPlayersTrackingChunk($receiver, $payload)"
-                        "DIMENSION" -> "PacketDistributor.sendToPlayersInDimension(${receiver.removeSuffix(".dimension()")}, $payload)"
                         else -> null
                     }
                 }
-                Regex("""(?:net\.(?:minecraftforge|neoforged\.neoforge)\.network\.)?PacketDistributor\.ALL\.noArg\(\)""").matches(target) -> "PacketDistributor.sendToAllPlayers($payload)"
-                Regex("""(?:net\.(?:minecraftforge|neoforged\.neoforge)\.network\.)?PacketDistributor\.SERVER\.noArg\(\)""").matches(target) -> "PacketDistributor.sendToServer($payload)"
+                target == "PacketDistributor.ALL.noArg()" -> "PacketDistributor.sendToAllPlayers($payload)"
+                target == "PacketDistributor.SERVER.noArg()" -> "PacketDistributor.sendToServer($payload)"
                 else -> null
             }
         }
@@ -3192,14 +2972,10 @@ internal fun StructuralRefactorPass.removeNestedSimpleChannelLegacySetup(
     }
     listOf(
         "net.minecraftforge.network.NetworkDirection",
-        "net.neoforged.neoforge.network.NetworkDirection",
         "net.minecraftforge.network.NetworkEvent",
-        "net.neoforged.neoforge.network.NetworkEvent",
         "net.minecraftforge.network.NetworkRegistry",
-        "net.neoforged.neoforge.network.NetworkRegistry",
         "net.minecraftforge.network.PacketDistributor",
         "net.minecraftforge.network.simple.SimpleChannel",
-        "net.neoforged.neoforge.network.simple.SimpleChannel",
         "java.util.function.Supplier"
     ).forEach { result = removeImportIfPresent(result, it) }
     result = Regex("""(?m)^[ \t]*\r?\n(?=[ \t]*\r?\n)""").replace(result, "")
@@ -3234,41 +3010,19 @@ internal data class RegistryFieldInfo(
 
 internal fun StructuralRefactorPass.inferModAccess(source: String): ModAccess? {
     val executableCode = maskJavaCommentsAndLiterals(source)
-    val filePackage = Regex("""(?m)^\s*package\s+([\w.]+)\s*;""").find(executableCode)?.groupValues?.get(1)
-    val filePkgPrefix = filePackage?.split('.')?.take(2)?.joinToString(".")
-    val candidateMatches = Regex("""\b([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?)\.(MOD_ID|MODID|ID)\b""")
-        .findAll(executableCode)
-        .toList()
-    if (candidateMatches.isEmpty()) return null
-    val prioritized = candidateMatches.sortedBy { if (it.groupValues[2] == "ID") 1 else 0 }
-    var chosenExpression: String? = null
-    var chosenImport: String? = null
-    for (match in prioritized) {
-        val expr = match.value
-        val field = match.groupValues[2]
-        val modClass = expr.substringBefore('.')
-        val modImport = Regex("""(?m)^[ \t]*import\s+([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\.${Regex.escape(modClass)})\s*;\s*$""")
-            .find(executableCode)
-            ?.groupValues
-            ?.get(1)
-        if (field == "ID" && modImport != null) {
-            if (projectValueFacts.types.isNotEmpty() && modImport !in projectValueFacts.types) {
-                continue
-            }
-            val importPkgPrefix = modImport.split('.').take(2).joinToString(".")
-            if (filePkgPrefix != null && importPkgPrefix != filePkgPrefix && modImport !in projectValueFacts.types) {
-                continue
-            }
-        }
-        chosenExpression = expr
-        chosenImport = modImport
-        break
-    }
-    val modIdExpression = chosenExpression ?: return null
+    val modIdExpression = Regex("""\b([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?)\.(?:MOD_ID|MODID|ID)\b""")
+        .find(executableCode)
+        ?.value
+        ?: return null
+    val modClass = modIdExpression.substringBefore('.')
+    val modImport = Regex("""(?m)^[ \t]*import\s+([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\.${Regex.escape(modClass)})\s*;\s*$""")
+        .find(executableCode)
+        ?.groupValues
+        ?.get(1)
     val loggerExpression = Regex("""\b([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?)\.LOGGER\b""")
         .find(executableCode)
         ?.value
-    return ModAccess(modIdExpression, chosenImport, loggerExpression)
+    return ModAccess(modIdExpression, modImport, loggerExpression)
 }
 
 /**
@@ -5480,7 +5234,7 @@ internal fun StructuralRefactorPass.migrateFMLJavaModLoadingContext(projectDir: 
             val original = text
             val className = Regex("""public\s+class\s+(\w+)""").find(executableCode)?.groupValues?.get(1)
             val staticFmlModEventBusPattern = Regex(
-                """(?:net\.(?:minecraftforge|neoforged)\.fml\.javafmlmod\.)?\bFMLJavaModLoadingContext\s*\.\s*get\s*\(\s*\)\s*\.\s*getModEventBus\s*\(\s*\)"""
+                """\bFMLJavaModLoadingContext\s*\.\s*get\s*\(\s*\)\s*\.\s*getModEventBus\s*\(\s*\)"""
             )
 
             // Replace constructor parameter: FMLJavaModLoadingContext <name> -> IEventBus modEventBus
@@ -5528,11 +5282,11 @@ internal fun StructuralRefactorPass.migrateFMLJavaModLoadingContext(projectDir: 
                 ) { "modContainer.registerConfig(" }
                 text = replaceExecutableRegex(
                     text,
-                    Regex("""(?:net\.(?:minecraftforge|neoforged)\.fml\.)?\bModLoadingContext\s*\.\s*get\s*\(\s*\)\s*\.\s*getActiveContainer\s*\(\s*\)\s*\.\s*registerConfig\s*\(""")
+                    Regex("""\bModLoadingContext\s*\.\s*get\s*\(\s*\)\s*\.\s*getActiveContainer\s*\(\s*\)\s*\.\s*registerConfig\s*\(""")
                 ) { "modContainer.registerConfig(" }
                 text = replaceExecutableRegex(
                     text,
-                    Regex("""(?:net\.(?:minecraftforge|neoforged)\.fml\.)?\bModLoadingContext\s*\.\s*get\s*\(\s*\)\s*\.\s*registerConfig\s*\(""")
+                    Regex("""\bModLoadingContext\s*\.\s*get\s*\(\s*\)\s*\.\s*registerConfig\s*\(""")
                 ) { "modContainer.registerConfig(" }
 
                 // Replace IEventBus <varName> = context.getModEventBus() assignment with modEventBus
@@ -5583,35 +5337,6 @@ internal fun StructuralRefactorPass.migrateFMLJavaModLoadingContext(projectDir: 
                         val replacement = if (Regex("""\bIEventBus\b""").containsMatchIn(params)) {
                             constructorMatch.value
                         } else {
-                            // Qualify a field before the new parameter of the same name hides it.
-                            if ("modEventBus" in executableCode) {
-                                val unit = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE))
-                                    .parse(text).result.orElse(null)
-                                val owner = unit?.getClassByName(className)?.orElse(null)
-                                val field = owner?.getFieldByName("modEventBus")?.orElse(null)
-                                val ctor = owner?.constructors?.singleOrNull()
-                                if (field != null && ctor != null &&
-                                    field.variables.any { it.nameAsString == "modEventBus" && it.typeAsString == "IEventBus" } &&
-                                    ctor.parameters.none { it.nameAsString == "modEventBus" }
-                                ) {
-                                    val qualifier = if (field.isStatic) className else "this"
-                                    val offsets = ctor.body.statements.mapNotNull { statement ->
-                                        if (!statement.isExpressionStmt) return@mapNotNull null
-                                        val assignment = statement.asExpressionStmt().expression as? AssignExpr ?: return@mapNotNull null
-                                        if (assignment.operator != AssignExpr.Operator.ASSIGN ||
-                                            assignment.target.toString() != "modEventBus" ||
-                                            !staticFmlModEventBusPattern.matches(assignment.value.toString())) return@mapNotNull null
-                                        assignment.target.begin.orElse(null)
-                                    }
-                                    if (offsets.isNotEmpty()) {
-                                        val starts = buildList { add(0); text.forEachIndexed { i, c -> if (c == '\n') add(i + 1) } }
-                                        for (p in offsets.asReversed()) {
-                                            val pos = starts[p.line - 1] + p.column - 1
-                                            if (text.startsWith("modEventBus", pos)) text = text.replaceRange(pos, pos, "$qualifier.")
-                                        }
-                                    }
-                                }
-                            }
                             val newParams = if (params.isBlank()) {
                                 "IEventBus modEventBus, ModContainer modContainer"
                             } else {
@@ -5638,11 +5363,11 @@ internal fun StructuralRefactorPass.migrateFMLJavaModLoadingContext(projectDir: 
                 }
                 text = replaceExecutableRegex(
                     text,
-                    Regex("""(?:net\.(?:minecraftforge|neoforged)\.fml\.)?\bModLoadingContext\s*\.\s*get\s*\(\s*\)\s*\.\s*getActiveContainer\s*\(\s*\)\s*\.\s*registerConfig\s*\(""")
+                    Regex("""\bModLoadingContext\s*\.\s*get\s*\(\s*\)\s*\.\s*getActiveContainer\s*\(\s*\)\s*\.\s*registerConfig\s*\(""")
                 ) { "modContainer.registerConfig(" }
                 text = replaceExecutableRegex(
                     text,
-                    Regex("""(?:net\.(?:minecraftforge|neoforged)\.fml\.)?\bModLoadingContext\s*\.\s*get\s*\(\s*\)\s*\.\s*registerConfig\s*\(""")
+                    Regex("""\bModLoadingContext\s*\.\s*get\s*\(\s*\)\s*\.\s*registerConfig\s*\(""")
                 ) { "modContainer.registerConfig(" }
 
                 text = removeExecutableImport(text, "net.neoforged.fml.javafmlmod.FMLJavaModLoadingContext")
@@ -5688,14 +5413,14 @@ internal data class StaticFmlModBusHelper(
     val busName: String,
     val headerPrefix: String,
     val headerRange: IntRange,
-    val assignmentRange: IntRange? = null
+    val assignmentRange: IntRange
 )
 
 internal fun StructuralRefactorPass.migrateStaticFmlModEventBusHelperInitializers(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
     if (!srcDir.exists()) return changes
-    val staticGetter = Regex("""(?:net\.neoforged\.fml\.javafmlmod\.)?\bFMLJavaModLoadingContext\s*\.\s*get\s*\(\s*\)\s*\.\s*getModEventBus\s*\(\s*\)""")
+    val staticGetter = Regex("""\bFMLJavaModLoadingContext\s*\.\s*get\s*\(\s*\)\s*\.\s*getModEventBus\s*\(\s*\)""")
     val helperMethods = mutableListOf<StaticFmlModBusHelper>()
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
@@ -5715,29 +5440,18 @@ internal fun StructuralRefactorPass.migrateStaticFmlModEventBusHelperInitializer
             if (openBrace < 0 || closeBrace < 0) continue
             val body = executableCode.substring(openBrace + 1, closeBrace)
             val assignment = Regex(
-                """(?m)^[ \t]*(?:net\.neoforged\.bus\.api\.)?IEventBus\s+([A-Za-z_$][\w$]*)\s*=\s*(?:net\.neoforged\.fml\.javafmlmod\.)?FMLJavaModLoadingContext\s*\.\s*get\s*\(\s*\)\s*\.\s*getModEventBus\s*\(\s*\)\s*;\s*\r?\n"""
-            ).find(body)
-            if (assignment != null) {
-                helperMethods += StaticFmlModBusHelper(
-                    file = javaFile,
-                    ownerClass = className,
-                    methodName = match.groupValues[2],
-                    busName = assignment.groupValues[1],
-                    headerPrefix = match.groupValues[1],
-                    headerRange = match.range,
-                    assignmentRange = (openBrace + 1 + assignment.range.first)..(openBrace + 1 + assignment.range.last)
-                )
-            } else if (staticGetter.containsMatchIn(body)) {
-                helperMethods += StaticFmlModBusHelper(
-                    file = javaFile,
-                    ownerClass = className,
-                    methodName = match.groupValues[2],
-                    busName = "modEventBus",
-                    headerPrefix = match.groupValues[1],
-                    headerRange = match.range,
-                    assignmentRange = null
-                )
-            }
+                """(?m)^[ \t]*(?:net\.neoforged\.bus\.api\.)?IEventBus\s+([A-Za-z_$][\w$]*)\s*=\s*FMLJavaModLoadingContext\s*\.\s*get\s*\(\s*\)\s*\.\s*getModEventBus\s*\(\s*\)\s*;\s*\r?\n"""
+            ).find(body) ?: continue
+            val busName = assignment.groupValues[1]
+            helperMethods += StaticFmlModBusHelper(
+                file = javaFile,
+                ownerClass = className,
+                methodName = match.groupValues[2],
+                busName = busName,
+                headerPrefix = match.groupValues[1],
+                headerRange = match.range,
+                assignmentRange = (openBrace + 1 + assignment.range.first)..(openBrace + 1 + assignment.range.last)
+            )
         }
     }
 
@@ -5745,7 +5459,7 @@ internal fun StructuralRefactorPass.migrateStaticFmlModEventBusHelperInitializer
     val acceptedHelpers = mutableListOf<StaticFmlModBusHelper>()
     val callEditsByFile = mutableMapOf<Path, MutableList<Pair<IntRange, String>>>()
     for (helper in helperMethods) {
-        val callPattern = Regex("""((?:[A-Za-z_$][\w$]*\.)*${Regex.escape(helper.ownerClass)}\.${Regex.escape(helper.methodName)})\s*\(\s*\)""")
+        val callPattern = Regex("""\b${Regex.escape(helper.ownerClass)}\.${Regex.escape(helper.methodName)}\s*\(\s*\)""")
         var callCount = 0
         var unresolvedCallSite = false
         val helperCallEdits = mutableMapOf<Path, MutableList<Pair<IntRange, String>>>()
@@ -5759,7 +5473,7 @@ internal fun StructuralRefactorPass.migrateStaticFmlModEventBusHelperInitializer
                     unresolvedCallSite = true
                 } else {
                     helperCallEdits.getOrPut(javaFile) { mutableListOf() } +=
-                        match.range to "${match.groupValues[1]}($eventBus)"
+                        match.range to "${helper.ownerClass}.${helper.methodName}($eventBus)"
                 }
             }
         }
@@ -5778,9 +5492,7 @@ internal fun StructuralRefactorPass.migrateStaticFmlModEventBusHelperInitializer
     for (helper in acceptedHelpers) {
         allEditsByFile.getOrPut(helper.file) { mutableListOf() } +=
             helper.headerRange to "${helper.headerPrefix}(IEventBus ${helper.busName}) {"
-        if (helper.assignmentRange != null) {
-            allEditsByFile.getOrPut(helper.file) { mutableListOf() } += helper.assignmentRange to ""
-        }
+        allEditsByFile.getOrPut(helper.file) { mutableListOf() } += helper.assignmentRange to ""
     }
     for ((file, edits) in callEditsByFile) {
         allEditsByFile.getOrPut(file) { mutableListOf() }.addAll(edits)
@@ -5790,9 +5502,6 @@ internal fun StructuralRefactorPass.migrateStaticFmlModEventBusHelperInitializer
         val original = javaFile.readText()
         var migrated = applyStringEdits(original, edits)
         if (javaFile in helperFiles) {
-            for (helper in acceptedHelpers.filter { it.file == javaFile && it.assignmentRange == null }) {
-                migrated = replaceExecutableRegex(migrated, staticGetter) { helper.busName }
-            }
             val executableWithoutFmlImport = Regex(
                 """(?m)^[ \t]*import\s+net\.neoforged\.fml\.javafmlmod\.FMLJavaModLoadingContext\s*;\s*\r?\n?"""
             ).replace(maskJavaCommentsAndLiterals(migrated), "")

@@ -1,10 +1,6 @@
 package com.modporter.integration
 
 import com.modporter.mapping.MappingDatabase
-import com.modporter.resources.BiomeMusicChoicesPass
-import com.modporter.resources.BotanyPotRecipesPass
-import com.modporter.resources.PatchouliBookDataPass
-import kotlinx.serialization.json.*
 import com.modporter.resources.ResourceMigrationPass
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir

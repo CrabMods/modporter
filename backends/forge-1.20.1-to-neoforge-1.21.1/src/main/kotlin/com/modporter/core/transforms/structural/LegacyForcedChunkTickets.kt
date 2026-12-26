@@ -48,18 +48,11 @@ internal object LegacyForcedChunkTickets {
         val sources = files.associateWith { runCatching { it.readText() }.getOrDefault("") }
             .filterValues { legacyName.containsMatchIn(JavaSourceText.maskCommentsAndLiterals(it)) }
         if (sources.isEmpty()) return Result(emptyList(), emptyList())
-        val projectNamespaces = projectDeferredRegisterNamespaces(files) + modId
-        val constantNamespaces = linkedMapOf<String, String>()
-        for (ns in projectNamespaces) {
-            for (constName in modIdConstants(files, ns)) {
-                constantNamespaces.putIfAbsent(constName, ns)
-            }
-        }
+        val modIdConstants = modIdConstants(files, modId)
 
         val gates = mutableListOf<String>()
         val migrated = linkedMapOf<Path, String>()
         lateinit var compatPackage: String
-        var controllerNamespace = modId
         for ((file, source) in sources) {
             val masked = JavaSourceText.maskCommentsAndLiterals(source)
             val calls = Regex("""${legacyName.pattern}\s*\.\s*forceChunk\s*\(""").findAll(masked).toList()
@@ -75,13 +68,9 @@ internal object LegacyForcedChunkTickets {
                     gates += "Legacy forced chunk call in ${projectDir.relativize(file)} has ${arguments.size} arguments; only forceChunk(level, modId, owner, x, z, add, ticking) maps to a ticket controller"
                     continue
                 }
-                val matchedNamespace = matchedOwnNamespace(arguments[1], source, modId, projectNamespaces, constantNamespaces)
-                if (matchedNamespace == null) {
+                if (!isOwnModId(arguments[1], source, modId, modIdConstants)) {
                     gates += "Legacy forced chunk call in ${projectDir.relativize(file)} passes mod id '${arguments[1]}', which is not proven to be '$modId'"
                     continue
-                }
-                if (controllerNamespace == modId && matchedNamespace != modId) {
-                    controllerNamespace = matchedNamespace
                 }
                 compatPackage = compatPackageSupplier()
                 val controller = "$compatPackage.$CLASS_NAME.CONTROLLER"
@@ -112,7 +101,7 @@ internal object LegacyForcedChunkTickets {
             )
         }
         val generated = srcDir.resolve(compatPackage.replace('.', '/')).resolve("$CLASS_NAME.java")
-        val text = controllerSource(compatPackage, modId, controllerNamespace)
+        val text = controllerSource(compatPackage, modId)
         if (!generated.exists() || generated.readText() != text) {
             if (!dryRun) {
                 generated.parent.createDirectories()
@@ -156,44 +145,22 @@ internal object LegacyForcedChunkTickets {
         return result
     }
 
-    /** Namespace string literals passed directly to `DeferredRegister.create(..., "<ns>")` in project sources. */
-    private fun projectDeferredRegisterNamespaces(files: List<Path>): Set<String> {
-        val result = mutableSetOf<String>()
-        val drCreate = Regex("""\bDeferredRegister\s*\.\s*create\s*\(\s*[^,()]+,\s*"([a-z0-9_.-]+)"\s*\)""")
-        for (file in files) {
-            val source = runCatching { file.readText() }.getOrNull() ?: continue
-            val masked = JavaSourceText.maskCommentsAndLiterals(source)
-            for (match in drCreate.findAll(source)) {
-                if (!masked.substring(match.range).contains("DeferredRegister")) continue
-                result += match.groupValues[1]
-            }
-        }
-        return result
-    }
-
-    private fun matchedOwnNamespace(
-        argument: String,
-        source: String,
-        modId: String,
-        projectNamespaces: Set<String>,
-        constantNamespaces: Map<String, String>
-    ): String? {
+    private fun isOwnModId(argument: String, source: String, modId: String, constants: Set<String>): Boolean {
         val trimmed = argument.trim()
-        if (trimmed == "\"$modId\"") return modId
-        constantNamespaces[trimmed]?.let { ns ->
+        if (trimmed == "\"$modId\"") return true
+        if (trimmed in constants) {
             val owner = trimmed.substringBefore('.')
+            // the owner simple name must not be shadowed by a different import
             val imported = Regex("""(?m)^\s*import\s+([\w.]+)\.${Regex.escape(owner)}\s*;""")
                 .findAll(source).map { it.groupValues[1] }.toList()
-            if (imported.size <= 1) return ns
+            return imported.size <= 1
         }
-        for (ns in projectNamespaces) {
-            val localConst = Regex("""\bstatic\s+final\s+String\s+${Regex.escape(trimmed)}\s*=\s*"${Regex.escape(ns)}"\s*;""")
-            if (localConst.containsMatchIn(source)) return ns
-        }
-        return null
+        // an unqualified constant declared in this file
+        return Regex("""\bstatic\s+final\s+String\s+${Regex.escape(trimmed)}\s*=\s*"${Regex.escape(modId)}"\s*;""")
+            .containsMatchIn(source)
     }
 
-    private fun controllerSource(compatPackage: String, modId: String, namespace: String = modId): String = """
+    private fun controllerSource(compatPackage: String, modId: String): String = """
         |package $compatPackage;
         |
         |import net.minecraft.resources.ResourceLocation;
@@ -206,7 +173,7 @@ internal object LegacyForcedChunkTickets {
         |@EventBusSubscriber(modid = "$modId", bus = EventBusSubscriber.Bus.MOD)
         |public final class $CLASS_NAME {
         |    public static final TicketController CONTROLLER =
-        |        new TicketController(ResourceLocation.fromNamespaceAndPath("$namespace", "forced_chunks"));
+        |        new TicketController(ResourceLocation.fromNamespaceAndPath("$modId", "forced_chunks"));
         |
         |    private $CLASS_NAME() {
         |    }

@@ -97,42 +97,4 @@ class LegacyForcedChunkTicketsTest {
         assertTrue(result.changes.isEmpty())
         assertEquals(before, source.readText())
     }
-
-    @Test
-    fun `constant matching project DeferredRegister namespace is accepted`() {
-        java(
-            "example/ExampleMod.java",
-            """
-            package example;
-            import net.minecraft.core.registries.Registries;
-            import net.neoforged.neoforge.registries.DeferredRegister;
-            public final class ExampleMod {
-                public static final DeferredRegister<?> ITEMS = DeferredRegister.create(Registries.ITEM, "legacy_ns");
-            }
-            """
-        )
-        val loader = java(
-            "example/Loader.java",
-            """
-            package example;
-            import net.minecraft.server.level.ServerLevel;
-            import java.util.UUID;
-            import net.neoforged.neoforge.common.world.ForcedChunkManager;
-            public class Loader {
-                private static final String MOD_ID = "legacy_ns";
-                void load(ServerLevel level, UUID owner) {
-                    ForcedChunkManager.forceChunk(level, MOD_ID, owner, 0, 0, true, true);
-                }
-            }
-            """
-        )
-
-        val result = LegacyForcedChunkTickets.migrate(directory, "example", { "com.modporter.generated.example.compat" }, dryRun = false)
-
-        assertTrue(result.gates.isEmpty(), result.gates.toString())
-        assertTrue(loader.readText().contains("LegacyForcedChunks.CONTROLLER.forceChunk(level, owner, 0, 0, true, true);"))
-        val controller = directory.resolve("src/main/java/com/modporter/generated/example/compat/LegacyForcedChunks.java").readText()
-        assertTrue(controller.contains("@EventBusSubscriber(modid = \"example\""), controller)
-        assertTrue(controller.contains("ResourceLocation.fromNamespaceAndPath(\"legacy_ns\", \"forced_chunks\")"), controller)
-    }
 }

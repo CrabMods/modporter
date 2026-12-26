@@ -59,12 +59,6 @@ internal object LegacyRecipeIds {
         "net.minecraft.world.item.crafting.CraftingRecipe",
         "net.minecraft.world.item.crafting.RecipeHolder",
         "net.minecraft.world.item.crafting.RecipeInput",
-        "net.minecraft.world.item.crafting.AbstractCookingRecipe",
-        "net.minecraft.world.item.crafting.CampfireCookingRecipe",
-        "net.minecraft.world.item.crafting.SmeltingRecipe",
-        "net.minecraft.world.item.crafting.BlastingRecipe",
-        "net.minecraft.world.item.crafting.SmokingRecipe",
-        "net.minecraft.world.item.crafting.SingleItemRecipe",
         "net.minecraft.world.inventory.AbstractContainerMenu"
     )
     private val EXACT_EXTERNAL_PACKAGES =
@@ -604,31 +598,6 @@ internal object LegacyRecipeIds {
             }
         }
         return provenMethodParameterType(name, call, parsed, index)
-            ?: provenLocalVariableType(name, call, parsed, index)
-    }
-
-    private fun provenLocalVariableType(
-        receiver: NameExpr,
-        call: MethodCallExpr,
-        parsed: ParsedSource,
-        index: TypeIndex
-    ): String? {
-        val owner = ownerDeclaration(call) ?: return null
-        val callable: Node = call.findAncestor(MethodDeclaration::class.java).orElse(null)
-            ?: call.findAncestor(com.github.javaparser.ast.body.ConstructorDeclaration::class.java).orElse(null)
-            ?: return null
-        val callOffset = parsed.offset(call)
-        val variable = callable.findAll(VariableDeclarator::class.java)
-            .filter {
-                it.nameAsString == receiver.nameAsString &&
-                    parsed.offset(it) in 0 until callOffset
-            }
-            .maxByOrNull { parsed.offset(it) }
-            ?: return null
-        val method = callable as? MethodDeclaration
-        val variables = typeVariables(owner) + method?.typeParameters?.map { it.nameAsString }.orEmpty()
-        val declared = parsed.typeRef(variable.type, index.sourceTypes, variables, owner)
-        return provenRelevantType(declared, method, owner, parsed, index, mutableSetOf())
     }
 
     private fun provenLambdaParameterType(

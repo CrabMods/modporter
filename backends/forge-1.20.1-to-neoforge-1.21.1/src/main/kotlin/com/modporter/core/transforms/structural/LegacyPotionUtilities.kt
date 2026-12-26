@@ -24,9 +24,6 @@ internal fun StructuralRefactorPass.migrateLegacyPotionUtilities(project: Path, 
         if (source.contains("net.minecraft.world.item.alchemy.PotionUtils")) {
             result = result.replace("import net.minecraft.world.item.alchemy.PotionUtils;", "import $compat.LegacyPotionUtils;")
             result = replaceExecutableJavaRegex(result, Regex("""(?<![\w$.])(?:net\.minecraft\.world\.item\.alchemy\.)?PotionUtils\.(?=[A-Za-z_$])""")) { "LegacyPotionUtils." }
-            if (result.contains("LegacyPotionUtils.")) {
-                result = addImportIfMissing(result, "$compat.LegacyPotionUtils")
-            }
             // The stack-only rule may already have built PotionContents around the tag overload's raw Potion.
             for (type in listOf("PotionContents", "net.minecraft.world.item.alchemy.PotionContents")) {
                 result = rewriteExecutableJavaNew(result, type) { args ->
@@ -40,7 +37,6 @@ internal fun StructuralRefactorPass.migrateLegacyPotionUtilities(project: Path, 
         result = replaceExecutableJavaRegex(result, Regex("""\.potion\(\)\.orElse\((?:${Regex.escape(compat)}\.)?LegacyPotionUtils\.EMPTY\)""")) {
             ".potion().map(net.minecraft.core.Holder::value).orElse($compat.LegacyPotionUtils.EMPTY)"
         }
-        result = migrateAreaEffectCloudSetPotionContents(result)
         val typing = SourceValueTypes(this, result)
         result = rewriteExecutableJavaCallWithOffset(result, "getName") { receiver, args, offset ->
             if (args.size != 1 || !(receiver.trim().startsWith("LegacyPotionUtils.getPotion(") ||

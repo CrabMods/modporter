@@ -1449,24 +1449,9 @@ internal fun StructuralRefactorPass.migrateLegacyItemStackRegistrySerialization(
         }
     }
     result = rewriteExecutableJavaCallWithOffset(result, "saveAllItems") { receiver, args, offset ->
-        if (receiver != "ContainerHelper") return@rewriteExecutableJavaCallWithOffset null
+        if (receiver != "ContainerHelper" || args.size != 2) return@rewriteExecutableJavaCallWithOffset null
         val registryAccess = registryAccessAt(offset) ?: return@rewriteExecutableJavaCallWithOffset null
-        when (args.size) {
-            2 -> "ContainerHelper.saveAllItems(${args[0].trim()}, ${args[1].trim()}, $registryAccess)"
-            3 -> {
-                val saveEmptyArg = args[2].trim()
-                if (saveEmptyArg.contains("registryAccess", ignoreCase = true) ||
-                    saveEmptyArg.contains("registries", ignoreCase = true) ||
-                    saveEmptyArg.contains("provider", ignoreCase = true) ||
-                    saveEmptyArg.contains("lookup", ignoreCase = true)
-                ) {
-                    null
-                } else {
-                    "ContainerHelper.saveAllItems(${args[0].trim()}, ${args[1].trim()}, $saveEmptyArg, $registryAccess)"
-                }
-            }
-            else -> null
-        }
+        "ContainerHelper.saveAllItems(${args[0].trim()}, ${args[1].trim()}, $registryAccess)"
     }
     result = rewriteExecutableJavaCallWithOffset(result, "loadAllItems") { receiver, args, offset ->
         if (receiver != "ContainerHelper" || args.size != 2) return@rewriteExecutableJavaCallWithOffset null
@@ -3252,20 +3237,7 @@ internal fun StructuralRefactorPass.migrateLegacyCanChangeDimensionsCallSites(so
     var result = source
     val oldGuard = Regex(
         """if\s*\(\s*([A-Za-z_$][\w$]*)\.isPassenger\(\)\s*\|\|\s*\1\.isVehicle\(\)\s*\|\|\s*!\s*\1\.canChangeDimensions\(\)\s*\)\s*\{\s*return\s*;\s*\}"""
-    ).find(result)
-    if (oldGuard == null) {
-        val helperMigrated = migrateHelperResolvedCanChangeDimensionsCallSites(source)
-        if (helperMigrated != source) return helperMigrated
-        return rewriteExecutableJavaCallWithOffset(source, "canChangeDimensions") { receiver, args, offset ->
-            if (args.isNotEmpty() || receiver.isBlank()) return@rewriteExecutableJavaCallWithOffset null
-            val levelParam = currentMethodParametersBeforeOffset(source, offset)
-                .mapNotNull(::parseJavaConstructorParam)
-                .firstOrNull { simpleJavaTypeName(it.type) in setOf("Level", "ServerLevel") }
-                ?.name
-                ?: return@rewriteExecutableJavaCallWithOffset null
-            "$receiver.canChangeDimensions($levelParam, $levelParam)"
-        }
-    }
+    ).find(result) ?: return migrateHelperResolvedCanChangeDimensionsCallSites(source)
     val entity = oldGuard.groupValues[1]
     result = result.substring(0, oldGuard.range.first) +
         "if ($entity.isPassenger() || $entity.isVehicle()) {\n\t\t\treturn;\n\t\t}" +
@@ -3480,8 +3452,7 @@ internal fun StructuralRefactorPass.migrateLegacyVanillaBlockConstructors121(sou
         !executableCode.contains("new DoorBlock(") &&
         !executableCode.contains("new TrapDoorBlock(") &&
         !executableCode.contains("new TorchBlock(") &&
-        !executableCode.contains("new WallTorchBlock(") &&
-        !Regex("""\bextends\s+(?:[A-Za-z_$][\w$]*\.)*(?:ButtonBlock|FenceGateBlock|PressurePlateBlock|LiquidBlock)\b""").containsMatchIn(executableCode)
+        !executableCode.contains("new WallTorchBlock(")
     ) {
         return source
     }
@@ -3529,61 +3500,6 @@ internal fun StructuralRefactorPass.migrateLegacyVanillaBlockConstructors121(sou
             return@rewriteExecutableJavaNew null
         }
         "new WallTorchBlock(${args[1].trim()}, ${args[0].trim()})"
-    }
-
-    // Subclass super(...) constructor rewrites for ButtonBlock, FenceGateBlock, PressurePlateBlock, LiquidBlock
-    val initialCode = maskJavaCommentsAndLiterals(result)
-    val parentExtendsRegex = Regex("""\bextends\s+(?:[A-Za-z_$][\w$]*\.)*(ButtonBlock|FenceGateBlock|PressurePlateBlock|LiquidBlock)\b""")
-    val superCalls = Regex("""(?<![.\w$])super\s*\(""").findAll(initialCode).toList()
-    var hadPressurePlate = false
-    for (callMatch in superCalls.asReversed()) {
-        val superOffset = callMatch.range.first
-        val codeNow = maskJavaCommentsAndLiterals(result)
-        val typeBlock = javaTypeBlocks(result, codeNow)
-            .lastOrNull { superOffset in it.bodyStart..it.end }
-            ?: continue
-        val header = codeNow.substring(typeBlock.declarationStart, typeBlock.bodyStart)
-        val parentBlock = parentExtendsRegex.find(header)?.groupValues?.get(1) ?: continue
-        val openParen = result.indexOf('(', superOffset)
-        val closeParen = if (openParen >= 0) findMatchingParen(codeNow, openParen) else -1
-        if (openParen < 0 || closeParen < 0) continue
-        val args = splitTopLevelJavaArgs(result.substring(openParen + 1, closeParen))
-        val params = currentMethodParametersBeforeOffset(result, superOffset)
-            .mapNotNull(::parseJavaConstructorParam)
-        fun isPropsParam(expr: String): Boolean {
-            val p = params.firstOrNull { it.name == expr.trim() }
-            return (p != null && simpleJavaTypeName(p.type) == "Properties") ||
-                looksLikeBlockPropertiesExpression(expr)
-        }
-        val replacement = when (parentBlock) {
-            "ButtonBlock" -> {
-                if (args.size != 4 || !isPropsParam(args[0])) null
-                else "super(${args[1].trim()}, ${args[2].trim()}, ${args[0].trim()})"
-            }
-            "FenceGateBlock" -> {
-                if (args.size != 2 || !isPropsParam(args[0])) null
-                else "super(${args[1].trim()}, ${args[0].trim()})"
-            }
-            "PressurePlateBlock" -> {
-                hadPressurePlate = true
-                if (args.size != 3 || !args[0].contains("Sensitivity") || !isPropsParam(args[1])) null
-                else "super(${args[2].trim()}, ${args[1].trim()})"
-            }
-            "LiquidBlock" -> {
-                if (args.size != 2) null
-                else {
-                    val fluidArg = args[0].trim()
-                    val fluidParam = params.firstOrNull { it.name == fluidArg }
-                    if (fluidParam == null || !fluidParam.type.contains("Supplier")) null
-                    else "super($fluidArg.get(), ${args[1].trim()})"
-                }
-            }
-            else -> null
-        } ?: continue
-        result = result.substring(0, superOffset) + replacement + result.substring(closeParen + 1)
-    }
-    if (hadPressurePlate && !maskJavaCommentsAndLiterals(result).contains("Sensitivity.")) {
-        result = removeUnusedSimpleImport(result, "net.minecraft.world.level.block.PressurePlateBlock.Sensitivity", "Sensitivity")
     }
     return result
 }
@@ -3789,36 +3705,20 @@ internal fun StructuralRefactorPass.migrateLegacyComponentSerializationSource(
             else -> null
         }
     }
-    fun rewriteSerializerCall(input: String, methodName: String, suffix: String): String {
-        val fqnPrefix = "net.minecraft.network.chat."
-        val token = "Component.Serializer.$methodName("
-        var out = input
-        var cursor = 0
-        while (true) {
-            val executable = maskJavaCommentsAndLiterals(out)
-            val idx = executable.indexOf(token, cursor)
-            if (idx < 0) break
-            val openParen = idx + token.length - 1
-            val closeParen = findMatchingParen(executable, openParen)
-            if (closeParen < 0) break
-            val args = splitTopLevelJavaArgs(out.substring(openParen + 1, closeParen))
-            if (args.size != 1) {
-                cursor = closeParen + 1
-                continue
-            }
-            val replaceStart = if (idx >= fqnPrefix.length && out.substring(idx - fqnPrefix.length, idx) == fqnPrefix) {
-                idx - fqnPrefix.length
-            } else {
-                idx
-            }
-            val replacement = "net.minecraft.network.chat.ComponentSerialization.CODEC.encodeStart(com.mojang.serialization.JsonOps.INSTANCE, ${args[0].trim()}).getOrThrow()$suffix"
-            out = out.substring(0, replaceStart) + replacement + out.substring(closeParen + 1)
-            cursor = replaceStart + replacement.length
+    result = rewriteJavaInvocation(result, "Component.Serializer.toJson") { args ->
+        if (args.size == 1) {
+            "net.minecraft.network.chat.ComponentSerialization.CODEC.encodeStart(com.mojang.serialization.JsonOps.INSTANCE, ${args[0].trim()}).getOrThrow().toString()"
+        } else {
+            null
         }
-        return out
     }
-    result = rewriteSerializerCall(result, "toJson", ".toString()")
-    result = rewriteSerializerCall(result, "toJsonTree", "")
+    result = rewriteJavaInvocation(result, "Component.Serializer.toJsonTree") { args ->
+        if (args.size == 1) {
+            "net.minecraft.network.chat.ComponentSerialization.CODEC.encodeStart(com.mojang.serialization.JsonOps.INSTANCE, ${args[0].trim()}).getOrThrow()"
+        } else {
+            null
+        }
+    }
     // 1.20.1's Component.Serializer parsed JSON against the built-in registries only; with no
     // registries in scope 1.21.1's provider overloads get exactly those
     for (method in listOf("Component.Serializer.fromJson", "Component.Serializer.fromJsonLenient")) {
@@ -4458,25 +4358,14 @@ internal fun StructuralRefactorPass.migrateDeprecatedTextureAtlasLocationConstan
 internal fun StructuralRefactorPass.migrateDeprecatedBlockStateLiquidChecks(source: String): String {
     val executableCode = maskJavaCommentsAndLiterals(source)
     if (!executableCode.contains(".liquid()")) return source
-    fun isPropertiesBuilderChain(receiver: String): Boolean =
-        receiver.contains("Properties.") ||
-            receiver.contains(".mapColor(") ||
-            receiver.contains(".strength(") ||
-            receiver.contains(".sound(") ||
-            receiver.contains(".noOcclusion(") ||
-            receiver.contains(".noCollission(") ||
-            receiver.contains(".replaceable(") ||
-            receiver.contains(".pushReaction(")
-
     var result = replaceExecutableJavaRegex(
         source,
-        Regex("""!\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*(?:\([^()]*\))?)*)\.liquid\s*\(\s*\)""")
+        Regex("""!\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*(?:\(\))?)*)\.liquid\s*\(\s*\)""")
     ) { match ->
-        val receiver = match.groupValues[1]
-        if (isPropertiesBuilderChain(receiver)) match.value else "$receiver.getFluidState().isEmpty()"
+        "${match.groupValues[1]}.getFluidState().isEmpty()"
     }
     result = rewriteExecutableJavaCall(result, "liquid") { receiver, args ->
-        if (args.isNotEmpty() || isPropertiesBuilderChain(receiver)) return@rewriteExecutableJavaCall null
+        if (args.isNotEmpty()) return@rewriteExecutableJavaCall null
         "!${receiver.trim()}.getFluidState().isEmpty()"
     }
     return result

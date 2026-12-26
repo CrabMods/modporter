@@ -1,0 +1,2792 @@
+package com.modporter.rules.neoforge262to2612
+
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.ImportDeclaration
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.FieldDeclaration
+import com.github.javaparser.ast.body.RecordDeclaration
+import com.github.javaparser.ast.body.TypeDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.ArrayInitializerExpr
+import com.github.javaparser.ast.expr.BooleanLiteralExpr
+import com.github.javaparser.ast.expr.CastExpr
+import com.github.javaparser.ast.expr.ClassExpr
+import com.github.javaparser.ast.expr.EnclosedExpr
+import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.LambdaExpr
+import com.github.javaparser.ast.expr.MarkerAnnotationExpr
+import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.NormalAnnotationExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
+import com.github.javaparser.ast.expr.StringLiteralExpr
+import com.github.javaparser.ast.expr.SuperExpr
+import com.github.javaparser.ast.expr.ThisExpr
+import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.modporter.core.pipeline.*
+import com.modporter.routes.MigrationContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.zip.GZIPInputStream
+import kotlin.io.path.*
+
+@Serializable
+internal data class Neo262To2612MixinTargetEntry(
+    val sourceClass: String = "",
+    val removedMethods: Map<String, String> = emptyMap(),
+    val removedFields: Map<String, String> = emptyMap(),
+    val removedMethodDescs: List<String> = emptyList(),
+)
+
+@Serializable
+internal data class Neo262To2612MixinTargetIndex(
+    val schema: String,
+    val sourceSha256: String,
+    val targetSha256: String,
+    val targetClassCount: Int = 0,
+    val targets: Map<String, Neo262To2612MixinTargetEntry> = emptyMap(),
+)
+
+@Serializable
+internal data class Neo262To2612TypeDelta(
+    val from: String,
+    val to: String,
+    val targetSource: String = "",
+    val targetSourceSha256: String = "",
+)
+
+@Serializable
+internal data class Neo262To2612MethodDelta(
+    val owner: String,
+    val name: String,
+    val parameters: List<String> = emptyList(),
+    val targetOwner: String,
+    val targetName: String,
+)
+
+@Serializable
+internal data class Neo262To2612FieldDelta(
+    val owner: String,
+    val name: String,
+    val targetOwner: String,
+    val targetName: String,
+)
+
+@Serializable
+internal data class Neo262To2612BreakingSymbol(
+    val fqn: String,
+    val ruleId: String,
+    val reason: String,
+)
+
+@Serializable
+internal data class Neo262To2612ColorCollection(
+    val owner: String,
+    val suffix: String,
+    val collectionField: String,
+)
+
+@Serializable
+internal data class Neo262To2612CopperCollection(
+    val owner: String,
+    val baseField: String,
+    val weatheredStem: String,
+    val collectionField: String,
+)
+
+@Serializable
+internal data class Neo262To2612BlockItemTagDelta(
+    val owner: String,
+    val name: String,
+    val accessor: String,
+)
+
+@Serializable
+internal data class Neo262To2612ApiCatalog(
+    val from: String,
+    val to: String,
+    val targetLoaderVersion: String,
+    val types: List<Neo262To2612TypeDelta> = emptyList(),
+    val methods: List<Neo262To2612MethodDelta> = emptyList(),
+    val fields: List<Neo262To2612FieldDelta> = emptyList(),
+    val refusedTypes: List<Neo262To2612BreakingSymbol> = emptyList(),
+    val colorCollections: List<Neo262To2612ColorCollection> = emptyList(),
+    val copperCollections: List<Neo262To2612CopperCollection> = emptyList(),
+    val blockItemTags: List<Neo262To2612BlockItemTagDelta> = emptyList(),
+    val removedVanillaBlockIds: List<String> = emptyList(),
+    val removedVanillaItemIds: List<String> = emptyList(),
+    val removedBlocksFields: List<String> = emptyList(),
+    val removedItemsFields: List<String> = emptyList(),
+)
+
+private data class NestedTargetRename(
+    val outerSimple: String,
+    val innerSimple: String,
+    val outerFqn: String,
+)
+
+private data class CleanupTarget(
+    val fqn: String,
+    val simple: String,
+    val inScope: Boolean,
+    val refusalRule: String,
+)
+
+/**
+ * AST-backed Java backport pass using relocated JavaParser 3.28.2 (Java 25 language level).
+ * Applies strictly scoped, bytecode-verified 26.2 -> 26.1.2 inverse transformations and
+ * fail-closed refusals for 26.2-only APIs without a provable lossless 26.1.2 target.
+ */
+class Neo262To2612ApiPass internal constructor(
+    private val context: MigrationContext,
+    private val staging: Neo262To2612StagingCoordinator? = null,
+) : ProjectScopedPass {
+    constructor(context: MigrationContext) : this(context, null)
+    override val name = "NeoForge 26.2 -> 26.1.2 API"
+    override val order = 1
+
+    internal val catalog: Neo262To2612ApiCatalog = loadCatalog()
+
+    private val typeRenamesByFqn: Map<String, Neo262To2612TypeDelta> =
+        catalog.types.associateBy { it.from.replace('$', '.') }
+    private val refusedByFqn: Map<String, Neo262To2612BreakingSymbol> =
+        catalog.refusedTypes.associateBy { it.fqn.replace('$', '.') }
+    private val entityTypesFields: Set<String> = catalog.fields
+        .filter { it.owner == ENTITY_TYPES_FQN && it.targetOwner == ENTITY_TYPE_FQN }
+        .map { it.name }.toSet()
+    private val blockEntityTypesFields: Set<String> = catalog.fields
+        .filter { it.owner == BLOCK_ENTITY_TYPES_FQN && it.targetOwner == BLOCK_ENTITY_TYPE_FQN }
+        .map { it.name }.toSet()
+
+    private val blocksColorSuffixByCollection: Map<String, String> = catalog.colorCollections
+        .filter { it.owner == BLOCKS_FQN }
+        .associate { it.collectionField to it.suffix }
+    private val itemsColorSuffixByCollection: Map<String, String> = catalog.colorCollections
+        .filter { it.owner == ITEMS_FQN }
+        .associate { it.collectionField to it.suffix }
+    private val blocksCopperByCollection: Map<String, Neo262To2612CopperCollection> = catalog.copperCollections
+        .filter { it.owner == BLOCKS_FQN }
+        .associateBy { it.collectionField }
+    private val itemsCopperByCollection: Map<String, Neo262To2612CopperCollection> = catalog.copperCollections
+        .filter { it.owner == ITEMS_FQN }
+        .associateBy { it.collectionField }
+    private val blockItemTagTargetByKey: Map<Pair<String, String>, String> = catalog.blockItemTags
+        .associate { (it.name to it.accessor) to it.owner }
+    private val removedBlocksFields: Set<String> = catalog.removedBlocksFields.toSet()
+    private val removedItemsFields: Set<String> = catalog.removedItemsFields.toSet()
+
+    override val registeredRuleIds: Set<String> = buildSet {
+        add(RULE_TYPE_RENAME)
+        add(RULE_REMOVED_WILDCARD_IMPORT)
+        add(RULE_MOVED_REGISTRY_FIELD)
+        add(RULE_OBJECT_COLLECTION_FIELD)
+        add(RULE_BLOCK_ITEM_TAGS)
+        add(RULE_GUI_SCREEN)
+        add(RULE_GUI_HUD)
+        add(RULE_GUI_TOAST_MANAGER)
+        add(RULE_HUD_IS_HIDDEN)
+        add(RULE_GAME_RENDERER_MAIN_CAMERA)
+        add(RULE_MINECRAFT_MAIN_RENDER_TARGET)
+        add(RULE_LEVEL_EXTRACTOR)
+        add(RULE_MOB_EFFECT_INSTANTANEOUS)
+        add(RULE_POST_SPAWN_PROCESSOR_ACCEPT)
+        add(RULE_RUINED_PORTAL_PROPERTIES_FIELD)
+        add(RULE_TAGS_PROVIDER_UNWRAP_KEY)
+        add(RULE_TAG_APPENDER_ARITY)
+        add(RULE_PARTICLE_RENDER_TYPE_CTOR)
+        add(RULE_GUI_ENTITY_JOML_COPY)
+        add(RULE_TEXT_COLOR_CONSTANT)
+        add(RULE_MUTABLE_COMPONENT_WITH_COLOR)
+        add(RULE_ENTITY_SPAWN_REQUEST_UNWRAP)
+        add(RULE_GEODE_BLOCK_SETTINGS_TAG_KEY)
+        add(RULE_ENTITY_SUB_PREDICATE_MAP_CODEC)
+        add(RULE_REFUSE_HUD_API)
+        add(RULE_REFUSE_LEVEL_EXTRACTOR)
+        add(RULE_REFUSE_LEVEL_EXTRACTOR_BLOCK_CHANGED)
+        add(RULE_REFUSE_VANILLA_NAMETAG_DISTANCE)
+        add(RULE_REFUSE_TREE_DEFAULT_BELOW_TRUNK)
+        add(RULE_REFUSE_COLLECTION_API)
+        add(RULE_REFUSE_BLOCK_ITEM_TAG_ID)
+        add(RULE_REFUSE_UNMAPPED_ENTITY_TYPES)
+        add(RULE_REFUSE_UNMAPPED_BLOCK_ENTITY_TYPES)
+        add(RULE_REFUSE_GEODE_BLOCK_SETTINGS_HOLDER_SET)
+        add(RULE_REFUSE_ENTITY_SUB_PREDICATE_MISSING_CODEC)
+        add(RULE_REFUSE_STRUCTURE_PROCESSOR_INTERFACE)
+        add(RULE_REFUSE_TAG_APPENDER_ARITY)
+        add(RULE_REFUSE_PARTICLE_RENDER_TYPE_SHORTHAND)
+        add(RULE_REFUSE_ENTITY_SPAWN_REQUEST)
+        add(RULE_REFUSE_VANILLA_262_CONTENT)
+        add(RULE_REFUSE_MIXIN_MISSING_TARGET)
+        add(RULE_PARSE_ERROR)
+        catalog.refusedTypes.forEach { add(it.ruleId) }
+    }
+
+    init {
+        require(context.source.platform == Neo262To2612Rules.SOURCE_PLATFORM && context.target.platform == Neo262To2612Rules.TARGET_PLATFORM)
+    }
+
+    override fun finishProject(projectDir: Path) {
+        staging?.flushIfReady()
+    }
+    override fun analyze(projectDir: Path) = process(projectDir, write = false)
+    override fun apply(projectDir: Path) = process(projectDir, write = true)
+
+    private fun newParser(): JavaParser = JavaParser(
+        ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_25)
+    )
+
+    private fun process(project: Path, write: Boolean): PassResult {
+        val changes = mutableListOf<Change>()
+        val refusals = mutableListOf<RuleRefusal>()
+        val edits = linkedMapOf<Path, String>()
+        val javaRoots = discoverJavaRoots(project)
+        val parser = newParser()
+
+        for (javaRoot in javaRoots) {
+            val files = Files.walk(javaRoot).use { stream ->
+                stream.filter { it.isRegularFile() && it.extension == "java" }.sorted().toList()
+            }
+            for (file in files) {
+                val before = file.readText()
+                val parsed = parser.parse(before)
+                if (!parsed.isSuccessful || !parsed.result.isPresent) {
+                    val msg = parsed.problems.joinToString("; ") { it.message }
+                    refusals += RuleRefusal(RULE_PARSE_ERROR, file, 1, "Failed to parse Java 25 source: $msg")
+                    continue
+                }
+                val cu = parsed.result.get()
+                val localChanged = transformUnit(file, cu, parser, changes, refusals)
+                if (localChanged) {
+                    val after = cu.toString()
+                    if (after != before) {
+                        val reparsed = parser.parse(after)
+                        if (!reparsed.isSuccessful || !reparsed.result.isPresent) {
+                            refusals += RuleRefusal(
+                                RULE_PARSE_ERROR,
+                                file,
+                                1,
+                                "Transformed source failed Java 25 reparse verification",
+                            )
+                        } else {
+                            edits[file] = after
+                        }
+                    }
+                }
+            }
+        }
+
+        val hasBlocking = refusals.isNotEmpty()
+        if (staging != null) {
+            staging.recordPass(name, write, if (hasBlocking) emptyMap() else edits, hasBlocking)
+        } else if (write && !hasBlocking) {
+            for ((file, content) in edits) {
+                file.writeText(content)
+            }
+        }
+        return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
+    }
+
+    private fun transformUnit(
+        file: Path,
+        cu: CompilationUnit,
+        parser: JavaParser,
+        changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
+    ): Boolean {
+        val locallyDeclared = cu.findAll(TypeDeclaration::class.java).map { it.nameAsString }.toSet()
+        val imports = cu.imports.filter { !it.isAsterisk && !it.isStatic }.associateBy { it.nameAsString.substringAfterLast('.') }
+        val packageName = cu.packageDeclaration.map { it.nameAsString }.orElse("")
+        val wildcardPackages = cu.imports.filter { it.isAsterisk && !it.isStatic }.map { it.nameAsString }.toSet()
+        val scopePackages = buildSet {
+            if (packageName.isNotEmpty()) add(packageName)
+            addAll(wildcardPackages)
+        }
+
+        fun hasTypeInScope(simple: String, pkg: String): Boolean {
+            val explicit = imports[simple]?.nameAsString
+            return explicit == "$pkg.$simple" || (explicit == null && simple !in locallyDeclared && pkg in scopePackages)
+        }
+
+        val hasEntityTypesImport = hasTypeInScope("EntityTypes", "net.minecraft.world.entity")
+        val hasEntityTypeImport = hasTypeInScope("EntityType", "net.minecraft.world.entity")
+        val hasBlockEntityTypesImport = hasTypeInScope("BlockEntityTypes", "net.minecraft.world.level.block.entity")
+        val hasMinecraftImport = hasTypeInScope("Minecraft", "net.minecraft.client")
+        val hasGuiImport = hasTypeInScope("Gui", "net.minecraft.client.gui")
+        val hasHudImport = hasTypeInScope("Hud", "net.minecraft.client.gui")
+        val hasGameRendererImport = hasTypeInScope("GameRenderer", "net.minecraft.client.renderer")
+        val hasBlocksImport = hasTypeInScope("Blocks", "net.minecraft.world.level.block")
+        val hasItemsImport = hasTypeInScope("Items", "net.minecraft.world.item")
+        val hasDyeColorImport = hasTypeInScope("DyeColor", "net.minecraft.world.item")
+        val hasBlockItemTagsImport = hasTypeInScope("BlockItemTags", "net.minecraft.tags")
+        val hasBlockTagsImport = hasTypeInScope("BlockTags", "net.minecraft.tags")
+        val hasMobEffectImport = hasTypeInScope("MobEffect", "net.minecraft.world.effect")
+        val hasInstantMobEffectImport = hasTypeInScope("InstantaneousMobEffect", "net.minecraft.world.effect") ||
+            hasTypeInScope("InstantenousMobEffect", "net.minecraft.world.effect")
+        val hasRuinedPortalPieceImport = hasTypeInScope("RuinedPortalPiece", "net.minecraft.world.level.levelgen.structure.structures") ||
+            imports["Properties"]?.nameAsString == "$RUINED_PORTAL_PIECE_FQN.Properties"
+        val hasAttributesImport = hasTypeInScope("Attributes", "net.minecraft.world.entity.ai.attributes")
+        val hasTreeConfigImport = hasTypeInScope("TreeConfiguration", "net.minecraft.world.level.levelgen.feature.configurations")
+        val hasGeodeBlockSettingsImport = hasTypeInScope("GeodeBlockSettings", "net.minecraft.world.level.levelgen")
+        val hasEntitySubPredicateImport = hasTypeInScope("EntitySubPredicate", "net.minecraft.advancements.predicates.entity") ||
+            hasTypeInScope("EntitySubPredicate", "net.minecraft.advancements.criterion")
+        val hasStructureProcessorImport = hasTypeInScope("StructureProcessor", "net.minecraft.world.level.levelgen.structure.templatesystem")
+        val hasTagAppenderImport = hasTypeInScope("TagAppender", "net.minecraft.data.tags")
+        val hasParticleRenderTypeImport = hasTypeInScope("ParticleRenderType", "net.minecraft.client.particle")
+        val hasGuiGraphicsExtractorImport = hasTypeInScope("GuiGraphicsExtractor", "net.minecraft.client.gui")
+        val hasVector3fcImport = hasTypeInScope("Vector3fc", "org.joml")
+        val hasQuaternionfcImport = hasTypeInScope("Quaternionfc", "org.joml")
+        val hasTextColorImport = hasTypeInScope("TextColor", "net.minecraft.network.chat")
+        val hasComponentImport = hasTypeInScope("Component", "net.minecraft.network.chat")
+        val hasMutableComponentImport = hasTypeInScope("MutableComponent", "net.minecraft.network.chat")
+        val hasEntitySpawnRequestImport = hasTypeInScope("EntitySpawnRequest", "net.minecraft.world.entity")
+        val hasMixinImport = hasTypeInScope("Mixin", "org.spongepowered.asm.mixin")
+
+        val importsToAdd = linkedSetOf<String>()
+        var changed = false
+
+        // 1. Check explicit refusals on imports (refusedTypes, LevelExtractor, Attributes.NAME_TAG_DISTANCE, direct Hud)
+        val hudOnlyNested = hasHudImport && "Hud" !in locallyDeclared && isHudOnlyUsedForNestedTypes(cu)
+        for (imp in cu.imports) {
+            if (imp.isAsterisk) continue
+            val fqn = imp.nameAsString
+            if (imp.isStatic && fqn == "$ATTRIBUTES_FQN.NAME_TAG_DISTANCE") {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_VANILLA_NAMETAG_DISTANCE,
+                    file,
+                    imp.begin.map { it.line }.orElse(1),
+                    "[NON_LOSSLESS_FEATURE] Vanilla Attributes.NAME_TAG_DISTANCE (26.2, minecraft:name_tag_distance, max 512.0) does not losslessly map to 26.1.2 NeoForgeMod.NAMETAG_DISTANCE (neoforge:nametag_distance, max 32768.0).",
+                )
+                continue
+            }
+            if (imp.isStatic && fqn.startsWith("$BLOCKS_FQN.")) {
+                val field = fqn.removePrefix("$BLOCKS_FQN.")
+                if (field in removedBlocksFields) {
+                    refusals += RuleRefusal(
+                        RULE_REFUSE_VANILLA_262_CONTENT,
+                        file,
+                        imp.begin.map { it.line }.orElse(1),
+                        "[MISSING_TARGET_SDK] Vanilla Blocks.$field was introduced in Minecraft 26.2 and does not exist in 26.1.2.",
+                    )
+                    continue
+                }
+            }
+            if (imp.isStatic && fqn.startsWith("$ITEMS_FQN.")) {
+                val field = fqn.removePrefix("$ITEMS_FQN.")
+                if (field in removedItemsFields) {
+                    refusals += RuleRefusal(
+                        RULE_REFUSE_VANILLA_262_CONTENT,
+                        file,
+                        imp.begin.map { it.line }.orElse(1),
+                        "[MISSING_TARGET_SDK] Vanilla Items.$field was introduced in Minecraft 26.2 and does not exist in 26.1.2.",
+                    )
+                    continue
+                }
+            }
+            if (!imp.isStatic && fqn == LEVEL_EXTRACTOR_FQN) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_LEVEL_EXTRACTOR,
+                    file,
+                    imp.begin.map { it.line }.orElse(1),
+                    "[MISSING_TARGET_SDK] net.minecraft.client.renderer.LevelExtractor does not exist in Minecraft 26.1.2.",
+                )
+                continue
+            }
+            if (!imp.isStatic && fqn == HUD_FQN && "Hud" !in locallyDeclared && !hudOnlyNested) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_HUD_API,
+                    file,
+                    imp.begin.map { it.line }.orElse(1),
+                    "[MISSING_TARGET_SDK] Direct net.minecraft.client.gui.Hud type references do not exist in Minecraft 26.1.2 (only Hud.HeartType, Hud.ContextualInfo, and concrete Minecraft.gui.hud.* calls are invertible).",
+                )
+                continue
+            }
+            refusedByFqn[fqn]?.let { sym ->
+                refusals += RuleRefusal(sym.ruleId, file, imp.begin.map { it.line }.orElse(1), sym.reason)
+            }
+        }
+
+        // 2. Rename imported 1-to-1 types (`api-types.json` `types`)
+        val renamesForUnit = mutableMapOf<String, Neo262To2612TypeDelta>()
+        val nestedTargetRenames = mutableMapOf<String, NestedTargetRename>()
+        val seenNonStaticImports = cu.imports.filter { !it.isAsterisk && !it.isStatic }.map { it.nameAsString }.toMutableSet()
+        for (imp in cu.findAll(ImportDeclaration::class.java).toList()) {
+            if (imp.isAsterisk || imp.isStatic) continue
+            val fqn = imp.nameAsString
+            val delta = typeRenamesByFqn[fqn] ?: continue
+            val oldSimple = fqn.substringAfterLast('.')
+            if (oldSimple in locallyDeclared) continue
+
+            if (delta.to.contains('$') && !delta.from.contains('$')) {
+                // Top-level 26.2 type -> nested 26.1.2 type (e.g. PrimitiveTopology -> VertexFormat.Mode)
+                val outerFqn = delta.to.substringBefore('$')
+                val outerSimple = outerFqn.substringAfterLast('.')
+                val innerSimple = delta.to.substringAfter('$')
+                seenNonStaticImports.remove(fqn)
+                if (outerFqn in seenNonStaticImports) {
+                    imp.remove()
+                } else {
+                    imp.setName(outerFqn)
+                    seenNonStaticImports.add(outerFqn)
+                }
+                nestedTargetRenames[oldSimple] = NestedTargetRename(outerSimple, innerSimple, outerFqn)
+                changed = true
+                changes += Change(
+                    file, imp.begin.map { it.line }.orElse(1),
+                    "Backport imported type $fqn -> $outerFqn.$innerSimple",
+                    fqn, "$outerFqn.$innerSimple", Confidence.HIGH, RULE_TYPE_RENAME,
+                )
+                continue
+            }
+
+            val targetFqn = delta.to.replace('$', '.')
+            seenNonStaticImports.remove(fqn)
+            if (targetFqn in seenNonStaticImports) {
+                imp.remove()
+            } else {
+                imp.setName(targetFqn)
+                seenNonStaticImports.add(targetFqn)
+            }
+            renamesForUnit[oldSimple] = delta
+            changed = true
+            changes += Change(
+                file, imp.begin.map { it.line }.orElse(1),
+                "Backport imported type $fqn -> $targetFqn",
+                fqn, targetFqn, Confidence.HIGH, RULE_TYPE_RENAME,
+            )
+        }
+
+        // 2b. Expand wildcard imports of 26.2-only packages removed in 26.1.2
+        for (imp in cu.findAll(ImportDeclaration::class.java).toList()) {
+            if (!imp.isAsterisk || imp.isStatic) continue
+            val pkg = imp.nameAsString
+            if (pkg !in REMOVED_WILDCARD_PACKAGES) continue
+            val candidateNames = linkedSetOf<String>()
+            for (t in cu.findAll(ClassOrInterfaceType::class.java)) {
+                var root = t
+                while (root.scope.isPresent) root = root.scope.get()
+                candidateNames += root.nameAsString
+            }
+            for (ne in cu.findAll(NameExpr::class.java)) {
+                candidateNames += ne.nameAsString
+            }
+            val expandedTargets = linkedSetOf<String>()
+            for (simple in candidateNames) {
+                if (simple in locallyDeclared || simple in imports) continue
+                val refused = refusedByFqn["$pkg.$simple"]
+                if (refused != null) {
+                    refusals += RuleRefusal(refused.ruleId, file, imp.begin.map { it.line }.orElse(1), refused.reason)
+                    continue
+                }
+                val delta = typeRenamesByFqn["$pkg.$simple"] ?: continue
+                val targetFqn = delta.to.replace('$', '.')
+                expandedTargets += targetFqn
+                importsToAdd += targetFqn
+                renamesForUnit[simple] = delta
+            }
+            imp.remove()
+            changed = true
+            changes += Change(
+                file, imp.begin.map { it.line }.orElse(1),
+                "Expand 26.2-only wildcard import $pkg.* to ${expandedTargets.size} 26.1.2 target import(s)",
+                "import $pkg.*;", expandedTargets.joinToString(", "), Confidence.HIGH, RULE_REMOVED_WILDCARD_IMPORT,
+            )
+        }
+
+        // 2c. Static imports of moved EntityTypes / BlockEntityTypes fields
+        for (imp in cu.findAll(ImportDeclaration::class.java)) {
+            if (!imp.isStatic || imp.isAsterisk) continue
+            val fqn = imp.nameAsString
+            val owner = fqn.substringBeforeLast('.')
+            val member = fqn.substringAfterLast('.')
+            val newOwner = when {
+                owner == ENTITY_TYPES_FQN && member in entityTypesFields -> ENTITY_TYPE_FQN
+                owner == BLOCK_ENTITY_TYPES_FQN && member in blockEntityTypesFields -> BLOCK_ENTITY_TYPE_FQN
+                else -> null
+            } ?: continue
+            val targetFqn = "$newOwner.$member"
+            imp.setName(targetFqn)
+            changed = true
+            changes += Change(
+                file, imp.begin.map { it.line }.orElse(1),
+                "Move static registry import $fqn -> $targetFqn",
+                fqn, targetFqn, Confidence.HIGH, RULE_MOVED_REGISTRY_FIELD,
+            )
+        }
+
+        // 2d. Paired-SDK reverse bytecode Mixin target verifier
+        verifyMixins(file, cu, imports, packageName, scopePackages, hasMixinImport, locallyDeclared, refusals)
+
+        // 3. Rewrite ClassOrInterfaceType references (including wildcard-resolved refusals & TagAppender<T> -> <E, T>)
+        for (typeRef in cu.findAll(ClassOrInterfaceType::class.java).toList()) {
+            val rawName = typeRef.nameWithScope
+            val refused = refusedByFqn[rawName]
+            if (refused != null) {
+                refusals += RuleRefusal(refused.ruleId, file, typeRef.begin.map { it.line }.orElse(1), refused.reason)
+                continue
+            }
+            if (rawName == LEVEL_EXTRACTOR_FQN) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_LEVEL_EXTRACTOR,
+                    file,
+                    typeRef.begin.map { it.line }.orElse(1),
+                    "[MISSING_TARGET_SDK] net.minecraft.client.renderer.extract.LevelExtractor does not exist in Minecraft 26.1.2.",
+                )
+                continue
+            }
+            if (rawName == HUD_FQN) {
+                val parentType = typeRef.parentNode.orElse(null) as? ClassOrInterfaceType
+                if (parentType == null || parentType.nameAsString !in HUD_NESTED_TYPES) {
+                    refusals += RuleRefusal(
+                        RULE_REFUSE_HUD_API,
+                        file,
+                        typeRef.begin.map { it.line }.orElse(1),
+                        "[MISSING_TARGET_SDK] Direct net.minecraft.client.gui.Hud type references do not exist in Minecraft 26.1.2.",
+                    )
+                }
+                continue
+            }
+
+            // Check unqualified type references resolved via wildcard import or same package against refused 26.2-only types
+            if (!typeRef.scope.isPresent && rawName !in locallyDeclared && rawName !in imports) {
+                var matchedWildcardRefusal = false
+                for (pkg in scopePackages) {
+                    val candidateFqn = "$pkg.$rawName"
+                    val wRefused = refusedByFqn[candidateFqn]
+                    if (wRefused != null) {
+                        refusals += RuleRefusal(wRefused.ruleId, file, typeRef.begin.map { it.line }.orElse(1), wRefused.reason)
+                        matchedWildcardRefusal = true
+                        break
+                    }
+                    if (candidateFqn == HUD_FQN) {
+                        val parentType = typeRef.parentNode.orElse(null) as? ClassOrInterfaceType
+                        if (parentType == null || parentType.scope.orElse(null) !== typeRef || parentType.nameAsString !in HUD_NESTED_TYPES) {
+                            refusals += RuleRefusal(
+                                RULE_REFUSE_HUD_API,
+                                file,
+                                typeRef.begin.map { it.line }.orElse(1),
+                                "[MISSING_TARGET_SDK] Direct net.minecraft.client.gui.Hud type references do not exist in Minecraft 26.1.2.",
+                            )
+                            matchedWildcardRefusal = true
+                            break
+                        }
+                    }
+                }
+                if (matchedWildcardRefusal) continue
+            }
+
+            // TagAppender<T> (26.2) -> TagAppender<T, T> (intrinsic) or TagAppender<ResourceKey<T>, T> (key-based) in 26.1.2
+            val isTagAppender = rawName == TAG_APPENDER_FQN ||
+                (rawName == "TagAppender" && hasTagAppenderImport && "TagAppender" !in locallyDeclared)
+            if (isTagAppender && typeRef.typeArguments.isPresent && typeRef.typeArguments.get().size == 1) {
+                val elemType = typeRef.typeArguments.get()[0]
+                when {
+                    isInsideIntrinsicTagsProvider(typeRef, imports, scopePackages, locallyDeclared) -> {
+                        typeRef.setTypeArguments(elemType.clone(), elemType.clone())
+                        changed = true
+                        changes += Change(
+                            file, typeRef.begin.map { it.line }.orElse(1),
+                            "Expand 26.2 TagAppender<$elemType> to intrinsic 26.1.2 TagAppender<$elemType, $elemType>",
+                            "TagAppender<$elemType>", "TagAppender<$elemType, $elemType>",
+                            Confidence.HIGH, RULE_TAG_APPENDER_ARITY,
+                        )
+                    }
+                    isInsideKeyTagsProvider(typeRef, imports, scopePackages, locallyDeclared) -> {
+                        val keyType = parser.parseClassOrInterfaceType("ResourceKey<$elemType>").result.get()
+                        typeRef.setTypeArguments(keyType, elemType.clone())
+                        importsToAdd += RESOURCE_KEY_FQN
+                        changed = true
+                        changes += Change(
+                            file, typeRef.begin.map { it.line }.orElse(1),
+                            "Expand 26.2 TagAppender<$elemType> to key-based 26.1.2 TagAppender<ResourceKey<$elemType>, $elemType>",
+                            "TagAppender<$elemType>", "TagAppender<ResourceKey<$elemType>, $elemType>",
+                            Confidence.HIGH, RULE_TAG_APPENDER_ARITY,
+                        )
+                    }
+                    else -> {
+                        refusals += RuleRefusal(
+                            RULE_REFUSE_TAG_APPENDER_ARITY,
+                            file,
+                            typeRef.begin.map { it.line }.orElse(1),
+                            "[AMBIGUOUS_TARGET] 26.2 TagAppender<$elemType> maps to 26.1.2 TagAppender<E, $elemType> where E is either $elemType (IntrinsicHolderTagsProvider) or ResourceKey<$elemType> (KeyTagProvider); refusing ambiguous arity expansion outside a provable provider context.",
+                        )
+                    }
+                }
+                continue
+            }
+
+            // Hud.HeartType / Hud.ContextualInfo -> Gui.HeartType / Gui.ContextualInfo
+            if ((rawName == "Hud.HeartType" || rawName == "Hud.ContextualInfo") &&
+                hasHudImport && "Hud" !in locallyDeclared
+            ) {
+                val nested = rawName.substringAfter('.')
+                typeRef.setScope(parser.parseClassOrInterfaceType("Gui").result.get())
+                typeRef.setName(nested)
+                importsToAdd += GUI_FQN
+                changed = true
+                changes += Change(
+                    file, typeRef.begin.map { it.line }.orElse(1),
+                    "Backport type $rawName -> Gui.$nested",
+                    rawName, "Gui.$nested", Confidence.HIGH, RULE_TYPE_RENAME,
+                )
+                continue
+            }
+
+            // Qualified type rename (including net.minecraft.client.gui.Hud.HeartType, com.mojang.blaze3d.PrimitiveTopology, etc.)
+            val qualifiedDelta = typeRenamesByFqn[rawName]
+            if (qualifiedDelta != null) {
+                val targetFqn = qualifiedDelta.to.replace('$', '.')
+                val newSimple = targetFqn.substringAfterLast('.')
+                val newScope = targetFqn.substringBeforeLast('.')
+                typeRef.setName(newSimple)
+                typeRef.setScope(parser.parseClassOrInterfaceType(newScope).result.get())
+                changed = true
+                changes += Change(
+                    file, typeRef.begin.map { it.line }.orElse(1),
+                    "Backport qualified type $rawName -> $targetFqn",
+                    rawName, targetFqn, Confidence.HIGH, RULE_TYPE_RENAME,
+                )
+                continue
+            }
+
+            if (!typeRef.scope.isPresent) {
+                val simple = typeRef.nameAsString
+                if (simple in locallyDeclared) continue
+                val nestedTarget = nestedTargetRenames[simple]
+                if (nestedTarget != null) {
+                    typeRef.setScope(parser.parseClassOrInterfaceType(nestedTarget.outerSimple).result.get())
+                    typeRef.setName(nestedTarget.innerSimple)
+                    importsToAdd += nestedTarget.outerFqn
+                    changed = true
+                    changes += Change(
+                        file, typeRef.begin.map { it.line }.orElse(1),
+                        "Backport type reference $simple -> ${nestedTarget.outerSimple}.${nestedTarget.innerSimple}",
+                        simple, "${nestedTarget.outerSimple}.${nestedTarget.innerSimple}", Confidence.HIGH, RULE_TYPE_RENAME,
+                    )
+                    continue
+                }
+                val delta = renamesForUnit[simple] ?: continue
+                val newSimple = delta.to.replace('$', '.').substringAfterLast('.')
+                if (newSimple != simple) {
+                    typeRef.setName(newSimple)
+                    changed = true
+                    changes += Change(
+                        file, typeRef.begin.map { it.line }.orElse(1),
+                        "Backport type reference $simple -> $newSimple",
+                        simple, newSimple, Confidence.HIGH, RULE_TYPE_RENAME,
+                    )
+                }
+            }
+        }
+
+        // 4. MethodCallExpr rewrites (processed before FieldAccessExpr so collection/tag/gui.hud chains collapse cleanly)
+        val fieldTypes = collectFieldTypes(cu)
+        for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (call.parentNode.isEmpty) continue
+            val scope = call.scope.orElse(null) ?: continue
+            val name = call.nameAsString
+            val scopeStr = scope.toString()
+
+            // 4.1 Reverse ColorCollection concrete accessor: Blocks.<COLL>.<color>() / Items.<COLL>.<color>()
+            if (call.arguments.isEmpty() && name in DYE_METHOD_TO_PREFIX && scope is FieldAccessExpr) {
+                val ownerStr = scope.scope.toString()
+                val collField = scope.nameAsString
+                val suffix = when {
+                    (ownerStr == "Blocks" && hasBlocksImport && "Blocks" !in locallyDeclared) || ownerStr == BLOCKS_FQN ->
+                        blocksColorSuffixByCollection[collField]
+                    (ownerStr == "Items" && hasItemsImport && "Items" !in locallyDeclared) || ownerStr == ITEMS_FQN ->
+                        itemsColorSuffixByCollection[collField]
+                    else -> null
+                }
+                if (suffix != null) {
+                    val prefix = DYE_METHOD_TO_PREFIX.getValue(name)
+                    val replacement = "$ownerStr.${prefix}_$suffix"
+                    call.replace(parser.parseExpression<Expression>(replacement).result.get())
+                    changed = true
+                    changes += Change(
+                        file, call.begin.map { it.line }.orElse(1),
+                        "Backport $scopeStr.$name() to $replacement",
+                        "$scopeStr.$name()", replacement, Confidence.HIGH, RULE_OBJECT_COLLECTION_FIELD,
+                    )
+                    continue
+                }
+            }
+
+            // 4.1b Reverse ColorCollection.pick(DyeColor.<CONST>) -> Blocks/Items.<COLOR>_<SUFFIX>
+            if (name == "pick" && call.arguments.size == 1 && scope is FieldAccessExpr) {
+                val ownerStr = scope.scope.toString()
+                val collField = scope.nameAsString
+                val suffix = when {
+                    (ownerStr == "Blocks" && hasBlocksImport && "Blocks" !in locallyDeclared) || ownerStr == BLOCKS_FQN ->
+                        blocksColorSuffixByCollection[collField]
+                    (ownerStr == "Items" && hasItemsImport && "Items" !in locallyDeclared) || ownerStr == ITEMS_FQN ->
+                        itemsColorSuffixByCollection[collField]
+                    else -> null
+                }
+                if (suffix != null) {
+                    val colorConst = extractConstantDyeColor(call.getArgument(0), hasDyeColorImport, locallyDeclared)
+                    if (colorConst != null) {
+                        val replacement = "$ownerStr.${colorConst}_$suffix"
+                        call.replace(parser.parseExpression<Expression>(replacement).result.get())
+                        changed = true
+                        changes += Change(
+                            file, call.begin.map { it.line }.orElse(1),
+                            "Backport $scopeStr.pick(${call.getArgument(0)}) to $replacement",
+                            "$scopeStr.pick(${call.getArgument(0)})", replacement,
+                            Confidence.HIGH, RULE_OBJECT_COLLECTION_FIELD,
+                        )
+                        continue
+                    }
+                }
+            }
+
+            // 4.2 Reverse WeatheringCopperCollection concrete accessor: Blocks/Items.<COLL>.weathering()/.waxed().<stage>()
+            if (call.arguments.isEmpty() && name in COPPER_STAGE_METHODS && scope is MethodCallExpr &&
+                scope.arguments.isEmpty() && (scope.nameAsString == "weathering" || scope.nameAsString == "waxed")
+            ) {
+                val innerScope = scope.scope.orElse(null)
+                if (innerScope is FieldAccessExpr) {
+                    val ownerStr = innerScope.scope.toString()
+                    val collField = innerScope.nameAsString
+                    val copper = when {
+                        (ownerStr == "Blocks" && hasBlocksImport && "Blocks" !in locallyDeclared) || ownerStr == BLOCKS_FQN ->
+                            blocksCopperByCollection[collField]
+                        (ownerStr == "Items" && hasItemsImport && "Items" !in locallyDeclared) || ownerStr == ITEMS_FQN ->
+                            itemsCopperByCollection[collField]
+                        else -> null
+                    }
+                    if (copper != null) {
+                        val waxed = scope.nameAsString == "waxed"
+                        val fieldName = resolveCopperFieldName(copper, waxed, name)
+                        val replacement = "$ownerStr.$fieldName"
+                        call.replace(parser.parseExpression<Expression>(replacement).result.get())
+                        changed = true
+                        changes += Change(
+                            file, call.begin.map { it.line }.orElse(1),
+                            "Backport $scopeStr.$name() to $replacement",
+                            "$scopeStr.$name()", replacement, Confidence.HIGH, RULE_OBJECT_COLLECTION_FIELD,
+                        )
+                        continue
+                    }
+                }
+            }
+
+            // 4.3 Refuse non-lossless ColorCollection / WeatheringCopperCollection container methods
+            if (name in NON_LOSSLESS_COLLECTION_METHODS && scope is FieldAccessExpr) {
+                val ownerStr = scope.scope.toString()
+                val collField = scope.nameAsString
+                val isBlockColl = ((ownerStr == "Blocks" && hasBlocksImport && "Blocks" !in locallyDeclared) || ownerStr == BLOCKS_FQN) &&
+                    (collField in blocksColorSuffixByCollection || collField in blocksCopperByCollection)
+                val isItemColl = ((ownerStr == "Items" && hasItemsImport && "Items" !in locallyDeclared) || ownerStr == ITEMS_FQN) &&
+                    (collField in itemsColorSuffixByCollection || collField in itemsCopperByCollection)
+                if (isBlockColl || isItemColl) {
+                    refusals += RuleRefusal(
+                        RULE_REFUSE_COLLECTION_API,
+                        file,
+                        call.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] $ownerStr.$collField.$name(...) uses 26.2 collection container operations with no single-field 26.1.2 equivalent.",
+                    )
+                    continue
+                }
+            }
+
+            // 4.4 Reverse BlockItemTags.<TAG>.block() / .item() -> BlockTags.<TAG> / ItemTags.<TAG>
+            if (call.arguments.isEmpty() && (name == "block" || name == "item") && scope is FieldAccessExpr) {
+                val ownerStr = scope.scope.toString()
+                if ((ownerStr == "BlockItemTags" && hasBlockItemTagsImport && "BlockItemTags" !in locallyDeclared) ||
+                    ownerStr == BLOCK_ITEM_TAGS_FQN
+                ) {
+                    val tagName = scope.nameAsString
+                    val targetOwnerFqn = blockItemTagTargetByKey[tagName to name]
+                    if (targetOwnerFqn != null) {
+                        val targetOwnerExpr = if (ownerStr == BLOCK_ITEM_TAGS_FQN) {
+                            targetOwnerFqn
+                        } else {
+                            importsToAdd += targetOwnerFqn
+                            targetOwnerFqn.substringAfterLast('.')
+                        }
+                        val replacement = "$targetOwnerExpr.$tagName"
+                        call.replace(parser.parseExpression<Expression>(replacement).result.get())
+                        changed = true
+                        changes += Change(
+                            file, call.begin.map { it.line }.orElse(1),
+                            "Backport $scopeStr.$name() to $replacement",
+                            "$scopeStr.$name()", replacement, Confidence.HIGH, RULE_BLOCK_ITEM_TAGS,
+                        )
+                        continue
+                    }
+                }
+            }
+
+            // 4.5 Reverse TreeConfiguration.defaultPlaceBelowTreeTrunkProvider(...) -> explicit refusal
+            if (name == "defaultPlaceBelowTreeTrunkProvider" &&
+                ((scopeStr == "TreeConfiguration" && hasTreeConfigImport && "TreeConfiguration" !in locallyDeclared &&
+                    resolveScopedVarType("TreeConfiguration", call, fieldTypes) == null) ||
+                    scopeStr == TREE_CONFIG_FQN)
+            ) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_TREE_DEFAULT_BELOW_TRUNK,
+                    file,
+                    call.begin.map { it.line }.orElse(1),
+                    "[MISSING_TARGET_SDK] TreeConfiguration#defaultPlaceBelowTreeTrunkProvider was introduced in Minecraft 26.2 and does not exist in 26.1.2.",
+                )
+                continue
+            }
+
+            // 4.6 Reverse *.hud.* calls (Minecraft.gui.hud.* and Gui.hud.*)
+            if (scope is FieldAccessExpr && scope.nameAsString == "hud") {
+                val guiScope = scope.scope
+                val mcScopeFromGui = if (guiScope is FieldAccessExpr && guiScope.nameAsString == "gui" &&
+                    isMinecraftReceiver(guiScope.scope, call, fieldTypes, hasMinecraftImport, imports, packageName, locallyDeclared)
+                ) guiScope.scope else null
+
+                if (mcScopeFromGui != null) {
+                    if (name == "isHidden" && call.arguments.isEmpty()) {
+                        val replacement = "$mcScopeFromGui.options.hideGui"
+                        call.replace(parser.parseExpression<Expression>(replacement).result.get())
+                        changed = true
+                        changes += Change(
+                            file, call.begin.map { it.line }.orElse(1),
+                            "Backport $mcScopeFromGui.gui.hud.isHidden() to $replacement",
+                            "$mcScopeFromGui.gui.hud.isHidden()", replacement, Confidence.HIGH, RULE_HUD_IS_HIDDEN,
+                        )
+                        continue
+                    }
+                    if (name == "getWaypointStyles" && call.arguments.isEmpty()) {
+                        call.setScope(mcScopeFromGui.clone())
+                        changed = true
+                        changes += Change(
+                            file, call.begin.map { it.line }.orElse(1),
+                            "Backport $mcScopeFromGui.gui.hud.getWaypointStyles() to $mcScopeFromGui.getWaypointStyles()",
+                            "$mcScopeFromGui.gui.hud.getWaypointStyles()", "$mcScopeFromGui.getWaypointStyles()",
+                            Confidence.HIGH, RULE_GUI_HUD,
+                        )
+                        continue
+                    }
+                    if (name in HUD_TO_GUI_METHODS) {
+                        call.setScope(guiScope.clone())
+                        changed = true
+                        changes += Change(
+                            file, call.begin.map { it.line }.orElse(1),
+                            "Backport $guiScope.hud.$name to $guiScope.$name",
+                            "$guiScope.hud.$name", "$guiScope.$name", Confidence.HIGH, RULE_GUI_HUD,
+                        )
+                        continue
+                    }
+                    refusals += RuleRefusal(
+                        RULE_REFUSE_HUD_API,
+                        file,
+                        call.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] Hud#$name has no lossless 26.1.2 Gui equivalent.",
+                    )
+                    continue
+                } else if (isGuiReceiver(guiScope, call, fieldTypes, hasGuiImport, hasMinecraftImport, imports, packageName, locallyDeclared)) {
+                    if (name in HUD_TO_GUI_METHODS) {
+                        call.setScope(guiScope.clone())
+                        changed = true
+                        changes += Change(
+                            file, call.begin.map { it.line }.orElse(1),
+                            "Backport $guiScope.hud.$name to $guiScope.$name",
+                            "$guiScope.hud.$name", "$guiScope.$name", Confidence.HIGH, RULE_GUI_HUD,
+                        )
+                        continue
+                    }
+                    refusals += RuleRefusal(
+                        RULE_REFUSE_HUD_API,
+                        file,
+                        call.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] Detached Gui.hud#$name has no lossless 26.1.2 Gui equivalent without a Minecraft receiver.",
+                    )
+                    continue
+                }
+            }
+
+            // 4.7 Reverse Minecraft.gui.screen(), toastManager(), setScreen/setOverlay/openChatScreen
+            if (scope is FieldAccessExpr && scope.nameAsString == "gui" &&
+                isMinecraftReceiver(scope.scope, call, fieldTypes, hasMinecraftImport, imports, packageName, locallyDeclared)
+            ) {
+                val mcScope = scope.scope
+                if (name == "screen" && call.arguments.isEmpty()) {
+                    val replacement = "$mcScope.screen"
+                    call.replace(parser.parseExpression<Expression>(replacement).result.get())
+                    changed = true
+                    changes += Change(
+                        file, call.begin.map { it.line }.orElse(1),
+                        "Backport $mcScope.gui.screen() to $replacement",
+                        "$mcScope.gui.screen()", replacement, Confidence.HIGH, RULE_GUI_SCREEN,
+                    )
+                    continue
+                }
+                val mappedGetter = GUI_TO_MINECRAFT_GETTERS[name]
+                if (mappedGetter != null && call.arguments.isEmpty()) {
+                    val replacement = "$mcScope.$mappedGetter()"
+                    call.replace(parser.parseExpression<Expression>(replacement).result.get())
+                    changed = true
+                    changes += Change(
+                        file, call.begin.map { it.line }.orElse(1),
+                        "Backport $mcScope.gui.$name() to $replacement",
+                        "$mcScope.gui.$name()", replacement, Confidence.HIGH, RULE_GUI_TOAST_MANAGER,
+                    )
+                    continue
+                }
+                if (name in GUI_TO_MINECRAFT_METHODS) {
+                    call.setScope(mcScope.clone())
+                    changed = true
+                    changes += Change(
+                        file, call.begin.map { it.line }.orElse(1),
+                        "Backport $mcScope.gui.$name to $mcScope.$name",
+                        "$mcScope.gui.$name", "$mcScope.$name", Confidence.HIGH, RULE_GUI_SCREEN,
+                    )
+                    continue
+                }
+            }
+
+            // 4.8 Reverse GameRenderer#mainCamera() -> getMainCamera()
+            if (name == "mainCamera" && call.arguments.isEmpty() &&
+                isGameRendererReceiver(scope, call, fieldTypes, hasGameRendererImport, hasMinecraftImport, imports, packageName, locallyDeclared)
+            ) {
+                call.setName("getMainCamera")
+                changed = true
+                changes += Change(
+                    file, call.begin.map { it.line }.orElse(1),
+                    "Backport GameRenderer#mainCamera() to getMainCamera()",
+                    "$scope.mainCamera()", "$scope.getMainCamera()",
+                    Confidence.HIGH, RULE_GAME_RENDERER_MAIN_CAMERA,
+                )
+                continue
+            }
+
+            // 4.9 Reverse <mc>.gameRenderer.mainRenderTarget() -> <mc>.getMainRenderTarget()
+            if (name == "mainRenderTarget" && call.arguments.isEmpty() &&
+                scope is FieldAccessExpr && scope.nameAsString == "gameRenderer" &&
+                isMinecraftReceiver(scope.scope, call, fieldTypes, hasMinecraftImport, imports, packageName, locallyDeclared)
+            ) {
+                val mcScope = scope.scope
+                val replacement = "$mcScope.getMainRenderTarget()"
+                call.replace(parser.parseExpression<Expression>(replacement).result.get())
+                changed = true
+                changes += Change(
+                    file, call.begin.map { it.line }.orElse(1),
+                    "Backport $mcScope.gameRenderer.mainRenderTarget() to $replacement",
+                    "$mcScope.gameRenderer.mainRenderTarget()", replacement,
+                    Confidence.HIGH, RULE_MINECRAFT_MAIN_RENDER_TARGET,
+                )
+                continue
+            }
+
+            // 4.10 Reverse Minecraft.levelExtractor.* -> levelRenderer.* (refuse blockChanged & unmapped methods)
+            if (scope is FieldAccessExpr && scope.nameAsString == "levelExtractor" &&
+                isMinecraftReceiver(scope.scope, call, fieldTypes, hasMinecraftImport, imports, packageName, locallyDeclared)
+            ) {
+                if (name in LEVEL_EXTRACTOR_TO_RENDERER_METHODS) {
+                    scope.setName("levelRenderer")
+                    changed = true
+                    changes += Change(
+                        file, call.begin.map { it.line }.orElse(1),
+                        "Backport Minecraft.levelExtractor.$name to levelRenderer.$name",
+                        "${scope.scope}.levelExtractor.$name", "${scope.scope}.levelRenderer.$name",
+                        Confidence.HIGH, RULE_LEVEL_EXTRACTOR,
+                    )
+                    continue
+                }
+                if (name == "blockChanged") {
+                    refusals += RuleRefusal(
+                        RULE_REFUSE_LEVEL_EXTRACTOR_BLOCK_CHANGED,
+                        file,
+                        call.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] LevelExtractor#blockChanged(BlockPos, int) lacks the BlockGetter and old/new BlockState arguments required by 26.1.2 LevelRenderer#blockChanged(BlockGetter, BlockPos, BlockState, BlockState, int).",
+                    )
+                    continue
+                }
+                refusals += RuleRefusal(
+                    RULE_REFUSE_LEVEL_EXTRACTOR,
+                    file,
+                    call.begin.map { it.line }.orElse(1),
+                    "[MISSING_TARGET_SDK] LevelExtractor#$name has no verified 26.1.2 LevelRenderer equivalent.",
+                )
+                continue
+            }
+
+            // 4.11 Reverse EntityType.*StackConfig(...).apply(entity) -> .accept(entity)
+            if (name == "apply" && call.arguments.size == 1 &&
+                isPostSpawnProcessorCall(scope, hasEntityTypeImport, locallyDeclared)
+            ) {
+                call.setName("accept")
+                changed = true
+                changes += Change(
+                    file, call.begin.map { it.line }.orElse(1),
+                    "Backport PostSpawnProcessor#apply(...) to Consumer#accept(...)",
+                    "apply", "accept", Confidence.HIGH, RULE_POST_SPAWN_PROCESSOR_ACCEPT,
+                )
+                continue
+            }
+
+            // 4.12 Reverse MobEffect#isInstantaneous() / applyInstantaneousEffect(6 args)
+            if (((name == "isInstantaneous" && call.arguments.isEmpty()) ||
+                    (name == "applyInstantaneousEffect" && call.arguments.size == 6)) &&
+                isMobEffectReceiver(scope, call, fieldTypes, hasMobEffectImport, hasInstantMobEffectImport, locallyDeclared)
+            ) {
+                val targetName = if (name == "isInstantaneous") "isInstantenous" else "applyInstantenousEffect"
+                call.setName(targetName)
+                changed = true
+                changes += Change(
+                    file, call.begin.map { it.line }.orElse(1),
+                    "Backport MobEffect#$name to $targetName",
+                    name, targetName, Confidence.HIGH, RULE_MOB_EFFECT_INSTANTANEOUS,
+                )
+                continue
+            }
+
+            // 4.13 Reverse RuinedPortalPiece.Properties record accessor calls -> field reads
+            if (name in RUINED_PORTAL_PROPERTIES_FIELDS && call.arguments.isEmpty() &&
+                isRuinedPortalPropertiesReceiver(scope, call, fieldTypes, hasRuinedPortalPieceImport, locallyDeclared)
+            ) {
+                val replacement = "$scope.$name"
+                call.replace(parser.parseExpression<Expression>(replacement).result.get())
+                changed = true
+                changes += Change(
+                    file, call.begin.map { it.line }.orElse(1),
+                    "Backport RuinedPortalPiece.Properties#$name() record accessor to field read",
+                    "$scope.$name()", replacement, Confidence.HIGH, RULE_RUINED_PORTAL_PROPERTIES_FIELD,
+                )
+                continue
+            }
+
+            // 4.13b Explicit refusal: ParticleRenderType#shorthand() does not exist in 26.1.2
+            if (name == "shorthand" && call.arguments.isEmpty() &&
+                isParticleRenderTypeExpr(scope, call, fieldTypes, hasParticleRenderTypeImport, locallyDeclared)
+            ) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_PARTICLE_RENDER_TYPE_SHORTHAND,
+                    file,
+                    call.begin.map { it.line }.orElse(1),
+                    "[MISSING_TARGET_SDK] ParticleRenderType#shorthand() was introduced in Minecraft 26.2 and does not exist in 26.1.2.",
+                )
+                continue
+            }
+
+            // 4.13c GuiGraphicsExtractor#entity(EntityRenderState, float, Vector3f, Quaternionf, Quaternionf, int, int, int, int):
+            // 26.2 widened args 2/3/4 from Vector3f/Quaternionf to Vector3fc/Quaternionfc.
+            // Convert side-effect-free local/field references of declared read-only JOML interface types via null-safe copy constructors.
+            if (name == "entity" && call.arguments.size == 9) {
+                val recvType = when (scope) {
+                    is NameExpr -> resolveScopedVarType(scope.nameAsString, call, fieldTypes)
+                    is FieldAccessExpr -> if (scope.scope is ThisExpr) fieldTypes[scope.nameAsString] else null
+                    else -> null
+                }
+                if (matchesType(recvType, "GuiGraphicsExtractor", GUI_GRAPHICS_EXTRACTOR_FQN, hasGuiGraphicsExtractorImport, locallyDeclared)) {
+                    var jomlChanged = false
+                    val specs = listOf(
+                        Triple(2, "Vector3fc" to VECTOR3FC_FQN, Triple("Vector3f", VECTOR3F_FQN, hasVector3fcImport)),
+                        Triple(3, "Quaternionfc" to QUATERNIONFC_FQN, Triple("Quaternionf", QUATERNIONF_FQN, hasQuaternionfcImport)),
+                        Triple(4, "Quaternionfc" to QUATERNIONFC_FQN, Triple("Quaternionf", QUATERNIONF_FQN, hasQuaternionfcImport)),
+                    )
+                    for ((argIdx, roPair, mutTriple) in specs) {
+                        val arg = call.getArgument(argIdx)
+                        val argVarType = when (arg) {
+                            is NameExpr -> resolveScopedVarType(arg.nameAsString, call, fieldTypes)
+                            is FieldAccessExpr -> if (arg.scope is ThisExpr) fieldTypes[arg.nameAsString] else null
+                            else -> null
+                        }
+                        if (matchesType(argVarType, roPair.first, roPair.second, mutTriple.third, locallyDeclared)) {
+                            val ctorType = if (mutTriple.first !in locallyDeclared &&
+                                (imports[mutTriple.first] == null || imports[mutTriple.first]?.nameAsString == mutTriple.second)
+                            ) {
+                                importsToAdd += mutTriple.second
+                                mutTriple.first
+                            } else {
+                                mutTriple.second
+                            }
+                            val argText = arg.toString()
+                            val wrapped = parser.parseExpression<Expression>("($argText == null ? null : new $ctorType($argText))").result.get()
+                            call.setArgument(argIdx, wrapped)
+                            jomlChanged = true
+                        }
+                    }
+                    if (jomlChanged) {
+                        changed = true
+                        changes += Change(
+                            file, call.begin.map { it.line }.orElse(1),
+                            "Backport GuiGraphicsExtractor#entity read-only JOML Vector3fc/Quaternionfc arguments to mutable 26.1.2 copy constructors",
+                            "GuiGraphicsExtractor#entity(..., Vector3fc/Quaternionfc, ...)",
+                            "GuiGraphicsExtractor#entity(..., new Vector3f/Quaternionf(...), ...)",
+                            Confidence.HIGH, RULE_GUI_ENTITY_JOML_COPY,
+                        )
+                        continue
+                    }
+                }
+            }
+
+            // 4.13d EntityType.create(..., new EntitySpawnRequest(reason, false)) -> EntityType.create(..., reason)
+            // Bytecode-verified in mc-26.2-client.jar: EntityType#create(Level, EntitySpawnReason) literally delegates
+            // to create(level, new EntitySpawnRequest(reason, false)). Only ignoreChecks == false is lossless.
+            if (name == "create" && (call.arguments.size == 2 || call.arguments.size == 3)) {
+                val lastIdx = call.arguments.size - 1
+                val lastArg = call.getArgument(lastIdx)
+                if (lastArg is ObjectCreationExpr && lastArg.arguments.size == 2) {
+                    val ctorType = lastArg.type.nameWithScope
+                    val isEsr = ctorType == ENTITY_SPAWN_REQUEST_FQN ||
+                        (ctorType == "EntitySpawnRequest" && hasEntitySpawnRequestImport && "EntitySpawnRequest" !in locallyDeclared)
+                    if (isEsr) {
+                        val ignoreArg = lastArg.getArgument(1)
+                        if (ignoreArg is BooleanLiteralExpr && !ignoreArg.value) {
+                            val before = lastArg.toString()
+                            val reasonExpr = lastArg.getArgument(0).clone()
+                            call.setArgument(lastIdx, reasonExpr)
+                            changed = true
+                            changes += Change(
+                                file, call.begin.map { it.line }.orElse(1),
+                                "Backport EntityType.create(..., new EntitySpawnRequest(reason, false)) to EntitySpawnReason for 26.1.2",
+                                before, reasonExpr.toString(),
+                                Confidence.HIGH, RULE_ENTITY_SPAWN_REQUEST_UNWRAP,
+                            )
+                            continue
+                        } else {
+                            refusals += RuleRefusal(
+                                RULE_REFUSE_ENTITY_SPAWN_REQUEST,
+                                file,
+                                lastArg.begin.map { it.line }.orElse(1),
+                                "[NON_LOSSLESS_FEATURE] EntitySpawnRequest with ignoreChecks=$ignoreArg has no 26.1.2 equivalent (26.1.2 EntityType.create always enforces spawn checks).",
+                            )
+                            continue
+                        }
+                    }
+                }
+            }
+
+            // 4.13e MutableComponent#withColor(TextColor) (26.2 only) -> MutableComponent#withStyle(mpStyle -> mpStyle.withColor(tc))
+            // Bytecode-verified in mc-26.2-client.jar: withColor(TextColor) literally executes setStyle(getStyle().withColor(color)).
+            // Leaves MutableComponent#withColor(int) and Style#withColor(TextColor) untouched.
+            if (name == "withColor" && call.arguments.size == 1 &&
+                isMutableComponentExpr(scope, call, fieldTypes, hasComponentImport, hasMutableComponentImport, locallyDeclared) &&
+                isTextColorExpr(call.getArgument(0), call, fieldTypes, hasTextColorImport, locallyDeclared)
+            ) {
+                val argExpr = call.getArgument(0)
+                val usedNames = call.findAll(NameExpr::class.java).map { it.nameAsString }.toSet()
+                val paramName = generateSequence(0) { it + 1 }
+                    .map { if (it == 0) "mpStyle" else "mpStyle$it" }
+                    .first { it !in usedNames }
+                val lambdaExpr = parser.parseExpression<Expression>("$paramName -> $paramName.withColor($argExpr)").result.get()
+                val before = call.toString()
+                call.setName("withStyle")
+                call.setArgument(0, lambdaExpr)
+                changed = true
+                changes += Change(
+                    file, call.begin.map { it.line }.orElse(1),
+                    "Backport 26.2 MutableComponent#withColor(TextColor) to MutableComponent#withStyle(UnaryOperator<Style>)",
+                    before, call.toString(),
+                    Confidence.HIGH, RULE_MUTABLE_COMPONENT_WITH_COLOR,
+                )
+                continue
+            }
+
+            // 4.14 Fully-qualified & simple static call scopes on renamed types
+            val movedCallScope = typeRenamesByFqn[scopeStr]
+            if (movedCallScope != null) {
+                val targetScope = movedCallScope.to.replace('$', '.')
+                call.setScope(parser.parseExpression<Expression>(targetScope).result.get())
+                changed = true
+                changes += Change(
+                    file, call.begin.map { it.line }.orElse(1),
+                    "Backport qualified static call scope $scopeStr -> $targetScope",
+                    "$scopeStr.$name", "$targetScope.$name", Confidence.HIGH, RULE_TYPE_RENAME,
+                )
+                continue
+            }
+            if (scope is NameExpr && resolveScopedVarType(scopeStr, call, fieldTypes) == null) {
+                val nestedTarget = nestedTargetRenames[scopeStr]
+                if (nestedTarget != null) {
+                    val targetScope = "${nestedTarget.outerSimple}.${nestedTarget.innerSimple}"
+                    call.setScope(parser.parseExpression<Expression>(targetScope).result.get())
+                    importsToAdd += nestedTarget.outerFqn
+                    changed = true
+                    changes += Change(
+                        file, call.begin.map { it.line }.orElse(1),
+                        "Backport static call scope $scopeStr -> $targetScope",
+                        "$scopeStr.$name", "$targetScope.$name", Confidence.HIGH, RULE_TYPE_RENAME,
+                    )
+                    continue
+                }
+                val renamedDelta = renamesForUnit[scopeStr]
+                if (renamedDelta != null) {
+                    val newSimple = renamedDelta.to.replace('$', '.').substringAfterLast('.')
+                    if (newSimple != scopeStr) {
+                        call.setScope(parser.parseExpression<Expression>(newSimple).result.get())
+                        changed = true
+                        changes += Change(
+                            file, call.begin.map { it.line }.orElse(1),
+                            "Backport static call scope $scopeStr -> $newSimple",
+                            "$scopeStr.$name", "$newSimple.$name", Confidence.HIGH, RULE_TYPE_RENAME,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 4b. Reverse TagsProvider<T> -> IntrinsicHolderTagsProvider<T>: unwrap <x>.builtInRegistryHolder().key()
+        // Run after Step 4 so nested collection/tag expressions inside add(...) are already backported before unwrapping.
+        for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (call.parentNode.isEmpty) continue
+            val scope = call.scope.orElse(null) ?: continue
+            val name = call.nameAsString
+            if ((name == "add" || name == "addOptional") && call.arguments.isNotEmpty() &&
+                isTagAppenderChain(scope) &&
+                isInsideIntrinsicTagsProvider(call, imports, scopePackages, locallyDeclared)
+            ) {
+                var unwrappedAny = false
+                for (i in 0 until call.arguments.size) {
+                    val arg = call.getArgument(i)
+                    val unwrapped = unwrapBuiltInRegistryHolderKey(arg) ?: continue
+                    call.setArgument(i, unwrapped)
+                    unwrappedAny = true
+                }
+                if (unwrappedAny) {
+                    changed = true
+                    changes += Change(
+                        file, call.begin.map { it.line }.orElse(1),
+                        "Unwrap .builtInRegistryHolder().key() inside IntrinsicHolderTagsProvider TagAppender.$name",
+                        "$name(...builtInRegistryHolder().key())", "$name(...)",
+                        Confidence.HIGH, RULE_TAGS_PROVIDER_UNWRAP_KEY,
+                    )
+                }
+            }
+        }
+
+        // 5. FieldAccessExpr rewrites
+        for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+            if (fa.parentNode.isEmpty) continue
+            val scopeStr = fa.scope.toString()
+            val fieldName = fa.nameAsString
+
+            // Fully-qualified static field access on a moved class
+            val movedScope = typeRenamesByFqn[scopeStr]
+            if (movedScope != null) {
+                val targetScope = movedScope.to.replace('$', '.')
+                fa.setScope(parser.parseExpression<Expression>(targetScope).result.get())
+                changed = true
+                changes += Change(
+                    file, fa.begin.map { it.line }.orElse(1),
+                    "Backport qualified field scope $scopeStr -> $targetScope",
+                    "$scopeStr.$fieldName", "$targetScope.$fieldName", Confidence.HIGH, RULE_TYPE_RENAME,
+                )
+                continue
+            }
+
+            // Simple-name static field access on a renamed/nested-target/wildcard-refused class
+            if (fa.scope is NameExpr && resolveScopedVarType(scopeStr, fa, fieldTypes) == null) {
+                if (scopeStr !in locallyDeclared && scopeStr !in imports) {
+                    val wildcardRefused = scopePackages.firstNotNullOfOrNull { pkg -> refusedByFqn["$pkg.$scopeStr"] }
+                    if (wildcardRefused != null) {
+                        refusals += RuleRefusal(
+                            wildcardRefused.ruleId,
+                            file,
+                            fa.begin.map { it.line }.orElse(1),
+                            wildcardRefused.reason,
+                        )
+                        continue
+                    }
+                    if (scopeStr == "Hud" && hasHudImport && fieldName !in HUD_NESTED_TYPES) {
+                        refusals += RuleRefusal(
+                            RULE_REFUSE_HUD_API,
+                            file,
+                            fa.begin.map { it.line }.orElse(1),
+                            "[MISSING_TARGET_SDK] Direct net.minecraft.client.gui.Hud references do not exist in Minecraft 26.1.2.",
+                        )
+                        continue
+                    }
+                }
+                val nestedTarget = nestedTargetRenames[scopeStr]
+                if (nestedTarget != null) {
+                    val targetScope = "${nestedTarget.outerSimple}.${nestedTarget.innerSimple}"
+                    fa.setScope(parser.parseExpression<Expression>(targetScope).result.get())
+                    importsToAdd += nestedTarget.outerFqn
+                    changed = true
+                    changes += Change(
+                        file, fa.begin.map { it.line }.orElse(1),
+                        "Backport static field scope $scopeStr -> $targetScope",
+                        "$scopeStr.$fieldName", "$targetScope.$fieldName", Confidence.HIGH, RULE_TYPE_RENAME,
+                    )
+                    continue
+                }
+                val renamedDelta = renamesForUnit[scopeStr]
+                if (renamedDelta != null) {
+                    val newSimple = renamedDelta.to.replace('$', '.').substringAfterLast('.')
+                    if (newSimple != scopeStr) {
+                        fa.setScope(parser.parseExpression<Expression>(newSimple).result.get())
+                        changed = true
+                        changes += Change(
+                            file, fa.begin.map { it.line }.orElse(1),
+                            "Backport static field scope $scopeStr -> $newSimple",
+                            "$scopeStr.$fieldName", "$newSimple.$fieldName", Confidence.HIGH, RULE_TYPE_RENAME,
+                        )
+                        continue
+                    }
+                }
+            }
+
+            // TextColor.<LEGACY_COLOR> -> TextColor.fromLegacyFormat(ChatFormatting.<LEGACY_COLOR>)
+            if (fieldName in LEGACY_TEXT_COLOR_FIELDS &&
+                ((scopeStr == "TextColor" && hasTextColorImport && "TextColor" !in locallyDeclared &&
+                    resolveScopedVarType("TextColor", fa, fieldTypes) == null) ||
+                    scopeStr == TEXT_COLOR_FQN)
+            ) {
+                val cfRef = if ("ChatFormatting" !in locallyDeclared &&
+                    (imports["ChatFormatting"] == null || imports["ChatFormatting"]?.nameAsString == CHAT_FORMATTING_FQN)
+                ) {
+                    importsToAdd += CHAT_FORMATTING_FQN
+                    "ChatFormatting"
+                } else {
+                    CHAT_FORMATTING_FQN
+                }
+                val tcRef = if (scopeStr == TEXT_COLOR_FQN) TEXT_COLOR_FQN else "TextColor"
+                val replacement = "$tcRef.fromLegacyFormat($cfRef.$fieldName)"
+                fa.replace(parser.parseExpression<Expression>(replacement).result.get())
+                changed = true
+                changes += Change(
+                    file, fa.begin.map { it.line }.orElse(1),
+                    "Backport 26.2 TextColor.$fieldName constant to $replacement",
+                    "$scopeStr.$fieldName", replacement,
+                    Confidence.HIGH, RULE_TEXT_COLOR_CONSTANT,
+                )
+                continue
+            }
+
+            // Explicit refusal: 26.2-only vanilla Blocks.* / Items.* fields (e.g. Blocks.CINNABAR, Items.SULFUR)
+            if (fieldName in removedBlocksFields &&
+                ((scopeStr == "Blocks" && hasBlocksImport && "Blocks" !in locallyDeclared &&
+                    resolveScopedVarType("Blocks", fa, fieldTypes) == null) ||
+                    scopeStr == BLOCKS_FQN)
+            ) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_VANILLA_262_CONTENT,
+                    file,
+                    fa.begin.map { it.line }.orElse(1),
+                    "[MISSING_TARGET_SDK] Vanilla Blocks.$fieldName was introduced in Minecraft 26.2 and does not exist in 26.1.2.",
+                )
+                continue
+            }
+            if (fieldName in removedItemsFields &&
+                ((scopeStr == "Items" && hasItemsImport && "Items" !in locallyDeclared &&
+                    resolveScopedVarType("Items", fa, fieldTypes) == null) ||
+                    scopeStr == ITEMS_FQN)
+            ) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_VANILLA_262_CONTENT,
+                    file,
+                    fa.begin.map { it.line }.orElse(1),
+                    "[MISSING_TARGET_SDK] Vanilla Items.$fieldName was introduced in Minecraft 26.2 and does not exist in 26.1.2.",
+                )
+                continue
+            }
+
+            // Explicit refusal: Attributes.NAME_TAG_DISTANCE
+            if (fieldName == "NAME_TAG_DISTANCE" &&
+                ((scopeStr == "Attributes" && hasAttributesImport && "Attributes" !in locallyDeclared &&
+                    resolveScopedVarType("Attributes", fa, fieldTypes) == null) ||
+                    scopeStr == ATTRIBUTES_FQN)
+            ) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_VANILLA_NAMETAG_DISTANCE,
+                    file,
+                    fa.begin.map { it.line }.orElse(1),
+                    "[NON_LOSSLESS_FEATURE] Vanilla Attributes.NAME_TAG_DISTANCE (26.2) does not losslessly map to 26.1.2 NeoForgeMod.NAMETAG_DISTANCE (different registry ID and clamp range).",
+                )
+                continue
+            }
+
+            // Hud.HeartType / Hud.ContextualInfo -> Gui.HeartType / Gui.ContextualInfo (expression scope)
+            if ((fieldName == "HeartType" || fieldName == "ContextualInfo") &&
+                ((scopeStr == "Hud" && hasHudImport && "Hud" !in locallyDeclared) || scopeStr == HUD_FQN)
+            ) {
+                val newScope = if (scopeStr == HUD_FQN) GUI_FQN else {
+                    importsToAdd += GUI_FQN
+                    "Gui"
+                }
+                fa.setScope(parser.parseExpression<Expression>(newScope).result.get())
+                changed = true
+                changes += Change(
+                    file, fa.begin.map { it.line }.orElse(1),
+                    "Backport $scopeStr.$fieldName -> $newScope.$fieldName",
+                    "$scopeStr.$fieldName", "$newScope.$fieldName", Confidence.HIGH, RULE_TYPE_RENAME,
+                )
+                continue
+            }
+
+            // EntityTypes.<FIELD> -> EntityType.<FIELD>
+            if ((scopeStr == "EntityTypes" && hasEntityTypesImport && "EntityTypes" !in locallyDeclared) ||
+                scopeStr == ENTITY_TYPES_FQN
+            ) {
+                if (fieldName in entityTypesFields) {
+                    val newScope = if (scopeStr == ENTITY_TYPES_FQN) ENTITY_TYPE_FQN else {
+                        importsToAdd += ENTITY_TYPE_FQN
+                        "EntityType"
+                    }
+                    fa.setScope(parser.parseExpression<Expression>(newScope).result.get())
+                    changed = true
+                    changes += Change(
+                        file, fa.begin.map { it.line }.orElse(1),
+                        "Move field access $scopeStr.$fieldName -> $newScope.$fieldName",
+                        "$scopeStr.$fieldName", "$newScope.$fieldName", Confidence.HIGH, RULE_MOVED_REGISTRY_FIELD,
+                    )
+                } else {
+                    refusals += RuleRefusal(
+                        RULE_REFUSE_UNMAPPED_ENTITY_TYPES,
+                        file,
+                        fa.begin.map { it.line }.orElse(1),
+                        "[MISSING_TARGET_SDK] EntityTypes.$fieldName has no matching EntityType field in Minecraft 26.1.2.",
+                    )
+                }
+                continue
+            }
+
+            // BlockEntityTypes.<FIELD> -> BlockEntityType.<FIELD>
+            if ((scopeStr == "BlockEntityTypes" && hasBlockEntityTypesImport && "BlockEntityTypes" !in locallyDeclared) ||
+                scopeStr == BLOCK_ENTITY_TYPES_FQN
+            ) {
+                if (fieldName in blockEntityTypesFields) {
+                    val newScope = if (scopeStr == BLOCK_ENTITY_TYPES_FQN) BLOCK_ENTITY_TYPE_FQN else {
+                        importsToAdd += BLOCK_ENTITY_TYPE_FQN
+                        "BlockEntityType"
+                    }
+                    fa.setScope(parser.parseExpression<Expression>(newScope).result.get())
+                    changed = true
+                    changes += Change(
+                        file, fa.begin.map { it.line }.orElse(1),
+                        "Move field access $scopeStr.$fieldName -> $newScope.$fieldName",
+                        "$scopeStr.$fieldName", "$newScope.$fieldName", Confidence.HIGH, RULE_MOVED_REGISTRY_FIELD,
+                    )
+                } else {
+                    refusals += RuleRefusal(
+                        RULE_REFUSE_UNMAPPED_BLOCK_ENTITY_TYPES,
+                        file,
+                        fa.begin.map { it.line }.orElse(1),
+                        "[MISSING_TARGET_SDK] BlockEntityTypes.$fieldName has no matching BlockEntityType field in Minecraft 26.1.2.",
+                    )
+                }
+                continue
+            }
+
+            // NeoForge Gui#leftHeight / rightHeight moved to Hud in 26.2: <gui>.hud.leftHeight -> <gui>.leftHeight
+            if (fieldName in HUD_TO_GUI_FIELDS && fa.scope is FieldAccessExpr) {
+                val hudAccess = fa.scope as FieldAccessExpr
+                if (hudAccess.nameAsString == "hud" &&
+                    isGuiReceiver(hudAccess.scope, fa, fieldTypes, hasGuiImport, hasMinecraftImport, imports, packageName, locallyDeclared)
+                ) {
+                    fa.setScope(hudAccess.scope.clone())
+                    changed = true
+                    changes += Change(
+                        file, fa.begin.map { it.line }.orElse(1),
+                        "Backport ${hudAccess.scope}.hud.$fieldName to ${hudAccess.scope}.$fieldName",
+                        "${hudAccess.scope}.hud.$fieldName", "${hudAccess.scope}.$fieldName",
+                        Confidence.HIGH, RULE_GUI_HUD,
+                    )
+                    continue
+                }
+            }
+
+            // Minecraft.levelExtractor.debugRenderer -> Minecraft.levelRenderer.debugRenderer (and refuse other levelExtractor fields)
+            if (fa.scope is FieldAccessExpr) {
+                val inner = fa.scope as FieldAccessExpr
+                if (inner.nameAsString == "levelExtractor" &&
+                    isMinecraftReceiver(inner.scope, fa, fieldTypes, hasMinecraftImport, imports, packageName, locallyDeclared)
+                ) {
+                    if (fieldName == "debugRenderer") {
+                        inner.setName("levelRenderer")
+                        changed = true
+                        changes += Change(
+                            file, fa.begin.map { it.line }.orElse(1),
+                            "Backport Minecraft.levelExtractor.debugRenderer to levelRenderer.debugRenderer",
+                            "${inner.scope}.levelExtractor.debugRenderer",
+                            "${inner.scope}.levelRenderer.debugRenderer",
+                            Confidence.HIGH, RULE_LEVEL_EXTRACTOR,
+                        )
+                    } else {
+                        refusals += RuleRefusal(
+                            RULE_REFUSE_LEVEL_EXTRACTOR,
+                            file,
+                            fa.begin.map { it.line }.orElse(1),
+                            "[MISSING_TARGET_SDK] LevelExtractor.$fieldName has no verified 26.1.2 LevelRenderer equivalent.",
+                        )
+                    }
+                    continue
+                }
+            }
+        }
+
+        // 6. MethodDeclaration overrides on MobEffect / InstantenousMobEffect subclasses
+        for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (!extendsMobEffect(cls, hasMobEffectImport, hasInstantMobEffectImport, locallyDeclared)) continue
+            for (method in cls.methods) {
+                val mName = method.nameAsString
+                val targetName = when {
+                    mName == "isInstantaneous" && method.parameters.isEmpty() -> "isInstantenous"
+                    mName == "applyInstantaneousEffect" && method.parameters.size == 6 -> "applyInstantenousEffect"
+                    else -> null
+                } ?: continue
+                method.setName(targetName)
+                changed = true
+                changes += Change(
+                    file, method.begin.map { it.line }.orElse(1),
+                    "Backport overridden MobEffect#$mName to $targetName",
+                    mName, targetName, Confidence.HIGH, RULE_MOB_EFFECT_INSTANTANEOUS,
+                )
+            }
+        }
+
+        // 7. Reverse GeodeBlockSettings (26.2 HolderSet<Block> -> 26.1.2 TagKey<Block> for args 6 and 7)
+        for (ctor in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+            if (ctor.arguments.size != 8) continue
+            val tName = ctor.type.nameWithScope
+            val isGeode = tName == GEODE_BLOCK_SETTINGS_FQN ||
+                (tName == "GeodeBlockSettings" && hasGeodeBlockSettingsImport && "GeodeBlockSettings" !in locallyDeclared)
+            if (!isGeode) continue
+            var geodeChanged = false
+            for (idx in listOf(6, 7)) {
+                val arg = ctor.getArgument(idx)
+                val unwrapped = unwrapHolderGetterGetOrThrow(arg, ctor, fieldTypes, hasBlockTagsImport, locallyDeclared)
+                if (unwrapped != null) {
+                    ctor.setArgument(idx, unwrapped)
+                    geodeChanged = true
+                } else if (isDirectHolderSetExpr(arg)) {
+                    refusals += RuleRefusal(
+                        RULE_REFUSE_GEODE_BLOCK_SETTINGS_HOLDER_SET,
+                        file,
+                        ctor.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] GeodeBlockSettings argument ${idx + 1} uses a non-tag HolderSet<Block> ($arg) that cannot be represented as a 26.1.2 TagKey<Block>.",
+                    )
+                }
+            }
+            if (geodeChanged) {
+                changed = true
+                changes += Change(
+                    file, ctor.begin.map { it.line }.orElse(1),
+                    "Backport GeodeBlockSettings HolderGetter.getOrThrow(TagKey) arguments to TagKey<Block>",
+                    "GeodeBlockSettings(..., getOrThrow(TagKey))", "GeodeBlockSettings(..., TagKey)",
+                    Confidence.HIGH, RULE_GEODE_BLOCK_SETTINGS_TAG_KEY,
+                )
+            }
+        }
+
+        // 7b. Reverse ParticleRenderType(String name, String shorthand) -> ParticleRenderType(String name)
+        for (ctor in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+            if (ctor.arguments.size != 2) continue
+            val tName = ctor.type.nameWithScope
+            val isPrt = tName == PARTICLE_RENDER_TYPE_FQN ||
+                (tName == "ParticleRenderType" && hasParticleRenderTypeImport && "ParticleRenderType" !in locallyDeclared)
+            if (!isPrt) continue
+            val shorthandArg = ctor.getArgument(1)
+            if (shorthandArg is StringLiteralExpr) {
+                val before = ctor.toString()
+                ctor.arguments.removeAt(1)
+                changed = true
+                changes += Change(
+                    file, ctor.begin.map { it.line }.orElse(1),
+                    "Backport 2-arg ParticleRenderType(name, shorthand) to 26.1.2 1-arg ParticleRenderType(name)",
+                    before, ctor.toString(),
+                    Confidence.HIGH, RULE_PARTICLE_RENDER_TYPE_CTOR,
+                )
+            } else {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_PARTICLE_RENDER_TYPE_SHORTHAND,
+                    file,
+                    ctor.begin.map { it.line }.orElse(1),
+                    "[EVALUATION_ORDER_UNSAFE] ParticleRenderType 2nd argument '$shorthandArg' is not a side-effect-free string literal; cannot safely drop it for 26.1.2's 1-arg constructor.",
+                )
+            }
+        }
+
+        // 8. Reverse EntitySubPredicate (Codec -> MapCodec and restore @Override codec())
+        if (backportEntitySubPredicates(file, cu, hasEntitySubPredicateImport, locallyDeclared, importsToAdd, changes, refusals)) {
+            changed = true
+        }
+
+        // 8b. Explicit refusal: 26.2 StructureProcessor interface implementations (class, record, sub-interface, or anonymous class)
+        fun isStructureProcessorType(t: ClassOrInterfaceType): Boolean {
+            val raw = t.nameWithScope
+            return raw == STRUCTURE_PROCESSOR_FQN ||
+                (raw == "StructureProcessor" && hasStructureProcessorImport && "StructureProcessor" !in locallyDeclared)
+        }
+        val spReason = "[NON_LOSSLESS_FEATURE] 26.2 StructureProcessor is an interface (MapCodec registry + templateRelativePos processBlock), whereas 26.1.2 StructureProcessor is an abstract class requiring StructureProcessorType#getType() and an originalBlockInfo processBlock signature."
+        for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (cls.implementedTypes.any(::isStructureProcessorType) ||
+                (cls.isInterface && cls.extendedTypes.any(::isStructureProcessorType))
+            ) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_STRUCTURE_PROCESSOR_INTERFACE,
+                    file,
+                    cls.begin.map { it.line }.orElse(1),
+                    spReason,
+                )
+            }
+        }
+        for (rec in cu.findAll(RecordDeclaration::class.java)) {
+            if (rec.implementedTypes.any(::isStructureProcessorType)) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_STRUCTURE_PROCESSOR_INTERFACE,
+                    file,
+                    rec.begin.map { it.line }.orElse(1),
+                    spReason,
+                )
+            }
+        }
+        for (ctor in cu.findAll(ObjectCreationExpr::class.java)) {
+            if (ctor.anonymousClassBody.isPresent && isStructureProcessorType(ctor.type)) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_STRUCTURE_PROCESSOR_INTERFACE,
+                    file,
+                    ctor.begin.map { it.line }.orElse(1),
+                    spReason,
+                )
+            }
+        }
+
+        // 9. Clean up obsolete 26.2-only imports & fail closed on any unmigrated references to removed 26.2 classes
+        val cleanupTargets = listOf(
+            CleanupTarget(BLOCK_ITEM_TAGS_FQN, "BlockItemTags", hasBlockItemTagsImport, RULE_REFUSE_BLOCK_ITEM_TAG_ID),
+            CleanupTarget(ENTITY_TYPES_FQN, "EntityTypes", hasEntityTypesImport, RULE_REFUSE_UNMAPPED_ENTITY_TYPES),
+            CleanupTarget(BLOCK_ENTITY_TYPES_FQN, "BlockEntityTypes", hasBlockEntityTypesImport, RULE_REFUSE_UNMAPPED_BLOCK_ENTITY_TYPES),
+            CleanupTarget(ENTITY_SPAWN_REQUEST_FQN, "EntitySpawnRequest", hasEntitySpawnRequestImport, RULE_REFUSE_ENTITY_SPAWN_REQUEST),
+        )
+        for ((fqn, simple, inScope, refusalRule) in cleanupTargets) {
+            if (simple in locallyDeclared) continue
+            val imp = cu.imports.firstOrNull { !it.isStatic && !it.isAsterisk && it.nameAsString == fqn }
+            val hasRemainingRef = hasSimpleIdentifierOrTypeRef(cu, simple) || hasQualifiedRef(cu, fqn)
+            if (hasRemainingRef) {
+                if (imp != null || inScope || hasQualifiedRef(cu, fqn)) {
+                    val alreadyRefused = refusals.any { it.file == file && it.ruleId == refusalRule }
+                    if (!alreadyRefused) {
+                        refusals += RuleRefusal(
+                            refusalRule,
+                            file,
+                            imp?.begin?.map { it.line }?.orElse(1) ?: 1,
+                            "[MISSING_TARGET_SDK] Unmigrated reference to 26.2-only class $fqn cannot be compiled on 26.1.2.",
+                        )
+                    }
+                }
+            } else if (imp != null) {
+                imp.remove()
+                changed = true
+            }
+        }
+        if (hudOnlyNested) {
+            val hudImp = cu.imports.firstOrNull { !it.isStatic && !it.isAsterisk && it.nameAsString == HUD_FQN }
+            if (hudImp != null && !hasSimpleIdentifierOrTypeRef(cu, "Hud")) {
+                hudImp.remove()
+                changed = true
+            }
+        }
+
+        // 10. Add required target imports (deduplicated, skipping same package)
+        val existingImports = cu.imports.filter { !it.isStatic && !it.isAsterisk }.map { it.nameAsString }.toSet()
+        for (impFqn in importsToAdd) {
+            if (impFqn in existingImports) continue
+            if (impFqn.substringBeforeLast('.') == packageName) continue
+            cu.addImport(impFqn)
+            changed = true
+        }
+        return changed
+    }
+
+    private fun isHudOnlyUsedForNestedTypes(cu: CompilationUnit): Boolean {
+        for (t in cu.findAll(ClassOrInterfaceType::class.java)) {
+            if (t.scope.isEmpty && t.nameAsString == "Hud") {
+                val parent = t.parentNode.orElse(null) as? ClassOrInterfaceType
+                if (parent == null || parent.scope.orElse(null) !== t || parent.nameAsString !in HUD_NESTED_TYPES) {
+                    return false
+                }
+            }
+        }
+        for (ne in cu.findAll(NameExpr::class.java)) {
+            if (ne.nameAsString == "Hud") {
+                val parent = ne.parentNode.orElse(null) as? FieldAccessExpr
+                if (parent == null || parent.scope !== ne || parent.nameAsString !in HUD_NESTED_TYPES) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    private fun hasSimpleIdentifierOrTypeRef(cu: CompilationUnit, simple: String): Boolean {
+        if (cu.findAll(NameExpr::class.java).any { it.nameAsString == simple }) return true
+        if (cu.findAll(ClassOrInterfaceType::class.java).any { it.scope.isEmpty && it.nameAsString == simple }) return true
+        return false
+    }
+
+    private fun hasQualifiedRef(cu: CompilationUnit, fqn: String): Boolean {
+        if (cu.findAll(ClassOrInterfaceType::class.java).any { it.nameWithScope == fqn }) return true
+        if (cu.findAll(FieldAccessExpr::class.java).any { it.toString() == fqn }) return true
+        return false
+    }
+
+    private fun extractConstantDyeColor(
+        arg: Expression,
+        hasDyeColorImport: Boolean,
+        locallyDeclared: Set<String>,
+    ): String? {
+        if (arg !is FieldAccessExpr) return null
+        val colorName = arg.nameAsString
+        if (colorName !in DYE_COLOR_CONSTANTS) return null
+        val owner = arg.scope.toString()
+        val isDyeColor = owner == DYE_COLOR_FQN ||
+            (owner == "DyeColor" && hasDyeColorImport && "DyeColor" !in locallyDeclared)
+        return if (isDyeColor) colorName else null
+    }
+
+    private fun resolveCopperFieldName(
+        copper: Neo262To2612CopperCollection,
+        waxed: Boolean,
+        stage: String,
+    ): String {
+        val prefix = if (waxed) "WAXED_" else ""
+        return when (stage) {
+            "unaffected" -> "$prefix${copper.baseField}"
+            "exposed" -> "${prefix}EXPOSED_${copper.weatheredStem}"
+            "weathered" -> "${prefix}WEATHERED_${copper.weatheredStem}"
+            "oxidized" -> "${prefix}OXIDIZED_${copper.weatheredStem}"
+            else -> error("Unexpected copper oxidation stage: $stage")
+        }
+    }
+
+    private fun unwrapBuiltInRegistryHolderKey(expr: Expression): Expression? {
+        if (expr !is MethodCallExpr || expr.nameAsString != "key" || expr.arguments.isNotEmpty()) return null
+        val holderCall = expr.scope.orElse(null) as? MethodCallExpr ?: return null
+        if (holderCall.nameAsString != "builtInRegistryHolder" || holderCall.arguments.isNotEmpty()) return null
+        val target = holderCall.scope.orElse(null) ?: return null
+        return if (target is EnclosedExpr) target.inner.clone() else target.clone()
+    }
+
+    private fun unwrapHolderGetterGetOrThrow(
+        expr: Expression,
+        site: com.github.javaparser.ast.Node,
+        fieldTypes: Map<String, String>,
+        hasBlockTagsImport: Boolean,
+        locallyDeclared: Set<String>,
+    ): Expression? {
+        if (expr !is MethodCallExpr || expr.nameAsString != "getOrThrow" || expr.arguments.size != 1) return null
+        val inner = expr.getArgument(0)
+        if (inner is FieldAccessExpr) {
+            val sc = inner.scope.toString()
+            if ((sc == "BlockTags" && hasBlockTagsImport && "BlockTags" !in locallyDeclared) || sc == BLOCK_TAGS_FQN) {
+                return inner.clone()
+            }
+        }
+        if (inner is NameExpr) {
+            val t = resolveScopedVarType(inner.nameAsString, site, fieldTypes)
+            if (t != null && (t.startsWith("TagKey<") || t.startsWith("net.minecraft.tags.TagKey<"))) {
+                return inner.clone()
+            }
+        }
+        return null
+    }
+
+    private fun isDirectHolderSetExpr(expr: Expression): Boolean {
+        val s = expr.toString()
+        return s.startsWith("HolderSet.") || s.startsWith("net.minecraft.core.HolderSet.")
+    }
+
+    private fun backportEntitySubPredicates(
+        file: Path,
+        cu: CompilationUnit,
+        hasEntitySubPredicateImport: Boolean,
+        locallyDeclared: Set<String>,
+        importsToAdd: MutableSet<String>,
+        changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
+    ): Boolean {
+        var modified = false
+        fun implementsEntitySubPredicate(types: List<ClassOrInterfaceType>): Boolean = types.any { t ->
+            val raw = t.nameWithScope
+            raw in ENTITY_SUB_PREDICATE_FQNS ||
+                (raw == "EntitySubPredicate" && hasEntitySubPredicateImport && "EntitySubPredicate" !in locallyDeclared)
+        }
+
+        // 1. Restore @Override on codec() in EntitySubPredicate implementations (or refuse if codec() is missing)
+        val implDecls: List<Pair<com.github.javaparser.ast.Node, List<com.github.javaparser.ast.body.MethodDeclaration>>> = buildList {
+            for (rec in cu.findAll(RecordDeclaration::class.java)) {
+                if (implementsEntitySubPredicate(rec.implementedTypes)) add(rec to rec.methods)
+            }
+            for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                if (!cls.isInterface && !cls.isAbstract && implementsEntitySubPredicate(cls.implementedTypes)) {
+                    add(cls to cls.methods)
+                }
+            }
+        }
+        for ((decl, methods) in implDecls) {
+            val codecMethod = methods.firstOrNull { it.nameAsString == "codec" && it.parameters.isEmpty() }
+            if (codecMethod == null) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_ENTITY_SUB_PREDICATE_MISSING_CODEC,
+                    file,
+                    decl.begin.map { it.line }.orElse(1),
+                    "[NON_LOSSLESS_FEATURE] 26.1.2 EntitySubPredicate requires implementing MapCodec<? extends EntitySubPredicate> codec(), which is absent in this 26.2 implementation.",
+                )
+                continue
+            }
+            val hasOverride = codecMethod.annotations.any { it.nameAsString == "Override" || it.nameAsString == "java.lang.Override" }
+            if (!hasOverride) {
+                codecMethod.addAnnotation(MarkerAnnotationExpr("Override"))
+                modified = true
+                changes += Change(
+                    file, codecMethod.begin.map { it.line }.orElse(1),
+                    "Restore @Override on EntitySubPredicate#codec() for Minecraft 26.1.2",
+                    "public ... codec()", "@Override public ... codec()",
+                    Confidence.HIGH, RULE_ENTITY_SUB_PREDICATE_MAP_CODEC,
+                )
+            }
+        }
+
+        // 2. Backport DeferredRegister<Codec<? extends EntitySubPredicate>> & DeferredHolder<Codec<...>>
+        val espRegisterFields = cu.findAll(FieldDeclaration::class.java).filter { field ->
+            val fTypeStr = field.commonType.asString()
+            fTypeStr.contains("DeferredRegister") &&
+                fTypeStr.contains("Codec") && !fTypeStr.contains("MapCodec") &&
+                fTypeStr.contains("EntitySubPredicate") &&
+                field.variables.any { v ->
+                    (v.initializer.orElse(null)?.toString() ?: "").contains("ENTITY_SUB_PREDICATE_TYPE")
+                }
+        }
+        val espRegisterNames = espRegisterFields.flatMap { f -> f.variables.map { it.nameAsString } }.toSet()
+
+        if (espRegisterNames.isNotEmpty()) {
+            val holderFields = cu.findAll(FieldDeclaration::class.java).filter { field ->
+                val fTypeStr = field.commonType.asString()
+                fTypeStr.contains("DeferredHolder") && fTypeStr.contains("Codec") && !fTypeStr.contains("MapCodec") &&
+                    field.variables.any { v ->
+                        val call = v.initializer.orElse(null) as? MethodCallExpr ?: return@any false
+                        val sc = call.scope.orElse(null)?.toString() ?: return@any false
+                        call.nameAsString == "register" && sc in espRegisterNames && call.arguments.size == 2
+                    }
+            }
+            // Verify every registered supplier lambda returns a MapCodec via `.codec()` so reversal is provably lossless.
+            var allLossless = true
+            for (field in holderFields) {
+                for (v in field.variables) {
+                    val call = v.initializer.orElse(null) as? MethodCallExpr ?: continue
+                    val sc = call.scope.orElse(null)?.toString() ?: continue
+                    if (call.nameAsString != "register" || sc !in espRegisterNames || call.arguments.size != 2) continue
+                    val supplier = call.getArgument(1)
+                    val body = (supplier as? LambdaExpr)?.expressionBody?.orElse(null)
+                    val isUnwrappable = body is MethodCallExpr && body.nameAsString == "codec" &&
+                        body.arguments.isEmpty() && body.scope.isPresent
+                    if (!isUnwrappable) {
+                        allLossless = false
+                        refusals += RuleRefusal(
+                            RULE_REFUSE_ENTITY_SUB_PREDICATE_MISSING_CODEC,
+                            file,
+                            field.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] Registries.ENTITY_SUB_PREDICATE_TYPE requires MapCodec in 26.1.2, but '${v.nameAsString}' supplies an arbitrary Codec ($supplier) not derived from MapCodec#codec().",
+                        )
+                    }
+                }
+            }
+            if (allLossless) {
+                for (field in espRegisterFields) {
+                    val before = field.commonType.asString()
+                    field.commonType.findAll(ClassOrInterfaceType::class.java)
+                        .filter { it.nameAsString == "Codec" }
+                        .forEach { it.setName("MapCodec") }
+                    importsToAdd += MAP_CODEC_FQN
+                    modified = true
+                    changes += Change(
+                        file, field.begin.map { it.line }.orElse(1),
+                        "Backport DeferredRegister<Codec<? extends EntitySubPredicate>> to MapCodec for 26.1.2",
+                        before, field.commonType.asString(),
+                        Confidence.HIGH, RULE_ENTITY_SUB_PREDICATE_MAP_CODEC,
+                    )
+                }
+                for (field in holderFields) {
+                    val before = field.commonType.asString()
+                    field.commonType.findAll(ClassOrInterfaceType::class.java)
+                        .filter { it.nameAsString == "Codec" }
+                        .forEach { it.setName("MapCodec") }
+                    importsToAdd += MAP_CODEC_FQN
+                    for (v in field.variables) {
+                        val call = v.initializer.orElse(null) as? MethodCallExpr ?: continue
+                        val sc = call.scope.orElse(null)?.toString() ?: continue
+                        if (call.nameAsString != "register" || sc !in espRegisterNames || call.arguments.size != 2) continue
+                        val lambda = call.getArgument(1) as LambdaExpr
+                        val body = lambda.expressionBody.get() as MethodCallExpr
+                        body.replace(body.scope.get().clone())
+                    }
+                    modified = true
+                    changes += Change(
+                        file, field.begin.map { it.line }.orElse(1),
+                        "Backport DeferredHolder<Codec<...>> EntitySubPredicate registration to MapCodec",
+                        before, field.commonType.asString(),
+                        Confidence.HIGH, RULE_ENTITY_SUB_PREDICATE_MAP_CODEC,
+                    )
+                }
+            }
+        }
+        return modified
+    }
+
+    private fun collectFieldTypes(cu: CompilationUnit): Map<String, String> {
+        val map = mutableMapOf<String, String>()
+        cu.findAll(FieldDeclaration::class.java).forEach { f ->
+            val typeName = f.elementType.asString()
+            f.variables.forEach { v -> map[v.nameAsString] = typeName }
+        }
+        return map
+    }
+
+    private fun resolveScopedVarType(
+        varName: String,
+        node: com.github.javaparser.ast.Node,
+        fieldTypes: Map<String, String>,
+    ): String? {
+        val callable = generateSequence(node.parentNode.orElse(null)) { it.parentNode.orElse(null) }
+            .firstOrNull { it is com.github.javaparser.ast.body.CallableDeclaration<*> } as? com.github.javaparser.ast.body.CallableDeclaration<*>
+        if (callable != null) {
+            val local = callable.findAll(VariableDeclarator::class.java)
+                .firstOrNull { it.nameAsString == varName }
+            if (local != null) {
+                val rawType = local.type.asString()
+                if (rawType != "var") return rawType
+                return inferVarInitializerType(local.initializer.orElse(null))
+            }
+            val param = callable.parameters.firstOrNull { it.nameAsString == varName }
+            if (param != null) return param.type.asString()
+        }
+        return fieldTypes[varName]
+    }
+
+    private fun inferVarInitializerType(init: Expression?): String? = when (init) {
+        is ObjectCreationExpr -> init.type.nameWithScope
+        is MethodCallExpr -> {
+            val sc = init.scope.orElse(null)?.toString()
+            if (init.nameAsString == "getInstance" && init.arguments.isEmpty() &&
+                (sc == "Minecraft" || sc == MINECRAFT_FQN)
+            ) {
+                sc
+            } else {
+                null
+            }
+        }
+        else -> null
+    }
+
+    private fun matchesType(typeName: String?, simple: String, fqn: String, hasImport: Boolean, locallyDeclared: Set<String>): Boolean =
+        typeName != null && (typeName == fqn || (typeName == simple && hasImport && simple !in locallyDeclared))
+
+    private fun isMutableComponentExpr(
+        expr: Expression,
+        contextNode: com.github.javaparser.ast.Node,
+        fieldTypes: Map<String, String>,
+        hasComponentImport: Boolean,
+        hasMutableComponentImport: Boolean,
+        locallyDeclared: Set<String>,
+    ): Boolean = when (expr) {
+        is EnclosedExpr -> isMutableComponentExpr(expr.inner, contextNode, fieldTypes, hasComponentImport, hasMutableComponentImport, locallyDeclared)
+        is NameExpr -> matchesType(
+            resolveScopedVarType(expr.nameAsString, contextNode, fieldTypes),
+            "MutableComponent", MUTABLE_COMPONENT_FQN, hasMutableComponentImport, locallyDeclared,
+        )
+        is FieldAccessExpr -> expr.scope is ThisExpr && matchesType(
+            fieldTypes[expr.nameAsString],
+            "MutableComponent", MUTABLE_COMPONENT_FQN, hasMutableComponentImport, locallyDeclared,
+        )
+        is MethodCallExpr -> {
+            val sc = expr.scope.orElse(null)
+            val scStr = sc?.toString()
+            val mName = expr.nameAsString
+            when {
+                sc != null && mName in COMPONENT_MUTABLE_FACTORIES &&
+                    (scStr == COMPONENT_FQN ||
+                        (scStr == "Component" && hasComponentImport && "Component" !in locallyDeclared &&
+                            resolveScopedVarType("Component", contextNode, fieldTypes) == null)) -> true
+                sc != null && mName in MUTABLE_COMPONENT_CHAIN_METHODS ->
+                    isMutableComponentExpr(sc, contextNode, fieldTypes, hasComponentImport, hasMutableComponentImport, locallyDeclared)
+                else -> false
+            }
+        }
+        else -> false
+    }
+
+    private fun isTextColorExpr(
+        expr: Expression,
+        contextNode: com.github.javaparser.ast.Node,
+        fieldTypes: Map<String, String>,
+        hasTextColorImport: Boolean,
+        locallyDeclared: Set<String>,
+    ): Boolean = when (expr) {
+        is EnclosedExpr -> isTextColorExpr(expr.inner, contextNode, fieldTypes, hasTextColorImport, locallyDeclared)
+        is NameExpr -> matchesType(
+            resolveScopedVarType(expr.nameAsString, contextNode, fieldTypes),
+            "TextColor", TEXT_COLOR_FQN, hasTextColorImport, locallyDeclared,
+        )
+        is FieldAccessExpr -> {
+            val sc = expr.scope
+            val scStr = sc.toString()
+            when {
+                sc is ThisExpr -> matchesType(
+                    fieldTypes[expr.nameAsString],
+                    "TextColor", TEXT_COLOR_FQN, hasTextColorImport, locallyDeclared,
+                )
+                expr.nameAsString in LEGACY_TEXT_COLOR_FIELDS &&
+                    (scStr == TEXT_COLOR_FQN ||
+                        (scStr == "TextColor" && hasTextColorImport && "TextColor" !in locallyDeclared &&
+                            resolveScopedVarType("TextColor", contextNode, fieldTypes) == null)) -> true
+                else -> false
+            }
+        }
+        is MethodCallExpr -> {
+            val scStr = expr.scope.orElse(null)?.toString()
+            (expr.nameAsString == "fromLegacyFormat" || expr.nameAsString == "fromRgb") &&
+                (scStr == TEXT_COLOR_FQN ||
+                    (scStr == "TextColor" && hasTextColorImport && "TextColor" !in locallyDeclared &&
+                        resolveScopedVarType("TextColor", contextNode, fieldTypes) == null))
+        }
+        else -> false
+    }
+
+    private fun isParticleRenderTypeExpr(
+        expr: Expression,
+        contextNode: com.github.javaparser.ast.Node,
+        fieldTypes: Map<String, String>,
+        hasParticleRenderTypeImport: Boolean,
+        locallyDeclared: Set<String>,
+    ): Boolean = when (expr) {
+        is EnclosedExpr -> isParticleRenderTypeExpr(expr.inner, contextNode, fieldTypes, hasParticleRenderTypeImport, locallyDeclared)
+        is NameExpr -> matchesType(
+            resolveScopedVarType(expr.nameAsString, contextNode, fieldTypes),
+            "ParticleRenderType", PARTICLE_RENDER_TYPE_FQN, hasParticleRenderTypeImport, locallyDeclared,
+        )
+        is ObjectCreationExpr -> matchesType(
+            expr.type.nameWithScope,
+            "ParticleRenderType", PARTICLE_RENDER_TYPE_FQN, hasParticleRenderTypeImport, locallyDeclared,
+        )
+        is CastExpr -> matchesType(
+            expr.type.asString(),
+            "ParticleRenderType", PARTICLE_RENDER_TYPE_FQN, hasParticleRenderTypeImport, locallyDeclared,
+        )
+        is FieldAccessExpr -> {
+            val sc = expr.scope
+            val scStr = sc.toString()
+            when {
+                sc is ThisExpr -> matchesType(
+                    fieldTypes[expr.nameAsString],
+                    "ParticleRenderType", PARTICLE_RENDER_TYPE_FQN, hasParticleRenderTypeImport, locallyDeclared,
+                )
+                scStr == PARTICLE_RENDER_TYPE_FQN ||
+                    (scStr == "ParticleRenderType" && hasParticleRenderTypeImport && "ParticleRenderType" !in locallyDeclared &&
+                        resolveScopedVarType("ParticleRenderType", contextNode, fieldTypes) == null) -> true
+                sc is NameExpr && sc.nameAsString in locallyDeclared -> matchesType(
+                    fieldTypes[expr.nameAsString],
+                    "ParticleRenderType", PARTICLE_RENDER_TYPE_FQN, hasParticleRenderTypeImport, locallyDeclared,
+                )
+                else -> false
+            }
+        }
+        else -> false
+    }
+
+    private fun isTagAppenderChain(expr: Expression): Boolean {
+        var cur: Expression? = expr
+        while (cur is MethodCallExpr) {
+            if (cur.nameAsString == "tag") return true
+            if (cur.nameAsString !in TAG_APPENDER_CHAIN_METHODS) return false
+            cur = cur.scope.orElse(null)
+        }
+        return false
+    }
+
+    private fun isInsideProviderFamily(
+        node: com.github.javaparser.ast.Node,
+        imports: Map<String, ImportDeclaration>,
+        scopePackages: Set<String>,
+        locallyDeclared: Set<String>,
+        providerFqns: Set<String>,
+    ): Boolean {
+        val enclosing = node.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return false
+        return enclosing.extendedTypes.any { ext ->
+            val raw = ext.nameWithScope
+            if (raw in providerFqns) return@any true
+            val simple = raw.substringAfterLast('.')
+            if (simple in locallyDeclared) return@any false
+            val importedFqn = imports[simple]?.nameAsString
+            (importedFqn != null && importedFqn in providerFqns) ||
+                (importedFqn == null && scopePackages.any { pkg -> "$pkg.$simple" in providerFqns })
+        }
+    }
+
+    private fun isInsideIntrinsicTagsProvider(
+        node: com.github.javaparser.ast.Node,
+        imports: Map<String, ImportDeclaration>,
+        scopePackages: Set<String>,
+        locallyDeclared: Set<String>,
+    ): Boolean = isInsideProviderFamily(node, imports, scopePackages, locallyDeclared, INTRINSIC_TAGS_PROVIDER_FQNS)
+
+    private fun isInsideKeyTagsProvider(
+        node: com.github.javaparser.ast.Node,
+        imports: Map<String, ImportDeclaration>,
+        scopePackages: Set<String>,
+        locallyDeclared: Set<String>,
+    ): Boolean = isInsideProviderFamily(node, imports, scopePackages, locallyDeclared, KEY_TAGS_PROVIDER_FQNS)
+
+    private fun extendsMobEffect(
+        cls: ClassOrInterfaceDeclaration,
+        hasMobEffectImport: Boolean,
+        hasInstantMobEffectImport: Boolean,
+        locallyDeclared: Set<String>,
+    ): Boolean {
+        return cls.extendedTypes.any { ext ->
+            val name = ext.nameWithScope
+            name == MOB_EFFECT_FQN ||
+                name == OLD_INSTANT_EFFECT_FQN ||
+                name == NEW_INSTANT_EFFECT_FQN ||
+                (name == "MobEffect" && hasMobEffectImport && "MobEffect" !in locallyDeclared) ||
+                ((name == "InstantenousMobEffect" || name == "InstantaneousMobEffect") &&
+                    hasInstantMobEffectImport && name !in locallyDeclared)
+        }
+    }
+
+    private fun isPostSpawnProcessorCall(
+        scope: Expression,
+        hasEntityTypeImport: Boolean,
+        locallyDeclared: Set<String>,
+    ): Boolean {
+        if (scope !is MethodCallExpr) return false
+        if (scope.nameAsString !in POST_SPAWN_FACTORY_METHODS) return false
+        val owner = scope.scope.orElse(null)?.toString() ?: return false
+        return owner == ENTITY_TYPE_FQN || (owner == "EntityType" && hasEntityTypeImport && "EntityType" !in locallyDeclared)
+    }
+
+    private fun isRuinedPortalPropertiesReceiver(
+        scope: Expression,
+        site: com.github.javaparser.ast.Node,
+        fieldTypes: Map<String, String>,
+        hasRuinedPortalPieceImport: Boolean,
+        locallyDeclared: Set<String>,
+    ): Boolean {
+        val varType = when {
+            scope is NameExpr -> resolveScopedVarType(scope.nameAsString, site, fieldTypes)
+            scope is FieldAccessExpr && scope.scope is ThisExpr -> fieldTypes[scope.nameAsString]
+            else -> null
+        } ?: return false
+        return varType == "$RUINED_PORTAL_PIECE_FQN.Properties" ||
+            (hasRuinedPortalPieceImport && (varType == "RuinedPortalPiece.Properties" ||
+                (varType == "Properties" && "Properties" !in locallyDeclared)))
+    }
+
+    private fun isMobEffectReceiver(
+        scope: Expression,
+        site: com.github.javaparser.ast.Node,
+        fieldTypes: Map<String, String>,
+        hasMobEffectImport: Boolean,
+        hasInstantMobEffectImport: Boolean,
+        locallyDeclared: Set<String>,
+    ): Boolean {
+        if (scope is SuperExpr || scope is ThisExpr) {
+            val enclosing = site.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return false
+            return extendsMobEffect(enclosing, hasMobEffectImport, hasInstantMobEffectImport, locallyDeclared)
+        }
+        if (scope is MethodCallExpr && scope.nameAsString == "value" && scope.arguments.isEmpty()) {
+            val holderScope = scope.scope.orElse(null)
+            val holderType = when {
+                holderScope is NameExpr -> resolveScopedVarType(holderScope.nameAsString, site, fieldTypes)
+                holderScope is FieldAccessExpr && holderScope.scope is ThisExpr -> fieldTypes[holderScope.nameAsString]
+                else -> null
+            }
+            if (holderType != null && (holderType.contains("MobEffect") || holderType.contains("InstantenousMobEffect") || holderType.contains("InstantaneousMobEffect"))) {
+                return hasMobEffectImport || hasInstantMobEffectImport || holderType.contains(MOB_EFFECT_FQN)
+            }
+            if (holderScope is MethodCallExpr && holderScope.nameAsString in setOf("getKey", "getValue") &&
+                (hasMobEffectImport || hasInstantMobEffectImport)
+            ) {
+                return true
+            }
+        }
+        val varType = when {
+            scope is NameExpr -> resolveScopedVarType(scope.nameAsString, site, fieldTypes)
+            scope is FieldAccessExpr && scope.scope is ThisExpr -> fieldTypes[scope.nameAsString]
+            else -> null
+        } ?: return false
+        return matchesType(varType, "MobEffect", MOB_EFFECT_FQN, hasMobEffectImport, locallyDeclared) ||
+            matchesType(varType, "InstantenousMobEffect", OLD_INSTANT_EFFECT_FQN, hasInstantMobEffectImport, locallyDeclared) ||
+            matchesType(varType, "InstantaneousMobEffect", NEW_INSTANT_EFFECT_FQN, hasInstantMobEffectImport, locallyDeclared)
+    }
+
+    private fun isInsideScreenSubclass(
+        site: com.github.javaparser.ast.Node,
+        imports: Map<String, ImportDeclaration>,
+        packageName: String,
+        locallyDeclared: Set<String>,
+    ): Boolean {
+        val hasMcGuiImport = imports.values.any { it.nameAsString.startsWith("net.minecraft.client.gui.") } ||
+            packageName.startsWith("net.minecraft.client.gui")
+        var cur: com.github.javaparser.ast.Node? = site
+        while (cur != null) {
+            if (cur is ClassOrInterfaceDeclaration) {
+                for (ext in cur.extendedTypes) {
+                    val raw = ext.nameWithScope
+                    if (raw.startsWith("net.minecraft.client.gui.screens.")) return true
+                    val simple = raw.substringAfterLast('.')
+                    if (simple in locallyDeclared) continue
+                    val importedFqn = imports[simple]?.nameAsString
+                    if (importedFqn != null && importedFqn.startsWith("net.minecraft.client.gui.screens.")) return true
+                    if (hasMcGuiImport && (simple.endsWith("Screen") || simple == "ScreenBase")) return true
+                }
+            }
+            cur = cur.parentNode.orElse(null)
+        }
+        return false
+    }
+
+    private fun isGameRendererReceiver(
+        scope: Expression,
+        site: com.github.javaparser.ast.Node,
+        fieldTypes: Map<String, String>,
+        hasGameRendererImport: Boolean,
+        hasMinecraftImport: Boolean,
+        imports: Map<String, ImportDeclaration>,
+        packageName: String,
+        locallyDeclared: Set<String>,
+    ): Boolean {
+        if (scope is FieldAccessExpr && scope.nameAsString == "gameRenderer") {
+            return isMinecraftReceiver(scope.scope, site, fieldTypes, hasMinecraftImport, imports, packageName, locallyDeclared)
+        }
+        val varType = when {
+            scope is NameExpr -> resolveScopedVarType(scope.nameAsString, site, fieldTypes)
+            scope is FieldAccessExpr && scope.scope is ThisExpr -> fieldTypes[scope.nameAsString]
+            else -> null
+        } ?: return false
+        return matchesType(varType, "GameRenderer", GAME_RENDERER_FQN, hasGameRendererImport, locallyDeclared)
+    }
+
+    private fun isMinecraftReceiver(
+        scope: Expression,
+        site: com.github.javaparser.ast.Node,
+        fieldTypes: Map<String, String>,
+        hasMinecraftImport: Boolean,
+        imports: Map<String, ImportDeclaration>,
+        packageName: String,
+        locallyDeclared: Set<String>,
+    ): Boolean {
+        if (scope is NameExpr) {
+            val resolved = resolveScopedVarType(scope.nameAsString, site, fieldTypes)
+            if (resolved != null) {
+                return matchesType(resolved, "Minecraft", MINECRAFT_FQN, hasMinecraftImport, locallyDeclared)
+            }
+            return scope.nameAsString == "minecraft" && isInsideScreenSubclass(site, imports, packageName, locallyDeclared)
+        }
+        if (scope is FieldAccessExpr && scope.scope is ThisExpr) {
+            val resolved = fieldTypes[scope.nameAsString]
+            if (resolved != null) {
+                return matchesType(resolved, "Minecraft", MINECRAFT_FQN, hasMinecraftImport, locallyDeclared)
+            }
+            return scope.nameAsString == "minecraft" && isInsideScreenSubclass(site, imports, packageName, locallyDeclared)
+        }
+        if (scope is MethodCallExpr && scope.nameAsString == "getInstance") {
+            val callScope = scope.scope.orElse(null)?.toString() ?: return false
+            return callScope == MINECRAFT_FQN || (callScope == "Minecraft" && hasMinecraftImport && "Minecraft" !in locallyDeclared)
+        }
+        return false
+    }
+
+    private fun isGuiReceiver(
+        scope: Expression,
+        site: com.github.javaparser.ast.Node,
+        fieldTypes: Map<String, String>,
+        hasGuiImport: Boolean,
+        hasMinecraftImport: Boolean,
+        imports: Map<String, ImportDeclaration>,
+        packageName: String,
+        locallyDeclared: Set<String>,
+    ): Boolean {
+        if (scope is NameExpr) {
+            return matchesType(resolveScopedVarType(scope.nameAsString, site, fieldTypes), "Gui", GUI_FQN, hasGuiImport, locallyDeclared)
+        }
+        if (scope is FieldAccessExpr && scope.scope is ThisExpr) {
+            return matchesType(fieldTypes[scope.nameAsString], "Gui", GUI_FQN, hasGuiImport, locallyDeclared)
+        }
+        if (scope is FieldAccessExpr && scope.nameAsString == "gui") {
+            return isMinecraftReceiver(scope.scope, site, fieldTypes, hasMinecraftImport, imports, packageName, locallyDeclared)
+        }
+        return false
+    }
+
+    private fun verifyMixins(
+        file: Path,
+        cu: CompilationUnit,
+        imports: Map<String, ImportDeclaration>,
+        packageName: String,
+        scopePackages: Set<String>,
+        hasMixinImport: Boolean,
+        locallyDeclared: Set<String>,
+        refusals: MutableList<RuleRefusal>,
+    ) {
+        val mixinIndex = cachedMixinIndex ?: return
+        for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            val mixinAnn = cls.annotations.firstOrNull { ann ->
+                val n = ann.nameAsString
+                n == MIXIN_FQN || (n == "Mixin" && hasMixinImport)
+            } ?: continue
+            val rawTargets = extractMixinTargets(mixinAnn, imports, packageName, scopePackages, locallyDeclared, mixinIndex)
+            for (raw in rawTargets) {
+                refusedByFqn[raw]?.let { sym ->
+                    refusals += RuleRefusal(
+                        RULE_REFUSE_MIXIN_MISSING_TARGET,
+                        file,
+                        mixinAnn.begin.map { it.line }.orElse(1),
+                        "[MISSING_TARGET_SDK] @Mixin target '$raw' does not exist in Minecraft 26.1.2 (${sym.reason}).",
+                    )
+                }
+                if (raw == HUD_FQN || raw == LEVEL_EXTRACTOR_FQN) {
+                    refusals += RuleRefusal(
+                        RULE_REFUSE_MIXIN_MISSING_TARGET,
+                        file,
+                        mixinAnn.begin.map { it.line }.orElse(1),
+                        "[MISSING_TARGET_SDK] @Mixin target '$raw' does not exist in Minecraft 26.1.2.",
+                    )
+                }
+            }
+            val targetFqns = rawTargets
+                .map { fqn -> typeRenamesByFqn[fqn]?.to?.replace('$', '.') ?: fqn }
+                .distinct()
+            val targetEntries = targetFqns.mapNotNull { t -> mixinIndex.targets[t]?.let { t to it } }
+            if (targetEntries.isEmpty()) continue
+
+            for (method in cls.methods) {
+                val hasShadow = method.annotations.any { it.nameAsString == "Shadow" || it.nameAsString == SHADOW_FQN }
+                if (hasShadow) {
+                    val mName = method.nameAsString
+                    for ((targetFqn, entry) in targetEntries) {
+                        val movedTo = entry.removedMethods[mName] ?: continue
+                        val detail = if (movedTo.isNotEmpty()) {
+                            "declared on superclass $movedTo in 26.1.2 (Mixin @Shadow only binds direct target members)"
+                        } else {
+                            "does not exist in 26.1.2"
+                        }
+                        refusals += RuleRefusal(
+                            RULE_REFUSE_MIXIN_MISSING_TARGET,
+                            file,
+                            method.begin.map { it.line }.orElse(1),
+                            "[MISSING_TARGET_SDK] @Mixin($targetFqn) @Shadow method '$mName' is not declared directly on $targetFqn in 26.1.2 ($detail).",
+                        )
+                    }
+                }
+                for (ann in method.annotations) {
+                    val annSimple = ann.nameAsString.substringAfterLast('.')
+                    if (annSimple !in MIXIN_METHOD_INJECTORS) continue
+                    val targetedSpecs = extractMixinMethodSpecs(ann)
+                    for ((rawName, fullDesc) in targetedSpecs) {
+                        for ((targetFqn, entry) in targetEntries) {
+                            val movedTo = entry.removedMethods[rawName]
+                            if (movedTo != null) {
+                                val detail = if (movedTo.isNotEmpty()) {
+                                    "declared on superclass $movedTo in 26.1.2"
+                                } else {
+                                    "does not exist in 26.1.2"
+                                }
+                                refusals += RuleRefusal(
+                                    RULE_REFUSE_MIXIN_MISSING_TARGET,
+                                    file,
+                                    ann.begin.map { it.line }.orElse(1),
+                                    "[MISSING_TARGET_SDK] @Mixin($targetFqn) @$annSimple target method '$rawName' is not declared directly on $targetFqn in 26.1.2 ($detail).",
+                                )
+                            } else if (fullDesc != null && fullDesc in entry.removedMethodDescs) {
+                                refusals += RuleRefusal(
+                                    RULE_REFUSE_MIXIN_MISSING_TARGET,
+                                    file,
+                                    ann.begin.map { it.line }.orElse(1),
+                                    "[MISSING_TARGET_SDK] @Mixin($targetFqn) @$annSimple target descriptor '$fullDesc' does not match any 26.1.2 method on $targetFqn.",
+                                )
+                            }
+                        }
+                    }
+                    for (atAnn in ann.findAll(NormalAnnotationExpr::class.java)) {
+                        if (atAnn.nameAsString.substringAfterLast('.') != "At") continue
+                        for (pair in atAnn.pairs) {
+                            if (pair.nameAsString != "target") continue
+                            val targetSpec = (pair.value as? StringLiteralExpr)?.asString()?.trim() ?: continue
+                            val m = MIXIN_AT_TARGET.matchEntire(targetSpec) ?: continue
+                            val ownerRaw = m.groupValues[1].replace('/', '.').replace('$', '.')
+                            val owner2612 = typeRenamesByFqn[ownerRaw]?.to?.replace('$', '.') ?: ownerRaw
+                            val entry = mixinIndex.targets[owner2612] ?: continue
+                            val memberName = m.groupValues[2]
+                            val desc = m.groupValues[3]
+                            if (desc.startsWith("(")) {
+                                val fullSig = "$memberName$desc"
+                                val movedTo = entry.removedMethods[memberName]
+                                if (movedTo != null || fullSig in entry.removedMethodDescs) {
+                                    val detail = when {
+                                        movedTo != null && movedTo.isNotEmpty() -> "declared on superclass $movedTo in 26.1.2"
+                                        movedTo != null -> "does not exist in 26.1.2"
+                                        else -> "signature '$fullSig' does not exist in 26.1.2"
+                                    }
+                                    refusals += RuleRefusal(
+                                        RULE_REFUSE_MIXIN_MISSING_TARGET,
+                                        file,
+                                        atAnn.begin.map { it.line }.orElse(1),
+                                        "[MISSING_TARGET_SDK] @At(target = \"$targetSpec\") references missing 26.1.2 target on $owner2612 ($detail).",
+                                    )
+                                }
+                            } else if (desc.startsWith(":") && memberName in entry.removedFields) {
+                                val movedTo = entry.removedFields[memberName].orEmpty()
+                                val detail = if (movedTo.isNotEmpty()) "declared on superclass $movedTo in 26.1.2" else "does not exist in 26.1.2"
+                                refusals += RuleRefusal(
+                                    RULE_REFUSE_MIXIN_MISSING_TARGET,
+                                    file,
+                                    atAnn.begin.map { it.line }.orElse(1),
+                                    "[MISSING_TARGET_SDK] @At(target = \"$targetSpec\") references missing 26.1.2 field '$memberName' on $owner2612 ($detail).",
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            for (field in cls.fields) {
+                val hasShadow = field.annotations.any { it.nameAsString == "Shadow" || it.nameAsString == SHADOW_FQN }
+                if (!hasShadow) continue
+                for (v in field.variables) {
+                    val fName = v.nameAsString
+                    for ((targetFqn, entry) in targetEntries) {
+                        val movedTo = entry.removedFields[fName] ?: continue
+                        val detail = if (movedTo.isNotEmpty()) {
+                            "declared on superclass $movedTo in 26.1.2"
+                        } else {
+                            "does not exist in 26.1.2"
+                        }
+                        refusals += RuleRefusal(
+                            RULE_REFUSE_MIXIN_MISSING_TARGET,
+                            file,
+                            field.begin.map { it.line }.orElse(1),
+                            "[MISSING_TARGET_SDK] @Mixin($targetFqn) @Shadow field '$fName' is not declared directly on $targetFqn in 26.1.2 ($detail).",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun extractMixinTargets(
+        ann: AnnotationExpr,
+        imports: Map<String, ImportDeclaration>,
+        packageName: String,
+        scopePackages: Set<String>,
+        locallyDeclared: Set<String>,
+        mixinIndex: Neo262To2612MixinTargetIndex,
+    ): List<String> {
+        val out = mutableListOf<String>()
+        fun resolveSimple(raw: String): String {
+            imports[raw]?.nameAsString?.let { return it }
+            if (raw !in locallyDeclared) {
+                for (pkg in scopePackages) {
+                    val cand = "$pkg.$raw"
+                    if (cand in refusedByFqn || cand == HUD_FQN || cand == LEVEL_EXTRACTOR_FQN ||
+                        cand in typeRenamesByFqn || cand in mixinIndex.targets
+                    ) {
+                        return cand
+                    }
+                }
+            }
+            return if (packageName.isNotEmpty()) "$packageName.$raw" else raw
+        }
+        fun collectExpr(expr: Expression) {
+            when (expr) {
+                is ClassExpr -> {
+                    val raw = expr.type.asString()
+                    val resolved = if (raw.contains('.')) {
+                        val head = raw.substringBefore('.')
+                        val rest = raw.substringAfter('.')
+                        val imp = imports[head]?.nameAsString
+                        if (imp != null && head !in locallyDeclared) "$imp.$rest" else raw
+                    } else {
+                        resolveSimple(raw)
+                    }
+                    out += resolved
+                }
+                is StringLiteralExpr -> out += expr.asString().replace('/', '.').replace('$', '.')
+                is ArrayInitializerExpr -> expr.values.forEach(::collectExpr)
+            }
+        }
+        when (ann) {
+            is SingleMemberAnnotationExpr -> collectExpr(ann.memberValue)
+            is NormalAnnotationExpr -> ann.pairs
+                .filter { it.nameAsString == "value" || it.nameAsString == "targets" }
+                .forEach { collectExpr(it.value) }
+        }
+        return out
+    }
+
+    private fun extractMixinMethodSpecs(ann: AnnotationExpr): List<Pair<String, String?>> {
+        val raw = mutableListOf<String>()
+        fun collect(expr: Expression) {
+            when (expr) {
+                is StringLiteralExpr -> raw += expr.asString()
+                is ArrayInitializerExpr -> expr.values.forEach(::collect)
+            }
+        }
+        if (ann is NormalAnnotationExpr) {
+            ann.pairs.filter { it.nameAsString == "method" }.forEach { collect(it.value) }
+        }
+        return raw.mapNotNull { spec ->
+            var s = spec.trim()
+            if (s.startsWith("L") && s.contains(';')) {
+                s = s.substringAfter(';')
+            }
+            val paren = s.indexOf('(')
+            val name = (if (paren >= 0) s.substring(0, paren) else s).trim()
+            val fullDesc = if (paren >= 0) s else null
+            if (name.isEmpty() || name == "<init>" || name == "<clinit>" || name.contains('*')) null else (name to fullDesc)
+        }
+    }
+
+    private fun discoverJavaRoots(project: Path): List<Path> {
+        val modRoot = GradleModLayout.modModule(project)
+        return buildList {
+            add(modRoot.resolve("src/main/java"))
+            add(modRoot.resolve("src/client/java"))
+            if (!modRoot.resolve("src/main/java").isDirectory() && modRoot.resolve("java").isDirectory()) {
+                add(modRoot.resolve("java"))
+            }
+            add(project.resolve("src/main/java"))
+            if (!project.resolve("src/main/java").isDirectory() && project.resolve("java").isDirectory()) {
+                add(project.resolve("java"))
+            }
+        }.distinct().filter { it.isDirectory() }
+    }
+
+    companion object {
+        const val RULE_TYPE_RENAME = "neoforge-26.2-to-neoforge-26.1.2.api.type-rename"
+        const val RULE_REMOVED_WILDCARD_IMPORT = "neoforge-26.2-to-neoforge-26.1.2.api.removed-wildcard-import"
+        const val RULE_MOVED_REGISTRY_FIELD = "neoforge-26.2-to-neoforge-26.1.2.api.moved-registry-field"
+        const val RULE_OBJECT_COLLECTION_FIELD = "neoforge-26.2-to-neoforge-26.1.2.api.object-collection-field"
+        const val RULE_BLOCK_ITEM_TAGS = "neoforge-26.2-to-neoforge-26.1.2.api.block-item-tags"
+        const val RULE_GUI_SCREEN = "neoforge-26.2-to-neoforge-26.1.2.api.gui-screen"
+        const val RULE_GUI_HUD = "neoforge-26.2-to-neoforge-26.1.2.api.gui-hud"
+        const val RULE_GUI_TOAST_MANAGER = "neoforge-26.2-to-neoforge-26.1.2.api.gui-toast-manager"
+        const val RULE_HUD_IS_HIDDEN = "neoforge-26.2-to-neoforge-26.1.2.api.hud-is-hidden"
+        const val RULE_GAME_RENDERER_MAIN_CAMERA = "neoforge-26.2-to-neoforge-26.1.2.api.game-renderer-main-camera"
+        const val RULE_MINECRAFT_MAIN_RENDER_TARGET = "neoforge-26.2-to-neoforge-26.1.2.api.minecraft-main-render-target"
+        const val RULE_LEVEL_EXTRACTOR = "neoforge-26.2-to-neoforge-26.1.2.api.level-extractor-to-renderer"
+        const val RULE_MOB_EFFECT_INSTANTANEOUS = "neoforge-26.2-to-neoforge-26.1.2.api.mob-effect-instantaneous-rename"
+        const val RULE_POST_SPAWN_PROCESSOR_ACCEPT = "neoforge-26.2-to-neoforge-26.1.2.api.post-spawn-processor-accept"
+        const val RULE_RUINED_PORTAL_PROPERTIES_FIELD = "neoforge-26.2-to-neoforge-26.1.2.api.ruined-portal-properties-field"
+        const val RULE_TAGS_PROVIDER_UNWRAP_KEY = "neoforge-26.2-to-neoforge-26.1.2.api.tags-provider-unwrap-key"
+        const val RULE_TAG_APPENDER_ARITY = "neoforge-26.2-to-neoforge-26.1.2.api.tag-appender-arity"
+        const val RULE_PARTICLE_RENDER_TYPE_CTOR = "neoforge-26.2-to-neoforge-26.1.2.api.particle-render-type-ctor"
+        const val RULE_GUI_ENTITY_JOML_COPY = "neoforge-26.2-to-neoforge-26.1.2.api.gui-entity-joml-copy"
+        const val RULE_TEXT_COLOR_CONSTANT = "neoforge-26.2-to-neoforge-26.1.2.api.text-color-constant"
+        const val RULE_MUTABLE_COMPONENT_WITH_COLOR = "neoforge-26.2-to-neoforge-26.1.2.api.mutable-component-with-color"
+        const val RULE_ENTITY_SPAWN_REQUEST_UNWRAP = "neoforge-26.2-to-neoforge-26.1.2.api.entity-spawn-request-unwrap"
+        const val RULE_GEODE_BLOCK_SETTINGS_TAG_KEY = "neoforge-26.2-to-neoforge-26.1.2.api.geode-block-settings-tag-key"
+        const val RULE_ENTITY_SUB_PREDICATE_MAP_CODEC = "neoforge-26.2-to-neoforge-26.1.2.api.entity-sub-predicate-map-codec"
+
+        const val RULE_REFUSE_HUD_API = "neoforge-26.2-to-neoforge-26.1.2.refuse.hud-api"
+        const val RULE_REFUSE_LEVEL_EXTRACTOR = "neoforge-26.2-to-neoforge-26.1.2.refuse.level-extractor"
+        const val RULE_REFUSE_LEVEL_EXTRACTOR_BLOCK_CHANGED = "neoforge-26.2-to-neoforge-26.1.2.refuse.level-extractor-block-changed"
+        const val RULE_REFUSE_VANILLA_NAMETAG_DISTANCE = "neoforge-26.2-to-neoforge-26.1.2.refuse.vanilla-name-tag-distance"
+        const val RULE_REFUSE_TREE_DEFAULT_BELOW_TRUNK = "neoforge-26.2-to-neoforge-26.1.2.refuse.tree-default-below-trunk"
+        const val RULE_REFUSE_COLLECTION_API = "neoforge-26.2-to-neoforge-26.1.2.refuse.collection-api"
+        const val RULE_REFUSE_BLOCK_ITEM_TAG_ID = "neoforge-26.2-to-neoforge-26.1.2.refuse.block-item-tag-id"
+        const val RULE_REFUSE_UNMAPPED_ENTITY_TYPES = "neoforge-26.2-to-neoforge-26.1.2.refuse.unmapped-entity-types"
+        const val RULE_REFUSE_UNMAPPED_BLOCK_ENTITY_TYPES = "neoforge-26.2-to-neoforge-26.1.2.refuse.unmapped-block-entity-types"
+        const val RULE_REFUSE_GEODE_BLOCK_SETTINGS_HOLDER_SET = "neoforge-26.2-to-neoforge-26.1.2.refuse.geode-block-settings-holder-set"
+        const val RULE_REFUSE_ENTITY_SUB_PREDICATE_MISSING_CODEC = "neoforge-26.2-to-neoforge-26.1.2.refuse.entity-sub-predicate-missing-codec"
+        const val RULE_REFUSE_STRUCTURE_PROCESSOR_INTERFACE = "neoforge-26.2-to-neoforge-26.1.2.refuse.structure-processor-interface"
+        const val RULE_REFUSE_TAG_APPENDER_ARITY = "neoforge-26.2-to-neoforge-26.1.2.refuse.tag-appender-arity"
+        const val RULE_REFUSE_PARTICLE_RENDER_TYPE_SHORTHAND = "neoforge-26.2-to-neoforge-26.1.2.refuse.particle-render-type-shorthand"
+        const val RULE_REFUSE_ENTITY_SPAWN_REQUEST = "neoforge-26.2-to-neoforge-26.1.2.refuse.entity-spawn-request"
+        const val RULE_REFUSE_VANILLA_262_CONTENT = "neoforge-26.2-to-neoforge-26.1.2.refuse.vanilla-262-content"
+        const val RULE_REFUSE_MIXIN_MISSING_TARGET = "neoforge-26.2-to-neoforge-26.1.2.refuse.mixin-missing-target"
+        const val RULE_PARSE_ERROR = "neoforge-26.2-to-neoforge-26.1.2.refuse.java25-parse-error"
+
+        private val cachedMixinIndex: Neo262To2612MixinTargetIndex? by lazy {
+            val stream = Neo262To2612ApiPass::class.java.getResourceAsStream("/rules/neoforge262to2612/mixin-target-diff.json.gz")
+                ?: return@lazy null
+            val raw = GZIPInputStream(stream).bufferedReader().use { it.readText() }
+            Json { ignoreUnknownKeys = false }.decodeFromString<Neo262To2612MixinTargetIndex>(raw)
+        }
+
+        internal fun loadCatalog(): Neo262To2612ApiCatalog =
+            Json { ignoreUnknownKeys = false }.decodeFromString<Neo262To2612ApiCatalog>(
+                requireNotNull(Neo262To2612ApiPass::class.java.getResourceAsStream("/rules/neoforge262to2612/api-types.json")) {
+                    "Missing /rules/neoforge262to2612/api-types.json"
+                }.bufferedReader().use { it.readText() }
+            ).also { loaded ->
+                require(loaded.from == Neo262To2612Rules.SOURCE_PLATFORM && loaded.to == Neo262To2612Rules.TARGET_PLATFORM) {
+                    "api-types.json route mismatch: ${loaded.from} -> ${loaded.to}"
+                }
+            }
+
+        private const val ENTITY_TYPE_FQN = "net.minecraft.world.entity.EntityType"
+        private const val ENTITY_TYPES_FQN = "net.minecraft.world.entity.EntityTypes"
+        private const val ENTITY_SPAWN_REQUEST_FQN = "net.minecraft.world.entity.EntitySpawnRequest"
+        private const val TEXT_COLOR_FQN = "net.minecraft.network.chat.TextColor"
+        private const val COMPONENT_FQN = "net.minecraft.network.chat.Component"
+        private const val MUTABLE_COMPONENT_FQN = "net.minecraft.network.chat.MutableComponent"
+        private const val CHAT_FORMATTING_FQN = "net.minecraft.ChatFormatting"
+        private const val BLOCK_ENTITY_TYPE_FQN = "net.minecraft.world.level.block.entity.BlockEntityType"
+        private const val BLOCK_ENTITY_TYPES_FQN = "net.minecraft.world.level.block.entity.BlockEntityTypes"
+        private const val BLOCKS_FQN = "net.minecraft.world.level.block.Blocks"
+        private const val ITEMS_FQN = "net.minecraft.world.item.Items"
+        private const val DYE_COLOR_FQN = "net.minecraft.world.item.DyeColor"
+        private const val BLOCK_TAGS_FQN = "net.minecraft.tags.BlockTags"
+        private const val BLOCK_ITEM_TAGS_FQN = "net.minecraft.tags.BlockItemTags"
+        private const val RUINED_PORTAL_PIECE_FQN = "net.minecraft.world.level.levelgen.structure.structures.RuinedPortalPiece"
+        private const val MINECRAFT_FQN = "net.minecraft.client.Minecraft"
+        private const val GAME_RENDERER_FQN = "net.minecraft.client.renderer.GameRenderer"
+        private const val LEVEL_EXTRACTOR_FQN = "net.minecraft.client.renderer.extract.LevelExtractor"
+        private const val ATTRIBUTES_FQN = "net.minecraft.world.entity.ai.attributes.Attributes"
+        private const val TREE_CONFIG_FQN = "net.minecraft.world.level.levelgen.feature.configurations.TreeConfiguration"
+        private const val GEODE_BLOCK_SETTINGS_FQN = "net.minecraft.world.level.levelgen.GeodeBlockSettings"
+        private const val STRUCTURE_PROCESSOR_FQN = "net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessor"
+        private const val TAG_APPENDER_FQN = "net.minecraft.data.tags.TagAppender"
+        private const val PARTICLE_RENDER_TYPE_FQN = "net.minecraft.client.particle.ParticleRenderType"
+        private const val GUI_GRAPHICS_EXTRACTOR_FQN = "net.minecraft.client.gui.GuiGraphicsExtractor"
+        private const val VECTOR3FC_FQN = "org.joml.Vector3fc"
+        private const val VECTOR3F_FQN = "org.joml.Vector3f"
+        private const val QUATERNIONFC_FQN = "org.joml.Quaternionfc"
+        private const val QUATERNIONF_FQN = "org.joml.Quaternionf"
+        private const val RESOURCE_KEY_FQN = "net.minecraft.resources.ResourceKey"
+        private const val MAP_CODEC_FQN = "com.mojang.serialization.MapCodec"
+        private const val GUI_FQN = "net.minecraft.client.gui.Gui"
+        private const val HUD_FQN = "net.minecraft.client.gui.Hud"
+        private const val MOB_EFFECT_FQN = "net.minecraft.world.effect.MobEffect"
+        private const val OLD_INSTANT_EFFECT_FQN = "net.minecraft.world.effect.InstantenousMobEffect"
+        private const val NEW_INSTANT_EFFECT_FQN = "net.minecraft.world.effect.InstantaneousMobEffect"
+        private const val MIXIN_FQN = "org.spongepowered.asm.mixin.Mixin"
+        private const val SHADOW_FQN = "org.spongepowered.asm.mixin.Shadow"
+
+        private val HUD_NESTED_TYPES = setOf("HeartType", "ContextualInfo")
+        private val ENTITY_SUB_PREDICATE_FQNS = setOf(
+            "net.minecraft.advancements.criterion.EntitySubPredicate",
+            "net.minecraft.advancements.predicates.entity.EntitySubPredicate",
+        )
+        private val REMOVED_WILDCARD_PACKAGES = setOf(
+            "net.minecraft.advancements.triggers",
+            "net.minecraft.advancements.predicates",
+            "net.minecraft.advancements.predicates.entity",
+            "net.minecraft.world.entity.monster.cubemob",
+        )
+        private val MIXIN_METHOD_INJECTORS = setOf(
+            "Inject", "Redirect", "ModifyArg", "ModifyArgs", "ModifyConstant",
+            "ModifyVariable", "ModifyExpressionValue", "ModifyReturnValue",
+            "WrapOperation", "WrapMethod",
+        )
+        private val MIXIN_AT_TARGET = Regex("""^L([A-Za-z0-9_$/]+);([A-Za-z0-9_$]+)(\(.*|:.*)$""")
+        private val GUI_TO_MINECRAFT_METHODS = setOf("setScreen", "setOverlay", "openChatScreen")
+        private val GUI_TO_MINECRAFT_GETTERS = mapOf(
+            "toastManager" to "getToastManager",
+            "splashManager" to "getSplashManager",
+            "overlay" to "getOverlay",
+            "chatListener" to "getChatListener",
+        )
+        private val POST_SPAWN_FACTORY_METHODS = setOf(
+            "createDefaultStackConfig",
+            "appendDefaultStackConfig",
+            "appendComponentsConfig",
+            "appendCustomEntityStackConfig",
+        )
+        private val RUINED_PORTAL_PROPERTIES_FIELDS = setOf(
+            "cold", "mossiness", "airPocket", "overgrown", "vines", "replaceWithBlackstone",
+        )
+        private val LEGACY_TEXT_COLOR_FIELDS = setOf(
+            "BLACK", "DARK_BLUE", "DARK_GREEN", "DARK_AQUA", "DARK_RED", "DARK_PURPLE",
+            "GOLD", "GRAY", "DARK_GRAY", "BLUE", "GREEN", "AQUA", "RED", "LIGHT_PURPLE",
+            "YELLOW", "WHITE",
+        )
+        private val COMPONENT_MUTABLE_FACTORIES = setOf(
+            "literal", "translatable", "translatableWithFallback", "translatableEscape",
+            "empty", "keybind", "score", "selector", "nbt", "object",
+        )
+        private val MUTABLE_COMPONENT_CHAIN_METHODS = setOf(
+            "append", "withStyle", "setStyle", "withColor", "copy", "plainCopy",
+        )
+        private val LEVEL_EXTRACTOR_TO_RENDERER_METHODS = setOf(
+            "setBlocksDirty",
+            "setSectionDirtyWithNeighbors",
+            "setSectionRangeDirty",
+            "setSectionDirty",
+        )
+        private val TAG_APPENDER_CHAIN_METHODS = setOf(
+            "add", "addTag", "addTags", "addOptional", "addOptionalTag", "addAll", "replace", "remove",
+        )
+        private val INTRINSIC_TAGS_PROVIDER_FQNS = setOf(
+            "net.neoforged.neoforge.common.data.BlockTagsProvider",
+            "net.neoforged.neoforge.common.data.ItemTagsProvider",
+            "net.minecraft.data.tags.EntityTypeTagsProvider",
+            "net.minecraft.data.tags.FluidTagsProvider",
+            "net.minecraft.data.tags.GameEventTagsProvider",
+            "net.minecraft.data.tags.VanillaBlockTagsProvider",
+            "net.minecraft.data.tags.VanillaItemTagsProvider",
+            "net.minecraft.data.tags.ValueLookupTagsProvider",
+            "net.minecraft.data.tags.IntrinsicHolderTagsProvider",
+        )
+        private val KEY_TAGS_PROVIDER_FQNS = setOf(
+            "net.minecraft.data.tags.KeyTagProvider",
+            "net.minecraft.data.tags.BiomeTagsProvider",
+            "net.minecraft.data.tags.DamageTypeTagsProvider",
+            "net.minecraft.data.tags.EnchantmentTagsProvider",
+            "net.minecraft.data.tags.BannerPatternTagsProvider",
+            "net.minecraft.data.tags.PaintingVariantTagsProvider",
+            "net.minecraft.data.tags.WorldPresetTagsProvider",
+            "net.minecraft.data.tags.FlatLevelGeneratorPresetTagsProvider",
+            "net.minecraft.data.tags.StructureTagsProvider",
+            "net.minecraft.data.tags.PoiTypeTagsProvider",
+            "net.minecraft.data.tags.InstrumentTagsProvider",
+            "net.minecraft.data.tags.CatVariantTagsProvider",
+            "net.minecraft.data.tags.DialogTagsProvider",
+            "net.minecraft.data.tags.TimelineTagsProvider",
+        )
+        private val HUD_TO_GUI_METHODS = setOf(
+            "clearCache",
+            "clearTitles",
+            "extractDebugOverlay",
+            "extractDeferredSubtitles",
+            "extractRenderState",
+            "extractSavingIndicator",
+            "getBossOverlay",
+            "getChat",
+            "getDebugOverlay",
+            "getFont",
+            "getGuiTicks",
+            "getSpectatorGui",
+            "getTabList",
+            "onDisconnected",
+            "resetTitleTimes",
+            "setNowPlaying",
+            "setOverlayMessage",
+            "setSubtitle",
+            "setTimes",
+            "setTitle",
+            "tick",
+        )
+        private val HUD_TO_GUI_FIELDS = setOf("leftHeight", "rightHeight")
+        private val DYE_COLOR_CONSTANTS = setOf(
+            "WHITE", "ORANGE", "MAGENTA", "LIGHT_BLUE", "YELLOW", "LIME", "PINK", "GRAY",
+            "LIGHT_GRAY", "CYAN", "PURPLE", "BLUE", "BROWN", "GREEN", "RED", "BLACK",
+        )
+        private val NON_LOSSLESS_COLLECTION_METHODS = setOf(
+            "asList", "forEach", "map", "apply", "zipUnwaxedWaxed", "pick",
+        )
+        private val COPPER_STAGE_METHODS = setOf("unaffected", "exposed", "weathered", "oxidized")
+        private val DYE_METHOD_TO_PREFIX = mapOf(
+            "white" to "WHITE",
+            "orange" to "ORANGE",
+            "magenta" to "MAGENTA",
+            "lightBlue" to "LIGHT_BLUE",
+            "yellow" to "YELLOW",
+            "lime" to "LIME",
+            "pink" to "PINK",
+            "gray" to "GRAY",
+            "lightGray" to "LIGHT_GRAY",
+            "cyan" to "CYAN",
+            "purple" to "PURPLE",
+            "blue" to "BLUE",
+            "brown" to "BROWN",
+            "green" to "GREEN",
+            "red" to "RED",
+            "black" to "BLACK",
+        )
+    }
+}

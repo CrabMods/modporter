@@ -4112,7 +4112,7 @@ class MappingCompletenessTest {
     @Test
     fun `finalize spawn equipment random migration uses method scoped accessor evidence`() {
         val source = StructuralRuleSources.text
-        val migrationStart = source.indexOf("""if (result.contains("CompoundTag")""")
+        val migrationStart = source.indexOf("""if (result.contains("@Nullable CompoundTag")""")
         assertTrue(migrationStart >= 0, "legacy finalizeSpawn migration block is missing")
         val migrationEnd = source.indexOf("result = migrateLegacyFinalizeSpawnMixinDescriptors", migrationStart + 1).let {
             if (it < 0) source.length else it
@@ -7682,7 +7682,7 @@ class MappingCompletenessTest {
         assertTrue(
             body.contains("""rewriteExecutableJavaNew(result, "AttributeModifier")""") &&
                 body.contains("args.size == 3") &&
-                body.contains("args.size == 4") &&
+                body.contains("args.size != 4") &&
                 body.contains("idAliases[legacyId] = id") &&
                 body.contains("legacyName.endsWith(\".toString()\")") &&
                 body.contains("declaredModClassIdExpression") &&
@@ -10807,7 +10807,7 @@ class MappingCompletenessTest {
         assertTrue(
             body.contains("val executableCode = maskJavaCommentsAndLiterals(source)") &&
                 body.contains("val executableDirection = maskJavaCommentsAndLiterals(explicit)") &&
-                body.contains(".findAll(candidateExec)") &&
+                body.contains(".findAll(executableCode)") &&
                 body.contains("javaTypeBody(executableCode, packetClassName)"),
             "Nested SimpleChannel direction inference must inspect executable Java only"
         )

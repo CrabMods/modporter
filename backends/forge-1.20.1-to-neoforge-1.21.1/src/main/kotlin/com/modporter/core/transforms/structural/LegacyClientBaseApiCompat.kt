@@ -211,14 +211,6 @@ private fun StructuralRefactorPass.migrateTooltipContextLevelArguments(
             .toSet()
         if (contexts.isEmpty()) continue
         for (call in callable.findAll(MethodCallExpr::class.java)) {
-            if (call.nameAsString == "getGameTime" && call.arguments.isEmpty()) {
-                val scopeExpr = call.scope.orElse(null) as? NameExpr
-                if (scopeExpr != null && scopeExpr.nameAsString in contexts && !tooltipContextShadowed(scopeExpr, callable)) {
-                    edits += (parsed.range(call) ?: continue) to
-                        "(${scopeExpr.nameAsString}.level() != null ? ${scopeExpr.nameAsString}.level().getGameTime() : 0L)"
-                    continue
-                }
-            }
             val positions = call.arguments.indices.filter { index ->
                 val argument = call.arguments[index] as? NameExpr ?: return@filter false
                 argument.nameAsString in contexts &&

@@ -545,34 +545,6 @@ class StructuralRefactorPass : Pass {
             errors.add("Legacy forced chunk ticket migration error: ${e.message}")
         }
 
-        try {
-            val dynamicAttrModId = detectModId(projectDir) ?: projectMetadataModId(projectDir)
-            if (dynamicAttrModId != null) {
-                val dynamicAttrs = LegacyDynamicItemAttributes.migrate(projectDir, dynamicAttrModId,
-                    { detectRequiredGeneratedCompatPackage(projectDir, "legacy dynamic item attributes") }, dryRun)
-                changes.addAll(dynamicAttrs.changes)
-                errors.addAll(dynamicAttrs.gates)
-            }
-        } catch (e: Exception) {
-            errors.add("Legacy dynamic item attributes migration error: ${e.message}")
-        }
-
-        try {
-            val vanillaBeModId = detectModId(projectDir) ?: projectMetadataModId(projectDir)
-            if (vanillaBeModId != null) {
-                val vanillaBe = LegacyVanillaBlockEntityBlocks.migrate(
-                    projectDir,
-                    vanillaBeModId,
-                    { detectRequiredGeneratedCompatPackage(projectDir, "vanilla block entity block types") },
-                    dryRun
-                )
-                changes.addAll(vanillaBe.changes)
-                errors.addAll(vanillaBe.gates)
-            }
-        } catch (e: Exception) {
-            errors.add("Legacy vanilla block entity block migration error: ${e.message}")
-        }
-
         // Rewrite legacy capability lookups through source-declared facade
         // get(Player) methods before the facade itself is converted.
         try {
@@ -1191,28 +1163,6 @@ class StructuralRefactorPass : Pass {
                 { detectRequiredGeneratedCompatPackage(projectDir, "legacy RecipeWrapper containers") }, dryRun))
         } catch (e: Exception) {
             errors.add("Legacy RecipeWrapper container migration error: ${e.message}")
-        }
-
-        try {
-            changes.addAll(LegacyRecipeContainerContracts.migrate(
-                this,
-                projectDir,
-                { detectRequiredGeneratedCompatPackage(projectDir, "legacy recipe container contracts") },
-                dryRun
-            ))
-        } catch (e: Exception) {
-            errors.add("Legacy recipe container contract migration error: ${e.message}")
-        }
-
-        try {
-            changes.addAll(LegacyApiContracts121.migrate(
-                this,
-                projectDir,
-                { detectRequiredGeneratedCompatPackage(projectDir, "legacy 1.21 api contracts") },
-                dryRun
-            ))
-        } catch (e: Exception) {
-            errors.add("Legacy 1.21 API contract migration error: ${e.message}")
         }
 
         // Recipe serializers no structured rule turned into record codecs keep their JSON and

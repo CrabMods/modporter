@@ -71,7 +71,6 @@ internal object LegacyCommonTagNamespaces {
     private const val MAX_DEPTH = 8
     private val legacyNamespaces = setOf("forge", "neoforge")
     private val locationFactories = setOf("fromNamespaceAndPath", "tryBuild")
-    private val singleArgLocationFactories = setOf("parse", "tryParse")
 
     /** Platform classes with `public static TagKey create(ResourceLocation)` in the 1.21.1 table. */
     private val tagFactoryOwners: Set<String> by lazy {
@@ -151,22 +150,15 @@ internal object LegacyCommonTagNamespaces {
         if (!srcDir.isDirectory()) return emptyList()
         val files = JavaSourceText.walkJavaSourceRoots(srcDir).use { paths -> paths.filter { it.extension == "java" }.toList() }
         val project = Project(files)
-        val candidates = project.sources.filterValues { source ->
-            legacyNamespaces.any { source.contains("\"$it\"") || source.contains("\"$it:") }
-        }.keys
+        val candidates = project.sources.filterValues { source -> legacyNamespaces.any { source.contains("\"$it\"") } }.keys
         if (candidates.isEmpty()) return emptyList()
         val edits = linkedMapOf<Path, MutableList<Pair<StringLiteralExpr, String>>>()
         val analysis = Analysis(project)
         for (file in candidates) {
             val unit = project.unit(file) ?: continue
             for (literal in unit.findAll(StringLiteralExpr::class.java)) {
-                val planned = when {
-                    literal.value in legacyNamespaces ->
-                        analysis.directSite(file, literal) ?: analysis.carrierConstant(file, literal)
-                    legacyNamespaces.any { literal.value.startsWith("$it:") } ->
-                        analysis.singleArgSite(file, literal)
-                    else -> null
-                } ?: continue
+                if (literal.value !in legacyNamespaces) continue
+                val planned = analysis.directSite(file, literal) ?: analysis.carrierConstant(file, literal) ?: continue
                 planned.forEach { (target, replacement) -> edits.getOrPut(project.fileOf(target) ?: file) { mutableListOf() } += target to replacement }
             }
         }
@@ -197,29 +189,6 @@ internal object LegacyCommonTagNamespaces {
         normalizeLegacyTagReference(null, "#$namespace:x").removePrefix("#").substringBefore(':')
 
     private class Analysis(val project: Project) {
-        /** A single `"forge:<path>"` literal passed to `ResourceLocation.parse`/`tryParse`/`new ResourceLocation` at a tag-id sink. */
-        fun singleArgSite(file: Path, literal: StringLiteralExpr): List<Pair<StringLiteralExpr, String>>? {
-            val parent = literal.parentNode.orElse(null) ?: return null
-            val isLocation = when {
-                parent is MethodCallExpr && parent.nameAsString in singleArgLocationFactories &&
-                    parent.arguments.size == 1 && parent.arguments[0] === literal &&
-                    parent.scope.map { project.resolve(file, it.toString()) == RESOURCE_LOCATION }.orElse(false) -> true
-                parent is ObjectCreationExpr && parent.arguments.size == 1 && parent.arguments[0] === literal &&
-                    parent.anonymousClassBody.isEmpty &&
-                    project.resolve(file, parent.type.nameWithScope) == RESOURCE_LOCATION -> true
-                else -> false
-            }
-            val location = parent as? Expression ?: return null
-            if (!isLocation || !isTagIdSink(file, location, 0)) return null
-            val colon = literal.value.indexOf(':')
-            if (colon <= 0) return null
-            val ns = literal.value.substring(0, colon)
-            if (ns !in legacyNamespaces) return null
-            val path = literal.value.substring(colon + 1)
-            val normalized = "${targetNamespace(ns)}:${normalizeCommonTagPath(path)}"
-            return if (normalized != literal.value) listOf(literal to normalized) else null
-        }
-
         /** A namespace literal inside a tag-id location expression or TagEmptyCondition(namespace, path). */
         fun directSite(file: Path, literal: StringLiteralExpr): List<Pair<StringLiteralExpr, String>>? {
             val parent = literal.parentNode.orElse(null) ?: return null
@@ -237,8 +206,6 @@ internal object LegacyCommonTagNamespaces {
                     project.resolve(file, parent.type.nameWithScope) == TAG_EMPTY_CONDITION -> parent.arguments[1]
                 else -> return null
             }
-            val helperEdits = helperCallSiteEdits(literal, path)
-            if (helperEdits != null) return helperEdits
             val values = strValues(path, Frame(file), 0) ?: return null
             val edits = mutableListOf(literal to targetNamespace(literal.value))
             for (value in values) {
@@ -252,41 +219,6 @@ internal object LegacyCommonTagNamespaces {
                     }
                     is Pre -> if (!commonTagPathPrefixIsStable(value.prefix)) return null
                     NullStr -> return null
-                }
-            }
-            return edits
-        }
-
-        /**
-         * When [path] is a single-read, non-reassigned parameter of an enclosing project method
-         * whose call sites are closed and pass string literals (or path-stable expressions),
-         * rewrite [literal] and every call-site string literal that [normalizeCommonTagPath] renames.
-         */
-        private fun helperCallSiteEdits(literal: StringLiteralExpr, path: Expression): List<Pair<StringLiteralExpr, String>>? {
-            val paramExpr = path as? NameExpr ?: return null
-            val method = generateSequence<Node>(paramExpr) { it.parentNode.orElse(null) }
-                .filterIsInstance<MethodDeclaration>().firstOrNull() ?: return null
-            val paramIndex = method.parameters.indexOfFirst { it.nameAsString == paramExpr.nameAsString }
-            if (paramIndex < 0 || surfaceReassigned(method, paramExpr.nameAsString)) return null
-            val paramReads = method.findAll(NameExpr::class.java).filter { it.nameAsString == paramExpr.nameAsString }
-            if (paramReads.size != 1 || paramReads.single() !== paramExpr) return null
-            val sites = callSites(method) ?: return null
-            if (sites.isEmpty()) return null
-            val edits = mutableListOf(literal to targetNamespace(literal.value))
-            for ((arguments, siteFrame) in sites) {
-                val arg = arguments.getOrNull(paramIndex) ?: return null
-                if (arg is StringLiteralExpr) {
-                    val normalized = normalizeCommonTagPath(arg.value)
-                    if (normalized != arg.value) edits += arg to normalized
-                } else {
-                    val argValues = strValues(arg, siteFrame, 0) ?: return null
-                    for (value in argValues) {
-                        when (value) {
-                            is Lit -> if (normalizeCommonTagPath(value.value) != value.value) return null
-                            is Pre -> if (!commonTagPathPrefixIsStable(value.prefix)) return null
-                            NullStr -> return null
-                        }
-                    }
                 }
             }
             return edits

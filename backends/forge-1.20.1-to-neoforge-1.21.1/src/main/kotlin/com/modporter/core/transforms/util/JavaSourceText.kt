@@ -191,27 +191,4 @@ object JavaSourceText {
     }
 
     fun lineNumberAt(source: String, offset: Int): Int = source.take(offset).count { it == '\n' } + 1
-
-    private val SOURCE_ROOT_DIRS = setOf("java", "kotlin", "resources", "groovy", "scala")
-
-    /**
-     * True when [relativePath] lies inside a Gradle `build/` output directory (at root or a
-     * subproject root), rather than a package/directory named `build` beneath
-     * `src/<sourceSet>/(java|kotlin|resources|groovy|scala)/`.
-     */
-    fun isInBuildOutputDirectory(relativePath: String): Boolean {
-        val segments = relativePath.replace('\\', '/').trimStart('/').split('/')
-        var inSourceRoot = false
-        for (i in 0 until segments.size - 1) {
-            if (!inSourceRoot && segments[i] == "build") return true
-            if (!inSourceRoot &&
-                segments[i] == "src" &&
-                i + 2 < segments.size - 1 &&
-                segments[i + 2] in SOURCE_ROOT_DIRS
-            ) {
-                inSourceRoot = true
-            }
-        }
-        return false
-    }
 }

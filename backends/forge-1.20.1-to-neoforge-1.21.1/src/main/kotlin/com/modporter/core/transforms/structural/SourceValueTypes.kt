@@ -73,43 +73,35 @@ internal class SourceValueTypes(private val pass: StructuralRefactorPass, privat
             result.getOrPut(parameter.nameAsString) { mutableListOf() } +=
                 Binding(parameter, visible, parameter.type)
         }
-        fun collectNegativeOrGuards(expr: com.github.javaparser.ast.expr.Expression, out: MutableList<InstanceOfExpr>) {
-            var cur = expr
-            while (cur is EnclosedExpr) cur = cur.inner
-            when (cur) {
-                is UnaryExpr -> {
-                    if (cur.operator == UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
-                        var inner = cur.expression
-                        while (inner is EnclosedExpr) inner = inner.inner
-                        if (inner is InstanceOfExpr) out += inner
-                    }
-                }
-                is BinaryExpr -> {
-                    if (cur.operator == BinaryExpr.Operator.OR) {
-                        collectNegativeOrGuards(cur.left, out)
-                        collectNegativeOrGuards(cur.right, out)
-                    }
-                }
-            }
-        }
         for (statement in unit?.findAll(IfStmt::class.java).orEmpty()) {
             var condition = statement.condition
             while (condition is EnclosedExpr) condition = condition.inner
-            if (condition is InstanceOfExpr) {
-                val pattern = condition.pattern.orElse(null) as? TypePatternExpr ?: continue
-                result.getOrPut(pattern.nameAsString) { mutableListOf() } +=
-                    Binding(pattern, statement.thenStmt, pattern.type)
-                continue
+            val test = when (condition) {
+                is InstanceOfExpr -> condition
+                is UnaryExpr -> {
+                    if (condition.operator != UnaryExpr.Operator.LOGICAL_COMPLEMENT ||
+                        statement.elseStmt.isPresent ||
+                        !exits(statement.thenStmt)
+                    ) {
+                        continue
+                    }
+                    var expression = condition.expression
+                    while (expression is EnclosedExpr) expression = expression.inner
+                    expression as? InstanceOfExpr ?: continue
+                }
+                else -> continue
             }
-            if (statement.elseStmt.isPresent || !exits(statement.thenStmt)) continue
-            val negativeTests = mutableListOf<InstanceOfExpr>()
-            collectNegativeOrGuards(condition, negativeTests)
-            val scope = statement.parentNode.orElse(null) as? BlockStmt ?: continue
-            for (test in negativeTests) {
-                val pattern = test.pattern.orElse(null) as? TypePatternExpr ?: continue
-                result.getOrPut(pattern.nameAsString) { mutableListOf() } +=
-                    Binding(pattern, scope, pattern.type, visibleAfter = statement)
-            }
+            val pattern = test.pattern.orElse(null) as? TypePatternExpr ?: continue
+            val negativeGuard = condition is UnaryExpr
+            val scope = if (negativeGuard) statement.parentNode.orElse(null) as? BlockStmt else statement.thenStmt
+            if (scope == null) continue
+            result.getOrPut(pattern.nameAsString) { mutableListOf() } +=
+                Binding(
+                    pattern,
+                    scope,
+                    pattern.type,
+                    visibleAfter = statement.takeIf { negativeGuard }
+                )
         }
         result
     }

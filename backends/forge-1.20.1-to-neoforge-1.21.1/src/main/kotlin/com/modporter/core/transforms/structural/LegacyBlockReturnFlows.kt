@@ -25,16 +25,14 @@ private const val BLOCK = "net.minecraft.world.level.block.Block"
 
 /**
  * Completes the 1.20 `void` to 1.21 `BlockState` return-flow migration for
- * `Block#playerWillDestroy` paths that deliberately never called `super`.
+ * `Block#playerWillDestroy` overrides that deliberately never called `super`.
  *
  * Returning the incoming state preserves the original method's early-exit and
  * fall-through behavior. Injecting a super call would add vanilla destruction
  * side effects that the source override did not execute.
  */
 internal fun StructuralRefactorPass.migrateLegacyPlayerWillDestroyWithoutSuper(source: String): String {
-    if (!source.contains("playerWillDestroy") ||
-        (!source.contains("return;") && !source.contains("super.playerWillDestroy("))
-    ) return source
+    if (!source.contains("playerWillDestroy") || !source.contains("return;")) return source
     if (PLAYER_WILL_DESTROY_DESCRIPTOR !in
         TargetMembers.methodDescriptors(BLOCK, "playerWillDestroy")
     ) return source
@@ -45,7 +43,7 @@ internal fun StructuralRefactorPass.migrateLegacyPlayerWillDestroyWithoutSuper(s
     val unit = parser.parse(source).result.orElse(null) ?: return source
     val candidates = unit.findAll(MethodDeclaration::class.java).mapNotNull { method ->
         if (method.nameAsString != "playerWillDestroy" ||
-            method.isStatic ||
+            method.annotations.none { it.name.identifier == "Override" } ||
             qualified(method.type.asString(), unit) != "net.minecraft.world.level.block.state.BlockState" ||
             method.parameters.size != 4
         ) return@mapNotNull null
@@ -59,31 +57,17 @@ internal fun StructuralRefactorPass.migrateLegacyPlayerWillDestroyWithoutSuper(s
         )
         if (method.parameters.map { qualified(it.type.asString(), unit) } != expected) return@mapNotNull null
         val body = method.body.orElse(null) ?: return@mapNotNull null
+        if (body.findAll(MethodCallExpr::class.java).any {
+                it.nameAsString == "playerWillDestroy" &&
+                    it.scope.map { scope -> scope.toString() == "super" }.orElse(false)
+            }) return@mapNotNull null
         val state = method.parameters[2].nameAsString
         val returns = body.findAll(ReturnStmt::class.java).filter { it.belongsDirectlyTo(method) }
-        val last = body.statements.lastOrNull()
-        val superCalls = body.findAll(MethodCallExpr::class.java).filter {
-            it.nameAsString == "playerWillDestroy" && it.scope.orElse(null)?.isSuperExpr == true
-        }
-        if (superCalls.isNotEmpty()) {
-            // A final if without an else leaves its false path untouched. The true
-            // path must keep the exact returned super result and all side effects.
-            val branch = last as? com.github.javaparser.ast.stmt.IfStmt ?: return@mapNotNull null
-            if (branch.elseStmt.isPresent) return@mapNotNull null
-            val thenStmt = branch.thenStmt
-            val tail = if (thenStmt.isBlockStmt) thenStmt.asBlockStmt().statements.lastOrNull() else thenStmt
-            val returned = returns.singleOrNull() ?: return@mapNotNull null
-            val call = superCalls.singleOrNull() ?: return@mapNotNull null
-            if (tail !== returned || returned.expression.orElse(null) !== call ||
-                call.arguments.map { it.toString() } != method.parameters.map { it.nameAsString }
-            ) return@mapNotNull null
-            return@mapNotNull Triple(method, emptyList<ReturnStmt>(), state)
-        }
-        if (method.annotations.none { it.name.identifier == "Override" }) return@mapNotNull null
         if (returns.none { it.expression.isEmpty }) return@mapNotNull null
         if (returns.any { returned ->
                 returned.expression.map { it.toString() != state }.orElse(false)
             }) return@mapNotNull null
+        val last = body.statements.lastOrNull()
         if (last != null && last !is ReturnStmt && last !is ThrowStmt &&
             (last.isIfStmt || last.isSwitchStmt || last.isTryStmt)
         ) return@mapNotNull null

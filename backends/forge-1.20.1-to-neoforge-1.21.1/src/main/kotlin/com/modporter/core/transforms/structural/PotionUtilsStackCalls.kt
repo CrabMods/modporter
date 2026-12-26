@@ -12,12 +12,12 @@ import com.modporter.core.transforms.util.JavaSourceText
  * list) is refused and left for review.
  */
 internal object PotionUtilsStackCalls {
-    private val call = Regex("""(?<![\w$.])(?:net\.minecraft\.world\.item\.alchemy\.)?PotionUtils\s*\.\s*(setPotion|getPotion|getColor|getMobEffects|addPotionTooltip)\s*\(""")
+    private val call = Regex("""(?<![\w$.])(?:net\.minecraft\.world\.item\.alchemy\.)?PotionUtils\.(setPotion|getPotion|getColor|getMobEffects|addPotionTooltip)\s*\(""")
     private const val CONTENTS = "getOrDefault(DataComponents.POTION_CONTENTS, PotionContents.EMPTY)"
 
     /** The migrated source, or [source] itself when no call was proven to take a stack. */
     fun migrate(source: String): String {
-        if (!source.contains("PotionUtils")) return source
+        if (!source.contains("PotionUtils.")) return source
         val masked = JavaSourceText.maskCommentsAndLiterals(source)
         val edits = call.findAll(masked).mapNotNull { match ->
             val open = match.range.last
@@ -54,7 +54,7 @@ internal object PotionUtilsStackCalls {
     }
 
     private fun mayBeStack(masked: String, argument: String, at: Int): Boolean {
-        if (Regex("""\bPotionUtils\s*\.""").containsMatchIn(argument)) return false
+        if (argument.contains("PotionUtils.")) return false
         if (!Regex("""[A-Za-z_$][\w$]*""").matches(argument)) return true
         val declared = JavaScopedDeclarations.visibleAt(masked, argument, at)?.type ?: return true
         return declared == "ItemStack"

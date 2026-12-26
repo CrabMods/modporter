@@ -202,7 +202,7 @@ class LegacyCommonTagNamespacesTest {
     }
 
     @Test
-    fun `single-string tag helper rewrites namespace and renamed call-site literals while enum carrier stays unchanged`() {
+    fun `tag sites whose paths the table renames indirectly stay unchanged`() {
         val tagSource = tags.replace("GEARS(COMMON, \"gears/iron\"),", "GEARS(COMMON, \"sand\"),")
         val tagFile = write("example/ExampleTags.java", tagSource)
         val helper = """
@@ -215,9 +215,6 @@ class LegacyCommonTagNamespacesTest {
 
             public class Helpers {
                 static final TagKey<Item> GRAVEL = itemTag("gravel");
-                static final TagKey<Item> BERRIES = itemTag("berries");
-                static final TagKey<Item> MILK = itemTag("milk");
-                static final TagKey<Item> KNIVES = TagKey.create(Registries.ITEM, new ResourceLocation("forge:tools/knives"));
 
                 private static TagKey<Item> itemTag(String path) {
                     return TagKey.create(Registries.ITEM, ResourceLocation.fromNamespaceAndPath("forge", path));
@@ -229,12 +226,6 @@ class LegacyCommonTagNamespacesTest {
         LegacyCommonTagNamespaces.migrate(tempDir, dryRun = false)
 
         assertEquals(tagSource.trimIndent(), tagFile.readText())
-        val migratedHelper = helperFile.readText()
-        assertTrue(migratedHelper.contains("itemTag(\"gravels\")"), migratedHelper)
-        assertTrue(migratedHelper.contains("itemTag(\"foods/berry\")"), migratedHelper)
-        assertTrue(migratedHelper.contains("itemTag(\"drinks/milk\")"), migratedHelper)
-        assertTrue(migratedHelper.contains("new ResourceLocation(\"c:tools/knife\")"), migratedHelper)
-        assertTrue(migratedHelper.contains("ResourceLocation.fromNamespaceAndPath(\"c\", path)"), migratedHelper)
-        assertFalse(migratedHelper.contains("\"forge\""), migratedHelper)
+        assertEquals(helper.trimIndent(), helperFile.readText())
     }
 }

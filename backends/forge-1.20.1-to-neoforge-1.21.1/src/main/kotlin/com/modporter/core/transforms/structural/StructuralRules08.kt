@@ -184,41 +184,42 @@ internal fun StructuralRefactorPass.migrateLegacyHolderSoundEventPlaySoundArgume
 internal fun StructuralRefactorPass.migrateLegacyHolderSoundEventAssignments(source: String): String {
     val executableCode = maskJavaCommentsAndLiterals(source)
     if (!executableCode.contains("SoundEvents.") || !executableCode.contains("SoundEvent")) return source
-    val soundExprPattern = Regex("""((?:net\.minecraft\.sounds\.)?SoundEvents\.([A-Z0-9_]+))\b(?!\s*\.value\s*\()""")
-    fun unwrapHolderSoundLeaves(expr: String): String =
-        soundExprPattern.replace(expr) { match ->
-            if (isVanillaHolderSoundEvent(match.groupValues[2])) "${match.groupValues[1]}.value()" else match.value
-        }
-    val soundVariables = Regex("""\b(?:net\.minecraft\.sounds\.)?SoundEvent\s+([A-Za-z_$][\w$]*)\b""")
+    val soundVariables = Regex("""\bSoundEvent\s+([A-Za-z_$][\w$]*)\b""")
         .findAll(executableCode)
         .map { it.groupValues[1] }
         .toSet()
     var result = source
     result = replaceExecutableRegex(
         result,
-        Regex("""\b((?:net\.minecraft\.sounds\.)?SoundEvent\s+[A-Za-z_$][\w$]*\s*=\s*)([^;]+);""")
+        Regex("""\bSoundEvent\s+([A-Za-z_$][\w$]*)\s*=\s*SoundEvents\.([A-Z0-9_]+)\s*;""")
     ) { match ->
-        val rhs = match.groupValues[2]
-        val unwrapped = unwrapHolderSoundLeaves(rhs)
-        if (unwrapped == rhs) match.value else "${match.groupValues[1]}$unwrapped;"
+        val sound = match.groupValues[2]
+        if (isVanillaHolderSoundEvent(sound)) {
+            "SoundEvent ${match.groupValues[1]} = SoundEvents.$sound.value();"
+        } else {
+            match.value
+        }
     }
     soundVariables.forEach { variable ->
         result = replaceExecutableRegex(
             result,
-            Regex("""(?<![\w$])(${Regex.escape(variable)}\s*=\s*)([^;]+);""")
+            Regex("""(?<![\w$])${Regex.escape(variable)}\s*=\s*SoundEvents\.([A-Z0-9_]+)\s*;""")
         ) { match ->
-            val rhs = match.groupValues[2]
-            val unwrapped = unwrapHolderSoundLeaves(rhs)
-            if (unwrapped == rhs) match.value else "${match.groupValues[1]}$unwrapped;"
+            val sound = match.groupValues[1]
+            if (isVanillaHolderSoundEvent(sound)) {
+                "$variable = SoundEvents.$sound.value();"
+            } else {
+                match.value
+            }
         }
     }
     result = replaceExecutableRegex(
         result,
-        Regex("""(return\s+)((?:net\.minecraft\.sounds\.)?SoundEvents\.([A-Z0-9_]+))\s*;""")
+        Regex("""return\s+SoundEvents\.([A-Z0-9_]+)\s*;""")
     ) { match ->
-        val sound = match.groupValues[3]
+        val sound = match.groupValues[1]
         if (isVanillaHolderSoundEvent(sound)) {
-            "${match.groupValues[1]}${match.groupValues[2]}.value();"
+            "return SoundEvents.$sound.value();"
         } else {
             match.value
         }
@@ -229,7 +230,7 @@ internal fun StructuralRefactorPass.migrateLegacyHolderSoundEventAssignments(sou
 internal fun StructuralRefactorPass.unwrapVanillaHolderSoundEventArgument(argument: String): String {
     val trimmed = argument.trim()
     if (trimmed.endsWith(".value()")) return argument
-    val sound = Regex("""^(?:net\.minecraft\.sounds\.)?SoundEvents\.([A-Z0-9_]+)$""").find(trimmed)?.groupValues?.get(1) ?: return argument
+    val sound = Regex("""^SoundEvents\.([A-Z0-9_]+)$""").find(trimmed)?.groupValues?.get(1) ?: return argument
     return if (isVanillaHolderSoundEvent(sound)) "${trimmed}.value()" else argument
 }
 
@@ -1928,13 +1929,13 @@ internal fun StructuralRefactorPass.migrateClientLevelEntityInsertionCalls(sourc
 }
 
 internal fun StructuralRefactorPass.migrateLegacyResourceLocationValidationSource(source: String): String {
-    if (!source.contains("isValidResourceLocation(")) return source
-    var result = Regex("""!\s*((?:net\.minecraft\.resources\.)?ResourceLocation)\.isValidResourceLocation\(\s*([^()\r\n]+(?:\([^()\r\n]*\))?)\s*\)""")
+    if (!source.contains("ResourceLocation.isValidResourceLocation(")) return source
+    var result = Regex("""!\s*ResourceLocation\.isValidResourceLocation\(\s*([^()\r\n]+(?:\([^()\r\n]*\))?)\s*\)""")
         .replace(source) { match ->
-            "(${match.groupValues[1]}.tryParse(${match.groupValues[2].trim()}) == null)"
+            "ResourceLocation.tryParse(${match.groupValues[1].trim()}) == null"
         }
-    result = Regex("""((?:net\.minecraft\.resources\.)?ResourceLocation)\.isValidResourceLocation\(\s*([^()\r\n]+(?:\([^()\r\n]*\))?)\s*\)""").replace(result) { match ->
-        "(${match.groupValues[1]}.tryParse(${match.groupValues[2].trim()}) != null)"
+    result = Regex("""ResourceLocation\.isValidResourceLocation\(\s*([^()\r\n]+(?:\([^()\r\n]*\))?)\s*\)""").replace(result) { match ->
+        "ResourceLocation.tryParse(${match.groupValues[1].trim()}) != null"
     }
     return result
 }
@@ -3812,19 +3813,6 @@ internal fun StructuralRefactorPass.migrateConstructorDefaultAttributeModifiers(
             !constructorText.contains(".put(")) {
             continue
         }
-        val alreadyHasSuperAttributes = constructorText.contains(".attributes(") &&
-            constructorText.contains("BASE_ATTACK_DAMAGE_UUID") &&
-            !Regex("""\.put\(\s*(?!Attributes\.ATTACK_DAMAGE\b|Attributes\.ATTACK_SPEED\b)""").containsMatchIn(constructorText)
-        if (alreadyHasSuperAttributes) {
-            val cleanedConstructor = Regex(
-                """(?m)\r?\n[ \t]*ImmutableMultimap\.Builder\s*<[^;]+>\s+([A-Za-z_$][\w$]*)\s*=\s*ImmutableMultimap\.builder\(\)\s*;\s*(?:\r?\n[ \t]*\1\.put\s*\((?:[^;]|\r|\n)+?\)\s*;)+\s*\r?\n[ \t]*this\.defaultModifiers\s*=\s*\1\.build\(\)\s*;"""
-            ).replace(constructorText, "")
-            if (cleanedConstructor != constructorText) {
-                result = result.replace(constructorText, cleanedConstructor)
-                changed = true
-            }
-            continue
-        }
         val effectiveConstructorText = inlineConstructorAssignedFieldReferences(constructorText)
         val modifierLines = legacyItemAttributeModifierLines(
             effectiveConstructorText,
@@ -3849,12 +3837,8 @@ internal fun StructuralRefactorPass.migrateConstructorDefaultAttributeModifiers(
     result = removeUnusedSimpleImport(result, "com.google.common.collect.Multimap", "Multimap")
     result = removeUnusedSimpleImport(result, "net.minecraft.core.Holder", "Holder")
     result = removeUnusedSimpleImport(result, "net.minecraft.world.entity.ai.attributes.Attribute", "Attribute")
-    if (result.contains("EquipmentSlotGroup.")) {
-        result = addImportIfMissing(result, "net.minecraft.world.entity.EquipmentSlotGroup")
-    }
-    if (result.contains("ItemAttributeModifiers")) {
-        result = addImportIfMissing(result, "net.minecraft.world.item.component.ItemAttributeModifiers")
-    }
+    result = addImportIfMissing(result, "net.minecraft.world.entity.EquipmentSlotGroup")
+    result = addImportIfMissing(result, "net.minecraft.world.item.component.ItemAttributeModifiers")
     return cleanupRedundantBlankLines(result)
 }
 
