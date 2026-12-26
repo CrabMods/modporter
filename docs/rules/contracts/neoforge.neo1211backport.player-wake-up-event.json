@@ -1,0 +1,20 @@
+{
+  "id": "neoforge.neo1211backport.player-wake-up-event",
+  "route": "neoforge-1.21.1-to-forge-1.20.1",
+  "table": "api-types.json",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.neoforged.neoforge.event.entity.player.PlayerWakeUpEvent",
+  "to": "net.minecraftforge.event.entity.player.PlayerWakeUpEvent",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "loader-api",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}
