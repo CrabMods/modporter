@@ -15,6 +15,8 @@ internal class Forge1122BackportMappings private constructor(
     val classRenames: Map<String, String>,
     val fieldRenames: Map<Pair<String, String>, FieldRenameEntry>,
     val methodRenames: Map<Triple<String, String, Int>, List<MethodRenameEntry>>,
+    val srgToMcpFields: Map<String, String>,
+    val srgToMcpMethods: Map<String, String>,
 ) {
     data class FieldRenameEntry(
         val owner1122: String,
@@ -44,6 +46,7 @@ internal class Forge1122BackportMappings private constructor(
         private const val CLASS_RENAMES_RESOURCE = "routes/forge1122to189/class-renames.tsv"
         private const val FIELD_RENAMES_RESOURCE = "routes/forge1122to189/field-renames.tsv.gz"
         private const val METHOD_RENAMES_RESOURCE = "routes/forge1122to189/method-renames.tsv.gz"
+        private const val SRG_TO_MCP_189_RESOURCE = "routes/forge1122to189/srg-to-mcp-189.tsv.gz"
         private val ANONYMOUS_CLASS_RE = Regex("""\$\d+(?:$|\$)""")
         private val FULL_METHOD_DESC_RE = Regex("""^\([^)]*\)(?:V|\[*(?:[BCDFIJSZ]|L[^;]+;))$""")
         private val FIELD_DESC_RE = Regex("""^\[*(?:[BCDFIJSZ]|L[^;]+;)$""")
@@ -307,6 +310,21 @@ internal class Forge1122BackportMappings private constructor(
             ("net.minecraftforge.client.event.EntityViewRenderEvent\$CameraSetup" to "getYaw") to "yaw",
             ("net.minecraftforge.client.event.EntityViewRenderEvent\$CameraSetup" to "getPitch") to "pitch",
             ("net.minecraftforge.client.event.EntityViewRenderEvent\$CameraSetup" to "getRoll") to "roll",
+            ("net.minecraftforge.event.entity.player.PlayerEvent\$NameFormat" to "getUsername") to "username",
+            ("net.minecraftforge.event.entity.player.PlayerEvent\$NameFormat" to "getDisplayname") to "displayname",
+            ("net.minecraftforge.event.entity.player.PlayerEvent\$BreakSpeed" to "getState") to "state",
+            ("net.minecraftforge.event.entity.player.PlayerEvent\$BreakSpeed" to "getOriginalSpeed") to "originalSpeed",
+            ("net.minecraftforge.event.entity.player.PlayerEvent\$BreakSpeed" to "getNewSpeed") to "newSpeed",
+            ("net.minecraftforge.event.entity.player.PlayerEvent\$BreakSpeed" to "getPos") to "pos",
+            ("net.minecraftforge.event.world.BlockEvent\$HarvestDropsEvent" to "getFortuneLevel") to "fortuneLevel",
+            ("net.minecraftforge.event.world.BlockEvent\$HarvestDropsEvent" to "getDrops") to "drops",
+            ("net.minecraftforge.event.world.BlockEvent\$HarvestDropsEvent" to "isSilkTouching") to "isSilkTouching",
+            ("net.minecraftforge.event.world.BlockEvent\$HarvestDropsEvent" to "getDropChance") to "dropChance",
+            ("net.minecraftforge.event.world.BlockEvent\$HarvestDropsEvent" to "getHarvester") to "harvester",
+            ("net.minecraftforge.client.event.GuiScreenEvent\$DrawScreenEvent" to "getMouseX") to "mouseX",
+            ("net.minecraftforge.client.event.GuiScreenEvent\$DrawScreenEvent" to "getMouseY") to "mouseY",
+            ("net.minecraftforge.client.event.GuiScreenEvent\$DrawScreenEvent" to "getRenderPartialTicks") to "renderPartialTicks",
+            ("net.minecraft.world.biome.Biome" to "getBiomeName") to "biomeName",
         )
 
         /** Verified 1.12.2 1-arg setters that were public fields in Forge 1.8.9 (rewritten only in ExpressionStmt, verified against targetIndex). */
@@ -323,6 +341,9 @@ internal class Forge1122BackportMappings private constructor(
             ("net.minecraftforge.client.event.EntityViewRenderEvent\$CameraSetup" to "setYaw") to "yaw",
             ("net.minecraftforge.client.event.EntityViewRenderEvent\$CameraSetup" to "setPitch") to "pitch",
             ("net.minecraftforge.client.event.EntityViewRenderEvent\$CameraSetup" to "setRoll") to "roll",
+            ("net.minecraftforge.event.entity.player.PlayerEvent\$NameFormat" to "setDisplayname") to "displayname",
+            ("net.minecraftforge.event.entity.player.PlayerEvent\$BreakSpeed" to "setNewSpeed") to "newSpeed",
+            ("net.minecraftforge.event.world.BlockEvent\$HarvestDropsEvent" to "setDropChance") to "dropChance",
         )
 
         /** Verified 1.12.2 -> 1.8.9 exact-descriptor method renames (Forge-added or cross-SRG renames). */
@@ -467,7 +488,34 @@ internal class Forge1122BackportMappings private constructor(
                     list.add(extra)
                 }
             }
-            return Forge1122BackportMappings(classRenames, fieldRenames, methodRenames)
+            val srgToMcpFields = hashMapOf<String, String>()
+            val srgToMcpMethods = hashMapOf<String, String>()
+            val srgStream = loader.getResourceAsStream(SRG_TO_MCP_189_RESOURCE)
+                ?: error("Missing required resource: $SRG_TO_MCP_189_RESOURCE")
+            BufferedReader(InputStreamReader(GZIPInputStream(srgStream), UTF_8)).useLines { lines ->
+                for ((idx, raw) in lines.withIndex()) {
+                    val line = raw.trim()
+                    if (line.isEmpty() || line.startsWith("#") || (idx == 0 && line.startsWith("kind\t"))) continue
+                    val parts = line.split('\t')
+                    require(parts.size == 3) { "Invalid row in srg-to-mcp-189.tsv.gz:${idx + 1}: $raw" }
+                    val (kind, srgName, mcpName) = parts
+                    require(srgName.isNotEmpty() && mcpName.isNotEmpty() && srgName != mcpName) {
+                        "Invalid SRG/MCP entry in srg-to-mcp-189.tsv.gz:${idx + 1}: $raw"
+                    }
+                    when (kind) {
+                        "F" -> {
+                            require(srgName !in srgToMcpFields) { "Duplicate SRG field $srgName in srg-to-mcp-189.tsv.gz" }
+                            srgToMcpFields[srgName] = mcpName
+                        }
+                        "M" -> {
+                            require(srgName !in srgToMcpMethods) { "Duplicate SRG method $srgName in srg-to-mcp-189.tsv.gz" }
+                            srgToMcpMethods[srgName] = mcpName
+                        }
+                        else -> error("Invalid kind '$kind' in srg-to-mcp-189.tsv.gz:${idx + 1}")
+                    }
+                }
+            }
+            return Forge1122BackportMappings(classRenames, fieldRenames, methodRenames, srgToMcpFields, srgToMcpMethods)
         }
     }
 }

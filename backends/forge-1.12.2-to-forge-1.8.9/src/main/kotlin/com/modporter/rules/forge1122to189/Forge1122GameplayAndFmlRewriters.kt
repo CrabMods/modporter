@@ -526,11 +526,11 @@ internal object Forge1122GameplayAndFmlRewriters {
     ): Boolean {
         val sourceIndex = sdkContext.sourceIndex ?: return false
         val targetIndex = sdkContext.targetIndex ?: return false
-        val hasFindUid = targetIndex.findMethod(
+        val hasFindUid = targetIndex.publicMethod(
             "net.minecraftforge.fml.common.registry.GameRegistry",
             "findUniqueIdentifierFor",
             "(Lnet/minecraft/item/Item;)",
-        )?.isVisible == true
+        ) != null
         if (!hasFindUid) return false
         var modified = false
         for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
@@ -588,7 +588,7 @@ internal object Forge1122GameplayAndFmlRewriters {
     ): Boolean {
         val sourceIndex = sdkContext.sourceIndex ?: return false
         val targetIndex = sdkContext.targetIndex ?: return false
-        if (targetIndex.visibleField("net.minecraft.item.ItemStack", "stackSize") == null) return false
+        if (targetIndex.publicField("net.minecraft.item.ItemStack", "stackSize") == null) return false
         var modified = false
 
         fun isItemStackExpr(expr: Expression): Boolean =
@@ -848,7 +848,7 @@ internal object Forge1122GameplayAndFmlRewriters {
     ): Boolean {
         val sourceIndex = sdkContext.sourceIndex ?: return false
         val targetIndex = sdkContext.targetIndex ?: return false
-        val hasGetServer = targetIndex.findMethod("net.minecraft.server.MinecraftServer", "getServer", "()")?.isVisible == true
+        val hasGetServer = targetIndex.publicMethod("net.minecraft.server.MinecraftServer", "getServer", "()") != null
         var modified = false
         val mapping = mapOf(
             ("execute" to 3) to "processCommand",
@@ -1371,10 +1371,10 @@ internal object Forge1122GameplayAndFmlRewriters {
         refusals: MutableList<RuleRefusal>,
     ): Boolean {
         val targetIndex = sdkContext.targetIndex ?: return false
-        if (targetIndex.visibleField("net.minecraftforge.event.entity.player.PlayerInteractEvent", "action") == null) {
+        if (targetIndex.publicField("net.minecraftforge.event.entity.player.PlayerInteractEvent", "action") == null) {
             return false
         }
-        val hasGetHeldItem = targetIndex.findMethod("net.minecraft.entity.player.EntityPlayer", "getCurrentEquippedItem", "()")?.isVisible == true
+        val hasGetHeldItem = targetIndex.publicMethod("net.minecraft.entity.player.EntityPlayer", "getCurrentEquippedItem", "()") != null
         val subeventToAction = mapOf(
             "RightClickBlock" to "RIGHT_CLICK_BLOCK",
             "LeftClickBlock" to "LEFT_CLICK_BLOCK",

@@ -267,25 +267,28 @@ internal object Forge1122BackportNameResolution {
      * declarations so member rewrites can verify AT-widened visibility strictly without guessing.
      */
     class ProjectAccessTransformers private constructor(
-        private val openedMembers: Set<Pair<String, String>>,
+        private val openedFields: Set<Pair<String, String>>,
+        private val openedMethods: Set<Pair<String, String>>,
     ) {
         fun opensMethod(ownerBinary: String, methodName: String): Boolean =
-            (ownerBinary to methodName) in openedMembers ||
-                (ownerBinary to "*()") in openedMembers ||
-                (ownerBinary to "*") in openedMembers
+            (ownerBinary to methodName) in openedMethods ||
+                (ownerBinary to "*()") in openedMethods ||
+                (ownerBinary to "*") in openedMethods
 
         fun opensField(ownerBinary: String, fieldName: String): Boolean =
-            (ownerBinary to fieldName) in openedMembers ||
-                (ownerBinary to "*") in openedMembers
+            (ownerBinary to fieldName) in openedFields ||
+                (ownerBinary to "*") in openedFields
 
         companion object {
-            val EMPTY = ProjectAccessTransformers(emptySet())
+            val EMPTY = ProjectAccessTransformers(emptySet(), emptySet())
 
             fun fromProject(
                 projectDir: Path,
                 staging: Forge1122BackportSdkContext.CrossPassStaging? = null,
+                mappings: Forge1122BackportMappings = Forge1122BackportMappings.INSTANCE,
             ): ProjectAccessTransformers {
-                val opened = hashSetOf<Pair<String, String>>()
+                val openedFields = hashSetOf<Pair<String, String>>()
+                val openedMethods = hashSetOf<Pair<String, String>>()
                 val roots = Forge1122BackportJavaLayout.resourceRoots(projectDir)
                 val dirs = roots.flatMap { root -> listOf(root, root.resolve("META-INF")) }
                     .filter { Files.isDirectory(it) }
@@ -309,14 +312,27 @@ internal object Forge1122BackportNameResolution {
                             if (access != "public" && access != "public-f" && access != "public+f") continue
                             val owner = parts[1].replace('/', '.')
                             val rawMember = parts[2]
-                            val memberName = if (rawMember == "*()") "*()" else rawMember.substringBefore('(')
-                            if (memberName.isNotEmpty()) {
-                                opened += owner to memberName
+                            if (rawMember == "*") {
+                                openedFields += owner to "*"
+                                openedMethods += owner to "*"
+                            } else if (rawMember == "*()") {
+                                openedMethods += owner to "*()"
+                            } else if ('(' in rawMember) {
+                                val methodName = rawMember.substringBefore('(')
+                                if (methodName.isNotEmpty()) {
+                                    openedMethods += owner to methodName
+                                    mappings.srgToMcpMethods[methodName]?.let { openedMethods += owner to it }
+                                }
+                            } else if (rawMember.isNotEmpty()) {
+                                openedFields += owner to rawMember
+                                openedMethods += owner to rawMember
+                                mappings.srgToMcpFields[rawMember]?.let { openedFields += owner to it }
+                                mappings.srgToMcpMethods[rawMember]?.let { openedMethods += owner to it }
                             }
                         }
                     }
                 }
-                return ProjectAccessTransformers(opened)
+                return ProjectAccessTransformers(openedFields, openedMethods)
             }
         }
     }

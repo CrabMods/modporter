@@ -44,6 +44,7 @@ internal class Forge1122BackportSdkIndex private constructor(
         val isPrivate get() = flags and AccessFlag.PRIVATE != 0
         val isPublic get() = flags and AccessFlag.PUBLIC != 0
         val isProtected get() = flags and AccessFlag.PROTECTED != 0
+        val isVarargs get() = flags and AccessFlag.VARARGS != 0
         val isVisible get() = flags and (AccessFlag.PUBLIC or AccessFlag.PROTECTED) != 0
     }
 
@@ -100,6 +101,12 @@ internal class Forge1122BackportSdkIndex private constructor(
 
     fun visibleField(owner: String, name: String): Member? =
         findField(owner, name)?.takeIf { it.isVisible }
+
+    fun publicMethod(owner: String, name: String, params: String): Member? =
+        findMethod(owner, name, params)?.takeIf { it.isPublic }
+
+    fun publicField(owner: String, name: String): Member? =
+        findField(owner, name)?.takeIf { it.isPublic }
 
     companion object {
         private val cache = HashMap<Path, Forge1122BackportSdkIndex>()

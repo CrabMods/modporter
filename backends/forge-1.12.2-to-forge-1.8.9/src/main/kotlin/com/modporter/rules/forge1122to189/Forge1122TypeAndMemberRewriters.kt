@@ -18,6 +18,7 @@ import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.Type
+import com.github.javaparser.resolution.declarations.ResolvedFieldDeclaration
 import com.github.javaparser.resolution.types.ResolvedType
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -171,7 +172,7 @@ internal object Forge1122TypeAndMemberRewriters {
                     )
                     continue
                 }
-                if (targetIndex.visibleField(spec.targetOwner, mappedField) == null) {
+                if (targetIndex.publicField(spec.targetOwner, mappedField) == null) {
                     ownersWithUnmigratedMembers += spec.sourceOwner
                     refusals += Forge1122BackportNameResolution.refusal(
                         spec.ruleId, relFile, line,
@@ -235,7 +236,7 @@ internal object Forge1122TypeAndMemberRewriters {
                         )
                         continue
                     }
-                    if (targetIndex.visibleField(spec.targetOwner, mappedField) == null) {
+                    if (targetIndex.publicField(spec.targetOwner, mappedField) == null) {
                         unmigratedStaticMembers += "${spec.sourceOwner}.$fieldName"
                         ownersWithUnmigratedMembers += spec.sourceOwner
                         refusals += Forge1122BackportNameResolution.refusal(
@@ -339,7 +340,10 @@ internal object Forge1122TypeAndMemberRewriters {
             val fieldName = fa.nameAsString
             val ancestors = resolveSdkAncestors(fa.scope, cu, sourceIndex)
             if (ancestors.isEmpty()) continue
-            val renamed = lookupFieldRename(ancestors, fieldName, sourceIndex, targetIndex, mappings, projectAt) ?: continue
+            val line = fa.begin.map { it.line }.orElse(1)
+            val renamed = lookupFieldRename(
+                fa, fa.scope, cu, ancestors, fieldName, sourceIndex, targetIndex, mappings, projectAt, relFile, line, refusals,
+            ) ?: continue
             fieldEdits += Triple(fa, ancestors.first(), renamed)
         }
 
@@ -353,7 +357,10 @@ internal object Forge1122TypeAndMemberRewriters {
             if (Forge1122BackportNameResolution.isLocalParameterOrField(nameExpr, fieldName)) continue
             val ancestors = resolveEnclosingSdkAncestors(cu, nameExpr, sourceIndex)
             if (ancestors.isEmpty()) continue
-            val renamed = lookupFieldRename(ancestors, fieldName, sourceIndex, targetIndex, mappings, projectAt) ?: continue
+            val line = nameExpr.begin.map { it.line }.orElse(1)
+            val renamed = lookupFieldRename(
+                nameExpr, null, cu, ancestors, fieldName, sourceIndex, targetIndex, mappings, projectAt, relFile, line, refusals,
+            ) ?: continue
             bareFieldEdits += Triple(nameExpr, ancestors.first(), renamed)
         }
 
@@ -361,7 +368,7 @@ internal object Forge1122TypeAndMemberRewriters {
         val getterFieldEdits = mutableListOf<Triple<MethodCallExpr, String, String>>()
         val setterFieldEdits = mutableListOf<Triple<MethodCallExpr, String, String>>()
         val serverSingletonEdits = mutableListOf<Pair<MethodCallExpr, String>>()
-        val hasGetServer = targetIndex.findMethod("net.minecraft.server.MinecraftServer", "getServer", "()")?.isVisible == true
+        val hasGetServer = targetIndex.publicMethod("net.minecraft.server.MinecraftServer", "getServer", "()") != null
         for (call in cu.findAll(MethodCallExpr::class.java)) {
             val methodName = call.nameAsString
             val ancestors = call.scope.map { resolveSdkAncestors(it, cu, sourceIndex) }
@@ -402,9 +409,9 @@ internal object Forge1122TypeAndMemberRewriters {
                 }
             }
 
-            // 2. SDK-verified method renames (full descriptor + JLS most-specific overload selection)
+            // 2. SDK-verified method renames (full descriptor + JLS most-specific overload + JLS §6.6.2 caller visibility)
             val renamed = lookupMethodRenameForCall(
-                call, ancestors, methodName, sourceIndex, targetIndex, mappings, projectAt, relFile, line, refusals,
+                call, cu, ancestors, methodName, sourceIndex, targetIndex, mappings, projectAt, relFile, line, refusals,
             ) ?: continue
             callEdits += Triple(call, ancestors.first(), renamed)
         }
@@ -577,7 +584,7 @@ internal object Forge1122TypeAndMemberRewriters {
             if (sourceIndex.findMethodByArity(anc, methodName, 0).isEmpty()) continue
             val targetOwner = mappings.classRenames[anc] ?: anc
             if (targetIndex.findMethodByArity(targetOwner, methodName, 0).isNotEmpty()) continue
-            if (targetIndex.visibleField(targetOwner, fieldName) != null) return fieldName
+            if (targetIndex.publicField(targetOwner, fieldName) != null) return fieldName
         }
         return null
     }
@@ -594,27 +601,120 @@ internal object Forge1122TypeAndMemberRewriters {
             if (sourceIndex.findMethodByArity(anc, methodName, 1).isEmpty()) continue
             val targetOwner = mappings.classRenames[anc] ?: anc
             if (targetIndex.findMethodByArity(targetOwner, methodName, 1).isNotEmpty()) continue
-            if (targetIndex.visibleField(targetOwner, fieldName) != null) return fieldName
+            if (targetIndex.publicField(targetOwner, fieldName) != null) return fieldName
         }
         return null
     }
 
+    /**
+     * JLS §6.6.2 caller-site accessibility check (strictly separate from subclass override rules):
+     * allows `public`, `public` Access Transformer widening, same-package non-private, or `protected`
+     * strictly when the enclosing class is a subclass of [sourceOwner] and the receiver satisfies JLS §6.6.2.
+     */
+    private fun isAccessibleAtCallSite(
+        member: Forge1122BackportSdkIndex.Member,
+        targetOwner: String,
+        sourceOwner: String,
+        scope: Expression?,
+        node: Node,
+        cu: CompilationUnit,
+        sourceIndex: Forge1122BackportSdkIndex,
+        projectAt: ProjectAccessTransformers,
+        isMethod: Boolean,
+    ): Boolean {
+        if (member.isPublic) return true
+        val openedByAt = if (isMethod) {
+            projectAt.opensMethod(targetOwner, member.name)
+        } else {
+            projectAt.opensField(targetOwner, member.name)
+        }
+        if (openedByAt) return true
+        val targetPkg = targetOwner.substringBeforeLast('.', "")
+        val callerPkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
+        if (!member.isPrivate && callerPkg == targetPkg) return true
+        if (member.isProtected) {
+            val enclCls = node.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return false
+            val enclAncestors = resolveClassSdkAncestors(cu, enclCls, sourceIndex)
+            if (sourceOwner !in enclAncestors) return false
+            if (member.isStatic || scope == null || scope is ThisExpr || scope is SuperExpr) return true
+            val enclQName = runCatching { enclCls.resolve().qualifiedName }.getOrNull() ?: return false
+            val scopeType = runCatching { scope.calculateResolvedType() }.getOrNull() ?: return false
+            if (scopeType.isReferenceType) {
+                val ref = scopeType.asReferenceType()
+                if (ref.qualifiedName == enclQName) return true
+                if (runCatching { ref.allAncestors }.getOrNull().orEmpty().any { it.qualifiedName == enclQName }) return true
+            }
+            return false
+        }
+        return false
+    }
+
     private fun lookupFieldRename(
+        node: Node,
+        scope: Expression?,
+        cu: CompilationUnit,
         sdkAncestors: List<String>,
         fieldName: String,
         sourceIndex: Forge1122BackportSdkIndex,
         targetIndex: Forge1122BackportSdkIndex,
         mappings: Forge1122BackportMappings,
         projectAt: ProjectAccessTransformers,
+        relFile: Path,
+        line: Int,
+        refusals: MutableList<RuleRefusal>,
     ): String? {
         for (anc in sdkAncestors) {
             val entry = mappings.fieldRenames[anc to fieldName] ?: continue
             val srcField = sourceIndex.findField(anc, fieldName) ?: continue
             if (srcField.desc != entry.descriptor1122) continue
             val targetOwner = mappings.classRenames[anc] ?: anc
-            val tgtField = targetIndex.findField(targetOwner, entry.toName)
-            if (tgtField != null && (tgtField.isVisible || projectAt.opensField(targetOwner, entry.toName))) {
+            val tgtField = targetIndex.findField(targetOwner, entry.toName) ?: continue
+            if (isAccessibleAtCallSite(tgtField, targetOwner, anc, scope, node, cu, sourceIndex, projectAt, isMethod = false)) {
                 return entry.toName
+            }
+            val unrenamed = targetIndex.findField(targetOwner, fieldName)
+            val unrenamedOk = unrenamed != null &&
+                isAccessibleAtCallSite(unrenamed, targetOwner, anc, scope, node, cu, sourceIndex, projectAt, isMethod = false)
+            if (!unrenamedOk) {
+                refusals += Forge1122BackportNameResolution.refusal(
+                    RULE_FIELD_RENAME, relFile, line,
+                    RefusalCategory.MISSING_TARGET_SDK,
+                    "Target Forge 1.8.9 field $targetOwner#${entry.toName} has inaccessible visibility at this access site (not public and not widened by a public Access Transformer)",
+                )
+            }
+            return null
+        }
+
+        // Fail-closed check for unrenamed 1.12.2 SDK fields whose visibility narrowed or were removed in Forge 1.8.9
+        // (e.g. MinecraftServer#commandManager: public -> protected; Biome#REGISTRY: absent on BiomeGenBase).
+        if (node is FieldAccessExpr) {
+            val resolvedDeclOwner = runCatching {
+                (node.resolve() as? ResolvedFieldDeclaration)?.declaringType()?.qualifiedName
+            }.getOrNull()
+            if (resolvedDeclOwner != null && !sourceIndex.has(resolvedDeclOwner)) return null
+        }
+        for (anc in sdkAncestors) {
+            val srcField = sourceIndex.declaredFields(anc).firstOrNull { it.name == fieldName } ?: continue
+            if (srcField.isPrivate) continue
+            val targetOwner = mappings.classRenames[anc] ?: anc
+            val tgtField = targetIndex.findField(targetOwner, fieldName)
+            if (tgtField != null) {
+                if (!isAccessibleAtCallSite(tgtField, tgtField.owner, anc, scope, node, cu, sourceIndex, projectAt, isMethod = false)) {
+                    refusals += Forge1122BackportNameResolution.refusal(
+                        RULE_FIELD_RENAME, relFile, line,
+                        RefusalCategory.MISSING_TARGET_SDK,
+                        "Target Forge 1.8.9 field ${tgtField.owner}#$fieldName has inaccessible visibility at this access site (not public and not widened by a public Access Transformer)",
+                    )
+                }
+                return null
+            }
+            if (targetIndex.has(targetOwner)) {
+                refusals += Forge1122BackportNameResolution.refusal(
+                    RULE_FIELD_RENAME, relFile, line,
+                    RefusalCategory.MISSING_TARGET_SDK,
+                    "1.12.2 field $anc#$fieldName does not exist on target Forge 1.8.9 type $targetOwner",
+                )
+                return null
             }
         }
         return null
@@ -622,6 +722,7 @@ internal object Forge1122TypeAndMemberRewriters {
 
     private fun lookupMethodRenameForCall(
         call: MethodCallExpr,
+        cu: CompilationUnit,
         sdkAncestors: List<String>,
         methodName: String,
         sourceIndex: Forge1122BackportSdkIndex,
@@ -691,10 +792,33 @@ internal object Forge1122TypeAndMemberRewriters {
                 }
             }
             if (matched.isEmpty()) continue
-            val verified = matched.filter { entry ->
+            val scopeExpr = call.scope.orElse(null)
+            val verified = mutableListOf<Forge1122BackportMappings.MethodRenameEntry>()
+            val inaccessible = mutableListOf<Pair<String, Forge1122BackportMappings.MethodRenameEntry>>()
+            for (entry in matched) {
                 val targetOwner = mappings.classRenames[anc] ?: anc
-                val tgtMethod = targetIndex.findMethod(targetOwner, entry.toName, entry.descriptor189.substringBefore(')') + ")")
-                tgtMethod != null && (tgtMethod.isVisible || projectAt.opensMethod(targetOwner, entry.toName))
+                val params189 = entry.descriptor189.substringBefore(')') + ")"
+                val tgtMethod = targetIndex.findMethod(targetOwner, entry.toName, params189) ?: continue
+                if (isAccessibleAtCallSite(tgtMethod, targetOwner, anc, scopeExpr, call, cu, sourceIndex, projectAt, isMethod = true)) {
+                    verified += entry
+                } else {
+                    inaccessible += targetOwner to entry
+                }
+            }
+            if (verified.isEmpty() && inaccessible.isNotEmpty()) {
+                val (targetOwner, entry) = inaccessible.first()
+                val params189 = entry.descriptor189.substringBefore(')') + ")"
+                val unrenamed = targetIndex.findMethod(targetOwner, methodName, params189)
+                val unrenamedOk = unrenamed != null &&
+                    isAccessibleAtCallSite(unrenamed, targetOwner, anc, scopeExpr, call, cu, sourceIndex, projectAt, isMethod = true)
+                if (!unrenamedOk) {
+                    refusals += Forge1122BackportNameResolution.refusal(
+                        RULE_METHOD_RENAME, relFile, line,
+                        RefusalCategory.MISSING_TARGET_SDK,
+                        "Target Forge 1.8.9 method $targetOwner#${entry.toName} has inaccessible visibility at this call site (not public and not widened by a public Access Transformer)",
+                    )
+                }
+                return null
             }
             val best = selectMostSpecific(verified, sourceIndex)
             val distinctTargets = best.map { it.toName }.distinct()
@@ -707,6 +831,48 @@ internal object Forge1122TypeAndMemberRewriters {
                 )
                 return null
             }
+        }
+
+        // Fail-closed check for unrenamed 1.12.2 SDK methods whose visibility narrowed or that were removed on Forge 1.8.9.
+        val resolvedDeclOwner = resolvedDecl?.let { runCatching { it.declaringType().qualifiedName }.getOrNull() }
+        if (resolvedDeclOwner != null && !sourceIndex.has(resolvedDeclOwner)) return null
+        val scopeExpr = call.scope.orElse(null)
+        val enclDeclaresSameName = scopeExpr == null && call.findAncestor(ClassOrInterfaceDeclaration::class.java)
+            .map { cls -> cls.methods.any { it.nameAsString == methodName } }
+            .orElse(false)
+        if (enclDeclaresSameName && resolvedDeclOwner == null) return null
+        for (anc in sdkAncestors) {
+            val srcMethods = sourceIndex.declaredMethods(anc).filter {
+                it.name == methodName && !it.isPrivate &&
+                    (it.arity == resolvedArity || it.arity == arity || (it.isVarargs && arity >= it.arity - 1))
+            }
+            if (srcMethods.isEmpty()) continue
+            val targetOwner = mappings.classRenames[anc] ?: anc
+            val tgtMethods = targetIndex.findMethodsByName(targetOwner, methodName).filter {
+                it.arity == resolvedArity || it.arity == arity || (it.isVarargs && arity >= it.arity - 1)
+            }
+            if (tgtMethods.isEmpty()) {
+                if (targetIndex.has(targetOwner)) {
+                    refusals += Forge1122BackportNameResolution.refusal(
+                        RULE_METHOD_RENAME, relFile, line,
+                        RefusalCategory.MISSING_TARGET_SDK,
+                        "1.12.2 method $anc#$methodName(arity=$arity) has no matching method on target Forge 1.8.9 type $targetOwner",
+                    )
+                    return null
+                }
+                continue
+            }
+            if (tgtMethods.none { m ->
+                isAccessibleAtCallSite(m, m.owner, anc, scopeExpr, call, cu, sourceIndex, projectAt, isMethod = true)
+            }) {
+                val m = tgtMethods.first()
+                refusals += Forge1122BackportNameResolution.refusal(
+                    RULE_METHOD_RENAME, relFile, line,
+                    RefusalCategory.MISSING_TARGET_SDK,
+                    "Target Forge 1.8.9 method ${m.owner}#${m.name} has inaccessible visibility at this call site (not public and not widened by a public Access Transformer)",
+                )
+            }
+            return null
         }
         return null
     }
@@ -792,10 +958,33 @@ internal object Forge1122TypeAndMemberRewriters {
                 }
             }
             if (matched.isEmpty()) continue
-            val verified = matched.filter { entry ->
+            val verified = mutableListOf<Forge1122BackportMappings.MethodRenameEntry>()
+            val inaccessible = mutableListOf<Pair<String, Forge1122BackportMappings.MethodRenameEntry>>()
+            for (entry in matched) {
                 val targetOwner = mappings.classRenames[anc] ?: anc
-                val tgtMethod = targetIndex.findMethod(targetOwner, entry.toName, entry.descriptor189.substringBefore(')') + ")")
-                tgtMethod != null && (tgtMethod.isVisible || projectAt.opensMethod(targetOwner, entry.toName))
+                val params189 = entry.descriptor189.substringBefore(')') + ")"
+                val tgtMethod = targetIndex.findMethod(targetOwner, entry.toName, params189) ?: continue
+                // Subclass override declarations may override public, protected, or public-AT-widened target methods.
+                if (tgtMethod.isPublic || tgtMethod.isProtected || projectAt.opensMethod(targetOwner, entry.toName)) {
+                    verified += entry
+                } else {
+                    inaccessible += targetOwner to entry
+                }
+            }
+            if (verified.isEmpty() && inaccessible.isNotEmpty()) {
+                val (targetOwner, entry) = inaccessible.first()
+                val params189 = entry.descriptor189.substringBefore(')') + ")"
+                val unrenamed = targetIndex.findMethod(targetOwner, methodName, params189)
+                val unrenamedOk = unrenamed != null &&
+                    (unrenamed.isPublic || unrenamed.isProtected || projectAt.opensMethod(targetOwner, methodName))
+                if (!unrenamedOk) {
+                    refusals += Forge1122BackportNameResolution.refusal(
+                        RULE_METHOD_RENAME, relFile, line,
+                        RefusalCategory.MISSING_TARGET_SDK,
+                        "Target Forge 1.8.9 method $targetOwner#${entry.toName} cannot be overridden (private and not widened by a public Access Transformer)",
+                    )
+                }
+                return null
             }
             val distinctTargets = verified.map { it.toName }.distinct()
             if (distinctTargets.size == 1) return distinctTargets.single()

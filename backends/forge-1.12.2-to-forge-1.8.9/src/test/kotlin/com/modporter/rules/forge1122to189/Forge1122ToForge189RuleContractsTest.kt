@@ -109,7 +109,9 @@ class Forge1122ToForge189RuleContractsTest {
                         Triple("onBlockActivated", "(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/block/state/IBlockState;Lnet/minecraft/entity/player/EntityPlayer;Lnet/minecraft/util/EnumHand;Lnet/minecraft/util/EnumFacing;FFF)Z", pub),
                     ),
                 ),
-                ClassSpec("net.minecraft.world.biome.Biome"),
+                ClassSpec("net.minecraft.world.biome.Biome", fields = listOf(
+                    Triple("REGISTRY", "Ljava/lang/Object;", pubStat),
+                )),
                 ClassSpec("net.minecraft.world.biome.Biome\$SpawnListEntry"),
                 ClassSpec("net.minecraft.nbt.NBTTagCompound"),
                 ClassSpec("net.minecraft.world.WorldSavedData", methods = listOf(
@@ -165,6 +167,17 @@ class Forge1122ToForge189RuleContractsTest {
                     Triple("setYaw", "(F)V", pub),
                     Triple("setPitch", "(F)V", pub),
                 )),
+                ClassSpec("net.minecraftforge.event.entity.player.PlayerEvent\$NameFormat", superName = "net.minecraftforge.event.entity.player.PlayerEvent", methods = listOf(
+                    Triple("getUsername", "()Ljava/lang/String;", pub),
+                    Triple("getDisplayname", "()Ljava/lang/String;", pub),
+                    Triple("setDisplayname", "(Ljava/lang/String;)V", pub),
+                )),
+                ClassSpec("net.minecraftforge.client.event.GuiScreenEvent\$DrawScreenEvent", methods = listOf(
+                    Triple("getMouseX", "()I", pub),
+                    Triple("getMouseY", "()I", pub),
+                    Triple("getRenderPartialTicks", "()F", pub),
+                )),
+                ClassSpec("net.minecraftforge.client.event.GuiScreenEvent\$DrawScreenEvent\$Post", superName = "net.minecraftforge.client.event.GuiScreenEvent\$DrawScreenEvent"),
                 ClassSpec(
                     "net.minecraft.item.ItemStack",
                     fields = listOf(Triple("EMPTY", "Lnet/minecraft/item/ItemStack;", pubStat)),
@@ -216,11 +229,22 @@ class Forge1122ToForge189RuleContractsTest {
                         Triple("getBiomeForCoords", "(Lnet/minecraft/util/math/BlockPos;)Lnet/minecraft/world/biome/Biome;", pub),
                     ),
                 ),
+                ClassSpec("net.minecraft.entity.EntityList", methods = listOf(
+                    Triple("getKey", "(Lnet/minecraft/entity/Entity;)Ljava/lang/Object;", pubStat),
+                )),
                 ClassSpec("net.minecraft.item.Item", methods = listOf(Triple("getCreatorModId", "(Lnet/minecraft/item/ItemStack;)Ljava/lang/String;", pub))),
                 ClassSpec("net.minecraft.server.management.PlayerList"),
-                ClassSpec("net.minecraft.server.MinecraftServer", methods = listOf(
-                    Triple("getPlayerList", "()Lnet/minecraft/server/management/PlayerList;", pub),
-                )),
+                ClassSpec("net.minecraft.command.ServerCommandManager"),
+                ClassSpec(
+                    "net.minecraft.server.MinecraftServer",
+                    fields = listOf(
+                        Triple("commandManager", "Lnet/minecraft/command/ServerCommandManager;", pub),
+                    ),
+                    methods = listOf(
+                        Triple("getPlayerList", "()Lnet/minecraft/server/management/PlayerList;", pub),
+                        Triple("createCommandManager", "()Lnet/minecraft/command/ServerCommandManager;", pub),
+                    ),
+                ),
                 ClassSpec("net.minecraftforge.fml.common.eventhandler.SubscribeEvent", isInterface = true),
                 ClassSpec("net.minecraftforge.event.entity.player.PlayerEvent", methods = listOf(
                     Triple("getEntityPlayer", "()Lnet/minecraft/entity/player/EntityPlayer;", pub),
@@ -251,7 +275,9 @@ class Forge1122ToForge189RuleContractsTest {
                     Triple("getName", "()Ljava/lang/String;", pub),
                     Triple("execute", "(Lnet/minecraft/server/MinecraftServer;Lnet/minecraft/command/ICommandSender;[Ljava/lang/String;)V", pub),
                 )),
-                ClassSpec("net.minecraft.client.gui.GuiScreen"),
+                ClassSpec("net.minecraft.client.gui.GuiScreen", fields = listOf(
+                    Triple("selectedButton", "Lnet/minecraft/client/gui/GuiButton;", pub),
+                )),
                 ClassSpec("net.minecraft.client.Minecraft"),
                 ClassSpec(
                     "net.minecraft.client.gui.GuiButton",
@@ -330,10 +356,18 @@ class Forge1122ToForge189RuleContractsTest {
                     Triple("writeToNBT", "(Lnet/minecraft/nbt/NBTTagCompound;)V", pub),
                 )),
                 ClassSpec("net.minecraft.server.management.ServerConfigurationManager"),
-                ClassSpec("net.minecraft.server.MinecraftServer", methods = listOf(
-                    Triple("getServer", "()Lnet/minecraft/server/MinecraftServer;", pubStat),
-                    Triple("getConfigurationManager", "()Lnet/minecraft/server/management/ServerConfigurationManager;", pub),
-                )),
+                ClassSpec("net.minecraft.command.ServerCommandManager"),
+                ClassSpec(
+                    "net.minecraft.server.MinecraftServer",
+                    fields = listOf(
+                        Triple("commandManager", "Lnet/minecraft/command/ServerCommandManager;", AccessFlag.PROTECTED),
+                    ),
+                    methods = listOf(
+                        Triple("getServer", "()Lnet/minecraft/server/MinecraftServer;", pubStat),
+                        Triple("getConfigurationManager", "()Lnet/minecraft/server/management/ServerConfigurationManager;", pub),
+                        Triple("createNewCommandManager", "()Lnet/minecraft/command/ServerCommandManager;", AccessFlag.PROTECTED),
+                    ),
+                ),
                 ClassSpec("net.minecraftforge.fml.common.eventhandler.SubscribeEvent", isInterface = true),
                 ClassSpec("net.minecraftforge.event.entity.player.PlayerEvent", fields = listOf(
                     Triple("entityPlayer", "Lnet/minecraft/entity/player/EntityPlayer;", pub),
@@ -355,6 +389,7 @@ class Forge1122ToForge189RuleContractsTest {
                     interfaces = listOf("net.minecraft.world.IBlockAccess"),
                     methods = listOf(
                         Triple("spawnEntityInWorld", "(Lnet/minecraft/entity/Entity;)Z", pub),
+                        Triple("spawnEntity", "(Ljava/lang/String;)Z", pub),
                         Triple("getBiomeGenForCoords", "(Lnet/minecraft/util/BlockPos;)Lnet/minecraft/world/biome/BiomeGenBase;", pub),
                     ),
                 ),
@@ -381,7 +416,20 @@ class Forge1122ToForge189RuleContractsTest {
                     Triple("yaw", "F", pub),
                     Triple("pitch", "F", pub),
                 )),
-                ClassSpec("net.minecraft.item.ItemStack", fields = listOf(Triple("stackSize", "I", pub))),
+                ClassSpec("net.minecraftforge.event.entity.player.PlayerEvent\$NameFormat", superName = "net.minecraftforge.event.entity.player.PlayerEvent", fields = listOf(
+                    Triple("username", "Ljava/lang/String;", pub),
+                    Triple("displayname", "Ljava/lang/String;", pub),
+                )),
+                ClassSpec("net.minecraftforge.client.event.GuiScreenEvent\$DrawScreenEvent", fields = listOf(
+                    Triple("mouseX", "I", pub),
+                    Triple("mouseY", "I", pub),
+                    Triple("renderPartialTicks", "F", pub),
+                )),
+                ClassSpec("net.minecraftforge.client.event.GuiScreenEvent\$DrawScreenEvent\$Post", superName = "net.minecraftforge.client.event.GuiScreenEvent\$DrawScreenEvent"),
+                ClassSpec("net.minecraft.entity.EntityList"),
+                ClassSpec("net.minecraft.item.ItemStack", fields = listOf(Triple("stackSize", "I", pub)), methods = listOf(
+                    Triple("copy", "()Lnet/minecraft/item/ItemStack;", pub),
+                )),
                 ClassSpec("net.minecraft.world.chunk.IChunkProvider", isInterface = true),
                 ClassSpec("net.minecraftforge.fml.common.IWorldGenerator", isInterface = true),
                 ClassSpec("net.minecraftforge.fml.common.Mod", isInterface = true),
@@ -421,7 +469,9 @@ class Forge1122ToForge189RuleContractsTest {
                 ClassSpec("net.minecraft.command.ICommand", isInterface = true, methods = listOf(
                     Triple("getCommandName", "()Ljava/lang/String;", pub),
                 )),
-                ClassSpec("net.minecraft.client.gui.GuiScreen"),
+                ClassSpec("net.minecraft.client.gui.GuiScreen", fields = listOf(
+                    Triple("selectedButton", "Lnet/minecraft/client/gui/GuiButton;", AccessFlag.PRIVATE),
+                )),
                 ClassSpec("net.minecraft.client.Minecraft"),
                 ClassSpec(
                     "net.minecraft.client.gui.GuiButton",
@@ -504,6 +554,10 @@ class Forge1122ToForge189RuleContractsTest {
         assertTrue(allMethods.size >= 500, "Expected verified method rename table")
         assertTrue(allMethods.none { anonRe.containsMatchIn(it.owner1122) }, "Anonymous inner classes forbidden in method-renames")
         assertTrue(allMethods.all { fullMethodDesc.matches(it.descriptor1122) && fullMethodDesc.matches(it.descriptor189) })
+
+        assertTrue(mappings.srgToMcpFields.size >= 4000, "Expected pinned MCP stable_22 SRG->MCP field map")
+        assertTrue(mappings.srgToMcpMethods.size >= 4000, "Expected pinned MCP stable_22 SRG->MCP method map")
+        assertEquals("selectedButton", mappings.srgToMcpFields["field_146290_a"])
     }
 
     @Test
@@ -1182,12 +1236,13 @@ public class CustomOptionsList extends GuiOptionsRowList {
         val noAtPkg = noAtProj.resolve("src/main/java/com/example")
         Files.createDirectories(noAtPkg)
         Files.writeString(noAtPkg.resolve("CustomOptionsList.java"), atSrc, UTF_8)
-        typedPass.apply(noAtProj)
-        valPass.apply(noAtProj)
-        assertFalse(
-            "super.func_148182_a(" in Files.readString(noAtPkg.resolve("CustomOptionsList.java"), UTF_8),
-            "Private target method must NOT be rewritten without an explicit Access Transformer",
+        val noAtOut = typedPass.apply(noAtProj)
+        assertTrue(
+            noAtOut.refusals.any { it.ruleId == Forge1122TypeAndMemberRewriters.RULE_METHOD_RENAME && "[MISSING_TARGET_SDK]" in it.reason },
+            "Private target method without Access Transformer must emit fail-closed refusal: ${noAtOut.refusals}",
         )
+        valPass.apply(noAtProj)
+        assertEquals(atSrc, Files.readString(noAtPkg.resolve("CustomOptionsList.java"), UTF_8), "Zero disk mutation on inaccessible target method refusal")
     }
 
     @Test
@@ -1309,8 +1364,10 @@ import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.WorldSavedData;
 import net.minecraftforge.client.event.EntityViewRenderEvent;
+import net.minecraftforge.client.event.GuiScreenEvent;
 import net.minecraftforge.event.ServerChatEvent;
 import net.minecraftforge.event.entity.living.LivingHurtEvent;
+import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 
@@ -1346,13 +1403,16 @@ public class M3Good extends CommandBase {
         if (e.getEntityPlayer() != null) {}
     }
 
-    public void onEvents(LivingHurtEvent hurt, ServerChatEvent chat, EntityViewRenderEvent.CameraSetup cam) {
+    public void onEvents(LivingHurtEvent hurt, ServerChatEvent chat, EntityViewRenderEvent.CameraSetup cam,
+                         PlayerEvent.NameFormat nf, GuiScreenEvent.DrawScreenEvent.Post drawPost) {
         if (hurt.getEntityLiving() != null) {
             hurt.setAmount(hurt.getAmount() + 1.0f);
         }
         cam.setYaw(cam.getYaw() + 1.0f);
         cam.setPitch(0.0f);
-        String msg = chat.getMessage() + chat.getUsername();
+        nf.setDisplayname(nf.getUsername() + nf.getDisplayname());
+        int mx = drawPost.getMouseX() + drawPost.getMouseY();
+        String msg = chat.getMessage() + chat.getUsername() + mx;
         if (msg.isEmpty()) {}
     }
 
@@ -1380,6 +1440,8 @@ public class M3Good extends CommandBase {
         assertTrue("hurt.entityLiving" in outSrc && "hurt.ammount = hurt.ammount + 1.0f;" in outSrc, "LivingHurtEvent getters/setters must map to ammount/entityLiving: $outSrc")
         assertTrue("chat.message + chat.username" in outSrc, "ServerChatEvent getters must map to message/username: $outSrc")
         assertTrue("cam.yaw = cam.yaw + 1.0f;" in outSrc && "cam.pitch = 0.0f;" in outSrc, "CameraSetup getters/setters must map to yaw/pitch: $outSrc")
+        assertTrue("nf.displayname = nf.username + nf.displayname;" in outSrc, "PlayerEvent.NameFormat getters/setters must map to username/displayname: $outSrc")
+        assertTrue("drawPost.mouseX + drawPost.mouseY" in outSrc, "GuiScreenEvent.DrawScreenEvent.Post must inherit mouseX/mouseY fields: $outSrc")
         assertTrue("net.minecraft.server.MinecraftServer.getServer()" in outSrc, "ICommand must use FQN MinecraftServer.getServer(): $outSrc")
         assertTrue("notifyOperators(sender, this, \"cmd.reset\")" in outSrc, "0-vararg notifyCommandListener must rename to notifyOperators: $outSrc")
         assertTrue("notifyOperators(sender, this, \"cmd.player\", args[0])" in outSrc, "1-vararg notifyCommandListener must rename to notifyOperators: $outSrc")
@@ -1477,11 +1539,128 @@ public class CustomOptionsList extends GuiOptionsRowList {
         Files.createDirectories(protMeta)
         Files.writeString(protMeta.resolve("prot_at.cfg"), "protected net.minecraft.client.gui.GuiOptionsRowList func_148182_a\n", UTF_8)
         Files.writeString(protPkg.resolve("CustomOptionsList.java"), protAtSrc, UTF_8)
-        typedPass.apply(protOnlyProj)
-        valPass.apply(protOnlyProj)
-        assertFalse(
-            "super.func_148182_a(" in Files.readString(protPkg.resolve("CustomOptionsList.java"), UTF_8),
-            "protected AT entry must NOT open unconditional visibility",
+        val protOut = typedPass.apply(protOnlyProj)
+        assertTrue(
+            protOut.refusals.any { it.ruleId == Forge1122TypeAndMemberRewriters.RULE_METHOD_RENAME && "[MISSING_TARGET_SDK]" in it.reason },
+            "protected-only AT on private target method must emit fail-closed refusal: ${protOut.refusals}",
         )
+        valPass.apply(protOnlyProj)
+        assertEquals(protAtSrc, Files.readString(protPkg.resolve("CustomOptionsList.java"), UTF_8), "Zero disk mutation on protected-only AT refusal")
+
+        // JLS §6.6.2 protected target member check: external receiver refuses fail-closed; subclass access succeeds!
+        val extProtProj = tmp.resolve("ext-protected")
+        val extProtPkg = extProtProj.resolve("src/main/java/com/example")
+        Files.createDirectories(extProtPkg)
+        val extProtSrc = """package com.example;
+
+import net.minecraft.command.ServerCommandManager;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityList;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.biome.Biome;
+
+public class ExternalCaller {
+    public Object call(MinecraftServer srv, Entity ent) {
+        Object r = Biome.REGISTRY;
+        Object cm = srv.commandManager;
+        Object ek = EntityList.getKey(ent);
+        return srv.createCommandManager() != null ? (ek != null ? r : ek) : cm;
+    }
+}
+"""
+        Files.writeString(extProtPkg.resolve("ExternalCaller.java"), extProtSrc, UTF_8)
+        val extProtOut = typedPass.apply(extProtProj)
+        assertTrue(
+            extProtOut.refusals.any { it.ruleId == Forge1122TypeAndMemberRewriters.RULE_METHOD_RENAME && "createNewCommandManager" in it.reason },
+            "External call to protected 1.8.9 MinecraftServer#createNewCommandManager must refuse fail-closed: ${extProtOut.refusals}",
+        )
+        assertTrue(
+            extProtOut.refusals.any { it.ruleId == Forge1122TypeAndMemberRewriters.RULE_FIELD_RENAME && "commandManager" in it.reason },
+            "External access to unrenamed protected 1.8.9 MinecraftServer#commandManager must refuse fail-closed: ${extProtOut.refusals}",
+        )
+        assertTrue(
+            extProtOut.refusals.any { it.ruleId == Forge1122TypeAndMemberRewriters.RULE_FIELD_RENAME && "REGISTRY" in it.reason },
+            "Access to 1.12.2-only Biome#REGISTRY absent on 1.8.9 BiomeGenBase must refuse fail-closed: ${extProtOut.refusals}",
+        )
+        assertTrue(
+            extProtOut.refusals.any { it.ruleId == Forge1122TypeAndMemberRewriters.RULE_METHOD_RENAME && "EntityList#getKey" in it.reason },
+            "Call to 1.12.2-only EntityList#getKey absent on 1.8.9 must refuse fail-closed: ${extProtOut.refusals}",
+        )
+        valPass.apply(extProtProj)
+        assertEquals(extProtSrc, Files.readString(extProtPkg.resolve("ExternalCaller.java"), UTF_8), "Zero disk mutation on protected external call refusal")
+
+        val subProtProj = tmp.resolve("sub-protected")
+        val subProtPkg = subProtProj.resolve("src/main/java/com/example")
+        Files.createDirectories(subProtPkg)
+        Files.writeString(
+            subProtPkg.resolve("SubServer.java"),
+            """package com.example;
+
+import net.minecraft.command.ServerCommandManager;
+import net.minecraft.server.MinecraftServer;
+
+public class SubServer extends MinecraftServer {
+    public ServerCommandManager buildMgr() {
+        return this.commandManager != null ? this.commandManager : this.createCommandManager();
+    }
+}
+""",
+            UTF_8,
+        )
+        val subProtOut = typedPass.apply(subProtProj)
+        assertEquals(0, subProtOut.errorCount, "Subclass access to protected 1.8.9 member must succeed: ${subProtOut.refusals}")
+        assertEquals(0, valPass.apply(subProtProj).errorCount)
+        assertTrue(
+            "this.createNewCommandManager()" in Files.readString(subProtPkg.resolve("SubServer.java"), UTF_8),
+            "Subclass access to protected 1.8.9 method must rewrite cleanly",
+        )
+
+        // SRG-named Forge 1.8.9 Access Transformer resolution (pinned MCP stable_22 table; never trusts AT comments!)
+        val srgAtOkProj = tmp.resolve("srg-at-ok")
+        val srgAtOkPkg = srgAtOkProj.resolve("src/main/java/com/example")
+        val srgAtOkMeta = srgAtOkProj.resolve("src/main/resources/META-INF")
+        Files.createDirectories(srgAtOkPkg)
+        Files.createDirectories(srgAtOkMeta)
+        Files.writeString(srgAtOkMeta.resolve("controlling_at.cfg"), "public net.minecraft.client.gui.GuiScreen field_146290_a\n", UTF_8)
+        Files.writeString(
+            srgAtOkPkg.resolve("ScreenSub.java"),
+            """package com.example;
+
+import net.minecraft.client.gui.GuiButton;
+import net.minecraft.client.gui.GuiScreen;
+
+public class ScreenSub extends GuiScreen {
+    public GuiButton pick() { return this.selectedButton; }
+}
+""",
+            UTF_8,
+        )
+        val srgAtOkOut = typedPass.apply(srgAtOkProj)
+        assertEquals(0, srgAtOkOut.errorCount, "Public SRG AT field_146290_a must widen GuiScreen#selectedButton: ${srgAtOkOut.refusals}")
+        assertEquals(0, valPass.apply(srgAtOkProj).errorCount)
+
+        val srgAtBogusProj = tmp.resolve("srg-at-bogus")
+        val srgAtBogusPkg = srgAtBogusProj.resolve("src/main/java/com/example")
+        val srgAtBogusMeta = srgAtBogusProj.resolve("src/main/resources/META-INF")
+        Files.createDirectories(srgAtBogusPkg)
+        Files.createDirectories(srgAtBogusMeta)
+        Files.writeString(srgAtBogusMeta.resolve("bogus_at.cfg"), "public net.minecraft.client.gui.GuiScreen field_999999_z # selectedButton\n", UTF_8)
+        val bogusSrc = """package com.example;
+
+import net.minecraft.client.gui.GuiButton;
+import net.minecraft.client.gui.GuiScreen;
+
+public class ScreenSub extends GuiScreen {
+    public GuiButton pick() { return this.selectedButton; }
+}
+"""
+        Files.writeString(srgAtBogusPkg.resolve("ScreenSub.java"), bogusSrc, UTF_8)
+        val srgAtBogusOut = typedPass.apply(srgAtBogusProj)
+        assertTrue(
+            srgAtBogusOut.refusals.any { it.ruleId == Forge1122TypeAndMemberRewriters.RULE_FIELD_RENAME && "selectedButton" in it.reason },
+            "Bogus SRG AT with lying '# selectedButton' comment must refuse fail-closed: ${srgAtBogusOut.refusals}",
+        )
+        valPass.apply(srgAtBogusProj)
+        assertEquals(bogusSrc, Files.readString(srgAtBogusPkg.resolve("ScreenSub.java"), UTF_8), "Zero disk mutation on bogus SRG AT refusal")
     }
 }
