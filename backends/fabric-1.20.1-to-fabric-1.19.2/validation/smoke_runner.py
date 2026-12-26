@@ -239,14 +239,19 @@ def _find_built_jars(project_dir: Path) -> list[Path]:
     ]
 
 
-def _gradle_env(base_env: dict[str, str], jdk_home: Path, gradle_home: Path) -> dict[str, str]:
+def _cli_env(base_env: dict[str, str]) -> dict[str, str]:
     env = base_env.copy()
-    env["JAVA_HOME"] = str(jdk_home)
-    env["PATH"] = f"{jdk_home / 'bin'}{os.pathsep}{env.get('PATH', '')}"
-    env["GRADLE_USER_HOME"] = str(gradle_home)
     existing = env.get("JAVA_TOOL_OPTIONS", "").strip()
     if "-Duser.language=" not in existing:
         env["JAVA_TOOL_OPTIONS"] = f"{existing} -Duser.language=en -Duser.country=US".strip()
+    return env
+
+
+def _gradle_env(base_env: dict[str, str], jdk_home: Path, gradle_home: Path) -> dict[str, str]:
+    env = _cli_env(base_env)
+    env["JAVA_HOME"] = str(jdk_home)
+    env["PATH"] = f"{jdk_home / 'bin'}{os.pathsep}{env.get('PATH', '')}"
+    env["GRADLE_USER_HOME"] = str(gradle_home)
     return env
 
 
@@ -340,6 +345,7 @@ def main(argv: list[str] | None = None) -> int:
             "--experimental", "--offline", "--sdk-lock", str(sdk_lock),
             "--report", str(report_path),
         ],
+        env=_cli_env(os.environ),
         check=True,
     )
     report_text = report_path.read_text(encoding="utf-8")

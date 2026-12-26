@@ -42,7 +42,21 @@ internal class Fabric1201To1192MappingTable(
     val targetMethodDescriptors: Map<Pair<String, String>, Set<String>> = emptyMap(),
     val targetFields: Set<Pair<String, String>> = emptySet(),
     val targetHierarchy: Map<String, Set<String>> = emptyMap(),
+    val targetFieldDescriptors: Map<Pair<String, String>, String> = emptyMap(),
 ) {
+    fun lookupTargetFieldDescriptor(ownerFqn: String, fieldName: String): String? {
+        val clean = ownerFqn.replace('$', '.')
+        val visited = mutableSetOf<String>()
+        val queue = ArrayDeque<String>()
+        queue.add(clean)
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            if (!visited.add(cur)) continue
+            targetFieldDescriptors[cur to fieldName]?.let { return it }
+            targetHierarchy[cur]?.forEach { queue.add(it) }
+        }
+        return null
+    }
     fun hasTargetField(ownerFqn: String, fieldName: String): Boolean {
         val clean = ownerFqn.replace('$', '.')
         val visited = mutableSetOf<String>()
@@ -145,12 +159,12 @@ internal class Fabric1201To1192MappingTable(
     }
 
     internal fun toJvmInternalName(mappedDot: String, originalInternal: String): String {
-        if (mappedDot in targetClasses) return mappedDot.replace('.', '/')
         val parts = mappedDot.split('.')
         for (splitIdx in parts.size - 1 downTo 1) {
             val cand = parts.subList(0, splitIdx).joinToString(".") + "$" + parts.subList(splitIdx, parts.size).joinToString("$")
             if (cand in targetClasses) return cand.replace('.', '/')
         }
+        if (mappedDot in targetClasses) return mappedDot.replace('.', '/')
         val dollarCount = originalInternal.count { it == '$' }
         if (dollarCount > 0 && parts.size > dollarCount) {
             val pkg = parts.subList(0, parts.size - dollarCount - 1).joinToString("/")
@@ -311,10 +325,11 @@ internal class Fabric1201To1192MappingTable(
             val tgtMethodDescs = linkedMapOf<Pair<String, String>, MutableSet<String>>()
             val tgtMethodArities = HashSet<Triple<String, String, Int>>(65536)
             val tgtFields = HashSet<Pair<String, String>>(32768)
+            val tgtFieldDescs = HashMap<Pair<String, String>, String>(32768)
             val tgtHierarchy = linkedMapOf<String, MutableSet<String>>()
-            indexTargetBytecodeJar(target, tgtClasses, tgtMethodDescs, tgtMethodArities, tgtFields, tgtHierarchy)
+            indexTargetBytecodeJar(target, tgtClasses, tgtMethodDescs, tgtMethodArities, tgtFields, tgtFieldDescs, tgtHierarchy)
             for (cp in targetClasspath) {
-                indexTargetBytecodeJar(cp, tgtClasses, tgtMethodDescs, tgtMethodArities, tgtFields, tgtHierarchy)
+                indexTargetBytecodeJar(cp, tgtClasses, tgtMethodDescs, tgtMethodArities, tgtFields, tgtFieldDescs, tgtHierarchy)
             }
 
             val srcYarnJar = sourceClasspath.firstOrNull { it.fileName.toString().startsWith("yarn-1.20.1") }
@@ -341,6 +356,7 @@ internal class Fabric1201To1192MappingTable(
                     targetMethodDescriptors = tgtMethodDescs,
                     targetFields = tgtFields,
                     targetHierarchy = tgtHierarchy,
+                    targetFieldDescriptors = tgtFieldDescs,
                 )
             }
 
@@ -418,6 +434,7 @@ internal class Fabric1201To1192MappingTable(
                 targetMethodDescriptors = tgtMethodDescs,
                 targetFields = tgtFields,
                 targetHierarchy = tgtHierarchy,
+                targetFieldDescriptors = tgtFieldDescs,
             )
         }
 
@@ -545,6 +562,7 @@ internal class Fabric1201To1192MappingTable(
             outMethodDescs: MutableMap<Pair<String, String>, MutableSet<String>>,
             outMethodArities: MutableSet<Triple<String, String, Int>>,
             outFields: MutableSet<Pair<String, String>>,
+            outFieldDescs: MutableMap<Pair<String, String>, String>,
             outHierarchy: MutableMap<String, MutableSet<String>>,
         ) {
             runCatching {
@@ -562,6 +580,7 @@ internal class Fabric1201To1192MappingTable(
                 }
                 for (f in cf.fields) {
                     outFields.add(dotName to f.name)
+                    outFieldDescs.putIfAbsent(dotName to f.name, f.descriptor)
                 }
                 for (m in cf.methods) {
                     val mName = m.name
@@ -578,6 +597,7 @@ internal class Fabric1201To1192MappingTable(
             outMethodDescs: MutableMap<Pair<String, String>, MutableSet<String>>,
             outMethodArities: MutableSet<Triple<String, String, Int>>,
             outFields: MutableSet<Pair<String, String>>,
+            outFieldDescs: MutableMap<Pair<String, String>, String>,
             outHierarchy: MutableMap<String, MutableSet<String>>,
         ) {
             if (!jar.isRegularFile()) return
@@ -590,14 +610,14 @@ internal class Fabric1201To1192MappingTable(
                         val name = e.name
                         if (name.endsWith(".class") && !name.startsWith("META-INF/")) {
                             val bytes = jf.getInputStream(e).use { it.readBytes() }
-                            indexTargetClassBytes(bytes, outClasses, outMethodDescs, outMethodArities, outFields, outHierarchy)
+                            indexTargetClassBytes(bytes, outClasses, outMethodDescs, outMethodArities, outFields, outFieldDescs, outHierarchy)
                         } else if (name.startsWith("META-INF/jars/") && name.endsWith(".jar")) {
                             val nested = jf.getInputStream(e).use { it.readBytes() }
                             ZipInputStream(ByteArrayInputStream(nested)).use { zis ->
                                 var sub = zis.nextEntry
                                 while (sub != null) {
                                     if (!sub.isDirectory && sub.name.endsWith(".class") && !sub.name.startsWith("META-INF/")) {
-                                        indexTargetClassBytes(zis.readBytes(), outClasses, outMethodDescs, outMethodArities, outFields, outHierarchy)
+                                        indexTargetClassBytes(zis.readBytes(), outClasses, outMethodDescs, outMethodArities, outFields, outFieldDescs, outHierarchy)
                                     }
                                     sub = zis.nextEntry
                                 }

@@ -452,11 +452,12 @@ class Fabric1201To1192MigrationTest {
 
     @Test
     fun `generates Fabric Maven settings gradle validates Mixin targets resolves Yarn-to-Intermediary and validates mod-local events and fabric mod json bounds`() {
-        // 1. Missing settings.gradle -> generated with maven.fabricmc.net for fabric-loom 1.8.13
+        // 1. Missing settings.gradle -> generated with maven.fabricmc.net for fabric-loom 1.8.13 (flushed via ValidationPass)
         val noSettings = tempDir.resolve("no-settings-1201")
         writeProject(noSettings, emptyMap())
-        val ctx = Fabric1201To1192SdkContext(null)
-        assertEquals(0, Fabric1201To1192GradleBuildPass(ctx).apply(noSettings).errorCount)
+        val noSetCtx = Fabric1201To1192SdkContext(null)
+        assertEquals(0, Fabric1201To1192GradleBuildPass(noSetCtx).apply(noSettings).errorCount)
+        assertEquals(0, Fabric1201To1192ValidationPass(noSetCtx).apply(noSettings).errorCount)
         val genSettings = noSettings.resolve("settings.gradle")
         assertTrue(Files.isRegularFile(genSettings), "settings.gradle must be generated when absent")
         assertTrue(genSettings.readText().contains("https://maven.fabricmc.net/"), genSettings.readText())
@@ -552,7 +553,8 @@ class Fabric1201To1192MigrationTest {
             interTable.lookupMethod("net.minecraft.structure.SimpleStructurePiece", "getPlacementData", 0),
         )
 
-        // 4. Refuse 1.20.1-only LootContext.Builder.build(Identifier) and missing target 1.19.2 Fabric API static fields (e.g. LootTableEvents.ALL_LOADED)
+        // 4. Refuse 1.20.1-only LootContext.Builder.build(Identifier / null), accept LootContextType,
+        //    and refuse missing target 1.19.2 Fabric API static fields (e.g. LootTableEvents.ALL_LOADED)
         val badLoot = tempDir.resolve("bad-loot-1201")
         writeProject(
             badLoot,
@@ -561,12 +563,13 @@ class Fabric1201To1192MigrationTest {
                     package com.synth.demo1201;
                     import net.fabricmc.fabric.api.loot.v2.LootTableEvents;
                     import net.minecraft.loot.context.LootContext;
+                    import net.minecraft.loot.context.LootContextType;
                     import net.minecraft.util.Identifier;
                     public class BadLoot {
-                        public Object f(LootContext.Builder builder, Identifier id) {
+                        public Object f(LootContext.Builder builder, Identifier id, LootContextType okType) {
                             Object ev = LootTableEvents.ALL_LOADED;
                             Object ok = LootTableEvents.MODIFY;
-                            return "" + ev + ok + builder.build(id);
+                            return "" + ev + ok + builder.build(id) + builder.build(null) + builder.build(okType);
                         }
                     }
                 """.trimIndent(),
@@ -589,22 +592,25 @@ class Fabric1201To1192MigrationTest {
                 "net.fabricmc.fabric.api.loot.v2.LootTableEvents",
                 "net.minecraft.loot.context.LootContext",
                 "net.minecraft.loot.context.LootContext.Builder",
+                "net.minecraft.loot.context.LootContextType",
                 "net.minecraft.util.Identifier",
             ),
             targetFields = setOf("net.fabricmc.fabric.api.loot.v2.LootTableEvents" to "MODIFY"),
         )
         val lootCtx = Fabric1201To1192SdkContext(null, mappingTableOverride = lootTable)
         val lootApiRes = Fabric1201To1192TypedApiPass(lootCtx).apply(badLoot)
-        assertTrue(lootApiRes.refusals.any { it.reason.contains("LootContext.Builder.build(Identifier)") }, "${lootApiRes.refusals}")
+        assertEquals(2, lootApiRes.refusals.count { it.reason.contains("LootContext.Builder.build(") }, "${lootApiRes.refusals}")
+        assertTrue(lootApiRes.refusals.any { it.reason.contains("LootContext.Builder.build(net.minecraft.util.Identifier)") }, "${lootApiRes.refusals}")
+        assertTrue(lootApiRes.refusals.any { it.reason.contains("LootContext.Builder.build(null/unknown)") }, "${lootApiRes.refusals}")
         val lootValRes = Fabric1201To1192ValidationPass(lootCtx).apply(badLoot)
         assertTrue(lootValRes.refusals.any { it.ruleId == "fabric.b1201.validate-target-sdk-types" && it.reason.contains("LootTableEvents.ALL_LOADED") }, "${lootValRes.refusals}")
         assertFalse(lootValRes.refusals.any { it.reason.contains("LootTableEvents.MODIFY") }, "${lootValRes.refusals}")
 
         // 5. Mod-local Fabric Event<T> untyped lambda parameter resolution: refuses LootContext.Builder.build(Identifier)
         //    and rewrites ServerPlayerEntity.getServerWorld() -> getWorld() inside mod-local event callbacks
-        val evProj = tempDir.resolve("mod-local-event-1201")
+        val badEvProj = tempDir.resolve("mod-local-event-bad-1201")
         writeProject(
-            evProj,
+            badEvProj,
             mapOf(
                 "com/synth/demo1201/CustomDropEvent.java" to """
                     package com.synth.demo1201;
@@ -627,6 +633,15 @@ class Fabric1201To1192MigrationTest {
                         }
                     }
                 """.trimIndent(),
+            ),
+        )
+        val badEvRes = Fabric1201To1192TypedApiPass(Fabric1201To1192SdkContext(null, mappingTableOverride = lootTable)).apply(badEvProj)
+        assertTrue(badEvRes.refusals.any { it.reason.contains("LootContext.Builder.build(net.minecraft.util.Identifier)") }, "${badEvRes.refusals}")
+
+        val okEvProj = tempDir.resolve("mod-local-event-ok-1201")
+        writeProject(
+            okEvProj,
+            mapOf(
                 "com/synth/demo1201/CustomPlayerEvent.java" to """
                     package com.synth.demo1201;
                     import net.fabricmc.fabric.api.event.Event;
@@ -648,9 +663,10 @@ class Fabric1201To1192MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val evRes = Fabric1201To1192TypedApiPass(lootCtx).apply(evProj)
-        assertTrue(evRes.refusals.any { it.reason.contains("LootContext.Builder.build(Identifier)") }, "${evRes.refusals}")
-        val playerListenerOut = evProj.resolve("src/main/java/com/synth/demo1201/CustomPlayerListener.java").readText()
+        val okEvCtx = Fabric1201To1192SdkContext(null)
+        assertEquals(0, Fabric1201To1192TypedApiPass(okEvCtx).apply(okEvProj).errorCount)
+        assertEquals(0, Fabric1201To1192ValidationPass(okEvCtx).apply(okEvProj).errorCount)
+        val playerListenerOut = okEvProj.resolve("src/main/java/com/synth/demo1201/CustomPlayerListener.java").readText()
         assertTrue(playerListenerOut.contains("player.getWorld();"), playerListenerOut)
 
         // 6. fabric.mod.json depends.minecraft fails closed on non-1.20.1 / non-1.19.2 constraints (e.g. ~1.21, ~1.20.4)
@@ -659,7 +675,7 @@ class Fabric1201To1192MigrationTest {
         badMcFmj.resolve("src/main/resources/fabric.mod.json").writeText(
             """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.15","minecraft":"~1.21","java":">=17"}}"""
         )
-        val badFmjRes = Fabric1201To1192GradleBuildPass(ctx).apply(badMcFmj)
+        val badFmjRes = Fabric1201To1192GradleBuildPass(Fabric1201To1192SdkContext(null)).apply(badMcFmj)
         assertTrue(badFmjRes.refusals.any { it.ruleId == "fabric.b1201.fabric-mod-json" && it.reason.contains("~1.21") }, "${badFmjRes.refusals}")
 
         val okRangeFmj = tempDir.resolve("ok-range-fmj")
@@ -667,8 +683,305 @@ class Fabric1201To1192MigrationTest {
         okRangeFmj.resolve("src/main/resources/fabric.mod.json").writeText(
             """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.15","minecraft":">=1.19.2","java":">=17"}}"""
         )
-        val okFmjRes = Fabric1201To1192GradleBuildPass(ctx).apply(okRangeFmj)
+        val okFmjCtx = Fabric1201To1192SdkContext(null)
+        val okFmjRes = Fabric1201To1192GradleBuildPass(okFmjCtx).apply(okRangeFmj)
         assertEquals(0, okFmjRes.refusals.size, "${okFmjRes.refusals}")
+        assertEquals(0, Fabric1201To1192ValidationPass(okFmjCtx).apply(okRangeFmj).refusals.size)
         assertTrue(okRangeFmj.resolve("src/main/resources/fabric.mod.json").readText().contains(">=1.19.2"))
+    }
+
+    @Test
+    fun `enforces atomic staged writes across all passes and never writes on analyze or any refusal`() {
+        // 1. Within-pass refusal in GradleBuildPass leaves gradle.properties untouched on disk
+        val withinGradle = tempDir.resolve("atomic-within-gradle")
+        writeProject(withinGradle, emptyMap())
+        val origProps = withinGradle.resolve("gradle.properties").readText()
+        withinGradle.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.15","minecraft":"~1.21","java":">=17"}}"""
+        )
+        val ctx1 = Fabric1201To1192SdkContext(null)
+        assertTrue(Fabric1201To1192GradleBuildPass(ctx1).apply(withinGradle).refusals.isNotEmpty())
+        assertTrue(ctx1.hasPriorRefusal)
+        Fabric1201To1192ValidationPass(ctx1).apply(withinGradle)
+        assertEquals(origProps, withinGradle.resolve("gradle.properties").readText(), "Within-pass Gradle refusal must not mutate gradle.properties")
+
+        // 2. Cross-pass refusal in TypedApiPass aborts GradleBuildPass + clean Java file writes
+        val crossTyped = tempDir.resolve("atomic-cross-typed")
+        writeProject(
+            crossTyped,
+            mapOf(
+                "com/synth/demo1201/CleanMod.java" to """
+                    package com.synth.demo1201;
+                    import net.minecraft.registry.Registries;
+                    public class CleanMod { public Object f() { return Registries.ITEM; } }
+                """.trimIndent(),
+                "com/synth/demo1201/BadMod.java" to """
+                    package com.synth.demo1201;
+                    import net.minecraft.client.gui.DrawContext;
+                    public class BadMod { public void render(DrawContext dc) {} }
+                """.trimIndent(),
+            ),
+        )
+        val origCrossProps = crossTyped.resolve("gradle.properties").readText()
+        val origCleanJava = crossTyped.resolve("src/main/java/com/synth/demo1201/CleanMod.java").readText()
+        val ctx2 = Fabric1201To1192SdkContext(null)
+        assertEquals(0, Fabric1201To1192GradleBuildPass(ctx2).apply(crossTyped).refusals.size)
+        assertTrue(Fabric1201To1192TypedApiPass(ctx2).apply(crossTyped).refusals.isNotEmpty())
+        Fabric1201To1192ValidationPass(ctx2).apply(crossTyped)
+        assertEquals(origCrossProps, crossTyped.resolve("gradle.properties").readText(), "Cross-pass TypedApi refusal must abort Gradle writes")
+        assertEquals(origCleanJava, crossTyped.resolve("src/main/java/com/synth/demo1201/CleanMod.java").readText(), "Cross-pass TypedApi refusal must abort clean sibling Java writes")
+
+        // 3. Cross-pass refusal in ValidationPass aborts GradleBuildPass + TypedApiPass writes
+        val crossVal = tempDir.resolve("atomic-cross-val")
+        writeProject(
+            crossVal,
+            mapOf(
+                "com/synth/demo1201/CleanMod.java" to """
+                    package com.synth.demo1201;
+                    import net.minecraft.registry.Registries;
+                    public class CleanMod { public Object f() { return Registries.ITEM; } }
+                """.trimIndent(),
+                "com/synth/demo1201/MissingType.java" to """
+                    package com.synth.demo1201;
+                    import net.minecraft.server.world.*;
+                    public class MissingType { ChunkLevelType lvl; }
+                """.trimIndent(),
+            ),
+        )
+        val valTable = Fabric1201To1192MappingTable(
+            yarn1201To1192Class = emptyMap(),
+            ambiguousClasses = emptySet(),
+            yarn1201To1192Field = emptyMap(),
+            unchangedFields = emptySet(),
+            ambiguousFields = emptySet(),
+            yarn1201To1192Method = emptyMap(),
+            unchangedMethods = emptySet(),
+            ambiguousMethods = emptySet(),
+            sourceHierarchy = emptyMap(),
+            sourceFieldTypes = emptyMap(),
+            sourceMethodReturnTypes = emptyMap(),
+            sourceMinecraftClasses = setOf("net.minecraft.server.world.ChunkLevelType"),
+            targetClasses = setOf("net.minecraft.util.registry.Registry"),
+        )
+        val origValProps = crossVal.resolve("gradle.properties").readText()
+        val origValClean = crossVal.resolve("src/main/java/com/synth/demo1201/CleanMod.java").readText()
+        val ctx3 = Fabric1201To1192SdkContext(null, mappingTableOverride = valTable)
+        assertEquals(0, Fabric1201To1192GradleBuildPass(ctx3).apply(crossVal).refusals.size)
+        assertEquals(0, Fabric1201To1192TypedApiPass(ctx3).apply(crossVal).refusals.size)
+        val v3Res = Fabric1201To1192ValidationPass(ctx3).apply(crossVal)
+        assertTrue(v3Res.refusals.any { it.ruleId == "fabric.b1201.validate-target-sdk-types" && it.reason.contains("ChunkLevelType") }, "${v3Res.refusals}")
+        assertEquals(origValProps, crossVal.resolve("gradle.properties").readText(), "Validation refusal must abort Gradle writes")
+        assertEquals(origValClean, crossVal.resolve("src/main/java/com/synth/demo1201/CleanMod.java").readText(), "Validation refusal must abort TypedApi writes")
+
+        // 4. analyze() never modifies disk even on a 100% clean project
+        val dryProj = tempDir.resolve("atomic-analyze-readonly")
+        writeProject(
+            dryProj,
+            mapOf(
+                "com/synth/demo1201/CleanMod.java" to """
+                    package com.synth.demo1201;
+                    import net.minecraft.registry.Registries;
+                    public class CleanMod { public Object f() { return Registries.ITEM; } }
+                """.trimIndent(),
+            ),
+        )
+        val origDryProps = dryProj.resolve("gradle.properties").readText()
+        val origDryJava = dryProj.resolve("src/main/java/com/synth/demo1201/CleanMod.java").readText()
+        val ctx4 = Fabric1201To1192SdkContext(null)
+        assertEquals(0, Fabric1201To1192GradleBuildPass(ctx4).analyze(dryProj).errorCount)
+        assertEquals(0, Fabric1201To1192TypedApiPass(ctx4).analyze(dryProj).errorCount)
+        assertEquals(0, Fabric1201To1192ValidationPass(ctx4).analyze(dryProj).errorCount)
+        assertEquals(origDryProps, dryProj.resolve("gradle.properties").readText())
+        assertEquals(origDryJava, dryProj.resolve("src/main/java/com/synth/demo1201/CleanMod.java").readText())
+    }
+
+    @Test
+    fun `validates multi-target Mixins Overwrite arity Accessor Shadow MixinExtras At targets wildcard SDK types and external deps`() {
+        // 1. Mixin soundness: multi-target, @Overwrite arity, @Accessor, @Shadow, MixinExtras, @At(INVOKE/FIELD)
+        val mixinSound = tempDir.resolve("mixin-soundness-1201")
+        writeProject(
+            mixinSound,
+            mapOf(
+                "com/synth/demo1201/MultiTargetBadMixin.java" to """
+                    package com.synth.demo1201;
+                    import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+                    import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
+                    import net.minecraft.entity.passive.AnimalEntity;
+                    import net.minecraft.entity.passive.WolfEntity;
+                    import net.minecraft.server.world.ServerWorld;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Overwrite;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    import org.spongepowered.asm.mixin.gen.Accessor;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin({AnimalEntity.class, WolfEntity.class})
+                    public abstract class MultiTargetBadMixin {
+                        @Shadow private int loveTicks;
+                        @Shadow private int missingShadowField;
+                        @Shadow public abstract void breed(ServerWorld w, AnimalEntity o);
+                        @Shadow public abstract void missingShadowMethod(int x);
+                        @Accessor("loveTicks") public abstract int getOkLove();
+                        @Accessor("missingAccessorField") public abstract int getBadAcc();
+                        @Accessor public abstract int getMissingImplicitField();
+                        @Overwrite public void tick(int wrongArity) {}
+                        @WrapOperation(method = "onlyOnAnimal", at = @At(value = "INVOKE", target = "Lnet/minecraft/entity/passive/AnimalEntity;breed(Lnet/minecraft/server/world/ServerWorld;Lnet/minecraft/entity/passive/AnimalEntity;Lnet/minecraft/entity/passive/PassiveEntity;)V"))
+                        private void badWrap() {}
+                        @ModifyExpressionValue(method = "tick", at = @At(value = "FIELD", target = "Lnet/minecraft/entity/passive/AnimalEntity;loveTicks:J"))
+                        private long badFieldDesc() { return 0L; }
+                        @Inject(method = "tick", at = @At(value = "FIELD", target = "Lnet/minecraft/entity/passive/AnimalEntity;missingAtField:I"))
+                        private void badAtField(CallbackInfo ci) {}
+                        @Inject(method = "tick", at = @At(value = "INVOKE", target = "Lnet/minecraft/entity/passive/AnimalEntity;breed(Lnet/minecraft/server/world/ServerWorld;Lnet/minecraft/entity/passive/AnimalEntity;)V"))
+                        private void okAtInvoke(CallbackInfo ci) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val soundTable = Fabric1201To1192MappingTable(
+            yarn1201To1192Class = emptyMap(),
+            ambiguousClasses = emptySet(),
+            yarn1201To1192Field = emptyMap(),
+            unchangedFields = emptySet(),
+            ambiguousFields = emptySet(),
+            yarn1201To1192Method = emptyMap(),
+            unchangedMethods = emptySet(),
+            ambiguousMethods = emptySet(),
+            sourceHierarchy = emptyMap(),
+            sourceFieldTypes = emptyMap(),
+            sourceMethodReturnTypes = emptyMap(),
+            sourceMinecraftClasses = emptySet(),
+            targetClasses = setOf(
+                "net.minecraft.entity.passive.AnimalEntity",
+                "net.minecraft.entity.passive.WolfEntity",
+                "net.minecraft.server.world.ServerWorld",
+            ),
+            targetMethodDescriptors = mapOf(
+                ("net.minecraft.entity.passive.AnimalEntity" to "tick") to setOf("()V"),
+                ("net.minecraft.entity.passive.WolfEntity" to "tick") to setOf("()V"),
+                ("net.minecraft.entity.passive.AnimalEntity" to "breed") to setOf("(Lnet/minecraft/server/world/ServerWorld;Lnet/minecraft/entity/passive/AnimalEntity;)V"),
+                ("net.minecraft.entity.passive.AnimalEntity" to "onlyOnAnimal") to setOf("()V"),
+            ),
+            targetFields = setOf(
+                "net.minecraft.entity.passive.AnimalEntity" to "loveTicks",
+            ),
+            targetHierarchy = mapOf(
+                "net.minecraft.entity.passive.WolfEntity" to setOf("net.minecraft.entity.passive.AnimalEntity"),
+            ),
+            targetFieldDescriptors = mapOf(
+                ("net.minecraft.entity.passive.AnimalEntity" to "loveTicks") to "I",
+            ),
+        )
+        val soundRes = Fabric1201To1192ValidationPass(Fabric1201To1192SdkContext(null, mappingTableOverride = soundTable)).apply(mixinSound)
+        val reasons = soundRes.refusals.map { it.reason }
+        assertTrue(reasons.any { it.contains("@Shadow field") && it.contains("missingShadowField") }, "$reasons")
+        assertTrue(reasons.any { it.contains("@Shadow method") && it.contains("missingShadowMethod") }, "$reasons")
+        assertTrue(reasons.any { it.contains("@Accessor field") && it.contains("missingAccessorField") }, "$reasons")
+        assertTrue(reasons.any { it.contains("@Accessor field") && it.contains("missingImplicitField") }, "$reasons")
+        assertTrue(reasons.any { it.contains("@Overwrite method 'tick'") && it.contains("1 parameter(s)") }, "$reasons")
+        assertTrue(reasons.any { it.contains("@WrapOperation target method 'net.minecraft.entity.passive.WolfEntity.onlyOnAnimal'") }, "$reasons")
+        assertTrue(reasons.any { it.contains("@At(INVOKE) target 'net.minecraft.entity.passive.AnimalEntity.breed") }, "$reasons")
+        assertTrue(reasons.any { it.contains("@At(FIELD) target 'net.minecraft.entity.passive.AnimalEntity.loveTicks:J'") }, "$reasons")
+        assertTrue(reasons.any { it.contains("@At(FIELD) target field 'net.minecraft.entity.passive.AnimalEntity.missingAtField'") }, "$reasons")
+        // Valid inherited @Shadow loveTicks / breed and valid @At(INVOKE) 2-arg breed must NOT be refused
+        assertFalse(reasons.any { it.contains("loveTicks'") || it.contains("@Accessor field 'net.minecraft.entity.passive.AnimalEntity.loveTicks'") }, "$reasons")
+        assertFalse(reasons.any { it.contains("breed(Lnet/minecraft/server/world/ServerWorld;Lnet/minecraft/entity/passive/AnimalEntity;)V'") }, "$reasons")
+
+        // 2. Wildcard import bypass prevention: net.minecraft.server.world.* + ChunkLevelType & ChunkLevels.FULL
+        val wildProj = tempDir.resolve("wildcard-sdk-bypass")
+        writeProject(
+            wildProj,
+            mapOf(
+                "com/synth/demo1201/WildUse.java" to """
+                    package com.synth.demo1201;
+                    import net.minecraft.server.world.*;
+                    public class WildUse {
+                        public Object f(ChunkLevelType t, ServerWorld ok) {
+                            return "" + t + ok + ChunkLevels.FULL;
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val wildTable = Fabric1201To1192MappingTable(
+            yarn1201To1192Class = emptyMap(),
+            ambiguousClasses = emptySet(),
+            yarn1201To1192Field = emptyMap(),
+            unchangedFields = emptySet(),
+            ambiguousFields = emptySet(),
+            yarn1201To1192Method = emptyMap(),
+            unchangedMethods = emptySet(),
+            ambiguousMethods = emptySet(),
+            sourceHierarchy = emptyMap(),
+            sourceFieldTypes = emptyMap(),
+            sourceMethodReturnTypes = emptyMap(),
+            sourceMinecraftClasses = setOf(
+                "net.minecraft.server.world.ChunkLevelType",
+                "net.minecraft.server.world.ChunkLevels",
+                "net.minecraft.server.world.ServerWorld",
+            ),
+            targetClasses = setOf("net.minecraft.server.world.ServerWorld"),
+        )
+        val wildRes = Fabric1201To1192ValidationPass(Fabric1201To1192SdkContext(null, mappingTableOverride = wildTable)).apply(wildProj)
+        assertTrue(wildRes.refusals.any { it.ruleId == "fabric.b1201.validate-target-sdk-types" && it.reason.contains("ChunkLevelType") }, "${wildRes.refusals}")
+        assertTrue(wildRes.refusals.any { it.ruleId == "fabric.b1201.validate-target-sdk-types" && it.reason.contains("ChunkLevels") }, "${wildRes.refusals}")
+        assertFalse(wildRes.refusals.any { it.reason.contains("ServerWorld") }, "${wildRes.refusals}")
+
+        // 3. Unmapped external modImplementation/modApi/include dependencies refused when SDK lock is active; SDK-backed accepted
+        val extDeps = tempDir.resolve("unmapped-ext-deps")
+        writeProject(extDeps, emptyMap())
+        extDeps.resolve("build.gradle").writeText(
+            """
+            plugins { id 'fabric-loom' version '1.8.13' }
+            dependencies {
+                minecraft "com.mojang:minecraft:1.20.1"
+                mappings "net.fabricmc:yarn:1.20.1+build.10:v2"
+                modImplementation "net.fabricmc:fabric-loader:0.16.10"
+                modImplementation "net.fabricmc.fabric-api:fabric-api:0.92.6+1.20.1"
+                modImplementation "io.wispforest:owo-lib:0.11.2+1.20"
+                modApi "curse.maven:foo-123:456"
+                include "eu.pb4:placeholder-api:2.1.3+1.20.1"
+                include(api(annotationProcessor "com.github.bawnorton.mixinsquared:mixinsquared-fabric:0.1.1"))
+            }
+            """.trimIndent() + "\n"
+        )
+        val extCtx = Fabric1201To1192SdkContext(
+            sdkPair = null,
+            targetModsOverride = mapOf(
+                "fabricloader" to Fabric1201To1192SdkContext.ModInfo("fabricloader", "0.16.10", extDeps.resolve("fabric-loader-0.16.10.jar")),
+                "fabric-api" to Fabric1201To1192SdkContext.ModInfo("fabric-api", "0.77.0+1.19.2", extDeps.resolve("fabric-api-0.77.0+1.19.2.jar")),
+                "mixinsquared" to Fabric1201To1192SdkContext.ModInfo("mixinsquared", "0.1.1", extDeps.resolve("mixinsquared-fabric-0.1.1.jar")),
+            ),
+        )
+        val extRes = Fabric1201To1192GradleBuildPass(extCtx).apply(extDeps)
+        val extReasons = extRes.refusals.map { it.reason }
+        assertTrue(extReasons.any { it.contains("io.wispforest:owo-lib:0.11.2+1.20") }, "$extReasons")
+        assertTrue(extReasons.any { it.contains("curse.maven:foo-123:456") }, "$extReasons")
+        assertTrue(extReasons.any { it.contains("eu.pb4:placeholder-api:2.1.3+1.20.1") }, "$extReasons")
+        assertFalse(extReasons.any { it.contains("mixinsquared-fabric") }, "$extReasons")
+
+        // 4. Inner-class Mixin descriptor remapping preserves '$' even when both dot and '$' names exist in targetClasses
+        val innerTable = Fabric1201To1192MappingTable(
+            yarn1201To1192Class = mapOf("net.minecraft.registry.tag.TagEntry.ValueGetter" to "net.minecraft.tag.TagEntry.ValueGetter"),
+            ambiguousClasses = emptySet(),
+            yarn1201To1192Field = emptyMap(),
+            unchangedFields = emptySet(),
+            ambiguousFields = emptySet(),
+            yarn1201To1192Method = emptyMap(),
+            unchangedMethods = emptySet(),
+            ambiguousMethods = emptySet(),
+            sourceHierarchy = emptyMap(),
+            sourceFieldTypes = emptyMap(),
+            sourceMethodReturnTypes = emptyMap(),
+            sourceMinecraftClasses = emptySet(),
+            targetClasses = setOf(
+                "net.minecraft.tag.TagEntry\$ValueGetter",
+                "net.minecraft.tag.TagEntry.ValueGetter",
+            ),
+        )
+        assertEquals(
+            "resolveAll(Lnet/minecraft/tag/TagEntry\$ValueGetter;Ljava/util/List;)V",
+            innerTable.remapDescriptorString("resolveAll(Lnet/minecraft/registry/tag/TagEntry\$ValueGetter;Ljava/util/List;)V"),
+        )
     }
 }

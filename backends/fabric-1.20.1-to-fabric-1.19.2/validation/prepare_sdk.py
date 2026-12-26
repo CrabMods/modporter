@@ -240,6 +240,9 @@ tasks.register('exportClasspathSpec') {{
     env["JAVA_HOME"] = str(jdk_home.resolve())
     env["GRADLE_USER_HOME"] = str(gradle_home.resolve())
     env["PATH"] = f"{jdk_home.resolve() / 'bin'}{os.pathsep}{env.get('PATH', '')}"
+    existing_opts = env.get("JAVA_TOOL_OPTIONS", "").strip()
+    if "-Duser.language=" not in existing_opts:
+        env["JAVA_TOOL_OPTIONS"] = f"{existing_opts} -Duser.language=en -Duser.country=US".strip()
     print(f"[prepare_sdk] exporting {mc_version} Yarn SDK via fabric-loom:1.8.13 in {ws_dir}", flush=True)
     subprocess.run(
         [

@@ -17,7 +17,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Backports Yarn Fabric 1.20.1 Gradle/Loom/resources/datapacks to Yarn Fabric 1.19.2
@@ -110,14 +109,15 @@ internal class Fabric1201To1192GradleBuildPass(
             context.target.platform == "fabric@1.19.2" &&
             isApplicable(projectDir)
 
-    override fun analyze(projectDir: Path): PassResult = execute(projectDir, write = false)
-    override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
+    override fun analyze(projectDir: Path): PassResult = execute(projectDir)
+    override fun apply(projectDir: Path): PassResult = execute(projectDir)
 
-    private fun execute(projectDir: Path, write: Boolean): PassResult {
+    private fun execute(projectDir: Path): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val info = Fabric1201To1192ProjectLayout.inspect(root)
         val changes = mutableListOf<Change>()
         val execution = RuleExecution()
+        val pendingWrites = linkedMapOf<Path, String>()
         val targetYarn = sdk.targetYarnVersion ?: DEFAULT_YARN_VERSION
 
         if (info.mappingMode != Fabric1201To1192ProjectLayout.MappingMode.YARN) {
@@ -125,6 +125,8 @@ internal class Fabric1201To1192GradleBuildPass(
             execution.match("fabric.b1201.loom-plugin", bf, 1).refuse(
                 "[UNSUPPORTED_LOADER_API] This Yarn 1.20.1 -> 1.19.2 backport does not accept officialMojangMappings inputs."
             )
+            sdk.hasPriorRefusal = true
+            sdk.clearStagedWrites()
             return execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
         }
 
@@ -145,7 +147,7 @@ internal class Fabric1201To1192GradleBuildPass(
             if (updated != orig) {
                 changes.add(Change(wrapperProps, 1, "Pin Gradle wrapper to $TARGET_GRADLE_VERSION for Fabric 1.19.2", "gradle-wrapper.properties (1.20.1)", "gradle-$TARGET_GRADLE_VERSION-bin.zip", Confidence.HIGH, "fabric.b1201.gradle-wrapper"))
                 execution.match("fabric.b1201.gradle-wrapper", wrapperProps, 1).accept()
-                if (write) wrapperProps.writeText(updated)
+                pendingWrites[wrapperProps.toAbsolutePath().normalize()] = updated
             }
         }
 
@@ -213,7 +215,7 @@ internal class Fabric1201To1192GradleBuildPass(
                     outLines.add(line)
                 }
             }
-            if (changed && write) propsFile.writeText(outLines.joinToString(nl))
+            if (changed) pendingWrites[propsFile.toAbsolutePath().normalize()] = outLines.joinToString(nl)
         }
 
         // 2b. settings.gradle(.kts) -> ensure Fabric Maven plugin repo & pin fabric-loom 1.8.13
@@ -243,7 +245,7 @@ internal class Fabric1201To1192GradleBuildPass(
                 changes.add(Change(settingsFile, 1, "Add Fabric Maven repository to pluginManagement for fabric-loom $TARGET_LOOM_VERSION", "(missing maven.fabricmc.net)", "https://maven.fabricmc.net/", Confidence.HIGH, "fabric.b1201.loom-plugin"))
                 execution.match("fabric.b1201.loom-plugin", settingsFile, 1).accept()
             }
-            if (updatedSettings != origSettings && write) settingsFile.writeText(updatedSettings)
+            if (updatedSettings != origSettings) pendingWrites[settingsFile.toAbsolutePath().normalize()] = updatedSettings
         } else if (info.buildGradlePath != null && "fabric-loom" in origBuildText) {
             val generatedSettings = root.resolve(if (info.isKotlinDsl) "settings.gradle.kts" else "settings.gradle")
             val content = if (info.isKotlinDsl) {
@@ -253,7 +255,7 @@ internal class Fabric1201To1192GradleBuildPass(
             }
             changes.add(Change(generatedSettings, 1, "Create ${generatedSettings.fileName} with Fabric Maven pluginManagement repository for fabric-loom $TARGET_LOOM_VERSION", "(missing)", "https://maven.fabricmc.net/", Confidence.HIGH, "fabric.b1201.loom-plugin"))
             execution.match("fabric.b1201.loom-plugin", generatedSettings, 1).accept()
-            if (write) generatedSettings.writeText(content)
+            pendingWrites[generatedSettings.toAbsolutePath().normalize()] = content
         }
 
         // 3. build.gradle(.kts) -> fabric-loom 1.8.13, Java 17, target Maven coordinates
@@ -346,17 +348,51 @@ internal class Fabric1201To1192GradleBuildPass(
                 }
             }
 
-            // Fail closed on opaque 1.20.1 maven.modrinth:* coordinates when SDK lock is active
+            // Fail closed on opaque 1.20.1 maven.modrinth:* and unmapped external modImplementation/modApi/include coordinates
             if (sdk.enforceSdkDependencies) {
-                val modrinthDepRx = Regex("""(?m)^[ \t]*(?:modImplementation|modApi|modCompileOnly|modRuntimeOnly|implementation|api|compileOnly|runtimeOnly)\s*(?:\(\s*)?['"](maven\.modrinth:[^'"]+)['"]""")
+                val modrinthDepRx = Regex("""(?m)^[ \t]*(?:modImplementation|modApi|modCompileOnly|modRuntimeOnly|implementation|api|compileOnly|runtimeOnly|include)\b[^\r\n]*?['"](maven\.modrinth:[^'"]+)['"]""")
                 for (m in modrinthDepRx.findAll(updated)) {
                     execution.match("fabric.b1201.dependency-coord", buildFile, 1).refuse(
                         "[MISSING_TARGET_SDK] Opaque Modrinth Maven coordinate '${m.groupValues[1]}' pins a 1.20.1 artifact with no verified 1.19.2 coordinate in the SDK lock."
                     )
                 }
+                val extDepLineRx = Regex("""(?m)^[ \t]*(?!//)(?!\*)(?:modImplementation|modApi|modCompileOnly|modRuntimeOnly|include)\b[^\r\n]*$""")
+                val coordLitRx = Regex("""['"]([^'"\s:]+):([^'"\s:]+):([^'"\s]+)['"]""")
+                val knownCoordPrefixes = DEP_MOD_BY_COORD.map { it.first } + DEP_MOD_BY_COORD.map { it.second.second + ":" }
+                for (lineMatch in extDepLineRx.findAll(updated)) {
+                    val lineText = lineMatch.value
+                    val lineNum = updated.substring(0, lineMatch.range.first).count { it == '\n' } + 1
+                    for (cm in coordLitRx.findAll(lineText)) {
+                        val grp = cm.groupValues[1]
+                        val art = cm.groupValues[2]
+                        val coord = "$grp:$art:${cm.groupValues[3]}"
+                        if (grp == "maven.modrinth") continue // already refused above
+                        if (knownCoordPrefixes.any { coord.startsWith(it) }) continue // already handled/refused above
+                        if (grp == "net.fabricmc" && art == "fabric-loader") continue
+                        if (grp == "net.fabricmc.fabric-api") {
+                            if ("fabric-api" !in sdk.targetModsById) {
+                                execution.match("fabric.b1201.dependency-coord", buildFile, lineNum).refuse(
+                                    "[MISSING_TARGET_SDK] Missing target 1.19.2 Fabric API JAR in SDK lock for dependency '$coord'."
+                                )
+                            }
+                            continue
+                        }
+                        val artNorm = art.removeSuffix("-fabric").lowercase()
+                        val backedBySdk = sdk.targetModsById.values.any { mod ->
+                            val idLow = mod.id.lowercase()
+                            val jarLow = mod.jar.fileName.toString().lowercase()
+                            idLow == art.lowercase() || idLow == artNorm || jarLow.startsWith("${art.lowercase()}-")
+                        }
+                        if (!backedBySdk) {
+                            execution.match("fabric.b1201.dependency-coord", buildFile, lineNum).refuse(
+                                "[MISSING_TARGET_SDK] External Fabric dependency '$coord' is not backed by any target 1.19.2 SDK JAR in the SDK lock."
+                            )
+                        }
+                    }
+                }
             }
 
-            if (updated != orig && write) buildFile.writeText(updated)
+            if (updated != orig) pendingWrites[buildFile.toAbsolutePath().normalize()] = updated
         }
 
         // 4. fabric.mod.json depends: fabricloader, minecraft, java
@@ -440,7 +476,7 @@ internal class Fabric1201To1192GradleBuildPass(
                     val rendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(obj)) + "\n"
                     changes.add(Change(fmj, 1, "Update fabric.mod.json depends for Fabric 1.19.2", "fabric.mod.json (1.20.1)", "fabric.mod.json (1.19.2)", Confidence.HIGH, "fabric.b1201.fabric-mod-json"))
                     execution.match("fabric.b1201.fabric-mod-json", fmj, 1).accept()
-                    if (write) fmj.writeText(rendered)
+                    pendingWrites[fmj.toAbsolutePath().normalize()] = rendered
                 }
             }
         }
@@ -456,7 +492,7 @@ internal class Fabric1201To1192GradleBuildPass(
                 val rendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(obj)) + "\n"
                 changes.add(Change(cfgPath, 1, "Update mixin config compatibilityLevel to JAVA_17", oldCompat, "JAVA_17", Confidence.HIGH, "fabric.b1201.mixin-compat-level"))
                 execution.match("fabric.b1201.mixin-compat-level", cfgPath, 1).accept()
-                if (write) cfgPath.writeText(rendered)
+                pendingWrites[cfgPath.toAbsolutePath().normalize()] = rendered
             }
         }
 
@@ -489,7 +525,7 @@ internal class Fabric1201To1192GradleBuildPass(
                 val rendered = prettyJson.encodeToString(JsonObject.serializer(), migrated) + "\n"
                 changes.add(Change(metadata, 1, "Backport pack.mcmeta to Minecraft 1.19.2 pack_format $targetPackFormat", "pack.mcmeta (1.20.1)", "pack_format=$targetPackFormat", Confidence.HIGH, "fabric.b1201.pack-mcmeta"))
                 execution.match("fabric.b1201.pack-mcmeta", metadata, 1).accept()
-                if (write) metadata.writeText(rendered)
+                pendingWrites[metadata.toAbsolutePath().normalize()] = rendered
             }
         }
 
@@ -523,7 +559,7 @@ internal class Fabric1201To1192GradleBuildPass(
                     continue
                 }
                 if (category == "loot_tables" || category == "predicates") {
-                    backportLootAnyOf(jf, write, changes, execution)
+                    backportLootAnyOf(jf, changes, execution, pendingWrites)
                 }
             }
             val mcFunctions = Files.walk(dataDir).use { s ->
@@ -540,12 +576,19 @@ internal class Fabric1201To1192GradleBuildPass(
                 if (after != before) {
                     changes.add(Change(fnFile, 1, "Backport 1.20.1 weather command seconds suffix to 1.19.2 integer duration", before.trim(), after.trim(), Confidence.HIGH, "fabric.b1201.datapack-weather-duration"))
                     execution.match("fabric.b1201.datapack-weather-duration", fnFile, 1).accept()
-                    if (write) fnFile.writeText(after)
+                    pendingWrites[fnFile.toAbsolutePath().normalize()] = after
                 }
             }
         }
 
-        return execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        val passResult = execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        if (passResult.refusals.isNotEmpty() || passResult.errorCount > 0) {
+            sdk.hasPriorRefusal = true
+            sdk.clearStagedWrites()
+        } else if (!sdk.hasPriorRefusal) {
+            for ((path, content) in pendingWrites) sdk.stageWrite(path, content)
+        }
+        return passResult
     }
 
     private fun isPropertyReferenced(key: String, scriptText: String): Boolean {
@@ -654,9 +697,9 @@ internal class Fabric1201To1192GradleBuildPass(
 
     private fun backportLootAnyOf(
         jsonFile: Path,
-        write: Boolean,
         changes: MutableList<Change>,
         execution: RuleExecution,
+        pendingWrites: MutableMap<Path, String>,
     ) {
         val parsed = runCatching { Json.parseToJsonElement(jsonFile.readText()) }.getOrNull() ?: return
         var hit = false
@@ -682,7 +725,7 @@ internal class Fabric1201To1192GradleBuildPass(
             val rendered = prettyJson.encodeToString(JsonElement.serializer(), updated) + "\n"
             changes.add(Change(jsonFile, 1, "Backport loot condition minecraft:any_of -> minecraft:alternative for 1.19.2", "minecraft:any_of", "minecraft:alternative", Confidence.HIGH, "fabric.b1201.datapack-loot-alternative"))
             execution.match("fabric.b1201.datapack-loot-alternative", jsonFile, 1).accept()
-            if (write) jsonFile.writeText(rendered)
+            pendingWrites[jsonFile.toAbsolutePath().normalize()] = rendered
         }
     }
 }

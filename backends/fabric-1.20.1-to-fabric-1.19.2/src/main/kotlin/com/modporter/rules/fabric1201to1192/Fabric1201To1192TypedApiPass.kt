@@ -15,6 +15,7 @@ import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
+import com.github.javaparser.ast.expr.NullLiteralExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
@@ -33,7 +34,6 @@ import com.modporter.core.pipeline.RuleExecution
 import com.modporter.routes.MigrationContext
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
-import kotlin.io.path.writeText
 
 /**
  * Type-safe JavaParser AST + SDK-backed backport pass for Yarn Fabric 1.20.1 -> Fabric 1.19.2.
@@ -225,20 +225,21 @@ internal class Fabric1201To1192TypedApiPass(
             context.target.platform == "fabric@1.19.2" &&
             isApplicable(projectDir)
 
-    override fun analyze(projectDir: Path): PassResult = execute(projectDir, write = false)
-    override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
+    override fun analyze(projectDir: Path): PassResult = execute(projectDir)
+    override fun apply(projectDir: Path): PassResult = execute(projectDir)
 
     private fun isAlwaysUnsupported(fqn: String): Boolean {
         val clean = fqn.replace('$', '.')
         return clean in ALWAYS_UNSUPPORTED_1201_TYPES || ALWAYS_UNSUPPORTED_1201_PREFIXES.any { clean.startsWith(it) }
     }
 
-    private fun execute(projectDir: Path, write: Boolean): PassResult {
+    private fun execute(projectDir: Path): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val info = Fabric1201To1192ProjectLayout.inspect(root)
         val changes = mutableListOf<Change>()
         val execution = RuleExecution()
         val refusedFiles = mutableSetOf<Path>()
+        val pendingWrites = linkedMapOf<Path, String>()
 
         val parserCfg = ParserConfiguration()
             .setCharacterEncoding(UTF_8)
@@ -298,6 +299,7 @@ internal class Fabric1201To1192TypedApiPass(
             add("net.minecraft.loot.LootManager")
             add("net.minecraft.loot.context.LootContext")
             add("net.minecraft.loot.context.LootContext.Builder")
+            add("net.minecraft.loot.context.LootContextType")
             add("net.minecraft.util.Identifier")
             add("net.fabricmc.fabric.api.event.Event")
             addAll(table.targetClasses)
@@ -421,12 +423,16 @@ internal class Fabric1201To1192TypedApiPass(
                 } else if (mc.nameAsString == "build" && mc.arguments.size == 1 && mc.scope.isPresent) {
                     val recvFqn = r.resolveExprType(mc.scope.get())?.replace('$', '.')
                     if (recvFqn == "net.minecraft.loot.context.LootContext.Builder") {
-                        val argType = r.resolveExprType(mc.getArgument(0))?.replace('$', '.')
-                        if (argType == "net.minecraft.util.Identifier") {
+                        val arg = mc.getArgument(0)
+                        val argType = r.resolveExprType(arg)?.replace('$', '.')
+                        val isValid1192Type = arg !is NullLiteralExpr &&
+                            argType != null &&
+                            r.isSubtypeOrEqual(argType, setOf("net.minecraft.loot.context.LootContextType"))
+                        if (!isValid1192Type) {
                             refuse(
                                 "fabric.b1201.refuse-unsupported-1201-feature",
                                 mc.begin.map { it.line }.orElse(1),
-                                "[NON_LOSSLESS_FEATURE] LootContext.Builder.build(Identifier) is 1.20.1-only; Fabric 1.19.2 requires LootContext.Builder.build(LootContextType).",
+                                "[NON_LOSSLESS_FEATURE] LootContext.Builder.build(${argType ?: "null/unknown"}) is incompatible with Fabric 1.19.2, which requires a non-null LootContextType.",
                             )
                         }
                     }
@@ -927,12 +933,19 @@ internal class Fabric1201To1192TypedApiPass(
                     changes.add(Change(file, 1, "Backport Fabric 1.20.1 -> 1.19.2 rule $ruleId", file.fileName.toString(), ruleId, Confidence.HIGH, ruleId))
                     execution.match(ruleId, file, 1).accept()
                 }
-                if (write && file !in refusedFiles) {
-                    file.writeText(cu.toString())
+                if (file !in refusedFiles) {
+                    pendingWrites[file.toAbsolutePath().normalize()] = cu.toString()
                 }
             }
         }
-        return execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        val passResult = execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        if (passResult.refusals.isNotEmpty() || passResult.errorCount > 0) {
+            sdk.hasPriorRefusal = true
+            sdk.clearStagedWrites()
+        } else if (!sdk.hasPriorRefusal) {
+            for ((path, content) in pendingWrites) sdk.stageWrite(path, content)
+        }
+        return passResult
     }
 
     private fun extractZeroArgLambdaExpr(lambda: LambdaExpr): Expression? {

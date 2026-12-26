@@ -16,6 +16,8 @@ import java.nio.file.Path
 import java.util.jar.JarFile
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
 
 /**
  * Shared paired SDK context for a Yarn Fabric 1.20.1 -> Yarn Fabric 1.19.2 backport run.
@@ -31,6 +33,34 @@ internal class Fabric1201To1192SdkContext(
 
     internal val enforceSdkDependencies: Boolean
         get() = sdkPair != null || targetModsOverride != null
+
+    internal val stagedWrites: MutableMap<Path, String> = linkedMapOf()
+    internal var hasPriorRefusal: Boolean = false
+
+    internal fun stageWrite(path: Path, content: String) {
+        stagedWrites[path.toAbsolutePath().normalize()] = content
+    }
+
+    internal fun readEffectiveText(path: Path): String {
+        val norm = path.toAbsolutePath().normalize()
+        return stagedWrites[norm] ?: path.readText()
+    }
+
+    internal fun clearStagedWrites() {
+        stagedWrites.clear()
+    }
+
+    internal fun flushStagedWritesIfClean() {
+        if (hasPriorRefusal) {
+            stagedWrites.clear()
+            return
+        }
+        for ((path, content) in stagedWrites) {
+            path.parent?.let { Files.createDirectories(it) }
+            path.writeText(content)
+        }
+        stagedWrites.clear()
+    }
 
     val classRenames: Map<String, String> by lazy { loadInjectiveClassRenames() }
 
