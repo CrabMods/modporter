@@ -331,11 +331,24 @@ internal class Neo2612To1211ResourcesPass(
                 }
             }
             if (!hasPackFormat && hasMinMax) {
-                val minArr = pack["min_format"]
-                if (minArr is JsonArray && minArr.size >= 1 && (minArr[0] as? JsonPrimitive)?.content?.toIntOrNull() == srcRes) {
-                    put("pack_format", JsonPrimitive(dstRes))
+                val srcData = context.source.dataPackFormat ?: 101
+                val dstData = context.target.dataPackFormat ?: 48
+                fun extractMajor(el: JsonElement?): Int? = when (el) {
+                    is JsonArray -> (el.firstOrNull() as? JsonPrimitive)?.content?.toIntOrNull()
+                    is JsonPrimitive -> el.content.substringBefore('.').toIntOrNull()
+                    else -> null
+                }
+                val minMajor = extractMajor(pack["min_format"])
+                val maxMajor = pack["max_format"]?.let(::extractMajor)
+                val targetFmt = when {
+                    minMajor == srcRes && (maxMajor == null || maxMajor == srcRes) -> dstRes
+                    minMajor == srcData && (maxMajor == null || maxMajor == srcData) -> dstData
+                    else -> null
+                }
+                if (targetFmt != null) {
+                    put("pack_format", JsonPrimitive(targetFmt))
                 } else {
-                    throw IllegalArgumentException("Unsupported pack min_format/max_format envelope: $minArr")
+                    throw IllegalArgumentException("Unsupported pack min_format/max_format envelope: ${pack["min_format"]}")
                 }
             }
         }

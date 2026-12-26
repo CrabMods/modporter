@@ -40,7 +40,10 @@ final class NeoBackportClientPayload {
     }
 
     static boolean candidate(CompilationUnit unit) {
-        return unit.findAll(MethodCallExpr.class).stream().anyMatch(c -> on(c, SOURCE, SEND));
+        boolean imported = unit.getImports().stream().anyMatch(i ->
+            !i.isStatic() && !i.isAsterisk() && i.getNameAsString().equals(SOURCE));
+        return unit.findAll(MethodCallExpr.class).stream().anyMatch(c ->
+            on(c, SOURCE, SEND) || (imported && on(c, "ClientPacketDistributor", SEND)));
     }
 
     private final Graph graph;
@@ -60,13 +63,50 @@ final class NeoBackportClientPayload {
     List<Edit> edits(Path file, String text, List<Integer> starts, boolean resolved) {
         CompilationUnit unit = sources.get(file);
         require(unit != null && unit.getTokenRange().orElseThrow().toString().equals(text), "primary source changed");
-        var calls = unit.findAll(MethodCallExpr.class).stream().filter(c -> on(c, SOURCE, SEND)).toList();
+        var directImport = unit.getImports().stream()
+            .filter(i -> !i.isStatic() && !i.isAsterisk() && i.getNameAsString().equals(SOURCE))
+            .findFirst().orElse(null);
+        boolean hasTargetImport = unit.getImports().stream()
+            .anyMatch(i -> !i.isStatic() && !i.isAsterisk() && i.getNameAsString().equals(TARGET));
+        var calls = unit.findAll(MethodCallExpr.class).stream()
+            .filter(c -> on(c, SOURCE, SEND) || (directImport != null && on(c, "ClientPacketDistributor", SEND)))
+            .toList();
         if (resolved) {
             boolean collision = unit.getImports().stream().anyMatch(i ->
                 !i.isStatic() && !i.isAsterisk() && i.getName().getIdentifier().equals("PacketDistributor") &&
                 !i.getNameAsString().equals(TARGET));
+            boolean shadowed = unit.findAll(TypeDeclaration.class).stream()
+                    .anyMatch(t -> Set.of("ClientPacketDistributor", "PacketDistributor").contains(t.getNameAsString())) ||
+                unit.findAll(VariableDeclarator.class).stream()
+                    .anyMatch(v -> Set.of("ClientPacketDistributor", "PacketDistributor").contains(v.getNameAsString())) ||
+                unit.findAll(Parameter.class).stream()
+                    .anyMatch(p -> Set.of("ClientPacketDistributor", "PacketDistributor").contains(p.getNameAsString()));
+            long simpleCount = unit.findAll(SimpleName.class).stream()
+                .filter(n -> n.asString().equals("ClientPacketDistributor")).count();
+            long expectedSimpleCount = calls.size();
             var resolvedEdits = new ArrayList<Edit>();
-            boolean ok = !collision && !calls.isEmpty();
+            boolean ok = !collision && !shadowed && !calls.isEmpty() && simpleCount == expectedSimpleCount;
+            if (ok && directImport != null) {
+                if (hasTargetImport) {
+                    var begin = directImport.getBegin().orElseThrow();
+                    var end = directImport.getEnd().orElseThrow();
+                    int start = starts.get(begin.line - 1) + begin.column - 1;
+                    int finish = starts.get(end.line - 1) + end.column;
+                    if (finish < text.length() && text.charAt(finish) == '\r') finish++;
+                    if (finish < text.length() && text.charAt(finish) == '\n') finish++;
+                    resolvedEdits.add(new Edit(start, text.substring(start, finish), ""));
+                } else {
+                    var nameNode = directImport.getName();
+                    var begin = nameNode.getBegin().orElseThrow();
+                    var end = nameNode.getEnd().orElseThrow();
+                    int start = starts.get(begin.line - 1) + begin.column - 1;
+                    if (starts.get(end.line - 1) + end.column == start + SOURCE.length() && text.startsWith(SOURCE, start)) {
+                        resolvedEdits.add(new Edit(start, SOURCE, TARGET));
+                    } else {
+                        ok = false;
+                    }
+                }
+            }
             for (var call : calls) {
                 if (!ok) break;
                 try {
@@ -85,12 +125,14 @@ final class NeoBackportClientPayload {
                     }
                     if (!ok) break;
                     var scope = call.getScope().orElseThrow();
+                    var scopeStr = scope.toString();
+                    var replacement = SOURCE.equals(scopeStr) ? TARGET : "PacketDistributor";
                     var begin = scope.getBegin().orElseThrow();
                     var end = scope.getEnd().orElseThrow();
                     int start = starts.get(begin.line-1) + begin.column-1;
-                    require(starts.get(end.line-1) + end.column == start + SOURCE.length() && text.startsWith(SOURCE, start),
+                    require(starts.get(end.line-1) + end.column == start + scopeStr.length() && text.startsWith(scopeStr, start),
                         "owner trivia or token drift");
-                    resolvedEdits.add(new Edit(start, SOURCE, TARGET));
+                    resolvedEdits.add(new Edit(start, scopeStr, replacement));
                 } catch (RuntimeException ex) {
                     ok = false;
                     break;

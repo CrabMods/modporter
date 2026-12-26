@@ -24,8 +24,9 @@ internal class Neo2612To1211BuildPass(
     override val order = 1
     override val migratesBuildRoot = true
 
-    private val plugin = Regex("""(?m)^[ \t]*id[ \t]*\(?(?:[ \t]*)(['"])net\.neoforged\.moddev\1[ \t]*\)?[ \t]+version[ \t]+(['"])(2\.0\.14[1-8])\2""")
-    private val pluginKotlin = Regex("""(?m)^[ \t]*id[ \t]*\([ \t]*"net\.neoforged\.moddev"[ \t]*\)[ \t]+version[ \t]+\(?[ \t]*"(2\.0\.14[1-8])"[ \t]*\)?""")
+    private val plugin = Regex("""(?m)^[ \t]*id[ \t]*\(?(?:[ \t]*)(['"])net\.neoforged\.moddev(?:\.repositories)?\1[ \t]*\)?[ \t]+version[ \t]+(['"])(2\.0\.1(?:[23]\d|4\d|5\d))\2""")
+    private val pluginKotlin = Regex("""(?m)^[ \t]*id[ \t]*\([ \t]*"net\.neoforged\.moddev(?:\.repositories)?"[ \t]*\)[ \t]+version[ \t]+\(?[ \t]*"(2\.0\.1(?:[23]\d|4\d|5\d))"[ \t]*\)?""")
+    private val unversionedModdev = Regex("""(?m)^[ \t]*id[ \t]*\(?(?:[ \t]*)(['"])net\.neoforged\.moddev\1[ \t]*\)?[ \t]*(?://.*)?$""")
     private val java25 = Regex("""(?m)^[ \t]*(?:java\.toolchain\.languageVersion|toolchain\.languageVersion)[ \t]*=[ \t]*JavaLanguageVersion\.of\([ \t]*25[ \t]*\)""")
     private val javaRelease25 = Regex("""(?m)^[ \t]*(?:options\.release(?:\.set)?|release\.set)\(?[ \t]*25[ \t]*\)?""")
     private val datagen = Regex("""(?m)^[ \t]*data[ \t]*\{[ \t]*\r?\n[ \t]*clientData\([ \t]*\)""")
@@ -84,13 +85,22 @@ internal class Neo2612To1211BuildPass(
                     }
                     // Update optional range pins only when exact canonical literals match.
                     var next = withNeo
-                    val mcRange = Regex("""(?m)^([ \t]*minecraft_version_range[ \t]*=[ \t]*)\[26\.1\.2(?:,26\.2\)|\]|\))(?:[ \t]*)(?=\r?$)""")
+                    val mcRange = Regex("""(?m)^([ \t]*minecraft_version_range[ \t]*=[ \t]*)\[26\.1\.2(?:,26\.2\)|,?\)|\]|\))(?:[ \t]*)(?=\r?$)""")
                     if (mcRange.containsMatchIn(next)) {
                         next = mcRange.replace(next) { "${it.groupValues[1]}[1.21.1,1.22)" }
+                    } else {
+                        val mcBareRange = Regex("""(?m)^([ \t]*minecraft_version_range[ \t]*=[ \t]*)26\.1\.2([ \t]*)(?=\r?$)""")
+                        if (mcBareRange.containsMatchIn(next)) {
+                            next = mcBareRange.replace(next) { "${it.groupValues[1]}1.21.1${it.groupValues[2]}" }
+                        }
                     }
-                    val neoRange = Regex("""(?m)^([ \t]*neo_version_range[ \t]*=[ \t]*)\[26\.1\.2(?:\.\d+)?,\)([ \t]*)(?=\r?$)""")
+                    val neoRange = Regex("""(?m)^([ \t]*(?:neo_version_range|neoforge_version_range)[ \t]*=[ \t]*)\[26\.1(?:\.\d+(?:\.\d+)?)?(?:-[A-Za-z0-9._-]+)?,\)([ \t]*)(?=\r?$)""")
                     if (neoRange.containsMatchIn(next)) {
                         next = neoRange.replace(next) { "${it.groupValues[1]}[21.1,)${it.groupValues[2]}" }
+                    }
+                    val loaderRange = Regex("""(?m)^([ \t]*loader_version_range[ \t]*=[ \t]*)\[(?:2|4),\)([ \t]*)(?=\r?$)""")
+                    if (loaderRange.containsMatchIn(next)) {
+                        next = loaderRange.replace(next) { "${it.groupValues[1]}[1,)${it.groupValues[2]}" }
                     }
                     next
                 }
@@ -124,6 +134,8 @@ internal class Neo2612To1211BuildPass(
             }
 
             var pluginPins = 0
+            var settingsRepoPluginPins = 0
+            var unversionedBuildModdev = false
             val jspecifyPlan = NeoBackportJSpecify.detect(project)
             if (hasBuild) {
                 Files.walk(project).use { paths ->
@@ -140,13 +152,25 @@ internal class Neo2612To1211BuildPass(
                                 offset >= 0 && offset < syntax.length && !syntax[offset].isWhitespace()
                             }.toList()
 
+                            val isSettings = script.fileName.toString().startsWith("settings.gradle")
+                            if (!isSettings && unversionedModdev.syntaxMatches().isNotEmpty()) {
+                                unversionedBuildModdev = true
+                            }
                             val pluginMatches = (plugin.syntaxMatches() + pluginKotlin.syntaxMatches()).distinctBy { it.range }
-                            pluginPins += pluginMatches.size
+                            if (isSettings) {
+                                settingsRepoPluginPins += pluginMatches.count { "net.neoforged.moddev.repositories" in it.value }
+                                pluginPins += pluginMatches.count { "net.neoforged.moddev.repositories" !in it.value }
+                            } else {
+                                pluginPins += pluginMatches.size
+                            }
                             val replacements = buildList<Pair<IntRange, Pair<String, String>>> {
                                 pluginMatches.forEach { m ->
                                     val foundVer = m.groups.lastOrNull { it != null }?.value
-                                        ?: Regex("""2\.0\.14[1-8]""").find(m.value)!!.value
-                                    add(m.range to (foundVer to "2.0.140"))
+                                        ?: Regex("""2\.0\.1(?:[23]\d|4\d|5\d)""").find(m.value)!!.value
+                                    val patch = foundVer.substringAfterLast('.').toIntOrNull() ?: 0
+                                    if (patch > 140) {
+                                        add(m.range to (foundVer to "2.0.140"))
+                                    }
                                 }
                                 java25.syntaxMatches().forEach { add(it.range to ("25" to "21")) }
                                 javaRelease25.syntaxMatches().forEach { add(it.range to ("25" to "21")) }
@@ -170,10 +194,11 @@ internal class Neo2612To1211BuildPass(
                         }
                     }
                 }
-                if (pluginPins == 0) {
-                    errors += "Expected one exact ModDevGradle 2.0.141-2.0.148 plugin declaration; found 0"
-                } else if (pluginPins > 1) {
-                    errors += "Expected one exact ModDevGradle 2.0.141-2.0.148 plugin declaration; found $pluginPins"
+                val effectivePins = pluginPins + if (settingsRepoPluginPins == 1 && unversionedBuildModdev) 1 else 0
+                if (effectivePins == 0) {
+                    errors += "Expected one exact ModDevGradle 2.0.120-2.0.159 plugin declaration; found 0"
+                } else if (effectivePins > 1) {
+                    errors += "Expected one exact ModDevGradle 2.0.120-2.0.159 plugin declaration; found $effectivePins"
                 }
             }
             if (jspecifyPlan.pendingReason != null) {

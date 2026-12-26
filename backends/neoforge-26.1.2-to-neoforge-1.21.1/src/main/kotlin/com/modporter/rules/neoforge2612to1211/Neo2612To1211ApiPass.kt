@@ -77,14 +77,37 @@ internal class Neo2612To1211ApiPass(
     )
     private data class Projection(val file: Path, val before: String, val after: String, val description: String, val ruleId: String)
 
-    private val targetOwners: Set<String> by lazy { loadTargetOwners() }
-    private val targetOwnerDots: Set<String> by lazy { targetOwners.map { it.replace('$', '.') }.toSet() }
+    private data class TargetIndex(
+        val owners: Set<String>,
+        val ownerDots: Set<String>,
+        val fieldsByOwnerDot: Map<String, Set<String>>,
+        val supertypesByOwnerDot: Map<String, List<String>>
+    ) {
+        fun hasField(ownerDot: String, fieldName: String): Boolean {
+            val visited = HashSet<String>()
+            val queue = ArrayDeque<String>()
+            queue.add(ownerDot)
+            while (queue.isNotEmpty()) {
+                val cur = queue.removeFirst()
+                if (!visited.add(cur)) continue
+                if (fieldsByOwnerDot[cur]?.contains(fieldName) == true) return true
+                supertypesByOwnerDot[cur]?.forEach { queue.addLast(it) }
+            }
+            return false
+        }
+    }
+
+    private val targetIndex: TargetIndex by lazy { loadTargetIndex() }
+    private val targetOwners: Set<String> get() = targetIndex.owners
+    private val targetOwnerDots: Set<String> get() = targetIndex.ownerDots
     private val reverseTable: ReverseTable by lazy { loadReverseTable() }
 
-    private fun loadTargetOwners(): Set<String> {
+    private fun loadTargetIndex(): TargetIndex {
         val stream = javaClass.getResourceAsStream(targetMembersResource)
             ?: error("Missing target member index resource: $targetMembersResource")
         val owners = HashSet<String>(12000)
+        val fields = HashMap<String, MutableSet<String>>(8000)
+        val supertypes = HashMap<String, MutableList<String>>(8000)
         val descTypeRe = Regex("""L(net/(?:minecraft|neoforged/neoforge)/[^;]+);""")
         GZIPInputStream(stream).use { gz ->
             BufferedReader(InputStreamReader(gz, Charsets.UTF_8)).useLines { lines ->
@@ -92,11 +115,19 @@ internal class Neo2612To1211ApiPass(
                     if (line.isEmpty() || line[0] == '#') continue
                     val tab1 = line.indexOf('\t')
                     if (tab1 < 0) continue
+                    val kind = line.substring(0, tab1)
                     val tab2 = line.indexOf('\t', tab1 + 1)
                     if (tab2 < 0) continue
-                    owners.add(line.substring(tab1 + 1, tab2))
+                    val owner = line.substring(tab1 + 1, tab2)
+                    val ownerDot = owner.replace('$', '.')
+                    owners.add(owner)
                     val tab3 = line.indexOf('\t', tab2 + 1)
                     if (tab3 >= 0) {
+                        val memberOrSuper = line.substring(tab2 + 1, tab3)
+                        when (kind) {
+                            "F" -> fields.getOrPut(ownerDot) { HashSet() }.add(memberOrSuper)
+                            "S" -> supertypes.getOrPut(ownerDot) { ArrayList() }.add(memberOrSuper.replace('$', '.'))
+                        }
                         val desc = line.substring(tab3 + 1)
                         for (m in descTypeRe.findAll(desc)) {
                             owners.add(m.groupValues[1].replace('/', '.'))
@@ -105,7 +136,7 @@ internal class Neo2612To1211ApiPass(
                 }
             }
         }
-        return owners
+        return TargetIndex(owners, owners.map { it.replace('$', '.') }.toSet(), fields, supertypes)
     }
 
     private fun loadReverseTable(): ReverseTable {
@@ -407,17 +438,17 @@ internal class Neo2612To1211ApiPass(
                         .filter { (it.startsWith("net.minecraft.") || it.startsWith("net.neoforged.neoforge.")) && it !in targetOwnerDots }
                         .distinct()
                         .sorted()
+                    val missingFields = collectMissingTargetFieldErrors(project, file, before, unit, afterUnit, lineStarts, allEdits)
                     val isCertifiedShimFile = shimPlan.certifiedByFqn.values.any { it.file == file && !it.isMixin }
+                    val fileApiErrors = missingImports.map { fq ->
+                        "${project.relativize(file)}: Unsupported 26.1.2 API with no verified 1.21.1 backport rule: $fq"
+                    } + missingFields
                     if (isCertifiedShimFile) {
-                        if (missingImports.isNotEmpty()) {
-                            pendingShimImportErrors[file] = missingImports.map { fq ->
-                                "${project.relativize(file)}: Unsupported 26.1.2 API with no verified 1.21.1 backport rule: $fq"
-                            }
+                        if (fileApiErrors.isNotEmpty()) {
+                            pendingShimImportErrors[file] = fileApiErrors
                         }
                     } else {
-                        for (fq in missingImports) {
-                            errors += "${project.relativize(file)}: Unsupported 26.1.2 API with no verified 1.21.1 backport rule: $fq"
-                        }
+                        errors += fileApiErrors
                     }
                 }
 
@@ -757,6 +788,69 @@ internal class Neo2612To1211ApiPass(
         return edits.distinctBy { Triple(it.offset(), it.before(), it.after()) }
     }
 
+    private fun collectMissingTargetFieldErrors(
+        project: Path,
+        file: Path,
+        before: String,
+        beforeUnit: CompilationUnit,
+        afterUnit: CompilationUnit,
+        lineStarts: List<Int>,
+        allEdits: List<NeoBackportItemPredicateOwner.Edit>
+    ): List<String> {
+        val found = linkedSetOf<String>()
+        val editRanges = allEdits.map { it.offset() until (it.offset() + it.before().length) }
+        fun overlapsEdit(start: Int, end: Int): Boolean =
+            editRanges.any { r -> start < r.last + 1 && r.first < end }
+
+        // 1. Live symbol-resolved check across ALL net.minecraft.* / net.neoforged.neoforge.* fields.
+        if (symbols.resolved) {
+            for (fa in beforeUnit.findAll(FieldAccessExpr::class.java)) {
+                val name = fa.nameAsString
+                if (name == "length" || name == "class") continue
+                val pos = fa.name.begin.orElse(null) ?: continue
+                val start = lineStarts.getOrNull(pos.line - 1)?.plus(pos.column - 1) ?: continue
+                if (overlapsEdit(start, start + name.length)) continue
+                val resolvedField = runCatching { fa.resolve().asField() }.getOrNull() ?: continue
+                val rawOwner = runCatching { resolvedField.declaringType().qualifiedName }.getOrNull() ?: continue
+                if (!rawOwner.startsWith("net.minecraft.") && !rawOwner.startsWith("net.neoforged.neoforge.")) continue
+                val targetOwner = when {
+                    rawOwner == oldIdentifier -> newResourceLocation
+                    rawOwner in reverseTable.types -> reverseTable.types.getValue(rawOwner)
+                    else -> rawOwner
+                }
+                if (targetOwner !in targetIndex.fieldsByOwnerDot && targetOwner !in targetIndex.supertypesByOwnerDot) continue
+                if (!targetIndex.hasField(targetOwner, name)) {
+                    found += "${project.relativize(file)}: Unsupported 26.1.2 field with no verified 1.21.1 counterpart: $targetOwner#$name"
+                }
+            }
+        }
+
+        // 2. AST check for explicitly imported static constant registries (tags/items/blocks/components/sounds/effects)
+        //    so unit tests and offline parses also refuse 26.1.2-only constants like ItemTags.SPEARS.
+        val importedHolders = afterUnit.imports
+            .filter { !it.isStatic && !it.isAsterisk && it.nameAsString in VERIFIED_CONSTANT_HOLDERS }
+            .associateBy { it.name.identifier }
+        if (importedHolders.isNotEmpty()) {
+            val shadowed = afterUnit.findAll(VariableDeclarator::class.java).map { it.nameAsString }.toSet() +
+                afterUnit.findAll(Parameter::class.java).map { it.nameAsString }.toSet() +
+                afterUnit.findAll(TypeDeclaration::class.java).map { it.nameAsString }.toSet()
+            for (fa in afterUnit.findAll(FieldAccessExpr::class.java)) {
+                val fieldName = fa.nameAsString
+                if (!CONSTANT_FIELD_RE.matches(fieldName)) continue
+                val scopeStr = fa.scope.toString()
+                val holderFqn = when {
+                    scopeStr in VERIFIED_CONSTANT_HOLDERS -> scopeStr
+                    scopeStr in importedHolders && scopeStr !in shadowed -> importedHolders.getValue(scopeStr).nameAsString
+                    else -> continue
+                }
+                if (holderFqn in targetIndex.fieldsByOwnerDot && !targetIndex.hasField(holderFqn, fieldName)) {
+                    found += "${project.relativize(file)}: Unsupported 26.1.2 field with no verified 1.21.1 counterpart: $holderFqn#$fieldName"
+                }
+            }
+        }
+        return found.toList()
+    }
+
     private fun collectVerifiedReverseFieldEdits(
         before: String,
         unit: CompilationUnit,
@@ -938,6 +1032,20 @@ internal class Neo2612To1211ApiPass(
     }
 
     companion object {
+        private val CONSTANT_FIELD_RE = Regex("""[A-Z][A-Z0-9_]+""")
+        private val VERIFIED_CONSTANT_HOLDERS = setOf(
+            "net.minecraft.tags.ItemTags",
+            "net.minecraft.tags.BlockTags",
+            "net.minecraft.tags.EntityTypeTags",
+            "net.minecraft.tags.FluidTags",
+            "net.minecraft.tags.BiomeTags",
+            "net.minecraft.tags.DamageTypeTags",
+            "net.minecraft.world.item.Items",
+            "net.minecraft.world.level.block.Blocks",
+            "net.minecraft.core.component.DataComponents",
+            "net.minecraft.sounds.SoundEvents",
+            "net.minecraft.world.effect.MobEffects"
+        )
         // Types owned by dedicated semantic contracts or lifecycle handlers.
         private val DEDICATED_TYPE_RULES = setOf(
             "net.minecraft.resources.Identifier",

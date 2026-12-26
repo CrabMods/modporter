@@ -1845,4 +1845,311 @@ class Neo2612To1211RulesTest {
             Neo2612SourceClasspath.mergeJavaToolOptions("-Duser.home=cold-home -Duser.language=en -Duser.country=US")
         )
     }
+
+    @Test
+    fun `build pass supports settings moddev repositories plugin and range pins while rejecting orphan repositories plugin`() {
+        val (okProj, okRes) = runPipeline(
+            mapOf(
+                "gradle.properties" to """
+                    minecraft_version=26.1.2
+                    minecraft_version_range=26.1.2
+                    neoforge_version=26.1.2.78
+                    neoforge_version_range=[26.1.1.0-alpha,)
+                    loader_version_range=[2,)
+                """.trimIndent() + "\n",
+                "settings.gradle" to """
+                    plugins {
+                        id 'net.neoforged.moddev.repositories' version '2.0.134'
+                    }
+                """.trimIndent(),
+                "build.gradle" to """
+                    plugins {
+                        id 'net.neoforged.moddev'
+                    }
+                    java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, okRes.totalErrors, okRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        val props = okProj.resolve("gradle.properties").readText()
+        assertTrue("minecraft_version=1.21.1" in props, props)
+        assertTrue("minecraft_version_range=1.21.1" in props, props)
+        assertTrue("neoforge_version_range=[21.1,)" in props, props)
+        assertTrue("loader_version_range=[1,)" in props, props)
+        assertTrue("2.0.134" in okProj.resolve("settings.gradle").readText())
+        assertTrue("JavaLanguageVersion.of(21)" in okProj.resolve("build.gradle").readText())
+
+        // Higher version 2.0.146 in settings.gradle downgrades cleanly to 2.0.140
+        val (downProj, downRes) = runPipeline(
+            mapOf(
+                "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\n",
+                "settings.gradle" to "plugins {\n    id 'net.neoforged.moddev.repositories' version '2.0.146'\n}\n",
+                "build.gradle" to "plugins {\n    id 'net.neoforged.moddev'\n}\n"
+            )
+        )
+        assertEquals(0, downRes.totalErrors, downRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        assertTrue("2.0.140" in downProj.resolve("settings.gradle").readText())
+
+        // Negative: settings repositories plugin without build.gradle net.neoforged.moddev must fail closed
+        val (_, badRes) = runPipeline(
+            mapOf(
+                "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\n",
+                "settings.gradle" to "plugins {\n    id 'net.neoforged.moddev.repositories' version '2.0.134'\n}\n",
+                "build.gradle" to "plugins {\n    id 'java'\n}\n"
+            )
+        )
+        assertTrue(badRes.totalErrors > 0, "Orphan settings moddev.repositories plugin must be refused")
+    }
+
+    @Test
+    fun `metadata pass handles quoted and spaced dependency interpolations trailing comments and interpolated mixin paths`() {
+        val (okProj, okRes) = runPipeline(
+            mapOf(
+                "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\nmod_id=coolmod\n",
+                "src/main/resources/coolmod.mixins.json" to """{"required":true,"package":"com.ex","mixins":[]}""",
+                "src/main/templates/META-INF/neoforge.mods.toml" to """
+                    license = "MIT"
+                    [[mods]]
+                    modId = "${'$'}{mod_id}" #mandatory
+                    version = "1.0.0" #mandatory
+                    displayName = "Cool Mod"
+                    [[mixins]]
+                    config = "${'$'}{mod_id}.mixins.json" #optional
+                    [[dependencies."${'$'}{mod_id}"]]
+                    modId = "neoforge" #mandatory
+                    type = "required"
+                    versionRange = "[26.1.1.0-alpha,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                    [[dependencies.${'$'}{ mod_id }]]
+                    modId = "minecraft" #mandatory
+                    type = "required"
+                    versionRange = "[26.1.2,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, okRes.totalErrors, okRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        val toml = okProj.resolve("src/main/templates/META-INF/neoforge.mods.toml").readText()
+        assertTrue("versionRange = \"[21.1,)\"" in toml, toml)
+        assertTrue("versionRange = \"[1.21.1,1.22)\"" in toml, toml)
+
+        // Negative: unresolved interpolation in mixin path refuses cleanly
+        val (_, badMixin) = runPipeline(
+            mapOf(
+                "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\nmod_id=coolmod\n",
+                "src/main/resources/META-INF/neoforge.mods.toml" to """
+                    license = "MIT"
+                    [[mods]]
+                    modId = "coolmod"
+                    version = "1.0.0"
+                    displayName = "Cool Mod"
+                    [[mixins]]
+                    config = "${'$'}{unknown_prop}.mixins.json"
+                    [[dependencies.coolmod]]
+                    modId = "neoforge"
+                    type = "required"
+                    versionRange = "[26.1.2,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                    [[dependencies.coolmod]]
+                    modId = "minecraft"
+                    type = "required"
+                    versionRange = "[26.1.2]"
+                    ordering = "NONE"
+                    side = "BOTH"
+                """.trimIndent()
+            )
+        )
+        assertTrue(badMixin.totalErrors > 0, "Unresolved mixin template interpolation must be refused")
+    }
+
+    @Test
+    fun `resources pass handles scalar pack format numbers and refuses mismatched format envelopes`() {
+        val (okResProj, okRes) = runPipeline(
+            mapOf("src/main/resources/pack.mcmeta" to """{"pack":{"description":"x","min_format":101.1,"max_format":101.1}}""")
+        )
+        assertEquals(0, okRes.totalErrors, okRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        assertTrue("\"pack_format\": 48" in okResProj.resolve("src/main/resources/pack.mcmeta").readText())
+
+        val (_, badPack) = runPipeline(
+            mapOf("src/main/resources/pack.mcmeta" to """{"pack":{"description":"x","min_format":84,"max_format":99}}""")
+        )
+        assertTrue(badPack.totalErrors > 0, "Mismatched pack format range must be refused")
+    }
+
+    @Test
+    fun `api pass refuses 26_1_2 only ItemTags SPEARS while allowing 1_21_1 ItemTags SWORDS and foreign ItemTags`() {
+        val (_, okRes) = runPipeline(
+            mapOf(
+                "src/main/java/com/ex/ValidTags.java" to """
+                    package com.ex;
+                    import net.minecraft.tags.ItemTags;
+                    public class ValidTags {
+                        public Object ok() { return ItemTags.SWORDS; }
+                    }
+                """.trimIndent(),
+                "src/main/java/com/ex/ForeignTags.java" to """
+                    package com.ex;
+                    import org.other.ItemTags;
+                    public class ForeignTags {
+                        public Object ok() { return ItemTags.SPEARS; }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, okRes.totalErrors, okRes.passResults.flatMap { it.errors }.joinToString("\n"))
+
+        val (badProj, badRes) = runPipeline(
+            mapOf(
+                "src/main/java/com/ex/NewTag.java" to """
+                    package com.ex;
+                    import net.minecraft.tags.ItemTags;
+                    public class NewTag {
+                        public Object bad() { return ItemTags.SPEARS; }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertTrue(
+            badRes.passResults.flatMap { it.errors }.any { "net.minecraft.tags.ItemTags#SPEARS" in it },
+            "Expected explicit refusal for 26.1.2-only ItemTags.SPEARS; got: ${badRes.passResults.flatMap { it.errors }}"
+        )
+        assertTrue("ItemTags.SPEARS" in badProj.resolve("src/main/java/com/ex/NewTag.java").readText())
+    }
+
+    @Test
+    fun `sdk verified entity subpackage relocations rewrite Evoker and SpellcasterIllager while leaving foreign Evoker untouched`() {
+        val (project, result) = runPipeline(
+            mapOf(
+                "src/main/java/com/ex/IllagerGoal.java" to """
+                    package com.ex;
+                    import net.minecraft.world.entity.monster.illager.Evoker;
+                    import net.minecraft.world.entity.monster.illager.SpellcasterIllager;
+                    public class IllagerGoal {
+                        public boolean check(Object o) { return o instanceof Evoker || o instanceof SpellcasterIllager; }
+                    }
+                """.trimIndent(),
+                "src/main/java/com/ex/ForeignEvoker.java" to """
+                    package com.ex;
+                    import org.other.Evoker;
+                    public class ForeignEvoker {
+                        public boolean check(Object o) { return o instanceof Evoker; }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString("\n"))
+        val code = project.resolve("src/main/java/com/ex/IllagerGoal.java").readText()
+        assertTrue("import net.minecraft.world.entity.monster.Evoker;" in code, code)
+        assertTrue("import net.minecraft.world.entity.monster.SpellcasterIllager;" in code, code)
+        assertFalse("monster.illager." in code, code)
+        val foreign = project.resolve("src/main/java/com/ex/ForeignEvoker.java").readText()
+        assertTrue("import org.other.Evoker;" in foreign, foreign)
+    }
+
+    @Test
+    fun `authlib 6 GameProfile 3-arg and PropertyMap 1-arg constructors backport to 1_21_1 while leaving foreign classes untouched`() {
+        val (project, result) = runPipeline(
+            mapOf(
+                "src/main/java/com/ex/ProxyAuth.java" to """
+                    package com.ex;
+                    import com.google.common.collect.ImmutableMultimap;
+                    import com.mojang.authlib.GameProfile;
+                    import com.mojang.authlib.properties.Property;
+                    import com.mojang.authlib.properties.PropertyMap;
+                    import java.util.UUID;
+                    public class ProxyAuth {
+                        public GameProfile make(UUID id, String name, PropertyMap props) {
+                            return new GameProfile(id, name, props);
+                        }
+                        public PropertyMap wrap(ImmutableMultimap<String, Property> m) {
+                            return new PropertyMap(m);
+                        }
+                    }
+                """.trimIndent(),
+                "src/main/java/com/ex/ForeignAuth.java" to """
+                    package com.ex;
+                    import org.other.GameProfile;
+                    import org.other.PropertyMap;
+                    public class ForeignAuth {
+                        public Object make(Object a, Object b, Object c) { return new GameProfile(a, b, c); }
+                        public Object wrap(Object m) { return new PropertyMap(m); }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString("\n"))
+        val code = project.resolve("src/main/java/com/ex/ProxyAuth.java").readText()
+        assertTrue("__gp.getProperties().putAll(__pm)" in code, code)
+        assertTrue("new com.mojang.authlib.GameProfile(id, name)" in code, code)
+        assertTrue("__pm.putAll(__src)" in code, code)
+        val foreign = project.resolve("src/main/java/com/ex/ForeignAuth.java").readText()
+        assertTrue("new GameProfile(a, b, c)" in foreign, foreign)
+        assertTrue("new PropertyMap(m)" in foreign, foreign)
+        assertFalse("__gp.getProperties()" in foreign, foreign)
+    }
+
+    @Test
+    fun `access transformer rewrites relocated 26_1_2 entity types and Mth sin cos unwraps double cast`() {
+        val (project, result) = runPipeline(
+            mapOf(
+                "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\nmod_id=atmod\n",
+                "src/main/resources/META-INF/accesstransformer.cfg" to """
+                    # Keep comments intact
+                    public net.minecraft.world.entity.monster.illager.SpellcasterIllager${'$'}IllagerSpell
+                    public net.minecraft.world.entity.monster.illager.Evoker${'$'}EvokerAttackSpellGoal
+                    public net.minecraft.world.entity.monster.illager.SpellcasterIllager spellCastingTickCount
+                    public org.other.Evoker someField
+                """.trimIndent() + "\n",
+                "src/main/resources/META-INF/neoforge.mods.toml" to """
+                    license = "MIT"
+                    [[mods]]
+                    modId = "atmod"
+                    version = "1.0.0"
+                    displayName = "AT Mod"
+                    [[accessTransformers]]
+                    file = "META-INF/accesstransformer.cfg"
+                    [[dependencies.atmod]]
+                    modId = "neoforge"
+                    type = "required"
+                    versionRange = "[26.1.2,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                    [[dependencies.atmod]]
+                    modId = "minecraft"
+                    type = "required"
+                    versionRange = "[26.1.1,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                """.trimIndent(),
+                "src/main/java/com/ex/Trig.java" to """
+                    package com.ex;
+                    import net.minecraft.util.Mth;
+                    public class Trig {
+                        public float eval(float angle) { return Mth.cos((double) angle) + Mth.sin((double) angle); }
+                    }
+                """.trimIndent(),
+                "src/main/java/com/ex/ForeignTrig.java" to """
+                    package com.ex;
+                    import org.other.Mth;
+                    public class ForeignTrig {
+                        public float eval(float angle) { return Mth.cos((double) angle); }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString("\n"))
+        val at = project.resolve("src/main/resources/META-INF/accesstransformer.cfg").readText()
+        assertTrue("public net.minecraft.world.entity.monster.SpellcasterIllager\$IllagerSpell" in at, at)
+        assertTrue("public net.minecraft.world.entity.monster.Evoker\$EvokerAttackSpellGoal" in at, at)
+        assertTrue("public net.minecraft.world.entity.monster.SpellcasterIllager spellCastingTickCount" in at, at)
+        assertTrue("public org.other.Evoker someField" in at, at)
+        assertFalse("monster.illager." in at, at)
+        val trig = project.resolve("src/main/java/com/ex/Trig.java").readText()
+        assertTrue("Mth.cos(angle) + Mth.sin(angle)" in trig, trig)
+        val foreignTrig = project.resolve("src/main/java/com/ex/ForeignTrig.java").readText()
+        assertTrue("Mth.cos((double) angle)" in foreignTrig, foreignTrig)
+    }
 }

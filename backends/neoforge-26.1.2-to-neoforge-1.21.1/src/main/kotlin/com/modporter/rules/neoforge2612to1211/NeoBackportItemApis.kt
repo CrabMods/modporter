@@ -28,6 +28,9 @@ internal object NeoBackportItemApis {
     private const val TOOLTIP_DISPLAY = "net.minecraft.world.item.component.TooltipDisplay"
     private const val BOAT_2612 = "net.minecraft.world.entity.vehicle.boat.Boat"
     private const val BOAT_1211 = "net.minecraft.world.entity.vehicle.Boat"
+    private const val GAME_PROFILE = "com.mojang.authlib.GameProfile"
+    private const val PROPERTY_MAP = "com.mojang.authlib.properties.PropertyMap"
+    private const val MTH = "net.minecraft.util.Mth"
 
     fun candidate(source: String): Boolean =
         BOAT_2612 in source ||
@@ -37,6 +40,8 @@ internal object NeoBackportItemApis {
             ".is(" in source ||
             "getGameProfile" in source ||
             "GameProfile" in source ||
+            "PropertyMap" in source ||
+            ("Mth" in source && (".sin(" in source || ".cos(" in source)) ||
             ("Tool" in source && "net.minecraft.world.item.component" in source) ||
             (".get(" in source && ("BuiltInRegistries" in source || "Registry" in source))
 
@@ -147,10 +152,96 @@ internal object NeoBackportItemApis {
             }
         }
 
+        // 3c. Mth.sin(double) / Mth.cos(double) (26.1.2) -> Mth.sin(float) / Mth.cos(float) (1.21.1)
+        val mthImported = unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == MTH }
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString !in setOf("sin", "cos") || call.arguments.size != 1 || call.typeArguments.isPresent) continue
+            val isMthDouble = if (resolved) {
+                val sym = runCatching { call.resolve() }.getOrNull()
+                sym != null &&
+                    sym.declaringType().qualifiedName == MTH &&
+                    runCatching { sym.getParam(0).type.describe() == "double" }.getOrDefault(false)
+            } else {
+                val sc = call.scope.orElse(null)?.toString()
+                (sc == MTH || (mthImported && sc == "Mth")) &&
+                    call.getArgument(0).isCastExpr &&
+                    call.getArgument(0).asCastExpr().type.asString() == "double"
+            }
+            if (!isMthDouble) continue
+            val arg0 = call.getArgument(0)
+            val argType = if (resolved) runCatching { arg0.calculateResolvedType().describe() }.getOrNull() else "double"
+            if (argType != "double") continue
+            val (a0s, a0e) = bounds(arg0)
+            if (arg0.isCastExpr && arg0.asCastExpr().type.asString() == "double") {
+                val inner = arg0.asCastExpr().expression
+                val innerType = if (resolved) runCatching { inner.calculateResolvedType().describe() }.getOrNull() else "float"
+                val (ins, ine) = bounds(inner)
+                val innerText = source.substring(ins, ine)
+                if (innerType == "float") {
+                    addEdit(a0s, a0e, innerText)
+                } else {
+                    addEdit(a0s, a0e, "(float) ($innerText)")
+                }
+            } else {
+                addEdit(a0s, a0e, "(float) (${source.substring(a0s, a0e)})")
+            }
+        }
+
         // 4. new Tool(rules, defaultSpeed, damagePerBlock, true) -> new Tool(rules, defaultSpeed, damagePerBlock)
         //    Reject literal false or dynamic booleans (1.21.1 Tool has no canDestroyBlocksInCreative field).
         val toolImported = unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == TOOL }
+        val gameProfileImported = unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == GAME_PROFILE }
+        val propertyMapImported = unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == PROPERTY_MAP }
+        val localTypeNames = unit.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java).map { it.nameAsString }.toSet()
         for (ctor in unit.findAll(ObjectCreationExpr::class.java)) {
+            if (ctor.anonymousClassBody.isPresent) continue
+            // 4a. Authlib 6 -> 4: new GameProfile(id, name, props)
+            if (ctor.arguments.size == 3) {
+                val isGameProfile = if (resolved) {
+                    runCatching { ctor.resolve().declaringType().qualifiedName == GAME_PROFILE }.getOrDefault(false)
+                } else {
+                    val tn = ctor.type.nameWithScope
+                    tn == GAME_PROFILE || (gameProfileImported && tn == "GameProfile" && "GameProfile" !in localTypeNames)
+                }
+                if (isGameProfile) {
+                    val hasNestedPropMap = ctor.findAll(ObjectCreationExpr::class.java).any {
+                        it !== ctor && it.arguments.size == 1 && (it.type.nameWithScope == PROPERTY_MAP || it.type.nameWithScope == "PropertyMap")
+                    }
+                    if (!hasNestedPropMap) {
+                        val (cs, ce) = bounds(ctor)
+                        val (a0s, a0e) = bounds(ctor.getArgument(0))
+                        val (a1s, a1e) = bounds(ctor.getArgument(1))
+                        val (a2s, a2e) = bounds(ctor.getArgument(2))
+                        val arg0 = source.substring(a0s, a0e)
+                        val arg1 = source.substring(a1s, a1e)
+                        val arg2 = source.substring(a2s, a2e)
+                        val repl = "((java.util.function.BiFunction<$GAME_PROFILE, $PROPERTY_MAP, $GAME_PROFILE>) " +
+                            "(__gp, __pm) -> { __gp.getProperties().putAll(__pm); return __gp; })" +
+                            ".apply(new $GAME_PROFILE($arg0, $arg1), $arg2)"
+                        addEdit(cs, ce, repl)
+                    }
+                    continue
+                }
+            }
+            // 4b. Authlib 6 -> 4: new PropertyMap(multimap)
+            if (ctor.arguments.size == 1) {
+                val isPropertyMap = if (resolved) {
+                    runCatching { ctor.resolve().declaringType().qualifiedName == PROPERTY_MAP }.getOrDefault(false)
+                } else {
+                    val tn = ctor.type.nameWithScope
+                    tn == PROPERTY_MAP || (propertyMapImported && tn == "PropertyMap" && "PropertyMap" !in localTypeNames)
+                }
+                if (isPropertyMap) {
+                    val (cs, ce) = bounds(ctor)
+                    val (a0s, a0e) = bounds(ctor.getArgument(0))
+                    val arg0 = source.substring(a0s, a0e)
+                    val repl = "((java.util.function.Function<com.google.common.collect.Multimap<String, com.mojang.authlib.properties.Property>, $PROPERTY_MAP>) " +
+                        "(__src) -> { $PROPERTY_MAP __pm = new $PROPERTY_MAP(); __pm.putAll(__src); return __pm; })" +
+                        ".apply($arg0)"
+                    addEdit(cs, ce, repl)
+                    continue
+                }
+            }
             if (ctor.arguments.size != 4) continue
             val isToolType = if (resolved) {
                 runCatching { ctor.resolve().declaringType().qualifiedName == TOOL }.getOrDefault(false)

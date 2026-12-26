@@ -6,6 +6,10 @@ import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ReportNote
 import com.modporter.platforms.PlatformCoordinate
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -28,17 +32,23 @@ internal class Neo2612To1211MetadataPass(
 
     private val excluded = setOf(".git", ".gradle", "build", "out", "run", "runs")
     private val key = Regex("""^[ \t]*([A-Za-z_][A-Za-z_0-9]*)[ \t]*=[ \t]*(.*)$""")
-    private val header = Regex("""^[ \t]*\[\[[ \t]*((?:[A-Za-z_0-9.]|\$\{[A-Za-z_][A-Za-z_0-9]*})+)[ \t]*]][ \t]*(?:#.*)?$""")
+    private val header = Regex("""^[ \t]*\[\[[ \t]*((?:[A-Za-z_0-9.]|"[A-Za-z_0-9.-]+"|'[A-Za-z_0-9.-]+'|"?\$\{[ \t]*[A-Za-z_][A-Za-z_0-9]*[ \t]*}"?|'?\$\{[ \t]*[A-Za-z_][A-Za-z_0-9]*[ \t]*}'?)+)[ \t]*]][ \t]*(?:#.*)?$""")
     private val literal = Regex("""^(["'])([A-Za-z0-9_.,()\[\]-]+)\1[ \t]*(?:#.*)?$""")
     private val idPattern = Regex("[a-z][a-z0-9_]{1,63}")
-    private val quotedText = Regex("""^(?:"(?:[^"\\\x00-\x08\x0A-\x1F\x7F]|\\[btnfr"\\])*"|'[^'\x00-\x08\x0A-\x1F\x7F]*')[ \t]*(?:#.*)?$""")
-    private val resourceName = Regex("""^(["'])([a-zA-Z_0-9./-]+)\1[ \t]*(?:#.*)?$""")
+    private val quotedText = Regex("""^(?:"((?:[^"\\\x00-\x08\x0A-\x1F\x7F]|\\[btnfr"\\])*)"|'([^'\x00-\x08\x0A-\x1F\x7F]*)')[ \t]*(?:#.*)?$""")
+    private val resourceName = Regex("""^[a-zA-Z_0-9./-]+$""")
     private val bool = Regex("""^(?:true|false)[ \t]*(?:#.*)?$""")
     private val depKeys = setOf("modId", "type", "versionRange", "ordering", "side")
     private val externalLowerBound = Regex("""\[(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){0,3},\)""")
-    private val loaderLowerBound = Regex("""^\[26\.1\.2(?:\.\d+)?,\)$""")
+    private val loaderLowerBound = Regex("""^\[26\.1(?:\.\d+(?:\.\d+)?)?(?:-[A-Za-z0-9._-]+)?,\)$""")
 
-    private val propInterpolation = Regex("""^\$\{[A-Za-z_][A-Za-z_0-9]*}$""")
+    private val propInterpolation = Regex("""^\$\{[ \t]*([A-Za-z_][A-Za-z_0-9]*)[ \t]*}$""")
+    private val anyInterpolation = Regex("""\$\{[ \t]*([A-Za-z_][A-Za-z_0-9]*)[ \t]*}""")
+
+    private fun extractQuotedValue(raw: String): String? {
+        val m = quotedText.matchEntire(raw.trim()) ?: return null
+        return m.groups[1]?.value ?: m.groups[2]?.value
+    }
 
     private fun readGradleProps(project: Path): Map<String, String> {
         val file = project.resolve("gradle.properties")
@@ -82,12 +92,60 @@ internal class Neo2612To1211MetadataPass(
     private data class Translation(
         val text: String,
         val owner: String,
-        val pendingDependencies: List<String>
+        val pendingDependencies: List<String>,
+        val accessTransformerFiles: List<Path> = emptyList()
     )
+
+    private val relocatedTypeMap: Map<String, String> by lazy {
+        val stream = javaClass.getResourceAsStream("/rules/neoforge2612to1211/api-types.json")
+            ?: return@lazy mapOf("net.minecraft.resources.Identifier" to "net.minecraft.resources.ResourceLocation")
+        val root = Json.parseToJsonElement(stream.use { it.readBytes().toString(Charsets.UTF_8) }).jsonObject
+        val map = linkedMapOf<String, String>()
+        map["net.minecraft.resources.Identifier"] = "net.minecraft.resources.ResourceLocation"
+        map["net.minecraft.world.entity.vehicle.boat.Boat"] = "net.minecraft.world.entity.vehicle.Boat"
+        for (el in root.getValue("types").jsonArray) {
+            val obj = el.jsonObject
+            val from = obj.getValue("from").jsonPrimitive.content
+            val to = obj.getValue("to").jsonPrimitive.content
+            if (from != "net.neoforged.neoforge.data.event.GatherDataEvent.Client") {
+                map.putIfAbsent(from, to)
+            }
+        }
+        map
+    }
+
+    private fun rewriteAccessTransformerText(before: String): String {
+        val atLineRe = Regex("""^([ \t]*(?:public|protected|private|default)(?:[+-]f)?[ \t]+)([A-Za-z0-9_.$]+)(.*)$""")
+        val descTypeRe = Regex("""L(net/(?:minecraft|neoforged/neoforge)/[^;$]+)""")
+        val nl = if ("\r\n" in before) "\r\n" else "\n"
+        val trailingNl = before.endsWith("\n") || before.endsWith("\r")
+        val lines = before.split(Regex("\r\n|\n|\r")).let { if (trailingNl && it.last().isEmpty()) it.dropLast(1) else it }
+        val out = lines.map { line ->
+            val trimmed = line.trimStart()
+            if (trimmed.isEmpty() || trimmed.startsWith('#')) return@map line
+            val m = atLineRe.matchEntire(line) ?: return@map line
+            val prefix = m.groupValues[1]
+            val rawTarget = m.groupValues[2]
+            val rest = m.groupValues[3]
+            val dollarIdx = rawTarget.indexOf('$')
+            val outer = if (dollarIdx >= 0) rawTarget.substring(0, dollarIdx) else rawTarget
+            val suffix = if (dollarIdx >= 0) rawTarget.substring(dollarIdx) else ""
+            val mappedOuter = relocatedTypeMap[outer] ?: outer
+            val mappedRest = descTypeRe.replace(rest) { dm ->
+                val slashOwner = dm.groupValues[1]
+                val dotOwner = slashOwner.replace('/', '.')
+                val mappedDot = relocatedTypeMap[dotOwner]
+                if (mappedDot != null) "L" + mappedDot.replace('.', '/') else dm.value
+            }
+            prefix + mappedOuter + suffix + mappedRest
+        }
+        return out.joinToString(nl) + if (trailingNl) nl else ""
+    }
 
     private fun run(project: Path, apply: Boolean): PassResult {
         val errors = mutableListOf<String>()
         val edits = mutableListOf<Edit>()
+        val atEdits = mutableListOf<Triple<Path, String, String>>()
         val gradleProps = readGradleProps(project)
         val foundFiles = mutableListOf<Path>()
         if (Files.isDirectory(project)) {
@@ -103,6 +161,13 @@ internal class Neo2612To1211MetadataPass(
                         val before = src.readText()
                         val translated = translate(before, src.parent.parent, gradleProps)
                         edits += Edit(src, before, translated.text, translated.owner, translated.pendingDependencies)
+                        for (atFile in translated.accessTransformerFiles.distinct()) {
+                            val atBefore = atFile.readText()
+                            val atAfter = rewriteAccessTransformerText(atBefore)
+                            if (atBefore != atAfter) {
+                                atEdits += Triple(atFile, atBefore, atAfter)
+                            }
+                        }
                     } catch (err: IllegalArgumentException) {
                         errors += "${project.relativize(src)}: ${err.message}"
                     }
@@ -119,11 +184,14 @@ internal class Neo2612To1211MetadataPass(
             }
         }
         val changed = edits.filter { it.before != it.after }
+        val uniqueAtEdits = atEdits.distinctBy { it.first.toAbsolutePath().normalize() }
         if (apply && errors.isEmpty()) {
             if (staging != null) {
                 changed.forEach { staging.stageTextWrite(it.file, it.before, it.after) }
+                uniqueAtEdits.forEach { (f, b, a) -> staging.stageTextWrite(f, b, a) }
             } else {
                 changed.forEach { it.file.writeText(it.after) }
+                uniqueAtEdits.forEach { (f, _, a) -> f.writeText(a) }
             }
         }
         val notes = buildList {
@@ -139,6 +207,12 @@ internal class Neo2612To1211MetadataPass(
                     it.file, 1,
                     "Translate required platform dependencies in neoforge.mods.toml to 1.21.1",
                     it.before, it.after, Confidence.HIGH, "backport-literal-mod-metadata"
+                )
+            } + uniqueAtEdits.map { (f, b, a) ->
+                Change(
+                    f, 1,
+                    "Translate relocated 26.1.2 class names in Access Transformer to 1.21.1",
+                    b, a, Confidence.HIGH, "backport-access-transformer-types"
                 )
             },
             errors = errors,
@@ -173,8 +247,11 @@ internal class Neo2612To1211MetadataPass(
                     ?: throw IllegalArgumentException("Unsupported metadata table: $t")
                 blocks += when {
                     title == "mods" -> Block(Table.MOD)
-                    title.startsWith("dependencies.") ->
-                        Block(Table.DEP, title.removePrefix("dependencies."))
+                    title.startsWith("dependencies.") -> {
+                        val rawOwner = title.removePrefix("dependencies.")
+                        val unquoted = rawOwner.removeSurrounding("\"").removeSurrounding("'")
+                        Block(Table.DEP, unquoted)
+                    }
                     title in setOf("mixins", "accessTransformers") -> Block(Table.BUILTIN, title)
                     else -> throw IllegalArgumentException("Metadata table $title needs an explicit loader contract")
                 }
@@ -202,21 +279,21 @@ internal class Neo2612To1211MetadataPass(
         }
         require(opaque == null) { "Unterminated multiline metadata string" }
 
+        val bracketPropRange = Regex("""^\[(?:[A-Za-z0-9_.-]+|\$\{[ \t]*[A-Za-z_][A-Za-z_0-9]*[ \t]*})(?:,(?:[A-Za-z0-9_.-]+|\$\{[ \t]*[A-Za-z_][A-Za-z_0-9]*[ \t]*})?)?[\])]$""")
+
         fun Block.read(k: String): String? = rows[k]?.let { field ->
             val v = field.value.value
-            val stripped = v.trim().removeSurrounding("\"").removeSurrounding("'")
+            val stripped = extractQuotedValue(v)
             literal.matchEntire(v)?.groupValues?.get(2)
-                ?: stripped.takeIf { propInterpolation.matches(it) || ("\${" in it && Regex("""^\[[^\]]*[\])]$""").matches(it)) }
+                ?: stripped?.takeIf { propInterpolation.matches(it) || ("\${" in it && bracketPropRange.matches(it)) }
                 ?: throw IllegalArgumentException("Expected a simple literal or property interpolation for $k")
         }
 
         val changes = mutableListOf<Triple<Int, Int, String>>()
-        val propInterpolation = Regex("""^\$\{[A-Za-z_][A-Za-z_0-9]*}$""")
-        val bracketPropRange = Regex("""^\[(?:[A-Za-z0-9_.-]+|\$\{[A-Za-z_][A-Za-z_0-9]*})(?:,(?:[A-Za-z0-9_.-]+|\$\{[A-Za-z_][A-Za-z_0-9]*})?)?[\])]$""")
         fun Block.setIfLiteral(k: String, expected: Set<String>, next: String) {
             val field = rows[k] ?: throw IllegalArgumentException("Missing metadata field: $k")
             val raw = literal.matchEntire(field.value.value) ?: run {
-                val stripped = field.value.value.trim().removeSurrounding("\"").removeSurrounding("'")
+                val stripped = extractQuotedValue(field.value.value) ?: ""
                 if (propInterpolation.matches(stripped) || ("\${" in stripped && bracketPropRange.matches(stripped))) return
                 throw IllegalArgumentException("Expected literal $k")
             }
@@ -228,10 +305,21 @@ internal class Neo2612To1211MetadataPass(
         }
 
         fun resolveTemplate(raw: String): String {
-            if (!propInterpolation.matches(raw)) return raw
-            val keyName = raw.removePrefix("\${").removeSuffix("}")
+            val m = propInterpolation.matchEntire(raw) ?: return raw
+            val keyName = m.groupValues[1]
             return gradleProps[keyName]
                 ?: throw IllegalArgumentException("Unresolved template interpolation in metadata: $raw")
+        }
+
+        fun resolvePathTemplate(raw: String, ownerName: String): String {
+            if ("\${" !in raw) return raw
+            val resolved = anyInterpolation.replace(raw) { m ->
+                val keyName = m.groupValues[1]
+                gradleProps[keyName]
+                    ?: throw IllegalArgumentException("Unresolved template interpolation in $ownerName path: ${m.value}")
+            }
+            require("\${" !in resolved) { "Malformed template interpolation in $ownerName path: $raw" }
+            return resolved
         }
 
         val root = blocks.first()
@@ -257,7 +345,6 @@ internal class Neo2612To1211MetadataPass(
         val loader = pairs.singleOrNull { it.first == "neoforge" }?.second
             ?: throw IllegalArgumentException("Missing required neoforge dependency")
         val game = pairs.singleOrNull { it.first == "minecraft" }?.second
-            ?: throw IllegalArgumentException("Missing required minecraft dependency")
         val external = pairs.filter { (id, _) -> id != "neoforge" && id != "minecraft" }
         val pendingDependencies = external.mapNotNull { (id, dep) ->
             val range = dep.read("versionRange")
@@ -265,10 +352,12 @@ internal class Neo2612To1211MetadataPass(
             else id
         }
 
+        val accessTransformerFiles = mutableListOf<Path>()
         for (builtin in blocks.filter { it.kind == Table.BUILTIN }) {
             val k = if (builtin.owner == "mixins") "config" else "file"
             val path = builtin.rows[k]?.value?.value
-            val segments = path?.let { resourceName.matchEntire(it)?.groupValues?.get(2) }?.split('/')
+            val resolvedPath = path?.let { extractQuotedValue(it) }?.let { resolvePathTemplate(it, builtin.owner ?: k) }
+            val segments = resolvedPath?.takeIf { resourceName.matches(it) }?.split('/')
             require(builtin.rows.keys == setOf(k) && segments != null && segments.none { it in setOf("", ".", "..") }) {
                 "Unverified ${builtin.owner} resource path"
             }
@@ -278,7 +367,7 @@ internal class Neo2612To1211MetadataPass(
                     resources.parent?.resolve("resources")?.let { add(it) }
                 }
             }
-            var foundResource = false
+            var foundPath: Path? = null
             for (rootDir in candidateRoots) {
                 var resource = rootDir
                 for (segment in segments) {
@@ -286,12 +375,15 @@ internal class Neo2612To1211MetadataPass(
                     require(!Files.isSymbolicLink(resource)) { "Linked ${builtin.owner} resource: ${segments.joinToString("/")}" }
                 }
                 if (Files.isRegularFile(resource, NOFOLLOW_LINKS)) {
-                    foundResource = true
+                    foundPath = resource
                     break
                 }
             }
-            require(foundResource) {
+            val resolvedFile = requireNotNull(foundPath) {
                 "Missing ${builtin.owner} file in this source set: ${segments.joinToString("/")}"
+            }
+            if (builtin.owner == "accessTransformers") {
+                accessTransformerFiles.add(resolvedFile)
             }
         }
 
@@ -310,12 +402,16 @@ internal class Neo2612To1211MetadataPass(
             if (loaderRange != null && (loaderLowerBound.matches(loaderRange) || Regex("""^\[26\.1\.2[^\]]*,\)$""").matches(loaderRange))) add(loaderRange)
         }
         loader.setIfLiteral("versionRange", loaderExpected, "[21.1,)")
-        game.setIfLiteral("versionRange", setOf("[26.1.2]", "[26.1.2,26.2)", "[26.1,)", "[1.21.1,1.22)"), "[1.21.1,1.22)")
+        game?.setIfLiteral(
+            "versionRange",
+            setOf("[26.1.2]", "[26.1.2,)", "[26.1.2,26.2)", "[26.1.1,)", "[26.1.1,26.2)", "[26.1,26.2)", "[26.1,)", "[1.21.1,1.22)"),
+            "[1.21.1,1.22)"
+        )
 
         val output = StringBuilder(input).also { out ->
             changes.sortedByDescending { it.first }.forEach { (start, end, text) -> out.replace(start, end, text) }
         }.toString()
-        return Translation(output, mod, pendingDependencies)
+        return Translation(output, mod, pendingDependencies, accessTransformerFiles)
     }
 
     companion object {
