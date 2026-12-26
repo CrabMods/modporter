@@ -162,12 +162,25 @@ internal class Fabric262To2612ValidationPass(
                     if (SDK_PREFIXES.none { recvFqn.startsWith(it) }) continue
                     if (!sdk.hasClassInSourceSdk(recvFqn) || !sdk.hasClassInTargetSdk(recvFqn)) continue
                     val mName = mc.nameAsString
+                    val arity = mc.arguments.size
                     if (sdk.hasMethodInSourceHierarchy(recvFqn, mName) && !sdk.hasMethodInTargetHierarchy(recvFqn, mName)) {
                         val line = mc.begin.map { it.line }.orElse(1)
                         val key = "$recvFqn.$mName"
                         if (reportedMethods.add(line to key)) {
                             exec.match(RULE_VALIDATE_NO_262_ONLY_APIS, file, line).refuse(
                                 "[MISSING_TARGET_SDK] 26.2-only SDK method '$key' does not exist in Minecraft/Fabric 26.1.2 SDK."
+                            )
+                            foundViolation = true
+                        }
+                    } else if (
+                        sdk.hasMethodWithArityInSourceHierarchy(recvFqn, mName, arity) &&
+                        !sdk.hasMethodWithArityInTargetHierarchy(recvFqn, mName, arity)
+                    ) {
+                        val line = mc.begin.map { it.line }.orElse(1)
+                        val key = "$recvFqn.$mName/$arity"
+                        if (reportedMethods.add(line to key)) {
+                            exec.match(RULE_VALIDATE_NO_262_ONLY_APIS, file, line).refuse(
+                                "[NON_LOSSLESS_FEATURE] 26.2 SDK method '$recvFqn.$mName($arity args)' has an incompatible arity/signature in Minecraft/Fabric 26.1.2 SDK."
                             )
                             foundViolation = true
                         }

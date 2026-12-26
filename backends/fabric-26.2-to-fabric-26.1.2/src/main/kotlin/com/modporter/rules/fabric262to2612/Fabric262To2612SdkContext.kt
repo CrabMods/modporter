@@ -41,6 +41,7 @@ internal class Fabric262To2612SdkContext(
         val fields: Set<String>,
         val methods: Set<String>,
         val methodDescriptors: Map<String, List<String>> = emptyMap(),
+        val varargsMethodKeys: Set<String> = emptySet(),
         val superInternalName: String? = null,
         val interfaceInternalNames: List<String> = emptyList(),
         val methodInvokes: Map<String, Set<String>> = emptyMap(),
@@ -57,6 +58,8 @@ internal class Fabric262To2612SdkContext(
     private val targetMemberCache = mutableMapOf<String, ClassMembers?>()
     private val sourceMethodHierarchyCache = mutableMapOf<Pair<String, String>, Boolean>()
     private val targetMethodHierarchyCache = mutableMapOf<Pair<String, String>, Boolean>()
+    private val sourceMethodArityHierarchyCache = mutableMapOf<Triple<String, String, Int>, Boolean>()
+    private val targetMethodArityHierarchyCache = mutableMapOf<Triple<String, String, Int>, Boolean>()
 
     /**
      * Tracks whether an earlier pass in the same pipeline run recorded any refusal/error,
@@ -367,6 +370,84 @@ internal class Fabric262To2612SdkContext(
         }
     }
 
+    private fun descriptorAcceptsArity(
+        mName: String,
+        desc: String,
+        arity: Int,
+        varargsKeys: Set<String>,
+    ): Boolean {
+        val parsed = parseMethodDescriptor(desc) ?: return false
+        val paramCount = parsed.paramTypes.size
+        return if ("$mName$desc" in varargsKeys) {
+            arity >= paramCount - 1
+        } else {
+            arity == paramCount
+        }
+    }
+
+    private fun jdkClassHasMethodWithArity(internalName: String, methodName: String, arity: Int): Boolean {
+        if (!internalName.startsWith("java/")) return false
+        val cls = runCatching { Class.forName(internalName.replace('/', '.')) }.getOrNull() ?: return false
+        return cls.methods.any { m ->
+            m.name == methodName && if (m.isVarArgs) arity >= m.parameterCount - 1 else arity == m.parameterCount
+        }
+    }
+
+    fun hasMethodWithArityInSourceHierarchy(fqnOrInternal: String, methodName: String, arity: Int): Boolean {
+        val root = if ('/' in fqnOrInternal) fqnOrInternal else toJvmInternalName(fqnOrInternal)
+        return sourceMethodArityHierarchyCache.getOrPut(Triple(root, methodName, arity)) {
+            val queue = ArrayDeque<String>()
+            val visited = mutableSetOf<String>()
+            queue.add(root)
+            while (queue.isNotEmpty() && visited.size < 64) {
+                val cur = queue.removeFirst()
+                if (cur == "java/lang/Object" || !visited.add(cur)) continue
+                val members = declaredMembersInSource(cur) ?: continue
+                val descs = members.methodDescriptors[methodName].orEmpty()
+                if (descs.any { descriptorAcceptsArity(methodName, it, arity, members.varargsMethodKeys) }) {
+                    return@getOrPut true
+                }
+                members.superInternalName?.let { queue.add(it) }
+                members.interfaceInternalNames.forEach { queue.add(it) }
+            }
+            false
+        }
+    }
+
+    fun hasMethodWithArityInTargetHierarchy(fqnOrInternal: String, methodName: String, arity: Int): Boolean {
+        val root = if ('/' in fqnOrInternal) fqnOrInternal else toJvmInternalName(fqnOrInternal)
+        return targetMethodArityHierarchyCache.getOrPut(Triple(root, methodName, arity)) {
+            val queue = ArrayDeque<String>()
+            val visited = mutableSetOf<String>()
+            var hasUnindexedNonJdkSupertype = false
+            queue.add(root)
+            while (queue.isNotEmpty() && visited.size < 64) {
+                val cur = queue.removeFirst()
+                if (!visited.add(cur)) continue
+                if (cur == "java/lang/Object") {
+                    if (jdkClassHasMethodWithArity(cur, methodName, arity)) return@getOrPut true
+                    continue
+                }
+                val members = declaredMembersInTarget(cur)
+                if (members == null) {
+                    if (cur.startsWith("java/")) {
+                        if (jdkClassHasMethodWithArity(cur, methodName, arity)) return@getOrPut true
+                    } else {
+                        hasUnindexedNonJdkSupertype = true
+                    }
+                    continue
+                }
+                val descs = members.methodDescriptors[methodName].orEmpty()
+                if (descs.any { descriptorAcceptsArity(methodName, it, arity, members.varargsMethodKeys) }) {
+                    return@getOrPut true
+                }
+                members.superInternalName?.let { queue.add(it) }
+                members.interfaceInternalNames.forEach { queue.add(it) }
+            }
+            hasUnindexedNonJdkSupertype
+        }
+    }
+
     fun lookupMethodReturnTypeInSource(fqnOrInternal: String, methodName: String, arity: Int): String? {
         val root = if ('/' in fqnOrInternal) fqnOrInternal else toJvmInternalName(fqnOrInternal)
         val queue = ArrayDeque<String>()
@@ -502,11 +583,12 @@ internal class Fabric262To2612SdkContext(
 
             val methods = linkedSetOf<String>()
             val methodDescriptors = linkedMapOf<String, MutableList<String>>()
+            val varargsMethodKeys = linkedSetOf<String>()
             val methodInvokes = linkedMapOf<String, Set<String>>()
             val methodFields = linkedMapOf<String, Set<String>>()
             val methodCount = dis.readUnsignedShort()
             repeat(methodCount) {
-                dis.skipExact(2) // access
+                val mAccess = dis.readUnsignedShort()
                 val nameIdx = dis.readUnsignedShort()
                 val descIdx = dis.readUnsignedShort()
                 val mName = utf8.getOrNull(nameIdx)
@@ -528,8 +610,11 @@ internal class Fabric262To2612SdkContext(
                     methods.add(mName)
                     if (mDesc != null) {
                         methodDescriptors.getOrPut(mName) { mutableListOf() }.add(mDesc)
+                        val key = "$mName$mDesc"
+                        if ((mAccess and 0x0080) != 0) {
+                            varargsMethodKeys.add(key)
+                        }
                         if (decodedCode != null) {
-                            val key = "$mName$mDesc"
                             methodInvokes[key] = decodedCode!!.first
                             methodFields[key] = decodedCode!!.second
                         }
@@ -540,6 +625,7 @@ internal class Fabric262To2612SdkContext(
                 fields = fields,
                 methods = methods,
                 methodDescriptors = methodDescriptors,
+                varargsMethodKeys = varargsMethodKeys,
                 superInternalName = superInternal,
                 interfaceInternalNames = interfaceInternals,
                 methodInvokes = methodInvokes,

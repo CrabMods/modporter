@@ -99,6 +99,17 @@ internal class Fabric262To2612AstResolver(
         }
     }
 
+    private val knownTypeCache = HashMap<String, Boolean>()
+    private val fieldTypeCache = HashMap<Pair<String, String>, String?>()
+    private val methodReturnCache = HashMap<Triple<String, String, Int>, String?>()
+    private val exprTypeCache = java.util.IdentityHashMap<Expression, String>()
+    private val exprTypeMiss = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Expression, Boolean>())
+
+    fun clearExprCache() {
+        exprTypeCache.clear()
+        exprTypeMiss.clear()
+    }
+
     fun staticImportOwnerFor(simpleMember: String): String? = staticFieldImports[simpleMember]?.first
 
     fun staticWildcardImportedOwners(): List<String> = staticWildcardOwners
@@ -127,15 +138,17 @@ internal class Fabric262To2612AstResolver(
     }
 
     fun isKnownType(fqn: String): Boolean {
-        val dot = fqn.replace('$', '.')
-        if (dot in knownTypeFqns || fqn in knownTypeFqns || dot in allTypes || dot in hierarchyParents || dot in JAVA_UTIL_FUNCTION_TYPES) {
-            return true
+        return knownTypeCache.getOrPut(fqn) {
+            val dot = fqn.replace('$', '.')
+            if (dot in knownTypeFqns || fqn in knownTypeFqns || dot in allTypes || dot in hierarchyParents || dot in JAVA_UTIL_FUNCTION_TYPES) {
+                return@getOrPut true
+            }
+            for (solver in listOfNotNull(sourceSolver, targetSolver)) {
+                if (runCatching { solver.tryToSolveType(dot).isSolved }.getOrDefault(false)) return@getOrPut true
+                if (fqn != dot && runCatching { solver.tryToSolveType(fqn).isSolved }.getOrDefault(false)) return@getOrPut true
+            }
+            false
         }
-        for (solver in listOfNotNull(sourceSolver, targetSolver)) {
-            if (runCatching { solver.tryToSolveType(dot).isSolved }.getOrDefault(false)) return true
-            if (fqn != dot && runCatching { solver.tryToSolveType(fqn).isSolved }.getOrDefault(false)) return true
-        }
-        return false
     }
 
     private fun findLexicalType(simpleName: String, anchor: Node?): String? {
@@ -528,6 +541,18 @@ internal class Fabric262To2612AstResolver(
     }
 
     fun resolveExprType(expr: Expression): String? {
+        exprTypeCache[expr]?.let { return it }
+        if (expr in exprTypeMiss) return null
+        val computed = resolveExprTypeUncached(expr)
+        if (computed != null) {
+            exprTypeCache[expr] = computed
+        } else {
+            exprTypeMiss.add(expr)
+        }
+        return computed
+    }
+
+    private fun resolveExprTypeUncached(expr: Expression): String? {
         when (expr) {
             is EnclosedExpr -> return resolveExprType(expr.inner)
             is CastExpr -> return resolveTypeFqn(expr.type)
@@ -580,7 +605,12 @@ internal class Fabric262To2612AstResolver(
                 }
             }
         }
-        if (sourceSolver != null || targetSolver != null) {
+        if ((sourceSolver != null || targetSolver != null) &&
+            expr !is com.github.javaparser.ast.expr.LiteralExpr &&
+            expr !is LambdaExpr &&
+            expr !is ArrayInitializerExpr &&
+            expr !is ClassExpr
+        ) {
             runCatching { expr.calculateResolvedType().describe() }.getOrNull()?.let { desc ->
                 val clean = stripGenerics(desc)
                 if (clean.contains('.') || clean in PRIMITIVES) return clean
@@ -739,6 +769,14 @@ internal class Fabric262To2612AstResolver(
     }
 
     private fun lookupFieldType(ownerFqn: String, fieldName: String): String? {
+        val key = stripGenerics(ownerFqn).replace('$', '.') to fieldName
+        if (key in fieldTypeCache) return fieldTypeCache[key]
+        val computed = lookupFieldTypeUncached(key.first, fieldName)
+        fieldTypeCache[key] = computed
+        return computed
+    }
+
+    private fun lookupFieldTypeUncached(ownerFqn: String, fieldName: String): String? {
         val visited = mutableSetOf<String>()
         val queue = ArrayDeque<String>()
         queue.add(stripGenerics(ownerFqn).replace('$', '.'))
@@ -786,6 +824,14 @@ internal class Fabric262To2612AstResolver(
     }
 
     private fun lookupMethodReturnType(ownerFqn: String, methodName: String, arity: Int = 0): String? {
+        val key = Triple(stripGenerics(ownerFqn).replace('$', '.'), methodName, arity)
+        if (key in methodReturnCache) return methodReturnCache[key]
+        val computed = lookupMethodReturnTypeUncached(key.first, methodName, arity)
+        methodReturnCache[key] = computed
+        return computed
+    }
+
+    private fun lookupMethodReturnTypeUncached(ownerFqn: String, methodName: String, arity: Int): String? {
         val visited = mutableSetOf<String>()
         val queue = ArrayDeque<String>()
         queue.add(stripGenerics(ownerFqn).replace('$', '.'))

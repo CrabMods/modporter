@@ -78,6 +78,7 @@ internal class Fabric262To2612ApiPass(
         RULE_TAGS_PROVIDER_TAG_TO_BUILDER,
         RULE_EMISSIVE_RENDERING_PREDICATE,
         RULE_COLLISION_CONTEXT_OVERLOAD,
+        RULE_TEXT_COLOR_CONSTANTS,
         RULE_MEMBER_UNWRAPPINGS,
         RULE_HUD_HIDE_TO_OPTIONS,
         RULE_MIXIN_HUD_TO_GUI,
@@ -100,6 +101,7 @@ internal class Fabric262To2612ApiPass(
         const val RULE_TAGS_PROVIDER_TAG_TO_BUILDER = "fabric-26.2-to-fabric-26.1.2.api.tags-provider-tag-to-builder"
         const val RULE_EMISSIVE_RENDERING_PREDICATE = "fabric-26.2-to-fabric-26.1.2.api.emissive-rendering-predicate"
         const val RULE_COLLISION_CONTEXT_OVERLOAD = "fabric-26.2-to-fabric-26.1.2.api.collision-context-overload"
+        const val RULE_TEXT_COLOR_CONSTANTS = "fabric-26.2-to-fabric-26.1.2.api.text-color-constants"
         const val RULE_MEMBER_UNWRAPPINGS = "fabric-26.2-to-fabric-26.1.2.api.member-unwrappings"
         const val RULE_HUD_HIDE_TO_OPTIONS = "fabric-26.2-to-fabric-26.1.2.api.hud-hide-to-options"
         const val RULE_MIXIN_HUD_TO_GUI = "fabric-26.2-to-fabric-26.1.2.mixin.hud-to-gui"
@@ -142,6 +144,12 @@ internal class Fabric262To2612ApiPass(
         )
 
         private val VALID_DEST_FACTORS = VALID_SOURCE_FACTORS - "SRC_ALPHA_SATURATE"
+
+        private val TEXT_COLOR_LEGACY_CONSTANTS = setOf(
+            "BLACK", "DARK_BLUE", "DARK_GREEN", "DARK_AQUA", "DARK_RED", "DARK_PURPLE",
+            "GOLD", "GRAY", "DARK_GRAY", "BLUE", "GREEN", "AQUA", "RED",
+            "LIGHT_PURPLE", "YELLOW", "WHITE",
+        )
 
         private val MIXIN_METHOD_ANNOTATIONS = setOf(
             "Inject", "Redirect", "ModifyArg", "ModifyArgs", "ModifyVariable", "ModifyConstant",
@@ -248,6 +256,8 @@ internal class Fabric262To2612ApiPass(
             add("net.minecraft.world.entity.EntitySpawnRequest")
             add("net.minecraft.world.level.CollisionGetter")
             add("net.minecraft.world.phys.shapes.CollisionContext")
+            add("net.minecraft.network.chat.TextColor")
+            add("net.minecraft.ChatFormatting")
             add("net.minecraft.world.level.block.Block")
             add("net.minecraft.world.level.block.Blocks")
             add("net.minecraft.world.level.block.state.BlockBehaviour")
@@ -299,21 +309,26 @@ internal class Fabric262To2612ApiPass(
                 if (retargetHudMixinsToGui(file, cu, resolver, guiTargetMembers, exec, changes)) {
                     fileModified = true
                     potentiallyOrphanedImports.add("net.minecraft.client.gui.Hud")
+                    resolver.clearExprCache()
                 }
             }
             if (migrateInjectTrimmedParams(file, cu, resolver, classRenames, exec, changes)) {
                 fileModified = true
+                resolver.clearExprCache()
             }
             if (verifyAndMigrateMixinTargets(file, cu, resolver, classRenames, methodRenames, exec, changes)) {
                 fileModified = true
+                resolver.clearExprCache()
             }
 
             // C. Receiver unwrappings (mc.gui.hud.isHidden/toggle, mc.gui.* -> mc.*, mc.gameRenderer.* -> mc.*, gui.hud.* -> gui.*)
             if (applyHudHideToOptions(file, cu, resolver, exec, changes)) {
                 fileModified = true
+                resolver.clearExprCache()
             }
             if (applyMemberUnwrappings(file, cu, resolver, unwrappings, exec, changes)) {
                 fileModified = true
+                resolver.clearExprCache()
             }
 
             // D. Method renames, LightCoordsUtil.getLightCoords -> LevelRenderer.getLightCoords,
@@ -321,27 +336,38 @@ internal class Fabric262To2612ApiPass(
             if (applyMethodRenamesAndLightCoords(file, cu, resolver, methodRenames, exec, changes)) {
                 fileModified = true
                 potentiallyOrphanedImports.add("net.minecraft.util.LightCoordsUtil")
+                resolver.clearExprCache()
             }
             if (applyEntitySpawnRequestUnwrap(file, cu, resolver, exec, changes)) {
                 fileModified = true
                 potentiallyOrphanedImports.add("net.minecraft.world.entity.EntitySpawnRequest")
+                resolver.clearExprCache()
             }
             if (applyBlendFunctionUnwrap(file, cu, resolver, exec, changes)) {
                 fileModified = true
                 potentiallyOrphanedImports.add("com.mojang.blaze3d.platform.BlendFactor")
+                resolver.clearExprCache()
             }
             if (applyBlockEntityTypeCtor(file, cu, info, resolver, exec, changes)) {
                 fileModified = true
+                resolver.clearExprCache()
             }
             if (applyTagsProviderTagToBuilder(file, cu, resolver, exec, changes)) {
                 fileModified = true
+                resolver.clearExprCache()
             }
             if (applyEmissiveRenderingPredicate(file, cu, resolver, exec, changes)) {
                 fileModified = true
+                resolver.clearExprCache()
             }
             if (applyCollisionContextOverload(file, cu, resolver, exec, changes)) {
                 fileModified = true
                 potentiallyOrphanedImports.add("net.minecraft.world.phys.shapes.CollisionContext")
+                resolver.clearExprCache()
+            }
+            if (applyTextColorConstants(file, cu, resolver, exec, changes)) {
+                fileModified = true
+                resolver.clearExprCache()
             }
 
             // E. Static field relocations (EntityTypes.* -> EntityType.*, BlockEntityTypes.* -> BlockEntityType.*, Hud.NAUSEA_LOCATION -> Gui.NAUSEA_LOCATION, BlockTags.CONCRETE_POWDERS -> CONCRETE_POWDER)
@@ -349,6 +375,7 @@ internal class Fabric262To2612ApiPass(
             if (relocOldOwners.isNotEmpty()) {
                 fileModified = true
                 potentiallyOrphanedImports.addAll(relocOldOwners)
+                resolver.clearExprCache()
             }
 
             // F. Collection & BlockItemTags unwrappings (Blocks.WOOL.red() -> Blocks.RED_WOOL, BlockItemTags.OAK_LOGS.block() -> BlockTags.OAK_LOGS)
@@ -356,11 +383,13 @@ internal class Fabric262To2612ApiPass(
             if (collOldOwners.isNotEmpty()) {
                 fileModified = true
                 potentiallyOrphanedImports.addAll(collOldOwners)
+                resolver.clearExprCache()
             }
 
             // G. 1-to-1 bijective class renames (185 entries)
             if (applyClassRenames(file, cu, resolver, classRenames, exec, changes)) {
                 fileModified = true
+                resolver.clearExprCache()
             }
 
             if (fileModified) {
@@ -2299,6 +2328,126 @@ internal class Fabric262To2612ApiPass(
                 )
                 match.accept()
                 changed = true
+            }
+        }
+        return changed
+    }
+
+    /**
+     * Backports Minecraft 26.2's 16 named `TextColor` static constants (`TextColor.BLACK` .. `TextColor.WHITE`)
+     * to Minecraft 26.1.2 `TextColor.fromLegacyFormat(ChatFormatting.<COLOR>)`, strictly verified against
+     * target 26.1.2 bytecode and honoring lexical shadowing.
+     */
+    private fun applyTextColorConstants(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric262To2612AstResolver,
+        exec: RuleExecution,
+        changes: MutableList<Change>,
+    ): Boolean {
+        var changed = false
+        val textColorFqn = "net.minecraft.network.chat.TextColor"
+        val chatFormattingFqn = "net.minecraft.ChatFormatting"
+        val targetFromLegacyDesc = "(Lnet/minecraft/ChatFormatting;)Lnet/minecraft/network/chat/TextColor;"
+
+        fun verifyTargetBytecode(colorName: String, line: Int): Boolean {
+            if (sdk.targetClassIndex.isEmpty()) return true
+            val tcMembers = sdk.declaredMembersInTarget("net/minecraft/network/chat/TextColor")
+            val cfMembers = sdk.declaredMembersInTarget("net/minecraft/ChatFormatting")
+            val hasMethod = targetFromLegacyDesc in tcMembers?.methodDescriptors?.get("fromLegacyFormat").orEmpty()
+            val hasField = cfMembers != null && colorName in cfMembers.fields
+            if (!hasMethod || !hasField) {
+                exec.match(RULE_TEXT_COLOR_CONSTANTS, file, line).refuse(
+                    "[MISSING_TARGET_SDK] Target 26.1.2 SDK does not provide TextColor.fromLegacyFormat(ChatFormatting.$colorName)."
+                )
+                return false
+            }
+            return true
+        }
+
+        // 1. FieldAccessExpr: TextColor.WHITE -> TextColor.fromLegacyFormat(ChatFormatting.WHITE)
+        for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+            val fieldName = fa.nameAsString
+            if (fieldName !in TEXT_COLOR_LEGACY_CONSTANTS) continue
+            val ownerFqn = resolver.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') ?: continue
+            if (ownerFqn != textColorFqn) continue
+            val line = fa.begin.map { it.line }.orElse(1)
+            if (!verifyTargetBytecode(fieldName, line)) continue
+
+            val before = fa.toString()
+            val match = exec.match(RULE_TEXT_COLOR_CONSTANTS, file, line)
+            val cfScope = buildStaticOwnerScope(cu, resolver, fa, chatFormattingFqn)
+            val replacement = MethodCallExpr(
+                fa.scope.clone(),
+                "fromLegacyFormat",
+                NodeList(FieldAccessExpr(cfScope, fieldName)),
+            )
+            fa.replace(replacement)
+            changes.add(
+                Change(
+                    file,
+                    line,
+                    "Backport 26.2 TextColor.$fieldName to 26.1.2 TextColor.fromLegacyFormat(ChatFormatting.$fieldName)",
+                    before,
+                    replacement.toString(),
+                    Confidence.HIGH,
+                    RULE_TEXT_COLOR_CONSTANTS,
+                )
+            )
+            match.accept()
+            changed = true
+        }
+
+        // 2. Static-imported NameExpr: import static net.minecraft.network.chat.TextColor.WHITE; -> TextColor.fromLegacyFormat(ChatFormatting.WHITE)
+        val staticImportedColors = mutableSetOf<String>()
+        for (ne in cu.findAll(NameExpr::class.java).toList()) {
+            val name = ne.nameAsString
+            if (name !in TEXT_COLOR_LEGACY_CONSTANTS) continue
+            if (resolver.findDeclaredVariableType(ne, name) != null) continue
+            if (resolver.resolveStaticTypeExpr(ne) != null) continue
+            val isStaticFromTc = resolver.staticImportOwnerFor(name) == textColorFqn ||
+                (textColorFqn in resolver.staticWildcardImportedOwners() && resolver.staticImportOwnerFor(name) == null)
+            if (!isStaticFromTc) continue
+            val line = ne.begin.map { it.line }.orElse(1)
+            if (!verifyTargetBytecode(name, line)) continue
+
+            val before = ne.toString()
+            val match = exec.match(RULE_TEXT_COLOR_CONSTANTS, file, line)
+            val tcScope = buildStaticOwnerScope(cu, resolver, ne, textColorFqn)
+            val cfScope = buildStaticOwnerScope(cu, resolver, ne, chatFormattingFqn)
+            val replacement = MethodCallExpr(
+                tcScope,
+                "fromLegacyFormat",
+                NodeList(FieldAccessExpr(cfScope, name)),
+            )
+            ne.replace(replacement)
+            staticImportedColors.add(name)
+            changes.add(
+                Change(
+                    file,
+                    line,
+                    "Backport static-imported 26.2 TextColor.$name to 26.1.2 TextColor.fromLegacyFormat(ChatFormatting.$name)",
+                    before,
+                    replacement.toString(),
+                    Confidence.HIGH,
+                    RULE_TEXT_COLOR_CONSTANTS,
+                )
+            )
+            match.accept()
+            changed = true
+        }
+
+        // Prune explicit static imports for migrated TextColor.<COLOR> constants
+        if (staticImportedColors.isNotEmpty()) {
+            for (imp in cu.imports.toList()) {
+                if (imp.isStatic && !imp.isAsterisk) {
+                    val full = imp.nameAsString
+                    val owner = full.substringBeforeLast('.', "")
+                    val member = full.substringAfterLast('.')
+                    if (owner == textColorFqn && member in staticImportedColors) {
+                        imp.remove()
+                    }
+                }
             }
         }
         return changed

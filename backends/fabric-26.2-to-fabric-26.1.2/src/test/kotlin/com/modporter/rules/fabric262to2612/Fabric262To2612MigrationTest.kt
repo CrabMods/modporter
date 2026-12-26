@@ -92,6 +92,8 @@ class Fabric262To2612MigrationTest {
         methods: List<String>,
         methodDescs: Map<String, String> = emptyMap(),
         methodInvokes: Map<String, List<Triple<String, String, String>>> = emptyMap(),
+        interfaces: List<String> = emptyList(),
+        varargsMethods: Set<String> = emptySet(),
     ): ByteArray {
         val baos = ByteArrayOutputStream()
         val dos = DataOutputStream(baos)
@@ -126,6 +128,7 @@ class Fabric262To2612MigrationTest {
 
         val thisClassIdx = addClass(internalName)
         val superClassIdx = addClass("java/lang/Object")
+        val ifaceClassIdxs = interfaces.map { addClass(it) }
         val intDescIdx = addUtf8("I")
         val defaultMethodDescIdx = addUtf8("()V")
         val codeAttrUtf8Idx = if (methodInvokes.isNotEmpty()) addUtf8("Code") else -1
@@ -135,7 +138,8 @@ class Fabric262To2612MigrationTest {
             val mNameIdx = addUtf8(m)
             val mDescIdx = methodDescs[m]?.let { addUtf8(it) } ?: defaultMethodDescIdx
             val invokeCpIdxs = methodInvokes[m]?.map { (owner, name, desc) -> addMethodRef(owner, name, desc) }
-            Triple(mNameIdx, mDescIdx, invokeCpIdxs)
+            val access = if (m in varargsMethods) 0x0081 else 0x0001
+            Triple(mNameIdx to access, mDescIdx, invokeCpIdxs)
         }
 
         dos.writeInt(0xCAFEBABE.toInt())
@@ -159,7 +163,10 @@ class Fabric262To2612MigrationTest {
         dos.writeShort(0x0021)
         dos.writeShort(thisClassIdx)
         dos.writeShort(superClassIdx)
-        dos.writeShort(0)
+        dos.writeShort(ifaceClassIdxs.size)
+        for (iIdx in ifaceClassIdxs) {
+            dos.writeShort(iIdx)
+        }
 
         dos.writeShort(fields.size)
         for (fIdx in fieldNameIdxs) {
@@ -170,9 +177,9 @@ class Fabric262To2612MigrationTest {
         }
 
         dos.writeShort(methods.size)
-        for ((mNameIdx, mDescIdx, invokeCpIdxs) in methodMeta) {
-            dos.writeShort(0x0002)
-            dos.writeShort(mNameIdx)
+        for ((nameAndAccess, mDescIdx, invokeCpIdxs) in methodMeta) {
+            dos.writeShort(nameAndAccess.second)
+            dos.writeShort(nameAndAccess.first)
             dos.writeShort(mDescIdx)
             if (invokeCpIdxs != null) {
                 val codeBytes = ByteArrayOutputStream()
@@ -2156,6 +2163,191 @@ class Fabric262To2612MigrationTest {
                             var source = ctx.getSource();
                             var server = source.getServer();
                             return server.getWorldData().isAllowCommands();
+                        }
+                    }
+                """.trimIndent() + "\n"
+            ),
+        )
+        val okRes = Fabric262To2612ValidationPass(sdk).apply(dirOk)
+        assertTrue(okRes.refusals.isEmpty(), "${okRes.refusals}")
+    }
+
+    @Test
+    fun `backports 26_2 TextColor named constants to fromLegacyFormat with bytecode proof and shadowing safety`() {
+        val targetJar = tempDir.resolve("mc-26.1.2-tc.jar")
+        writeSyntheticJar(
+            targetJar,
+            mapOf(
+                "net/minecraft/network/chat/TextColor" to minimalClassBytes(
+                    "net/minecraft/network/chat/TextColor",
+                    fields = listOf("CODEC"),
+                    methods = listOf("fromLegacyFormat"),
+                    methodDescs = mapOf("fromLegacyFormat" to "(Lnet/minecraft/ChatFormatting;)Lnet/minecraft/network/chat/TextColor;"),
+                ),
+                "net/minecraft/ChatFormatting" to minimalClassBytes(
+                    "net/minecraft/ChatFormatting",
+                    fields = listOf("DARK_PURPLE", "WHITE", "GOLD"),
+                    methods = emptyList(),
+                ),
+            ),
+        )
+        val sdkOk = Fabric262To2612SdkContext(targetJarOverride = targetJar)
+
+        // Positive: qualified TextColor.DARK_PURPLE + static-imported TextColor.WHITE, leaving TextColor.CODEC untouched
+        val dirOk = tempDir.resolve("tc-ok")
+        writeProject(
+            dirOk,
+            javaFiles = mapOf(
+                "com/synth/demo/ColorDemo.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.network.chat.TextColor;
+                    import static net.minecraft.network.chat.TextColor.WHITE;
+                    public class ColorDemo {
+                        public Object run() {
+                            return new Object[] { TextColor.DARK_PURPLE.getValue(), WHITE.getValue(), TextColor.CODEC };
+                        }
+                    }
+                """.trimIndent() + "\n"
+            ),
+        )
+        val okRes = Fabric262To2612ApiPass(sdkOk).apply(dirOk)
+        assertTrue(okRes.refusals.isEmpty(), "${okRes.refusals}")
+        val outOk = dirOk.resolve("src/main/java/com/synth/demo/ColorDemo.java").readText()
+        assertTrue(outOk.contains("import net.minecraft.ChatFormatting;"), outOk)
+        assertTrue(outOk.contains("TextColor.fromLegacyFormat(ChatFormatting.DARK_PURPLE).getValue()"), outOk)
+        assertTrue(outOk.contains("TextColor.fromLegacyFormat(ChatFormatting.WHITE).getValue()"), outOk)
+        assertTrue(outOk.contains("TextColor.CODEC"), outOk)
+        assertFalse(outOk.contains("import static net.minecraft.network.chat.TextColor.WHITE;"), outOk)
+
+        // Shadowed local TextColor must remain untouched
+        val dirShadow = tempDir.resolve("tc-shadow")
+        writeProject(
+            dirShadow,
+            javaFiles = mapOf(
+                "com/synth/demo/ShadowColor.java" to """
+                    package com.synth.demo;
+                    public class ShadowColor {
+                        static class TextColor { static final String WHITE = "#fff"; }
+                        public String run() { return TextColor.WHITE; }
+                    }
+                """.trimIndent() + "\n"
+            ),
+        )
+        val shadowRes = Fabric262To2612ApiPass(sdkOk).apply(dirShadow)
+        assertTrue(shadowRes.refusals.isEmpty() && shadowRes.changes.isEmpty(), "${shadowRes.refusals} ${shadowRes.changes}")
+
+        // Negative: target SDK populated without TextColor.fromLegacyFormat -> refuses [MISSING_TARGET_SDK]
+        val badJar = tempDir.resolve("mc-26.1.2-no-tc.jar")
+        writeSyntheticJar(
+            badJar,
+            mapOf("net/minecraft/resources/Identifier" to minimalClassBytes("net/minecraft/resources/Identifier", emptyList(), emptyList())),
+        )
+        val dirBad = tempDir.resolve("tc-no-sdk")
+        writeProject(
+            dirBad,
+            javaFiles = mapOf(
+                "com/synth/demo/BadColor.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.network.chat.TextColor;
+                    public class BadColor { public TextColor c() { return TextColor.WHITE; } }
+                """.trimIndent() + "\n"
+            ),
+        )
+        val badRes = Fabric262To2612ApiPass(Fabric262To2612SdkContext(targetJarOverride = badJar)).apply(dirBad)
+        assertTrue(
+            badRes.refusals.any {
+                it.ruleId == Fabric262To2612ApiPass.RULE_TEXT_COLOR_CONSTANTS &&
+                    it.reason.contains("[MISSING_TARGET_SDK]")
+            },
+            "${badRes.refusals}"
+        )
+    }
+
+    @Test
+    fun `validation pass catches 26_2 SDK method arity mismatches across interfaces while honoring ACC_VARARGS and matching signatures`() {
+        val srcJar = tempDir.resolve("mc-26.2-arity.jar")
+        val tgtJar = tempDir.resolve("mc-26.1.2-arity.jar")
+        val srcClasses = mapOf(
+            "net/minecraft/client/renderer/OrderedSubmitNodeCollector" to minimalClassBytes(
+                "net/minecraft/client/renderer/OrderedSubmitNodeCollector",
+                fields = emptyList(),
+                methods = listOf("submitBreakingBlockModel", "log"),
+                methodDescs = mapOf(
+                    "submitBreakingBlockModel" to "(Ljava/lang/Object;Ljava/util/List;I)V",
+                    "log" to "(Ljava/lang/String;[Ljava/lang/Object;)V",
+                ),
+                varargsMethods = setOf("log"),
+            ),
+            "net/minecraft/client/renderer/SubmitNodeCollector" to minimalClassBytes(
+                "net/minecraft/client/renderer/SubmitNodeCollector",
+                fields = emptyList(),
+                methods = emptyList(),
+                interfaces = listOf("net/minecraft/client/renderer/OrderedSubmitNodeCollector"),
+            ),
+        )
+        val tgtClasses = mapOf(
+            "net/minecraft/client/renderer/OrderedSubmitNodeCollector" to minimalClassBytes(
+                "net/minecraft/client/renderer/OrderedSubmitNodeCollector",
+                fields = emptyList(),
+                methods = listOf("submitBreakingBlockModel", "log"),
+                methodDescs = mapOf(
+                    "submitBreakingBlockModel" to "(Ljava/lang/Object;Ljava/lang/Object;JI)V",
+                    "log" to "(Ljava/lang/String;[Ljava/lang/Object;)V",
+                ),
+                varargsMethods = setOf("log"),
+            ),
+            "net/minecraft/client/renderer/SubmitNodeCollector" to minimalClassBytes(
+                "net/minecraft/client/renderer/SubmitNodeCollector",
+                fields = emptyList(),
+                methods = emptyList(),
+                interfaces = listOf("net/minecraft/client/renderer/OrderedSubmitNodeCollector"),
+            ),
+        )
+        writeSyntheticJar(srcJar, srcClasses)
+        writeSyntheticJar(tgtJar, tgtClasses)
+        val sdk = Fabric262To2612SdkContext(sourceJarOverride = srcJar, targetJarOverride = tgtJar)
+
+        // Negative: 3-arg 26.2 submitBreakingBlockModel called on sub-interface SubmitNodeCollector -> refuses [NON_LOSSLESS_FEATURE]
+        val dirBad = tempDir.resolve("val-arity-bad")
+        writeProject(
+            dirBad,
+            javaFiles = mapOf(
+                "com/synth/demo/ArityBad.java" to """
+                    package com.synth.demo;
+                    import java.util.List;
+                    import net.minecraft.client.renderer.SubmitNodeCollector;
+                    public class ArityBad {
+                        public void run(SubmitNodeCollector collector, Object pose, List<Object> parts) {
+                            collector.submitBreakingBlockModel(pose, parts, 3);
+                        }
+                    }
+                """.trimIndent() + "\n"
+            ),
+        )
+        val badRes = Fabric262To2612ValidationPass(sdk).apply(dirBad)
+        assertTrue(
+            badRes.refusals.any {
+                it.reason.contains("[NON_LOSSLESS_FEATURE]") &&
+                    it.reason.contains("submitBreakingBlockModel(3 args)")
+            },
+            "${badRes.refusals}"
+        )
+
+        // Positive: matching 4-arg call, varargs with 1/2/3 args, and java.lang.Object.toString() all pass cleanly!
+        val dirOk = tempDir.resolve("val-arity-ok")
+        writeProject(
+            dirOk,
+            javaFiles = mapOf(
+                "com/synth/demo/ArityOk.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.renderer.SubmitNodeCollector;
+                    public class ArityOk {
+                        public String run(SubmitNodeCollector collector, Object pose, Object model) {
+                            collector.submitBreakingBlockModel(pose, model, 0L, 3);
+                            collector.log("a");
+                            collector.log("a", 1);
+                            collector.log("a", 1, 2);
+                            return collector.toString();
                         }
                     }
                 """.trimIndent() + "\n"
