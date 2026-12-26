@@ -10,7 +10,6 @@ import com.modporter.routes.MigrationContext
 import java.nio.file.Path
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Converts a NeoForge 1.21.1 ModDevGradle build (`net.neoforged.moddev`, Gradle 8.x, Java 21)
@@ -31,6 +30,7 @@ internal class NeoForgeToFabricGradleBuildPass(
         "neo2fabric.gradle.build-script",
         "neo2fabric.gradle.unsupported-build",
         "neo2fabric.gradle.refuse-missing-metadata",
+        "neo2fabric.gradle.refuse-missing-target-sdk",
     )
 
     companion object {
@@ -38,9 +38,6 @@ internal class NeoForgeToFabricGradleBuildPass(
         const val TARGET_GRADLE_SHA256 = "84fbba45c7f4c64abc77460e1c00f541e9f960e3c7ed2538f1ede19eacd873ae"
         const val TARGET_LOOM_PLUGIN = "net.fabricmc.fabric-loom-remap"
         const val TARGET_LOOM_VERSION = "1.18.2"
-        const val DEFAULT_YARN = "1.21.1+build.3"
-        const val DEFAULT_LOADER = "0.18.4"
-        const val DEFAULT_FABRIC_API = "0.116.7+1.21.1"
     }
 
     override fun isApplicable(projectDir: Path): Boolean =
@@ -59,14 +56,32 @@ internal class NeoForgeToFabricGradleBuildPass(
         val root = projectDir.toAbsolutePath().normalize()
         val info = NeoForgeToFabricProjectLayout.inspect(root)
         sdk.markMigratedProject(root)
-        sdk.cacheSourceMetadata(root, info.properties, info.parsedToml)
+        sdk.cacheSourceMetadata(root, info.properties, info.parsedToml, hadModsTomlFile = info.modsToml != null)
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
         val notes = mutableListOf<ReportNote>()
         val accepted = mutableListOf<String>()
 
-        if (info.isKotlinDsl) {
-            notes.add(ReportNote("Build", "Detected build.gradle.kts; emitting Fabric Loom Groovy build.gradle alongside manual review note for custom Kotlin DSL tasks."))
+        val settingsKts = root.resolve("settings.gradle.kts")
+        if (info.isKotlinDsl || settingsKts.isRegularFile()) {
+            val ktsFile = if (info.isKotlinDsl) (info.buildGradle ?: root.resolve("build.gradle.kts")) else settingsKts
+            refusals.add(
+                RuleRefusal(
+                    "neo2fabric.gradle.unsupported-build",
+                    ktsFile,
+                    1,
+                    "[UNSUPPORTED_LOADER_API] Kotlin DSL Gradle build script '${ktsFile.fileName}' has no lossless Groovy Fabric Loom conversion; migrate build scripts explicitly."
+                )
+            )
+            sdk.finalizePass(root, write, refusals, isFinalPass = false)
+            return PassResult(
+                passName = name,
+                changes = changes,
+                notes = notes,
+                refusals = refusals,
+                acceptedMatches = accepted,
+                registeredRuleIds = registeredRuleIds,
+            )
         }
         val buildText = info.buildGradleText.orEmpty()
         if (buildText.contains("net.neoforged.gradle.userdev") && !buildText.contains("net.neoforged.moddev")) {
@@ -81,18 +96,28 @@ internal class NeoForgeToFabricGradleBuildPass(
                     "NeoForge coremods (META-INF/coremods.json) have no lossless Fabric equivalent; migrate to Mixin explicitly."
                 )
             )
+            sdk.finalizePass(root, write, refusals, isFinalPass = false)
             return PassResult(
-            passName = name,
-            changes = changes,
-            notes = notes,
-            refusals = refusals,
-            acceptedMatches = accepted,
-            registeredRuleIds = registeredRuleIds,
-        )
+                passName = name,
+                changes = changes,
+                notes = notes,
+                refusals = refusals,
+                acceptedMatches = accepted,
+                registeredRuleIds = registeredRuleIds,
+            )
         }
 
         val modId = info.primaryModId
-        if (modId.isNullOrBlank()) {
+        if (info.modsToml != null && (info.parsedToml == null || info.parsedToml.mods.isEmpty())) {
+            refusals.add(
+                RuleRefusal(
+                    "neo2fabric.gradle.refuse-missing-metadata",
+                    info.modsToml,
+                    1,
+                    "[MALFORMED_SOURCE_METADATA] Present META-INF/neoforge.mods.toml contains no valid [[mods]] modId entry; refusing to fall back to gradle.properties."
+                )
+            )
+        } else if (modId.isNullOrBlank()) {
             refusals.add(
                 RuleRefusal(
                     "neo2fabric.gradle.refuse-missing-metadata",
@@ -102,10 +127,11 @@ internal class NeoForgeToFabricGradleBuildPass(
                 )
             )
         }
-        val modVersion = info.parsedToml?.mods?.firstOrNull()?.version
-            ?: info.properties["mod_version"]?.takeIf { it.isNotBlank() }
-            ?: info.properties["version"]?.takeIf { it.isNotBlank() }
+        val rawModVersion = info.parsedToml?.mods?.firstOrNull()?.version?.takeIf { it.isNotBlank() && !it.contains("\${") }
+            ?: info.properties["mod_version"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
+            ?: info.properties["version"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
             ?: info.explicitBuildVersion
+        val modVersion = rawModVersion?.let(NeoForgeToFabricProjectLayout::normalizeFabricSemver)
         if (modVersion.isNullOrBlank()) {
             refusals.add(
                 RuleRefusal(
@@ -139,11 +165,11 @@ internal class NeoForgeToFabricGradleBuildPass(
                 append("\n    maven { url = '$url' }")
             }
         }
-        val modGroup = info.properties["mod_group_id"]?.takeIf { it.isNotBlank() }
-            ?: info.properties["maven_group"]?.takeIf { it.isNotBlank() }
-            ?: info.properties["mod_group"]?.takeIf { it.isNotBlank() }
-            ?: info.properties["modGroup"]?.takeIf { it.isNotBlank() }
-            ?: info.properties["group"]?.takeIf { it.isNotBlank() }
+        val modGroup = info.properties["mod_group_id"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
+            ?: info.properties["maven_group"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
+            ?: info.properties["mod_group"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
+            ?: info.properties["modGroup"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
+            ?: info.properties["group"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
             ?: info.explicitBuildGroup
         if (modGroup.isNullOrBlank()) {
             refusals.add(
@@ -155,7 +181,28 @@ internal class NeoForgeToFabricGradleBuildPass(
                 )
             )
         }
-        if (refusals.isNotEmpty() || modId.isNullOrBlank() || modVersion.isNullOrBlank() || modGroup.isNullOrBlank()) {
+        val targetYarn = sdk.targetYarnVersion?.takeIf { it.isNotBlank() }
+        val targetLoader = sdk.targetModsById["fabricloader"]?.version?.takeIf { it.isNotBlank() }
+        val targetFabricApi = sdk.targetModsById["fabric-api"]?.version?.takeIf { it.isNotBlank() }
+        val missingTargetSdk = buildList {
+            if (targetYarn == null) add("yarn mappings JAR")
+            if (targetLoader == null) add("fabricloader version")
+            if (targetFabricApi == null) add("fabric-api version")
+        }
+        if (missingTargetSdk.isNotEmpty()) {
+            refusals.add(
+                RuleRefusal(
+                    "neo2fabric.gradle.refuse-missing-target-sdk",
+                    info.buildGradle ?: root,
+                    1,
+                    "[MISSING_TARGET_SDK] Target Fabric 1.21.1 SDK lock is missing required metadata (${missingTargetSdk.joinToString(", ")}); refusing to guess target versions."
+                )
+            )
+        }
+        if (refusals.isNotEmpty() || modId.isNullOrBlank() || modVersion.isNullOrBlank() || modGroup.isNullOrBlank() ||
+            targetYarn == null || targetLoader == null || targetFabricApi == null
+        ) {
+            sdk.finalizePass(root, write, refusals, isFinalPass = false)
             return PassResult(
                 passName = name,
                 changes = changes,
@@ -165,10 +212,7 @@ internal class NeoForgeToFabricGradleBuildPass(
                 registeredRuleIds = registeredRuleIds,
             )
         }
-        val archivesName = info.properties["archives_base_name"] ?: modId
-        val targetYarn = sdk.targetYarnVersion ?: DEFAULT_YARN
-        val targetLoader = sdk.targetModsById["fabricloader"]?.version ?: DEFAULT_LOADER
-        val targetFabricApi = sdk.targetModsById["fabric-api"]?.version ?: DEFAULT_FABRIC_API
+        val archivesName = info.properties["archives_base_name"]?.takeIf { it.isNotBlank() && !it.contains("\${") } ?: modId
 
         // 1. gradle-wrapper.properties
         val wrapperProps = root.resolve("gradle/wrapper/gradle-wrapper.properties")
@@ -202,7 +246,7 @@ internal class NeoForgeToFabricGradleBuildPass(
                     )
                 )
                 accepted.add("neo2fabric.gradle.wrapper")
-                if (write) wrapperProps.writeText(updated)
+                sdk.stageWrite(root, wrapperProps, updated)
             }
         }
 
@@ -240,10 +284,7 @@ rootProject.name = '$archivesName'
             )
         )
         accepted.add("neo2fabric.gradle.settings")
-        if (write) {
-            settingsFile.writeText(newSettings)
-            java.nio.file.Files.deleteIfExists(root.resolve("settings.gradle.kts"))
-        }
+        sdk.stageWrite(root, settingsFile, newSettings)
 
         // 3. gradle.properties
         val propsFile = root.resolve("gradle.properties")
@@ -269,7 +310,7 @@ rootProject.name = '$archivesName'
             )
         )
         accepted.add("neo2fabric.gradle.properties")
-        if (write) propsFile.writeText(newProps)
+        sdk.stageWrite(root, propsFile, newProps)
 
         // 4. build.gradle
         val hasMixins = info.mixinConfigs.isNotEmpty()
@@ -360,10 +401,8 @@ tasks.withType(JavaCompile).configureEach {
             )
         )
         accepted.add("neo2fabric.gradle.build-script")
-        if (write) {
-            outBuild.writeText(newBuild)
-            java.nio.file.Files.deleteIfExists(root.resolve("build.gradle.kts"))
-        }
+        sdk.stageWrite(root, outBuild, newBuild)
+        sdk.finalizePass(root, write, refusals, isFinalPass = false)
 
         return PassResult(
             passName = name,

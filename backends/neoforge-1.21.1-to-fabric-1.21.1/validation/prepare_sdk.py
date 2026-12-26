@@ -186,6 +186,12 @@ tasks.register('exportClasspathSpec') {{
 
     java_exe = jdk21_home.resolve(strict=True) / "bin" / ("java.exe" if os.name == "nt" else "java")
     env = os.environ.copy()
+    existing_opts = env.get("JAVA_TOOL_OPTIONS", "").strip()
+    opt_parts = existing_opts.split() if existing_opts else []
+    for flag in ("-Duser.language=en", "-Duser.country=US"):
+        if flag not in opt_parts:
+            opt_parts.append(flag)
+    env["JAVA_TOOL_OPTIONS"] = " ".join(opt_parts)
     env["JAVA_HOME"] = str(jdk21_home.resolve())
     env["GRADLE_USER_HOME"] = str(gradle_home.resolve())
     env["PATH"] = f"{jdk21_home.resolve() / 'bin'}{os.pathsep}{env.get('PATH', '')}"
@@ -320,6 +326,12 @@ tasks.register('exportClasspathSpec') {
 
     java_exe = jdk25_home.resolve(strict=True) / "bin" / ("java.exe" if os.name == "nt" else "java")
     env = os.environ.copy()
+    existing_opts = env.get("JAVA_TOOL_OPTIONS", "").strip()
+    opt_parts = existing_opts.split() if existing_opts else []
+    for flag in ("-Duser.language=en", "-Duser.country=US"):
+        if flag not in opt_parts:
+            opt_parts.append(flag)
+    env["JAVA_TOOL_OPTIONS"] = " ".join(opt_parts)
     env["JAVA_HOME"] = str(jdk25_home.resolve())
     env["GRADLE_USER_HOME"] = str(gradle_home.resolve())
     env["PATH"] = f"{jdk25_home.resolve() / 'bin'}{os.pathsep}{env.get('PATH', '')}"

@@ -3,7 +3,6 @@ package com.modporter.rules.neoforge1211tofabric1211
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
-import kotlin.io.path.writeText
 
 /**
  * Generates side-safe Fabric 1.21.1 networking bridge classes inside the ported mod's own package
@@ -14,31 +13,22 @@ import kotlin.io.path.writeText
  * Dedicated Server JVMs never load client-only classes.
  */
 internal object NeoForgeToFabricNetworkingBridgeGenerator {
-    fun generatePayloadContext(javaRoot: Path, pkgName: String): Path {
+    fun payloadContextPath(javaRoot: Path, pkgName: String): Path {
         val pkgPath = if (pkgName.isEmpty()) javaRoot else javaRoot.resolve(pkgName.replace('.', '/'))
-        Files.createDirectories(pkgPath)
-        val outFile = pkgPath.resolve("ModPorterPayloadContext.java")
-        outFile.writeText(renderPayloadContext(pkgName), UTF_8)
-        return outFile
+        return pkgPath.resolve("ModPorterPayloadContext.java")
     }
 
-    fun generateClientNetworking(javaRoot: Path, pkgName: String): Path {
+    fun clientNetworkingPath(javaRoot: Path, pkgName: String): Path {
         val pkgPath = if (pkgName.isEmpty()) javaRoot else javaRoot.resolve(pkgName.replace('.', '/'))
-        Files.createDirectories(pkgPath)
-        val outFile = pkgPath.resolve("ModPorterClientNetworking.java")
-        outFile.writeText(renderClientNetworking(pkgName), UTF_8)
-        return outFile
+        return pkgPath.resolve("ModPorterClientNetworking.java")
     }
 
-    fun generatePacketDistributor(javaRoot: Path, pkgName: String, hasServerHolder: Boolean): Path {
+    fun packetDistributorPath(javaRoot: Path, pkgName: String): Path {
         val pkgPath = if (pkgName.isEmpty()) javaRoot else javaRoot.resolve(pkgName.replace('.', '/'))
-        Files.createDirectories(pkgPath)
-        val outFile = pkgPath.resolve("ModPorterPacketDistributor.java")
-        outFile.writeText(renderPacketDistributor(pkgName, hasServerHolder), UTF_8)
-        return outFile
+        return pkgPath.resolve("ModPorterPacketDistributor.java")
     }
 
-    private fun renderPayloadContext(pkgName: String): String {
+    fun renderPayloadContext(pkgName: String): String {
         val pkgDecl = if (pkgName.isEmpty()) "" else "package $pkgName;\n\n"
         return """${pkgDecl}import net.fabricmc.api.EnvType;
 import net.fabricmc.fabric.api.networking.v1.PacketSender;
@@ -129,7 +119,7 @@ public final class ModPorterPayloadContext {
 """
     }
 
-    private fun renderClientNetworking(pkgName: String): String {
+    fun renderClientNetworking(pkgName: String): String {
         val pkgDecl = if (pkgName.isEmpty()) "" else "package $pkgName;\n\n"
         return """${pkgDecl}import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.network.packet.CustomPayload;
@@ -162,7 +152,7 @@ public final class ModPorterClientNetworking {
 """
     }
 
-    private fun renderPacketDistributor(pkgName: String, hasServerHolder: Boolean): String {
+    fun renderPacketDistributor(pkgName: String, hasServerHolder: Boolean): String {
         val pkgDecl = if (pkgName.isEmpty()) "" else "package $pkgName;\n\n"
         val sendAllImpl = if (hasServerHolder) {
             """        MinecraftServer server = ModPorterServerHolder.getCurrentServer();

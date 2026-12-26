@@ -43,8 +43,19 @@ def _java_exe(home: Path) -> str:
     return str(home / "bin" / ("java.exe" if os.name == "nt" else "java"))
 
 
+def _with_en_us_locale(base_env: dict[str, str]) -> dict[str, str]:
+    env = dict(base_env)
+    existing = env.get("JAVA_TOOL_OPTIONS", "").strip()
+    parts = existing.split() if existing else []
+    for flag in ("-Duser.language=en", "-Duser.country=US"):
+        if flag not in parts:
+            parts.append(flag)
+    env["JAVA_TOOL_OPTIONS"] = " ".join(parts)
+    return env
+
+
 def _gradle_env(base_env: dict[str, str], jdk_home: Path, gradle_home: Path) -> dict[str, str]:
-    env = base_env.copy()
+    env = _with_en_us_locale(base_env)
     env["JAVA_HOME"] = str(jdk_home)
     env["PATH"] = f"{jdk_home / 'bin'}{os.pathsep}{env.get('PATH', '')}"
     env["GRADLE_USER_HOME"] = str(gradle_home)
@@ -177,8 +188,8 @@ def main(argv: list[str] | None = None) -> int:
     work.mkdir(parents=True, exist_ok=True)
     repo_root = Path(__file__).resolve().parents[3]
 
-    jdk21 = _resolve_java_home(args.java_21, "MODPORTER_JAVA_21_HOME", "JAVA_HOME")
-    jdk25 = _resolve_java_home(args.java_25, "MODPORTER_JAVA_25_HOME")
+    jdk21 = _resolve_java_home(args.java_21, "MODPORTER_GATE_JAVA_21_HOME", "MODPORTER_JAVA_21_HOME", "JAVA_HOME")
+    jdk25 = _resolve_java_home(args.java_25, "MODPORTER_GATE_JAVA_25_HOME", "MODPORTER_JAVA_25_HOME")
     gradle_home = (args.gradle_home or Path(os.environ.get("GRADLE_USER_HOME", str(work / "gradle-user")))).resolve()
     gradle_home.mkdir(parents=True, exist_ok=True)
 
@@ -196,6 +207,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.source:
         _write_smoke_fixture(input_dir, repo_root)
 
+    port_env = _with_en_us_locale(dict(os.environ))
     subprocess.run(
         [
             _java_exe(jdk21),
@@ -217,6 +229,7 @@ def main(argv: list[str] | None = None) -> int:
             "--report",
             str(report_path),
         ],
+        env=port_env,
         check=True,
     )
 

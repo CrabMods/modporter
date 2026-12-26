@@ -5,6 +5,7 @@ import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSol
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
+import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.registry.SdkPair
 import javassist.ClassPool
 import javassist.CtClass
@@ -18,9 +19,11 @@ import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
 import java.util.jar.JarFile
 import java.util.zip.ZipInputStream
+import kotlin.io.path.extension
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
+import kotlin.io.path.writeText
 
 /**
  * Shared paired SDK context for a single `neoforge@1.21.1 -> fabric@1.21.1` `--sdk-lock` run.
@@ -30,6 +33,8 @@ import kotlin.io.path.readText
 internal class NeoForgeToFabricSdkContext(
     val sdkPair: SdkPair? = null,
     private val overrideMappingTable: MappingTable? = null,
+    val deferFlushToFinalPass: Boolean = false,
+    private val overrideTargetClasspath: List<Path>? = null,
 ) {
     data class ModInfo(val id: String, val version: String, val jar: Path)
 
@@ -734,9 +739,9 @@ internal class NeoForgeToFabricSdkContext(
     }
 
     val targetModsById: Map<String, ModInfo> by lazy {
-        val pair = sdkPair ?: return@lazy emptyMap()
+        val targetCp = overrideTargetClasspath ?: sdkPair?.targetClasspath ?: return@lazy emptyMap()
         val map = linkedMapOf<String, ModInfo>()
-        for (jar in pair.targetClasspath) {
+        for (jar in targetCp) {
             val info = readFabricModInfo(jar) ?: continue
             map.putIfAbsent(info.id, info)
         }
@@ -744,8 +749,8 @@ internal class NeoForgeToFabricSdkContext(
     }
 
     val targetYarnVersion: String? by lazy {
-        val pair = sdkPair ?: return@lazy null
-        for (jar in pair.targetClasspath) {
+        val targetCp = overrideTargetClasspath ?: sdkPair?.targetClasspath ?: return@lazy null
+        for (jar in targetCp) {
             val m = Regex("""^yarn-(1\.21\.1\+build\.\d+)-v2\.jar$""").find(jar.fileName.toString())
             if (m != null) return@lazy m.groupValues[1]
         }
@@ -802,21 +807,134 @@ internal class NeoForgeToFabricSdkContext(
     private val migratedProjects = ConcurrentHashMap.newKeySet<Path>()
     private val cachedSourceProperties = ConcurrentHashMap<Path, Map<String, String>>()
     private val cachedSourceModsToml = ConcurrentHashMap<Path, NeoForgeToFabricProjectLayout.ParsedNeoForgeModsToml>()
+    private val cachedHadSourceModsToml = ConcurrentHashMap<Path, Boolean>()
     private val mainEntrypoints = ConcurrentHashMap<Path, MutableSet<String>>()
     private val clientEntrypoints = ConcurrentHashMap<Path, MutableSet<String>>()
     private val serverEntrypoints = ConcurrentHashMap<Path, MutableSet<String>>()
     private val gametestEntrypoints = ConcurrentHashMap<Path, MutableSet<String>>()
     private val accessWidenerFiles = ConcurrentHashMap<Path, String>()
     private val autoAccessWidenerEntries = ConcurrentHashMap<Path, MutableSet<String>>()
+    private val stagedWrites = ConcurrentHashMap<Path, LinkedHashMap<Path, String>>()
+    private val stagedDeletes = ConcurrentHashMap<Path, LinkedHashSet<Path>>()
+    private val refusedProjects = ConcurrentHashMap.newKeySet<Path>()
 
     fun cacheSourceMetadata(
         project: Path,
         properties: Map<String, String>,
         parsedToml: NeoForgeToFabricProjectLayout.ParsedNeoForgeModsToml?,
+        hadModsTomlFile: Boolean = parsedToml != null,
     ) {
         val key = project.toAbsolutePath().normalize()
         cachedSourceProperties.putIfAbsent(key, properties)
+        cachedHadSourceModsToml.putIfAbsent(key, hadModsTomlFile)
         if (parsedToml != null) cachedSourceModsToml.putIfAbsent(key, parsedToml)
+    }
+
+    fun hadSourceModsTomlFile(project: Path): Boolean =
+        cachedHadSourceModsToml[project.toAbsolutePath().normalize()] ?: false
+
+    fun stageWrite(project: Path, file: Path, content: String) {
+        val root = project.toAbsolutePath().normalize()
+        val target = file.toAbsolutePath().normalize()
+        synchronized(stagedWrites) {
+            stagedDeletes[root]?.remove(target)
+            stagedWrites.computeIfAbsent(root) { linkedMapOf() }[target] = content
+        }
+    }
+
+    fun stageDelete(project: Path, file: Path) {
+        val root = project.toAbsolutePath().normalize()
+        val target = file.toAbsolutePath().normalize()
+        synchronized(stagedWrites) {
+            stagedWrites[root]?.remove(target)
+            stagedDeletes.computeIfAbsent(root) { linkedSetOf() }.add(target)
+        }
+    }
+
+    fun markRefusal(project: Path) {
+        val root = project.toAbsolutePath().normalize()
+        refusedProjects.add(root)
+        clearStaged(root)
+    }
+
+    fun hasPriorRefusal(project: Path): Boolean =
+        project.toAbsolutePath().normalize() in refusedProjects
+
+    fun clearStaged(project: Path) {
+        val root = project.toAbsolutePath().normalize()
+        synchronized(stagedWrites) {
+            stagedWrites.remove(root)
+            stagedDeletes.remove(root)
+        }
+    }
+
+    fun effectiveFileExists(project: Path, file: Path): Boolean {
+        val root = project.toAbsolutePath().normalize()
+        val target = file.toAbsolutePath().normalize()
+        synchronized(stagedWrites) {
+            if (stagedDeletes[root]?.contains(target) == true) return false
+            if (stagedWrites[root]?.containsKey(target) == true) return true
+        }
+        return target.isRegularFile()
+    }
+
+    fun readEffectiveText(project: Path, file: Path): String? {
+        val root = project.toAbsolutePath().normalize()
+        val target = file.toAbsolutePath().normalize()
+        synchronized(stagedWrites) {
+            if (stagedDeletes[root]?.contains(target) == true) return null
+            stagedWrites[root]?.get(target)?.let { return it }
+        }
+        return if (target.isRegularFile()) target.readText(UTF_8) else null
+    }
+
+    fun effectiveJavaFiles(project: Path, baseJavaFiles: List<Path>): List<Path> {
+        val root = project.toAbsolutePath().normalize()
+        val out = linkedSetOf<Path>()
+        synchronized(stagedWrites) {
+            val deletes = stagedDeletes[root].orEmpty()
+            val writes = stagedWrites[root].orEmpty()
+            for (f in baseJavaFiles) {
+                val norm = f.toAbsolutePath().normalize()
+                if (norm !in deletes) out.add(norm)
+            }
+            for (wf in writes.keys) {
+                if (wf.extension == "java" && wf !in deletes) out.add(wf)
+            }
+        }
+        return out.sorted()
+    }
+
+    fun finalizePass(project: Path, write: Boolean, passRefusals: List<RuleRefusal>, isFinalPass: Boolean) {
+        val root = project.toAbsolutePath().normalize()
+        if (passRefusals.isNotEmpty() || hasPriorRefusal(root)) {
+            markRefusal(root)
+            return
+        }
+        if (write && (isFinalPass || !deferFlushToFinalPass)) {
+            flushStagedToDisk(root)
+        } else if (!write && isFinalPass) {
+            clearStaged(root)
+        }
+    }
+
+    fun flushStagedToDisk(project: Path) {
+        val root = project.toAbsolutePath().normalize()
+        val writesSnapshot: Map<Path, String>
+        val deletesSnapshot: Set<Path>
+        synchronized(stagedWrites) {
+            writesSnapshot = stagedWrites.remove(root)?.toMap().orEmpty()
+            deletesSnapshot = stagedDeletes.remove(root)?.toSet().orEmpty()
+        }
+        for ((target, content) in writesSnapshot) {
+            target.parent?.let { Files.createDirectories(it) }
+            target.writeText(content, UTF_8)
+        }
+        for (target in deletesSnapshot) {
+            if (target !in writesSnapshot) {
+                Files.deleteIfExists(target)
+            }
+        }
     }
 
     fun cachedProperties(project: Path): Map<String, String>? =

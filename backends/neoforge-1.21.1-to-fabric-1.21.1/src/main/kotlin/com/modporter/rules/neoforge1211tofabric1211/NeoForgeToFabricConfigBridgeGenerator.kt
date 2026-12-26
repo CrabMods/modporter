@@ -3,7 +3,6 @@ package com.modporter.rules.neoforge1211tofabric1211
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
-import kotlin.io.path.writeText
 
 /**
  * Emits a self-contained, real TOML-persisting `ModPorterConfigSpec` Java helper inside the ported
@@ -15,15 +14,12 @@ import kotlin.io.path.writeText
  * and invokes registered `ModConfigEvent.Loading` callbacks on load. Zero external mod dependencies.
  */
 internal object NeoForgeToFabricConfigBridgeGenerator {
-    fun generate(javaRoot: Path, pkgName: String): Path {
+    fun targetPath(javaRoot: Path, pkgName: String): Path {
         val pkgPath = if (pkgName.isEmpty()) javaRoot else javaRoot.resolve(pkgName.replace('.', '/'))
-        Files.createDirectories(pkgPath)
-        val outFile = pkgPath.resolve("ModPorterConfigSpec.java")
-        outFile.writeText(renderJava(pkgName), UTF_8)
-        return outFile
+        return pkgPath.resolve("ModPorterConfigSpec.java")
     }
 
-    private fun renderJava(pkgName: String): String {
+    fun renderJava(pkgName: String): String {
         val pkgDecl = if (pkgName.isEmpty()) "" else "package $pkgName;\n\n"
         return """${pkgDecl}import net.fabricmc.loader.api.FabricLoader;
 import org.apache.commons.lang3.tuple.Pair;

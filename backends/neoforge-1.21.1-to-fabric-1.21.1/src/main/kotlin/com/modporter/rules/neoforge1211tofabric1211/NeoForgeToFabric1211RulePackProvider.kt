@@ -16,7 +16,7 @@ class NeoForgeToFabric1211RulePackProvider : RulePackProvider {
         require(context.source.platform == "neoforge@1.21.1" && context.target.platform == "fabric@1.21.1") {
             "Route mismatch for $id: expected neoforge@1.21.1 -> fabric@1.21.1, got ${context.source.platform} -> ${context.target.platform}"
         }
-        val sdkContext = NeoForgeToFabricSdkContext(options.sdkPair)
+        val sdkContext = NeoForgeToFabricSdkContext(options.sdkPair, deferFlushToFinalPass = true)
         return listOf(
             NeoForgeToFabricGradleBuildPass(sdkContext),
             NeoForgeToFabricMappingsPass(sdkContext),

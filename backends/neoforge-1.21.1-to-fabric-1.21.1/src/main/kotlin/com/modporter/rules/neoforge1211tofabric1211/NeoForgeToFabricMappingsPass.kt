@@ -39,7 +39,6 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
 import java.util.Collections
 import java.util.IdentityHashMap
-import kotlin.io.path.writeText
 
 /**
  * Two-phase AST + symbol-ownership pass converting Mojang-mapped `net.minecraft.*` classes,
@@ -147,11 +146,12 @@ internal class NeoForgeToFabricMappingsPass(
         val node: ClassOrInterfaceType,
         val fullMoj: String,
         val newSimple: String,
+        val yarnOuterFqn: String? = null,
     )
 
     private data class PlannedVanillaPatchRewrite(
         val call: MethodCallExpr,
-        val kind: String, // "tag-create", "is-flammable", "block-sound-type", or "creative-tab-builder"
+        val kind: String, // "tag-create", "is-flammable", "block-sound-type", "blockstate-sound-type", "creative-tab-builder", "entity-builder-build", or "connection-send-payload"
         val registryKeyName: String = "",
     )
 
@@ -208,9 +208,11 @@ internal class NeoForgeToFabricMappingsPass(
         data class UserReturnType(val fqn: String, val typeArgFqns: List<String>)
         val parsedUnits = mutableListOf<Pair<Path, CompilationUnit>>()
         val userAccessorReturnTypes = linkedMapOf<Pair<String, String>, UserReturnType>()
+        val userCustomPayloadTypes = linkedSetOf<String>()
 
-        for (javaFile in info.allJavaFiles) {
-            val parseResult = parser.parse(javaFile)
+        for (javaFile in sdk.effectiveJavaFiles(root, info.allJavaFiles)) {
+            val text = sdk.readEffectiveText(root, javaFile) ?: continue
+            val parseResult = parser.parse(text)
             if (!parseResult.isSuccessful || parseResult.result.isEmpty) {
                 refusals.add(
                     RuleRefusal(
@@ -266,6 +268,15 @@ internal class NeoForgeToFabricMappingsPass(
             for (td in cu.findAll(TypeDeclaration::class.java)) {
                 val simple = td.nameAsString
                 val ownerFqn = if (uPkg.isEmpty()) simple else "$uPkg.$simple"
+                val implTypes = when (td) {
+                    is ClassOrInterfaceDeclaration -> td.implementedTypes
+                    is RecordDeclaration -> td.implementedTypes
+                    else -> emptyList()
+                }
+                if (implTypes.any { resolveCit(it) == "net.minecraft.network.protocol.common.custom.CustomPacketPayload" || it.nameAsString == "CustomPacketPayload" }) {
+                    userCustomPayloadTypes.add(ownerFqn)
+                    userCustomPayloadTypes.add(simple)
+                }
                 if (td is RecordDeclaration) {
                     for (p in td.parameters) {
                         if (p.type.isClassOrInterfaceType) {
@@ -481,6 +492,19 @@ internal class NeoForgeToFabricMappingsPass(
                         is com.github.javaparser.ast.stmt.BlockStmt -> {
                             for (stmt in n.statements) {
                                 if (stmt === anchor || stmt.findAll(Node::class.java).any { it === anchor }) break
+                                if (stmt is com.github.javaparser.ast.stmt.IfStmt && stmt.elseStmt.isEmpty) {
+                                    val cond = stmt.condition
+                                    if (cond is com.github.javaparser.ast.expr.UnaryExpr &&
+                                        cond.operator == com.github.javaparser.ast.expr.UnaryExpr.Operator.LOGICAL_COMPLEMENT
+                                    ) {
+                                        for (ioe in cond.expression.findAll(com.github.javaparser.ast.expr.InstanceOfExpr::class.java)) {
+                                            val pat = ioe.pattern.orElse(null) as? com.github.javaparser.ast.expr.TypePatternExpr ?: continue
+                                            if (pat.nameAsString == varName && pat.type.isClassOrInterfaceType) {
+                                                return pat.type.asClassOrInterfaceType()
+                                            }
+                                        }
+                                    }
+                                }
                                 if (stmt.isExpressionStmt) {
                                     val vde = stmt.asExpressionStmt().expression as? VariableDeclarationExpr ?: continue
                                     val vd = vde.variables.firstOrNull { it.nameAsString == varName } ?: continue
@@ -633,6 +657,19 @@ internal class NeoForgeToFabricMappingsPass(
                         }
                     }
                 }
+                if (expr is FieldAccessExpr) {
+                    val scOwners = resolveMojangOwners(expr.scope)
+                    val scOwner = scOwners.firstOrNull()
+                    if (scOwner != null && isMojangNs(scOwner)) {
+                        val supers = (scOwners.drop(1) + scOwners.flatMap { supertypes(it) }).distinct()
+                        val mapped = table.resolveUniqueField(scOwner, expr.nameAsString, supers)
+                        val desc = mapped?.mojangDesc
+                        if (desc != null && desc.startsWith("L") && desc.endsWith(";")) {
+                            val fqn = desc.substring(1, desc.length - 1).replace('/', '.').replace('$', '.')
+                            if (isMojangNs(fqn)) return listOf(fqn)
+                        }
+                    }
+                }
                 if (expr is ObjectCreationExpr) {
                     val fqn = resolveTypeFqn(expr.type)
                     if (fqn != null && isMojangNs(fqn)) return listOf(fqn)
@@ -724,6 +761,17 @@ internal class NeoForgeToFabricMappingsPass(
                         continue
                     }
                 }
+                // Detect NeoForge IBlockStateExtension.getSoundType(LevelReader, BlockPos, Entity)
+                if (oldName == "getSoundType" && call.arguments.size == 3 && scopeExpr != null) {
+                    val owners = resolveMojangOwners(scopeExpr)
+                    val allStateOwners = owners + owners.flatMap { supertypes(it) }
+                    if ("net.minecraft.world.level.block.state.BlockState" in allStateOwners ||
+                        "net.minecraft.world.level.block.state.BlockBehaviour\$BlockStateBase" in allStateOwners
+                    ) {
+                        plannedVanillaPatches.add(PlannedVanillaPatchRewrite(call, "blockstate-sound-type"))
+                        continue
+                    }
+                }
                 // Detect NeoForge CreativeModeTab.builder() -> FabricItemGroup.builder()
                 if (oldName == "builder" && call.arguments.isEmpty() && scopeExpr != null) {
                     val staticOwner = resolveStaticTypeChain(scopeExpr)
@@ -739,6 +787,25 @@ internal class NeoForgeToFabricMappingsPass(
                     if (scOwner == "net.minecraft.world.entity.EntityType.Builder" || scOwner == "net.minecraft.world.entity.EntityType\$Builder") {
                         plannedVanillaPatches.add(PlannedVanillaPatchRewrite(call, "entity-builder-build"))
                         continue
+                    }
+                }
+                // Detect NeoForge ServerCommonPacketListenerImpl.send(CustomPacketPayload) -> sendPacket(new CustomPayloadS2CPacket(payload))
+                if (oldName == "send" && call.arguments.size == 1 && scopeExpr != null) {
+                    val scOwner = resolveExprOwner(scopeExpr)
+                    if (scOwner == "net.minecraft.server.network.ServerGamePacketListenerImpl" ||
+                        scOwner == "net.minecraft.server.network.ServerCommonPacketListenerImpl"
+                    ) {
+                        val arg0 = call.arguments[0]
+                        val argFqn = resolveAnyExprFqn(arg0)
+                        val argSimple = argFqn?.substringAfterLast('.')
+                            ?: (arg0 as? FieldAccessExpr)?.scope?.toString()?.substringAfterLast('.')
+                            ?: (arg0 as? ObjectCreationExpr)?.type?.nameAsString
+                        val isCustomPayload = (argFqn != null && (argFqn in userCustomPayloadTypes || argFqn == "net.minecraft.network.protocol.common.custom.CustomPacketPayload" || "net.minecraft.network.protocol.common.custom.CustomPacketPayload" in supertypes(argFqn))) ||
+                            (argSimple != null && argSimple in userCustomPayloadTypes)
+                        if (isCustomPayload) {
+                            plannedVanillaPatches.add(PlannedVanillaPatchRewrite(call, "connection-send-payload"))
+                            continue
+                        }
                     }
                 }
                 // Refuse NeoForge-exclusive IItemStackExtension.onItemUseFirst(UseOnContext)
@@ -992,8 +1059,11 @@ internal class NeoForgeToFabricMappingsPass(
                 if (!isMojangNs(resolvedFqn)) continue
                 val yarnFqn = table.mapClass(resolvedFqn) ?: continue
                 val newSimple = yarnFqn.substringAfterLast('.')
-                if (newSimple != simple) {
-                    plannedInheritedTypes.add(PlannedInheritedTypeRename(t, resolvedFqn, newSimple))
+                val maybeOuter = yarnFqn.substringBeforeLast('.', "")
+                val outerSimple = maybeOuter.substringAfterLast('.')
+                val isNestedYarn = outerSimple.firstOrNull()?.isUpperCase() == true
+                if (newSimple != simple || isNestedYarn) {
+                    plannedInheritedTypes.add(PlannedInheritedTypeRename(t, resolvedFqn, newSimple, if (isNestedYarn) maybeOuter else null))
                 }
             }
 
@@ -1182,6 +1252,14 @@ internal class NeoForgeToFabricMappingsPass(
                         changes.add(Change(javaFile, line, "Replace NeoForge 4-arg Block.getSoundType with BlockState.getSoundGroup", before, repl, Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
                         accepted.add("neo2fabric.map.vanilla-patch-helper")
                     }
+                    "blockstate-sound-type" -> {
+                        val stateCode = vp.call.scope.get().toString()
+                        val repl = "$stateCode.getSoundGroup()"
+                        vp.call.replace(Java21Parser.parseExpression(repl))
+                        fileChanged = true
+                        changes.add(Change(javaFile, line, "Replace NeoForge 3-arg BlockState.getSoundType with BlockState.getSoundGroup", before, repl, Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
+                        accepted.add("neo2fabric.map.vanilla-patch-helper")
+                    }
                     "creative-tab-builder" -> {
                         val repl = "FabricItemGroup.builder()"
                         vp.call.replace(Java21Parser.parseExpression(repl))
@@ -1194,6 +1272,16 @@ internal class NeoForgeToFabricMappingsPass(
                         vp.call.setArguments(com.github.javaparser.ast.NodeList())
                         fileChanged = true
                         changes.add(Change(javaFile, line, "Replace EntityType.Builder.build(id) with 0-arg FabricEntityType.Builder.build()", before, vp.call.toString(), Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
+                        accepted.add("neo2fabric.map.vanilla-patch-helper")
+                    }
+                    "connection-send-payload" -> {
+                        val sc = vp.call.scope.get().toString()
+                        val arg = vp.call.arguments[0].toString()
+                        val repl = "$sc.sendPacket(new CustomPayloadS2CPacket($arg))"
+                        vp.call.replace(Java21Parser.parseExpression(repl))
+                        extraImports.add("net.minecraft.network.packet.s2c.common.CustomPayloadS2CPacket")
+                        fileChanged = true
+                        changes.add(Change(javaFile, line, "Wrap NeoForge ServerCommonPacketListenerImpl.send(CustomPacketPayload) with CustomPayloadS2CPacket", before, repl, Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
                         accepted.add("neo2fabric.map.vanilla-patch-helper")
                     }
                 }
@@ -1285,10 +1373,15 @@ internal class NeoForgeToFabricMappingsPass(
                 accepted.add("neo2fabric.map.class")
             }
 
-            // Apply inherited nested Mojang type renames (e.g. Properties -> Settings in Block subclass)
+            // Apply inherited nested Mojang type renames (e.g. Properties -> Item.Settings in Item/ProjectileItem subclass)
             val rewrittenTypeNodes = Collections.newSetFromMap(IdentityHashMap<ClassOrInterfaceType, Boolean>())
             for (pit in plannedInheritedTypes) {
                 val line = pit.node.begin.map { it.line }.orElse(1)
+                if (pit.yarnOuterFqn != null) {
+                    val outerSimple = pit.yarnOuterFqn.substringAfterLast('.')
+                    pit.node.setScope(ClassOrInterfaceType(null, outerSimple))
+                    extraImports.add(pit.yarnOuterFqn)
+                }
                 pit.node.setName(pit.newSimple)
                 rewrittenTypeNodes.add(pit.node)
                 fileChanged = true
@@ -1450,10 +1543,12 @@ internal class NeoForgeToFabricMappingsPass(
                 }
             }
 
-            if (fileChanged && write) {
-                javaFile.writeText(cu.toString(), UTF_8)
+            if (fileChanged) {
+                sdk.stageWrite(root, javaFile, cu.toString())
             }
         }
+
+        sdk.finalizePass(root, write, refusals, isFinalPass = false)
 
         return PassResult(
             passName = name,

@@ -62,14 +62,20 @@ internal object NeoForgeToFabricProjectLayout {
             get() = resourceRoots.firstOrNull() ?: root.resolve("src/main/resources")
 
         val primaryModId: String?
-            get() = parsedToml?.mods?.firstOrNull()?.modId ?: properties["mod_id"]
+            get() = if (modsToml != null) {
+                parsedToml?.mods?.firstOrNull()?.modId?.takeIf { it.isNotBlank() && !it.contains("\${") }
+            } else {
+                properties["mod_id"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
+            }
 
         val explicitBuildVersion: String?
-            get() = extractGradleLiteralAssignment(buildGradleText, "version")
-                ?: extractGradleVersionExpression(buildGradleText, properties)
+            get() = (extractGradleLiteralAssignment(buildGradleText, "version")
+                ?: extractGradleVersionExpression(buildGradleText, properties))
+                ?.takeIf { it.isNotBlank() && !it.contains("\${") }
 
         val explicitBuildGroup: String?
             get() = extractGradleLiteralAssignment(buildGradleText, "group")
+                ?.takeIf { it.isNotBlank() && !it.contains("\${") }
 
         val allJavaFiles: List<Path>
             get() = javaRoots.filter { it.isDirectory() }.flatMap { dir ->
@@ -242,12 +248,13 @@ internal object NeoForgeToFabricProjectLayout {
         }
 
         val rootLicense = rootFields["license"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
-        val rootIssueUrl = rootFields["issueTrackerURL"]
-        val rootDisplayUrl = rootFields["displayURL"]
+        val rootIssueUrl = rootFields["issueTrackerURL"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
+        val rootDisplayUrl = rootFields["displayURL"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
 
         val mods = modTables.mapNotNull { tbl ->
-            val modId = tbl["modId"]?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val modId = tbl["modId"]?.takeIf { it.isNotBlank() && !it.contains("\${") } ?: return@mapNotNull null
             val authors = tbl["authors"]
+                ?.takeIf { !it.contains("\${") }
                 ?.split(',')
                 ?.map { it.trim() }
                 ?.filter { it.isNotEmpty() }
@@ -255,15 +262,15 @@ internal object NeoForgeToFabricProjectLayout {
             ModTomlEntry(
                 modId = modId,
                 version = tbl["version"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
-                    ?: props["mod_version"]?.takeIf { it.isNotBlank() }
-                    ?: props["version"]?.takeIf { it.isNotBlank() },
-                displayName = tbl["displayName"]?.takeIf { it.isNotBlank() } ?: modId,
-                description = tbl["description"] ?: "",
+                    ?: props["mod_version"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
+                    ?: props["version"]?.takeIf { it.isNotBlank() && !it.contains("\${") },
+                displayName = tbl["displayName"]?.takeIf { it.isNotBlank() && !it.contains("\${") } ?: modId,
+                description = tbl["description"]?.takeIf { !it.contains("\${") } ?: "",
                 authors = authors,
                 license = tbl["license"]?.takeIf { it.isNotBlank() && !it.contains("\${") } ?: rootLicense,
-                logoFile = tbl["logoFile"]?.takeIf { it.isNotBlank() },
-                issueTrackerUrl = tbl["issueTrackerURL"] ?: rootIssueUrl,
-                displayUrl = tbl["displayURL"] ?: rootDisplayUrl,
+                logoFile = tbl["logoFile"]?.takeIf { it.isNotBlank() && !it.contains("\${") },
+                issueTrackerUrl = tbl["issueTrackerURL"]?.takeIf { it.isNotBlank() && !it.contains("\${") } ?: rootIssueUrl,
+                displayUrl = tbl["displayURL"]?.takeIf { it.isNotBlank() && !it.contains("\${") } ?: rootDisplayUrl,
             )
         }
 
@@ -508,6 +515,12 @@ internal object NeoForgeToFabricProjectLayout {
             coremodsJson = coremods,
             properties = props,
         )
+    }
+
+    fun normalizeFabricSemver(version: String): String {
+        val trimmed = version.trim()
+        val m = Regex("""^(\d+(?:\.\d+)*)_(.+)$""").matchEntire(trimmed) ?: return trimmed
+        return "${m.groupValues[1]}+${m.groupValues[2].replace('_', '-')}"
     }
 
     fun isNeoForgeProject(projectDir: Path): Boolean {

@@ -7,6 +7,8 @@ import java.nio.file.Path
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -16,6 +18,58 @@ import kotlin.test.assertTrue
 class NeoForgeToFabric1211Test {
     @TempDir
     lateinit var tempDir: Path
+
+    private fun writeStubJar(jarPath: Path, entries: Map<String, String>) {
+        Files.createDirectories(jarPath.parent)
+        ZipOutputStream(Files.newOutputStream(jarPath)).use { zos ->
+            if (entries.isEmpty()) {
+                zos.putNextEntry(ZipEntry("META-INF/MANIFEST.MF"))
+                zos.write("Manifest-Version: 1.0\n".toByteArray())
+                zos.closeEntry()
+            } else {
+                for ((name, text) in entries) {
+                    zos.putNextEntry(ZipEntry(name))
+                    zos.write(text.toByteArray())
+                    zos.closeEntry()
+                }
+            }
+        }
+    }
+
+    private fun testTargetSdkClasspath(): List<Path> {
+        val sdkDir = tempDir.resolve("_test-target-sdk")
+        val yarnJar = sdkDir.resolve("yarn-1.21.1+build.3-v2.jar")
+        val loaderJar = sdkDir.resolve("fabric-loader-0.18.4.jar")
+        val apiJar = sdkDir.resolve("fabric-api-0.116.7+1.21.1.jar")
+        if (!Files.isRegularFile(yarnJar)) {
+            writeStubJar(yarnJar, emptyMap())
+            writeStubJar(loaderJar, mapOf("fabric.mod.json" to """{"schemaVersion":1,"id":"fabricloader","version":"0.18.4"}"""))
+            writeStubJar(apiJar, mapOf("fabric.mod.json" to """{"schemaVersion":1,"id":"fabric-api","version":"0.116.7+1.21.1"}"""))
+        }
+        return listOf(yarnJar, loaderJar, apiJar)
+    }
+
+    private fun testSdk(
+        table: NeoForgeToFabricSdkContext.MappingTable? = null,
+        deferFlushToFinalPass: Boolean = false,
+    ): NeoForgeToFabricSdkContext =
+        NeoForgeToFabricSdkContext(
+            sdkPair = null,
+            overrideMappingTable = table,
+            deferFlushToFinalPass = deferFlushToFinalPass,
+            overrideTargetClasspath = testTargetSdkClasspath(),
+        )
+
+    private fun snapshotProjectTree(root: Path): Map<String, String> {
+        val out = sortedMapOf<String, String>()
+        Files.walk(root).use { stream ->
+            stream.filter { Files.isRegularFile(it) }.sorted().forEach { file ->
+                val rel = root.relativize(file).toString().replace('\\', '/')
+                out[rel] = file.readText()
+            }
+        }
+        return out
+    }
 
     private fun writeNeoForgeProject(
         root: Path,
@@ -128,7 +182,7 @@ class NeoForgeToFabric1211Test {
             )
         )
 
-        val sdk = NeoForgeToFabricSdkContext(null)
+        val sdk = testSdk()
         val buildRes = NeoForgeToFabricGradleBuildPass(sdk).apply(proj)
         assertTrue(buildRes.refusals.isEmpty(), "Unexpected build refusals: ${buildRes.refusals}")
         val buildTxt = proj.resolve("build.gradle").readText()
@@ -160,7 +214,7 @@ class NeoForgeToFabric1211Test {
 
     @Test
     fun `explicitly refuses NeoForge capabilities, attachments, event priority, coremods, and NeoForge mixins`() {
-        val sdk = NeoForgeToFabricSdkContext(null)
+        val sdk = testSdk()
 
         val capProj = tempDir.resolve("cap-mod")
         writeNeoForgeProject(
@@ -278,7 +332,7 @@ class NeoForgeToFabric1211Test {
         assertEquals("maxCount", mappedField.yarnName)
         assertEquals("I", mappedField.yarnDesc)
 
-        val resPass = NeoForgeToFabricResourcePass(NeoForgeToFabricSdkContext(null))
+        val resPass = NeoForgeToFabricResourcePass(testSdk())
         assertEquals(
             "accessible\tclass\tnet/minecraft/item/Item",
             resPass.convertAccessTransformerLine("public net.minecraft.world.item.Item", table)
@@ -301,7 +355,7 @@ class NeoForgeToFabric1211Test {
     fun `refuses wildcard access transformers and preserves unrelated user symbols during mapping`() {
         val proj = tempDir.resolve("wildcard-at")
         writeNeoForgeProject(proj, emptyMap(), accessTransformer = "public net.minecraft.world.item.Item *\n")
-        val resPass = NeoForgeToFabricResourcePass(NeoForgeToFabricSdkContext(null))
+        val resPass = NeoForgeToFabricResourcePass(testSdk())
         val result = resPass.apply(proj)
         assertTrue(result.refusals.any { it.ruleId == "neo2fabric.res.refuse-access-transformer" })
         assertFalse(proj.resolve("src/main/resources/demo_mod.accesswidener").isRegularFile())
@@ -396,7 +450,7 @@ class NeoForgeToFabric1211Test {
             	m	()Lnet/minecraft/class_4970${'$'}class_2251;	method_9637	create
             """.trimIndent(),
         )
-        val sdkWithTable = NeoForgeToFabricSdkContext(null, tableWithOf)
+        val sdkWithTable = testSdk(tableWithOf)
         val mapRes = NeoForgeToFabricMappingsPass(sdkWithTable).apply(proj)
         assertTrue(mapRes.refusals.isEmpty(), "Unexpected refusals: ${mapRes.refusals}")
         val demoTxt = proj.resolve("src/main/java/com/example/demo/NestedDemo.java").readText()
@@ -474,7 +528,7 @@ class NeoForgeToFabric1211Test {
             """.trimIndent()
         )
 
-        val sdk = NeoForgeToFabricSdkContext(null)
+        val sdk = testSdk()
         assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(proj).refusals.isEmpty())
         val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
         assertTrue(apiRes.refusals.isEmpty(), "Unexpected refusals: ${apiRes.refusals}")
@@ -524,7 +578,7 @@ class NeoForgeToFabric1211Test {
                 """.trimIndent()
             )
         )
-        val sdk = NeoForgeToFabricSdkContext(null)
+        val sdk = testSdk()
         val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
         assertTrue(apiRes.refusals.any { it.ruleId == "neo2fabric.api.refuse-unmapped-event" })
     }
@@ -586,7 +640,7 @@ class NeoForgeToFabric1211Test {
             table.mapMixinMemberTarget("Lnet/minecraft/world/item/PotionItem;")
         )
         // Unchanged field name (`max` -> `max`) still resolves descriptor `I` for Access Widener!
-        val resPass = NeoForgeToFabricResourcePass(NeoForgeToFabricSdkContext(null, table))
+        val resPass = NeoForgeToFabricResourcePass(testSdk(table))
         assertEquals(
             "accessible\tfield\tnet/minecraft/state/property/IntProperty\tmax\tI",
             resPass.convertAccessTransformerLine("public net.minecraft.world.level.block.state.properties.IntegerProperty max", table)
@@ -624,7 +678,7 @@ class NeoForgeToFabric1211Test {
                 """.trimIndent(),
             )
         )
-        val mapRes = NeoForgeToFabricMappingsPass(NeoForgeToFabricSdkContext(null, table)).apply(proj)
+        val mapRes = NeoForgeToFabricMappingsPass(testSdk(table)).apply(proj)
         assertTrue(mapRes.refusals.isEmpty(), "Unexpected refusals: ${mapRes.refusals}")
         val accTxt = proj.resolve("src/main/java/com/example/demo/MyAccessor.java").readText()
         assertTrue(accTxt.contains("@Accessor(\"randomTicks\")"), accTxt)
@@ -674,7 +728,7 @@ class NeoForgeToFabric1211Test {
                 """.trimIndent(),
             )
         )
-        val sdk = NeoForgeToFabricSdkContext(null)
+        val sdk = testSdk()
         assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(proj).refusals.isEmpty())
         val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
         assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
@@ -736,7 +790,7 @@ class NeoForgeToFabric1211Test {
             public class InterpMod {}
             """.trimIndent()
         )
-        val sdk = NeoForgeToFabricSdkContext(null)
+        val sdk = testSdk()
         assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(proj).refusals.isEmpty())
         assertTrue(NeoForgeToFabricApiPass(sdk).apply(proj).refusals.isEmpty())
         assertTrue(NeoForgeToFabricResourcePass(sdk).apply(proj).refusals.isEmpty())
@@ -794,7 +848,7 @@ class NeoForgeToFabric1211Test {
             	f	Ljava/net/SocketAddress;	field_11653	address
             """.trimIndent(),
         )
-        val sdk = NeoForgeToFabricSdkContext(null, table)
+        val sdk = testSdk(table)
         assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(proj).refusals.isEmpty())
         val resRes = NeoForgeToFabricResourcePass(sdk).apply(proj)
         assertTrue(resRes.refusals.isEmpty(), "Unexpected refusals: ${resRes.refusals}")
@@ -832,7 +886,7 @@ class NeoForgeToFabric1211Test {
                 """.trimIndent()
             )
         )
-        val sdk = NeoForgeToFabricSdkContext(null)
+        val sdk = testSdk()
         val res = NeoForgeToFabricApiPass(sdk).apply(posProj)
         assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
         val out = posProj.resolve("src/main/java/com/example/demo/InteractMod.java").readText()
@@ -944,7 +998,7 @@ class NeoForgeToFabric1211Test {
                 """.trimIndent(),
             )
         )
-        val sdk = NeoForgeToFabricSdkContext(null)
+        val sdk = testSdk()
         val res = NeoForgeToFabricApiPass(sdk).apply(proj)
         assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
         val modSrc = proj.resolve("src/main/java/com/example/demo/EntityMod.java").readText()
@@ -1007,7 +1061,7 @@ class NeoForgeToFabric1211Test {
             }
             """.trimIndent()
         )
-        val sdk = NeoForgeToFabricSdkContext(null)
+        val sdk = testSdk()
         assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(proj).refusals.isEmpty())
         val bgTxt = proj.resolve("build.gradle").readText()
         assertTrue(bgTxt.contains("runDir \"build/gametest-run\""), bgTxt)
@@ -1078,7 +1132,7 @@ class NeoForgeToFabric1211Test {
         Files.createDirectories(genRes)
         genRes.resolve("custom.json").writeText("""{"values":[]}""")
 
-        val sdk = NeoForgeToFabricSdkContext(null)
+        val sdk = testSdk()
         val res = NeoForgeToFabricApiPass(sdk).apply(proj)
         assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
         val tagsOut = proj.resolve("src/main/java/com/example/demo/MyTags.java").readText()
@@ -1134,7 +1188,7 @@ class NeoForgeToFabric1211Test {
                 """.trimIndent()
             )
         )
-        val sdk = NeoForgeToFabricSdkContext(null, table)
+        val sdk = testSdk(table)
         val res = NeoForgeToFabricMappingsPass(sdk).apply(proj)
         assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
         val out = proj.resolve("src/main/java/com/example/demo/MySlime.java").readText()
@@ -1201,7 +1255,7 @@ class NeoForgeToFabric1211Test {
                 """.trimIndent()
             )
         )
-        val sdk = NeoForgeToFabricSdkContext(null, table)
+        val sdk = testSdk(table)
         val res = NeoForgeToFabricMappingsPass(sdk).apply(proj)
         assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
         val out = proj.resolve("src/main/java/com/example/demo/RenderAndEntity.java").readText()
@@ -1271,7 +1325,7 @@ class NeoForgeToFabric1211Test {
                 """.trimIndent(),
             )
         )
-        val sdk = NeoForgeToFabricSdkContext(null)
+        val sdk = testSdk()
         val res = NeoForgeToFabricApiPass(sdk).apply(proj)
         assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
         val modOut = proj.resolve("src/main/java/com/example/demo/SleepMod.java").readText()
@@ -1320,7 +1374,7 @@ class NeoForgeToFabric1211Test {
                 """.trimIndent()
             )
         )
-        val sdk = NeoForgeToFabricSdkContext(null)
+        val sdk = testSdk()
         val res = NeoForgeToFabricApiPass(sdk).apply(proj)
         assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
         val out = proj.resolve("src/main/java/com/example/demo/ClientMod.java").readText()
@@ -1398,7 +1452,7 @@ class NeoForgeToFabric1211Test {
                 """.trimIndent()
             )
         )
-        val sdk = NeoForgeToFabricSdkContext(null, table)
+        val sdk = testSdk(table)
         assertTrue(NeoForgeToFabricMappingsPass(sdk).apply(proj).refusals.isEmpty())
         val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
         assertTrue(apiRes.refusals.isEmpty(), "Unexpected refusals: ${apiRes.refusals}")
@@ -1439,6 +1493,21 @@ class NeoForgeToFabric1211Test {
                         }
                     }
                 """.trimIndent(),
+            )
+        )
+        val sdk = testSdk()
+        val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+        val okOut = proj.resolve("src/main/java/com/example/demo/DemoLoot.java").readText()
+        assertTrue(okOut.contains("LootTableEvents.MODIFY.register((key, tableBuilder, source, registries) -> onLootLoad(key, tableBuilder, source, registries));"), okOut)
+        assertTrue(okOut.contains("_mpKey.getValue()"), okOut)
+        assertTrue(okOut.contains("_mpTableBuilder.pool("), okOut)
+        assertFalse(okOut.contains("net.neoforged."), okOut)
+
+        val badProj = tempDir.resolve("loot-table-bad-mod")
+        writeNeoForgeProject(
+            badProj,
+            mapOf(
                 "com/example/demo/BadLoot.java" to """
                     package com.example.demo;
                     import net.neoforged.neoforge.common.NeoForge;
@@ -1454,14 +1523,10 @@ class NeoForgeToFabric1211Test {
                 """.trimIndent(),
             )
         )
-        val sdk = NeoForgeToFabricSdkContext(null)
-        val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
-        assertTrue(apiRes.refusals.any { it.ruleId == "neo2fabric.api.refuse-unmapped-event" && it.reason.contains("LootTableLoadEvent") }, "Expected refusal for setTable: ${apiRes.refusals}")
-        val okOut = proj.resolve("src/main/java/com/example/demo/DemoLoot.java").readText()
-        assertTrue(okOut.contains("LootTableEvents.MODIFY.register((key, tableBuilder, source, registries) -> onLootLoad(key, tableBuilder, source, registries));"), okOut)
-        assertTrue(okOut.contains("_mpKey.getValue()"), okOut)
-        assertTrue(okOut.contains("_mpTableBuilder.pool("), okOut)
-        assertFalse(okOut.contains("net.neoforged."), okOut)
+        val beforeBad = snapshotProjectTree(badProj)
+        val badRes = NeoForgeToFabricApiPass(testSdk()).apply(badProj)
+        assertTrue(badRes.refusals.any { it.ruleId == "neo2fabric.api.refuse-unmapped-event" && it.reason.contains("LootTableLoadEvent") }, "Expected refusal for setTable: ${badRes.refusals}")
+        assertEquals(beforeBad, snapshotProjectTree(badProj), "Refused LootTableLoadEvent must leave zero disk mutation")
     }
 
     @Test
@@ -1521,7 +1586,7 @@ class NeoForgeToFabric1211Test {
                 """.trimIndent(),
             )
         )
-        val sdk = NeoForgeToFabricSdkContext(null, table)
+        val sdk = testSdk(table)
         assertTrue(NeoForgeToFabricMappingsPass(sdk).apply(proj).refusals.isEmpty())
         val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
         assertTrue(apiRes.refusals.isEmpty(), "Unexpected refusals: ${apiRes.refusals}")
@@ -1582,7 +1647,7 @@ class NeoForgeToFabric1211Test {
                 """.trimIndent(),
             )
         )
-        val sdk = NeoForgeToFabricSdkContext(null, table)
+        val sdk = testSdk(table)
         assertTrue(NeoForgeToFabricMappingsPass(sdk).apply(proj).refusals.isEmpty())
         val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
         assertTrue(apiRes.refusals.isEmpty(), "Unexpected refusals: ${apiRes.refusals}")
@@ -1632,7 +1697,7 @@ class NeoForgeToFabric1211Test {
                 """.trimIndent(),
             )
         )
-        val sdk = NeoForgeToFabricSdkContext(null)
+        val sdk = testSdk()
         val res = NeoForgeToFabricApiPass(sdk).apply(proj)
         assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
         val out = proj.resolve("src/main/java/com/example/demo/NetMod.java").readText()
@@ -1668,7 +1733,7 @@ class NeoForgeToFabric1211Test {
                 """.trimIndent(),
             )
         )
-        val badCfgRes = NeoForgeToFabricApiPass(NeoForgeToFabricSdkContext(null)).apply(badConfigProj)
+        val badCfgRes = NeoForgeToFabricApiPass(testSdk()).apply(badConfigProj)
         assertTrue(badCfgRes.refusals.any { it.ruleId == "neo2fabric.api.refuse-networking" && it.reason.contains("configurationToClient") }, "Expected refusal: ${badCfgRes.refusals}")
 
         // Negative test 2: unsupported IPayloadContext.flow() must be explicitly refused
@@ -1687,7 +1752,7 @@ class NeoForgeToFabric1211Test {
                 """.trimIndent(),
             )
         )
-        val badCtxRes = NeoForgeToFabricApiPass(NeoForgeToFabricSdkContext(null)).apply(badCtxProj)
+        val badCtxRes = NeoForgeToFabricApiPass(testSdk()).apply(badCtxProj)
         assertTrue(badCtxRes.refusals.any { it.ruleId == "neo2fabric.api.refuse-networking" && it.reason.contains("IPayloadContext.flow") }, "Expected refusal: ${badCtxRes.refusals}")
     }
 
@@ -1713,7 +1778,7 @@ class NeoForgeToFabric1211Test {
                 """.trimIndent(),
             )
         )
-        val okRes = NeoForgeToFabricApiPass(NeoForgeToFabricSdkContext(null)).apply(proj)
+        val okRes = NeoForgeToFabricApiPass(testSdk()).apply(proj)
         assertTrue(okRes.refusals.isEmpty(), "Unexpected refusals: ${okRes.refusals}")
         val out = proj.resolve("src/main/java/com/example/demo/MenuClient.java").readText()
         assertTrue(out.contains("import net.minecraft.client.gui.screen.ingame.HandledScreens;"), out)
@@ -1734,7 +1799,7 @@ class NeoForgeToFabric1211Test {
                 """.trimIndent(),
             )
         )
-        val badMenuRes = NeoForgeToFabricApiPass(NeoForgeToFabricSdkContext(null)).apply(badMenuProj)
+        val badMenuRes = NeoForgeToFabricApiPass(testSdk()).apply(badMenuProj)
         assertTrue(badMenuRes.refusals.any { it.ruleId == "neo2fabric.api.refuse-extended-menu" }, "Expected refusal: ${badMenuRes.refusals}")
     }
 
@@ -1780,7 +1845,7 @@ class NeoForgeToFabric1211Test {
         assertNull(parsed.mods.single().version)
         assertNull(parsed.mods.single().license)
 
-        val sdk = NeoForgeToFabricSdkContext(null)
+        val sdk = testSdk()
         val gradleRes = NeoForgeToFabricGradleBuildPass(sdk).apply(proj)
         assertTrue(
             gradleRes.refusals.any { it.ruleId == "neo2fabric.gradle.refuse-missing-metadata" && it.reason.contains("version") },
@@ -1849,7 +1914,7 @@ class NeoForgeToFabric1211Test {
                 """.trimIndent(),
             )
         )
-        val sdk = NeoForgeToFabricSdkContext(null, table)
+        val sdk = testSdk(table)
         assertTrue(NeoForgeToFabricMappingsPass(sdk).apply(proj).refusals.isEmpty())
         val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
         assertTrue(apiRes.refusals.isEmpty(), "Unexpected refusals: ${apiRes.refusals}")
@@ -1882,7 +1947,7 @@ class NeoForgeToFabric1211Test {
             }
             """.trimIndent() + "\n"
         )
-        val sdk = NeoForgeToFabricSdkContext(null)
+        val sdk = testSdk()
         val res = NeoForgeToFabricGradleBuildPass(sdk).apply(proj)
         assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
         val out = proj.resolve("build.gradle").readText()
@@ -1907,7 +1972,7 @@ class NeoForgeToFabric1211Test {
         val noIdProj = tempDir.resolve("missing-modid-proj")
         Files.createDirectories(noIdProj.resolve("src/main/java/com/example/noid"))
         noIdProj.resolve("src/main/java/com/example/noid/Demo.java").writeText("package com.example.noid; public class Demo {}")
-        val sdk = NeoForgeToFabricSdkContext(null)
+        val sdk = testSdk()
         val apiRes = NeoForgeToFabricApiPass(sdk).apply(noIdProj)
         assertTrue(apiRes.refusals.any { it.reason.contains("Missing explicit modId") }, "Expected ApiPass missing modId refusal: ${apiRes.refusals}")
         val resRes = NeoForgeToFabricResourcePass(sdk).apply(noIdProj)
@@ -1953,24 +2018,41 @@ class NeoForgeToFabric1211Test {
                             @Override
                             public String getSerializedName() { return "on"; }
                         }
-                        @Override
-                        public boolean onDestroyedByPlayer(Object s, Object l, Object p, Object pl, boolean h, Object f) { return false; }
                     }
                 """.trimIndent(),
             )
         )
-        val sdk = NeoForgeToFabricSdkContext(null, table)
+        val sdk = testSdk(table)
         val mapRes = NeoForgeToFabricMappingsPass(sdk).apply(proj)
-        assertTrue(
-            mapRes.refusals.any { it.ruleId == "neo2fabric.map.refuse-neoforge-extension" && it.reason.contains("onDestroyedByPlayer") },
-            "Expected refusal for IBlockExtension.onDestroyedByPlayer: ${mapRes.refusals}"
-        )
+        assertTrue(mapRes.refusals.isEmpty(), "Unexpected mapping refusals: ${mapRes.refusals}")
         val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
         assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
         val out = proj.resolve("src/main/java/com/example/demo/DemoBlock.java").readText()
         assertTrue(out.contains("enum State implements StringIdentifiable"), out)
         assertTrue(out.contains("public String asString()"), out)
         assertTrue(out.contains("Registry.register(Registries.BLOCK, Identifier.of(\"demo_mod\", \"demo\"), new Block(null))"), out)
+
+        val badProj = tempDir.resolve("bad-iblockext-mod")
+        writeNeoForgeProject(
+            badProj,
+            mapOf(
+                "com/example/demo/BadBlock.java" to """
+                    package com.example.demo;
+                    import net.minecraft.world.level.block.Block;
+                    public class BadBlock extends Block {
+                        @Override
+                        public boolean onDestroyedByPlayer(Object s, Object l, Object p, Object pl, boolean h, Object f) { return false; }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val beforeBad = snapshotProjectTree(badProj)
+        val badMapRes = NeoForgeToFabricMappingsPass(testSdk(table)).apply(badProj)
+        assertTrue(
+            badMapRes.refusals.any { it.ruleId == "neo2fabric.map.refuse-neoforge-extension" && it.reason.contains("onDestroyedByPlayer") },
+            "Expected refusal for IBlockExtension.onDestroyedByPlayer: ${badMapRes.refusals}"
+        )
+        assertEquals(beforeBad, snapshotProjectTree(badProj), "Refused IBlockExtension must leave zero disk mutation")
     }
 
     @Test
@@ -2084,7 +2166,7 @@ class NeoForgeToFabric1211Test {
         Files.createDirectories(proj.resolve("src/generated/resources/data/demo_mod/tags/block"))
         proj.resolve("src/generated/resources/data/demo_mod/tags/block/demo.json").writeText("{}")
 
-        val sdk = NeoForgeToFabricSdkContext(null, table)
+        val sdk = testSdk(table)
         val mapRes = NeoForgeToFabricMappingsPass(sdk).apply(proj)
         assertTrue(mapRes.refusals.isEmpty(), "Unexpected map refusals: ${mapRes.refusals}")
         val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
@@ -2164,7 +2246,7 @@ class NeoForgeToFabric1211Test {
                 """.trimIndent(),
             )
         )
-        val sdk = NeoForgeToFabricSdkContext(null, table)
+        val sdk = testSdk(table)
         val mapRes = NeoForgeToFabricMappingsPass(sdk).apply(proj)
         assertTrue(mapRes.refusals.isEmpty(), "Unexpected map refusals: ${mapRes.refusals}")
         val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
@@ -2200,7 +2282,7 @@ class NeoForgeToFabric1211Test {
                 """.trimIndent(),
             )
         )
-        val sdk = NeoForgeToFabricSdkContext(null)
+        val sdk = testSdk()
         assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(proj).refusals.isEmpty())
         sdk.addAutoAccessWidenerEntry(proj, "accessible\tfield\tnet/minecraft/entity/mob/MobEntity\tgoalSelector\tLnet/minecraft/entity/ai/goal/GoalSelector;")
         sdk.addAutoAccessWidenerEntry(proj, "accessible\tfield\tnet/minecraft/entity/mob/MobEntity\tunreferencedSecretField\tI")
@@ -2232,7 +2314,7 @@ class NeoForgeToFabric1211Test {
         )
         val existingAw = conflictProj.resolve("src/main/resources/demo_mod.accesswidener")
         existingAw.writeText("accessWidener\tv2\tnamed\naccessible\tclass\tnet/minecraft/block/Block\n")
-        val sdk2 = NeoForgeToFabricSdkContext(null)
+        val sdk2 = testSdk()
         NeoForgeToFabricGradleBuildPass(sdk2).apply(conflictProj)
         sdk2.addAutoAccessWidenerEntry(conflictProj, "accessible\tfield\tnet/minecraft/entity/mob/MobEntity\tgoalSelector\tLnet/minecraft/entity/ai/goal/GoalSelector;")
         NeoForgeToFabricApiPass(sdk2).apply(conflictProj)
@@ -2243,7 +2325,7 @@ class NeoForgeToFabric1211Test {
         )
         assertTrue(existingAw.readText().contains("accessible\tclass\tnet/minecraft/block/Block"), "Must not overwrite conflicting AW")
 
-        val cfgBridge = NeoForgeToFabricConfigBridgeGenerator.generate(proj.resolve("src/main/java"), "com.example.demo").readText()
+        val cfgBridge = NeoForgeToFabricConfigBridgeGenerator.renderJava("com.example.demo")
         assertTrue(cfgBridge.contains("public void save()"), cfgBridge)
         assertTrue(cfgBridge.contains("class Unloading extends ModConfigEvent"), cfgBridge)
     }
@@ -2319,7 +2401,7 @@ class NeoForgeToFabric1211Test {
                 """.trimIndent(),
             )
         )
-        val sdk = NeoForgeToFabricSdkContext(null, table)
+        val sdk = testSdk(table)
         assertTrue(NeoForgeToFabricMappingsPass(sdk).apply(proj).refusals.isEmpty())
         val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
         assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
@@ -2465,7 +2547,7 @@ class NeoForgeToFabric1211Test {
             }
             """.trimIndent()
         )
-        val sdk = NeoForgeToFabricSdkContext(null, table)
+        val sdk = testSdk(table)
         assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(proj).refusals.isEmpty())
         assertTrue(NeoForgeToFabricMappingsPass(sdk).apply(proj).refusals.isEmpty())
         val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
@@ -2525,7 +2607,7 @@ class NeoForgeToFabric1211Test {
                 """.trimIndent(),
             )
         )
-        val sdk = NeoForgeToFabricSdkContext(null)
+        val sdk = testSdk()
         val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
         assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
         val out = proj.resolve("src/main/java/com/example/demo/DemoNetMod.java").readText()
@@ -2550,10 +2632,564 @@ class NeoForgeToFabric1211Test {
                 """.trimIndent(),
             )
         )
-        val badRes = NeoForgeToFabricApiPass(NeoForgeToFabricSdkContext(null)).apply(badProj)
+        val badRes = NeoForgeToFabricApiPass(testSdk()).apply(badProj)
         assertTrue(
             badRes.refusals.any { it.ruleId == "neo2fabric.api.refuse-networking" && it.reason.contains("connection") },
             "Expected fail-closed refusal for inline-FQN IPayloadContext.connection(): ${badRes.refusals}"
         )
+    }
+
+    @Test
+    fun `stages cross-pass writes atomically and leaves zero disk mutation on downstream refusal`() {
+        val table = NeoForgeToFabricSdkContext.MappingTable.fromTexts(
+            """
+            net.minecraft.world.item.Item -> cul:
+            net.minecraft.world.item.Item${'$'}Properties -> cul${'$'}a:
+            """.trimIndent(),
+            """
+            tiny	2	0	official	intermediary
+            c	cul	net/minecraft/class_1792
+            c	cul${'$'}a	net/minecraft/class_1792${'$'}class_1793
+            """.trimIndent(),
+            """
+            tiny	2	0	intermediary	named
+            c	net/minecraft/class_1792	net/minecraft/item/Item
+            c	net/minecraft/class_1792${'$'}class_1793	net/minecraft/item/Item${'$'}Settings
+            """.trimIndent(),
+        )
+
+        // 1. Downstream Pass 3 refusal (Data Attachment) must NOT leave Pass 1 build.gradle or Pass 2 Yarn edits on disk!
+        val refProj = tempDir.resolve("atomic-pass3-refusal")
+        writeNeoForgeProject(
+            refProj,
+            mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.minecraft.world.item.Item;
+                    import net.neoforged.neoforge.attachment.AttachmentType;
+                    import net.neoforged.neoforge.common.ModConfigSpec;
+                    public class DemoMod {
+                        public static final ModConfigSpec.BooleanValue FLAG = new ModConfigSpec.Builder().define("flag", true);
+                        public static Item.Properties props() { return new Item.Properties(); }
+                        public static AttachmentType<Integer> ATT;
+                    }
+                """.trimIndent(),
+            )
+        )
+        val beforeRefusal = snapshotProjectTree(refProj)
+        val refSdk = testSdk(table, deferFlushToFinalPass = true)
+        val p1 = NeoForgeToFabricGradleBuildPass(refSdk).apply(refProj)
+        assertTrue(p1.refusals.isEmpty())
+        assertEquals(beforeRefusal, snapshotProjectTree(refProj), "Pass 1 must not mutate disk before final pass")
+        val p2 = NeoForgeToFabricMappingsPass(refSdk).apply(refProj)
+        assertTrue(p2.refusals.isEmpty())
+        assertEquals(beforeRefusal, snapshotProjectTree(refProj), "Pass 2 must not mutate disk before final pass")
+        val p3 = NeoForgeToFabricApiPass(refSdk).apply(refProj)
+        assertTrue(p3.refusals.any { it.ruleId == "neo2fabric.api.refuse-attachments" })
+        val p4 = NeoForgeToFabricResourcePass(refSdk).apply(refProj)
+        assertEquals(beforeRefusal, snapshotProjectTree(refProj), "Refused project must have ZERO disk mutation across all 4 passes (p4=${p4.refusals})")
+
+        // 2. Downstream Pass 4 refusal (wildcard AT) must discard staged Pass 1-3 changes -> zero disk mutation!
+        val ref4Proj = tempDir.resolve("atomic-pass4-refusal")
+        writeNeoForgeProject(
+            ref4Proj,
+            mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.neoforged.fml.common.Mod;
+                    @Mod("demo_mod")
+                    public class DemoMod {}
+                """.trimIndent(),
+            ),
+            accessTransformer = "public net.minecraft.world.item.Item *\n",
+        )
+        val beforeRef4 = snapshotProjectTree(ref4Proj)
+        val ref4Sdk = testSdk(table, deferFlushToFinalPass = true)
+        assertTrue(NeoForgeToFabricGradleBuildPass(ref4Sdk).apply(ref4Proj).refusals.isEmpty())
+        assertTrue(NeoForgeToFabricMappingsPass(ref4Sdk).apply(ref4Proj).refusals.isEmpty())
+        assertTrue(NeoForgeToFabricApiPass(ref4Sdk).apply(ref4Proj).refusals.isEmpty())
+        val r4 = NeoForgeToFabricResourcePass(ref4Sdk).apply(ref4Proj)
+        assertTrue(r4.refusals.any { it.ruleId == "neo2fabric.res.refuse-access-transformer" })
+        assertEquals(beforeRef4, snapshotProjectTree(ref4Proj), "Pass 4 refusal must leave ZERO disk mutation")
+
+        // 3. Clean 4-pass pipeline flushes atomically ONLY at end of Pass 4
+        val okProj = tempDir.resolve("atomic-clean-ok")
+        writeNeoForgeProject(
+            okProj,
+            mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.minecraft.world.item.Item;
+                    import net.neoforged.fml.common.Mod;
+                    @Mod("demo_mod")
+                    public class DemoMod {
+                        public static Item.Properties props() { return new Item.Properties(); }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val beforeOk = snapshotProjectTree(okProj)
+        val okSdk = testSdk(table, deferFlushToFinalPass = true)
+        assertTrue(NeoForgeToFabricGradleBuildPass(okSdk).apply(okProj).refusals.isEmpty())
+        assertTrue(NeoForgeToFabricMappingsPass(okSdk).apply(okProj).refusals.isEmpty())
+        assertTrue(NeoForgeToFabricApiPass(okSdk).apply(okProj).refusals.isEmpty())
+        assertEquals(beforeOk, snapshotProjectTree(okProj), "Passes 1-3 must remain staged until Pass 4 succeeds")
+        val ok4 = NeoForgeToFabricResourcePass(okSdk).apply(okProj)
+        assertTrue(ok4.refusals.isEmpty(), "Unexpected Pass 4 refusals: ${ok4.refusals}")
+        assertTrue(okProj.resolve("src/main/resources/fabric.mod.json").isRegularFile())
+        assertFalse(okProj.resolve("src/main/resources/META-INF/neoforge.mods.toml").isRegularFile())
+        val finalJava = okProj.resolve("src/main/java/com/example/demo/DemoMod.java").readText()
+        assertTrue(finalJava.contains("implements ModInitializer"), finalJava)
+        assertTrue(finalJava.contains("Item.Settings"), finalJava)
+        assertTrue(okProj.resolve("build.gradle").readText().contains("net.fabricmc.fabric-loom-remap"))
+    }
+
+    @Test
+    fun `fails closed on missing target SDK, Kotlin DSL scripts, malformed mods toml, and unresolved placeholders with zero disk mutation`() {
+        // 1. Missing target SDK metadata -> [MISSING_TARGET_SDK] refusal in GradleBuildPass & ResourcePass (no guessed defaults!)
+        val noSdkProj = tempDir.resolve("missing-target-sdk")
+        writeNeoForgeProject(
+            noSdkProj,
+            mapOf("com/example/demo/DemoMod.java" to "package com.example.demo; public class DemoMod {}"),
+        )
+        val beforeNoSdk = snapshotProjectTree(noSdkProj)
+        val emptySdk = NeoForgeToFabricSdkContext(sdkPair = null, deferFlushToFinalPass = true)
+        val gbNoSdk = NeoForgeToFabricGradleBuildPass(emptySdk).apply(noSdkProj)
+        assertTrue(
+            gbNoSdk.refusals.any { it.ruleId == "neo2fabric.gradle.refuse-missing-target-sdk" && it.reason.contains("[MISSING_TARGET_SDK]") },
+            "Expected missing target SDK refusal in GradleBuildPass: ${gbNoSdk.refusals}"
+        )
+        val resNoSdk = NeoForgeToFabricResourcePass(NeoForgeToFabricSdkContext(sdkPair = null)).apply(noSdkProj)
+        assertTrue(
+            resNoSdk.refusals.any { it.ruleId == "neo2fabric.res.refuse-missing-target-sdk" && it.reason.contains("[MISSING_TARGET_SDK]") },
+            "Expected missing target SDK refusal in ResourcePass: ${resNoSdk.refusals}"
+        )
+        assertEquals(beforeNoSdk, snapshotProjectTree(noSdkProj))
+
+        // 2. Kotlin DSL build scripts -> fail closed without deleting *.kts
+        val ktsProj = tempDir.resolve("kotlin-dsl-mod")
+        Files.createDirectories(ktsProj.resolve("src/main/java/com/example/kts"))
+        ktsProj.resolve("build.gradle.kts").writeText("plugins { id(\"net.neoforged.moddev\") version \"2.0.140\" }\n")
+        ktsProj.resolve("settings.gradle.kts").writeText("rootProject.name = \"kts_mod\"\n")
+        ktsProj.resolve("gradle.properties").writeText("mod_id=kts_mod\nmod_version=1.0.0\nmod_group_id=com.example.kts\nmod_license=MIT\n")
+        ktsProj.resolve("src/main/java/com/example/kts/KtsMod.java").writeText("package com.example.kts; public class KtsMod {}\n")
+        val beforeKts = snapshotProjectTree(ktsProj)
+        val ktsRes = NeoForgeToFabricGradleBuildPass(testSdk(deferFlushToFinalPass = true)).apply(ktsProj)
+        assertTrue(
+            ktsRes.refusals.any { it.ruleId == "neo2fabric.gradle.unsupported-build" && it.reason.contains("Kotlin DSL") },
+            "Expected Kotlin DSL refusal: ${ktsRes.refusals}"
+        )
+        assertEquals(beforeKts, snapshotProjectTree(ktsProj), "Kotlin DSL scripts must NOT be deleted on refusal")
+
+        // 3. Malformed neoforge.mods.toml present alongside gradle.properties -> MUST NOT fall back to gradle.properties or delete TOML!
+        val badTomlProj = tempDir.resolve("malformed-toml-mod")
+        Files.createDirectories(badTomlProj.resolve("src/main/resources/META-INF"))
+        Files.createDirectories(badTomlProj.resolve("src/main/java/com/example/badtoml"))
+        badTomlProj.resolve("build.gradle").writeText("plugins { id 'net.neoforged.moddev' version '2.0.140' }\n")
+        badTomlProj.resolve("gradle.properties").writeText("mod_id=fallback_id\nmod_version=1.0.0\nmod_group_id=com.example.badtoml\nmod_license=MIT\n")
+        badTomlProj.resolve("src/main/resources/META-INF/neoforge.mods.toml").writeText("license=\"MIT\"\n# broken: missing [[mods]] block!\n")
+        badTomlProj.resolve("src/main/java/com/example/badtoml/BadTomlMod.java").writeText("package com.example.badtoml; public class BadTomlMod {}\n")
+        val beforeBadToml = snapshotProjectTree(badTomlProj)
+        val badTomlSdk = testSdk(deferFlushToFinalPass = true)
+        val bt1 = NeoForgeToFabricGradleBuildPass(badTomlSdk).apply(badTomlProj)
+        val bt3 = NeoForgeToFabricApiPass(badTomlSdk).apply(badTomlProj)
+        val bt4 = NeoForgeToFabricResourcePass(badTomlSdk).apply(badTomlProj)
+        assertTrue(bt1.refusals.any { it.reason.contains("[MALFORMED_SOURCE_METADATA]") }, "GradlePass should refuse malformed TOML: ${bt1.refusals}")
+        assertTrue(bt3.refusals.any { it.reason.contains("[MALFORMED_SOURCE_METADATA]") }, "ApiPass should refuse malformed TOML: ${bt3.refusals}")
+        assertTrue(bt4.refusals.any { it.reason.contains("[MALFORMED_SOURCE_METADATA]") }, "ResourcePass should refuse malformed TOML: ${bt4.refusals}")
+        assertEquals(beforeBadToml, snapshotProjectTree(badTomlProj), "Malformed neoforge.mods.toml must remain untouched on disk")
+
+        // 4. Unresolved ${...} placeholders in properties-only metadata -> fail closed, never leak into fabric.mod.json
+        val phProj = tempDir.resolve("placeholder-leak-mod")
+        Files.createDirectories(phProj.resolve("src/main/java/com/example/ph"))
+        Files.createDirectories(phProj.resolve("src/main/resources"))
+        phProj.resolve("build.gradle").writeText("plugins { id 'net.neoforged.moddev' version '2.0.140' }\n")
+        phProj.resolve("gradle.properties").writeText("mod_id=ph_mod\nmod_version=\${unset_ver}\nmod_license=\${unset_lic}\nmod_group_id=com.example.ph\n")
+        phProj.resolve("src/main/java/com/example/ph/PhMod.java").writeText("package com.example.ph; public class PhMod {}\n")
+        val beforePh = snapshotProjectTree(phProj)
+        val phRes = NeoForgeToFabricResourcePass(testSdk(deferFlushToFinalPass = true)).apply(phProj)
+        assertTrue(phRes.refusals.any { it.ruleId == "neo2fabric.res.refuse-missing-metadata" && it.reason.contains("version") }, "${phRes.refusals}")
+        assertTrue(phRes.refusals.any { it.ruleId == "neo2fabric.res.refuse-missing-metadata" && it.reason.contains("license") }, "${phRes.refusals}")
+        assertEquals(beforePh, snapshotProjectTree(phProj), "Placeholder refusal must leave zero disk mutation")
+    }
+
+    @Test
+    fun `bridges RegisterClientCommandsEvent, NeoForge EVENT_BUS register ClassExpr, and deduplicates SubscribeEvent on addListener target`() {
+        val proj = tempDir.resolve("m8-client-cmd-class-reg-dedup")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.neoforge.common.NeoForge;
+                    import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+                    @Mod("demo_mod")
+                    public class DemoMod {
+                        public DemoMod(IEventBus bus) {
+                            NeoForge.EVENT_BUS.addListener(this::onJoin);
+                            NeoForge.EVENT_BUS.register(StaticHooks.class);
+                        }
+                        @SubscribeEvent
+                        public void onJoin(PlayerEvent.PlayerLoggedInEvent event) {
+                            System.out.println(event.getEntity());
+                        }
+                    }
+                """.trimIndent(),
+                "com/example/demo/StaticHooks.java" to """
+                    package com.example.demo;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.neoforge.event.tick.ServerTickEvent;
+                    public class StaticHooks {
+                        @SubscribeEvent
+                        public static void onTick(ServerTickEvent.Post e) {}
+                    }
+                """.trimIndent(),
+                "com/example/demo/ClientCmds.java" to """
+                    package com.example.demo;
+                    import com.mojang.brigadier.CommandDispatcher;
+                    import com.mojang.brigadier.context.CommandContext;
+                    import net.minecraft.server.command.CommandManager;
+                    import net.minecraft.server.command.ServerCommandSource;
+                    import net.neoforged.api.distmarker.Dist;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.EventBusSubscriber;
+                    import net.neoforged.neoforge.client.event.RegisterClientCommandsEvent;
+                    @EventBusSubscriber(modid = "demo_mod", value = Dist.CLIENT)
+                    public class ClientCmds {
+                        @SubscribeEvent
+                        public static void onRegister(RegisterClientCommandsEvent event) {
+                            CommandDispatcher<ServerCommandSource> d = event.getDispatcher();
+                            d.register(CommandManager.literal("demo").executes(ClientCmds::run));
+                        }
+                        private static int run(CommandContext<ServerCommandSource> ctx) {
+                            return 1;
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val sdk = testSdk(deferFlushToFinalPass = true)
+        assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(proj).refusals.isEmpty())
+        val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+        val resRes = NeoForgeToFabricResourcePass(sdk).apply(proj)
+        assertTrue(resRes.refusals.isEmpty(), "Unexpected Resource refusals: ${resRes.refusals}")
+
+        val modOut = proj.resolve("src/main/java/com/example/demo/DemoMod.java").readText()
+        assertTrue(modOut.contains("ServerPlayConnectionEvents.JOIN.register"), modOut)
+        assertTrue(modOut.contains("ServerTickEvents.END_SERVER_TICK.register(server -> StaticHooks.onTick(server))"), modOut)
+        assertFalse(modOut.contains("@SubscribeEvent"), modOut)
+
+        val cmdOut = proj.resolve("src/main/java/com/example/demo/ClientCmds.java").readText()
+        assertTrue(cmdOut.contains("ClientCommandRegistrationCallback.EVENT.register"), cmdOut)
+        assertTrue(cmdOut.contains("ClientCommandManager.literal(\"demo\")"), cmdOut)
+        assertTrue(cmdOut.contains("CommandContext<FabricClientCommandSource>"), cmdOut)
+        assertFalse(cmdOut.contains("net.neoforged."), cmdOut)
+
+        // Negative fail-closed check: client command calling server-only getServer() refuses with zero disk mutation!
+        val badProj = tempDir.resolve("m8-bad-client-cmd")
+        writeNeoForgeProject(
+            badProj,
+            mapOf(
+                "com/example/bad/BadCmds.java" to """
+                    package com.example.bad;
+                    import com.mojang.brigadier.context.CommandContext;
+                    import net.minecraft.server.command.CommandManager;
+                    import net.minecraft.server.command.ServerCommandSource;
+                    import net.neoforged.api.distmarker.Dist;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.EventBusSubscriber;
+                    import net.neoforged.neoforge.client.event.RegisterClientCommandsEvent;
+                    @EventBusSubscriber(modid = "demo_mod", value = Dist.CLIENT)
+                    public class BadCmds {
+                        @SubscribeEvent
+                        public static void onRegister(RegisterClientCommandsEvent event) {
+                            event.getDispatcher().register(CommandManager.literal("bad").executes(BadCmds::run));
+                        }
+                        private static int run(CommandContext<ServerCommandSource> ctx) {
+                            ctx.getSource().getServer();
+                            return 1;
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val beforeBad = snapshotProjectTree(badProj)
+        val badSdk = testSdk(deferFlushToFinalPass = true)
+        assertTrue(NeoForgeToFabricGradleBuildPass(badSdk).apply(badProj).refusals.isEmpty())
+        val badApi = NeoForgeToFabricApiPass(badSdk).apply(badProj)
+        assertTrue(badApi.refusals.any { it.reason.contains("[NON_LOSSLESS_FEATURE]") && it.reason.contains("getServer") }, "${badApi.refusals}")
+        NeoForgeToFabricResourcePass(badSdk).apply(badProj)
+        assertEquals(beforeBad, snapshotProjectTree(badProj), "Bad client command refusal must leave zero disk mutation")
+    }
+
+    @Test
+    fun `bridges neoforge add_features biome modifier, RegisterColorHandlersEvent, RegisterMenuScreensEvent, RegisterLayerDefinitions, PlayerChangedDimensionEvent, and PlayerRespawnEvent`() {
+        val proj = tempDir.resolve("m8-rich-subsystems")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.neoforged.api.distmarker.Dist;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.EventBusSubscriber;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.neoforge.client.event.EntityRenderersEvent;
+                    import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
+                    import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
+                    import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+                    @Mod("demo_mod")
+                    public class DemoMod {
+                        @SubscribeEvent
+                        public void onDim(PlayerEvent.PlayerChangedDimensionEvent e) {
+                            System.out.println(e.getEntity() + ":" + e.getFrom() + "->" + e.getTo());
+                        }
+                        @SubscribeEvent
+                        public void onRespawn(PlayerEvent.PlayerRespawnEvent e) {
+                            if (e.isEndConquered()) System.out.println(e.getEntity());
+                        }
+                        @EventBusSubscriber(modid = "demo_mod", value = Dist.CLIENT)
+                        public static class Client {
+                            @SubscribeEvent
+                            public static void onColors(RegisterColorHandlersEvent.Block e) {
+                                e.register(null, (Object) null);
+                            }
+                            @SubscribeEvent
+                            public static void onItemColors(RegisterColorHandlersEvent.Item e) {
+                                e.register(null, (Object) null);
+                            }
+                            @SubscribeEvent
+                            public static void onScreens(RegisterMenuScreensEvent e) {
+                                e.register(null, null);
+                            }
+                            @SubscribeEvent
+                            public static void onLayers(EntityRenderersEvent.RegisterLayerDefinitions e) {
+                                e.registerLayerDefinition(null, () -> null);
+                            }
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val bmDir = proj.resolve("src/main/resources/data/demo_mod/neoforge/biome_modifier")
+        Files.createDirectories(bmDir)
+        bmDir.resolve("add_pebbles.json").writeText(
+            """{"type":"neoforge:add_features","biomes":{"type":"neoforge:any"},"features":"demo_mod:pebble_patch","step":"vegetal_decoration"}"""
+        )
+
+        val sdk = testSdk(deferFlushToFinalPass = true)
+        assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(proj).refusals.isEmpty())
+        val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+        val resRes = NeoForgeToFabricResourcePass(sdk).apply(proj)
+        assertTrue(resRes.refusals.isEmpty(), "Unexpected Resource refusals: ${resRes.refusals}")
+
+        val javaOut = proj.resolve("src/main/java/com/example/demo/DemoMod.java").readText()
+        assertTrue(javaOut.contains("ServerEntityWorldChangeEvents.AFTER_PLAYER_CHANGE_WORLD.register"), javaOut)
+        assertTrue(javaOut.contains("_mpOrigin.getRegistryKey()"), javaOut)
+        assertTrue(javaOut.contains("ServerPlayerEvents.AFTER_RESPAWN.register"), javaOut)
+        assertTrue(javaOut.contains("ColorProviderRegistry.BLOCK.register"), javaOut)
+        assertTrue(javaOut.contains("ColorProviderRegistry.ITEM.register"), javaOut)
+        assertTrue(javaOut.contains("HandledScreens.register"), javaOut)
+        assertTrue(javaOut.contains("EntityModelLayerRegistry.registerModelLayer"), javaOut)
+        assertFalse(javaOut.contains("net.neoforged."), javaOut)
+
+        val bmOut = proj.resolve("src/main/java/com/example/demo/ModPorterBiomeModifiers.java").readText()
+        assertTrue(bmOut.contains("BiomeModifications.addFeature(BiomeSelectors.all(), GenerationStep.Feature.VEGETAL_DECORATION"), bmOut)
+        assertTrue(bmOut.contains("Identifier.of(\"demo_mod\", \"pebble_patch\")"), bmOut)
+        assertFalse(bmDir.resolve("add_pebbles.json").isRegularFile())
+    }
+
+    @Test
+    fun `normalizes Fabric SemVer underscore, wraps Supplier DeferredRegister helpers and holder lists, maps negated instanceof guards and connection send CustomPacketPayload`() {
+        assertEquals("1.21.1+1.0.0", NeoForgeToFabricProjectLayout.normalizeFabricSemver("1.21.1_1.0.0"))
+        assertEquals("5.0.0+1.21.1", NeoForgeToFabricProjectLayout.normalizeFabricSemver("5.0.0+1.21.1"))
+
+        val table = NeoForgeToFabricSdkContext.MappingTable.fromTexts(
+            """
+            net.minecraft.server.level.ServerLevel -> aqu:
+                java.util.List players() -> w
+            net.minecraft.server.level.ServerPlayer -> aqv:
+                net.minecraft.server.network.ServerGamePacketListenerImpl connection -> c
+            net.minecraft.server.network.ServerGamePacketListenerImpl -> arv:
+                void send(net.minecraft.network.protocol.Packet) -> b
+            net.minecraft.network.protocol.Packet -> zg:
+            net.minecraft.network.protocol.common.custom.CustomPacketPayload -> aaj:
+            """.trimIndent(),
+            """
+            tiny	2	0	official	intermediary
+            c	aqu	net/minecraft/class_3218
+            	m	()Ljava/util/List;	w	method_18456
+            c	aqv	net/minecraft/class_3222
+            	f	Larv;	c	field_13987
+            c	arv	net/minecraft/class_3244
+            	m	(Lzg;)V	b	method_14364
+            c	zg	net/minecraft/class_2596
+            c	aaj	net/minecraft/class_8710
+            """.trimIndent(),
+            """
+            tiny	2	0	intermediary	named
+            c	net/minecraft/class_3218	net/minecraft/server/world/ServerWorld
+            	m	()Ljava/util/List;	method_18456	getPlayers
+            c	net/minecraft/class_3222	net/minecraft/server/network/ServerPlayerEntity
+            	f	Lnet/minecraft/class_3244;	field_13987	networkHandler
+            c	net/minecraft/class_3244	net/minecraft/server/network/ServerPlayNetworkHandler
+            	m	(Lnet/minecraft/class_2596;)V	method_14364	sendPacket
+            c	net/minecraft/class_2596	net/minecraft/network/packet/Packet
+            c	net/minecraft/class_8710	net/minecraft/network/packet/CustomPayload
+            """.trimIndent(),
+        )
+        val proj = tempDir.resolve("m8-neg-guard-supplier-payload")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/MyPayload.java" to """
+                    package com.example.demo;
+                    import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+                    public record MyPayload() implements CustomPacketPayload {
+                        public static final MyPayload INSTANCE = new MyPayload();
+                    }
+                """.trimIndent(),
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import java.util.List;
+                    import java.util.function.Supplier;
+                    import net.minecraft.server.level.ServerLevel;
+                    import net.minecraft.server.level.ServerPlayer;
+                    import net.neoforged.neoforge.registries.DeferredBlock;
+                    import net.neoforged.neoforge.registries.DeferredRegister;
+                    public class DemoMod {
+                        public static final DeferredRegister.Blocks BLOCKS = DeferredRegister.createBlocks("demo_mod");
+                        public static final DeferredBlock<Object> ONE = BLOCKS.register("one", () -> new Object());
+                        public static final List<Supplier<Object>> ALL = List.of(ONE);
+                        public static final Supplier<Object> TWO = regSup("two");
+                        private static Supplier<Object> regSup(String name) {
+                            return BLOCKS.register(name, () -> new Object());
+                        }
+                        public static void check(Object rawLevel, ServerPlayer player) {
+                            if (!(rawLevel instanceof ServerLevel level)) return;
+                            System.out.println(level.players());
+                            player.connection.send(MyPayload.INSTANCE);
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val sdk = testSdk(table, deferFlushToFinalPass = true)
+        assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(proj).refusals.isEmpty())
+        assertTrue(NeoForgeToFabricMappingsPass(sdk).apply(proj).refusals.isEmpty())
+        val apiRes = NeoForgeToFabricApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+        val resRes = NeoForgeToFabricResourcePass(sdk).apply(proj)
+        assertTrue(resRes.refusals.isEmpty(), "Unexpected Resource refusals: ${resRes.refusals}")
+
+        val out = proj.resolve("src/main/java/com/example/demo/DemoMod.java").readText()
+        assertTrue(out.contains("level.getPlayers()"), out)
+        assertTrue(out.contains("player.networkHandler.sendPacket(new CustomPayloadS2CPacket(MyPayload.INSTANCE))"), out)
+        assertTrue(out.contains("List.of(() -> ONE)"), out)
+        assertTrue(out.contains("var _mpReg = Registry.register("), out)
+        assertTrue(out.contains("return () -> _mpReg;"), out)
+    }
+
+    @Test
+    fun `rewrites NeoForge 3-arg BlockState getSoundType to getSoundGroup while preserving unrelated types`() {
+        val table = NeoForgeToFabricSdkContext.MappingTable.fromTexts(
+            """
+            net.minecraft.world.level.block.state.BlockState -> dtd:
+            net.minecraft.world.level.block.SoundType -> dsy:
+            """.trimIndent(),
+            """
+            tiny	2	0	official	intermediary
+            c	dtd	net/minecraft/class_2680
+            c	dsy	net/minecraft/class_2498
+            """.trimIndent(),
+            """
+            tiny	2	0	intermediary	named
+            c	net/minecraft/class_2680	net/minecraft/block/BlockState
+            c	net/minecraft/class_2498	net/minecraft/sound/BlockSoundGroup
+            """.trimIndent(),
+        )
+        val proj = tempDir.resolve("m8-blockstate-sound-type")
+        writeNeoForgeProject(
+            proj,
+            mapOf(
+                "com/example/demo/DemoSound.java" to """
+                    package com.example.demo;
+                    import net.minecraft.world.level.block.SoundType;
+                    import net.minecraft.world.level.block.state.BlockState;
+                    public class DemoSound {
+                        static class CustomHolder {
+                            Object getSoundType(Object a, Object b, Object c) { return null; }
+                        }
+                        public static SoundType fromState(BlockState state, Object level, Object pos, Object entity) {
+                            return state.getSoundType(level, pos, entity);
+                        }
+                        public static Object fromCustom(CustomHolder holder, Object a, Object b, Object c) {
+                            return holder.getSoundType(a, b, c);
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        val sdk = testSdk(table, deferFlushToFinalPass = true)
+        assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(proj).refusals.isEmpty())
+        val mapRes = NeoForgeToFabricMappingsPass(sdk).apply(proj)
+        assertTrue(mapRes.refusals.isEmpty(), "Unexpected mappings refusals: ${mapRes.refusals}")
+        assertTrue(NeoForgeToFabricApiPass(sdk).apply(proj).refusals.isEmpty())
+        assertTrue(NeoForgeToFabricResourcePass(sdk).apply(proj).refusals.isEmpty())
+
+        val out = proj.resolve("src/main/java/com/example/demo/DemoSound.java").readText()
+        assertTrue(out.contains("return state.getSoundGroup();"), out)
+        assertTrue(out.contains("return holder.getSoundType(a, b, c);"), out)
+    }
+
+    @Test
+    fun `migrates lossless neoforge conditions to fabric load_conditions and refuses unsupported conditions with zero disk mutation`() {
+        val posProj = tempDir.resolve("m8-cond-pos")
+        writeNeoForgeProject(posProj, mapOf("com/example/demo/DemoMod.java" to "package com.example.demo; public class DemoMod {}"))
+        val recipeDir = posProj.resolve("src/main/resources/data/demo_mod/recipe")
+        Files.createDirectories(recipeDir)
+        val recipeFile = recipeDir.resolve("compat.json")
+        recipeFile.writeText(
+            """
+            {
+              "neoforge:conditions": [
+                { "type": "neoforge:mod_loaded", "modid": "create" },
+                { "type": "neoforge:not", "value": { "type": "neoforge:item_exists", "item": "minecraft:stick" } }
+              ],
+              "type": "create:crushing"
+            }
+            """.trimIndent()
+        )
+        val posSdk = testSdk(deferFlushToFinalPass = true)
+        assertTrue(NeoForgeToFabricGradleBuildPass(posSdk).apply(posProj).refusals.isEmpty())
+        assertTrue(NeoForgeToFabricApiPass(posSdk).apply(posProj).refusals.isEmpty())
+        val posRes = NeoForgeToFabricResourcePass(posSdk).apply(posProj)
+        assertTrue(posRes.refusals.isEmpty(), "Unexpected refusals: ${posRes.refusals}")
+        val outJson = recipeFile.readText()
+        assertFalse(outJson.contains("neoforge:conditions"), outJson)
+        assertTrue(outJson.contains("\"fabric:load_conditions\""), outJson)
+        assertTrue(outJson.contains("\"fabric:all_mods_loaded\""), outJson)
+        assertTrue(outJson.contains("\"create\""), outJson)
+        assertTrue(outJson.contains("\"fabric:registry_contains\""), outJson)
+
+        val negProj = tempDir.resolve("m8-cond-neg")
+        writeNeoForgeProject(negProj, mapOf("com/example/demo/DemoMod.java" to "package com.example.demo; public class DemoMod {}"))
+        val negDir = negProj.resolve("src/main/resources/data/demo_mod/recipe")
+        Files.createDirectories(negDir)
+        val negFile = negDir.resolve("custom.json")
+        val origNegText = """{"neoforge:conditions":[{"type":"custom:unknown_cond"}],"type":"minecraft:crafting_shapeless"}"""
+        negFile.writeText(origNegText)
+        val negSdk = testSdk(deferFlushToFinalPass = true)
+        assertTrue(NeoForgeToFabricGradleBuildPass(negSdk).apply(negProj).refusals.isEmpty())
+        assertTrue(NeoForgeToFabricApiPass(negSdk).apply(negProj).refusals.isEmpty())
+        val negRes = NeoForgeToFabricResourcePass(negSdk).apply(negProj)
+        assertTrue(negRes.refusals.any { it.ruleId == "neo2fabric.res.refuse-resource-conditions" }, "Expected refusal: ${negRes.refusals}")
+        assertEquals(origNegText, negFile.readText(), "Refused project must not mutate recipe JSON on disk")
+        assertFalse(negProj.resolve("src/main/resources/fabric.mod.json").isRegularFile(), "Refused project must not flush fabric.mod.json")
     }
 }
