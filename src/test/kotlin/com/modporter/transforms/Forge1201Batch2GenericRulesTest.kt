@@ -2167,6 +2167,298 @@ class Forge1201Batch2GenericRulesTest {
     }
 
     @Test
+    fun `cleanupSimpleChannelRemnants preserves fluent dot-chains and non-channel INSTANCE calls beside ModNetwork while cleaning real orphaned builder remnants`() {
+        writeJava(
+            "example/network/ModNetwork.java",
+            """
+            package example.network;
+            public class ModNetwork {}
+            """
+        )
+        val fluentHelper = writeJava(
+            "example/network/FluentHelper.java",
+            """
+            package example.network;
+            import java.util.ArrayList;
+            import java.util.List;
+            public class FluentHelper {
+                public static final FluentHelper INSTANCE = new FluentHelper();
+                public String build(List<String> items) {
+                    StringBuilder builder = new StringBuilder();
+                    builder
+                            .append("a")
+                            .append("b");
+                    var first = items
+                            .stream()
+                            .filter(s -> !s.isEmpty())
+                            .findFirst()
+                            .orElse("x");
+                    List<String> copy = new ArrayList<>();
+                    copy
+                            .add(first);
+                    INSTANCE.ping();
+                    return builder.toString();
+                }
+                public void ping() {}
+            }
+            """
+        )
+        val orphanedChannel = writeJava(
+            "example/network/OldChannel.java",
+            """
+            package example.network;
+            public class OldChannel {
+                public static void register() {
+                    // TODO: [forge2neo] SimpleChannel field removed after payload migration
+                    // TODO: [forge2neo] registerMessage() removed - register via PayloadRegistrar
+                    int packetIndex = 0;
+                    INSTANCE.messageBuilder(Object.class, 0)
+                            .decoder(Object::new)
+                            .encoder((a, b) -> {})
+                            .consumerMainThread((a, b) -> {})
+                            .add();
+                    keepAfter();
+                }
+                private static void keepAfter() {}
+            }
+            """
+        )
+
+        val res = StructuralRefactorPass().apply(directory)
+        assertTrue(res.errors.isEmpty(), res.errors.joinToString("\n"))
+
+        val helperText = fluentHelper.readText()
+        assertTrue(helperText.contains(".append(\"a\")"), helperText)
+        assertTrue(helperText.contains(".append(\"b\");"), helperText)
+        assertTrue(helperText.contains(".stream()"), helperText)
+        assertTrue(helperText.contains(".filter(s -> !s.isEmpty())"), helperText)
+        assertTrue(helperText.contains(".findFirst()"), helperText)
+        assertTrue(helperText.contains(".orElse(\"x\");"), helperText)
+        assertTrue(helperText.contains(".add(first);"), helperText)
+        assertTrue(helperText.contains("INSTANCE.ping();"), helperText)
+
+        val channelText = orphanedChannel.readText()
+        assertFalse(channelText.contains("SimpleChannel field removed"), channelText)
+        assertFalse(channelText.contains("packetIndex"), channelText)
+        assertFalse(channelText.contains("messageBuilder"), channelText)
+        assertFalse(channelText.contains("consumerMainThread"), channelText)
+        assertTrue(channelText.contains("keepAfter();"), channelText)
+    }
+
+    @Test
+    fun `Carbon M4C audit fixes fail closed on unresolved Forge mod deps, drop explicit Minecraft param type on ConfigScreenFactory lambda, and guard FQN SubscribeEvent`() {
+        // 1. Unresolved Forge curse.maven / fg.deobf mod dependency must fail closed with [MISSING_TARGET_SDK]
+        val depDir = directory.resolve("unresolved-forge-mod-dep")
+        depDir.createDirectories()
+        depDir.resolve("build.gradle").writeText(
+            """
+            plugins {
+                id 'net.minecraftforge.gradle' version '[6.0,6.2)'
+            }
+            dependencies {
+                minecraft 'net.minecraftforge:forge:1.20.1-47.2.0'
+                implementation fg.deobf('curse.maven:nonexistent-forge-mod-999999:1234567')
+            }
+            """.trimIndent()
+        )
+        val buildRes = BuildSystemPass(offlineMode = true).apply(depDir)
+        assertTrue(
+            buildRes.errors.any {
+                it.contains("[MISSING_TARGET_SDK]") &&
+                    it.contains("unresolved-forge-mod-dependency") &&
+                    it.contains("curse.maven:nonexistent-forge-mod-999999")
+            },
+            "Expected fail-closed [MISSING_TARGET_SDK] error for unresolved Forge mod dep, got: ${buildRes.errors}"
+        )
+
+        // Plain non-mod Java library remains unaffected
+        val plainLibDir = directory.resolve("plain-java-lib")
+        plainLibDir.createDirectories()
+        plainLibDir.resolve("build.gradle").writeText(
+            """
+            plugins {
+                id 'net.minecraftforge.gradle' version '[6.0,6.2)'
+                id 'org.spongepowered.mixin'
+                id 'org.parchmentmc.librarian.forgegradle'
+            }
+            dependencies {
+                minecraft 'net.minecraftforge:forge:1.20.1-47.2.0'
+                implementation 'org.slf4j:slf4j-api:2.0.9'
+            }
+            """.trimIndent()
+        )
+        val plainRes = BuildSystemPass(offlineMode = true).apply(plainLibDir)
+        assertTrue(plainRes.errors.isEmpty(), "Plain Java lib must not trigger unresolved Forge mod dep error: ${plainRes.errors}")
+        val plainUpdated = plainLibDir.resolve("build.gradle").readText()
+        assertFalse(plainUpdated.contains("org.spongepowered.mixin"), "Versionless MixinGradle plugin must be stripped:\n$plainUpdated")
+        assertFalse(plainUpdated.contains("org.parchmentmc.librarian.forgegradle"), "Versionless Parchment plugin must be stripped:\n$plainUpdated")
+
+        // 2. Explicitly-typed 2-arg ConfigScreenFactory((Minecraft mc, Screen parent) -> ...) drops legacy Minecraft type
+        val typedScreen = writeJava(
+            "example/TypedScreenHelper.java",
+            """
+            package example;
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.client.gui.screens.Screen;
+            import net.neoforged.neoforge.client.ConfigScreenHandler.ConfigScreenFactory;
+            public class TypedScreenHelper {
+                public static ConfigScreenFactory create() {
+                    return new ConfigScreenFactory((Minecraft mc, Screen parent) -> new Screen(null) {});
+                }
+            }
+            """
+        )
+        // 3. FQN @net.neoforged.bus.api.SubscribeEvent on base ModConfigEvent is also guarded
+        val fqnCfg = writeJava(
+            "example/FqnCfgMod.java",
+            """
+            package example;
+            import net.neoforged.fml.event.config.ModConfigEvent;
+            public class FqnCfgMod {
+                @net.neoforged.bus.api.SubscribeEvent
+                public static void onFqn(ModConfigEvent evt) {
+                    bake();
+                }
+                private static void bake() {}
+            }
+            """
+        )
+        val structRes = StructuralRefactorPass().apply(directory)
+        assertTrue(structRes.errors.isEmpty(), structRes.errors.joinToString("\n"))
+        val screenText = typedScreen.readText()
+        assertTrue(screenText.contains("public static IConfigScreenFactory create()"), screenText)
+        assertTrue(screenText.contains("return (mc, parent) -> new Screen(null) {};"), screenText)
+        assertFalse(screenText.contains("(Minecraft mc, Screen parent)"), screenText)
+        val fqnText = fqnCfg.readText()
+        assertTrue(fqnText.contains("if (evt instanceof ModConfigEvent.Unloading) return;"), fqnText)
+    }
+
+    @Test
+    fun `M5G rules handle brace-safe mixin block removal, jarJar enable and bundled MixinExtras, tick phase else-return, and FinalizeSpawnEvent Either spawner owner`() {
+        // 1. Old-style buildscript + mixin { "${project.modId}.refmap.json" } + jarJar.enable() + bundled MixinExtras
+        val buildDir = directory.resolve("m5g-build")
+        buildDir.createDirectories()
+        buildDir.resolve("build.gradle").writeText(
+            """
+            buildscript {
+                repositories { mavenCentral() }
+                dependencies {
+                    classpath group: 'net.minecraftforge.gradle', name: 'ForgeGradle', version: '[6.0,6.2)'
+                    classpath 'org.spongepowered:mixingradle:0.7.+'
+                }
+            }
+            apply plugin: 'net.minecraftforge.gradle'
+            apply plugin: 'org.spongepowered.mixin'
+            mixin {
+                add sourceSets.main, "${'$'}{project.modId}.refmap.json"
+                config "${'$'}{project.modId}.mixins.json"
+            }
+            jarJar.enable()
+            dependencies {
+                minecraft 'net.minecraftforge:forge:1.20.1-47.2.0'
+                compileOnly(annotationProcessor("com.github.llamalad7.mixinextras:mixinextras-common:0.2.0-beta.6"))
+                implementation(jarJar("com.github.llamalad7.mixinextras:mixinextras-forge:0.2.0-beta.6")) {
+                    transitive = false
+                    jarJar.ranged(it, "[0.2.0-beta.6,)")
+                }
+            }
+            """.trimIndent()
+        )
+        val buildRes = BuildSystemPass(offlineMode = true).apply(buildDir)
+        assertTrue(buildRes.errors.isEmpty(), buildRes.errors.joinToString("\n"))
+        val updatedGradle = buildDir.resolve("build.gradle").readText()
+        assertFalse(updatedGradle.contains(".refmap.json"), "Brace-safe mixin block removal must not leave trailing refmap fragment:\n$updatedGradle")
+        assertFalse(updatedGradle.contains("jarJar.enable"), updatedGradle)
+        assertFalse(updatedGradle.contains("mixinextras-forge"), updatedGradle)
+        assertFalse(updatedGradle.contains("mixinextras-common"), updatedGradle)
+        assertFalse(updatedGradle.contains("jarJar.ranged"), updatedGradle)
+
+        // 2. TickEvent.ClientTickEvent with `if (event.phase == TickEvent.Phase.START) { ... } else return;`
+        val tickFile = writeJava(
+            "example/TickGuard.java",
+            """
+            package example;
+            import net.neoforged.neoforge.client.event.ClientTickEvent;
+            import net.neoforged.bus.api.SubscribeEvent;
+            public class TickGuard {
+                private static int ticks = 0;
+                @SubscribeEvent
+                public static void onTick(ClientTickEvent.Pre event) {
+                    if (event.phase == TickEvent.Phase.START) {
+                        ticks++;
+                    } else return;
+                }
+            }
+            """
+        )
+
+        // 3. FinalizeSpawnEvent#getSpawner() forwarded into helper using getSpawnerBlockEntity()
+        val spawnerFile = writeJava(
+            "example/SpawnerHandler.java",
+            """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.BaseSpawner;
+            import net.minecraft.world.level.Level;
+            import net.neoforged.neoforge.event.entity.living.FinalizeSpawnEvent;
+            import net.neoforged.bus.api.SubscribeEvent;
+            public class SpawnerHandler {
+                @SubscribeEvent
+                public void onSpawn(FinalizeSpawnEvent event) {
+                    if (event.getSpawner() != null) {
+                        handle(event.getLevel().getLevel(), event.getSpawner());
+                    }
+                }
+                private static void handle(Level level, BaseSpawner spawner) {
+                    if (spawner.getSpawnerBlockEntity() != null) {
+                        BlockPos pos = spawner.getSpawnerBlockEntity().getBlockPos();
+                    }
+                }
+            }
+            """
+        )
+
+        val structRes = StructuralRefactorPass().apply(directory)
+        assertTrue(structRes.errors.isEmpty(), structRes.errors.joinToString("\n"))
+
+        val tickText = tickFile.readText()
+        assertFalse(tickText.contains("else return"), "Dead else-return branch must be removed when unwrapping phase if:\n$tickText")
+        assertTrue(tickText.contains("ticks++;"), tickText)
+
+        val spawnerText = spawnerFile.readText()
+        assertTrue(spawnerText.contains("handle(Level level, Either<BlockEntity, Entity> spawner)"), spawnerText)
+        assertTrue(spawnerText.contains("spawner.left().orElse(null)"), spawnerText)
+        assertFalse(spawnerText.contains("getSpawnerBlockEntity"), spawnerText)
+
+        // 4. Negative refusal: FinalizeSpawnEvent#getSpawner() passed into helper calling unsupported BaseSpawner method
+        val badDir = directory.resolve("bad-spawner-refusal")
+        val badFile = badDir.resolve("src/main/java/example/BadSpawner.java")
+        badFile.parent.createDirectories()
+        badFile.writeText(
+            """
+            package example;
+            import net.minecraft.world.level.BaseSpawner;
+            import net.neoforged.neoforge.event.entity.living.FinalizeSpawnEvent;
+            public class BadSpawner {
+                public void onSpawn(FinalizeSpawnEvent event) {
+                    if (event.getSpawner() != null) {
+                        mutate(event.getSpawner());
+                    }
+                }
+                private static void mutate(BaseSpawner spawner) {
+                    spawner.getSpin();
+                }
+            }
+            """.trimIndent()
+        )
+        val badRes = StructuralRefactorPass().apply(badDir)
+        assertTrue(
+            badRes.errors.any { it.contains("[NON_LOSSLESS_FEATURE]") && it.contains("finalize-spawn-spawner-owner") },
+            "Expected fail-closed [NON_LOSSLESS_FEATURE] refusal on unsupported BaseSpawner method, got: ${badRes.errors}"
+        )
+    }
+
+    @Test
     fun `ConfigScreenFactory helper rule refuses explicitly when legacy Minecraft parameter is used in lambda body`() {
         writeJava(
             "example/BadClientHelper.java",
@@ -2188,5 +2480,372 @@ class Forge1201Batch2GenericRulesTest {
             res.errors.any { it.contains("[NON_LOSSLESS_FEATURE]") && it.contains("config-screen-factory-helper") },
             "Expected [NON_LOSSLESS_FEATURE] refusal, got: ${res.errors}"
         )
+    }
+
+    @Test
+    fun `Rule 20 emits BaseSpawner bridge overload for non-private helper and BuildSystemPass migrates tasks jarJar and fg component`() {
+        // 1. Non-private helper receives FinalizeSpawnEvent#getSpawner() -> migrated to Either + BaseSpawner bridge overload;
+        //    private helper stays single Either overload without redundant bridge.
+        val spawnerFile = writeJava(
+            "example/PublicSpawnerHandler.java",
+            """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.level.BaseSpawner;
+            import net.minecraft.world.level.Level;
+            import net.neoforged.neoforge.event.entity.living.FinalizeSpawnEvent;
+            import net.neoforged.bus.api.SubscribeEvent;
+            public class PublicSpawnerHandler {
+                @SubscribeEvent
+                public void onSpawn(FinalizeSpawnEvent event) {
+                    if (event.getSpawner() != null) {
+                        handleSpawner(event.getLevel().getLevel(), event.getSpawner(), event.getEntity());
+                    }
+                }
+                public static void handleSpawner(Level level, BaseSpawner spawner, Entity entity) {
+                    ageInternal(level, spawner);
+                }
+                private static void ageInternal(Level level, BaseSpawner spawner) {
+                    if (spawner.getSpawnerBlockEntity() != null) {
+                        BlockPos pos = spawner.getSpawnerBlockEntity().getBlockPos();
+                    }
+                }
+            }
+            """
+        )
+
+        val structRes = StructuralRefactorPass().apply(directory)
+        assertTrue(structRes.errors.isEmpty(), structRes.errors.joinToString("\n"))
+        val spawnerText = spawnerFile.readText()
+        assertTrue(spawnerText.contains("public static void handleSpawner(Level level, Either<BlockEntity, Entity> spawner, Entity entity)"), spawnerText)
+        assertTrue(spawnerText.contains("public static void handleSpawner(Level level, BaseSpawner spawner, Entity entity)"), spawnerText)
+        assertTrue(spawnerText.contains("handleSpawner(level, spawner != null ? spawner.getOwner() : null, entity);"), spawnerText)
+        assertTrue(spawnerText.contains("import net.minecraft.world.level.BaseSpawner;"), spawnerText)
+        assertFalse(spawnerText.contains("private static void ageInternal(Level level, BaseSpawner spawner)"), spawnerText)
+        assertTrue(spawnerText.contains("private static void ageInternal(Level level, Either<BlockEntity, Entity> spawner)"), spawnerText)
+
+        // 2. BuildSystemPass: tasks.jarJar { archiveClassifier = ""; finalizedBy reobf.maybeCreate('jarJar') },
+        //    Jar-typed helper call on tasks.jarJar, fg.component(it), and tasks.jarJar.archiveFile.
+        val buildDir = directory.resolve("jarjar-visuality-style")
+        buildDir.createDirectories()
+        buildDir.resolve("build.gradle").writeText(
+            """
+            plugins {
+                id 'net.minecraftforge.gradle'
+                id 'maven-publish'
+            }
+            dependencies {
+                minecraft 'net.minecraftforge:forge:1.20.1-47.2.0'
+            }
+            void configureArchive(Jar jarTask) {
+                jarTask.configure { from 'LICENSE' }
+            }
+            void untypedHelper(Object task) {}
+            jar {
+                finalizedBy 'reobfJar'
+            }
+            tasks.jarJar {
+                archiveClassifier = ""
+                finalizedBy reobf.maybeCreate('jarJar')
+            }
+            configureArchive(jar)
+            configureArchive(tasks.jarJar)
+            untypedHelper(tasks.jarJar)
+            publishing {
+                publications {
+                    mavenJava(MavenPublication) {
+                        artifactId = 'demo'
+                        fg.component(it)
+                    }
+                    mavenDup(MavenPublication) {
+                        from components.java
+                        fg.component(it)
+                    }
+                }
+            }
+            publishMods {
+                file = tasks.jarJar.archiveFile
+            }
+            """.trimIndent()
+        )
+        val buildRes = BuildSystemPass(offlineMode = true).apply(buildDir)
+        assertTrue(buildRes.errors.isEmpty(), buildRes.errors.joinToString("\n"))
+        val updated = buildDir.resolve("build.gradle").readText()
+        assertFalse(updated.contains("archiveClassifier"), updated)
+        assertFalse(updated.contains("reobf.maybeCreate"), updated)
+        assertFalse(updated.contains("configureArchive(tasks.jarJar)"), updated)
+        assertTrue(updated.contains("configureArchive(jar)"), updated)
+        assertTrue(updated.contains("untypedHelper(tasks.jarJar)"), "Non-Jar-typed helper must stay untouched:\n$updated")
+        assertFalse(updated.contains("fg.component("), updated)
+        assertTrue(updated.contains("from components.java"), updated)
+        assertEquals(2, Regex("""from components\.java""").findAll(updated).count(), updated)
+        assertTrue(updated.contains("file = tasks.jar.archiveFile"), updated)
+    }
+
+    @Test
+    fun `Hybrid plugins block strips versioned ForgeGradle id completely, mixed ServerTickEvent splits with shared getServer, single START Post retargets to Pre, and MobType WATER maps to AQUATIC`() {
+        // 1. Hybrid buildscript + plugins { id 'net.minecraftforge.gradle' version '[6.0,6.2)' } + apply plugin
+        val hybridDir = directory.resolve("hybrid-versioned-fg")
+        hybridDir.createDirectories()
+        hybridDir.resolve("build.gradle").writeText(
+            """
+            buildscript {
+                repositories { mavenCentral() }
+                dependencies { classpath group: 'net.minecraftforge.gradle', name: 'ForgeGradle', version: '5.1.+' }
+            }
+            plugins {
+                id 'eclipse'
+                id 'maven-publish'
+                id 'net.minecraftforge.gradle' version '[6.0,6.2)'
+            }
+            apply plugin: 'net.minecraftforge.gradle'
+            dependencies {
+                minecraft 'net.minecraftforge:forge:1.20.1-47.2.0'
+            }
+            """.trimIndent()
+        )
+        val buildRes = BuildSystemPass(offlineMode = true).apply(hybridDir)
+        assertTrue(buildRes.errors.isEmpty(), buildRes.errors.joinToString("\n"))
+        val gradleText = hybridDir.resolve("build.gradle").readText()
+        assertFalse(gradleText.contains("net.minecraftforge.gradle"), gradleText)
+        assertFalse(gradleText.contains("version '[6.0,6.2)'"), "Version clause must not be left dangling:\n$gradleText")
+        assertTrue(gradleText.contains("net.neoforged.moddev"), gradleText)
+
+        // 2. Two-phase ServerTickEvent handler calling event.getServer() after TextReplacementPass removed TickEvent import
+        val serverTickFile = writeJava(
+            "example/ServerTickSplit.java",
+            """
+            package example;
+            import net.minecraft.server.MinecraftServer;
+            import net.neoforged.bus.api.SubscribeEvent;
+            import net.neoforged.neoforge.event.tick.ServerTickEvent;
+            public class ServerTickSplit {
+                private boolean pending;
+                @SubscribeEvent
+                public void onTick(ServerTickEvent.Post event) {
+                    MinecraftServer server = event.getServer();
+                    if (event.phase == TickEvent.Phase.END) {
+                        if (this.pending) {
+                            this.pending = false;
+                            finish(server);
+                        }
+                        return;
+                    }
+                    prepare(server);
+                }
+                private void finish(MinecraftServer s) {}
+                private void prepare(MinecraftServer s) {}
+            }
+            """
+        )
+
+        // 3. Single START-phase Post handler with compound condition + negative early-return Post handler + MobType.WATER/ILLAGER
+        val clientAndMobFile = writeJava(
+            "example/ClientAndMobChecks.java",
+            """
+            package example;
+            import net.minecraft.world.entity.LivingEntity;
+            import net.minecraft.world.entity.MobType;
+            import net.neoforged.bus.api.SubscribeEvent;
+            import net.neoforged.neoforge.client.event.ClientTickEvent;
+            public class ClientAndMobChecks {
+                @SubscribeEvent
+                public static void onStartOnly(ClientTickEvent.Post event) {
+                    if (event.phase == TickEvent.Phase.START && ready()) {
+                        tickStart();
+                    }
+                }
+                @SubscribeEvent
+                public static void onEndViaEarlyReturn(ClientTickEvent.Post event) {
+                    if (event.phase == TickEvent.Phase.START) return;
+                    tickEnd();
+                }
+                static boolean isAquaticOrNotIllager(LivingEntity e) {
+                    return e.getMobType() == MobType.WATER || MobType.ILLAGER != e.getMobType();
+                }
+                private static boolean ready() { return true; }
+                private static void tickStart() {}
+                private static void tickEnd() {}
+            }
+            """
+        )
+
+        val structRes = StructuralRefactorPass().apply(directory)
+        assertTrue(structRes.errors.isEmpty(), structRes.errors.joinToString("\n"))
+
+        val serverText = serverTickFile.readText()
+        assertTrue(serverText.contains("ServerTickEvent.Pre event"), serverText)
+        assertTrue(serverText.contains("ServerTickEvent.Post event"), serverText)
+        assertFalse(serverText.contains("event.phase"), serverText)
+        assertTrue(serverText.contains("prepare(server);"), serverText)
+        assertTrue(serverText.contains("finish(server);"), serverText)
+
+        val clientText = clientAndMobFile.readText()
+        assertTrue(clientText.contains("onStartOnly(ClientTickEvent.Pre event)"), clientText)
+        assertTrue(clientText.contains("onEndViaEarlyReturn(ClientTickEvent.Post event)"), clientText)
+        assertFalse(clientText.contains("event.phase"), clientText)
+        assertTrue(clientText.contains("e.getType().is(EntityTypeTags.AQUATIC)"), clientText)
+        assertTrue(clientText.contains("!e.getType().is(EntityTypeTags.ILLAGER)"), clientText)
+    }
+
+    @Test
+    fun `BuildSystemPass retires genuine generated main refmaps strictly and leaves comments, multiline strings, non-top-level blocks, apply false, ungenerated, and bundled refmaps untouched`() {
+        val pass = BuildSystemPass(offlineMode = true)
+
+        // Positive cases: both bare apply-plugin and buildscript-mixed apply-plugin builds retire ONLY
+        // genuine generated main refmaps while preserving bundled, test-sourceSet, and ungenerated refmaps.
+        for (variant in listOf("bare-apply", "buildscript-mixed")) {
+            val project = directory.resolve("refmap-pos-$variant").createDirectories()
+            val resources = project.resolve("src/main/resources").createDirectories()
+            val script = if (variant == "bare-apply") {
+                """
+                apply plugin: 'net.minecraftforge.gradle'
+                apply plugin: 'org.spongepowered.mixin'
+                version = '1.0'
+                group = 'example'
+                mixin {
+                    add sourceSets.main, 'example.refmap.json'
+                    add sourceSets.main, 'bundled.refmap.json'
+                    add sourceSets.test, 'tests.refmap.json'
+                    add sourceSets.main, "${'$'}{unknown_var}.refmap.json"
+                    config 'example.mixins.json'
+                }
+                """.trimIndent()
+            } else {
+                """
+                buildscript {
+                    repositories { mavenCentral() }
+                    dependencies { classpath 'org.spongepowered:mixingradle:0.7-SNAPSHOT' }
+                }
+                plugins {
+                    id 'eclipse'
+                    id 'maven-publish'
+                }
+                apply plugin: 'net.minecraftforge.gradle'
+                apply plugin: 'org.parchmentmc.librarian.forgegradle'
+                apply plugin: 'org.spongepowered.mixin'
+                version = '1.0'
+                group = 'example'
+                mixin {
+                    add sourceSets.main, 'example.refmap.json'
+                    add sourceSets.main, 'bundled.refmap.json'
+                    add sourceSets.test, 'tests.refmap.json'
+                    add sourceSets.main, "${'$'}{unknown_var}.refmap.json"
+                    config 'example.mixins.json'
+                }
+                """.trimIndent()
+            }
+            project.resolve("build.gradle").writeText(script)
+            resources.resolve("META-INF").createDirectories().resolve("mods.toml").writeText("[[mods]]\nmodId=\"example\"\n")
+            resources.resolve("bundled.refmap.json").writeText("""{"mappings":{}}""")
+
+            val configs = listOf(
+                "example" to "example.refmap.json",
+                "bundled" to "bundled.refmap.json",
+                "tests" to "tests.refmap.json",
+                "ungenerated" to "ungenerated.refmap.json"
+            ).associate { (name, refmap) ->
+                name to resources.resolve("$name.mixins.json").also {
+                    it.writeText("""{"package":"example.mixins","required":true,"refmap":"$refmap","mixins":["KeepMe"]}""")
+                }
+            }
+
+            val result = pass.apply(project)
+            assertEquals(1, result.changes.count { it.ruleId == "build-retire-generated-mixin-refmap" }, "$variant: ${result.errors}")
+            val retired = configs.getValue("example").readText()
+            assertFalse("refmap" in retired, "$variant expected generated main refmap to be retired:\n$retired")
+            assertTrue("KeepMe" in retired, retired)
+            for (keep in listOf("bundled", "tests", "ungenerated")) {
+                val keptText = configs.getValue(keep).readText()
+                assertTrue("refmap" in keptText, "$variant $keep refmap must remain untouched:\n$keptText")
+            }
+        }
+
+        // Negative controls: commented-out plugin line, block comment, triple-quoted multiline string,
+        // non-top-level subprojects block, apply false / apply: false / apply(false) MUST all remain untouched!
+        val negativeCases = mapOf(
+            "line-comment" to """
+                // apply plugin: 'net.minecraftforge.gradle'
+                // apply plugin: 'org.spongepowered.mixin'
+                plugins {
+                    id 'java-library'
+                }
+                // mixin { add sourceSets.main, 'example.refmap.json' }
+            """.trimIndent(),
+            "block-comment" to """
+                /*
+                apply plugin: 'net.minecraftforge.gradle'
+                apply plugin: 'org.spongepowered.mixin'
+                mixin { add sourceSets.main, 'example.refmap.json' }
+                */
+                plugins {
+                    id 'java-library'
+                }
+            """.trimIndent(),
+            "multiline-string" to """
+                plugins {
+                    id 'java-library'
+                }
+                def doc = ${"\"\"\""}
+                apply plugin: 'net.minecraftforge.gradle'
+                apply plugin: 'org.spongepowered.mixin'
+                mixin { add sourceSets.main, 'example.refmap.json' }
+                ${"\"\"\""}
+            """.trimIndent(),
+            "apply-false" to """
+                plugins {
+                    id 'net.minecraftforge.gradle' version '6.0.+' apply false
+                    id 'org.spongepowered.mixin' version '0.7.+' apply false
+                }
+                mixin {
+                    add sourceSets.main, 'example.refmap.json'
+                }
+            """.trimIndent(),
+            "apply-colon-false" to """
+                plugins {
+                    id 'net.minecraftforge.gradle' version '6.0.+' apply: false
+                    id 'org.spongepowered.mixin' version '0.7.+' apply: false
+                }
+                mixin {
+                    add sourceSets.main, 'example.refmap.json'
+                }
+            """.trimIndent(),
+            "subprojects-non-top-level" to """
+                plugins {
+                    id 'java-library'
+                }
+                subprojects {
+                    apply plugin: 'net.minecraftforge.gradle'
+                    apply plugin: 'org.spongepowered.mixin'
+                    mixin {
+                        add sourceSets.main, 'example.refmap.json'
+                    }
+                }
+            """.trimIndent(),
+            "legacyforge-apply-false" to """
+                plugins {
+                    id 'net.neoforged.moddev.legacyforge' version '2.0.107' apply false
+                }
+                mixin {
+                    add sourceSets.main, 'example.refmap.json'
+                }
+            """.trimIndent()
+        )
+        for ((name, script) in negativeCases) {
+            val project = directory.resolve("refmap-neg-$name").createDirectories()
+            val resources = project.resolve("src/main/resources").createDirectories()
+            project.resolve("build.gradle").writeText(script)
+            resources.resolve("META-INF").createDirectories().resolve("mods.toml").writeText("[[mods]]\nmodId=\"example\"\n")
+            val cfg = resources.resolve("example.mixins.json").also {
+                it.writeText("""{"package":"example.mixins","required":true,"refmap":"example.refmap.json","mixins":["KeepMe"]}""")
+            }
+            val result = pass.apply(project)
+            assertTrue(
+                result.changes.none { it.ruleId == "build-retire-generated-mixin-refmap" },
+                "$name unexpectedly retired refmap"
+            )
+            assertTrue("example.refmap.json" in cfg.readText(), "$name mutated refmap:\n${cfg.readText()}")
+        }
     }
 }

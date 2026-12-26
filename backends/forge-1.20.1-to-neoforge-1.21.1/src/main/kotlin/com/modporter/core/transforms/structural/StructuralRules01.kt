@@ -364,6 +364,7 @@ internal fun StructuralRefactorPass.cleanupSimpleChannelRemnants(projectDir: Pat
     walkJavaSourceRoots(srcDir)
         .filter { it.toString().endsWith(".java") }
         .forEach { javaFile ->
+            if (javaFile.fileName.toString() == "ModNetwork.java") return@forEach
             val text = javaFile.toFile().readText()
 
             // Only process files where earlier passes removed SimpleChannel or where a
@@ -379,42 +380,71 @@ internal fun StructuralRefactorPass.cleanupSimpleChannelRemnants(projectDir: Pat
 
             if (!hasGeneratedNetwork && text.lineSequence().none(::isLegacySimpleChannelCleanupComment)) return@forEach
 
-            var modified = text
+            val simpleChannelChainMethods = setOf(
+                "networkProtocolVersion",
+                "clientAcceptedVersions",
+                "serverAcceptedVersions",
+                "simpleChannel",
+                "messageBuilder",
+                "decoder",
+                "encoder",
+                "consumerMainThread",
+                "consumerNetworkThread",
+                "consumer",
+                "add"
+            )
+            val simpleChannelInstanceCall = Regex(
+                """^[ \t]+INSTANCE\.(?:messageBuilder|registerMessage|send|sendToServer|sendTo)\s*\([^\r\n]*$"""
+            )
+            val dotChainCall = Regex("""^[ \t]+\.([a-zA-Z_$][\w$]*)\s*\(""")
 
-            val lines = modified.lines()
+            val lines = text.lines()
             val cleanedLines = mutableListOf<String>()
-            var removedRegisterMessages = false
+            var changed = false
             val removedRegisterMessageComment = lines.any { line ->
                 isLegacySimpleChannelCleanupComment(line) && line.contains("registerMessage() removed")
             }
+            var removingOrphanedChain = false
+
+            fun lastSignificantCodeChar(): Char? {
+                for (k in cleanedLines.indices.reversed()) {
+                    val t = cleanedLines[k].trim()
+                    if (t.isEmpty() || t.startsWith("//")) continue
+                    return t.last()
+                }
+                return null
+            }
+
             for (line in lines) {
                 val trimmed = line.trimStart()
-                val removeLine =
-                    isLegacySimpleChannelCleanupComment(line) ||
-                        trimmed == "int packetIndex = 0;" && removedRegisterMessageComment
-                if (removeLine) {
-                    removedRegisterMessages = true
-                } else {
-                    cleanedLines.add(line)
+                val isCleanupComment = isLegacySimpleChannelCleanupComment(line)
+                val isPacketIndex = trimmed == "int packetIndex = 0;" && removedRegisterMessageComment
+                val isInstanceCall = simpleChannelInstanceCall.matches(line)
+                if (isCleanupComment || isPacketIndex || isInstanceCall) {
+                    changed = true
+                    if (isCleanupComment || (isInstanceCall && !trimmed.trimEnd().endsWith(";"))) {
+                        removingOrphanedChain = true
+                    }
+                    continue
                 }
+                val dotMatch = dotChainCall.find(line)
+                if (dotMatch != null) {
+                    val methodName = dotMatch.groupValues[1]
+                    val prevChar = lastSignificantCodeChar()
+                    val hasNoReceiver = prevChar == null || prevChar == '{' || prevChar == '}' || prevChar == ';'
+                    if (methodName in simpleChannelChainMethods && (removingOrphanedChain || hasNoReceiver)) {
+                        changed = true
+                        removingOrphanedChain = !trimmed.trimEnd().endsWith(";")
+                        continue
+                    }
+                }
+                if (trimmed.isNotEmpty() && !trimmed.startsWith("//")) {
+                    removingOrphanedChain = false
+                }
+                cleanedLines.add(line)
             }
-            if (removedRegisterMessages) {
-                modified = cleanedLines.joinToString("\n")
-            }
-
-            // Remove orphaned chain calls: lines starting with .method(...)
-            modified = modified.replace(
-                Regex("""^(\s+)(\.[a-zA-Z]+\([^)]*\)[^;\r\n]*;?)""", RegexOption.MULTILINE),
-                ""
-            )
-
-            // Remove INSTANCE.xxx calls (messageBuilder, send, etc) after ModNetwork takes over.
-            modified = modified.replace(
-                Regex("""^(\s+)(INSTANCE\.[^\r\n]+)""", RegexOption.MULTILINE),
-                ""
-            )
-
-            // INSTANCE-only method bodies are handled by the line-by-line removal above.
+            val separator = if (text.contains("\r\n")) "\r\n" else "\n"
+            val modified = if (changed) cleanedLines.joinToString(separator) else text
 
             if (modified != text) {
                 if (!dryRun) {

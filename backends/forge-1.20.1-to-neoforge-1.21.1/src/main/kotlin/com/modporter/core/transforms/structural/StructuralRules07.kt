@@ -987,7 +987,7 @@ internal fun StructuralRefactorPass.migrateLegacyMobTypeTagChecks(source: String
     var changed = false
     var result = replaceExecutableRegex(
         source,
-        Regex("""([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*(?:\(\))?)*)\.getMobType\(\)\s*([!=]=)\s*MobType\.(UNDEAD|ARTHROPOD)""")
+        Regex("""([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*(?:\(\))?)*)\.getMobType\(\)\s*([!=]=)\s*MobType\.(UNDEAD|ARTHROPOD|WATER|ILLAGER)""")
     ) { match ->
         changed = true
         val target = match.groupValues[1]
@@ -995,6 +995,8 @@ internal fun StructuralRefactorPass.migrateLegacyMobTypeTagChecks(source: String
         val tag = when (match.groupValues[3]) {
             "UNDEAD" -> "EntityTypeTags.UNDEAD"
             "ARTHROPOD" -> "EntityTypeTags.ARTHROPOD"
+            "WATER" -> "EntityTypeTags.AQUATIC"
+            "ILLAGER" -> "EntityTypeTags.ILLAGER"
             else -> return@replaceExecutableRegex match.value
         }
         val expression = "$target.getType().is($tag)"
@@ -1002,12 +1004,14 @@ internal fun StructuralRefactorPass.migrateLegacyMobTypeTagChecks(source: String
     }
     result = replaceExecutableRegex(
         result,
-        Regex("""MobType\.(UNDEAD|ARTHROPOD)\s*([!=]=)\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*(?:\(\))?)*)\.getMobType\(\)""")
+        Regex("""MobType\.(UNDEAD|ARTHROPOD|WATER|ILLAGER)\s*([!=]=)\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*(?:\(\))?)*)\.getMobType\(\)""")
     ) { match ->
         changed = true
         val tag = when (match.groupValues[1]) {
             "UNDEAD" -> "EntityTypeTags.UNDEAD"
             "ARTHROPOD" -> "EntityTypeTags.ARTHROPOD"
+            "WATER" -> "EntityTypeTags.AQUATIC"
+            "ILLAGER" -> "EntityTypeTags.ILLAGER"
             else -> return@replaceExecutableRegex match.value
         }
         val comparison = match.groupValues[2]

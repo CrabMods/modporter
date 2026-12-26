@@ -1092,13 +1092,13 @@ class BuildSystemPass(
 
             // Remove Forge-specific plugins that are incompatible with NeoForge ModDev
             val forgeOnlyPlugins = listOf(
-                Regex("""^\s*id\s+['"]org\.parchmentmc\.librarian\.forgegradle['"]\s*version\s*['"][^'"]+['"]\s*$""", RegexOption.MULTILINE),
-                Regex("""^\s*id\s*\(\s*['"]org\.parchmentmc\.librarian\.forgegradle['"]\s*\)\s*version\s*['"][^'"]+['"]\s*$""", RegexOption.MULTILINE),
-                Regex("""^\s*id\s+['"]org\.spongepowered\.mixin['"]\s*version\s*['"][^'"]+['"]\s*$""", RegexOption.MULTILINE),
-                Regex("""^\s*id\s*\(\s*['"]org\.spongepowered\.mixin['"]\s*\)\s*version\s*['"][^'"]+['"]\s*$""", RegexOption.MULTILINE),
+                Regex("""^\s*id\s+['"]org\.parchmentmc\.librarian\.forgegradle['"](?:\s+version\s+['"][^'"]+['"])?\s*$""", RegexOption.MULTILINE),
+                Regex("""^\s*id\s*\(\s*['"]org\.parchmentmc\.librarian\.forgegradle['"]\s*\)(?:\s+version\s+['"][^'"]+['"])?\s*$""", RegexOption.MULTILINE),
+                Regex("""^\s*id\s+['"]org\.spongepowered\.mixin['"](?:\s+version\s+['"][^'"]+['"])?\s*$""", RegexOption.MULTILINE),
+                Regex("""^\s*id\s*\(\s*['"]org\.spongepowered\.mixin['"]\s*\)(?:\s+version\s+['"][^'"]+['"])?\s*$""", RegexOption.MULTILINE),
                 Regex("""^[ \t]*apply\s+plugin:\s*['"]org\.spongepowered\.mixin['"][ \t]*$""", RegexOption.MULTILINE),
-                Regex("""^\s*id\s+['"]net\.neoforged\.gradle['"]\s*version\s*['"][^'"]+['"]\s*$""", RegexOption.MULTILINE),
-                Regex("""^\s*id\s*\(\s*['"]net\.neoforged\.gradle['"]\s*\)\s*version\s*['"][^'"]+['"]\s*$""", RegexOption.MULTILINE),
+                Regex("""^\s*id\s+['"]net\.neoforged\.gradle['"](?:\s+version\s+['"][^'"]+['"])?\s*$""", RegexOption.MULTILINE),
+                Regex("""^\s*id\s*\(\s*['"]net\.neoforged\.gradle['"]\s*\)(?:\s+version\s+['"][^'"]+['"])?\s*$""", RegexOption.MULTILINE),
             )
             for (pluginPattern in forgeOnlyPlugins) {
                 val match = pluginPattern.find(content)
@@ -1361,6 +1361,8 @@ class BuildSystemPass(
         // 10-fg-repo. ForgeGradle exposed fg.repository inside repositories { exclusiveContent { forRepositories(fg.repository) } }.
         // ModDevGradle does not define the fg extension; strip fg.repository entries from executable code only.
         content = removeForgeGradleRepositoryReferences(content, changes, file)
+        // 10-fg-comp. ForgeGradle exposed fg.component(it) inside maven-publish publications; ModDev uses standard components.java.
+        content = migrateForgeGradlePublicationComponent(content, changes, file)
 
         // 10a. ForgeGradle contributes mod* dependency configurations; ModDev does not. They also
         // appear nested inside wrappers (jarJar(modImplementation(...))), so the rename is not
@@ -1422,6 +1424,8 @@ class BuildSystemPass(
             }
         }
 
+        content = removeForgeGradleJarJarEnable(content, changes, file)
+
         // 10b. Resolve third-party dependencies: check for NeoForge 1.21.1 versions
         val resolver = dependencyResolver()
         val resolvedPrefixes = mutableSetOf<String>()
@@ -1449,6 +1453,7 @@ class BuildSystemPass(
             runtimeArtifactStagings,
             isKts,
             changes,
+            errors,
             file
         )
         content = addReflectedOptionalApiDependencies(
@@ -1624,7 +1629,7 @@ class BuildSystemPass(
         // `jar.finalizedBy('reobfJar')`, `dependsOn(tasks.reobfJar)`): ModDev's jar output is
         // already final, so the statement goes away. Comments are left as written.
         val taskDependency = Regex(
-            """(?m)^[ \t]*(?:[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\.)?(?:finalizedBy|dependsOn)\s*(?:\(\s*)?(?:(['"])reobfJar\1|(?:tasks\.)?reobfJar(?![\w$.]))\s*\)?[ \t]*;?[ \t]*(?:\r?\n|$)"""
+            """(?m)^[ \t]*(?:[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\.)?(?:finalizedBy|dependsOn)\s*(?:\(\s*)?(?:(['"])reobfJar\1|(?:tasks\.)?reobfJar(?![\w$.])|reobf\.(?:maybeCreate|create|named|getByName)\s*\(\s*['"][^'"]+['"]\s*\))\s*\)?[ \t]*;?[ \t]*(?:\r?\n|$)"""
         )
         val dependencyMatches = taskDependency.findAll(maskJavaCommentsAndTextBlocks(result)).toList()
         for (match in dependencyMatches.asReversed()) {
@@ -1717,8 +1722,10 @@ class BuildSystemPass(
         file: Path
     ): String {
         var result = content
+        val jarJarBlockHeader = """(?:tasks\.named\(\s*['"]jarJar['"]\s*\)\.configure|tasks\.jarJar(?:\.configure)?)"""
+        val classifierStmt = """archiveClassifier(?:\s*=\s*['"][^'"]*['"]|\.set\(\s*['"][^'"]*['"]\s*\))"""
         val wholeBlockPattern = Regex(
-            """(?ms)^[ \t]*tasks\.named\(\s*['"]jarJar['"]\s*\)\.configure\s*\{\s*archiveClassifier\s*=\s*['"][^'"]*['"]\s*\}\s*"""
+            """(?ms)^[ \t]*$jarJarBlockHeader\s*\{\s*$classifierStmt\s*\}\s*"""
         )
         val wholeBlockMatches = wholeBlockPattern.findAll(result).toList()
         for (match in wholeBlockMatches) {
@@ -1734,10 +1741,11 @@ class BuildSystemPass(
         }
         result = wholeBlockPattern.replace(result, "")
 
-        val linePattern = Regex("""(?m)^[ \t]*archiveClassifier\s*=\s*['"][^'"]*['"]\s*\r?\n?""")
+        val linePattern = Regex("""(?m)^[ \t]*$classifierStmt[ \t]*;?[ \t]*\r?\n?""")
+        val headerRegex = Regex("""$jarJarBlockHeader\s*\{""")
         var searchFrom = 0
         while (true) {
-            val blockMatch = Regex("""tasks\.named\(\s*['"]jarJar['"]\s*\)\.configure\s*\{""").find(result, searchFrom)
+            val blockMatch = headerRegex.find(result, searchFrom)
                 ?: break
             val openBrace = result.indexOf('{', blockMatch.range.last)
             val closeBrace = if (openBrace >= 0) findMatchingBrace(result, openBrace) else -1
@@ -1772,6 +1780,8 @@ class BuildSystemPass(
     ): String {
         var result = content
         val replacements = listOf(
+            Regex("""\bproject\.tasks\.jarJar\.archiveFile\b""") to "project.tasks.jar.archiveFile",
+            Regex("""\btasks\.jarJar\.archiveFile\b""") to "tasks.jar.archiveFile",
             Regex("""\bartifact\s+project\.tasks\.jarJar\b""") to "artifact tasks.named('jar')",
             Regex("""\bartifact\s+tasks\.jarJar\b""") to "artifact tasks.named('jar')",
             Regex("""\bmainArtifact\(\s*tasks\.jarJar\s*\)""") to "mainArtifact(tasks.jar)",
@@ -1791,6 +1801,41 @@ class BuildSystemPass(
                 ))
             }
             result = pattern.replace(result, replacement)
+        }
+
+        // Groovy helpers typed `(Jar ...)` cannot accept ModDevGradle's `tasks.jarJar` (which is a DefaultTask,
+        // not a Jar task). If the helper is already applied to `jar`/`tasks.jar`, drop the duplicate jarJar call;
+        // otherwise retarget it to `tasks.jar`.
+        val jarHelperDecls = Regex("""\b(?:void|def)\s+([A-Za-z_$][\w$]*)\s*\(\s*(?:org\.gradle\.api\.tasks\.bundling\.)?Jar\s+[A-Za-z_$][\w$]*\s*\)""")
+            .findAll(maskJavaCommentsAndLiterals(result))
+            .map { it.groupValues[1] }
+            .distinct()
+            .toList()
+        for (helperName in jarHelperDecls) {
+            val escaped = Regex.escape(helperName)
+            val masked = maskJavaCommentsAndLiterals(result)
+            val alreadyAppliedToJar = Regex("""\b$escaped\s*\(\s*(?:project\.)?(?:tasks\.)?jar\s*\)""").containsMatchIn(masked)
+            val jarJarCallPattern = Regex("""(?m)^([ \t]*)$escaped\s*\(\s*(?:project\.)?tasks\.jarJar\s*\)[ \t]*;?[ \t]*(?:\r?\n|$)""")
+            val matches = jarJarCallPattern.findAll(masked).toList()
+            if (matches.isEmpty()) continue
+            for (match in matches.asReversed()) {
+                val before = result.substring(match.range).trim()
+                val replacement = if (alreadyAppliedToJar) "" else "${match.groupValues[1]}$helperName(tasks.jar)\n"
+                changes.add(Change(
+                    file = file,
+                    line = result.lineNumberAt(match.range.first),
+                    description = if (alreadyAppliedToJar) {
+                        "Remove duplicate Jar-typed helper call on ModDev non-Jar jarJar task"
+                    } else {
+                        "Retarget Jar-typed helper call from ModDev non-Jar jarJar task to tasks.jar"
+                    },
+                    before = before,
+                    after = if (alreadyAppliedToJar) "(removed; already applied to jar)" else "$helperName(tasks.jar)",
+                    confidence = Confidence.HIGH,
+                    ruleId = "forge-1.20.1-to-neoforge-1.21.1.build.jarjar-jar-helper"
+                ))
+                result = result.replaceRange(match.range, replacement)
+            }
         }
         return result
     }
@@ -4964,24 +5009,198 @@ sourceSets.named('test') {
         return changes
     }
 
+    private val mainRefmapAddRegex = Regex(
+        """(?m)^\s*(?:[A-Za-z_]\w*\s*=\s*)?add\s*\(?\s*sourceSets(?:\.main|\[\s*["']main["']\s*\])\s*,\s*(["'])([^"'\r\n]+)\1\s*\)?\s*;?\s*$"""
+    )
+
+    private fun stripGradleCommentsAndMultilineStrings(text: String): String {
+        val out = StringBuilder(text.length)
+        var i = 0
+        val n = text.length
+        while (i < n) {
+            val c = text[i]
+            when {
+                c == '/' && i + 1 < n && text[i + 1] == '/' -> {
+                    out.append("  ")
+                    i += 2
+                    while (i < n && text[i] != '\n') {
+                        out.append(' ')
+                        i++
+                    }
+                }
+                c == '/' && i + 1 < n && text[i + 1] == '*' -> {
+                    out.append("  ")
+                    i += 2
+                    while (i < n) {
+                        if (text[i] == '*' && i + 1 < n && text[i + 1] == '/') {
+                            out.append("  ")
+                            i += 2
+                            break
+                        }
+                        out.append(if (text[i] == '\n') '\n' else ' ')
+                        i++
+                    }
+                }
+                (c == '"' || c == '\'') && i + 2 < n && text[i + 1] == c && text[i + 2] == c -> {
+                    val delim = c
+                    out.append("   ")
+                    i += 3
+                    while (i < n) {
+                        if (text[i] == '\\' && i + 1 < n) {
+                            out.append(' ')
+                            out.append(if (text[i + 1] == '\n') '\n' else ' ')
+                            i += 2
+                            continue
+                        }
+                        if (text[i] == delim && i + 2 < n && text[i + 1] == delim && text[i + 2] == delim) {
+                            out.append("   ")
+                            i += 3
+                            break
+                        }
+                        out.append(if (text[i] == '\n') '\n' else ' ')
+                        i++
+                    }
+                }
+                c == '"' || c == '\'' -> {
+                    val delim = c
+                    out.append(c)
+                    i++
+                    while (i < n) {
+                        val ch = text[i]
+                        out.append(ch)
+                        i++
+                        if (ch == '\\' && i < n) {
+                            out.append(text[i])
+                            i++
+                            continue
+                        }
+                        if (ch == delim || ch == '\n') break
+                    }
+                }
+                else -> {
+                    out.append(c)
+                    i++
+                }
+            }
+        }
+        return out.toString()
+    }
+
+    private fun extractTopLevelGradleStructure(stripped: String): Triple<String, List<String>, List<String>> {
+        val topLevel = StringBuilder(stripped.length)
+        val pluginsBlocks = mutableListOf<String>()
+        val mixinBlocks = mutableListOf<String>()
+        var i = 0
+        val n = stripped.length
+        var depth = 0
+        var captureKind: String? = null
+        var captureStart = -1
+
+        while (i < n) {
+            val c = stripped[i]
+            if (c == '"' || c == '\'') {
+                val delim = c
+                if (depth == 0) topLevel.append(c) else topLevel.append(' ')
+                i++
+                while (i < n) {
+                    val ch = stripped[i]
+                    if (depth == 0) topLevel.append(ch) else topLevel.append(if (ch == '\n') '\n' else ' ')
+                    i++
+                    if (ch == '\\' && i < n) {
+                        val esc = stripped[i]
+                        if (depth == 0) topLevel.append(esc) else topLevel.append(if (esc == '\n') '\n' else ' ')
+                        i++
+                        continue
+                    }
+                    if (ch == delim || ch == '\n') break
+                }
+                continue
+            }
+            if (c == '{') {
+                if (depth == 0) {
+                    var j = topLevel.length - 1
+                    while (j >= 0 && topLevel[j].isWhitespace()) j--
+                    val endId = j + 1
+                    while (j >= 0 && (topLevel[j].isLetterOrDigit() || topLevel[j] == '_' || topLevel[j] == '$')) j--
+                    val id = if (endId > j + 1) topLevel.substring(j + 1, endId) else ""
+                    if (id == "plugins" || id == "mixin") {
+                        captureKind = id
+                        captureStart = i + 1
+                    }
+                    topLevel.append('{')
+                } else {
+                    topLevel.append(' ')
+                }
+                depth++
+                i++
+                continue
+            }
+            if (c == '}') {
+                if (depth > 0) {
+                    depth--
+                    if (depth == 0) {
+                        if (captureKind != null && captureStart >= 0) {
+                            val body = stripped.substring(captureStart, i)
+                            if (captureKind == "plugins") pluginsBlocks += body
+                            else if (captureKind == "mixin") mixinBlocks += body
+                            captureKind = null
+                            captureStart = -1
+                        }
+                        topLevel.append('}')
+                    } else {
+                        topLevel.append(' ')
+                    }
+                } else {
+                    topLevel.append('}')
+                }
+                i++
+                continue
+            }
+            if (depth == 0) topLevel.append(c) else topLevel.append(if (c == '\n') '\n' else ' ')
+            i++
+        }
+        return Triple(topLevel.toString(), pluginsBlocks, mixinBlocks)
+    }
+
+    private fun hasAppliedGradlePlugin(
+        topLevelText: String,
+        pluginsBlocks: List<String>,
+        pluginIdRegex: String,
+        allowTopLevelId: Boolean = false
+    ): Boolean {
+        val idPattern = Regex("""(?m)^\s*id\s*\(?\s*(["'])(?:$pluginIdRegex)\1(?:\s*\))?([^\r\n]*)$""")
+        val applyFalse = Regex("""\bapply\s*(?:\(\s*false\s*\)|:\s*false\b|\bfalse\b)""")
+        val idScopes = if (allowTopLevelId) pluginsBlocks + topLevelText else pluginsBlocks
+        if (idScopes.any { block ->
+                idPattern.findAll(block).any { match -> !applyFalse.containsMatchIn(match.groupValues[2]) }
+            }
+        ) {
+            return true
+        }
+        val applyPattern = Regex(
+            """(?m)^\s*(?:apply\s+(?:plugin\s*:\s*|\(\s*plugin\s*[:=]\s*)|(?:project\.)?(?:pluginManager|plugins)\.apply\s*\(\s*)(["'])(?:$pluginIdRegex)\1(?:\s*\))?\s*;?\s*$"""
+        )
+        return applyPattern.containsMatchIn(topLevelText)
+    }
+
     // Only MixinGradle's main-source output disappears with the Forge mapping step.
     // Keep separately supplied or custom maps, including dependency-owned resources.
     private fun generatedMainRefmaps(project: Path, script: Path): Set<String> {
         if (!script.isRegularFile()) return emptySet()
-        val build = script.readText()
-        val legacyModDev = Regex("""(?m)^\s*id\s*\(?\s*["']net\.neoforged\.moddev\.legacyforge["']""").containsMatchIn(build)
+        val stripped = stripGradleCommentsAndMultilineStrings(script.readText())
+        val (topLevel, pluginsBlocks, mixinBlocks) = extractTopLevelGradleStructure(stripped)
+        val legacyModDev = hasAppliedGradlePlugin(topLevel, pluginsBlocks, """net\.neoforged\.moddev\.legacyforge""")
         if (!legacyModDev) {
-            if (!Regex("""(?m)^\s*(?:id\s*\(?|apply\s+plugin\s*:)\s*["']net\.(?:minecraftforge|neoforged)\.gradle["']""").containsMatchIn(build)) return emptySet()
-            if (!Regex("""(?m)^\s*(?:id\s*\(?|apply\s+plugin\s*:)\s*["']org\.spongepowered\.mixin["']""").containsMatchIn(build)) return emptySet()
+            if (!hasAppliedGradlePlugin(topLevel, pluginsBlocks, """net\.(?:minecraftforge|neoforged)\.gradle""")) return emptySet()
+            if (!hasAppliedGradlePlugin(topLevel, pluginsBlocks, """org\.spongepowered\.mixin""")) return emptySet()
         }
         val props = project.resolve("gradle.properties")
         val id = if (props.isRegularFile()) java.util.Properties().apply {
             props.bufferedReader().use { load(it) }
         }.getProperty("mod_id") else null
         val names = mutableSetOf<String>()
-        val declaration = Regex("""(?m)^\s*(?:[A-Za-z_]\w*\s*=\s*)?add\s*\(?\s*sourceSets\.main\s*,\s*(["'])([^"'\r\n]+)\1\s*\)?\s*;?\s*$""")
-        for (block in Regex("""(?m)^\s*mixin\s*\{((?:[^{}]|\$\{[^{}]*})*)}""").findAll(build)) {
-            for (match in declaration.findAll(block.groupValues[1])) {
+        for (block in mixinBlocks) {
+            for (match in mainRefmapAddRegex.findAll(block)) {
                 val raw = match.groupValues[2]
                 val name = if (match.groupValues[1] == "\"" && id != null) {
                     raw.replace("\${project.mod_id}", id).replace("\${mod_id}", id)
@@ -5031,9 +5250,19 @@ sourceSets.named('test') {
         if (configNames.isEmpty()) return emptyList()
 
         val relocated = mutableListOf<Change>()
-        if (legacyMaps.isNotEmpty() && (dryRun || projectDir.resolve("build.gradle").readText().let {
-                "net.neoforged.moddev" in it && "org.spongepowered.mixin'" !in it && "org.spongepowered.mixin\"" !in it
-            })) {
+        val migratedBuild = projectDir.resolve("build.gradle")
+        val migratedStoppedGeneratingRefmap = if (dryRun) {
+            true
+        } else if (!migratedBuild.isRegularFile()) {
+            false
+        } else {
+            val mStripped = stripGradleCommentsAndMultilineStrings(migratedBuild.readText())
+            val (mTop, mPlugins, mMixins) = extractTopLevelGradleStructure(mStripped)
+            hasAppliedGradlePlugin(mTop, mPlugins, """net\.neoforged\.moddev""", allowTopLevelId = true) &&
+                !hasAppliedGradlePlugin(mTop, mPlugins, """org\.spongepowered\.mixin""") &&
+                mMixins.none { block -> mainRefmapAddRegex.containsMatchIn(block) }
+        }
+        if (legacyMaps.isNotEmpty() && migratedStoppedGeneratingRefmap) {
             for ((file, source) in activeConfigsByPath) {
                 val config = Json.parseToJsonElement(source).jsonObject
                 val reference = config["refmap"]?.jsonPrimitive?.content ?: continue
@@ -7719,10 +7948,14 @@ $body
             }
         }
 
-        // 3. Remove mixin { } block (NeoForge has built-in mixin support)
-        val mixinBlock = Regex("""(?:^|\n)\s*mixin\s*\{[^}]*\}""").find(content)
-        if (mixinBlock != null) {
-            content = content.replace(mixinBlock.value, "")
+        // 3. Remove mixin { } block (NeoForge has built-in mixin support), brace-aware for ${...} strings
+        val mixinStart = Regex("""(?:^|\n)[ \t]*mixin\s*\{""").find(content)
+        if (mixinStart != null) {
+            val braceStart = content.indexOf('{', mixinStart.range.first)
+            val blockEnd = if (braceStart >= 0) findMatchingBrace(content, braceStart) else -1
+            if (blockEnd > braceStart) {
+                content = content.substring(0, mixinStart.range.first) + content.substring(blockEnd + 1)
+            }
         }
 
         // 4. Add or merge plugins { } block, with Java 21 toolchain
@@ -7925,12 +8158,16 @@ java.toolchain.languageVersion = JavaLanguageVersion.of(${targetProfile.javaRele
         val closeBrace = if (openBrace >= 0) findMatchingBrace(input, openBrace) else -1
         if (closeBrace < 0) return input
         var block = input.substring(openBrace + 1, closeBrace)
-        val legacyPluginLinePatterns = listOf(
-            Regex("""(?m)^[ \t]*id\s*(?:\(\s*)?['"]net\.minecraftforge\.gradle['"]\s*(?:\))?(?:\s+version\s+['"][^'"]+['"])?[ \t]*(?:\r?\n)?"""),
-            Regex("""(?m)^[ \t]*id\s*(?:\(\s*)?['"]org\.parchmentmc\.librarian\.forgegradle['"]\s*(?:\))?(?:\s+version\s+['"][^'"]+['"])?[ \t]*(?:\r?\n)?"""),
-            Regex("""(?m)^[ \t]*id\s*(?:\(\s*)?['"]org\.spongepowered\.mixin['"]\s*(?:\))?(?:\s+version\s+['"][^'"]+['"])?[ \t]*(?:\r?\n)?"""),
-            Regex("""(?m)^[ \t]*id\s*(?:\(\s*)?['"]net\.neoforged\.gradle['"]\s*(?:\))?(?:\s+version\s+['"][^'"]+['"])?[ \t]*(?:\r?\n)?""")
+        val legacyPluginIds = listOf(
+            "net.minecraftforge.gradle",
+            "org.parchmentmc.librarian.forgegradle",
+            "org.spongepowered.mixin",
+            "net.neoforged.gradle"
         )
+        val legacyPluginLinePatterns = legacyPluginIds.map { pluginId ->
+            val escaped = Regex.escape(pluginId)
+            Regex("""(?m)^[ \t]*id(?:\s*\(\s*['"]$escaped['"]\s*\)|\s+['"]$escaped['"])(?:\s+version(?:\s*\(\s*['"][^'"]+['"]\s*\)|\s+['"][^'"]+['"]))?(?:\s+apply\s+(?:true|false))?[ \t]*(?:\r?\n|$)""")
+        }
         var removedLegacyPlugin = false
         for (pattern in legacyPluginLinePatterns) {
             if (pattern.containsMatchIn(block)) {
@@ -7988,6 +8225,30 @@ java.toolchain.languageVersion = JavaLanguageVersion.of(${targetProfile.javaRele
      * Resolve third-party dependencies: find NeoForge 1.21.1 versions and rewrite coordinates.
      * Dependencies that can be resolved are rewritten in-place; unresolved ones stay active.
      */
+    private fun removeForgeGradleJarJarEnable(
+        content: String,
+        changes: MutableList<Change>,
+        file: Path
+    ): String {
+        val pattern = Regex("""(?m)^[ \t]*jarJar\.enable\(\)[ \t]*;?[ \t]*(?:\r?\n)?""")
+        val matches = pattern.findAll(content).toList()
+        if (matches.isEmpty()) return content
+        var result = content
+        for (match in matches.asReversed()) {
+            changes.add(Change(
+                file = file,
+                line = content.lineNumberAt(match.range.first),
+                description = "Remove ForgeGradle-only jarJar.enable() call (ModDevGradle enables JarJar automatically)",
+                before = match.value.trim(),
+                after = "// Removed: ModDevGradle enables JarJar automatically",
+                confidence = Confidence.HIGH,
+                ruleId = "forge-1.20.1-to-neoforge-1.21.1.build.remove-forgegradle-jarjar-enable"
+            ))
+            result = result.removeRange(match.range)
+        }
+        return result
+    }
+
     private fun resolveDependencies(
         content: String,
         resolver: DependencyResolver,
@@ -7996,6 +8257,7 @@ java.toolchain.languageVersion = JavaLanguageVersion.of(${targetProfile.javaRele
         runtimeArtifactStagings: MutableMap<String, RuntimeArtifactStagingPolicy>,
         isKts: Boolean,
         changes: MutableList<Change>,
+        errors: MutableList<String>,
         file: Path
     ): String {
         val lines = content.lines().toMutableList()
@@ -8104,6 +8366,22 @@ java.toolchain.languageVersion = JavaLanguageVersion.of(${targetProfile.javaRele
                 ))
                 i = blockStart
             } else {
+                val coordinate = resolver.extractDependencyCoordinate(blockText)
+                if (coordinate != null && (coordinate.group == "curse.maven" || blockText.contains("fg.deobf"))) {
+                    val config = coordinate.configuration
+                    val isRuntimeLoadedConfig = config == null || config in setOf("implementation", "runtimeOnly", "api", "localRuntime")
+                    if (resolution is DepResolution.Unavailable || isRuntimeLoadedConfig || coordinate.group == "curse.maven") {
+                        val reason = when (resolution) {
+                            is DepResolution.Unavailable -> resolution.reason
+                            else -> "no verified NeoForge 1.21.1 target coordinate resolved"
+                        }
+                        errors.add(
+                            "[MISSING_TARGET_SDK] forge-1.20.1-to-neoforge-1.21.1.build.unresolved-forge-mod-dependency: " +
+                                "${file.fileName}:${blockStart + 1} unresolved Forge mod dependency '${coordinate.group}:${coordinate.artifact}' " +
+                                "(config=${config ?: "unknown"}): $reason; cannot keep a Forge 1.20.1 mod dependency active on NeoForge 1.21.1"
+                        )
+                    }
+                }
                 i = j
             }
         }
@@ -8633,7 +8911,11 @@ $nestedGroovy
         file: Path
     ): String {
         val depKeywords = listOf("compileOnly", "runtimeOnly", "implementation", "annotationProcessor", "testAnnotationProcessor", "testImplementation", "jarJar")
-        val bundledPrefixes = listOf("org.spongepowered:mixin", "io.github.llamalad7:mixinextras")
+        val bundledPrefixes = listOf(
+            "org.spongepowered:mixin",
+            "io.github.llamalad7:mixinextras",
+            "com.github.llamalad7.mixinextras:mixinextras"
+        )
         val lines = content.lines().toMutableList()
         var i = 0
         while (i < lines.size) {
@@ -9037,6 +9319,54 @@ $nestedGroovy
             ))
         }
 
+        return result
+    }
+
+    private fun migrateForgeGradlePublicationComponent(
+        content: String,
+        changes: MutableList<Change>,
+        file: Path
+    ): String {
+        if (!content.contains("fg.component")) return content
+        var result = content
+        val masked = maskJavaCommentsAndLiterals(result)
+        val pattern = Regex("""(?m)^([ \t]*)fg\.component\(\s*[A-Za-z_$][\w$]*\s*\)[ \t]*;?[ \t]*(\r?\n)?""")
+        val matches = pattern.findAll(masked).toList()
+        if (matches.isEmpty()) return content
+        for (match in matches.asReversed()) {
+            val indent = match.groupValues[1]
+            val newline = match.groupValues[2]
+            val before = result.substring(match.range).trim()
+            // Check whether the immediately enclosing block already declares `from components.java`
+            var depth = 0
+            var openBrace = -1
+            for (i in match.range.first downTo 0) {
+                when (masked[i]) {
+                    '}' -> depth++
+                    '{' -> {
+                        if (depth == 0) {
+                            openBrace = i
+                            break
+                        }
+                        depth--
+                    }
+                }
+            }
+            val closeBrace = if (openBrace >= 0) findMatchingBrace(masked, openBrace) else -1
+            val enclosingHasJavaComponent = openBrace >= 0 && closeBrace > openBrace &&
+                Regex("""\bfrom\s*\(?\s*components\.java\s*\)?""").containsMatchIn(masked.substring(openBrace + 1, closeBrace))
+            val replacement = if (enclosingHasJavaComponent) "" else "${indent}from components.java$newline"
+            changes.add(Change(
+                file = file,
+                line = result.lineNumberAt(match.range.first),
+                description = "Replace ForgeGradle fg.component() publication helper with standard Gradle components.java",
+                before = before,
+                after = if (enclosingHasJavaComponent) "(removed; components.java already declared)" else "from components.java",
+                confidence = Confidence.HIGH,
+                ruleId = "forge-1.20.1-to-neoforge-1.21.1.build.fg-component-to-java-component"
+            ))
+            result = result.replaceRange(match.range, replacement)
+        }
         return result
     }
 

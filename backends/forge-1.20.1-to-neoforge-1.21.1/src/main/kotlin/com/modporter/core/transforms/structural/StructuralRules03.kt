@@ -5752,10 +5752,38 @@ internal fun StructuralRefactorPass.removeSplitTickPhaseChecksForEventName(sourc
     result = replaceExecutableRegex(result, Regex(
         """if\s*\(\s*([^{}\r\n;]+?)\s*&&\s*$event\.phase\s*==\s*TickEvent\.Phase\.$phaseToken\s*\)\s*\{"""
     )) { match -> "if (${match.groupValues[1].trim()}) {" }
-    result = replaceExecutableRegex(
-        result,
-        Regex("""if\s*\(\s*$event\.phase\s*==\s*TickEvent\.Phase\.$phaseToken\s*\)\s*\{""")
-    ) { "{" }
+    run {
+        val phaseIfPattern = Regex("""if\s*\(\s*$event\.phase\s*==\s*TickEvent\.Phase\.$phaseToken\s*\)\s*\{""")
+        val masked = maskJavaCommentsAndLiterals(result)
+        val edits = mutableListOf<Pair<IntRange, String>>()
+        for (match in phaseIfPattern.findAll(masked)) {
+            val openBrace = match.range.last
+            val closeBrace = findMatchingBrace(masked, openBrace)
+            if (closeBrace <= openBrace) continue
+            val afterClose = masked.substring(closeBrace + 1)
+            val deadElseReturn = Regex("""^\s*else\s*(?:\{\s*return\s*;\s*\}|return\s*;)""").find(afterClose)
+            val anyElse = Regex("""^\s*else\b""").containsMatchIn(afterClose)
+            if (deadElseReturn != null) {
+                edits += match.range to "{"
+                val elseStart = closeBrace + 1 + deadElseReturn.range.first
+                val elseEnd = closeBrace + 1 + deadElseReturn.range.last
+                edits += (elseStart..elseEnd) to ""
+            } else if (!anyElse) {
+                val innerMasked = masked.substring(openBrace + 1, closeBrace).trim()
+                val endsWithReturn = Regex("""\breturn\s*;\s*$""").containsMatchIn(innerMasked)
+                val hasTrailingCodeInBlock = Regex("""^\s*[^}\s]""").containsMatchIn(afterClose)
+                if (!(endsWithReturn && hasTrailingCodeInBlock)) {
+                    edits += match.range to "{"
+                }
+            }
+        }
+        if (edits.isNotEmpty()) {
+            val sorted = edits.sortedByDescending { it.first.first }
+            for ((range, repl) in sorted) {
+                result = result.replaceRange(range, repl)
+            }
+        }
+    }
     result = replaceExecutableRegex(
         result,
         Regex("""$event\.phase\s*==\s*TickEvent\.Phase\.$phaseToken\s*&&\s*""")

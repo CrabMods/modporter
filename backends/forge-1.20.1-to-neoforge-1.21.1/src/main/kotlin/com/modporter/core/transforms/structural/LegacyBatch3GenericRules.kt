@@ -8,6 +8,7 @@ import com.github.javaparser.ast.body.CallableDeclaration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
@@ -84,6 +85,7 @@ internal object LegacyBatch3GenericRules {
     const val RULE_CONFIG_SCREEN_HELPER = "forge-1.20.1-to-neoforge-1.21.1.structural.config-screen-factory-helper"
     const val RULE_MOD_CONFIG_UNLOADING_GUARD = "forge-1.20.1-to-neoforge-1.21.1.structural.mod-config-event-guard-unloading"
     const val RULE_DEFERRED_HOLDER_STREAM_TO_LIST_VARIANCE = "forge-1.20.1-to-neoforge-1.21.1.structural.deferred-holder-stream-to-list-variance"
+    const val RULE_FINALIZE_SPAWN_SPAWNER_OWNER = "forge-1.20.1-to-neoforge-1.21.1.structural.finalize-spawn-spawner-owner"
 
     data class Result(
         val changes: List<Change> = emptyList(),
@@ -135,6 +137,7 @@ internal object LegacyBatch3GenericRules {
             current = applyConfigScreenFactoryHelper(pass, parser, file, current, fileChanges, errors)
             current = applyModConfigEventUnloadingGuard(parser, file, current, fileChanges)
             current = applyDeferredHolderStreamToListVariance(parser, file, current, fileChanges)
+            current = applyFinalizeSpawnSpawnerOwner(pass, parser, file, current, fileChanges, errors)
 
             if (current != original && fileChanges.isNotEmpty()) {
                 check(parser.parse(current).isSuccessful) { "LegacyBatch3GenericRules emitted invalid Java: $file" }
@@ -1346,11 +1349,15 @@ internal object LegacyBatch3GenericRules {
             val repl = when {
                 arg is LambdaExpr && arg.parameters.size == 2 -> {
                     val mcParam = arg.parameters[0].nameAsString
+                    val screenParam = arg.parameters[1].nameAsString
                     val usesMc = arg.body.findAll(NameExpr::class.java).any { it.nameAsString == mcParam }
                     if (usesMc) {
                         errors += "[NON_LOSSLESS_FEATURE] $RULE_CONFIG_SCREEN_HELPER: $file:$line ConfigScreenFactory lambda uses legacy Minecraft parameter '$mcParam'; cannot replace with ModContainer without semantic proof"
                         hasRefusal = true
                         null
+                    } else if (arg.parameters.any { !it.type.isUnknownType }) {
+                        val bodyText = sliceNode(source, lineStarts, arg.body) ?: arg.body.toString()
+                        "($mcParam, $screenParam) -> $bodyText"
                     } else {
                         sliceNode(source, lineStarts, arg) ?: arg.toString()
                     }
@@ -1435,7 +1442,7 @@ internal object LegacyBatch3GenericRules {
                 rawType == "net.minecraftforge.fml.event.config.ModConfigEvent"
             if (!isExactBaseModConfigEvent) continue
 
-            val hasSubscribeEvent = method.annotations.any { it.nameAsString == "SubscribeEvent" }
+            val hasSubscribeEvent = method.annotations.any { it.nameAsString.substringAfterLast('.') == "SubscribeEvent" }
             val isAddedListener = method.nameAsString in listenerRefs
             if (!hasSubscribeEvent && !isAddedListener) continue
 
@@ -1563,6 +1570,236 @@ internal object LegacyBatch3GenericRules {
             ruleId = RULE_DEFERRED_HOLDER_STREAM_TO_LIST_VARIANCE
         )
         return applyEdits(source, edits)
+    }
+
+    // 20. Migrate NeoForge 1.21.1 `FinalizeSpawnEvent#getSpawner()` (`@Nullable Either<BlockEntity, Entity>`)
+    //     and removed `BaseSpawner#getSpawnerBlockEntity()` / `BaseSpawner#getSpawnerEntity()`.
+    //     Verified against target-members-1.21.1.tsv.gz:
+    //       FinalizeSpawnEvent#spawner : Either<BlockEntity, Entity>
+    //       BaseSpawner#getOwner() : Either<BlockEntity, Entity>
+    private fun applyFinalizeSpawnSpawnerOwner(
+        pass: StructuralRefactorPass,
+        parser: JavaParser,
+        file: Path,
+        source: String,
+        changes: MutableList<Change>,
+        errors: MutableList<String>
+    ): String {
+        if (!source.contains("getSpawnerBlockEntity") &&
+            !source.contains("getSpawnerEntity") &&
+            !(source.contains("FinalizeSpawnEvent") && source.contains(".getSpawner("))
+        ) return source
+
+        val unit = parser.parse(source).result.orElse(null) ?: return source
+        val lineStarts = computeLineStartOffsets(source)
+        val methods = unit.findAll(MethodDeclaration::class.java)
+
+        fun isBaseSpawnerType(typeName: String): Boolean {
+            val simple = typeName.trim().substringAfterLast('.')
+            return simple == "BaseSpawner"
+        }
+
+        fun isFinalizeSpawnEventType(typeName: String): Boolean {
+            val simple = typeName.trim().substringAfterLast('.')
+            return simple == "FinalizeSpawnEvent"
+        }
+
+        // Track `(method, paramIndex)` pairs typed `BaseSpawner` that receive `FinalizeSpawnEvent#getSpawner()`.
+        val methodsByKey = methods.groupBy { it.nameAsString to it.parameters.size }
+        val spawnerOwnerParams = linkedSetOf<Pair<MethodDeclaration, Int>>()
+        val queue = ArrayDeque<Pair<MethodDeclaration, Int>>()
+
+        fun enqueueMatchingHelpers(call: MethodCallExpr, argIndex: Int) {
+            val scope = call.scope.orElse(null)
+            if (scope != null && scope !is ThisExpr) return
+            val candidates = methodsByKey[call.nameAsString to call.arguments.size].orEmpty()
+            for (cand in candidates) {
+                val param = cand.parameters.getOrNull(argIndex) ?: continue
+                if (isBaseSpawnerType(param.typeAsString)) {
+                    val key = cand to argIndex
+                    if (spawnerOwnerParams.add(key)) queue.add(key)
+                }
+            }
+        }
+
+        // Seed 1: Direct calls `helper(..., event.getSpawner(), ...)` inside methods taking FinalizeSpawnEvent
+        for (method in methods) {
+            val eventParamNames = method.parameters
+                .filter { isFinalizeSpawnEventType(it.typeAsString) }
+                .map { it.nameAsString }
+                .toSet()
+            if (eventParamNames.isEmpty()) continue
+            val body = method.body.orElse(null) ?: continue
+            for (call in body.findAll(MethodCallExpr::class.java)) {
+                call.arguments.forEachIndexed { idx, arg ->
+                    if (arg is MethodCallExpr &&
+                        arg.nameAsString == "getSpawner" &&
+                        arg.arguments.isEmpty() &&
+                        arg.scope.map { it.toString() }.orElse("") in eventParamNames
+                    ) {
+                        enqueueMatchingHelpers(call, idx)
+                    }
+                }
+            }
+        }
+
+        // Propagate through same-file helpers forwarding the `BaseSpawner` parameter
+        while (queue.isNotEmpty()) {
+            val (m, pIdx) = queue.removeFirst()
+            val paramName = m.parameters[pIdx].nameAsString
+            val body = m.body.orElse(null) ?: continue
+            for (call in body.findAll(MethodCallExpr::class.java)) {
+                call.arguments.forEachIndexed { idx, arg ->
+                    if (arg is NameExpr && arg.nameAsString == paramName) {
+                        enqueueMatchingHelpers(call, idx)
+                    }
+                }
+            }
+        }
+
+        val edits = mutableListOf<Pair<IntRange, String>>()
+        val seenStarts = mutableSetOf<Int>()
+        var firstLine = Int.MAX_VALUE
+        var needEitherImports = false
+        var hasRefusal = false
+
+        fun addEdit(range: IntRange, replacement: String, line: Int) {
+            if (!seenStarts.add(range.first)) return
+            edits += range to replacement
+            if (line < firstLine) firstLine = line
+        }
+
+        // Validate every FinalizeSpawnEvent-fed BaseSpawner parameter: only null-checks, helper forwarding,
+        // or `.getSpawnerBlockEntity()` / `.getSpawnerEntity()` are losslessly supported on `Either<BlockEntity, Entity>`.
+        for ((m, pIdx) in spawnerOwnerParams) {
+            val param = m.parameters[pIdx]
+            val paramName = param.nameAsString
+            val body = m.body.orElse(null) ?: continue
+            for (nameExpr in body.findAll(NameExpr::class.java)) {
+                if (nameExpr.nameAsString != paramName) continue
+                val parent = nameExpr.parentNode.orElse(null)
+                val safeUse = when (parent) {
+                    is MethodCallExpr -> {
+                        if (parent.scope.orElse(null) === nameExpr) {
+                            parent.nameAsString in setOf("getSpawnerBlockEntity", "getSpawnerEntity") && parent.arguments.isEmpty()
+                        } else {
+                            // Passed as an argument to another propagated helper
+                            val argIdx = parent.arguments.indexOfFirst { it === nameExpr }
+                            val scope = parent.scope.orElse(null)
+                            argIdx >= 0 && (scope == null || scope is ThisExpr) &&
+                                methodsByKey[parent.nameAsString to parent.arguments.size].orEmpty()
+                                    .any { cand -> (cand to argIdx) in spawnerOwnerParams }
+                        }
+                    }
+                    is BinaryExpr -> parent.operator in setOf(BinaryExpr.Operator.EQUALS, BinaryExpr.Operator.NOT_EQUALS)
+                    else -> false
+                }
+                if (!safeUse) {
+                    val line = nameExpr.begin.map { it.line }.orElse(1)
+                    errors += "[NON_LOSSLESS_FEATURE] $RULE_FINALIZE_SPAWN_SPAWNER_OWNER: $file:$line parameter '$paramName' receives FinalizeSpawnEvent#getSpawner() (Either<BlockEntity, Entity> on NeoForge 1.21.1) and uses unsupported BaseSpawner operation '${parent ?: nameExpr}'"
+                    hasRefusal = true
+                }
+            }
+        }
+        if (hasRefusal) return source
+
+        // Rewrite validated parameters to Either<BlockEntity, Entity> and rewrite their .getSpawnerBlockEntity()/.getSpawnerEntity() calls.
+        // For non-private methods whose single BaseSpawner parameter changes to Either<BlockEntity, Entity>,
+        // emit a BaseSpawner bridge overload forwarding `spawner != null ? spawner.getOwner() : null`
+        // so cross-file callers (such as mixins targeting BaseSpawner) remain source-compatible.
+        val eitherParamNamesByMethod = spawnerOwnerParams.groupBy({ it.first }, { it.first.parameters[it.second].nameAsString })
+            .mapValues { it.value.toSet() }
+        val paramIndicesByMethod = spawnerOwnerParams.groupBy({ it.first }, { it.second })
+
+        for ((m, pIndices) in paramIndicesByMethod) {
+            for (pIdx in pIndices) {
+                val paramType = m.parameters[pIdx].type
+                val r = paramType.range.orElse(null) ?: continue
+                val start = lineColToOffset(lineStarts, r.begin.line, r.begin.column) ?: continue
+                val end = lineColToOffset(lineStarts, r.end.line, r.end.column) ?: continue
+                addEdit(start..end, "Either<BlockEntity, Entity>", r.begin.line)
+                needEitherImports = true
+            }
+            if (!m.isPrivate && pIndices.size == 1) {
+                val pIdx = pIndices.single()
+                val owner = m.parentNode.orElse(null) as? TypeDeclaration<*>
+                val alreadyHasBaseSpawnerOverload = owner != null && owner.methods.any { other ->
+                    other !== m &&
+                        other.nameAsString == m.nameAsString &&
+                        other.parameters.size == m.parameters.size &&
+                        isBaseSpawnerType(other.parameters[pIdx].typeAsString)
+                }
+                val mRange = m.range.orElse(null)
+                val mEnd = if (mRange != null) lineColToOffset(lineStarts, mRange.end.line, mRange.end.column) else null
+                if (!alreadyHasBaseSpawnerOverload && mRange != null && mEnd != null && mEnd < source.length && source[mEnd] == '}') {
+                    val lineStart = lineColToOffset(lineStarts, mRange.begin.line, 1) ?: mEnd
+                    val declStart = lineColToOffset(lineStarts, mRange.begin.line, mRange.begin.column) ?: lineStart
+                    val indent = source.substring(lineStart, declStart.coerceAtLeast(lineStart)).takeWhile { it == ' ' || it == '\t' }
+                    val mods = m.modifiers.joinToString(" ") { it.keyword.asString() }
+                    val modsPrefix = if (mods.isNotEmpty()) "$mods " else ""
+                    val typeParams = if (m.typeParameters.isNotEmpty()) {
+                        "<" + m.typeParameters.joinToString(", ") { sliceNode(source, lineStarts, it) ?: it.toString() } + "> "
+                    } else ""
+                    val returnType = sliceNode(source, lineStarts, m.type) ?: m.typeAsString
+                    val origParams = m.parameters.joinToString(", ") { sliceNode(source, lineStarts, it) ?: it.toString() }
+                    val throwsClause = if (m.thrownExceptions.isNotEmpty()) {
+                        " throws " + m.thrownExceptions.joinToString(", ") { sliceNode(source, lineStarts, it) ?: it.toString() }
+                    } else ""
+                    val forwardArgs = m.parameters.mapIndexed { idx, p ->
+                        if (idx == pIdx) "${p.nameAsString} != null ? ${p.nameAsString}.getOwner() : null"
+                        else p.nameAsString
+                    }.joinToString(", ")
+                    val callPrefix = if (m.type.isVoidType) "" else "return "
+                    val bridge = "\n\n$indent$modsPrefix$typeParams$returnType ${m.nameAsString}($origParams)$throwsClause {\n$indent    $callPrefix${m.nameAsString}($forwardArgs);\n$indent}"
+                    addEdit(mEnd..mEnd, "}$bridge", mRange.end.line)
+                }
+            }
+        }
+
+        for (method in methods) {
+            val body = method.body.orElse(null) ?: continue
+            val eitherParams = eitherParamNamesByMethod[method].orEmpty()
+            for (call in body.findAll(MethodCallExpr::class.java)) {
+                if (call.arguments.isNotEmpty()) continue
+                val isBlockEntityGetter = call.nameAsString == "getSpawnerBlockEntity"
+                val isEntityGetter = call.nameAsString == "getSpawnerEntity"
+                if (!isBlockEntityGetter && !isEntityGetter) continue
+                val scope = call.scope.orElse(null) ?: continue
+                val side = if (isBlockEntityGetter) "left" else "right"
+                val callRange = call.range.orElse(null) ?: continue
+                val start = lineColToOffset(lineStarts, callRange.begin.line, callRange.begin.column) ?: continue
+                val end = lineColToOffset(lineStarts, callRange.end.line, callRange.end.column) ?: continue
+                val scopeText = sliceNode(source, lineStarts, scope) ?: scope.toString()
+
+                if (scope is NameExpr && scope.nameAsString in eitherParams) {
+                    addEdit(start..end, "$scopeText.$side().orElse(null)", callRange.begin.line)
+                } else if (scope is NameExpr && resolveLocalOrFieldType(scope, scope.nameAsString)?.substringAfterLast('.') == "BaseSpawner") {
+                    addEdit(start..end, "java.util.Optional.ofNullable($scopeText.getOwner()).flatMap(com.mojang.datafixers.util.Either::$side).orElse(null)", callRange.begin.line)
+                }
+            }
+        }
+
+        if (edits.isEmpty()) return source
+        var updated = applyEdits(source, edits)
+        if (needEitherImports) {
+            updated = pass.addImportIfMissing(updated, "com.mojang.datafixers.util.Either")
+            updated = pass.addImportIfMissing(updated, "net.minecraft.world.level.block.entity.BlockEntity")
+            updated = pass.addImportIfMissing(updated, "net.minecraft.world.entity.Entity")
+            val withoutBaseSpawnerImport = pass.removeImportIfPresent(updated, "net.minecraft.world.level.BaseSpawner")
+            if (!Regex("""\bBaseSpawner\b""").containsMatchIn(pass.maskJavaCommentsAndLiterals(withoutBaseSpawnerImport))) {
+                updated = withoutBaseSpawnerImport
+            }
+        }
+        changes += Change(
+            file = file,
+            line = firstLine,
+            description = "Migrate FinalizeSpawnEvent#getSpawner() / BaseSpawner owner access to Either<BlockEntity, Entity>",
+            before = "BaseSpawner#getSpawnerBlockEntity() / getSpawnerEntity()",
+            after = "Either<BlockEntity, Entity>#left()/right().orElse(null)",
+            confidence = Confidence.HIGH,
+            ruleId = RULE_FINALIZE_SPAWN_SPAWNER_OWNER
+        )
+        return updated
     }
 
     // --- Shared AST helpers ---

@@ -7,6 +7,7 @@ import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.IfStmt
@@ -49,6 +50,11 @@ internal fun StructuralRefactorPass.migrateUnsplitTickEventHandlers(source: Stri
             if (index < 0) continue
             owner.members[index] = pre as BodyDeclaration<*>
             owner.members.add(index + 1, post as BodyDeclaration<*>)
+            changed = true
+            continue
+        }
+
+        if (retargetSingleStartPhasePostHandler(method, typing, source, this)) {
             changed = true
             continue
         }
@@ -121,8 +127,22 @@ private fun splitMixedTickEventHandler(
     val phaseToken = listOf(comparison.left, comparison.right).single { it !== phaseField }.toString()
     val selectedPhase = legacyPhaseToken(phaseToken, source, pass) ?: return null
 
+    val allowedSharedGetters = when (family.canonical) {
+        "net.neoforged.neoforge.event.tick.ServerTickEvent" -> setOf("getServer", "hasTime")
+        "net.neoforged.neoforge.event.tick.LevelTickEvent" -> setOf("getLevel", "hasTime")
+        "net.neoforged.neoforge.event.tick.PlayerTickEvent" -> setOf("getEntity")
+        else -> emptySet()
+    }
     val eventNames = body.findAll(NameExpr::class.java).filter { it.nameAsString == parameter.nameAsString }
-    if (eventNames.size != 1 || eventNames.single().parentNode.orElse(null) !== phaseUse) return null
+    val allEventUsesSafe = eventNames.all { nameExpr ->
+        val parent = nameExpr.parentNode.orElse(null)
+        parent === phaseUse ||
+            (parent is MethodCallExpr &&
+                parent.scope.orElse(null) === nameExpr &&
+                parent.arguments.isEmpty() &&
+                parent.nameAsString in allowedSharedGetters)
+    }
+    if (!allEventUsesSafe) return null
 
     val branch = phaseDispatch.thenStmt as? BlockStmt ?: return null
     if (branch.statements.size < 2 || !definitelyExitsTickPhase(branch)) return null
@@ -154,6 +174,70 @@ private fun splitMixedTickEventHandler(
     return if (selectedPhase == "START") phaseMethod to otherMethod else otherMethod to phaseMethod
 }
 
+private fun retargetSingleStartPhasePostHandler(
+    method: MethodDeclaration,
+    typing: SourceValueTypes,
+    source: String,
+    pass: StructuralRefactorPass
+): Boolean {
+    val parameter = method.parameters.singleOrNull() ?: return false
+    if (!method.type.isVoidType) return false
+    val family = nativeTickEventFamilies.singleOrNull {
+        typing.isTypeName(parameter.typeAsString, "${it.canonical}.Post")
+    } ?: return false
+    if (method.annotations.none {
+            typing.isTypeName(it.nameAsString, "net.neoforged.bus.api.SubscribeEvent")
+        }) {
+        return false
+    }
+    val body = method.body.orElse(null) ?: return false
+    val phaseUses = body.findAll(FieldAccessExpr::class.java).filter {
+        it.nameAsString == "phase" && it.scope.toString() == parameter.nameAsString
+    }
+    val phaseUse = phaseUses.singleOrNull() ?: return false
+    val comparison = phaseUse.parentNode.orElse(null) as? BinaryExpr ?: return false
+    if (comparison.operator != BinaryExpr.Operator.EQUALS) return false
+    val phaseToken = listOf(comparison.left, comparison.right).single { it !== phaseUse }.toString()
+    if (legacyPhaseToken(phaseToken, source, pass) != "START") return false
+
+    val ifStmt = comparison.findAncestor(IfStmt::class.java).orElse(null) ?: return false
+    if (ifStmt.parentNode.orElse(null) !== body) return false
+    val isDirectCond = ifStmt.condition === comparison
+    val isAndCond = ifStmt.condition is BinaryExpr &&
+        (ifStmt.condition as BinaryExpr).operator == BinaryExpr.Operator.AND &&
+        ((ifStmt.condition as BinaryExpr).left === comparison || (ifStmt.condition as BinaryExpr).right === comparison)
+    if (!isDirectCond && !isAndCond) return false
+    if (isDirectCond && definitelyExitsTickPhase(ifStmt.thenStmt)) return false
+    val elseStmt = ifStmt.elseStmt.orElse(null)
+    if (elseStmt != null) {
+        if (!isDirectCond) return false
+        val elseIsVoidReturn = when (elseStmt) {
+            is ReturnStmt -> !elseStmt.expression.isPresent
+            is BlockStmt -> (elseStmt.statements.singleOrNull() as? ReturnStmt)?.expression?.isPresent == false
+            else -> false
+        }
+        if (!elseIsVoidReturn) return false
+    } else if (body.statements.lastOrNull() !== ifStmt) {
+        // Trailing statements after an un-elsed START block run on both phases; do not drop END execution.
+        return false
+    }
+
+    val owner = method.parentNode.orElse(null) as? TypeDeclaration<*> ?: return false
+    val collides = owner.methods.filter { it !== method && it.nameAsString == method.nameAsString }.any { existing ->
+        val existingParameter = existing.parameters.singleOrNull() ?: return@any false
+        typing.isTypeName(existingParameter.typeAsString, "${family.canonical}.Pre")
+    }
+    if (collides) return false
+
+    val rewrittenType = if (parameter.typeAsString.endsWith(".Post")) {
+        parameter.typeAsString.removeSuffix(".Post") + ".Pre"
+    } else {
+        "${family.canonical}.Pre"
+    }
+    parameter.setType(rewrittenType)
+    return true
+}
+
 private fun legacyPhaseToken(
     token: String,
     source: String,
@@ -164,7 +248,12 @@ private fun legacyPhaseToken(
         val importsLegacyTickEvent = Regex(
             """(?m)^\s*import\s+net\.(?:minecraftforge|neoforged\.neoforge)\.event\.(?:tick\.)?TickEvent\s*;"""
         ).containsMatchIn(executableSource)
-        return token.substringAfterLast('.').takeIf { importsLegacyTickEvent }
+        val tickEventUnbound =
+            !Regex("""(?m)^\s*import\s+(?:static\s+)?[\w.]*\bTickEvent(?:\.[\w*]+)*\s*;""")
+                .containsMatchIn(executableSource) &&
+                !Regex("""\b(?:class|interface|enum|record)\s+TickEvent\b""")
+                    .containsMatchIn(executableSource)
+        return token.substringAfterLast('.').takeIf { importsLegacyTickEvent || tickEventUnbound }
     }
     if (token != "Phase.START" && token != "Phase.END") return null
     val importsLegacyPhase = Regex(

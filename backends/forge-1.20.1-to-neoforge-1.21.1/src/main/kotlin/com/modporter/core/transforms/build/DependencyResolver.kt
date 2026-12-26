@@ -286,7 +286,7 @@ class DependencyResolver(
             "?loaders=${encode("[\"${target.loader}\"]")}&game_versions=${encode("[\"${target.minecraft}\"]")}"
     }
 
-    private fun extractDependencyCoordinate(text: String): GradleDependencyCoordinate? {
+    internal fun extractDependencyCoordinate(text: String): GradleDependencyCoordinate? {
         val withoutLineComments = text.lines()
             .joinToString("\n") { line -> line.substringBefore("//") }
         val configuration = dependencyConfiguration(withoutLineComments)
