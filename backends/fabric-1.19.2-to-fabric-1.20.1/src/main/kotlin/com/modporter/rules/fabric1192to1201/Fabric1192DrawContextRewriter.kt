@@ -19,6 +19,7 @@ import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
+import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.DoStmt
@@ -373,8 +374,11 @@ internal object Fabric1192DrawContextRewriter {
                                     mc.arguments[4].toString() == irParam &&
                                     mc.arguments[5].toString() == zParam
                                 ) {
-                                    val isTooltipRecv = if (sc == null || sc is ThisExpr || sc.toString() == "super") {
-                                        true
+                                    val isTooltipRecv = if (sc == null || sc is ThisExpr || sc is SuperExpr) {
+                                        if (sc is SuperExpr && sc.typeName.isPresent) {
+                                            val superQual = resolver.resolveExprType(sc)?.replace('$', '.')
+                                            superQual != null && resolver.isSubtypeOrEqual(superQual, setOf("net.minecraft.client.gui.tooltip.TooltipComponent"))
+                                        } else true
                                     } else {
                                         val recvType = resolver.resolveExprType(sc)?.replace('$', '.')
                                         recvType != null && resolver.isSubtypeOrEqual(recvType, setOf("net.minecraft.client.gui.tooltip.TooltipComponent"))

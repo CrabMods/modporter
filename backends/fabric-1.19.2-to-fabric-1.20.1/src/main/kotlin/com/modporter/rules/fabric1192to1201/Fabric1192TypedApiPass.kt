@@ -940,7 +940,7 @@ internal class Fabric1192TypedApiPass(
                 val recvType = resolver.resolveExprType(fa.scope)?.replace('$', '.') ?: continue
                 if (!resolver.isSubtypeOrEqual(recvType, setOf("net.minecraft.entity.Entity"))) continue
                 // Skip if Mixin class declares @Shadow world (Mixin @Shadow accesses private Entity.world directly)
-                if (fa.scope is ThisExpr) {
+                if (fa.scope is ThisExpr && (fa.scope as ThisExpr).typeName.isEmpty) {
                     val td = resolver.findEnclosingType(fa)
                     val hasShadowWorld = td?.members?.filterIsInstance<FieldDeclaration>()?.any { fd ->
                         fd.variables.any { it.nameAsString == "world" }
@@ -1380,6 +1380,7 @@ internal class Fabric1192TypedApiPass(
                         "isProjectile" to "IS_PROJECTILE",
                         "isFire" to "IS_FIRE",
                         "isFromFalling" to "IS_FALL",
+                        "isMagic" to "WITCH_RESISTANT_TO",
                         "bypassesArmor" to "BYPASSES_ARMOR",
                         "bypassesProtection" to "BYPASSES_RESISTANCE",
                     )
@@ -1410,6 +1411,31 @@ internal class Fabric1192TypedApiPass(
                         val replSrc = "$sc.isIn($dttRef.$tagField)"
                         mc.replace(parseExpr(replSrc))
                         mark("fabric1192.damage-source", line, "Migrate DamageSource.${mc.nameAsString}() -> DamageSource.isIn(DamageTypeTags.$tagField)", before, replSrc)
+                    }
+                }
+
+                // 4b1b. Rule: fabric1192.block-api
+                //       JukeboxBlockEntity.setRecord(ItemStack) -> setDisc(ItemStack)
+                //       JukeboxBlockEntity.getRecord() -> getStack() (via SingleStackInventory)
+                val srcIdxJuke = sdk.sourceIndex
+                val hasJukeSetDisc = (srcIdxJuke == null || srcIdxJuke.hasMethod("net.minecraft.block.entity.JukeboxBlockEntity", "setRecord", "(Lnet/minecraft/item/ItemStack;)V")) &&
+                    (targetIndex == null || targetIndex.hasMethod("net.minecraft.block.entity.JukeboxBlockEntity", "setDisc", "(Lnet/minecraft/item/ItemStack;)V"))
+                val hasJukeGetStack = (srcIdxJuke == null || srcIdxJuke.hasMethod("net.minecraft.block.entity.JukeboxBlockEntity", "getRecord", "()Lnet/minecraft/item/ItemStack;")) &&
+                    (targetIndex == null || targetIndex.hasMethodInHierarchy("net.minecraft.block.entity.JukeboxBlockEntity", "getStack", "()Lnet/minecraft/item/ItemStack;"))
+                if (hasJukeSetDisc || hasJukeGetStack) {
+                    for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                        val sc = mc.scope.orElse(null) ?: continue
+                        val recvType = resolver.resolveExprType(sc)?.replace('$', '.') ?: continue
+                        if (!resolver.isSubtypeOrEqual(recvType, setOf("net.minecraft.block.entity.JukeboxBlockEntity"))) continue
+                        val line = mc.begin.map { it.line }.orElse(1)
+                        val before = mc.toString()
+                        if (hasJukeSetDisc && mc.nameAsString == "setRecord" && mc.arguments.size == 1) {
+                            mc.setName("setDisc")
+                            mark("fabric1192.block-api", line, "Migrate JukeboxBlockEntity.setRecord(ItemStack) -> setDisc(ItemStack)", before, mc.toString())
+                        } else if (hasJukeGetStack && mc.nameAsString == "getRecord" && mc.arguments.isEmpty()) {
+                            mc.setName("getStack")
+                            mark("fabric1192.block-api", line, "Migrate JukeboxBlockEntity.getRecord() -> getStack()", before, mc.toString())
+                        }
                     }
                 }
 

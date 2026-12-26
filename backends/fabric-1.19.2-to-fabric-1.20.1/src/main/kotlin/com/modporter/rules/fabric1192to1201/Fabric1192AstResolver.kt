@@ -275,6 +275,10 @@ internal class Fabric1192AstResolver(
             is CastExpr -> return resolveTypeFqn(expr.type)
             is ObjectCreationExpr -> return resolveTypeFqn(expr.type)
             is ThisExpr -> {
+                val qual = expr.typeName.orElse(null)?.asString()
+                if (qual != null) {
+                    return resolveQualifiedTypeFqn(qual, expr) ?: qual
+                }
                 var prev: Node = expr
                 var cur: Node? = expr.parentNode.orElse(null)
                 while (cur != null) {
@@ -292,6 +296,10 @@ internal class Fabric1192AstResolver(
                 return null
             }
             is SuperExpr -> {
+                val qual = expr.typeName.orElse(null)?.asString()
+                if (qual != null) {
+                    return resolveQualifiedTypeFqn(qual, expr) ?: qual
+                }
                 val td = findEnclosingType(expr) as? ClassOrInterfaceDeclaration ?: return null
                 return td.extendedTypes.firstOrNull()?.let { resolveTypeFqn(it) }
             }

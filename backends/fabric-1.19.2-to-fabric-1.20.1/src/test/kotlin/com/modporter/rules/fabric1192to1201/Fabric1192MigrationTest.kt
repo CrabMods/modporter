@@ -2995,4 +2995,116 @@ class Fabric1192MigrationTest {
         assertFalse(Files.exists(mixinPkgProj.resolve("src/main/java/com/demo/mixin/ModPorterItemGroupBridge.java")))
         assertTrue(Files.exists(mixinPkgProj.resolve("src/main/java/com/demo/common/ModPorterItemGroupBridge.java")))
     }
+
+    @Test
+    fun `migrates M13 qualified Outer this world, JukeboxBlockEntity setRecord getRecord, DamageSource isMagic, TooltipComponent super drawItems, and bounded fabric mod json minecraft range`() {
+        val sdk = Fabric1192SdkContext(null, stageAcrossPasses = false)
+        val proj = tempDir.resolve("m13-apis")
+        writeProject(
+            proj,
+            mapOf(
+                "com/demo/BearEntity.java" to """
+                    package com.demo;
+                    import net.minecraft.block.entity.JukeboxBlockEntity;
+                    import net.minecraft.entity.Entity;
+                    import net.minecraft.entity.EntityType;
+                    import net.minecraft.entity.damage.DamageSource;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.world.World;
+                    public abstract class BearEntity extends Entity {
+                        public BearEntity(EntityType<?> type, World world) { super(type, world); }
+                        class InnerGoal {
+                            World ownerWorld() { return BearEntity.this.world; }
+                        }
+                        boolean magic(DamageSource source) { return source.isMagic(); }
+                        ItemStack play(JukeboxBlockEntity juke, ItemStack disc) {
+                            juke.setRecord(disc);
+                            return juke.getRecord();
+                        }
+                    }
+                """.trimIndent() + "\n",
+                "com/demo/StewTip.java" to """
+                    package com.demo;
+                    import net.minecraft.client.font.TextRenderer;
+                    import net.minecraft.client.gui.tooltip.TooltipComponent;
+                    import net.minecraft.client.render.item.ItemRenderer;
+                    import net.minecraft.client.util.math.MatrixStack;
+                    import net.minecraft.item.Items;
+                    public class StewTip implements TooltipComponent {
+                        @Override public int getHeight() { return 10; }
+                        @Override public int getWidth(TextRenderer tr) { return 10; }
+                        @Override
+                        public void drawItems(TextRenderer tr, int x, int y, MatrixStack matrices, ItemRenderer itemRenderer, int z) {
+                            TooltipComponent.super.drawItems(tr, x, y, matrices, itemRenderer, z);
+                            itemRenderer.renderGuiItemIcon(Items.STICK.getDefaultStack(), x, y);
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+            extraResources = mapOf(
+                "fabric.mod.json" to """{"schemaVersion":1,"id":"m13demo","version":"1.0","depends":{"fabricloader":">=0.14.19","minecraft":">=1.19 <1.19.4"}}""",
+            ),
+        )
+        assertTrue(Fabric1192TypedApiPass(sdk).apply(proj).refusals.isEmpty())
+        assertTrue(Fabric1192ResourcePass(sdk).apply(proj).refusals.isEmpty())
+
+        val bear = proj.resolve("src/main/java/com/demo/BearEntity.java").readText()
+        assertTrue(bear.contains("return BearEntity.this.getWorld();"), bear)
+        assertTrue(bear.contains("source.isIn(DamageTypeTags.WITCH_RESISTANT_TO)"), bear)
+        assertTrue(bear.contains("juke.setDisc(disc);"), bear)
+        assertTrue(bear.contains("return juke.getStack();"), bear)
+
+        val tip = proj.resolve("src/main/java/com/demo/StewTip.java").readText()
+        assertTrue(tip.contains("public void drawItems(TextRenderer tr, int x, int y, DrawContext matrices)"), tip)
+        assertTrue(tip.contains("TooltipComponent.super.drawItems(tr, x, y, matrices);"), tip)
+        assertTrue(tip.contains("matrices.drawItem(Items.STICK.getDefaultStack(), x, y);"), tip)
+
+        val fmj = proj.resolve("src/main/resources/fabric.mod.json").readText()
+        assertTrue(fmj.contains("\">=1.20.1 <1.21\""), fmj)
+
+        // Open-ended >=1.19 in fabric.mod.json already includes 1.20.1 and must be preserved
+        val openProj = tempDir.resolve("m13-open-range")
+        writeProject(
+            openProj,
+            mapOf("com/demo/Ok.java" to "package com.demo; public class Ok {}\n"),
+            extraResources = mapOf(
+                "fabric.mod.json" to """{"schemaVersion":1,"id":"m13open","version":"1.0","depends":{"fabricloader":">=0.16.10","minecraft":">=1.19"}}""",
+            ),
+        )
+        assertTrue(Fabric1192ResourcePass(sdk).apply(openProj).refusals.isEmpty())
+        assertTrue(openProj.resolve("src/main/resources/fabric.mod.json").readText().contains("\">=1.19\""))
+
+        // Split environment source sets (`src/client/java`) must be discovered and migrated alongside `src/main/java`
+        val splitProj = tempDir.resolve("m13-split-client")
+        writeProject(
+            splitProj,
+            mapOf("com/demo/CommonMod.java" to "package com.demo; public class CommonMod {}\n"),
+        )
+        val clientJava = splitProj.resolve("src/client/java/com/demo/DemoScreen.java")
+        Files.createDirectories(clientJava.parent)
+        clientJava.writeText(
+            """
+            package com.demo;
+            import com.mojang.blaze3d.systems.RenderSystem;
+            import net.minecraft.client.gui.screen.Screen;
+            import net.minecraft.client.util.math.MatrixStack;
+            import net.minecraft.text.Text;
+            import net.minecraft.util.Identifier;
+            public class DemoScreen extends Screen {
+                private static final Identifier TEX = new Identifier("demo", "bg.png");
+                protected DemoScreen(Text title) { super(title); }
+                @Override
+                public void render(MatrixStack matrices, int mouseX, int mouseY, float delta) {
+                    renderBackground(matrices);
+                    RenderSystem.setShaderTexture(0, TEX);
+                    this.drawTexture(matrices, 0, 0, 0, 0, 100, 100);
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+        assertTrue(Fabric1192TypedApiPass(sdk).apply(splitProj).refusals.isEmpty())
+        val screenOut = clientJava.readText()
+        assertTrue(screenOut.contains("public void render(DrawContext matrices, int mouseX, int mouseY, float delta)"), screenOut)
+        assertTrue(screenOut.contains("matrices.drawTexture(TEX, 0, 0, 0, 0, 100, 100)"), screenOut)
+    }
 }

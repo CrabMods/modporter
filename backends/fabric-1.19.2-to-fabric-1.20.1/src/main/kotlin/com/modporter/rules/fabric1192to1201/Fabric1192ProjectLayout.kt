@@ -56,6 +56,9 @@ internal object Fabric1192ProjectLayout {
         val primaryJavaRoot: Path
             get() = javaRoots.firstOrNull() ?: root.resolve("src/main/java")
 
+        val clientJavaRoot: Path
+            get() = javaRoots.firstOrNull { it.endsWith(Path.of("src", "client", "java")) } ?: primaryJavaRoot
+
         val primaryResourceRoot: Path
             get() = resourceRoots.firstOrNull() ?: root.resolve("src/main/resources")
 
@@ -120,6 +123,12 @@ internal object Fabric1192ProjectLayout {
 
         val javaRels = linkedSetOf("src/main/java")
         val resRels = linkedSetOf("src/main/resources")
+        if (root.resolve("src/client/java").isDirectory()) {
+            javaRels.add("src/client/java")
+        }
+        if (root.resolve("src/client/resources").isDirectory()) {
+            resRels.add("src/client/resources")
+        }
         if (buildText != null) {
             for (m in SRC_DIR_PLUS_EQ.findAll(buildText)) {
                 val target = if (m.groupValues[1] == "java") javaRels else resRels

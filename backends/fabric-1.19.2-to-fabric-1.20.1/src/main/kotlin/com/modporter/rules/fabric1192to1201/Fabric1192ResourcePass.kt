@@ -109,7 +109,8 @@ internal class Fabric1192ResourcePass(
 
         // 1. Emit generated Java helpers without overwriting differing user files
         for (gen in sdk.generatedJava(root)) {
-            val target = info.primaryJavaRoot.resolve(gen.relPath).toAbsolutePath().normalize()
+            val javaRoot = if (gen.source.contains("@Environment(EnvType.CLIENT)")) info.clientJavaRoot else info.primaryJavaRoot
+            val target = javaRoot.resolve(gen.relPath).toAbsolutePath().normalize()
             val collides = existsEffective(target) && (Files.isDirectory(target) || readEffective(target) != gen.source)
             if (collides) {
                 refusals.add(
@@ -202,8 +203,9 @@ internal class Fabric1192ResourcePass(
                     val mcEl = depsMap["minecraft"]
                     val needsUpdate = when (mcEl) {
                         is JsonPrimitive -> {
-                            val s = mcEl.content
-                            !s.contains("\${") && "1.19" in s && "1.20" !in s && !s.startsWith(">=")
+                            val s = mcEl.content.trim()
+                            val openEndedLowerBound = Regex("""^>=\s*1\.19(?:\.\d+)?$""").matches(s)
+                            !s.contains("\${") && "1.19" in s && "1.20" !in s && !openEndedLowerBound
                         }
                         is JsonArray -> {
                             val items = mcEl.mapNotNull { (it as? JsonPrimitive)?.content }
