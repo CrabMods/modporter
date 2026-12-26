@@ -9,7 +9,6 @@ import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ProjectScopedPass
 import com.modporter.core.pipeline.RuleRefusal
 import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.Files
 import java.nio.file.Path
 
 /**
@@ -25,12 +24,14 @@ internal class Forge1122ToForge189TypedApiPass(
     override val registeredRuleIds =
         Forge1122TypeAndMemberRewriters.REGISTERED_RULE_IDS + Forge1122GameplayAndFmlRewriters.REGISTERED_RULE_IDS
 
-    override fun analyze(projectDir: Path) = run(projectDir, apply = false)
-    override fun apply(projectDir: Path) = run(projectDir, apply = true)
+    override fun analyze(projectDir: Path) = run(projectDir)
+    override fun apply(projectDir: Path) = run(projectDir)
     override fun finishProject(projectDir: Path) = Unit
 
-    private fun run(project: Path, apply: Boolean): PassResult {
+    private fun run(project: Path): PassResult {
+        val staging = sdkContext.stagingFor(project)
         if (sdkContext.sdkPair == null) {
+            staging.markBlocked()
             return PassResult(
                 name,
                 emptyList(),
@@ -57,7 +58,7 @@ internal class Forge1122ToForge189TypedApiPass(
         val parsedUnits = linkedMapOf<Path, Pair<String, CompilationUnit>>()
         try {
             for (file in javaFiles) {
-                val text = Forge1122BackportJavaLayout.readUtf8(file)
+                val text = staging.readUtf8(file)
                 val res = parser.parse(text)
                 val cu = res.result.orElse(null)
                 if (cu != null && res.isSuccessful) {
@@ -65,7 +66,7 @@ internal class Forge1122ToForge189TypedApiPass(
                 }
             }
             val projectIndex = Forge1122BackportNameResolution.ProjectTypeIndex.fromUnits(parsedUnits.values.map { it.second })
-            val projectAt = Forge1122BackportNameResolution.ProjectAccessTransformers.fromProject(project)
+            val projectAt = Forge1122BackportNameResolution.ProjectAccessTransformers.fromProject(project, staging)
 
             for ((file, pair) in parsedUnits) {
                 val relFile = project.relativize(file)
@@ -73,7 +74,7 @@ internal class Forge1122ToForge189TypedApiPass(
                 var dirty = false
 
                 // 1. Gameplay / FML / explicit refusal checks (must run before class renames so 1.12.2 types still resolve!)
-                val gameplayOut = Forge1122GameplayAndFmlRewriters.rewrite(relFile, cu, sdkContext)
+                val gameplayOut = Forge1122GameplayAndFmlRewriters.rewrite(relFile, cu, sdkContext, projectIndex)
                 changes += gameplayOut.changes
                 refusals += gameplayOut.refusals
                 if (gameplayOut.modified) dirty = true
@@ -89,11 +90,13 @@ internal class Forge1122ToForge189TypedApiPass(
                 }
             }
 
-            // Strict atomic discipline: NEVER mutate any Java file on disk if any refusal or error occurred.
-            if (apply && refusals.isEmpty() && errors.isEmpty()) {
+            // Cross-pass atomic staging: stage in memory only; ValidationPass.apply() flushes once if all passes succeed.
+            if (refusals.isEmpty() && errors.isEmpty()) {
                 for ((file, content) in pendingWrites) {
-                    Files.writeString(file, content, UTF_8)
+                    staging.stageWrite(file, content)
                 }
+            } else {
+                staging.markBlocked()
             }
         } finally {
             solverSession?.close()

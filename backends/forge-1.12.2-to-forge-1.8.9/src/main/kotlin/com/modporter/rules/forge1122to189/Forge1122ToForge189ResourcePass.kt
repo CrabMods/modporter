@@ -6,10 +6,8 @@ import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ProjectScopedPass
 import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.rules.forge1122to189.Forge1122BackportNameResolution.RefusalCategory
-import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 import kotlin.streams.toList
 
 /**
@@ -46,11 +44,12 @@ internal class Forge1122ToForge189ResourcePass(
         private val AT_CLASS_RE = Regex("""(?m)^([ \t]*(?:public|protected|private|default)(?:[+-]f)?[ \t]+)([a-zA-Z0-9_.$]+)""")
     }
 
-    override fun analyze(projectDir: Path) = run(projectDir, apply = false)
-    override fun apply(projectDir: Path) = run(projectDir, apply = true)
+    override fun analyze(projectDir: Path) = run(projectDir)
+    override fun apply(projectDir: Path) = run(projectDir)
     override fun finishProject(projectDir: Path) = Unit
 
-    private fun run(project: Path, apply: Boolean): PassResult {
+    private fun run(project: Path): PassResult {
+        val staging = sdkContext.stagingFor(project)
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
         val pendingWrites = linkedMapOf<Path, String>()
@@ -62,7 +61,7 @@ internal class Forge1122ToForge189ResourcePass(
             // 1. mcmod.info (mcversion, acceptedMinecraftVersions, and case-sensitive Forge 1.8.9 modid "Forge" vs 1.12.2 "forge")
             val mcmod = root.resolve("mcmod.info")
             if (Files.isRegularFile(mcmod)) {
-                val before = Forge1122BackportJavaLayout.readUtf8(mcmod)
+                val before = staging.readUtf8(mcmod)
                 val after = Regex("""("mcversion"\s*:\s*")1\.12(?:\.2)?(")""")
                     .replace(before) { m -> "${m.groupValues[1]}1.8.9${m.groupValues[2]}" }
                     .let { s ->
@@ -72,9 +71,9 @@ internal class Forge1122ToForge189ResourcePass(
                     .let { s ->
                         Regex("""("(?:requiredMods|dependencies)"\s*:\s*\[(?:[^"\\]|"(?:\\.|[^"\\])*")*?\])""")
                             .replace(s) { arrMatch ->
-                                Regex(""""forge(?:@[^"]*)?"""").replace(arrMatch.value) { m ->
+                                Regex(""""[Ff]orge(?:@[^"]*)?"""").replace(arrMatch.value) { m ->
                                     m.value.replaceFirst("\"forge", "\"Forge")
-                                        .replace(Regex("""14\.(?:21|22|23)\.\d+\.\d+"""), "11.15.1.2318")
+                                        .replace(Regex("""(?:12|13|14)\.\d+\.\d+\.\d+"""), "11.15.1.2318")
                                 }
                             }
                     }
@@ -91,7 +90,7 @@ internal class Forge1122ToForge189ResourcePass(
             // 2. pack.mcmeta: pack_format 3 -> 2
             val mcmeta = root.resolve("pack.mcmeta")
             if (Files.isRegularFile(mcmeta)) {
-                val before = Forge1122BackportJavaLayout.readUtf8(mcmeta)
+                val before = staging.readUtf8(mcmeta)
                 val after = Regex("""("pack_format"\s*:\s*)3\b""")
                     .replace(before) { m -> "${m.groupValues[1]}2" }
                 if (after != before) {
@@ -169,7 +168,7 @@ internal class Forge1122ToForge189ResourcePass(
                         .sorted()
                         .toList()
                 }.forEach { atFile ->
-                    val before = Forge1122BackportJavaLayout.readUtf8(atFile)
+                    val before = staging.readUtf8(atFile)
                     val after = AT_CLASS_RE.replace(before) { m ->
                         val cls = m.groupValues[2]
                         val mapped = classRenames[cls] ?: cls
@@ -187,16 +186,16 @@ internal class Forge1122ToForge189ResourcePass(
             }
         }
 
-        // Strict atomic discipline: NEVER mutate or move files when any refusal was recorded.
-        if (apply && refusals.isEmpty()) {
+        // Cross-pass atomic staging: stage in memory only; ValidationPass.apply() flushes once if all passes succeed.
+        if (refusals.isEmpty()) {
             for ((path, content) in pendingWrites) {
-                Files.writeString(path, content, UTF_8)
+                staging.stageWrite(path, content)
             }
             for ((src, dst) in pendingMoves) {
-                val tmp = Files.createTempFile(src.parent, "modporter-lang-", ".tmp")
-                Files.move(src, tmp, StandardCopyOption.REPLACE_EXISTING)
-                Files.move(tmp, dst, StandardCopyOption.REPLACE_EXISTING)
+                staging.stageMove(src, dst)
             }
+        } else {
+            staging.markBlocked()
         }
 
         return PassResult(

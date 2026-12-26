@@ -144,6 +144,7 @@ def _run_single_boot(run_dir: Path, java8: Path, boot_name: str, timeout_sec: in
         f"server-port={port}\n"
         "online-mode=false\n"
         "level-name=world\n"
+        "level-seed=123456\n"
         "spawn-protection=0\n"
         "snooper-enabled=false\n"
         "max-players=4\n"

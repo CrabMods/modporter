@@ -86,11 +86,12 @@ internal class Forge1122ToForge189GradleBuildPass(
         )
     }
 
-    override fun analyze(projectDir: Path) = run(projectDir, apply = false)
-    override fun apply(projectDir: Path) = run(projectDir, apply = true)
+    override fun analyze(projectDir: Path) = run(projectDir)
+    override fun apply(projectDir: Path) = run(projectDir)
     override fun finishProject(projectDir: Path) = Unit
 
-    private fun run(project: Path, apply: Boolean): PassResult {
+    private fun run(project: Path): PassResult {
+        val staging = sdkContext.resetStagingFor(project)
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
         val pendingWrites = linkedMapOf<Path, String>()
@@ -108,6 +109,7 @@ internal class Forge1122ToForge189GradleBuildPass(
             }
         }
         if (refusals.isNotEmpty()) {
+            staging.markBlocked()
             return PassResult(name, emptyList(), refusals = refusals, registeredRuleIds = registeredRuleIds)
         }
 
@@ -164,11 +166,13 @@ internal class Forge1122ToForge189GradleBuildPass(
             }
         }
 
-        // Strict atomic discipline: NEVER mutate disk when any refusal was recorded.
-        if (apply && refusals.isEmpty()) {
+        // Cross-pass atomic staging: stage in memory only; ValidationPass.apply() flushes once if all passes succeed.
+        if (refusals.isEmpty()) {
             for ((path, content) in pendingWrites) {
-                Files.writeString(path, content, UTF_8)
+                staging.stageWrite(path, content)
             }
+        } else {
+            staging.markBlocked()
         }
 
         return PassResult(
@@ -243,6 +247,21 @@ internal class Forge1122ToForge189GradleBuildPass(
                         "Unmapped Gradle plugin '$pid' in plugins { ... } cannot be resolved in offline ForgeGradle 2.1 builds",
                     )
                 }
+            }
+        }
+
+        // 0b. Refuse non-Java-8 Gradle toolchains (ForgeGradle 2.1 requires JDK 8)
+        for (tm in Regex("""\bJavaLanguageVersion\.of\s*\(\s*(\d+)\s*\)""").findAll(uncommented)) {
+            val ver = tm.groupValues[1]
+            if (ver != "8") {
+                val line = source.take(tm.range.first).count { it == '\n' } + 1
+                refusals += Forge1122BackportNameResolution.refusal(
+                    RULE_GRADLE_UNMAPPED_DEP,
+                    buildRel,
+                    line,
+                    RefusalCategory.UNSUPPORTED_LOADER_API,
+                    "Java toolchain version $ver is incompatible with ForgeGradle 2.1 (JDK 8 required)",
+                )
             }
         }
 
@@ -431,6 +450,7 @@ internal class Forge1122ToForge189GradleBuildPass(
             Regex("""(?m)^[ \t]*java\.toolchain\.languageVersion\s*=[^\r\n]*\r?\n?"""),
             "",
         )
+        text = stripFg3SourceSetMergeBlocks(text)
         // ForgeGradle 2.1 already creates a built-in `sourceJar` task; configure it instead of re-declaring it
         text = text.replace(
             Regex("""(?m)^([ \t]*)task[ \t]+sourceJar[ \t]*\(\s*type\s*:\s*Jar\s*\)[ \t]*\{"""),
@@ -509,6 +529,35 @@ internal class Forge1122ToForge189GradleBuildPass(
         var result = source
         for ((range, rep) in replacements.sortedByDescending { it.first.first }) {
             result = result.substring(0, range.first) + rep + result.substring(range.last + 1)
+        }
+        return result
+    }
+
+    /**
+     * Strips official ForgeGradle 3+/5+ MDK `sourceSets.all { ... output.resourcesDir = ... classesDirs ... }`
+     * and `sourceSets.each { ... layout.buildDirectory ... output.resourcesDir = ... }` IDE-debug merge blocks,
+     * which use Gradle 4+/5+ APIs absent in Gradle 2.14 and are unnecessary under ForgeGradle 2.1.
+     */
+    private fun stripFg3SourceSetMergeBlocks(source: String): String {
+        val masked = SourceMask.mask(source, literals = false)
+        val headerRe = Regex("""(?m)^[ \t]*sourceSets\.(?:all|each)[ \t]*\{""")
+        val removals = mutableListOf<IntRange>()
+        for (m in headerRe.findAll(masked)) {
+            val span = findBlockSpanFromOpen(masked, m.range.last) ?: continue
+            val body = masked.substring(m.range.last + 1, span.last)
+            val isMdkMerge = "output.resourcesDir" in body && ("classesDirs" in body || "layout.buildDirectory" in body)
+            if (isMdkMerge) {
+                var end = span.last + 1
+                while (end < source.length && (source[end] == ' ' || source[end] == '\t')) end++
+                if (end < source.length && source[end] == '\r') end++
+                if (end < source.length && source[end] == '\n') end++
+                removals += m.range.first until end
+            }
+        }
+        if (removals.isEmpty()) return source
+        var result = source
+        for (range in removals.sortedByDescending { it.first }) {
+            result = result.substring(0, range.first) + result.substring(range.last + 1)
         }
         return result
     }

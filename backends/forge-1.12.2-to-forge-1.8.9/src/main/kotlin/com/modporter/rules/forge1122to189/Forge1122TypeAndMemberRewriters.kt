@@ -634,18 +634,33 @@ internal object Forge1122TypeAndMemberRewriters {
     ): String? {
         val arguments = call.arguments
         val arity = arguments.size
-        val resolvedParams: List<String>? = runCatching {
-            val decl = call.resolve()
-            if (decl.numberOfParams == arity && !decl.hasVariadicParameter()) {
-                (0 until arity).map { describeErasedResolvedType(decl.getParam(it).type) }
+        val resolvedDecl = runCatching { call.resolve() }.getOrNull()
+        val resolvedArity = resolvedDecl?.numberOfParams ?: arity
+        val resolvedParams: List<String>? = resolvedDecl?.let { decl ->
+            val n = decl.numberOfParams
+            if (!decl.hasVariadicParameter() && n == arity) {
+                (0 until n).map { describeErasedResolvedType(decl.getParam(it).type) }
+            } else if (decl.hasVariadicParameter() && arity >= n - 1) {
+                (0 until n).map { i ->
+                    val desc = describeErasedResolvedType(decl.getParam(i).type)
+                    if (i == n - 1 && !desc.endsWith("[]")) "$desc[]" else desc
+                }
             } else null
-        }.getOrNull()
+        }
 
         for (anc in sdkAncestors) {
-            val candidates = mappings.methodRenames[Triple(anc, methodName, arity)] ?: continue
+            val directCandidates = mappings.methodRenames[Triple(anc, methodName, resolvedArity)].orEmpty()
+            val varargFallbackCandidates = if (resolvedDecl == null) {
+                (1..(arity + 1)).filter { it != resolvedArity }.flatMap { candArity ->
+                    mappings.methodRenames[Triple(anc, methodName, candArity)].orEmpty()
+                        .filter { it.paramTypes1122.lastOrNull()?.endsWith("[]") == true }
+                }
+            } else emptyList()
+            val candidates = directCandidates + varargFallbackCandidates
+            if (candidates.isEmpty()) continue
             val exactMatched = if (resolvedParams != null) {
                 candidates.filter { entry ->
-                    entry.paramTypes1122.size == arity &&
+                    entry.paramTypes1122.size == resolvedParams.size &&
                         entry.paramTypes1122.indices.all { i ->
                             entry.paramTypes1122[i].replace('$', '.') == resolvedParams[i]
                         }
@@ -657,8 +672,21 @@ internal object Forge1122TypeAndMemberRewriters {
             } else {
                 candidates.filter { entry ->
                     val expectedParams = entry.paramTypes1122
-                    expectedParams.size == arity && arguments.indices.all { i ->
+                    if (expectedParams.size == arity && arguments.indices.all { i ->
                         argMatchesDescriptorType(arguments[i], expectedParams[i], sourceIndex)
+                    }
+                    ) {
+                        true
+                    } else if (expectedParams.isNotEmpty() && expectedParams.last().endsWith("[]") && arity >= expectedParams.size - 1) {
+                        val fixedCount = expectedParams.size - 1
+                        val varElem = expectedParams.last().removeSuffix("[]")
+                        (0 until fixedCount).all { i -> argMatchesDescriptorType(arguments[i], expectedParams[i], sourceIndex) } &&
+                            (fixedCount until arity).all { i ->
+                                argMatchesDescriptorType(arguments[i], varElem, sourceIndex) ||
+                                    (arity == expectedParams.size && argMatchesDescriptorType(arguments[i], expectedParams.last(), sourceIndex))
+                            }
+                    } else {
+                        false
                     }
                 }
             }
@@ -1185,6 +1213,12 @@ internal object Forge1122TypeAndMemberRewriters {
     ): Boolean = ancestorBinary in resolveSdkAncestors(expr, cu, sourceIndex)
 
     internal fun resolveOwnerType(expr: Expression): String? {
+        if (expr is MethodCallExpr && expr.nameAsString == "getServer" && expr.arguments.isEmpty()) {
+            val s = expr.scope.orElse(null)?.toString()
+            if (s == "MinecraftServer" || s == "net.minecraft.server.MinecraftServer") {
+                return "net.minecraft.server.MinecraftServer"
+            }
+        }
         val resolved = runCatching { expr.calculateResolvedType() }.getOrNull()
         if (resolved != null && resolved.isReferenceType) {
             return resolved.asReferenceType().qualifiedName

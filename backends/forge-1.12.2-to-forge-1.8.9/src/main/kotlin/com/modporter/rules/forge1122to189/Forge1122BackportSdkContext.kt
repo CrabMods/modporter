@@ -12,6 +12,7 @@ import com.modporter.registry.SdkPair
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 
 /**
  * Shared paired SDK context for one Forge 1.12.2 -> Forge 1.8.9 `--sdk-lock` run.
@@ -35,6 +36,80 @@ internal class Forge1122BackportSdkContext(
         val pair = sdkPair ?: return@lazy null
         val jars = listOf(pair.target) + pair.targetClasspath + verifiedCandidates.map { it.artifact }
         Forge1122BackportSdkIndex.combined(jars)
+    }
+
+    /**
+     * Cross-pass atomic staging buffer shared across GradleBuildPass -> ResourcePass ->
+     * TypedApiPass -> ValidationPass. Passes 1-3 write and move files ONLY in memory;
+     * ValidationPass.apply() flushes to disk once strictly when zero refusals/errors exist.
+     */
+    class CrossPassStaging {
+        val writes: LinkedHashMap<Path, String> = linkedMapOf()
+        val moves: LinkedHashMap<Path, Path> = linkedMapOf()
+        var blocked: Boolean = false
+            private set
+
+        private fun norm(path: Path): Path = path.toAbsolutePath().normalize()
+
+        fun stageWrite(path: Path, content: String) {
+            writes[norm(path)] = content
+        }
+
+        fun stageMove(src: Path, dst: Path) {
+            moves[norm(src)] = norm(dst)
+        }
+
+        fun markBlocked() {
+            blocked = true
+        }
+
+        fun readUtf8(path: Path): String {
+            val n = norm(path)
+            writes[n]?.let { return it }
+            return Forge1122BackportJavaLayout.readUtf8(path)
+        }
+
+        fun exists(path: Path): Boolean {
+            val n = norm(path)
+            if (n in writes) return true
+            if (n in moves.values) return true
+            if (n in moves.keys) return false
+            return Files.isRegularFile(path)
+        }
+
+        fun flushToDisk() {
+            check(!blocked) { "Refusing to flush blocked Forge 1.12.2 -> 1.8.9 staging transaction" }
+            for ((path, content) in writes) {
+                Files.createDirectories(path.parent)
+                Files.writeString(path, content, UTF_8)
+            }
+            for ((src, dst) in moves) {
+                if (Files.isRegularFile(src)) {
+                    val tmp = Files.createTempFile(src.parent, "modporter-lang-", ".tmp")
+                    Files.move(src, tmp, StandardCopyOption.REPLACE_EXISTING)
+                    Files.move(tmp, dst, StandardCopyOption.REPLACE_EXISTING)
+                }
+            }
+            clear()
+        }
+
+        fun clear() {
+            writes.clear()
+            moves.clear()
+            blocked = false
+        }
+    }
+
+    private val stagingByProject = linkedMapOf<Path, CrossPassStaging>()
+
+    fun stagingFor(project: Path): CrossPassStaging =
+        stagingByProject.getOrPut(project.toAbsolutePath().normalize()) { CrossPassStaging() }
+
+    fun resetStagingFor(project: Path): CrossPassStaging =
+        CrossPassStaging().also { stagingByProject[project.toAbsolutePath().normalize()] = it }
+
+    fun clearStagingFor(project: Path) {
+        stagingByProject.remove(project.toAbsolutePath().normalize())?.clear()
     }
 
     class SolverSession(

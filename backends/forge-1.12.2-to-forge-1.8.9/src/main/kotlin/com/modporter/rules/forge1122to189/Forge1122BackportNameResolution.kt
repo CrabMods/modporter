@@ -281,29 +281,38 @@ internal object Forge1122BackportNameResolution {
         companion object {
             val EMPTY = ProjectAccessTransformers(emptySet())
 
-            fun fromProject(projectDir: Path): ProjectAccessTransformers {
-                val metaInf = projectDir.resolve("src/main/resources/META-INF")
-                if (!Files.isDirectory(metaInf)) return EMPTY
+            fun fromProject(
+                projectDir: Path,
+                staging: Forge1122BackportSdkContext.CrossPassStaging? = null,
+            ): ProjectAccessTransformers {
                 val opened = hashSetOf<Pair<String, String>>()
-                val files = Files.list(metaInf).use { s ->
-                    s.filter {
-                        Files.isRegularFile(it) && (it.fileName.toString().endsWith("_at.cfg") || it.fileName.toString() == "accesstransformer.cfg")
-                    }.toList()
-                }
-                for (file in files) {
-                    val lines = runCatching { Files.readAllLines(file, UTF_8) }.getOrDefault(emptyList())
-                    for (raw in lines) {
-                        val stripped = raw.substringBefore('#').trim()
-                        if (stripped.isEmpty()) continue
-                        val parts = stripped.split(Regex("\\s+"))
-                        if (parts.size < 3) continue
-                        val access = parts[0]
-                        if (!access.startsWith("public") && !access.startsWith("protected")) continue
-                        val owner = parts[1].replace('/', '.')
-                        val rawMember = parts[2]
-                        val memberName = if (rawMember == "*()") "*()" else rawMember.substringBefore('(')
-                        if (memberName.isNotEmpty()) {
-                            opened += owner to memberName
+                val roots = Forge1122BackportJavaLayout.resourceRoots(projectDir)
+                val dirs = roots.flatMap { root -> listOf(root, root.resolve("META-INF")) }
+                    .filter { Files.isDirectory(it) }
+                for (dir in dirs) {
+                    val files = Files.list(dir).use { s ->
+                        s.filter {
+                            Files.isRegularFile(it) && (it.fileName.toString().endsWith("_at.cfg") || it.fileName.toString() == "accesstransformer.cfg")
+                        }.toList()
+                    }
+                    for (file in files) {
+                        val text = runCatching {
+                            staging?.readUtf8(file) ?: Forge1122BackportJavaLayout.readUtf8(file)
+                        }.getOrDefault("")
+                        for (raw in text.lineSequence()) {
+                            val stripped = raw.substringBefore('#').trim()
+                            if (stripped.isEmpty()) continue
+                            val parts = stripped.split(Regex("\\s+"))
+                            if (parts.size < 3) continue
+                            val access = parts[0]
+                            // Only `public` AT entries grant unconditional global visibility; `protected` requires caller subclass/package proof.
+                            if (access != "public" && access != "public-f" && access != "public+f") continue
+                            val owner = parts[1].replace('/', '.')
+                            val rawMember = parts[2]
+                            val memberName = if (rawMember == "*()") "*()" else rawMember.substringBefore('(')
+                            if (memberName.isNotEmpty()) {
+                                opened += owner to memberName
+                            }
                         }
                     }
                 }

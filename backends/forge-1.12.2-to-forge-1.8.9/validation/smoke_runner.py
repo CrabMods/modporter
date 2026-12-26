@@ -354,7 +354,7 @@ def _prepare_189_env(env_dir: Path, raw_cache: Path, repo_root: Path, java8: Pat
         and not k.startswith(("MODPORTER_", "SHOWCASE_"))
     }
     clean_env.update(HOME=str(env_dir), USERPROFILE=str(env_dir), TEMP=str(env_dir), TMP=str(env_dir), TMPDIR=str(env_dir))
-    clean_env = _append_java_tool_options(clean_env, f"-Duser.home={env_dir}")
+    clean_env = _append_java_tool_options(clean_env, f"-Duser.home={env_dir}", "-Duser.language=en", "-Duser.country=US")
 
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=env_dir / "downloads")
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as local:
@@ -445,7 +445,7 @@ task writeClasspath {
         }
         env["JAVA_HOME"] = str(java8.parent.parent)
         env["GRADLE_USER_HOME"] = str(gradle_home)
-        env = _append_java_tool_options(env, f"-Duser.home={sdk_work}")
+        env = _append_java_tool_options(env, f"-Duser.home={sdk_work}", "-Duser.language=en", "-Duser.country=US")
         launch = str(gradle_dir / "lib" / "*")
         _invoke(
             [java8, "-Duser.language=en", "-Djava.awt.headless=true", "-Dfile.encoding=UTF-8",
@@ -508,7 +508,7 @@ def _build_189_project(project_dir: Path, env_189: dict, java8: Path, base_env: 
         HOME=str(env_dir),
         USERPROFILE=str(env_dir),
     )
-    clean_env = _append_java_tool_options(clean_env, f"-Duser.home={env_dir}")
+    clean_env = _append_java_tool_options(clean_env, f"-Duser.home={env_dir}", "-Duser.language=en", "-Duser.country=US")
 
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=env_dir / "downloads")
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as local:

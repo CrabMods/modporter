@@ -146,6 +146,25 @@ class Forge1122ToForge189RuleContractsTest {
                 ClassSpec("net.minecraft.entity.player.EntityPlayer", superName = "net.minecraft.entity.EntityLivingBase", interfaces = listOf("net.minecraft.command.ICommandSender"), methods = listOf(
                     Triple("sendStatusMessage", "(Lnet/minecraft/util/text/ITextComponent;Z)V", pub),
                 )),
+                ClassSpec("net.minecraft.command.CommandBase", interfaces = listOf("net.minecraft.command.ICommand"), methods = listOf(
+                    Triple("notifyCommandListener", "(Lnet/minecraft/command/ICommandSender;Lnet/minecraft/command/ICommand;Ljava/lang/String;[Ljava/lang/Object;)V", pubStat or AccessFlag.VARARGS),
+                )),
+                ClassSpec("net.minecraftforge.event.entity.living.LivingEvent", methods = listOf(
+                    Triple("getEntityLiving", "()Lnet/minecraft/entity/EntityLivingBase;", pub),
+                )),
+                ClassSpec("net.minecraftforge.event.entity.living.LivingHurtEvent", superName = "net.minecraftforge.event.entity.living.LivingEvent", methods = listOf(
+                    Triple("getAmount", "()F", pub),
+                    Triple("setAmount", "(F)V", pub),
+                )),
+                ClassSpec("net.minecraftforge.event.ServerChatEvent", methods = listOf(
+                    Triple("getMessage", "()Ljava/lang/String;", pub),
+                    Triple("getUsername", "()Ljava/lang/String;", pub),
+                )),
+                ClassSpec("net.minecraftforge.client.event.EntityViewRenderEvent\$CameraSetup", methods = listOf(
+                    Triple("getYaw", "()F", pub),
+                    Triple("setYaw", "(F)V", pub),
+                    Triple("setPitch", "(F)V", pub),
+                )),
                 ClassSpec(
                     "net.minecraft.item.ItemStack",
                     fields = listOf(Triple("EMPTY", "Lnet/minecraft/item/ItemStack;", pubStat)),
@@ -218,6 +237,14 @@ class Forge1122ToForge189RuleContractsTest {
                     "net.minecraftforge.event.entity.player.PlayerInteractEvent\$RightClickBlock",
                     superName = "net.minecraftforge.event.entity.player.PlayerInteractEvent",
                     methods = listOf(Triple("getHand", "()Lnet/minecraft/util/EnumHand;", pub)),
+                ),
+                ClassSpec(
+                    "net.minecraftforge.event.entity.player.PlayerInteractEvent\$RightClickItem",
+                    superName = "net.minecraftforge.event.entity.player.PlayerInteractEvent",
+                ),
+                ClassSpec(
+                    "net.minecraftforge.event.entity.player.PlayerInteractEvent\$RightClickEmpty",
+                    superName = "net.minecraftforge.event.entity.player.PlayerInteractEvent",
                 ),
                 ClassSpec("net.minecraftforge.fml.relauncher.IFMLLoadingPlugin", isInterface = true),
                 ClassSpec("net.minecraft.command.ICommand", isInterface = true, methods = listOf(
@@ -334,7 +361,26 @@ class Forge1122ToForge189RuleContractsTest {
                 ClassSpec("net.minecraft.command.ICommandSender", isInterface = true, methods = listOf(Triple("addChatMessage", "(Lnet/minecraft/util/IChatComponent;)V", pub))),
                 ClassSpec("net.minecraft.entity.Entity", fields = listOf(Triple("worldObj", "Lnet/minecraft/world/World;", pub))),
                 ClassSpec("net.minecraft.entity.EntityLivingBase", superName = "net.minecraft.entity.Entity"),
-                ClassSpec("net.minecraft.entity.player.EntityPlayer", superName = "net.minecraft.entity.EntityLivingBase", interfaces = listOf("net.minecraft.command.ICommandSender")),
+                ClassSpec("net.minecraft.entity.player.EntityPlayer", superName = "net.minecraft.entity.EntityLivingBase", interfaces = listOf("net.minecraft.command.ICommandSender"), methods = listOf(
+                    Triple("getCurrentEquippedItem", "()Lnet/minecraft/item/ItemStack;", pub),
+                )),
+                ClassSpec("net.minecraft.command.CommandBase", interfaces = listOf("net.minecraft.command.ICommand"), methods = listOf(
+                    Triple("notifyOperators", "(Lnet/minecraft/command/ICommandSender;Lnet/minecraft/command/ICommand;Ljava/lang/String;[Ljava/lang/Object;)V", pubStat or AccessFlag.VARARGS),
+                )),
+                ClassSpec("net.minecraftforge.event.entity.living.LivingEvent", fields = listOf(
+                    Triple("entityLiving", "Lnet/minecraft/entity/EntityLivingBase;", pub),
+                )),
+                ClassSpec("net.minecraftforge.event.entity.living.LivingHurtEvent", superName = "net.minecraftforge.event.entity.living.LivingEvent", fields = listOf(
+                    Triple("ammount", "F", pub),
+                )),
+                ClassSpec("net.minecraftforge.event.ServerChatEvent", fields = listOf(
+                    Triple("message", "Ljava/lang/String;", pub),
+                    Triple("username", "Ljava/lang/String;", pub),
+                )),
+                ClassSpec("net.minecraftforge.client.event.EntityViewRenderEvent\$CameraSetup", fields = listOf(
+                    Triple("yaw", "F", pub),
+                    Triple("pitch", "F", pub),
+                )),
                 ClassSpec("net.minecraft.item.ItemStack", fields = listOf(Triple("stackSize", "I", pub))),
                 ClassSpec("net.minecraft.world.chunk.IChunkProvider", isInterface = true),
                 ClassSpec("net.minecraftforge.fml.common.IWorldGenerator", isInterface = true),
@@ -505,6 +551,13 @@ task genGitChangelog() {
 task sourceJar(type: Jar) {
     classifier = 'sources'
 }
+java.toolchain.languageVersion = JavaLanguageVersion.of(8)
+sourceSets.all { it.output.resourcesDir = it.output.classesDirs.getFiles().iterator().next() }
+sourceSets.each {
+    def dir = layout.buildDirectory.file("sourcesSets/${'$'}it.name").get().asFile
+    it.output.resourcesDir = dir
+    it.java.outputDir = dir
+}
 """,
             UTF_8,
         )
@@ -541,6 +594,18 @@ task sourceJar(type: Jar) {
         assertFalse("secrets.gradle" in build, "Optional remote secrets.gradle must be stripped")
         assertTrue("task genGitChangelog() {\n    doLast {" in build, "Configuration-time git exec task must be deferred to doLast")
         assertTrue("sourceJar {\n    classifier = 'sources'" in build, "Built-in FG 2.1 sourceJar must be configured rather than redeclared")
+        assertFalse("classesDirs" in build, "FG3/FG5 MDK sourceSets.all merge block must be stripped for Gradle 2.14")
+        assertFalse("layout.buildDirectory" in build, "FG3/FG5 MDK sourceSets.each merge block must be stripped for Gradle 2.14")
+        assertFalse("java.toolchain.languageVersion" in build, "Java 8 Gradle 6+ toolchain directive must be stripped for Gradle 2.14")
+
+        // Negative: non-Java-8 toolchain must refuse fail-closed
+        val java17Proj = tmp.resolve("java17-proj")
+        Files.createDirectories(java17Proj)
+        val java17Build = "apply plugin: 'net.minecraftforge.gradle'\njava.toolchain.languageVersion = JavaLanguageVersion.of(17)\n"
+        Files.writeString(java17Proj.resolve("build.gradle"), java17Build, UTF_8)
+        val java17Res = pass.apply(java17Proj)
+        assertTrue(java17Res.refusals.any { it.ruleId == Forge1122ToForge189GradleBuildPass.RULE_GRADLE_UNMAPPED_DEP })
+        assertEquals(java17Build, Files.readString(java17Proj.resolve("build.gradle"), UTF_8))
 
         // Negative: local applied dependencies.gradle and Mixin/LiteLoader plugins must refuse fail-closed with zero disk mutation
         val localDepProj = tmp.resolve("local-dep")
@@ -635,6 +700,7 @@ dependencies {
 
         val res = pass.apply(ok)
         assertEquals(0, res.errorCount)
+        assertEquals(0, Forge1122ToForge189ValidationPass(ctx).apply(ok).errorCount)
         val mcmodOut = Files.readString(resRoot.resolve("mcmod.info"), UTF_8)
         assertTrue("1.8.9" in mcmodOut)
         assertTrue("\"Forge@[11.15.1.2318,)\"" in mcmodOut, "Case-sensitive Forge modid and version bound must be normalized: $mcmodOut")
@@ -1106,6 +1172,7 @@ public class CustomOptionsList extends GuiOptionsRowList {
         )
         val withAtOut = typedPass.apply(withAtProj)
         assertEquals(0, withAtOut.errorCount, "AT-opened method should migrate cleanly: ${withAtOut.refusals}")
+        assertEquals(0, valPass.apply(withAtProj).errorCount)
         assertTrue(
             "super.func_148182_a(" in Files.readString(withAtPkg.resolve("CustomOptionsList.java"), UTF_8),
             "AT-widened private target method must rewrite super.createButton -> super.func_148182_a",
@@ -1116,9 +1183,305 @@ public class CustomOptionsList extends GuiOptionsRowList {
         Files.createDirectories(noAtPkg)
         Files.writeString(noAtPkg.resolve("CustomOptionsList.java"), atSrc, UTF_8)
         typedPass.apply(noAtProj)
+        valPass.apply(noAtProj)
         assertFalse(
             "super.func_148182_a(" in Files.readString(noAtPkg.resolve("CustomOptionsList.java"), UTF_8),
             "Private target method must NOT be rewritten without an explicit Access Transformer",
+        )
+    }
+
+    @Test
+    fun `cross pass atomic staging prevents all disk mutations when Pass 2, Pass 3, or Pass 4 refuses and validates dry run`(@TempDir tmp: Path) {
+        val ctx = Forge1122BackportSdkContext(createSyntheticSdkPair(tmp))
+        fun runPipeline(project: Path, apply: Boolean): List<com.modporter.core.pipeline.PassResult> {
+            val passes = listOf(
+                Forge1122ToForge189GradleBuildPass(ctx),
+                Forge1122ToForge189ResourcePass(ctx),
+                Forge1122ToForge189TypedApiPass(ctx),
+                Forge1122ToForge189ValidationPass(ctx),
+            )
+            return passes.map { if (apply) it.apply(project) else it.analyze(project) }
+        }
+
+        val cleanBuild = """buildscript {
+    repositories { maven { url = 'https://maven.minecraftforge.net/' } }
+    dependencies { classpath 'net.minecraftforge.gradle:ForgeGradle:3.0.197' }
+}
+apply plugin: 'net.minecraftforge.gradle'
+minecraft { mappings channel: 'snapshot', version: '20171003-1.12' }
+dependencies { minecraft 'net.minecraftforge:forge:1.12.2-14.23.5.2860' }
+"""
+        val cleanMcmod = """[{"modid":"demo","mcversion":"1.12.2"}]"""
+        val cleanJava = "package com.example;\nimport net.minecraft.util.math.BlockPos;\npublic class Ok { BlockPos p; }\n"
+
+        fun seedBaseProject(dir: Path) {
+            Files.createDirectories(dir.resolve("src/main/java/com/example"))
+            Files.createDirectories(dir.resolve("src/main/resources/assets/demo/lang"))
+            Files.writeString(dir.resolve("build.gradle"), cleanBuild, UTF_8)
+            Files.writeString(dir.resolve("src/main/resources/mcmod.info"), cleanMcmod, UTF_8)
+            Files.writeString(dir.resolve("src/main/resources/assets/demo/lang/en_us.lang"), "k=v\n", UTF_8)
+            Files.writeString(dir.resolve("src/main/java/com/example/Ok.java"), cleanJava, UTF_8)
+        }
+
+        // 1. Pass 2 refusal (JSON recipe) -> Pass 1 build.gradle must remain 100% untouched on disk!
+        val pass2Fail = tmp.resolve("atomic-pass2")
+        seedBaseProject(pass2Fail)
+        Files.createDirectories(pass2Fail.resolve("src/main/resources/assets/demo/recipes"))
+        Files.writeString(pass2Fail.resolve("src/main/resources/assets/demo/recipes/item.json"), "{}", UTF_8)
+        val r2 = runPipeline(pass2Fail, apply = true)
+        assertTrue(r2[1].refusals.any { it.ruleId == Forge1122ToForge189ResourcePass.RULE_REFUSE_JSON_RECIPES })
+        assertEquals(cleanBuild, Files.readString(pass2Fail.resolve("build.gradle"), UTF_8), "Pass 1 must not flush to disk when Pass 2 refuses")
+        assertEquals(cleanMcmod, Files.readString(pass2Fail.resolve("src/main/resources/mcmod.info"), UTF_8))
+        assertTrue(Files.isRegularFile(pass2Fail.resolve("src/main/resources/assets/demo/lang/en_us.lang")))
+        assertFalse(Files.exists(pass2Fail.resolve("src/main/resources/assets/demo/lang/en_US.lang")))
+        assertEquals(cleanJava, Files.readString(pass2Fail.resolve("src/main/java/com/example/Ok.java"), UTF_8))
+
+        // 2. Pass 3 refusal (IFMLLoadingPlugin) -> Pass 1 build.gradle & Pass 2 resources/lang must remain untouched on disk!
+        val pass3Fail = tmp.resolve("atomic-pass3")
+        seedBaseProject(pass3Fail)
+        val badPlugin = "package com.example;\nimport net.minecraftforge.fml.relauncher.IFMLLoadingPlugin;\npublic class Core implements IFMLLoadingPlugin {}\n"
+        Files.writeString(pass3Fail.resolve("src/main/java/com/example/Core.java"), badPlugin, UTF_8)
+        val r3 = runPipeline(pass3Fail, apply = true)
+        assertTrue(r3[2].refusals.any { it.ruleId == Forge1122GameplayAndFmlRewriters.RULE_REFUSE_ASM_COREMOD })
+        assertEquals(cleanBuild, Files.readString(pass3Fail.resolve("build.gradle"), UTF_8), "Pass 1 must not flush when Pass 3 refuses")
+        assertEquals(cleanMcmod, Files.readString(pass3Fail.resolve("src/main/resources/mcmod.info"), UTF_8), "Pass 2 must not flush when Pass 3 refuses")
+        assertTrue(Files.isRegularFile(pass3Fail.resolve("src/main/resources/assets/demo/lang/en_us.lang")))
+        assertFalse(Files.exists(pass3Fail.resolve("src/main/resources/assets/demo/lang/en_US.lang")))
+        assertEquals(cleanJava, Files.readString(pass3Fail.resolve("src/main/java/com/example/Ok.java"), UTF_8))
+
+        // 3. Pass 4 (ValidationPass) refusal (unrewritten PlayerInteractEvent.RightClickEmpty) -> ALL files untouched on disk!
+        val pass4Fail = tmp.resolve("atomic-pass4")
+        seedBaseProject(pass4Fail)
+        val residual = "package com.example;\nimport net.minecraftforge.event.entity.player.PlayerInteractEvent;\npublic class Bad4 { PlayerInteractEvent.RightClickEmpty e; }\n"
+        Files.writeString(pass4Fail.resolve("src/main/java/com/example/Bad4.java"), residual, UTF_8)
+        val r4 = runPipeline(pass4Fail, apply = true)
+        assertTrue(r4[3].refusals.any { it.ruleId == Forge1122ToForge189ValidationPass.RULE_RESIDUAL_1122_IMPORT })
+        assertEquals(cleanBuild, Files.readString(pass4Fail.resolve("build.gradle"), UTF_8), "Pass 1 must not flush when Pass 4 refuses")
+        assertEquals(cleanMcmod, Files.readString(pass4Fail.resolve("src/main/resources/mcmod.info"), UTF_8), "Pass 2 must not flush when Pass 4 refuses")
+        assertEquals(cleanJava, Files.readString(pass4Fail.resolve("src/main/java/com/example/Ok.java"), UTF_8), "Pass 3 must not flush when Pass 4 refuses")
+
+        // 4. Dry-run analyze() validates staged build.gradle & Java cleanly with ZERO disk mutation, then apply() commits once!
+        val cleanProj = tmp.resolve("atomic-clean")
+        seedBaseProject(cleanProj)
+        val dry = runPipeline(cleanProj, apply = false)
+        assertTrue(dry.all { it.refusals.isEmpty() && it.errors.isEmpty() }, "Dry run must pass all 4 passes including staged build validation: $dry")
+        assertEquals(cleanBuild, Files.readString(cleanProj.resolve("build.gradle"), UTF_8), "Dry run must never write disk")
+        assertEquals(cleanJava, Files.readString(cleanProj.resolve("src/main/java/com/example/Ok.java"), UTF_8))
+
+        val applied = runPipeline(cleanProj, apply = true)
+        assertTrue(applied.all { it.refusals.isEmpty() && it.errors.isEmpty() }, "Apply run must pass: $applied")
+        assertTrue("ForgeGradle:2.1-20211118.174922-42" in Files.readString(cleanProj.resolve("build.gradle"), UTF_8))
+        assertTrue(Files.isRegularFile(cleanProj.resolve("src/main/resources/assets/demo/lang/en_US.lang")))
+        assertTrue("import net.minecraft.util.BlockPos;" in Files.readString(cleanProj.resolve("src/main/java/com/example/Ok.java"), UTF_8))
+    }
+
+    @Test
+    fun `carbon m2 hardening and m3 variadic and event getter contracts`(@TempDir tmp: Path) {
+        val ctx = Forge1122BackportSdkContext(createSyntheticSdkPair(tmp))
+        val typedPass = Forge1122ToForge189TypedApiPass(ctx)
+        val valPass = Forge1122ToForge189ValidationPass(ctx)
+
+        // 1. Positive: early return super.writeToNBT inside braced/unbraced if + block-lambda return + RightClickItem guard +
+        //    GuiButton 4-arg override (unused partialTicks) + ICommand FQN MinecraftServer + variadic notifyCommandListener +
+        //    LivingEvent/LivingHurtEvent/ServerChatEvent getters + public AT at resource root
+        val okProj = tmp.resolve("m3-ok")
+        val okPkg = okProj.resolve("src/main/java/com/example")
+        val okRes = okProj.resolve("src/main/resources")
+        Files.createDirectories(okPkg)
+        Files.createDirectories(okRes)
+        Files.writeString(
+            okRes.resolve("root_at.cfg"),
+            "public net.minecraft.client.gui.GuiOptionsRowList func_148182_a(Lnet/minecraft/client/Minecraft;IILnet/minecraft/client/settings/GameSettings\$Options;)Lnet/minecraft/client/gui/GuiButton;\n",
+            UTF_8,
+        )
+        Files.writeString(
+            okPkg.resolve("M3Good.java"),
+            """package com.example;
+
+import java.util.function.Supplier;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiButton;
+import net.minecraft.client.gui.GuiOptionsRowList;
+import net.minecraft.client.settings.GameSettings;
+import net.minecraft.command.CommandBase;
+import net.minecraft.command.ICommandSender;
+import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.WorldSavedData;
+import net.minecraftforge.client.event.EntityViewRenderEvent;
+import net.minecraftforge.event.ServerChatEvent;
+import net.minecraftforge.event.entity.living.LivingHurtEvent;
+import net.minecraftforge.event.entity.player.PlayerInteractEvent;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+
+public class M3Good extends CommandBase {
+    public static class SavedEarly extends WorldSavedData {
+        boolean flag;
+        @Override
+        public NBTTagCompound writeToNBT(NBTTagCompound compound) {
+            Supplier<String> s = () -> { return "lambda"; };
+            if (flag) return super.writeToNBT(compound);
+            if (s.get() == null) {
+                return super.writeToNBT(compound);
+            }
+            return compound;
+        }
+    }
+
+    public static class CustomBtn extends GuiButton {
+        @Override
+        public void drawButton(Minecraft mc, int mouseX, int mouseY, float partialTicks) {
+            super.drawButton(mc, mouseX, mouseY, partialTicks);
+        }
+    }
+
+    public static class RootAtList extends GuiOptionsRowList {
+        public GuiButton func_148182_a(Minecraft mc, int a, int b, GameSettings.Options opt) {
+            return super.createButton(mc, a, b, opt);
+        }
+    }
+
+    @SubscribeEvent
+    public void onUseItem(PlayerInteractEvent.RightClickItem e) {
+        if (e.getEntityPlayer() != null) {}
+    }
+
+    public void onEvents(LivingHurtEvent hurt, ServerChatEvent chat, EntityViewRenderEvent.CameraSetup cam) {
+        if (hurt.getEntityLiving() != null) {
+            hurt.setAmount(hurt.getAmount() + 1.0f);
+        }
+        cam.setYaw(cam.getYaw() + 1.0f);
+        cam.setPitch(0.0f);
+        String msg = chat.getMessage() + chat.getUsername();
+        if (msg.isEmpty()) {}
+    }
+
+    @Override
+    public void execute(MinecraftServer srv, ICommandSender sender, String[] args) {
+        Object pl = srv.getPlayerList();
+        if (pl != null) {
+            notifyCommandListener(sender, this, "cmd.reset");
+            notifyCommandListener(sender, this, "cmd.player", args[0]);
+        }
+    }
+}
+""",
+            UTF_8,
+        )
+        val okOut = typedPass.apply(okProj)
+        assertEquals(0, okOut.errorCount, "Unexpected refusals: ${okOut.refusals}")
+        assertEquals(0, valPass.apply(okProj).errorCount)
+        val outSrc = Files.readString(okPkg.resolve("M3Good.java"), UTF_8)
+        assertTrue("if (flag) {" in outSrc && "super.writeToNBT(compound);" in outSrc && "return;" in outSrc, "Early unbraced return super.writeToNBT must preserve return: $outSrc")
+        assertTrue("return \"lambda\";" in outSrc, "Block-lambda return inside writeToNBT must stay intact: $outSrc")
+        assertTrue("public void drawButton(Minecraft mc, int mouseX, int mouseY)" in outSrc, "GuiButton 4-arg override with unused partialTicks must lower to 3-arg: $outSrc")
+        assertTrue("super.func_148182_a(" in outSrc, "Public AT at resource root must open visibility: $outSrc")
+        assertTrue("getCurrentEquippedItem() == null" in outSrc, "RightClickItem must include non-empty-hand guard: $outSrc")
+        assertTrue("hurt.entityLiving" in outSrc && "hurt.ammount = hurt.ammount + 1.0f;" in outSrc, "LivingHurtEvent getters/setters must map to ammount/entityLiving: $outSrc")
+        assertTrue("chat.message + chat.username" in outSrc, "ServerChatEvent getters must map to message/username: $outSrc")
+        assertTrue("cam.yaw = cam.yaw + 1.0f;" in outSrc && "cam.pitch = 0.0f;" in outSrc, "CameraSetup getters/setters must map to yaw/pitch: $outSrc")
+        assertTrue("net.minecraft.server.MinecraftServer.getServer()" in outSrc, "ICommand must use FQN MinecraftServer.getServer(): $outSrc")
+        assertTrue("notifyOperators(sender, this, \"cmd.reset\")" in outSrc, "0-vararg notifyCommandListener must rename to notifyOperators: $outSrc")
+        assertTrue("notifyOperators(sender, this, \"cmd.player\", args[0])" in outSrc, "1-vararg notifyCommandListener must rename to notifyOperators: $outSrc")
+
+        // 2. Negative: impure getCreatorModId arg, escaping PlayerInteractEvent param, value-consuming writeToNBT call,
+        //    used partialTicks in GuiButton#drawButton override, anonymous IModGuiFactory subclass, protected-only AT!
+        val badProj = tmp.resolve("m3-bad")
+        val badPkg = badProj.resolve("src/main/java/com/example")
+        val badMeta = badProj.resolve("src/main/resources/META-INF")
+        Files.createDirectories(badPkg)
+        Files.createDirectories(badMeta)
+        Files.writeString(
+            badMeta.resolve("prot_at.cfg"),
+            "protected net.minecraft.client.gui.GuiOptionsRowList func_148182_a(Lnet/minecraft/client/Minecraft;IILnet/minecraft/client/settings/GameSettings\$Options;)Lnet/minecraft/client/gui/GuiButton;\n",
+            UTF_8,
+        )
+        val badSrc = """package com.example;
+
+import java.util.Set;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiButton;
+import net.minecraft.client.gui.GuiOptionsRowList;
+import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.settings.GameSettings;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.world.WorldSavedData;
+import net.minecraftforge.event.entity.player.PlayerInteractEvent;
+import net.minecraftforge.fml.client.IModGuiFactory;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+
+public class M3Bad implements IModGuiFactory {
+    ItemStack makeStack() { return null; }
+    void helper(Object o) {}
+
+    public String impureArg(Item item, WorldSavedData data) {
+        NBTTagCompound consumed = data.writeToNBT(new NBTTagCompound());
+        return item.getCreatorModId(makeStack()) + consumed;
+    }
+
+    @SubscribeEvent
+    public void escapingInteract(PlayerInteractEvent.RightClickBlock e) {
+        helper(e);
+    }
+
+    public static class UsesPtBtn extends GuiButton {
+        float lastPt;
+        @Override
+        public void drawButton(Minecraft mc, int x, int y, float pt) {
+            this.lastPt = pt;
+        }
+    }
+
+    public static class ProtAtList extends GuiOptionsRowList {
+        public GuiButton func_148182_a(Minecraft mc, int a, int b, GameSettings.Options opt) {
+            return super.createButton(mc, a, b, opt);
+        }
+    }
+
+    @Override public boolean hasConfigGui() { return true; }
+    @Override public GuiScreen createConfigGui(GuiScreen parent) { return new GuiScreen(parent) {}; }
+    @Override public Set<RuntimeOptionCategoryElement> runtimeGuiCategories() { return null; }
+}
+"""
+        Files.writeString(badPkg.resolve("M3Bad.java"), badSrc, UTF_8)
+        val badOut = typedPass.apply(badProj)
+        val badRules = badOut.refusals.map { it.ruleId }.toSet()
+        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_ITEM_CREATOR_MODID in badRules, "Impure ItemStack arg to getCreatorModId must refuse")
+        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_NBT_WRITE_VOID in badRules, "Value-consuming writeToNBT call site must refuse")
+        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_PLAYER_INTERACT_SUBEVENT in badRules, "Escaping PlayerInteractEvent param must refuse")
+        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_GUI_WIDGET_SIGNATURES in badRules, "GuiButton#drawButton override using partialTicks must refuse")
+        assertTrue(Forge1122GameplayAndFmlRewriters.RULE_MOD_GUI_FACTORY in badRules, "Anonymous subclass in createConfigGui must refuse")
+        valPass.apply(badProj)
+        assertEquals(badSrc, Files.readString(badPkg.resolve("M3Bad.java"), UTF_8), "Zero disk mutation on refusal")
+
+        // Also verify protected-only AT does NOT rewrite super.createButton even in an otherwise clean project
+        val protAtSrc = """package com.example;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiButton;
+import net.minecraft.client.gui.GuiOptionsRowList;
+import net.minecraft.client.settings.GameSettings;
+
+public class CustomOptionsList extends GuiOptionsRowList {
+    public GuiButton func_148182_a(Minecraft mc, int a, int b, GameSettings.Options opt) {
+        return super.createButton(mc, a, b, opt);
+    }
+}
+"""
+        val protOnlyProj = tmp.resolve("prot-only")
+        val protPkg = protOnlyProj.resolve("src/main/java/com/example")
+        val protMeta = protOnlyProj.resolve("src/main/resources/META-INF")
+        Files.createDirectories(protPkg)
+        Files.createDirectories(protMeta)
+        Files.writeString(protMeta.resolve("prot_at.cfg"), "protected net.minecraft.client.gui.GuiOptionsRowList func_148182_a\n", UTF_8)
+        Files.writeString(protPkg.resolve("CustomOptionsList.java"), protAtSrc, UTF_8)
+        typedPass.apply(protOnlyProj)
+        valPass.apply(protOnlyProj)
+        assertFalse(
+            "super.func_148182_a(" in Files.readString(protPkg.resolve("CustomOptionsList.java"), UTF_8),
+            "protected AT entry must NOT open unconditional visibility",
         )
     }
 }

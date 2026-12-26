@@ -12,9 +12,10 @@ All runtime checks documented below are **Linux Candidate Verified (pending
 final Windows Client Strict)**. Dedicated server Boot #1 / Boot #2 world save
 and reopen checks ran on headless Linux against the real Forge
 `1.8.9-11.15.1.2318-1.8.9` server jar using
-`backends/forge-1.12.2-to-forge-1.8.9/validation/server_verify.py` under the
-`verified-upstream-and-vanilla.v2` diagnostic audit policy. Final Windows GPU
-`runClient` Strict acceptance has not yet been executed.
+`backends/forge-1.12.2-to-forge-1.8.9/validation/server_verify.py` (with
+deterministic `level-seed=123456` shared by baseline and candidate runs) under
+the `verified-upstream-and-vanilla.v2` diagnostic audit policy. Final Windows
+GPU `runClient` Strict acceptance has not yet been executed.
 
 ## Usage and SDK lock
 
@@ -34,50 +35,68 @@ java -Dfile.encoding=UTF-8 -jar modporter-all.jar port \
 ~~~
 
 Converted projects target JDK 8, ForgeGradle `2.1-20211118.174922-42`,
-`jar.finalizedBy('reobfJar')`, and UTF-8 `JavaCompile`.
+`jar.finalizedBy('reobfJar')`, and UTF-8 `JavaCompile`. All four migration
+passes (`GradleBuildPass` -> `ResourcePass` -> `TypedApiPass` ->
+`ValidationPass`) share a single cross-pass atomic staging transaction so any
+refusal in any pass leaves zero bytes modified on disk.
 
-## Linux Candidate Verified matrix (Milestone 2)
+## Linux Candidate Verified matrix (Milestone 3)
 
-Producer artifact verified on Linux:
-- `modporter-0.5.13-all.jar` SHA-256: `b42168d1ea8395e69fa17212822007d520609d81d7d9733aabdc99ee38874c45`
-- `modporter-0.5.13-components.zip` SHA-256: `3af10933a5ffff37b1369c0c72d3ee374a1112839cb865cbf6056a19fb166518`
+Producer artifacts verified on Linux:
+- `modporter-0.5.13-all.jar` SHA-256: `6940d6cedc37f7859247db080f7e7ba92777a8f77ba6ace17d499ee60d3bd77b`
+- `modporter-0.5.13-components.zip` SHA-256: `01e3687ca8c4db24845dbbec6181530e498bb4485871a1395cd61ce796ff20bd`
 - Paired SDK lock SHA-256: `27b05bdfd2b351913630e1b29520ebecb9124b366d3dafcd95b26416f69d12ee`
 - Automated checks: `scripts/rules.py check` PASS, Python catalog/component
-  tests `27/27` PASS, `:backend-forge-1122-to-189:test` `7/7` JUnit suites PASS,
-  `smoke_runner.py` PASS (`srgVerified=true`, `11` SRG symbols).
+  tests `27/27` PASS, `:backend-forge-1122-to-189:test` `9/9` JUnit suites PASS
+  (zero compiler warnings), `smoke_runner.py` PASS (`srgVerified=true`, `11`
+  SRG symbols).
 
-### Dedicated Server Boot #1 / Boot #2 FULL PASS (`0` blocking diagnostics)
+### Dedicated Server Boot #1 / Boot #2 FULL PASS (`11` cases, `0` blocking diagnostics)
 
 | Case | Origin | Pinned Commit | Rewrites | Built JAR (SRG hits) | Boot #1 / Boot #2 Audit |
 | :--- | :--- | :--- | ---: | :--- | :--- |
 | `morpheus-final-1122` | Native 1.12.2 (`Quetzi/Morpheus`, server-side) | `3cbed9ca` | 101 | `Morpheus-1.12.2-3.4.-custom.jar` (12 classes, 134 SRG) | PASS (`loaded=['morpheus']`, `0` blocking) |
+| `deathcounter-1122` | Native 1.12.2 (`iChun/DeathCounter`, server-side) | `80d85886` | 61 | `DeathCounter-1.12.2-1.1.0.jar` (2 classes, 54 SRG) | PASS (`loaded=['deathcounter']`, `0` blocking) |
+| `gumppreston__playtime-1122` | Native 1.12.2 (`gumppreston/PlayTime`, server-side) | `34d576c2` | 19 | `PlayTime-1.0.jar` (5 classes, 18 SRG) | PASS (`loaded=['playtime']`, `0` blocking) |
 | `modnametooltip-1122` | Native 1.12.2 (`mezz/ModNameTooltip`, `clientSideOnly=true`) | `094ab21b` | 26 | `modnametooltip_1.8.9-1.10.1.jar` (7 classes, 5 SRG) | PASS (FML disabled client-only mod cleanly, `0` blocking) |
+| `ameyuh0716__mc-command-binder-1122` | Native 1.12.2 (`Ameyuh0716/mc-command-binder`, `clientSideOnly=true`) | `7f9a1668` | 65 | `CmdBinder-1.2.0.jar` (17 classes, 332 SRG) | PASS (FML disabled client-only mod cleanly, `0` blocking) |
 | `rt-morpheus-189` | Round-trip `1.8.9 -> 1.12.2 -> 1.8.9` (`Quetzi/Morpheus`, server-side) | `f6ceeb21` | 63 | `Morpheus-1.12.2-2.0.-custom.jar` (12 classes, 90 SRG) | PASS (`loaded=['morpheus']`, `0` blocking) |
+| `rt-vouiren__slashping-189` | Round-trip `1.8.9 -> 1.12.2 -> 1.8.9` (`vouiren/slashping`, server-side) | `f2e9c886` | 28 | `slashping-1.0.jar` (4 classes, 24 SRG) | PASS (`loaded=['slashping']`, `0` blocking) |
 | `rt-controlling-189` | Round-trip `1.8.9 -> 1.12.2 -> 1.8.9` (`jaredlll08/Controlling`, `clientSideOnly=true`) | `8c4c8c01` | 57 | `Controlling-7.0.0.jar` (13 classes, 290 SRG) | PASS (FML disabled client-only mod cleanly, `0` blocking) |
-| `smoke1122` | Native 1.12.2 built-in fixture | n/a | 25 | `smoke1122-1.0.0.jar` (2 classes, 14 SRG) | PASS (`loaded=['smoke1122']`, `0` blocking) |
+| `rt-rzzhh__realping-189` | Round-trip `1.8.9 -> 1.12.2 -> 1.8.9` (`RZzHh/RealPing`, `clientSideOnly=true`) | `bd7baae5` | 32 | `RealPing-1.0.jar` (4 classes, 26 SRG) | PASS (FML disabled client-only mod cleanly, `0` blocking) |
+| `rt-atharva-tiwari12__freelook-mod-189` | Round-trip `1.8.9 -> 1.12.2 -> 1.8.9` (`Atharva-Tiwari12/Freelook-Mod`, `clientSideOnly=true`) | `1a223d54` | 13 | `freelookmod-1.0.jar` (1 class, 27 SRG) | PASS (FML disabled client-only mod cleanly, `0` blocking) |
+| `smoke1122` | Native 1.12.2 built-in fixture (server-side) | n/a | 25 | `smoke1122-1.0.0.jar` (2 classes, 14 SRG) | PASS (`loaded=['smoke1122']`, `0` blocking) |
 
-### Build + SRG Verified (Client-Only; Pending Windows Client Strict)
+### Build + SRG Verified Client-Only Round-Trips (`3` cases; Pending Windows Client Strict)
 
-| Case | Origin | Pinned Commit | Rewrites | Built JAR (SRG hits) | Dedicated Server Note |
-| :--- | :--- | :--- | ---: | :--- | :--- |
-| `rt-tipthescales-189` | Round-trip `1.8.9 -> 1.12.2 -> 1.8.9` (`jaredlll08/TipTheScales`, AT-widened `GuiOptionsRowList#createButton -> func_148182_a`) | `898ea8c0` | 17 | `TipTheScales-1.8.9-3.0.0.jar` (8 classes, 59 SRG) | Upstream `@Mod` omits `clientSideOnly=true` and references client-only `CustomModLoadingErrorDisplayException` in `preInit`; cannot boot on dedicated server (pending Windows Client Strict) |
+These client-only upstream Forge 1.8.9 mods omit `clientSideOnly=true` on
+`@Mod` and load client-only classes (`CustomModLoadingErrorDisplayException`,
+`GuiScreen`, `Minecraft`) during server startup; they compiled and verified
+SRG bytecode cleanly and are not counted as dedicated server passes:
 
-### Verified Fail-Closed Refusal Controls (`16` upstream projects, zero disk mutation)
+| Case | Origin | Pinned Commit | Rewrites | Built JAR (SRG hits) |
+| :--- | :--- | :--- | ---: | :--- |
+| `rt-tipthescales-189` | Round-trip (`jaredlll08/TipTheScales`, AT-widened `GuiOptionsRowList#createButton -> func_148182_a`) | `898ea8c0` | 17 | `TipTheScales-1.8.9-3.0.0.jar` (8 classes, 59 SRG) |
+| `rt-qcyyyyy__qcy-custom-timers-forge-1.8.9-189` | Round-trip (`Qcyyyyy/Qcy-Custom-Timers-Forge-1.8.9`) | `a244ef9e` | 49 | `qct-1.1.jar` (10 classes, 145 SRG) |
+| `rt-vonr__linuxlwjglkeyfix-189` | Round-trip (`Vonr/LinuxLWJGLKeyFix`) | `0f1b6f4e` | 5 | `LinuxLWJGLKeyFix-1.0.jar` (1 class, 14 SRG) |
 
-Every conversion below stopped cleanly during migration before writing mutated
-files on disk when encountering 1.9–1.12-only features, bytecode coremods, or
-unmapped offline build dependencies:
+### Verified Fail-Closed Refusal Controls (`18` upstream projects, cross-pass zero disk mutation)
+
+Every conversion below stopped cleanly with `zeroDiskMutationVerified=true`
+(every file in the output tree matched the input SHA-256 across Passes 1–4):
 
 - **1.12.2 ASM coremods (`IFMLLoadingPlugin` / `IClassTransformer`)**:
   `zlainsama/OfflineSkins` (`3a5d2a65`), `lumien231/Chunk-Animator` (`18785c57`),
   `lumien231/Hardcore-Darkness` (`c32130c6`), `TwelveIterationMods/DefaultOptions`
   round-trip (`6b8c485b`), `lumien231/Bloodmoon` round-trip (`47fca6af`).
-- **Unmapped Gradle plugins / dependencies / repositories (including local
-  `apply from:` scripts)**: `portablejim/VeinMiner` (`f7688363`,
-  `org.ajoberstar.grgit`), `YaLTeR/MouseTweaks` (`c980bc11`, LiteLoader +
-  Mixin), `TwelveIterationMods/TrashSlot` (`a9146aff`, JEI + CurseForge Maven in
-  local `dependencies.gradle` / `common.gradle`),
-  `way2muchnoise/BetterAdvancements` (`d425d733`, JEI + remote Maven).
+- **Unmapped Gradle plugins / dependencies / repositories / build contract**:
+  `portablejim/VeinMiner` (`f7688363`, `org.ajoberstar.grgit`),
+  `YaLTeR/MouseTweaks` (`c980bc11`, LiteLoader + Mixin),
+  `TwelveIterationMods/TrashSlot` (`a9146aff`, JEI + CurseForge Maven in local
+  `dependencies.gradle` / `common.gradle`), `way2muchnoise/BetterAdvancements`
+  (`d425d733`, JEI + remote Maven), `abusez/accountmanager` round-trip
+  (`5576d317`, 3 unmapped Apache Commons/HttpClient dependencies),
+  `CharyeahOwO/vibe-ai-guide` (`8c9d378e`, Pass 4 `build-contract` refusal).
 - **1.12.2 JSON recipe data**: `VsnGamer/ElevatorMod` (`84c6a52b`, 16 JSON
   recipes with no Forge 1.8.9 loader).
 - **Absent 1.9–1.12 vanilla/Forge APIs**: `jaredlll08/Clumps` (`c607c2b4`,

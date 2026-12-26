@@ -96,6 +96,7 @@ internal class Forge1122ToForge189ValidationPass(
     override fun finishProject(projectDir: Path) = Unit
 
     private fun run(project: Path, apply: Boolean): PassResult {
+        val staging = sdkContext.stagingFor(project)
         val refusals = mutableListOf<RuleRefusal>()
         val parser = JavaParser(
             ParserConfiguration()
@@ -104,7 +105,7 @@ internal class Forge1122ToForge189ValidationPass(
         )
 
         for (file in Forge1122BackportJavaLayout.javaFiles(project, includeTests = false)) {
-            val text = Forge1122BackportJavaLayout.readUtf8(file)
+            val text = staging.readUtf8(file)
             val cu = parser.parse(text).result.orElse(null) ?: continue
             val rel = project.relativize(file)
             val seen = hashSetOf<Pair<Int, String>>()
@@ -179,35 +180,44 @@ internal class Forge1122ToForge189ValidationPass(
             }
         }
 
-        if (apply) {
-            val buildFile = project.resolve("build.gradle")
-            if (Files.isRegularFile(buildFile)) {
-                val raw = Forge1122BackportJavaLayout.readUtf8(buildFile)
-                val uncommented = SourceMask.mask(raw, literals = false)
-                val missing = mutableListOf<String>()
-                if (Forge1122ToForge189GradleBuildPass.TARGET_FORGE_GRADLE !in uncommented) {
-                    missing += "ForgeGradle:${Forge1122ToForge189GradleBuildPass.TARGET_FORGE_GRADLE}"
-                }
-                if (Forge1122ToForge189GradleBuildPass.TARGET_FORGE_VERSION !in uncommented) {
-                    missing += Forge1122ToForge189GradleBuildPass.TARGET_FORGE_VERSION
-                }
-                if (!Regex("""finalizedBy\s*\(\s*['"]reobfJar['"]\s*\)""").containsMatchIn(uncommented)) {
-                    missing += "jar.finalizedBy('reobfJar')"
-                }
-                if ("options.encoding" !in uncommented) {
-                    missing += "JavaCompile options.encoding = 'UTF-8'"
-                }
-                if (missing.isNotEmpty()) {
-                    refusals += Forge1122BackportNameResolution.refusal(
-                        RULE_BUILD_CONTRACT,
-                        Path.of("build.gradle"),
-                        1,
-                        RefusalCategory.UNSUPPORTED_LOADER_API,
-                        "Rewritten build.gradle is missing required Forge 1.8.9 build entries: ${missing.joinToString(", ")}",
-                    )
-                }
+        // Validate staged build.gradle contract in BOTH analyze() and apply() when Pass 1 was not already refused.
+        val buildFile = project.resolve("build.gradle")
+        if (!staging.blocked && staging.exists(buildFile)) {
+            val raw = staging.readUtf8(buildFile)
+            val uncommented = SourceMask.mask(raw, literals = false)
+            val missing = mutableListOf<String>()
+            if (Forge1122ToForge189GradleBuildPass.TARGET_FORGE_GRADLE !in uncommented) {
+                missing += "ForgeGradle:${Forge1122ToForge189GradleBuildPass.TARGET_FORGE_GRADLE}"
+            }
+            if (Forge1122ToForge189GradleBuildPass.TARGET_FORGE_VERSION !in uncommented) {
+                missing += Forge1122ToForge189GradleBuildPass.TARGET_FORGE_VERSION
+            }
+            if (!Regex("""finalizedBy\s*\(\s*['"]reobfJar['"]\s*\)""").containsMatchIn(uncommented)) {
+                missing += "jar.finalizedBy('reobfJar')"
+            }
+            if ("options.encoding" !in uncommented) {
+                missing += "JavaCompile options.encoding = 'UTF-8'"
+            }
+            if (missing.isNotEmpty()) {
+                refusals += Forge1122BackportNameResolution.refusal(
+                    RULE_BUILD_CONTRACT,
+                    Path.of("build.gradle"),
+                    1,
+                    RefusalCategory.UNSUPPORTED_LOADER_API,
+                    "Rewritten build.gradle is missing required Forge 1.8.9 build entries: ${missing.joinToString(", ")}",
+                )
             }
         }
+
+        if (refusals.isNotEmpty()) {
+            staging.markBlocked()
+        }
+
+        // Single atomic commit point across all 4 passes: flush strictly when apply=true AND zero prior/current refusals.
+        if (apply && !staging.blocked && refusals.isEmpty()) {
+            staging.flushToDisk()
+        }
+        sdkContext.clearStagingFor(project)
 
         return PassResult(name, emptyList(), refusals = refusals, registeredRuleIds = registeredRuleIds)
     }
