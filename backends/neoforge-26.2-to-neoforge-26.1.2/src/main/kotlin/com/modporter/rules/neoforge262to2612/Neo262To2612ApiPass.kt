@@ -347,6 +347,7 @@ class Neo262To2612ApiPass internal constructor(
         val hasMutableComponentImport = hasTypeInScope("MutableComponent", "net.minecraft.network.chat")
         val hasEntitySpawnRequestImport = hasTypeInScope("EntitySpawnRequest", "net.minecraft.world.entity")
         val hasMixinImport = hasTypeInScope("Mixin", "org.spongepowered.asm.mixin")
+        val hasInvokerImport = hasTypeInScope("Invoker", "org.spongepowered.asm.mixin.gen")
 
         val importsToAdd = linkedSetOf<String>()
         var changed = false
@@ -521,7 +522,7 @@ class Neo262To2612ApiPass internal constructor(
         }
 
         // 2d. Paired-SDK reverse bytecode Mixin target verifier
-        verifyMixins(file, cu, imports, packageName, scopePackages, hasMixinImport, locallyDeclared, refusals)
+        verifyMixins(file, cu, imports, packageName, scopePackages, hasMixinImport, hasInvokerImport, locallyDeclared, refusals)
 
         // 3. Rewrite ClassOrInterfaceType references (including wildcard-resolved refusals & TagAppender<T> -> <E, T>)
         for (typeRef in cu.findAll(ClassOrInterfaceType::class.java).toList()) {
@@ -2320,6 +2321,7 @@ class Neo262To2612ApiPass internal constructor(
         packageName: String,
         scopePackages: Set<String>,
         hasMixinImport: Boolean,
+        hasInvokerImport: Boolean,
         locallyDeclared: Set<String>,
         refusals: MutableList<RuleRefusal>,
     ) {
@@ -2375,8 +2377,31 @@ class Neo262To2612ApiPass internal constructor(
                 }
                 for (ann in method.annotations) {
                     val annSimple = ann.nameAsString.substringAfterLast('.')
-                    if (annSimple !in MIXIN_METHOD_INJECTORS) continue
-                    val targetedSpecs = extractMixinMethodSpecs(ann)
+                    val isInvoker = ann.nameAsString == INVOKER_FQN ||
+                        (ann.nameAsString == "Invoker" && hasInvokerImport)
+                    if (!isInvoker && annSimple !in MIXIN_METHOD_INJECTORS) continue
+                    val targetedSpecs = if (isInvoker) {
+                        val value = when (ann) {
+                            is SingleMemberAnnotationExpr -> ann.memberValue
+                            is NormalAnnotationExpr -> ann.pairs.firstOrNull { it.nameAsString == "value" }?.value
+                            else -> null
+                        }
+                        // Only an omitted or empty value selects the call/invoke naming convention.
+                        if (value != null && value !is StringLiteralExpr) {
+                            refusals += RuleRefusal(
+                                RULE_REFUSE_MIXIN_MISSING_TARGET,
+                                file,
+                                ann.begin.map { it.line }.orElse(1),
+                                "[MISSING_TARGET_SDK] Cannot verify non-literal @Invoker target on $targetFqns against 26.1.2.",
+                            )
+                            continue
+                        }
+                        val spec = (value as? StringLiteralExpr)?.asString()?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: inferInvokerTargetName(method.nameAsString) ?: continue
+                        parseMixinMethodSpecs(listOf(spec))
+                    } else {
+                        extractMixinMethodSpecs(ann)
+                    }
                     for ((rawName, fullDesc) in targetedSpecs) {
                         for ((targetFqn, entry) in targetEntries) {
                             val movedTo = entry.removedMethods[rawName]
@@ -2517,6 +2542,15 @@ class Neo262To2612ApiPass internal constructor(
         return out
     }
 
+    private fun inferInvokerTargetName(methodName: String): String? {
+        for (prefix in listOf("call", "invoke")) {
+            if (methodName.length > prefix.length && methodName.startsWith(prefix) && methodName[prefix.length].isUpperCase()) {
+                return methodName.substring(prefix.length).replaceFirstChar { it.lowercaseChar() }
+            }
+        }
+        return null
+    }
+
     private fun extractMixinMethodSpecs(ann: AnnotationExpr): List<Pair<String, String?>> {
         val raw = mutableListOf<String>()
         fun collect(expr: Expression) {
@@ -2528,6 +2562,10 @@ class Neo262To2612ApiPass internal constructor(
         if (ann is NormalAnnotationExpr) {
             ann.pairs.filter { it.nameAsString == "method" }.forEach { collect(it.value) }
         }
+        return parseMixinMethodSpecs(raw)
+    }
+
+    private fun parseMixinMethodSpecs(raw: List<String>): List<Pair<String, String?>> {
         return raw.mapNotNull { spec ->
             var s = spec.trim()
             if (s.startsWith("L") && s.contains(';')) {
@@ -2656,6 +2694,7 @@ class Neo262To2612ApiPass internal constructor(
         private const val NEW_INSTANT_EFFECT_FQN = "net.minecraft.world.effect.InstantaneousMobEffect"
         private const val MIXIN_FQN = "org.spongepowered.asm.mixin.Mixin"
         private const val SHADOW_FQN = "org.spongepowered.asm.mixin.Shadow"
+        private const val INVOKER_FQN = "org.spongepowered.asm.mixin.gen.Invoker"
 
         private val HUD_NESTED_TYPES = setOf("HeartType", "ContextualInfo")
         private val ENTITY_SUB_PREDICATE_FQNS = setOf(

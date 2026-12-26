@@ -610,6 +610,80 @@ class Neo262To2612ScaffoldTest {
     }
 
     @Test
+    fun apiPassVerifiesInvokerTargetsBeforeWritingAnyJava(@TempDir dir: Path) {
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+        val broken = pkg.resolve("BrokenInvoker.java")
+        val source = """
+            package example;
+            import net.minecraft.client.renderer.LevelRenderer;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.gen.Invoker;
+            @Mixin(LevelRenderer.class)
+            public interface BrokenInvoker {
+                @Invoker("submitHitOutline") void renderOutline();
+                @Invoker void callSubmitHitOutline();
+                @Invoker void invokeSubmitBlockOutline();
+                @org.spongepowered.asm.mixin.gen.Invoker(value = "compileSections(Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V")
+                void compile();
+                String TARGET = "submitHitOutline";
+                @Invoker(TARGET) void callAllChanged();
+            }
+        """.trimIndent() + "\n"
+        broken.writeText(source)
+        val peer = pkg.resolve("Peer.java")
+        val peerSource = """
+            package example;
+            import net.minecraft.world.entity.monster.cubemob.Slime;
+            public class Peer { Slime slime; }
+        """.trimIndent() + "\n"
+        peer.writeText(peerSource)
+        val result = Neo262To2612ApiPass(context()).apply(dir)
+        val failures = result.refusals
+        assertEquals(5, failures.size, failures.toString())
+        assertTrue(failures.all {
+            it.file == broken && it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_MIXIN_MISSING_TARGET &&
+                it.reason.contains("@Invoker") && it.reason.contains("LevelRenderer")
+        })
+        assertEquals(2, failures.count { it.reason.contains("target method 'submitHitOutline'") })
+        assertTrue(failures.any { it.reason.contains("target method 'submitBlockOutline'") })
+        assertTrue(failures.any { it.reason.contains("target descriptor 'compileSections(") })
+        assertTrue(failures.any { it.reason.contains("non-literal") })
+        assertEquals(source, broken.readText())
+        assertEquals(peerSource, peer.readText())
+
+        broken.writeText(
+            """
+            package example;
+            import net.minecraft.client.renderer.LevelRenderer;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.gen.*;
+            @Mixin(LevelRenderer.class)
+            public interface BrokenInvoker {
+                @Invoker("allChanged") void callSubmitHitOutline();
+                @Invoker void callAllChanged();
+            }
+            """.trimIndent() + "\n"
+        )
+        val shadowed = pkg.resolve("LocalOnly.java")
+        shadowed.writeText(
+            """
+            package example;
+            import net.minecraft.client.renderer.LevelRenderer;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.gen.*;
+            class LocalOnly {
+                @interface Invoker { String value(); }
+                @Mixin(LevelRenderer.class)
+                interface LocalMixin { @Invoker("submitHitOutline") void untouched(); }
+            }
+            """.trimIndent() + "\n"
+        )
+        val clean = Neo262To2612ApiPass(context()).apply(dir)
+        assertTrue(clean.refusals.isEmpty(), clean.refusals.toString())
+        assertTrue(peer.readText().contains("net.minecraft.world.entity.monster.Slime;"))
+    }
+
+    @Test
     fun apiPassIgnoresLocallyShadowedTypeNamesAndWildcardExpands262Packages(@TempDir dir: Path) {
         val pkg = dir.resolve("src/main/java/example").createDirectories()
         val shadow = pkg.resolve("Shadow.java")
