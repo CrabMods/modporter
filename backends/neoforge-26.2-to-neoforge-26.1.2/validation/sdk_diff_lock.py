@@ -199,7 +199,25 @@ def build_mixin_target_index(
     }
 
 
-def verify_catalog(catalog_path: Path, c_src: dict, c_dst: dict) -> list[str]:
+def extract_jar_asset_ids(jar_paths: list[Path], prefix: str, suffix: str) -> set[str]:
+    ids: set[str] = set()
+    for jar_path in jar_paths:
+        with zipfile.ZipFile(jar_path) as zf:
+            for name in zf.namelist():
+                if name.startswith(prefix) and name.endswith(suffix):
+                    rel = name[len(prefix):-len(suffix)]
+                    if "/" not in rel and rel:
+                        ids.add(rel)
+    return ids
+
+
+def verify_catalog(
+    catalog_path: Path,
+    c_src: dict,
+    c_dst: dict,
+    src_jars: list[Path],
+    dst_jars: list[Path],
+) -> list[str]:
     """Verify reverse 26.2 -> 26.1.2 api-types.json entries against paired SDK bytecode."""
     errors: list[str] = []
     data = json.loads(catalog_path.read_text(encoding="utf-8"))
@@ -304,6 +322,56 @@ def verify_catalog(catalog_path: Path, c_src: dict, c_dst: dict) -> list[str]:
         if name not in f_dst:
             errors.append(f"blockItemTag target missing in 26.1.2 SDK: {owner}.{name}")
 
+    expected_rem_blocks = sorted(
+        extract_jar_asset_ids(src_jars, "assets/minecraft/blockstates/", ".json")
+        - extract_jar_asset_ids(dst_jars, "assets/minecraft/blockstates/", ".json")
+    )
+    actual_rem_blocks = sorted(data.get("removedVanillaBlockIds", []))
+    if actual_rem_blocks != expected_rem_blocks:
+        errors.append(
+            f"removedVanillaBlockIds mismatch: actual={len(actual_rem_blocks)} vs expected={len(expected_rem_blocks)}"
+        )
+
+    expected_rem_items = sorted(
+        extract_jar_asset_ids(src_jars, "assets/minecraft/items/", ".json")
+        - extract_jar_asset_ids(dst_jars, "assets/minecraft/items/", ".json")
+    )
+    actual_rem_items = sorted(data.get("removedVanillaItemIds", []))
+    if actual_rem_items != expected_rem_items:
+        errors.append(
+            f"removedVanillaItemIds mismatch: actual={len(actual_rem_items)} vs expected={len(expected_rem_items)}"
+        )
+
+    b_src_single = {
+        fn for (fn, fd, st) in c_src.get("net.minecraft.world.level.block.Blocks", (set(), set()))[0]
+        if st and fd == "Lnet/minecraft/world/level/block/Block;"
+    }
+    b_dst_single = {
+        fn for (fn, fd, st) in c_dst.get("net.minecraft.world.level.block.Blocks", (set(), set()))[0]
+        if st and fd == "Lnet/minecraft/world/level/block/Block;"
+    }
+    expected_rem_b_fields = sorted(b_src_single - b_dst_single)
+    actual_rem_b_fields = sorted(data.get("removedBlocksFields", []))
+    if actual_rem_b_fields != expected_rem_b_fields:
+        errors.append(
+            f"removedBlocksFields mismatch: actual={len(actual_rem_b_fields)} vs expected={len(expected_rem_b_fields)}"
+        )
+
+    i_src_single = {
+        fn for (fn, fd, st) in c_src.get("net.minecraft.world.item.Items", (set(), set()))[0]
+        if st and fd == "Lnet/minecraft/world/item/Item;"
+    }
+    i_dst_single = {
+        fn for (fn, fd, st) in c_dst.get("net.minecraft.world.item.Items", (set(), set()))[0]
+        if st and fd == "Lnet/minecraft/world/item/Item;"
+    }
+    expected_rem_i_fields = sorted(i_src_single - i_dst_single)
+    actual_rem_i_fields = sorted(data.get("removedItemsFields", []))
+    if actual_rem_i_fields != expected_rem_i_fields:
+        errors.append(
+            f"removedItemsFields mismatch: actual={len(actual_rem_i_fields)} vs expected={len(expected_rem_i_fields)}"
+        )
+
     return errors
 
 
@@ -343,7 +411,7 @@ def main(argv: list[str] | None = None) -> int:
 
     catalog_errors: list[str] = []
     if args.verify_catalog:
-        catalog_errors = verify_catalog(args.verify_catalog.resolve(strict=True), c_src, c_dst)
+        catalog_errors = verify_catalog(args.verify_catalog.resolve(strict=True), c_src, c_dst, src_jars, dst_jars)
 
     mixin_errors: list[str] = []
     mixin_target_count: int | None = None
