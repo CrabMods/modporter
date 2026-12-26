@@ -1,0 +1,20 @@
+{
+  "id": "forge.forge189.living-use-item-event-tick",
+  "route": "forge-1.8.9-to-forge-1.12.2",
+  "table": "forge189-1122-api.rules",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraftforge.event.entity.player.PlayerUseItemEvent$Tick",
+  "to": "net.minecraftforge.event.entity.living.LivingEntityUseItemEvent$Tick",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "loader-api",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}
