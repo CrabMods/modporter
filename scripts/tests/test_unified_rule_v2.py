@@ -463,7 +463,9 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
         self.assertEqual(by_route["neoforge-1.21.1-to-forge-1.20.1"]["ruleCount"], 568)
         self.assertGreaterEqual(by_route["forge-1.12.2-to-forge-1.16.5"]["contractLinkedCount"], 38)
         self.assertGreaterEqual(by_route["forge-1.16.5-to-forge-1.18.2"]["contractLinkedCount"], 31)
-        self.assertGreaterEqual(by_route["forge-1.20.1-to-forge-1.19.2"]["contractLinkedCount"], 3)
+        self.assertGreaterEqual(by_route["forge-1.18.2-to-forge-1.19.2"]["contractLinkedCount"], 28)
+        self.assertGreaterEqual(by_route["forge-1.19.2-to-forge-1.20.1"]["contractLinkedCount"], 12)
+        self.assertGreaterEqual(by_route["forge-1.20.1-to-forge-1.19.2"]["contractLinkedCount"], 12)
         self.assertGreaterEqual(by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contractLinkedCount"], 3)
 
         # Verify writing deterministic output files + manifest works cleanly.
@@ -518,6 +520,21 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
                 "contracts": 31,
                 "kinds": {"TYPE_RENAME": 4568, "RESOURCE_FORMAT": 3},
             },
+            "forge-1.18.2-to-forge-1.19.2": {
+                "total": 195,
+                "contracts": 28,
+                "kinds": {"TYPE_RENAME": 192, "RESOURCE_FORMAT": 3},
+            },
+            "forge-1.19.2-to-forge-1.20.1": {
+                "total": 17,
+                "contracts": 12,
+                "kinds": {"TYPE_RENAME": 12, "RESOURCE_FORMAT": 5},
+            },
+            "forge-1.20.1-to-forge-1.19.2": {
+                "total": 16,
+                "contracts": 12,
+                "kinds": {"TYPE_RENAME": 12, "RESOURCE_FORMAT": 4},
+            },
         }
         wave2_paths = [
             "scripts/tests/test_unified_rule_v2.py",
@@ -525,7 +542,11 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
             "src/test/kotlin/com/modporter/rules/unified/Neo1211ToForge1201UnifiedShadowPilotTest.kt",
             "src/test/kotlin/com/modporter/rules/unified/Forge1122To1165UnifiedShadowPilotTest.kt",
             "src/test/kotlin/com/modporter/rules/unified/Forge1165To1182UnifiedShadowPilotTest.kt",
+            "src/test/kotlin/com/modporter/rules/unified/Forge1182To1192UnifiedShadowPilotTest.kt",
+            "src/test/kotlin/com/modporter/rules/unified/Forge1192To1201UnifiedShadowPilotTest.kt",
+            "src/test/kotlin/com/modporter/rules/unified/Forge1201To1192UnifiedShadowPilotTest.kt",
         ]
+        loaded_docs = {}
         sha_cache = {}
         for route_id, counts in expected.items():
             rel_path = f"docs/rules/unified/{route_id}.unified-v2.json"
@@ -539,6 +560,7 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
 
             doc = inventory.read_json(raw)
             inventory.validate_unified_v2(doc)
+            loaded_docs[route_id] = doc
             self.assertEqual(doc["routeId"], route_id)
             self.assertEqual(doc["from"], self.catalog.routes[route_id]["from"])
             self.assertEqual(doc["to"], self.catalog.routes[route_id]["to"])
@@ -570,7 +592,20 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
             unified_checked = [c for c in checked if c["surface"] == "contract-to-unified-v2"]
             self.assertEqual(len(unified_checked), counts["contracts"])
 
-        # Wave 2 additions are purely additive and never invalidate production packages or native routes.
+        # Bidirectional symmetry check across forge-1.19.2 <-> forge-1.20.1 reverseRuleId links.
+        fwd_rules = {r["id"]: r for r in loaded_docs["forge-1.19.2-to-forge-1.20.1"]["rules"]}
+        rev_rules = {r["id"]: r for r in loaded_docs["forge-1.20.1-to-forge-1.19.2"]["rules"]}
+        fwd_linked = [r for r in fwd_rules.values() if r.get("reverseRuleId")]
+        self.assertEqual(len(fwd_linked), 15)
+        for r in fwd_linked:
+            partner = rev_rules[r["reverseRuleId"]]
+            self.assertEqual(partner.get("reverseRuleId"), r["id"])
+            if r["kind"] == "TYPE_RENAME":
+                self.assertEqual(partner["source"]["owner"], r["target"]["owner"])
+                self.assertEqual(partner["target"]["owner"], r["source"]["owner"])
+                self.assertEqual(partner.get("contractId"), r.get("contractId"))
+
+        # Wave 2-4 additions are purely additive and never invalidate production packages or native routes.
         self.assertTrue(ci_scope.unchanged_package(wave2_paths))
         plan = check_components.plan(wave2_paths, self.catalog)
         self.assertEqual(plan["routes"], [])
