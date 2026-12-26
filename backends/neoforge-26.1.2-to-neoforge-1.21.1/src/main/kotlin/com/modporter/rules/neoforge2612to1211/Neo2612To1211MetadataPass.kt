@@ -19,7 +19,8 @@ import kotlin.io.path.writeText
  */
 internal class Neo2612To1211MetadataPass(
     from: PlatformCoordinate,
-    to: PlatformCoordinate
+    to: PlatformCoordinate,
+    private val staging: NeoBackportStagingBuffer? = null
 ) : Pass {
     override val name = "Backport NeoForge 26.1.2 mod metadata to 1.21.1"
     override val order = 19
@@ -44,7 +45,8 @@ internal class Neo2612To1211MetadataPass(
         if (!Files.isRegularFile(file, NOFOLLOW_LINKS)) return emptyMap()
         val props = linkedMapOf<String, String>()
         val lineRe = Regex("""^[ \t]*([A-Za-z_][A-Za-z_0-9.-]*)[ \t]*=[ \t]*(.*?)[ \t]*$""")
-        file.readText().lineSequence().forEach { line ->
+        val text = staging?.readText(file) ?: file.readText()
+        text.lineSequence().forEach { line ->
             if (line.trimStart().startsWith('#')) return@forEach
             lineRe.matchEntire(line)?.let { m -> props[m.groupValues[1]] = m.groupValues[2] }
         }
@@ -118,7 +120,11 @@ internal class Neo2612To1211MetadataPass(
         }
         val changed = edits.filter { it.before != it.after }
         if (apply && errors.isEmpty()) {
-            changed.forEach { it.file.writeText(it.after) }
+            if (staging != null) {
+                changed.forEach { staging.stageTextWrite(it.file, it.before, it.after) }
+            } else {
+                changed.forEach { it.file.writeText(it.after) }
+            }
         }
         val notes = buildList {
             if (errors.isEmpty() && edits.singleOrNull()?.file == project.resolve("src/main/resources/META-INF/neoforge.mods.toml")) {

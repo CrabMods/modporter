@@ -1635,4 +1635,214 @@ class Neo2612To1211RulesTest {
         assertTrue(badRes.totalErrors > 0, "Expected refusal when live code references LegacyAttachments")
         assertTrue(java.nio.file.Files.exists(badProj.resolve("src/main/java/com/modporter/generated/ex/v2612/attachment/LegacyAttachments.java")))
     }
+
+    private fun snapshotTree(root: Path): Map<String, ByteArray> {
+        val out = sortedMapOf<String, ByteArray>()
+        java.nio.file.Files.walk(root).use { stream ->
+            stream.filter { java.nio.file.Files.isRegularFile(it) }.sorted().forEach { f ->
+                out[root.relativize(f).toString().replace('\\', '/')] = java.nio.file.Files.readAllBytes(f)
+            }
+        }
+        return out
+    }
+
+    private fun assertTreeUnchanged(expected: Map<String, ByteArray>, root: Path, label: String) {
+        val actual = snapshotTree(root)
+        assertEquals(expected.keys, actual.keys, "$label: file set mutated on refusal (expected=${expected.keys}, actual=${actual.keys})")
+        for ((k, beforeBytes) in expected) {
+            assertTrue(
+                beforeBytes.contentEquals(actual.getValue(k)),
+                "$label: file '$k' was mutated on disk despite pipeline refusal"
+            )
+        }
+    }
+
+    @Test
+    fun `atomic staging leaves zero disk mutations when ApiPass refuses after BuildPass JSpecify and ResourcesPass`() {
+        val inputs = mapOf(
+            "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\nmod_id=atomicmod\n",
+            "build.gradle" to """
+                plugins {
+                    id 'net.neoforged.moddev' version '2.0.146'
+                }
+                java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+                dependencies {
+                }
+            """.trimIndent(),
+            "gradle/wrapper/gradle-wrapper.properties" to
+                "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.2.1-bin.zip\n" +
+                "distributionSha256Sum=72f44c9f8ebcb1af43838f45ee5c4aa9c5444898b3468ab3f4af7b6076c5bc3f\n",
+            "src/main/resources/pack.mcmeta" to """{"pack":{"description":"x","min_format":[84,0],"max_format":[84,0]}}""",
+            "src/main/resources/META-INF/neoforge.mods.toml" to """
+                license = "MIT"
+                [[mods]]
+                modId = "atomicmod"
+                version = "1.0.0"
+                displayName = "Atomic Mod"
+                [[dependencies.atomicmod]]
+                modId = "neoforge"
+                type = "required"
+                versionRange = "[26.1.2,)"
+                ordering = "AFTER"
+                side = "BOTH"
+                [[dependencies.atomicmod]]
+                modId = "minecraft"
+                type = "required"
+                versionRange = "[26.1.2]"
+                ordering = "AFTER"
+                side = "BOTH"
+            """.trimIndent(),
+            "src/main/java/com/ex/GoodId.java" to """
+                package com.ex;
+                import net.minecraft.resources.Identifier;
+                import org.jspecify.annotations.NonNull;
+                public class GoodId {
+                    public @NonNull Identifier make() { return Identifier.fromNamespaceAndPath("atomicmod", "ok"); }
+                }
+            """.trimIndent(),
+            "src/main/java/com/ex/BadTool.java" to """
+                package com.ex;
+                import net.minecraft.world.item.ToolMaterial;
+                public class BadTool {
+                    public ToolMaterial pick() { return ToolMaterial.DIAMOND; }
+                }
+            """.trimIndent()
+        )
+        val project = temp.resolve("atomic-api-${System.nanoTime()}").createDirectories()
+        for ((rel, text) in inputs) {
+            val f = project.resolve(rel)
+            f.parent.createDirectories()
+            f.writeText(text)
+        }
+        val beforeSnap = snapshotTree(project)
+        val passes = Neo2612To1211RulePackProvider().create(context(), PipelineOptions(offline = true))
+        val result = Pipeline(passes, dryRun = false, migrationContext = context()).run(project)
+
+        assertTrue(result.totalErrors > 0, "Expected ApiPass refusal on ToolMaterial")
+        assertTrue(
+            result.passResults.flatMap { it.notes }.any { it.section == "Atomic staging" && "zero files modified on disk" in it.text },
+            "Expected atomic staging abort note"
+        )
+        assertTreeUnchanged(beforeSnap, project, "ApiPass refusal")
+    }
+
+    @Test
+    fun `atomic staging leaves zero disk mutations when ResourcesPass or MetadataPass refuses`() {
+        val baseInputs = mapOf(
+            "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\nmod_id=atomicmod\n",
+            "build.gradle" to """
+                plugins {
+                    id 'net.neoforged.moddev' version '2.0.146'
+                }
+                java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+            """.trimIndent(),
+            "src/main/resources/pack.mcmeta" to """{"pack":{"description":"x","min_format":[84,0],"max_format":[84,0]}}""",
+            "src/main/java/com/ex/GoodId.java" to """
+                package com.ex;
+                import net.minecraft.resources.Identifier;
+                public class GoodId {
+                    public Identifier make() { return Identifier.fromNamespaceAndPath("atomicmod", "ok"); }
+                }
+            """.trimIndent()
+        )
+
+        // Case 1: ResourcesPass refuses an unrestorable item model while pack.mcmeta, BuildPass, ApiPass, and MetadataPass succeed.
+        val resInputs = baseInputs + mapOf(
+            "src/main/resources/META-INF/neoforge.mods.toml" to """
+                license = "MIT"
+                [[mods]]
+                modId = "atomicmod"
+                version = "1.0.0"
+                displayName = "Atomic Mod"
+                [[dependencies.atomicmod]]
+                modId = "neoforge"
+                type = "required"
+                versionRange = "[26.1.2,)"
+                ordering = "AFTER"
+                side = "BOTH"
+                [[dependencies.atomicmod]]
+                modId = "minecraft"
+                type = "required"
+                versionRange = "[26.1.2]"
+                ordering = "AFTER"
+                side = "BOTH"
+            """.trimIndent(),
+            "src/main/resources/assets/atomicmod/items/good.json" to """{"model":{"type":"minecraft:model","model":"atomicmod:item/good"}}""",
+            "src/main/resources/assets/atomicmod/models/item/good.json" to """{"parent":"item/generated"}""",
+            "src/main/resources/assets/atomicmod/items/bad.json" to """{"model":{"type":"minecraft:select","property":"minecraft:component","cases":[],"fallback":{"type":"minecraft:model","model":"atomicmod:item/good"}}}"""
+        )
+        val resProj = temp.resolve("atomic-res-${System.nanoTime()}").createDirectories()
+        for ((rel, text) in resInputs) {
+            val f = resProj.resolve(rel)
+            f.parent.createDirectories()
+            f.writeText(text)
+        }
+        val resBefore = snapshotTree(resProj)
+        val resResult = Pipeline(
+            Neo2612To1211RulePackProvider().create(context(), PipelineOptions(offline = true)),
+            dryRun = false,
+            migrationContext = context()
+        ).run(resProj)
+        assertTrue(resResult.totalErrors > 0, "Expected ResourcesPass refusal")
+        assertTreeUnchanged(resBefore, resProj, "ResourcesPass refusal")
+
+        // Case 2: MetadataPass refuses missing mixin JSON while BuildPass, ApiPass, and ResourcesPass succeed.
+        val metaInputs = baseInputs + mapOf(
+            "src/main/resources/META-INF/neoforge.mods.toml" to """
+                license = "MIT"
+                [[mods]]
+                modId = "atomicmod"
+                version = "1.0.0"
+                displayName = "Atomic Mod"
+                [[mixins]]
+                config = "missing.mixins.json"
+                [[dependencies.atomicmod]]
+                modId = "neoforge"
+                type = "required"
+                versionRange = "[26.1.2,)"
+                ordering = "AFTER"
+                side = "BOTH"
+                [[dependencies.atomicmod]]
+                modId = "minecraft"
+                type = "required"
+                versionRange = "[26.1.2]"
+                ordering = "AFTER"
+                side = "BOTH"
+            """.trimIndent()
+        )
+        val metaProj = temp.resolve("atomic-meta-${System.nanoTime()}").createDirectories()
+        for ((rel, text) in metaInputs) {
+            val f = metaProj.resolve(rel)
+            f.parent.createDirectories()
+            f.writeText(text)
+        }
+        val metaBefore = snapshotTree(metaProj)
+        val metaResult = Pipeline(
+            Neo2612To1211RulePackProvider().create(context(), PipelineOptions(offline = true)),
+            dryRun = false,
+            migrationContext = context()
+        ).run(metaProj)
+        assertTrue(metaResult.totalErrors > 0, "Expected MetadataPass refusal")
+        assertTreeUnchanged(metaBefore, metaProj, "MetadataPass refusal")
+    }
+
+    @Test
+    fun `source classpath preserves inherited JAVA_TOOL_OPTIONS when appending locale flags`() {
+        assertEquals(
+            "-Duser.language=en -Duser.country=US",
+            Neo2612SourceClasspath.mergeJavaToolOptions(null)
+        )
+        assertEquals(
+            "-Duser.language=en -Duser.country=US",
+            Neo2612SourceClasspath.mergeJavaToolOptions("   ")
+        )
+        assertEquals(
+            "-Duser.home=cold-home -Duser.language=en -Duser.country=US",
+            Neo2612SourceClasspath.mergeJavaToolOptions("-Duser.home=cold-home")
+        )
+        assertEquals(
+            "-Duser.home=cold-home -Duser.language=en -Duser.country=US",
+            Neo2612SourceClasspath.mergeJavaToolOptions("-Duser.home=cold-home -Duser.language=en -Duser.country=US")
+        )
+    }
 }

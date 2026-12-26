@@ -17,7 +17,8 @@ import kotlin.io.path.writeText
 /** Downgrades NeoForge 26.1.2 Gradle/ModDevGradle/Java 25 bootstrap pins to NeoForge 1.21.1 (Java 21, Gradle 8.14.4). */
 internal class Neo2612To1211BuildPass(
     private val context: MigrationContext,
-    private val portCatalog: PortCandidateCatalog
+    private val portCatalog: PortCandidateCatalog,
+    private val staging: NeoBackportStagingBuffer? = null
 ) : Pass {
     override val name = "Backport NeoForge build bootstrap to 1.21.1"
     override val order = 1
@@ -179,14 +180,18 @@ internal class Neo2612To1211BuildPass(
                 errors += "JSpecify: ${jspecifyPlan.pendingReason}"
             }
             if (apply && errors.isEmpty() && jspecifyPlan.used) {
-                NeoBackportJSpecify.stage(project)
+                NeoBackportJSpecify.stage(project, staging)
             }
         } catch (err: IllegalArgumentException) {
             errors += err.message ?: "Cannot prove NeoForge source build pins"
         }
 
         if (apply && errors.isEmpty()) {
-            edits.forEach { (file, pair) -> file.writeText(pair.second) }
+            if (staging != null) {
+                edits.forEach { (file, pair) -> staging.stageTextWrite(file, pair.first, pair.second) }
+            } else {
+                edits.forEach { (file, pair) -> file.writeText(pair.second) }
+            }
         }
         return PassResult(
             name,

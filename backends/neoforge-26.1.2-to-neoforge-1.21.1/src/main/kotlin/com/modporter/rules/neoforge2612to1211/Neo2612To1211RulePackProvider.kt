@@ -27,21 +27,24 @@ class Neo2612To1211RulePackProvider : RulePackProvider {
         ) {
             "Rule pack $id applies only to neoforge@26.1.2 -> neoforge@1.21.1 (got ${context.source.platform} -> ${context.target.platform})"
         }
-        val classpath = Neo2612SourceClasspath(context.source, options.offline || !options.resolveDeps)
-        val metadata = Neo2612To1211MetadataPass(context.source.coordinate, context.target.coordinate)
+        val staging = NeoBackportStagingBuffer()
+        val classpath = Neo2612SourceClasspath(context.source, options.offline || !options.resolveDeps, staging)
+        val metadata = Neo2612To1211MetadataPass(context.source.coordinate, context.target.coordinate, staging)
         val apiPass = Neo2612To1211ApiPass(
             context = context,
             symbols = classpath,
             targetMembersResource = "/rules/neoforge2612to1211/target-members-1.21.1.tsv.gz",
-            reverseTableResource = "/rules/neoforge2612to1211/api-types.json"
+            reverseTableResource = "/rules/neoforge2612to1211/api-types.json",
+            staging = staging
         )
         return listOf(
             Neo2612SyntaxGate(),
             classpath,
-            Neo2612To1211BuildPass(context, options.portCandidates),
+            Neo2612To1211BuildPass(context, options.portCandidates, staging),
             apiPass,
             metadata,
-            Neo2612To1211ResourcesPass(context)
+            Neo2612To1211ResourcesPass(context, staging),
+            NeoBackportCommitGatePass(staging)
         )
     }
 }

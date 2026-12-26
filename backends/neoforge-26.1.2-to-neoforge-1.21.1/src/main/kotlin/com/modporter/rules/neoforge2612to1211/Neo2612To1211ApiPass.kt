@@ -55,7 +55,8 @@ internal class Neo2612To1211ApiPass(
     private val context: MigrationContext,
     private val symbols: Neo2612SourceClasspath,
     private val targetMembersResource: String,
-    private val reverseTableResource: String
+    private val reverseTableResource: String,
+    private val staging: NeoBackportStagingBuffer? = null
 ) : Pass {
     override val name = "Backport NeoForge 26.1.2 Java APIs to 1.21.1"
     override val order = 5
@@ -490,8 +491,13 @@ internal class Neo2612To1211ApiPass(
             )
         }
         if (apply && errors.isEmpty()) {
-            edits.forEach { it.file.writeText(it.after) }
-            removableShims.forEach { Files.deleteIfExists(it.file) }
+            if (staging != null) {
+                edits.forEach { staging.stageTextWrite(it.file, it.before, it.after) }
+                removableShims.forEach { staging.stageDelete(it.file) }
+            } else {
+                edits.forEach { it.file.writeText(it.after) }
+                removableShims.forEach { Files.deleteIfExists(it.file) }
+            }
         }
         return PassResult(
             name,

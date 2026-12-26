@@ -25,7 +25,8 @@ import kotlin.io.path.writeText
  * to NeoForge 1.21.1. Does NOT re-pluralize data folders (1.21.1 retains singular folders).
  */
 internal class Neo2612To1211ResourcesPass(
-    private val context: MigrationContext
+    private val context: MigrationContext,
+    private val staging: NeoBackportStagingBuffer? = null
 ) : Pass {
     override val name = "Backport NeoForge 26.1.2 pack metadata and recipe carriers to 1.21.1"
     override val order = 15
@@ -37,9 +38,13 @@ internal class Neo2612To1211ResourcesPass(
     override fun analyze(projectDir: Path): PassResult = process(projectDir, apply = false)
     override fun apply(projectDir: Path): PassResult = process(projectDir, apply = true)
 
+    private data class PlannedTextWrite(val file: Path, val before: String, val after: String, val isNewFile: Boolean = false)
+
     private fun process(project: Path, apply: Boolean): PassResult {
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
+        val plannedWrites = mutableListOf<PlannedTextWrite>()
+        val plannedItemDeletes = mutableListOf<Path>()
 
         val packFile = project.resolve("src/main/resources/pack.mcmeta")
         if (Files.exists(packFile, NOFOLLOW_LINKS)) {
@@ -50,7 +55,7 @@ internal class Neo2612To1211ResourcesPass(
                 try {
                     val after = convertPackMcmeta(before)
                     if (before != after) {
-                        if (apply) packFile.writeText(after)
+                        plannedWrites += PlannedTextWrite(packFile, before, after)
                         changes += Change(
                             packFile, 1,
                             "Update pack.mcmeta format from 26.1.2 (84.0/101.1) to 1.21.1 (34/48)",
@@ -72,12 +77,7 @@ internal class Neo2612To1211ResourcesPass(
                     errors += recipePlan.errors()
                 } else {
                     for (edit in recipePlan.edits()) {
-                        if (apply) {
-                            require(!Files.isSymbolicLink(edit.file()) && edit.file().readText() == edit.before()) {
-                                "Recipe changed after planning: ${edit.file()}"
-                            }
-                            edit.file().writeText(edit.after())
-                        }
+                        plannedWrites += PlannedTextWrite(edit.file(), edit.before(), edit.after())
                         changes += Change(
                             edit.file(), 1,
                             "Use the native 1.21.1 recipe carrier with proven item identities",
@@ -92,20 +92,7 @@ internal class Neo2612To1211ResourcesPass(
 
         val itemModelPlan = NeoBackportItemModelResources.plan(project)
         for (edit in itemModelPlan.modelEdits) {
-            if (apply) {
-                if (edit.before.isEmpty()) {
-                    require(!Files.exists(edit.file, NOFOLLOW_LINKS)) {
-                        "Item model unexpectedly created before apply: ${edit.file}"
-                    }
-                    edit.file.parent?.let { Files.createDirectories(it) }
-                    edit.file.writeText(edit.after)
-                } else {
-                    require(!Files.isSymbolicLink(edit.file) && edit.file.readText() == edit.before) {
-                        "Item model changed after planning: ${edit.file}"
-                    }
-                    edit.file.writeText(edit.after)
-                }
-            }
+            plannedWrites += PlannedTextWrite(edit.file, edit.before, edit.after, isNewFile = edit.before.isEmpty())
             changes += Change(
                 edit.file, 1,
                 "Restore 1.21.1 item model definition from 26.1.2 items envelope",
@@ -114,17 +101,7 @@ internal class Neo2612To1211ResourcesPass(
         }
         for (itemJson in itemModelPlan.restorableItemJsons) {
             val before = itemJson.readText()
-            if (apply) {
-                require(!Files.isSymbolicLink(itemJson)) { "Linked item definition: $itemJson" }
-                Files.deleteIfExists(itemJson)
-                val parent = itemJson.parent
-                if (parent != null && Files.isDirectory(parent, NOFOLLOW_LINKS)) {
-                    val empty = Files.list(parent).use { it.findAny().isEmpty }
-                    if (empty && parent.fileName.toString() == "items") {
-                        Files.deleteIfExists(parent)
-                    }
-                }
-            }
+            plannedItemDeletes.add(itemJson)
             changes += Change(
                 itemJson, 1,
                 "Remove restored forward-generated 26.1.2 item definition carrier",
@@ -133,6 +110,43 @@ internal class Neo2612To1211ResourcesPass(
         }
         for (unrestorable in itemModelPlan.unrestorableItemJsons) {
             errors += "${project.relativize(unrestorable)}: Unsupported 26.1.2 item model definition with no verified 1.21.1 backport rule"
+        }
+
+        if (apply && errors.isEmpty()) {
+            if (staging != null) {
+                for (w in plannedWrites) {
+                    staging.stageTextWrite(w.file, w.before, w.after, isNewFile = w.isNewFile)
+                }
+                for (itemJson in plannedItemDeletes) {
+                    staging.stageDelete(itemJson, pruneEmptyParentNamed = "items")
+                }
+            } else {
+                for (w in plannedWrites) {
+                    if (w.isNewFile) {
+                        require(!Files.exists(w.file, NOFOLLOW_LINKS)) {
+                            "Item model unexpectedly created before apply: ${w.file}"
+                        }
+                        w.file.parent?.let { Files.createDirectories(it) }
+                        w.file.writeText(w.after)
+                    } else {
+                        require(!Files.isSymbolicLink(w.file) && w.file.readText() == w.before) {
+                            "Resource changed after planning: ${w.file}"
+                        }
+                        w.file.writeText(w.after)
+                    }
+                }
+                for (itemJson in plannedItemDeletes) {
+                    require(!Files.isSymbolicLink(itemJson)) { "Linked item definition: $itemJson" }
+                    Files.deleteIfExists(itemJson)
+                    val parent = itemJson.parent
+                    if (parent != null && Files.isDirectory(parent, NOFOLLOW_LINKS)) {
+                        val empty = Files.list(parent).use { it.findAny().isEmpty }
+                        if (empty && parent.fileName.toString() == "items") {
+                            Files.deleteIfExists(parent)
+                        }
+                    }
+                }
+            }
         }
 
         return PassResult(name, changes, errors)
@@ -156,8 +170,9 @@ internal class Neo2612To1211ResourcesPass(
                 !Files.isSymbolicLink(it) && Files.isRegularFile(it, NOFOLLOW_LINKS) && it.fileName.toString().endsWith(".java")
             }.sorted().toList()
             for (f in files) {
+                if (staging?.isDeleted(f) == true) continue
                 if (Files.size(f) > 1_048_576L) continue
-                val parsed = parser.parse(f.readText())
+                val parsed = parser.parse(staging?.readText(f) ?: f.readText())
                 if (parsed.isSuccessful) parsed.result.ifPresent { units += it }
             }
         }

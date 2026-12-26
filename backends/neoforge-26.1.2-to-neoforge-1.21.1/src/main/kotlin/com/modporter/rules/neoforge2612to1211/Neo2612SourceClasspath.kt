@@ -30,13 +30,18 @@ import kotlin.io.path.*
  * Resolves the real NeoForge 26.1.2 compile classpath on JDK 25 before build files are downgraded.
  * Uses the shared `:engine` init script `/platforms/neoforge/source-classpath.init.gradle`.
  */
-class Neo2612SourceClasspath(
+class Neo2612SourceClasspath internal constructor(
     private val profile: PlatformProfile,
-    private val offline: Boolean
+    private val offline: Boolean,
+    private val staging: NeoBackportStagingBuffer? = null
 ) : ProjectScopedPass {
+    constructor(profile: PlatformProfile, offline: Boolean) : this(profile, offline, null)
+
     override val name = "${profile.platform} source classpath"
     override val order = -2
     override val migratesBuildRoot = true
+
+    private var activeScratch: Path? = null
 
     var solver: CombinedTypeSolver? = null
         private set
@@ -68,6 +73,12 @@ class Neo2612SourceClasspath(
         artifacts = emptyList()
         modules = emptyList()
         resolved = false
+        activeScratch?.let { dir ->
+            runCatching {
+                Files.walk(dir).use { s -> s.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists) }
+            }
+        }
+        activeScratch = null
     }
 
     fun parserConfiguration(): ParserConfiguration {
@@ -107,6 +118,8 @@ class Neo2612SourceClasspath(
             val javaHome = findJava(profile.javaRelease)
             val stage = projectDir.resolve(".modporter/source-sdk")
             val scratch = Files.createTempDirectory("modporter-2612-cp-")
+            activeScratch = scratch
+            var keepScratchForPass = false
             try {
                 val init = scratch.resolve("resolve.init.gradle")
                 val initStream = javaClass.getResourceAsStream("/platforms/neoforge/source-classpath.init.gradle")
@@ -143,9 +156,15 @@ class Neo2612SourceClasspath(
                     "Resolved NeoForge $version does not match ${profile.platform}"
                 }
                 loaderVersion = version
-                Files.createDirectories(stage)
-                for (f in listOf(init, manifest, log)) {
-                    Files.copy(f, stage.resolve(f.fileName), REPLACE_EXISTING)
+                if (staging != null) {
+                    for (f in listOf(init, manifest, log)) {
+                        staging.stageBinaryWrite(stage.resolve(f.fileName), f.readBytes(), allowOverwrite = true)
+                    }
+                } else {
+                    Files.createDirectories(stage)
+                    for (f in listOf(init, manifest, log)) {
+                        Files.copy(f, stage.resolve(f.fileName), REPLACE_EXISTING)
+                    }
                 }
                 val types = CombinedTypeSolver()
                 val cfg = ParserConfiguration()
@@ -165,10 +184,18 @@ class Neo2612SourceClasspath(
                         projectDir.relativize(original).any { it.toString() == "build" }
                     ) {
                         val h = sha256(original)
-                        val copy = stage.resolve("artifacts/$h.jar")
-                        copy.parent.createDirectories()
-                        if (!copy.exists()) Files.copy(original, copy)
-                        copy
+                        if (staging != null) {
+                            val scratchCopy = scratch.resolve("artifacts/$h.jar")
+                            scratchCopy.parent.createDirectories()
+                            if (!scratchCopy.exists()) Files.copy(original, scratchCopy)
+                            keepScratchForPass = true
+                            scratchCopy
+                        } else {
+                            val copy = stage.resolve("artifacts/$h.jar")
+                            copy.parent.createDirectories()
+                            if (!copy.exists()) Files.copy(original, copy)
+                            copy
+                        }
                     } else original
                     types.add(JarTypeSolver(owned))
                     jars.add(owned)
@@ -194,8 +221,11 @@ class Neo2612SourceClasspath(
                     notes = listOf(ReportNote("Source classpath", "Resolved NeoForge $version with ${jars.size} JARs and ${roots.size} source roots."))
                 )
             } finally {
-                runCatching {
-                    Files.walk(scratch).use { s -> s.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists) }
+                if (!keepScratchForPass) {
+                    runCatching {
+                        Files.walk(scratch).use { s -> s.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists) }
+                    }
+                    if (activeScratch == scratch) activeScratch = null
                 }
             }
         } catch (ex: Exception) {
@@ -209,8 +239,8 @@ class Neo2612SourceClasspath(
     private fun buildGradleProcess(projectDir: Path, args: List<String>, javaHome: Path): ProcessBuilder {
         val wrapperJar = projectDir.resolve("gradle/wrapper/gradle-wrapper.jar")
         val javaExe = javaHome.resolve("bin").resolve(if (isWindows()) "java.exe" else "java")
-        val cmd = listOf(
-            javaExe.toString(),
+        val nativeAccess = if (profile.javaRelease >= 25) listOf("--enable-native-access=ALL-UNNAMED") else emptyList()
+        val cmd = listOf(javaExe.toString()) + nativeAccess + listOf(
             "-Xmx2g",
             "-cp", wrapperJar.toString(),
             "org.gradle.wrapper.GradleWrapperMain"
@@ -218,11 +248,19 @@ class Neo2612SourceClasspath(
         val pb = ProcessBuilder(cmd).directory(projectDir.toFile())
         pb.environment()["JAVA_HOME"] = javaHome.toString()
         pb.environment()["PATH"] = "${javaHome.resolve("bin")}${File.pathSeparator}${pb.environment()["PATH"].orEmpty()}"
-        pb.environment()["JAVA_TOOL_OPTIONS"] = "-Duser.language=en -Duser.country=US"
+        pb.environment()["JAVA_TOOL_OPTIONS"] = mergeJavaToolOptions(pb.environment()["JAVA_TOOL_OPTIONS"])
         return pb
     }
 
     companion object {
+        internal const val LOCALE_JAVA_TOOL_OPTIONS = "-Duser.language=en -Duser.country=US"
+
+        internal fun mergeJavaToolOptions(existing: String?, localeOpts: String = LOCALE_JAVA_TOOL_OPTIONS): String {
+            val base = existing.orEmpty().trim()
+            if (base.isEmpty()) return localeOpts
+            val additions = localeOpts.split(Regex("\\s+")).filter { it.isNotEmpty() && it !in base }
+            return if (additions.isEmpty()) base else "$base ${additions.joinToString(" ")}"
+        }
         private fun isWindows(): Boolean = System.getProperty("os.name").lowercase().contains("win")
 
         fun findJava(major: Int): Path {
