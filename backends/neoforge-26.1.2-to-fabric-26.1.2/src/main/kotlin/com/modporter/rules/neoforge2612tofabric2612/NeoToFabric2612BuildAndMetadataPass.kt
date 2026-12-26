@@ -13,11 +13,11 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.nio.charset.StandardCharsets.ISO_8859_1
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Migrates NeoForge 26.1.2 build scripts, wrapper, properties, `META-INF/neoforge.mods.toml`,
@@ -53,15 +53,21 @@ internal class NeoToFabric2612BuildAndMetadataPass(
             context.target.platform == "fabric@26.1.2" &&
             isApplicable(projectDir)
 
-    override fun analyze(projectDir: Path): PassResult = execute(projectDir, write = false)
-    override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
+    override fun analyze(projectDir: Path): PassResult = execute(projectDir)
+    override fun apply(projectDir: Path): PassResult = execute(projectDir)
 
-    private fun execute(projectDir: Path, write: Boolean): PassResult {
+    private fun execute(projectDir: Path): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val info = NeoToFabric2612ProjectLayout.inspect(root)
         val state = sdk.state(root)
         val changes = mutableListOf<Change>()
         val exec = RuleExecution()
+
+        fun finish(): PassResult {
+            val result = exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+            state.recordBlocking(result)
+            return result
+        }
 
         // Fail-closed metadata gate BEFORE mutating build.gradle or any file
         val modsToml = info.modsTomlFile
@@ -76,7 +82,7 @@ internal class NeoToFabric2612BuildAndMetadataPass(
                 info.modsTomlParseError
                     ?: "Missing or malformed META-INF/neoforge.mods.toml; refusing build/metadata migration without mutating build files.",
             )
-            return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+            return finish()
         }
 
         if (meta.modsBlockCount > 1) {
@@ -84,7 +90,7 @@ internal class NeoToFabric2612BuildAndMetadataPass(
                 RefusalCategory.AMBIGUOUS_TARGET,
                 "META-INF/neoforge.mods.toml declares ${meta.modsBlockCount} [[mods]] entries; Fabric supports one mod per fabric.mod.json.",
             )
-            return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+            return finish()
         }
 
         val modId = meta.modId.trim()
@@ -127,7 +133,7 @@ internal class NeoToFabric2612BuildAndMetadataPass(
             metadataRefused = true
         }
         if (metadataRefused) {
-            return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+            return finish()
         }
 
         // 1. AccessTransformer(s) -> <modId>.accesswidener (before build.gradle and fabric.mod.json)
@@ -137,11 +143,11 @@ internal class NeoToFabric2612BuildAndMetadataPass(
                 RefusalCategory.AMBIGUOUS_TARGET,
                 "Multiple NeoForge access transformer files found (${info.accessTransformerFiles.map { it.fileName }}); refusing ambiguous merge.",
             )
-            return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+            return finish()
         }
         val atFile = info.accessTransformerFiles.singleOrNull()
         if (atFile != null && atFile.isRegularFile()) {
-            convertedAwName = migrateAccessTransformer(atFile, info.primaryResourceRoot, modId, write, changes, exec)
+            convertedAwName = migrateAccessTransformer(atFile, info.primaryResourceRoot, modId, state, changes, exec)
             state.convertedAccessWidenerFileName = convertedAwName
         }
 
@@ -172,7 +178,7 @@ internal class NeoToFabric2612BuildAndMetadataPass(
                         NeoToFabric2612RuleIds.BUILD_GRADLE_WRAPPER,
                     )
                 )
-                if (write) wrapperProps.writeText(updated)
+                state.stageWrite(wrapperProps, updated)
             }
         }
 
@@ -195,7 +201,7 @@ internal class NeoToFabric2612BuildAndMetadataPass(
                         NeoToFabric2612RuleIds.BUILD_SETTINGS_GRADLE,
                     )
                 )
-                if (write) settingsFile.writeText(updated)
+                state.stageWrite(settingsFile, updated)
             }
         }
 
@@ -291,13 +297,11 @@ internal class NeoToFabric2612BuildAndMetadataPass(
                     changed = true
                 }
             }
-            if (changed && write) propsFile.writeText(outLines.joinToString(nl).trimEnd() + nl)
+            if (changed) state.stageWrite(propsFile, outLines.joinToString(nl).trimEnd() + nl)
         }
 
         // 5. build.gradle / build.gradle.kts (and applied *.gradle helpers) -> Fabric Loom 1.17.21 + Fabric 26.1.2
-        val anyJavaUsesJei = info.allJavaFiles.any { jf ->
-            jf !in state.removedDatagenFiles && runCatching { jf.readText().contains("mezz.jei.") }.getOrDefault(false)
-        }
+        val anySourceOrResourceUsesJei = hasJeiReferences(info, state)
         val tomlDeclaresJei = meta.dependencies.any { it.modId.equals("jei", ignoreCase = true) }
 
         val buildFile = info.buildFile
@@ -308,12 +312,12 @@ internal class NeoToFabric2612BuildAndMetadataPass(
                 orig = orig,
                 isKts = info.isKotlinDsl,
                 convertedAwName = convertedAwName,
-                allowStripUnusedOptionalJei = !anyJavaUsesJei && !tomlDeclaresJei,
+                allowStripUnusedOptionalJei = !anySourceOrResourceUsesJei && !tomlDeclaresJei,
                 isPrimaryBuildScript = true,
                 changes = changes,
                 exec = exec,
             )
-            if (updated != orig && write) buildFile.writeText(updated)
+            if (updated != orig) state.stageWrite(buildFile, updated)
         }
         for (appliedFile in info.appliedGradleFiles) {
             if (!appliedFile.isRegularFile()) continue
@@ -323,16 +327,16 @@ internal class NeoToFabric2612BuildAndMetadataPass(
                 orig = orig,
                 isKts = appliedFile.fileName.toString().endsWith(".kts"),
                 convertedAwName = null,
-                allowStripUnusedOptionalJei = !anyJavaUsesJei && !tomlDeclaresJei,
+                allowStripUnusedOptionalJei = !anySourceOrResourceUsesJei && !tomlDeclaresJei,
                 isPrimaryBuildScript = false,
                 changes = changes,
                 exec = exec,
             )
-            if (updated != orig && write) appliedFile.writeText(updated)
+            if (updated != orig) state.stageWrite(appliedFile, updated)
         }
 
         // 6. META-INF/neoforge.mods.toml -> fabric.mod.json
-        migrateModsTomlToFabricModJson(modsToml, meta, info, state, convertedAwName, write, changes, exec)
+        migrateModsTomlToFabricModJson(modsToml, meta, info, state, convertedAwName, changes, exec)
 
         // 7. *.mixins.json -> compatibilityLevel JAVA_25
         for (decl in info.mixinDeclarations) {
@@ -362,18 +366,52 @@ internal class NeoToFabric2612BuildAndMetadataPass(
                         NeoToFabric2612RuleIds.METADATA_MIXIN_CONFIG,
                     )
                 )
-                if (write) cfgPath.writeText(rendered)
+                state.stageWrite(cfgPath, rendered)
             }
         }
 
-        return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        return finish()
+    }
+
+    private fun hasJeiReferences(
+        info: NeoToFabric2612ProjectLayout.ProjectInfo,
+        state: NeoToFabric2612SdkContext.ProjectState,
+    ): Boolean {
+        fun containsJei(text: String): Boolean =
+            text.contains("mezz.jei.") || text.contains("mezz/jei/")
+
+        val removedNorms = state.removedDatagenFiles.map { it.toAbsolutePath().normalize() }.toSet()
+        for (jf in info.allJavaFiles) {
+            val norm = jf.toAbsolutePath().normalize()
+            if (norm in removedNorms || norm in state.stagedDeletes) continue
+            val txt = state.readEffectiveText(norm) ?: continue
+            if (containsJei(txt)) return true
+        }
+        for (resRoot in info.resourceRoots) {
+            if (!Files.isDirectory(resRoot)) continue
+            val found = Files.walk(resRoot).use { stream ->
+                stream.filter { it.isRegularFile() }
+                    .anyMatch { rf ->
+                        val norm = rf.toAbsolutePath().normalize()
+                        if (norm in state.stagedDeletes) return@anyMatch false
+                        val size = runCatching { Files.size(norm) }.getOrDefault(Long.MAX_VALUE)
+                        if (size > 2L * 1024L * 1024L) return@anyMatch false
+                        val txt = state.stagedWrites[norm]
+                            ?: runCatching { Files.readAllBytes(norm).toString(ISO_8859_1) }.getOrNull()
+                            ?: return@anyMatch false
+                        containsJei(txt)
+                    }
+            }
+            if (found) return true
+        }
+        return false
     }
 
     private fun migrateAccessTransformer(
         atFile: Path,
         primaryResRoot: Path,
         modId: String,
-        write: Boolean,
+        state: NeoToFabric2612SdkContext.ProjectState,
         changes: MutableList<Change>,
         exec: RuleExecution,
     ): String? {
@@ -499,11 +537,8 @@ internal class NeoToFabric2612BuildAndMetadataPass(
                 NeoToFabric2612RuleIds.ACCESS_TRANSFORMER,
             )
         )
-        if (write) {
-            Files.createDirectories(awPath.parent)
-            awPath.writeText(content)
-            Files.deleteIfExists(atFile)
-        }
+        state.stageWrite(awPath, content)
+        state.stageDelete(atFile)
         return awName
     }
 
@@ -786,7 +821,6 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
         info: NeoToFabric2612ProjectLayout.ProjectInfo,
         state: NeoToFabric2612SdkContext.ProjectState,
         convertedAwName: String?,
-        write: Boolean,
         changes: MutableList<Change>,
         exec: RuleExecution,
     ) {
@@ -868,11 +902,8 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
                 NeoToFabric2612RuleIds.METADATA_FABRIC_MOD_JSON,
             )
         )
-        if (write) {
-            Files.createDirectories(fmjPath.parent)
-            fmjPath.writeText(rendered)
-            Files.deleteIfExists(modsToml)
-        }
+        state.stageWrite(fmjPath, rendered)
+        state.stageDelete(modsToml)
     }
 
     private fun isUnportedNeoForgeModDepLine(trimmed: String): Boolean {

@@ -18,6 +18,7 @@ import com.github.javaparser.ast.expr.ConditionalExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.InstanceOfExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.LiteralExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
@@ -29,11 +30,13 @@ import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.TypeExpr
+import com.github.javaparser.ast.expr.TypePatternExpr
 import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ForEachStmt
 import com.github.javaparser.ast.stmt.ForStmt
+import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.stmt.LocalClassDeclarationStmt
 import com.github.javaparser.ast.stmt.SwitchEntry
 import com.github.javaparser.ast.stmt.TryStmt
@@ -437,6 +440,16 @@ internal class NeoToFabric2612AstResolver(
                         if (init is VariableDeclarationExpr) {
                             val v = init.variables.firstOrNull { it.nameAsString == varName }
                             if (v != null) return resolveVarDeclType(v)
+                        }
+                    }
+                }
+                is IfStmt -> {
+                    if (isAncestor(cur.thenStmt, anchor)) {
+                        for (ioe in cur.condition.findAll(InstanceOfExpr::class.java)) {
+                            val pat = ioe.pattern.orElse(null) as? TypePatternExpr ?: continue
+                            if (pat.nameAsString == varName) {
+                                return resolveTypeFqn(pat.type) ?: "<var>:$varName"
+                            }
                         }
                     }
                 }

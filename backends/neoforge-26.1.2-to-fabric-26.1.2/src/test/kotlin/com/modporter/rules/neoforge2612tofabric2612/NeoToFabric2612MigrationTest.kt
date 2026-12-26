@@ -626,12 +626,14 @@ class NeoToFabric2612MigrationTest {
         val r1 = NeoToFabric2612ApiPass(sdk).analyze(proj)
         val r2 = NeoToFabric2612EntrypointAndBridgePass(sdk).analyze(proj)
         val r3 = NeoToFabric2612BuildAndMetadataPass(sdk).analyze(proj)
-        assertTrue(listOf(r1, r2, r3).flatMap { it.refusals }.isEmpty())
+        val r4 = NeoToFabric2612ValidationPass(sdk).analyze(proj)
+        assertTrue(listOf(r1, r2, r3, r4).flatMap { it.refusals }.isEmpty())
         assertTrue(r1.changes.isNotEmpty() && r2.changes.isNotEmpty() && r3.changes.isNotEmpty())
         assertEquals(origJava, proj.resolve("src/main/java/com/synth/ro/RoMod.java").readText())
         assertEquals(origBuild, proj.resolve("build.gradle").readText())
         assertTrue(proj.resolve("src/main/resources/META-INF/neoforge.mods.toml").exists())
         assertFalse(proj.resolve("src/main/resources/fabric.mod.json").exists())
+        assertFalse(proj.resolve("src/main/java/com/synth/ro/modporter_fabric/ModporterFabricBootstrap.java").exists())
     }
 
     @Test
@@ -1051,11 +1053,420 @@ class NeoToFabric2612MigrationTest {
                     @Mixin(targets = "net.minecraft.nonexistent.GhostTarget")
                     public abstract class GhostMixin {}
                 """.trimIndent(),
+                "com/synth/sdkchk/PatchedSignatureMixin.java" to """
+                    package com.synth.sdkchk;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.ModifyArg;
+                    @Mixin(targets = "net.minecraft.world.entity.Entity")
+                    public abstract class PatchedSignatureMixin {
+                        @Inject(method = "markerMethod(Ljava/lang/String;)Z", at = @At("HEAD"))
+                        private void validMethodCheck() {}
+                        @Inject(method = "neoPatchedOnly(I)V", at = @At("HEAD"))
+                        private void badMethodCheck() {}
+                        @ModifyArg(method = "markerMethod(Ljava/lang/String;)Z", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/Entity;addCloudsPass(Lnet/minecraft/world/entity/Entity;)V"))
+                        private int badAtTarget(int x) { return x; }
+                    }
+                """.trimIndent(),
             ),
         )
         val sdkCheckRefusals = runPipeline(sdkCheckProj, write = true, sdkPair = sdkPair).flatMap { it.refusals }
         assertTrue(sdkCheckRefusals.any { it.reason.startsWith("[MISSING_TARGET_SDK]") && it.reason.contains("GhostBlock") }, "$sdkCheckRefusals")
         assertTrue(sdkCheckRefusals.any { it.reason.startsWith("[MISSING_TARGET_SDK]") && it.reason.contains("GhostTarget") }, "$sdkCheckRefusals")
+        assertTrue(sdkCheckRefusals.any { it.reason.startsWith("[MISSING_TARGET_SDK]") && it.reason.contains("neoPatchedOnly(I)V") }, "$sdkCheckRefusals")
+        assertTrue(sdkCheckRefusals.any { it.reason.startsWith("[MISSING_TARGET_SDK]") && it.reason.contains("addCloudsPass") }, "$sdkCheckRefusals")
+        assertFalse(sdkCheckRefusals.any { it.reason.contains("markerMethod(Ljava/lang/String;)Z") }, "Valid SDK method must NOT be refused: $sdkCheckRefusals")
+    }
+
+    @Test
+    fun `rolls back all staged writes and deletes atomically when ValidationPass refuses FQN NeoForge annotation or API`() {
+        val proj = tempDir.resolve("atomic-rollback-fqn-ann")
+        writeNeoForge2612Project(
+            root = proj,
+            modId = "atomic_neo",
+            biomeModifiers = mapOf(
+                "add_birds.json" to """{"type": "neoforge:add_spawns", "biomes": "#minecraft:is_forest", "spawners": {"type": "atomic_neo:bird", "weight": 8, "minCount": 2, "maxCount": 4}}"""
+            ),
+            javaFiles = mapOf(
+                "com/synth/atomic/AtomicMod.java" to """
+                    package com.synth.atomic;
+                    import net.neoforged.fml.ModList;
+                    import net.neoforged.fml.common.Mod;
+                    @Mod("atomic_neo")
+                    public class AtomicMod {
+                        public AtomicMod() { ModList.get().isLoaded("atomic_neo"); }
+                    }
+                """.trimIndent(),
+                "com/synth/atomic/FqnAnnotated.java" to """
+                    package com.synth.atomic;
+                    public class FqnAnnotated {
+                        @net.neoforged.bus.api.SubscribeEvent
+                        public static void strayHandler(Object ignored) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val origModJava = proj.resolve("src/main/java/com/synth/atomic/AtomicMod.java").readText()
+        val origFqnJava = proj.resolve("src/main/java/com/synth/atomic/FqnAnnotated.java").readText()
+        val origBuild = proj.resolve("build.gradle").readText()
+        val origSettings = proj.resolve("settings.gradle").readText()
+        val origProps = proj.resolve("gradle.properties").readText()
+        val origWrapper = proj.resolve("gradle/wrapper/gradle-wrapper.properties").readText()
+        val origToml = proj.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText()
+        val bmPath = proj.resolve("src/main/resources/data/atomic_neo/neoforge/biome_modifier/add_birds.json")
+
+        val results = runPipeline(proj, write = true)
+        val refusals = results.flatMap { it.refusals }
+        assertTrue(
+            refusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("@net.neoforged.bus.api.SubscribeEvent") },
+            "Expected FQN annotation refusal, got: $refusals",
+        )
+        // Strict cross-pass atomicity: ZERO disk mutations or deletes on refusal!
+        assertEquals(origModJava, proj.resolve("src/main/java/com/synth/atomic/AtomicMod.java").readText())
+        assertEquals(origFqnJava, proj.resolve("src/main/java/com/synth/atomic/FqnAnnotated.java").readText())
+        assertEquals(origBuild, proj.resolve("build.gradle").readText())
+        assertEquals(origSettings, proj.resolve("settings.gradle").readText())
+        assertEquals(origProps, proj.resolve("gradle.properties").readText())
+        assertEquals(origWrapper, proj.resolve("gradle/wrapper/gradle-wrapper.properties").readText())
+        assertEquals(origToml, proj.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText())
+        assertTrue(bmPath.exists(), "Biome modifier must NOT be deleted when a later pass refuses")
+        assertFalse(proj.resolve("src/main/resources/fabric.mod.json").exists())
+        assertFalse(proj.resolve("src/main/java/com/synth/atomic/modporter_fabric/ModporterFabricBootstrap.java").exists())
+    }
+
+    @Test
+    fun `hardened BUILD_DATAGEN_CLEANUP never deletes non-subscriber imports, mixed record or enum files, FieldAccessExpr callers, or mixin-listed classes`() {
+        // 1. Class importing GatherDataEvent with NO @SubscribeEvent method must NOT be deleted
+        val bareImportProj = tempDir.resolve("dg-bare-import")
+        writeNeoForge2612Project(
+            root = bareImportProj,
+            modId = "dgbare",
+            javaFiles = mapOf(
+                "com/synth/dg/BareMod.java" to """
+                    package com.synth.dg;
+                    import net.neoforged.fml.common.Mod;
+                    @Mod("dgbare")
+                    public class BareMod {}
+                """.trimIndent(),
+                "com/synth/dg/HelperImportingGatherData.java" to """
+                    package com.synth.dg;
+                    import net.neoforged.neoforge.data.event.GatherDataEvent;
+                    public class HelperImportingGatherData {
+                        public static String tag() { return GatherDataEvent.class.getName(); }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val bareRefusals = runPipeline(bareImportProj, write = true).flatMap { it.refusals }
+        assertTrue(bareRefusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("GatherDataEvent") }, "$bareRefusals")
+        assertTrue(bareImportProj.resolve("src/main/java/com/synth/dg/HelperImportingGatherData.java").exists())
+        assertFalse(bareImportProj.resolve("src/main/resources/fabric.mod.json").exists())
+
+        // 2. File with a DataProvider class PLUS a top-level record or enum must NOT be deleted
+        val mixedDeclProj = tempDir.resolve("dg-mixed-top-types")
+        writeNeoForge2612Project(
+            root = mixedDeclProj,
+            modId = "dgmix",
+            javaFiles = mapOf(
+                "com/synth/dg/MixMod.java" to """
+                    package com.synth.dg;
+                    import net.neoforged.fml.common.Mod;
+                    @Mod("dgmix")
+                    public class MixMod {}
+                """.trimIndent(),
+                "com/synth/dg/ProviderWithRecord.java" to """
+                    package com.synth.dg;
+                    import net.minecraft.data.PackOutput;
+                    import net.neoforged.neoforge.common.data.LanguageProvider;
+                    public class ProviderWithRecord extends LanguageProvider {
+                        public ProviderWithRecord(PackOutput out) { super(out, "dgmix", "en_us"); }
+                        @Override protected void addTranslations() {}
+                    }
+                    record SharedRecord(int count) {}
+                """.trimIndent(),
+                "com/synth/dg/ProviderWithEnum.java" to """
+                    package com.synth.dg;
+                    import net.minecraft.data.PackOutput;
+                    import net.neoforged.neoforge.common.data.LanguageProvider;
+                    public class ProviderWithEnum extends LanguageProvider {
+                        public ProviderWithEnum(PackOutput out) { super(out, "dgmix", "en_us"); }
+                        @Override protected void addTranslations() {}
+                    }
+                    enum SharedMode { ON, OFF }
+                """.trimIndent(),
+            ),
+        )
+        val mixedDeclRefusals = runPipeline(mixedDeclProj, write = true).flatMap { it.refusals }
+        assertTrue(mixedDeclRefusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("LanguageProvider") }, "$mixedDeclRefusals")
+        assertTrue(mixedDeclProj.resolve("src/main/java/com/synth/dg/ProviderWithRecord.java").exists())
+        assertTrue(mixedDeclProj.resolve("src/main/java/com/synth/dg/ProviderWithEnum.java").exists())
+
+        // 3. Datagen class referenced via qualified FieldAccessExpr (no import!) -> UNSUPPORTED_LOADER_API & preserved
+        val fieldRefProj = tempDir.resolve("dg-field-access-ref")
+        writeNeoForge2612Project(
+            root = fieldRefProj,
+            modId = "dgfa",
+            javaFiles = mapOf(
+                "com/synth/app/AppMod.java" to """
+                    package com.synth.app;
+                    import net.neoforged.fml.common.Mod;
+                    @Mod("dgfa")
+                    public class AppMod {
+                        public static final String KEY = com.synth.dg.FqnProvider.KEY;
+                    }
+                """.trimIndent(),
+                "com/synth/dg/FqnProvider.java" to """
+                    package com.synth.dg;
+                    import net.minecraft.data.PackOutput;
+                    import net.neoforged.neoforge.common.data.LanguageProvider;
+                    public class FqnProvider extends LanguageProvider {
+                        public static final String KEY = "dgfa";
+                        public FqnProvider(PackOutput out) { super(out, "dgfa", "en_us"); }
+                        @Override protected void addTranslations() {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val faRefusals = runPipeline(fieldRefProj, write = true).flatMap { it.refusals }
+        assertTrue(faRefusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("FqnProvider") }, "$faRefusals")
+        assertTrue(fieldRefProj.resolve("src/main/java/com/synth/dg/FqnProvider.java").exists())
+
+        // 4. Datagen class listed in mixin config -> UNSUPPORTED_LOADER_API & preserved
+        val mixinRefProj = tempDir.resolve("dg-mixin-ref")
+        writeNeoForge2612Project(
+            root = mixinRefProj,
+            modId = "dgmx",
+            mixinConfigs = mapOf(
+                "dgmx.mixins.json" to """{"required": true, "package": "com.synth.dg", "compatibilityLevel": "JAVA_21", "mixins": ["MixinListedProvider"]}"""
+            ),
+            javaFiles = mapOf(
+                "com/synth/dg/MxMod.java" to """
+                    package com.synth.dg;
+                    import net.neoforged.fml.common.Mod;
+                    @Mod("dgmx")
+                    public class MxMod {}
+                """.trimIndent(),
+                "com/synth/dg/MixinListedProvider.java" to """
+                    package com.synth.dg;
+                    import net.minecraft.data.PackOutput;
+                    import net.neoforged.neoforge.common.data.LanguageProvider;
+                    public class MixinListedProvider extends LanguageProvider {
+                        public MixinListedProvider(PackOutput out) { super(out, "dgmx", "en_us"); }
+                        @Override protected void addTranslations() {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val mxRefusals = runPipeline(mixinRefProj, write = true).flatMap { it.refusals }
+        assertTrue(mxRefusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("MixinListedProvider") }, "$mxRefusals")
+        assertTrue(mixinRefProj.resolve("src/main/java/com/synth/dg/MixinListedProvider.java").exists())
+    }
+
+    @Test
+    fun `refuses stripping optional JEI dependency when slash-named Java ref or resource service or JSON references mezz_jei`() {
+        // 1. Slash-named "mezz/jei/" in Java (e.g. ASM/Mixin target string)
+        val slashProj = tempDir.resolve("jei-slash-java")
+        writeNeoForge2612Project(
+            root = slashProj,
+            modId = "jeislash",
+            javaFiles = mapOf(
+                "com/synth/jei/JeiSlashMod.java" to """
+                    package com.synth.jei;
+                    import net.neoforged.fml.common.Mod;
+                    @Mod("jeislash")
+                    public class JeiSlashMod {
+                        public static final String INTERNAL = "mezz/jei/api/IModPlugin";
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val buildWithJei = slashProj.resolve("build.gradle").readText() + "\ndependencies {\n    compileOnly \"mezz.jei:jei-26.1.2-neoforge-api:29.0.0\"\n}\n"
+        slashProj.resolve("build.gradle").writeText(buildWithJei)
+        val rSlash = runPipeline(slashProj, write = true).flatMap { it.refusals }
+        assertTrue(rSlash.any { it.reason.startsWith("[MISSING_TARGET_SDK]") && it.reason.contains("mezz.jei") }, "$rSlash")
+        assertEquals(buildWithJei, slashProj.resolve("build.gradle").readText(), "build.gradle must stay untouched on refusal")
+        assertFalse(slashProj.resolve("src/main/resources/fabric.mod.json").exists())
+
+        // 2. Resource META-INF/services or JSON file referencing "mezz.jei."
+        val resProj = tempDir.resolve("jei-resource-ref")
+        writeNeoForge2612Project(
+            root = resProj,
+            modId = "jeires",
+            javaFiles = mapOf(
+                "com/synth/jei/JeiResMod.java" to """
+                    package com.synth.jei;
+                    import net.neoforged.fml.common.Mod;
+                    @Mod("jeires")
+                    public class JeiResMod {}
+                """.trimIndent(),
+            ),
+        )
+        val resBuildWithJei = resProj.resolve("build.gradle").readText() + "\ndependencies {\n    compileOnly \"mezz.jei:jei-26.1.2-neoforge-api:29.0.0\"\n}\n"
+        resProj.resolve("build.gradle").writeText(resBuildWithJei)
+        val svcPath = resProj.resolve("src/main/resources/META-INF/services/mezz.jei.api.IModPlugin")
+        Files.createDirectories(svcPath.parent)
+        svcPath.writeText("mezz.jei.api.IModPlugin\n")
+        val rRes = runPipeline(resProj, write = true).flatMap { it.refusals }
+        assertTrue(rRes.any { it.reason.startsWith("[MISSING_TARGET_SDK]") && it.reason.contains("mezz.jei") }, "$rRes")
+        assertEquals(resBuildWithJei, resProj.resolve("build.gradle").readText(), "build.gradle must stay untouched on refusal")
+        assertFalse(resProj.resolve("src/main/resources/fabric.mod.json").exists())
+    }
+
+    @Test
+    fun `migrates statically-proven EVENT_BUS_register_this, dead imports, package-private subscribers, DataComponents, and SDK-verified events with fail-closed negative controls`() {
+        val posProj = tempDir.resolve("pos-register-this-and-events")
+        writeNeoForge2612Project(
+            root = posProj,
+            modId = "staticbus",
+            javaFiles = mapOf(
+                "com/synth/sb/ExternalHandler.java" to """
+                    package com.synth.sb;
+                    import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+                    import net.minecraft.resources.Identifier;
+                    import net.minecraft.server.level.ServerPlayer;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+                    public class ExternalHandler {
+                        public record SyncMsg() implements CustomPacketPayload {
+                            public static final Type<SyncMsg> TYPE = new Type<>(Identifier.fromNamespaceAndPath("staticbus", "sync"));
+                            @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
+                        }
+                        @SubscribeEvent
+                        public void onLogin(PlayerEvent.PlayerLoggedInEvent event) {
+                            if (event.getEntity() instanceof ServerPlayer sp) {
+                                sp.connection.send(new SyncMsg());
+                            }
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/sb/StaticBusMod.java" to """
+                    package com.synth.sb;
+                    import net.minecraft.core.component.DataComponentType;
+                    import net.minecraft.core.registries.Registries;
+                    import net.minecraft.util.Unit;
+                    import net.neoforged.api.distmarker.Dist;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.EventBusSubscriber;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.fml.config.ModConfig;
+                    import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
+                    import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
+                    import net.neoforged.neoforge.client.event.RegisterConditionalItemModelPropertyEvent;
+                    import net.neoforged.neoforge.client.event.RegisterRangeSelectItemModelPropertyEvent;
+                    import net.neoforged.neoforge.common.NeoForge;
+                    import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
+                    import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
+                    import net.neoforged.neoforge.event.entity.living.LivingIncomingDamageEvent;
+                    import net.neoforged.neoforge.registries.DeferredHolder;
+                    import net.neoforged.neoforge.registries.DeferredRegister;
+
+                    @Mod("staticbus")
+                    public class StaticBusMod {
+                        public static final DeferredRegister.DataComponents COMPONENTS =
+                            DeferredRegister.createDataComponents(Registries.DATA_COMPONENT_TYPE, "staticbus");
+                        public static final DeferredHolder<DataComponentType<?>, DataComponentType<Unit>> FLAG =
+                            COMPONENTS.registerComponentType("flag", b -> b.persistent(Unit.CODEC));
+
+                        public StaticBusMod(IEventBus modBus, Dist dist) {
+                            COMPONENTS.register(modBus);
+                            if (dist.isClient()) {
+                                modBus.addListener(ClientHandlers::onClientSetup);
+                            }
+                            NeoForge.EVENT_BUS.register(this);
+                            NeoForge.EVENT_BUS.register(new ExternalHandler());
+                            NeoForge.EVENT_BUS.addListener((LivingIncomingDamageEvent e) -> {
+                                if (e.getAmount() > 100f) e.setCanceled(true);
+                            });
+                            NeoForge.EVENT_BUS.addListener((LivingDeathEvent e) -> e.setCanceled(false));
+                        }
+
+                        @SubscribeEvent
+                        public void onJoin(EntityJoinLevelEvent event) {}
+
+                        @EventBusSubscriber(modid = "staticbus", value = Dist.CLIENT)
+                        static class ClientHandlers {
+                            @SubscribeEvent
+                            static void onClientSetup(FMLClientSetupEvent event) {}
+                            @SubscribeEvent
+                            static void onRange(RegisterRangeSelectItemModelPropertyEvent event) {}
+                            @SubscribeEvent
+                            static void onCond(RegisterConditionalItemModelPropertyEvent event) {}
+                            @SubscribeEvent
+                            static void onLogout(ClientPlayerNetworkEvent.LoggingOut event) {}
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val posRefusals = runPipeline(posProj, write = true).flatMap { it.refusals }
+        assertTrue(posRefusals.isEmpty(), "Expected zero refusals, got: $posRefusals")
+        val migrated = posProj.resolve("src/main/java/com/synth/sb/StaticBusMod.java").readText()
+        assertFalse(migrated.contains("net.neoforged."))
+        assertFalse(migrated.contains("ModConfig"))
+        assertTrue(migrated.contains("ModporterFabricEvents.EVENT_BUS.addListener(com.synth.sb.modporter_fabric.ModporterFabricEvents.EntityJoinLevelEvent.class, this::onJoin);"))
+        assertTrue(migrated.contains("new ExternalHandler()"))
+        assertTrue(migrated.contains("_mpReg0::onLogin"))
+        assertTrue(migrated.contains("public static class ClientHandlers"))
+        assertTrue(migrated.contains("public static void onClientSetup"))
+        assertTrue(migrated.contains("ModporterFabricRegistry.DeferredRegister.DataComponents"))
+        val extMigrated = posProj.resolve("src/main/java/com/synth/sb/ExternalHandler.java").readText()
+        assertFalse(extMigrated.contains("net.neoforged."))
+        assertTrue(extMigrated.contains("new net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket(new SyncMsg())"))
+        val sbBootstrap = posProj.resolve("src/main/java/com/synth/sb/modporter_fabric/ModporterFabricBootstrap.java").readText()
+        assertTrue(sbBootstrap.contains("new com.synth.sb.StaticBusMod(modBus, net.fabricmc.loader.api.FabricLoader.getInstance().getEnvironmentType());"))
+        val sbEvents = posProj.resolve("src/main/java/com/synth/sb/modporter_fabric/ModporterFabricEvents.java").readText()
+        assertTrue(sbEvents.contains("public ItemStack getItemStack()"))
+
+        // Negative 1: EVENT_BUS.register(this) inside a subclass (could inherit unseen @SubscribeEvent) -> refused!
+        val subProj = tempDir.resolve("refuse-register-this-subclass")
+        writeNeoForge2612Project(
+            root = subProj,
+            modId = "subbus",
+            javaFiles = mapOf(
+                "com/synth/sb/BaseMod.java" to "package com.synth.sb; public class BaseMod {}",
+                "com/synth/sb/ChildMod.java" to """
+                    package com.synth.sb;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.neoforge.common.NeoForge;
+                    import net.neoforged.neoforge.event.server.ServerStartedEvent;
+                    @Mod("subbus")
+                    public class ChildMod extends BaseMod {
+                        public ChildMod() { NeoForge.EVENT_BUS.register(this); }
+                        @SubscribeEvent public void onStart(ServerStartedEvent e) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val subRefusals = runPipeline(subProj, write = true).flatMap { it.refusals }
+        assertTrue(subRefusals.any { it.reason.startsWith("[NON_LOSSLESS_FEATURE]") && it.reason.contains("EVENT_BUS.register") }, "$subRefusals")
+        assertFalse(subProj.resolve("src/main/resources/fabric.mod.json").exists())
+
+        // Negative 2: LivingIncomingDamageEvent.setAmount(...) is non-lossless -> refused without disk mutation!
+        val amtProj = tempDir.resolve("refuse-damage-setamount")
+        writeNeoForge2612Project(
+            root = amtProj,
+            modId = "amtmod",
+            javaFiles = mapOf(
+                "com/synth/sb/AmtMod.java" to """
+                    package com.synth.sb;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.neoforge.common.NeoForge;
+                    import net.neoforged.neoforge.event.entity.living.LivingIncomingDamageEvent;
+                    @Mod("amtmod")
+                    public class AmtMod {
+                        public AmtMod() {
+                            NeoForge.EVENT_BUS.addListener((LivingIncomingDamageEvent e) -> e.setAmount(1.0f));
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val amtRefusals = runPipeline(amtProj, write = true).flatMap { it.refusals }
+        assertTrue(amtRefusals.any { it.reason.startsWith("[NON_LOSSLESS_FEATURE]") && it.reason.contains("setAmount") }, "$amtRefusals")
+        assertFalse(amtProj.resolve("src/main/resources/fabric.mod.json").exists())
     }
 
     @Test

@@ -5,6 +5,7 @@ import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSol
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
+import com.modporter.core.pipeline.PassResult
 import com.modporter.registry.SdkPair
 import java.io.ByteArrayInputStream
 import java.io.DataInputStream
@@ -16,6 +17,8 @@ import java.util.jar.JarFile
 import java.util.zip.ZipInputStream
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
 
 /**
  * Paired SDK context for unobfuscated Java 25 `neoforge@26.1.2 -> fabric@26.1.2`.
@@ -25,16 +28,16 @@ import kotlin.io.path.isRegularFile
 internal class NeoToFabric2612SdkContext(val sdkPair: SdkPair? = null) {
     data class ClassMembers(
         val internalName: String,
+        val superInternalName: String?,
+        val interfaceInternalNames: List<String>,
         val fields: Set<Pair<String, String>>,
         val methods: Set<Pair<String, String>>,
     )
 
-    enum class ModCtorKind {
-        NONE,
+    enum class ModCtorParam {
         BUS,
         CONTAINER,
-        BUS_CONTAINER,
-        CONTAINER_BUS,
+        DIST,
     }
 
     enum class TargetSide {
@@ -45,7 +48,7 @@ internal class NeoToFabric2612SdkContext(val sdkPair: SdkPair? = null) {
 
     data class ModEntrypointSpec(
         val classFqn: String,
-        val ctorKind: ModCtorKind,
+        val ctorParams: List<ModCtorParam>,
         val side: TargetSide,
     )
 
@@ -83,6 +86,74 @@ internal class NeoToFabric2612SdkContext(val sdkPair: SdkPair? = null) {
         val generatedMainEntrypointFqn: MutableList<String> = mutableListOf()
         val generatedClientEntrypointFqn: MutableList<String> = mutableListOf()
         val generatedServerEntrypointFqn: MutableList<String> = mutableListOf()
+        val stagedWrites: MutableMap<Path, String> = linkedMapOf()
+        val stagedDeletes: MutableSet<Path> = linkedSetOf()
+        var hasBlockingFindings: Boolean = false
+
+        fun resetForRun() {
+            modId = ""
+            basePackage = ""
+            modEntrypoints.clear()
+            subscriberMethods.clear()
+            biomeSpawns.clear()
+            needsBusBridge = false
+            needsRegistryBridge = false
+            needsEventsBridge = false
+            needsNetworkingBridge = false
+            needsClientEventsBridge = false
+            needsClientBootstrap = false
+            needsServerBootstrap = false
+            convertedAccessWidenerFileName = null
+            removedDatagenFiles.clear()
+            generatedMainEntrypointFqn.clear()
+            generatedClientEntrypointFqn.clear()
+            generatedServerEntrypointFqn.clear()
+            stagedWrites.clear()
+            stagedDeletes.clear()
+            hasBlockingFindings = false
+        }
+
+        fun stageWrite(path: Path, content: String) {
+            val norm = path.toAbsolutePath().normalize()
+            stagedDeletes.remove(norm)
+            stagedWrites[norm] = content
+        }
+
+        fun stageDelete(path: Path) {
+            val norm = path.toAbsolutePath().normalize()
+            stagedWrites.remove(norm)
+            stagedDeletes.add(norm)
+        }
+
+        fun readEffectiveText(path: Path): String? {
+            val norm = path.toAbsolutePath().normalize()
+            if (norm in stagedDeletes) return null
+            stagedWrites[norm]?.let { return it }
+            return if (norm.isRegularFile()) norm.readText() else null
+        }
+
+        fun recordBlocking(result: PassResult) {
+            if (result.refusals.isNotEmpty() || result.errors.isNotEmpty()) {
+                hasBlockingFindings = true
+            }
+        }
+
+        fun commitStagedToDisk() {
+            if (hasBlockingFindings) {
+                stagedWrites.clear()
+                stagedDeletes.clear()
+                return
+            }
+            for ((path, content) in stagedWrites) {
+                Files.createDirectories(path.parent)
+                path.writeText(content)
+            }
+            for (path in stagedDeletes) {
+                Files.deleteIfExists(path)
+            }
+            stagedWrites.clear()
+            stagedDeletes.clear()
+        }
     }
 
     private val states = ConcurrentHashMap<Path, ProjectState>()
@@ -130,6 +201,54 @@ internal class NeoToFabric2612SdkContext(val sdkPair: SdkPair? = null) {
         val parsed = runCatching { parseJvmClassMembers(bytes) }.getOrNull() ?: return null
         targetMembersCache[key] = parsed
         return parsed
+    }
+
+    /**
+     * Checks whether `(memberName, memberDesc)` exists on [ownerClass] or any of its superclasses /
+     * interfaces in the pinned Fabric 26.1.2 target SDK.
+     *
+     * Returns `null` when [ownerClass] itself is not present in the target SDK (e.g. JDK or
+     * mod-defined class), `true` when found (or safely uncheckable external ancestor), and `false`
+     * when [ownerClass] is in the target SDK and provably lacks the member across its hierarchy.
+     */
+    fun targetHasMemberInHierarchy(
+        ownerClass: String,
+        memberName: String,
+        memberDesc: String,
+        isMethod: Boolean,
+    ): Boolean? {
+        val rootMembers = targetClassMembers(ownerClass) ?: return null
+        val visited = linkedSetOf<String>()
+        val queue = ArrayDeque<ClassMembers>()
+        queue.add(rootMembers)
+        visited.add(rootMembers.internalName)
+        val hasMcTypeInDesc = memberDesc.contains("Lnet/minecraft/") || memberDesc.contains("Lcom/mojang/")
+
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            val set = if (isMethod) cur.methods else cur.fields
+            if ((memberName to memberDesc) in set) return true
+
+            val parents = buildList {
+                cur.superInternalName?.let { add(it) }
+                addAll(cur.interfaceInternalNames)
+            }
+            for (parent in parents) {
+                if (parent == "java/lang/Object" || parent in visited) continue
+                visited.add(parent)
+                val parentMembers = targetClassMembers(parent)
+                if (parentMembers != null) {
+                    queue.add(parentMembers)
+                } else if (parent.startsWith("java/") || parent.startsWith("javax/")) {
+                    // JDK types can never declare signatures referencing Minecraft/Mojang types
+                    if (!hasMcTypeInDesc) return true
+                } else {
+                    // Unindexed third-party library ancestor — avoid false refusal
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     fun createSourceSolver(info: NeoToFabric2612ProjectLayout.ProjectInfo): CombinedTypeSolver? {
@@ -273,9 +392,9 @@ internal class NeoToFabric2612SdkContext(val sdkPair: SdkPair? = null) {
             }
             input.readUnsignedShort() // access_flags
             val thisClass = input.readUnsignedShort()
-            input.readUnsignedShort() // super_class
+            val superClass = input.readUnsignedShort()
             val interfacesCount = input.readUnsignedShort()
-            input.skipBytes(interfacesCount * 2)
+            val ifaceIndices = IntArray(interfacesCount) { input.readUnsignedShort() }
 
             fun readMembers(): Set<Pair<String, String>> {
                 val count = input.readUnsignedShort()
@@ -305,7 +424,9 @@ internal class NeoToFabric2612SdkContext(val sdkPair: SdkPair? = null) {
             val fields = readMembers()
             val methods = readMembers()
             val internalName = utf8.getOrNull(classNameIdx.getOrElse(thisClass) { 0 }).orEmpty()
-            return ClassMembers(internalName, fields, methods)
+            val superInternalName = if (superClass == 0) null else utf8.getOrNull(classNameIdx.getOrElse(superClass) { 0 })
+            val interfaceInternalNames = ifaceIndices.asIterable().mapNotNull { i -> utf8.getOrNull(classNameIdx.getOrElse(i) { 0 }) }
+            return ClassMembers(internalName, superInternalName, interfaceInternalNames, fields, methods)
         }
     }
 }

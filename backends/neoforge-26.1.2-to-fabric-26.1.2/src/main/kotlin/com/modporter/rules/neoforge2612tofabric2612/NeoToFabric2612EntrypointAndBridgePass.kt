@@ -10,7 +10,6 @@ import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Generates clean, side-isolated Fabric 26.1.2 entrypoint bootstraps (`ModInitializer`,
@@ -37,15 +36,21 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
             context.target.platform == "fabric@26.1.2" &&
             isApplicable(projectDir)
 
-    override fun analyze(projectDir: Path): PassResult = execute(projectDir, write = false)
-    override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
+    override fun analyze(projectDir: Path): PassResult = execute(projectDir)
+    override fun apply(projectDir: Path): PassResult = execute(projectDir)
 
-    private fun execute(projectDir: Path, write: Boolean): PassResult {
+    private fun execute(projectDir: Path): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val info = NeoToFabric2612ProjectLayout.inspect(root)
         val state = sdk.state(root)
         val changes = mutableListOf<Change>()
         val exec = RuleExecution()
+
+        fun finish(): PassResult {
+            val result = exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+            state.recordBlocking(result)
+            return result
+        }
 
         val modsToml = info.modsTomlFile
         val meta = info.metadata
@@ -58,7 +63,7 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
                 RefusalCategory.NON_LOSSLESS_FEATURE,
                 info.modsTomlParseError ?: "Missing META-INF/neoforge.mods.toml; cannot synthesize Fabric entrypoints.",
             )
-            return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+            return finish()
         }
 
         val modId = meta.modId.trim()
@@ -66,14 +71,14 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
             (meta.modLoader.isNotBlank() && meta.modLoader != "javafml")
         ) {
             // Refused fail-closed by BuildAndMetadataPass / ApiPass; do not emit files
-            return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+            return finish()
         }
         if (!FABRIC_MOD_ID_RX.matches(modId)) {
             exec.match(NeoToFabric2612RuleIds.ENTRYPOINT_BOOTSTRAP, modsToml, 1).refuse(
                 RefusalCategory.NON_LOSSLESS_FEATURE,
                 "Mod id '$modId' does not match Fabric modId contract (${FABRIC_MOD_ID_RX.pattern}); renaming would break namespaces/saves.",
             )
-            return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+            return finish()
         }
 
         val basePkg = state.basePackage.ifBlank {
@@ -84,9 +89,15 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
         val bridgeDirRel = bridgePkg.replace('.', '/')
 
         fun emitFile(ruleId: String, relPath: String, description: String, content: String) {
-            val target = info.primaryJavaRoot.resolve(relPath)
+            val target = info.primaryJavaRoot.resolve(relPath).toAbsolutePath().normalize()
             val m = exec.match(ruleId, target, 1)
-            if (Files.exists(target) && (!target.isRegularFile() || target.readText() != content)) {
+            val collides = when {
+                target in state.stagedDeletes -> false
+                target in state.stagedWrites -> state.stagedWrites[target] != content
+                Files.exists(target) -> !target.isRegularFile() || target.readText() != content
+                else -> false
+            }
+            if (collides) {
                 m.refuse(
                     RefusalCategory.AMBIGUOUS_TARGET,
                     "Generated Fabric support file '$relPath' collides with existing project file; refusing to overwrite.",
@@ -95,10 +106,7 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
             }
             m.accept()
             changes.add(Change(target, 1, description, "(generated)", relPath, Confidence.HIGH, ruleId))
-            if (write) {
-                Files.createDirectories(target.parent)
-                target.writeText(content)
-            }
+            state.stageWrite(target, content)
         }
 
         val mainMods = state.modEntrypoints.filter { it.side == NeoToFabric2612SdkContext.TargetSide.BOTH }
@@ -196,16 +204,25 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
             )
         }
 
-        return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        return finish()
     }
 
-    private fun instantiateModStmt(spec: NeoToFabric2612SdkContext.ModEntrypointSpec): String = when (spec.ctorKind) {
-        NeoToFabric2612SdkContext.ModCtorKind.NONE -> "new ${spec.classFqn}();"
-        NeoToFabric2612SdkContext.ModCtorKind.BUS -> "new ${spec.classFqn}(modBus);"
-        NeoToFabric2612SdkContext.ModCtorKind.CONTAINER -> "new ${spec.classFqn}(modContainer);"
-        NeoToFabric2612SdkContext.ModCtorKind.BUS_CONTAINER -> "new ${spec.classFqn}(modBus, modContainer);"
-        NeoToFabric2612SdkContext.ModCtorKind.CONTAINER_BUS -> "new ${spec.classFqn}(modContainer, modBus);"
+    private fun instantiateModStmt(spec: NeoToFabric2612SdkContext.ModEntrypointSpec): String {
+        val args = spec.ctorParams.joinToString(", ") { param ->
+            when (param) {
+                NeoToFabric2612SdkContext.ModCtorParam.BUS -> "modBus"
+                NeoToFabric2612SdkContext.ModCtorParam.CONTAINER -> "modContainer"
+                NeoToFabric2612SdkContext.ModCtorParam.DIST -> "net.fabricmc.loader.api.FabricLoader.getInstance().getEnvironmentType()"
+            }
+        }
+        return "new ${spec.classFqn}($args);"
     }
+
+    private fun needsBusOrContainer(mods: List<NeoToFabric2612SdkContext.ModEntrypointSpec>): Boolean =
+        mods.any {
+            NeoToFabric2612SdkContext.ModCtorParam.BUS in it.ctorParams ||
+                NeoToFabric2612SdkContext.ModCtorParam.CONTAINER in it.ctorParams
+        }
 
     private fun generateMainBootstrap(
         bridgePkg: String,
@@ -278,7 +295,7 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
         sb.appendLine("public final class ModporterFabricClientBootstrap implements ClientModInitializer {")
         sb.appendLine("    @Override")
         sb.appendLine("    public void onInitializeClient() {")
-        if (needBus && mods.any { it.ctorKind != NeoToFabric2612SdkContext.ModCtorKind.NONE }) {
+        if (needBus && needsBusOrContainer(mods)) {
             sb.appendLine("        ModporterFabricBus modBus = new ModporterFabricBus();")
             sb.appendLine("        ModporterFabricModContainer modContainer = new ModporterFabricModContainer(\"$modId\");")
         }
@@ -301,7 +318,7 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
                 sb.appendLine("        ModporterFabricEvents.EVENT_BUS.addListener($wrapperFqn.class, ${sub.classFqn}::${sub.methodName});")
             }
         }
-        if (needBus && mods.any { it.ctorKind != NeoToFabric2612SdkContext.ModCtorKind.NONE }) {
+        if (needBus && needsBusOrContainer(mods)) {
             sb.appendLine("        modBus.dispatchInit();")
         }
         if (needClientEvents) {
@@ -330,7 +347,7 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
         sb.appendLine("public final class ModporterFabricServerBootstrap implements DedicatedServerModInitializer {")
         sb.appendLine("    @Override")
         sb.appendLine("    public void onInitializeServer() {")
-        if (needBus && mods.any { it.ctorKind != NeoToFabric2612SdkContext.ModCtorKind.NONE }) {
+        if (needBus && needsBusOrContainer(mods)) {
             sb.appendLine("        ModporterFabricBus modBus = new ModporterFabricBus();")
             sb.appendLine("        ModporterFabricModContainer modContainer = new ModporterFabricModContainer(\"$modId\");")
         }
@@ -342,7 +359,7 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
             val wrapperFqn = "$bridgePkg.ModporterFabricEvents.${evSpec.wrapperSimpleName}"
             sb.appendLine("        ModporterFabricEvents.EVENT_BUS.addListener($wrapperFqn.class, ${sub.classFqn}::${sub.methodName});")
         }
-        if (needBus && mods.any { it.ctorKind != NeoToFabric2612SdkContext.ModCtorKind.NONE }) {
+        if (needBus && needsBusOrContainer(mods)) {
             sb.appendLine("        modBus.dispatchInit();")
         }
         sb.appendLine("    }")
@@ -516,11 +533,15 @@ import net.minecraft.core.Holder;
 import net.minecraft.core.HolderOwner;
 import net.minecraft.core.Registry;
 import net.minecraft.core.component.DataComponentMap;
+import net.minecraft.core.component.DataComponentType;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.tags.TagKey;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.level.ItemLike;
@@ -689,6 +710,18 @@ public final class ModporterFabricRegistry {
             return new Blocks(namespace);
         }
 
+        public static DataComponents createDataComponents(ResourceKey<Registry<DataComponentType<?>>> registryKey, String namespace) {
+            return new DataComponents(registryKey, namespace);
+        }
+
+        public static DataComponents createDataComponents(String namespace) {
+            return new DataComponents(Registries.DATA_COMPONENT_TYPE, namespace);
+        }
+
+        public static Entities createEntities(String namespace) {
+            return new Entities(namespace);
+        }
+
         public String getNamespace() {
             return this.namespace;
         }
@@ -841,6 +874,43 @@ public final class ModporterFabricRegistry {
                 return registerBlock(name, Block::new, propsSup);
             }
         }
+
+        public static final class DataComponents extends DeferredRegister<DataComponentType<?>> {
+            private DataComponents(ResourceKey<Registry<DataComponentType<?>>> registryKey, String namespace) {
+                super(registryKey, BuiltInRegistries.DATA_COMPONENT_TYPE, namespace);
+            }
+
+            public <D> DeferredHolder<DataComponentType<?>, DataComponentType<D>> registerComponentType(
+                String name,
+                UnaryOperator<DataComponentType.Builder<D>> builderOperator
+            ) {
+                return register(name, () -> builderOperator.apply(DataComponentType.builder()).build());
+            }
+        }
+
+        public static final class Entities extends DeferredRegister<EntityType<?>> {
+            private Entities(String namespace) {
+                super(Registries.ENTITY_TYPE, BuiltInRegistries.ENTITY_TYPE, namespace);
+            }
+
+            public <E extends Entity> DeferredHolder<EntityType<?>, EntityType<E>> registerEntityType(
+                String name,
+                EntityType.EntityFactory<E> factory,
+                MobCategory category
+            ) {
+                return registerEntityType(name, factory, category, UnaryOperator.identity());
+            }
+
+            public <E extends Entity> DeferredHolder<EntityType<?>, EntityType<E>> registerEntityType(
+                String name,
+                EntityType.EntityFactory<E> factory,
+                MobCategory category,
+                UnaryOperator<EntityType.Builder<E>> builderOperator
+            ) {
+                return register(name, id -> builderOperator.apply(EntityType.Builder.of(factory, category))
+                    .build(ResourceKey.create(Registries.ENTITY_TYPE, id)));
+            }
+        }
     }
 }
 """
@@ -855,6 +925,7 @@ import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.PlayerLookup;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.MinecraftServer;
@@ -895,6 +966,7 @@ public final class ModporterFabricNetworking {
         Player player();
         CompletableFuture<Void> enqueueWork(Runnable task);
         void reply(CustomPacketPayload payload);
+        void disconnect(Component reason);
     }
 
     @FunctionalInterface
@@ -917,6 +989,11 @@ public final class ModporterFabricNetworking {
             @Override
             public void reply(CustomPacketPayload payload) {
                 ctx.responseSender().sendPacket(payload);
+            }
+
+            @Override
+            public void disconnect(Component reason) {
+                ctx.responseSender().disconnect(reason);
             }
         };
     }
@@ -1045,6 +1122,7 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.creativetab.v1.FabricCreativeModeTabOutput;
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLevelEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
@@ -1071,6 +1149,7 @@ import net.minecraft.server.packs.PackType;
 import net.minecraft.server.packs.resources.PreparableReloadListener;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
@@ -1274,6 +1353,7 @@ public final class ModporterFabricEvents {
         public Player getEntity() { return player; }
         public Level getLevel() { return level; }
         public InteractionHand getHand() { return hand; }
+        public ItemStack getItemStack() { return player.getItemInHand(hand); }
         public BlockPos getPos() { return pos; }
         public Direction getFace() { return face; }
         public boolean isCanceled() { return canceled; }
@@ -1295,6 +1375,7 @@ public final class ModporterFabricEvents {
         public Player getEntity() { return player; }
         public Level getLevel() { return level; }
         public InteractionHand getHand() { return hand; }
+        public ItemStack getItemStack() { return player.getItemInHand(hand); }
         public BlockPos getPos() { return hitVec.getBlockPos(); }
         public Direction getFace() { return hitVec.getDirection(); }
         public BlockHitResult getHitVec() { return hitVec; }
@@ -1316,6 +1397,7 @@ public final class ModporterFabricEvents {
         public Player getEntity() { return player; }
         public Level getLevel() { return level; }
         public InteractionHand getHand() { return hand; }
+        public ItemStack getItemStack() { return player.getItemInHand(hand); }
         public boolean isCanceled() { return canceled; }
         public void setCanceled(boolean c) { this.canceled = c; }
         public InteractionResult getCancellationResult() { return result; }
@@ -1348,6 +1430,34 @@ public final class ModporterFabricEvents {
         public EntityLeaveLevelEvent(Entity entity, ServerLevel level) { this.entity = entity; this.level = level; }
         public Entity getEntity() { return entity; }
         public ServerLevel getLevel() { return level; }
+    }
+
+    public static final class LivingIncomingDamageEvent {
+        private final LivingEntity entity;
+        private final DamageSource source;
+        private final float amount;
+        private boolean canceled = false;
+        public LivingIncomingDamageEvent(LivingEntity entity, DamageSource source, float amount) {
+            this.entity = entity; this.source = source; this.amount = amount;
+        }
+        public LivingEntity getEntity() { return entity; }
+        public DamageSource getSource() { return source; }
+        public float getAmount() { return amount; }
+        public boolean isCanceled() { return canceled; }
+        public void setCanceled(boolean canceled) { this.canceled = canceled; }
+    }
+
+    public static final class LivingDeathEvent {
+        private final LivingEntity entity;
+        private final DamageSource source;
+        private boolean canceled = false;
+        public LivingDeathEvent(LivingEntity entity, DamageSource source) {
+            this.entity = entity; this.source = source;
+        }
+        public LivingEntity getEntity() { return entity; }
+        public DamageSource getSource() { return source; }
+        public boolean isCanceled() { return canceled; }
+        public void setCanceled(boolean canceled) { this.canceled = canceled; }
     }
 $payloadEventClass
     public static final class GameBus {
@@ -1435,6 +1545,20 @@ $payloadEventClass
             } else if (cls == EntityLeaveLevelEvent.class) {
                 Consumer<EntityLeaveLevelEvent> l = (Consumer<EntityLeaveLevelEvent>) listener;
                 ServerEntityEvents.ENTITY_UNLOAD.register((entity, world) -> l.accept(new EntityLeaveLevelEvent(entity, world)));
+            } else if (cls == LivingIncomingDamageEvent.class) {
+                Consumer<LivingIncomingDamageEvent> l = (Consumer<LivingIncomingDamageEvent>) listener;
+                ServerLivingEntityEvents.ALLOW_DAMAGE.register((entity, source, amount) -> {
+                    LivingIncomingDamageEvent ev = new LivingIncomingDamageEvent(entity, source, amount);
+                    l.accept(ev);
+                    return !ev.isCanceled();
+                });
+            } else if (cls == LivingDeathEvent.class) {
+                Consumer<LivingDeathEvent> l = (Consumer<LivingDeathEvent>) listener;
+                ServerLivingEntityEvents.ALLOW_DEATH.register((entity, source, damageAmount) -> {
+                    LivingDeathEvent ev = new LivingDeathEvent(entity, source);
+                    l.accept(ev);
+                    return !ev.isCanceled();
+                });
             } else {
                 throw new IllegalArgumentException("Unsupported Fabric game-bus event class: " + cls.getName());
             }
@@ -1489,6 +1613,11 @@ import net.minecraft.world.entity.player.Player;
                 public void reply(CustomPacketPayload replyPayload) {
                     ctx.responseSender().sendPacket(replyPayload);
                 }
+
+                @Override
+                public void disconnect(Component reason) {
+                    ctx.responseSender().disconnect(reason);
+                }
             };
             entry.handler().handle(payload, bridged);
         });
@@ -1497,6 +1626,7 @@ import net.minecraft.world.entity.player.Player;
         } else ""
         return """package $bridgePkg;
 
+import com.mojang.serialization.MapCodec;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
@@ -1504,6 +1634,7 @@ import java.util.function.Supplier;
 ${netImports}import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.particle.v1.ParticleProviderRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.BlockColorRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry;
@@ -1515,11 +1646,18 @@ import net.minecraft.client.color.block.BlockTintSource;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.model.geom.ModelLayerLocation;
 import net.minecraft.client.model.geom.builders.LayerDefinition;
+import net.minecraft.client.multiplayer.MultiPlayerGameMode;
 import net.minecraft.client.particle.ParticleProvider;
 import net.minecraft.client.particle.SpriteSet;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
+import net.minecraft.client.renderer.item.properties.conditional.ConditionalItemModelProperties;
+import net.minecraft.client.renderer.item.properties.conditional.ConditionalItemModelProperty;
+import net.minecraft.client.renderer.item.properties.numeric.RangeSelectItemModelProperties;
+import net.minecraft.client.renderer.item.properties.numeric.RangeSelectItemModelProperty;
 import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.core.particles.ParticleType;
+import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.packs.PackType;
@@ -1598,6 +1736,42 @@ public final class ModporterFabricClientEvents {
         }
     }
 
+    public static final class RegisterRangeSelectItemModelPropertyEvent {
+        public void register(Identifier id, MapCodec<? extends RangeSelectItemModelProperty> codec) {
+            RangeSelectItemModelProperties.ID_MAPPER.put(id, codec);
+        }
+    }
+
+    public static final class RegisterConditionalItemModelPropertyEvent {
+        public void register(Identifier id, MapCodec<? extends ConditionalItemModelProperty> codec) {
+            ConditionalItemModelProperties.ID_MAPPER.put(id, codec);
+        }
+    }
+
+    public static final class ClientLoggingInEvent {
+        private final MultiPlayerGameMode gameMode;
+        private final LocalPlayer player;
+        private final Connection connection;
+        public ClientLoggingInEvent(MultiPlayerGameMode gameMode, LocalPlayer player, Connection connection) {
+            this.gameMode = gameMode; this.player = player; this.connection = connection;
+        }
+        public MultiPlayerGameMode getMultiPlayerGameMode() { return gameMode; }
+        public LocalPlayer getPlayer() { return player; }
+        public Connection getConnection() { return connection; }
+    }
+
+    public static final class ClientLoggingOutEvent {
+        private final MultiPlayerGameMode gameMode;
+        private final LocalPlayer player;
+        private final Connection connection;
+        public ClientLoggingOutEvent(MultiPlayerGameMode gameMode, LocalPlayer player, Connection connection) {
+            this.gameMode = gameMode; this.player = player; this.connection = connection;
+        }
+        public MultiPlayerGameMode getMultiPlayerGameMode() { return gameMode; }
+        public LocalPlayer getPlayer() { return player; }
+        public Connection getConnection() { return connection; }
+    }
+
     public static final class ClientTickPreEvent {}
     public static final class ClientTickPostEvent {}
 
@@ -1648,6 +1822,12 @@ $netBody
         } else if (cls == AddClientReloadListenersEvent.class) {
             Consumer<AddClientReloadListenersEvent> l = (Consumer<AddClientReloadListenersEvent>) listener;
             queueOrRun(() -> l.accept(new AddClientReloadListenersEvent()));
+        } else if (cls == RegisterRangeSelectItemModelPropertyEvent.class) {
+            Consumer<RegisterRangeSelectItemModelPropertyEvent> l = (Consumer<RegisterRangeSelectItemModelPropertyEvent>) listener;
+            queueOrRun(() -> l.accept(new RegisterRangeSelectItemModelPropertyEvent()));
+        } else if (cls == RegisterConditionalItemModelPropertyEvent.class) {
+            Consumer<RegisterConditionalItemModelPropertyEvent> l = (Consumer<RegisterConditionalItemModelPropertyEvent>) listener;
+            queueOrRun(() -> l.accept(new RegisterConditionalItemModelPropertyEvent()));
         } else {
             throw new IllegalArgumentException("Unsupported Fabric client mod-bus event class: " + cls.getName());
         }
@@ -1674,6 +1854,14 @@ $netBody
             } else if (cls == ScreenInitPostEvent.class) {
                 Consumer<ScreenInitPostEvent> l = (Consumer<ScreenInitPostEvent>) listener;
                 ScreenEvents.AFTER_INIT.register((client, screen, w, h) -> l.accept(new ScreenInitPostEvent(screen)));
+            } else if (cls == ClientLoggingInEvent.class) {
+                Consumer<ClientLoggingInEvent> l = (Consumer<ClientLoggingInEvent>) listener;
+                ClientPlayConnectionEvents.JOIN.register((handler, sender, client) ->
+                    l.accept(new ClientLoggingInEvent(client.gameMode, client.player, handler.getConnection())));
+            } else if (cls == ClientLoggingOutEvent.class) {
+                Consumer<ClientLoggingOutEvent> l = (Consumer<ClientLoggingOutEvent>) listener;
+                ClientPlayConnectionEvents.DISCONNECT.register((handler, client) ->
+                    l.accept(new ClientLoggingOutEvent(client.gameMode, client.player, handler.getConnection())));
             } else {
                 throw new IllegalArgumentException("Unsupported Fabric client game-bus event class: " + cls.getName());
             }

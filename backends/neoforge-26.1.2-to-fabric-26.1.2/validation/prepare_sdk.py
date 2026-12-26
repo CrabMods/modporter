@@ -113,9 +113,20 @@ def _run_wrapper(ws_dir: Path, jdk_home: Path, gradle_home: Path, task: str) -> 
     env["JAVA_HOME"] = str(jdk_home.resolve())
     env["GRADLE_USER_HOME"] = str(gradle_home.resolve())
     env["PATH"] = f"{jdk_home.resolve() / 'bin'}{os.pathsep}{env.get('PATH', '')}"
+    existing_opts = env.get("JAVA_TOOL_OPTIONS", "").strip()
+    if "-Duser.language=" not in existing_opts:
+        env["JAVA_TOOL_OPTIONS"] = f"{existing_opts} -Duser.language=en -Duser.country=US".strip()
     extra: list[str] = []
-    jdk21 = os.environ.get("MODPORTER_JAVA_21_HOME", "").strip()
-    if jdk21 and Path(jdk21).is_dir():
+    jdk21 = next(
+        (
+            val
+            for key in ("MODPORTER_JAVA_21_HOME", "MODPORTER_GATE_JAVA_21_HOME", "JAVA_HOME")
+            for val in (os.environ.get(key, "").strip(),)
+            if val and Path(val).is_dir()
+        ),
+        "",
+    )
+    if jdk21:
         extra.append(f"-Porg.gradle.java.installations.paths={jdk21},{jdk_home.resolve()}")
     subprocess.run(
         [
