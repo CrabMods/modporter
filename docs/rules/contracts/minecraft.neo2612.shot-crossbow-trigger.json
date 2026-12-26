@@ -1,0 +1,19 @@
+{
+  "id": "minecraft.neo2612.shot-crossbow-trigger",
+  "route": "neoforge-1.21.1-to-neoforge-26.1.2",
+  "table": "api-types.json",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.advancements.critereon.ShotCrossbowTrigger",
+  "to": "net.minecraft.advancements.criterion.ShotCrossbowTrigger",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

@@ -2723,4 +2723,401 @@ class MultiHopComposerTest {
         // Baseline valid receipt still passes cleanly at the end!
         assertTrue(MultiHopComposer.verifyReceiptReport(outcome.receiptPath, producerSha).verified)
     }
+
+    @Test
+    fun `verify-receipt strict-replay-check and bundle export-verify prove distinct hop logs non-overlapping trees and Merkle chains across 2-hop 3-hop and cross-loader plans`() {
+        val (producerJar, producerSha) = createProducerJar("producer-wave5-bundle.jar")
+        val runner = syntheticTransformingRunner()
+
+        // 1. 2-hop cross-loader registered plan: forge@1.20.1 -> neoforge@1.21.1 -> neoforge@26.1.2
+        val src2 = createSampleMod("mod-bundle-2hop", "1.20.1", "forge@1.20.1")
+        val inter2 = tempDir.resolve("bundle-2hop-inter")
+        val out2 = tempDir.resolve("bundle-2hop-final")
+        val outcome2 = runner.execute(
+            MultiHopExecutionRequest(
+                sourceDir = src2,
+                intermediateRoot = inter2,
+                finalOutputDir = out2,
+                plan = runner.planShortest(f1201, neo2612, allowExperimental = true),
+                producerJar = producerJar
+            )
+        )
+        val expectedMerkle2 = MultiHopComposer.computeChainMerkleRootSha256(
+            outcome2.receipt.sourceInventorySha256,
+            outcome2.receipt.hops.map { it.hopProvenanceSha256!! }
+        )
+
+        val strict2Cli = VerifyReceiptCommand().test(
+            listOf(outcome2.receiptPath.toString(), "--strict-replay-check", "--json", "--expected-producer-sha256", producerSha)
+        )
+        assertEquals(0, strict2Cli.statusCode, strict2Cli.stderr)
+        val strict2Doc = MultiHopComposer.prettyJson.decodeFromString(MultiHopVerificationReport.serializer(), strict2Cli.stdout)
+        assertTrue(strict2Doc.verified)
+        assertTrue(strict2Doc.strictReplayChecked)
+        assertTrue(strict2Doc.distinctHopTreesVerified)
+        assertTrue(strict2Doc.distinctHopReportsVerified)
+        assertEquals(expectedMerkle2, strict2Doc.merkleRootSha256)
+
+        val bundle2File = tempDir.resolve("bundles/bundle-2hop.json")
+        val export2Cli = VerifyReceiptCommand().test(
+            listOf(outcome2.receiptPath.toString(), "--export-bundle", bundle2File.toString(), "--expected-producer-sha256", producerSha)
+        )
+        assertEquals(0, export2Cli.statusCode, export2Cli.stderr)
+        assertTrue(bundle2File.isRegularFile())
+        val parsedBundle2 = MultiHopComposer.prettyJson.decodeFromString(MultiHopReceiptBundle.serializer(), bundle2File.readText())
+        assertEquals(MultiHopComposer.BUNDLE_SCHEMA, parsedBundle2.schema)
+        assertEquals(expectedMerkle2, parsedBundle2.merkleRootSha256)
+        assertEquals(listOf(true, false), parsedBundle2.hops.map { it.crossLoader })
+        assertEquals(2, parsedBundle2.distinctHopTreeCount)
+        assertEquals(2, parsedBundle2.distinctReportCount)
+        assertEquals(2, parsedBundle2.distinctRuleReportCount)
+
+        // Verify bundle via BOTH `verify-receipt --bundle` AND `compose --verify-bundle` AND explicit receipt binding!
+        val verifyB2Cli = VerifyReceiptCommand().test(
+            listOf("--bundle", bundle2File.toString(), "--expected-producer-sha256", producerSha)
+        )
+        assertEquals(0, verifyB2Cli.statusCode, verifyB2Cli.stderr)
+        val composeB2Cli = MultiHopCommand().test(
+            listOf("--verify-bundle", bundle2File.toString(), "--json", "--expected-producer-sha256", producerSha)
+        )
+        assertEquals(0, composeB2Cli.statusCode, composeB2Cli.stderr)
+        assertEquals(verifyB2Cli.stdout, composeB2Cli.stdout)
+        val verifyB2Doc = MultiHopComposer.prettyJson.decodeFromString(MultiHopVerificationReport.serializer(), verifyB2Cli.stdout)
+        assertTrue(verifyB2Doc.verified && verifyB2Doc.bundleVerified && verifyB2Doc.strictReplayChecked)
+        assertEquals(expectedMerkle2, verifyB2Doc.merkleRootSha256)
+        assertEquals(parsedBundle2.bundleDigestSha256, verifyB2Doc.bundleDigestSha256)
+
+        val boundB2Cli = VerifyReceiptCommand().test(
+            listOf(outcome2.receiptPath.toString(), "--bundle", bundle2File.toString(), "--expected-producer-sha256", producerSha)
+        )
+        assertEquals(0, boundB2Cli.statusCode, boundB2Cli.stderr)
+
+        // 2. 3-hop SDK-locked registered plan: forge@1.16.5 -> forge@1.18.2 -> forge@1.19.2 -> forge@1.20.1
+        val src3 = createSampleMod("mod-bundle-3hop", "1.16.5", "forge@1.16.5")
+        val lock1 = createSdkLock("b3-1165", "forge-1.16.5-to-forge-1.18.2")
+        val lock2 = createSdkLock("b3-1182", "forge-1.18.2-to-forge-1.19.2")
+        val lock3 = createSdkLock("b3-1192", "forge-1.19.2-to-forge-1.20.1")
+        val lockMap3 = writeSdkLockMap(
+            "b3-locks.json",
+            mapOf(
+                "forge-1.16.5-to-forge-1.18.2" to lock1,
+                "forge-1.18.2-to-forge-1.19.2" to lock2,
+                "forge-1.19.2-to-forge-1.20.1" to lock3
+            )
+        )
+        val inter3 = tempDir.resolve("bundle-3hop-inter")
+        val outcome3 = runner.execute(
+            MultiHopExecutionRequest(
+                sourceDir = src3,
+                intermediateRoot = inter3,
+                plan = runner.planShortest(f1165, f1201, allowExperimental = true),
+                sdkLockMapFile = lockMap3,
+                producerJar = producerJar
+            )
+        )
+        val bundle3File = tempDir.resolve("bundles/bundle-3hop.json")
+        val export3Cli = MultiHopCommand().test(
+            listOf(
+                "--verify-receipt", outcome3.receiptPath.toString(),
+                "--export-bundle", bundle3File.toString(),
+                "--expected-producer-sha256", producerSha,
+                "--expected-sdk-lock-map", lockMap3.toString()
+            )
+        )
+        assertEquals(0, export3Cli.statusCode, export3Cli.stderr)
+        val verify3Cli = VerifyReceiptCommand().test(
+            listOf(
+                "--bundle", bundle3File.toString(),
+                "--expected-producer-sha256", producerSha,
+                "--expected-sdk-lock-map", lockMap3.toString()
+            )
+        )
+        assertEquals(0, verify3Cli.statusCode, verify3Cli.stderr)
+        val verify3Doc = MultiHopComposer.prettyJson.decodeFromString(MultiHopVerificationReport.serializer(), verify3Cli.stdout)
+        assertTrue(verify3Doc.verified && verify3Doc.bundleVerified && verify3Doc.chainReopenChecked)
+        assertEquals(3, verify3Doc.hops)
+        assertEquals(3, verify3Doc.expectedSdkLockCount)
+
+        // 3. 3-hop cross-loader plan including same-version cross-loader edge:
+        //    forge@1.20.1 -> neoforge@1.21.1 -> fabric@1.21.1 -> fabric@26.1.2
+        val xlEdge = MigrationRoute(
+            id = "neoforge-1.21.1-to-fabric-1.21.1",
+            from = "neoforge@1.21.1",
+            to = "fabric@1.21.1",
+            status = RouteStatus.EXPERIMENTAL,
+            validationProfile = "fabric-1.21.1",
+            rulePacks = listOf("neoforge1211-fabric1211"),
+            note = "Synthetic cross-loader test edge"
+        )
+        val xlPack = RulePackDescriptor(
+            id = "neoforge1211-fabric1211",
+            from = "neoforge@1.21.1",
+            to = "fabric@1.21.1",
+            revision = 1,
+            requiresSdkPair = false
+        )
+        val xlRoutes = MigrationRoutes.all + xlEdge
+        val xlRunner = MultiHopRunner(
+            registeredRoutes = xlRoutes,
+            profileLookup = PlatformProfiles::get,
+            rulePackLookup = { id -> if (id == xlPack.id) xlPack else RulePacks.descriptor(id) },
+            sdkResolver = { lock, ctx -> if (ctx.route.id == xlEdge.id) null else SdkPair.resolve(lock, ctx) },
+            hopExecutor = { projectDir, context, _ ->
+                val marker = projectDir.resolve("src/main/java/com/example/SampleMod.java")
+                marker.writeText(marker.readText() + "// xl-hop:${context.route.id}\n")
+                PipelineResult(
+                    passResults = listOf(
+                        PassResult(
+                            context.route.id,
+                            listOf(
+                                Change(
+                                    file = marker,
+                                    line = 1,
+                                    description = "xl",
+                                    before = "a",
+                                    after = "b",
+                                    confidence = Confidence.HIGH,
+                                    ruleId = "synthetic.xl.advance"
+                                )
+                            )
+                        )
+                    ),
+                    dryRun = false,
+                    pipelineName = context.route.id,
+                    migrationContext = context
+                )
+            },
+            reportWriter = { result, reportPath, ruleReportPath ->
+                reportPath.writeText("# ${result.pipelineName}\nchanges=${result.totalChanges}\n")
+                ruleReportPath.writeText("""{"schemaVersion":1,"route":"${result.migrationContext?.route?.id}"}""" + "\n")
+            }
+        )
+        val xlFabLock = createSdkLock("bxl-fab2612", "fabric-1.21.1-to-fabric-26.1.2")
+        val xlLockMap = writeSdkLockMap("bxl-locks.json", mapOf("fabric-1.21.1-to-fabric-26.1.2" to xlFabLock))
+        val srcXl = createSampleMod("mod-bundle-xl3", "1.20.1", "forge@1.20.1")
+        val interXl = tempDir.resolve("bundle-xl3-inter")
+        val outcomeXl = xlRunner.execute(
+            MultiHopExecutionRequest(
+                sourceDir = srcXl,
+                intermediateRoot = interXl,
+                plan = xlRunner.planExplicit(
+                    listOf(
+                        "forge-1.20.1-to-neoforge-1.21.1",
+                        "neoforge-1.21.1-to-fabric-1.21.1",
+                        "fabric-1.21.1-to-fabric-26.1.2"
+                    ),
+                    allowExperimental = true
+                ),
+                sdkLockMapFile = xlLockMap,
+                producerJar = producerJar
+            )
+        )
+        val bundleXlFile = tempDir.resolve("bundles/bundle-xl3.json")
+        val exportedXl = xlRunner.exportReceiptBundle(outcomeXl.receiptPath, bundleXlFile, producerSha, expectedSdkLockMapFile = xlLockMap)
+        assertEquals(listOf(true, true, false), exportedXl.bundle.hops.map { it.crossLoader })
+        val verifiedXl = xlRunner.verifyReceiptBundleReport(bundleXlFile, outcomeXl.receiptPath, producerSha, expectedSdkLockMapFile = xlLockMap)
+        assertTrue(verifiedXl.verified && verifiedXl.bundleVerified && verifiedXl.strictReplayChecked)
+        assertEquals(3, verifiedXl.hops)
+        assertEquals(exportedXl.bundle.merkleRootSha256, verifiedXl.merkleRootSha256)
+
+        // 4. Negative strict-replay & bundle security checks!
+        val negDir = tempDir.resolve("neg-strict-replay").createDirectories()
+        val r2 = outcome2.receipt
+        fun writeR2(name: String, mutated: MultiHopReceipt): Path =
+            inter2.resolve(name).apply { writeText(MultiHopComposer.prettyJson.encodeToString(MultiHopReceipt.serializer(), mutated) + "\n") }
+
+        // 4a. Shared raw report file across Hop 1 & Hop 2 fails --strict-replay-check.
+        val sharedReportFile = writeR2(
+            "neg-shared-report.json",
+            r2.copy(
+                hops = listOf(
+                    r2.hops[0],
+                    r2.hops[1].copy(reportPath = r2.hops[0].reportPath, reportSha256 = r2.hops[0].reportSha256)
+                )
+            )
+        )
+        val sharedRep = MultiHopComposer.verifyReceiptReport(sharedReportFile, producerSha, strictReplayCheck = true)
+        assertFalse(sharedRep.verified)
+        assertEquals(MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE, sharedRep.diagnostics.single().code)
+        sharedReportFile.deleteExisting()
+
+        // 4b. Identical reportPath == ruleReportPath on Hop 1 fails --strict-replay-check.
+        val sameLogFile = writeR2(
+            "neg-same-log.json",
+            r2.copy(
+                hops = listOf(
+                    r2.hops[0].copy(ruleReportPath = r2.hops[0].reportPath, ruleReportSha256 = r2.hops[0].reportSha256),
+                    r2.hops[1]
+                )
+            )
+        )
+        val sameLogRep = MultiHopComposer.verifyReceiptReport(sameLogFile, producerSha, strictReplayCheck = true)
+        assertFalse(sameLogRep.verified)
+        assertEquals(MultiHopVerificationErrorCode.TAMPERED_ARTIFACT, sameLogRep.diagnostics.single().code)
+        sameLogFile.deleteExisting()
+
+        // 4c. Unsigned legacy receipt (no provenance hashes) rejected under --strict-replay-check.
+        val legacyFile = writeR2(
+            "neg-legacy-unsigned.json",
+            r2.copy(
+                hops = r2.hops.map {
+                    it.copy(producerSha256 = null, previousHopProvenanceSha256 = null, hopProvenanceSha256 = null)
+                }
+            )
+        )
+        val legacyRep = MultiHopComposer.verifyReceiptReport(legacyFile, producerSha, strictReplayCheck = true)
+        assertFalse(legacyRep.verified)
+        assertEquals(MultiHopVerificationErrorCode.PROVENANCE_CHAIN_INVALID, legacyRep.diagnostics.single().code)
+        legacyFile.deleteExisting()
+
+        // 4d. Overlapping/nested hop root (Hop 2 outputDir nested inside Hop 1's isolated hop root!) fails --strict-replay-check.
+        val nestedHop2Root = inter2.resolve("hop-01-forge-1.20.1-to-neoforge-1.21.1/nested-hop2").createDirectories()
+        val nestedProj = nestedHop2Root.resolve("project")
+        com.modporter.core.pipeline.ProjectCopy.copy(inter2.resolve("hop-02-neoforge-1.21.1-to-neoforge-26.1.2/project"), nestedProj)
+        val nestedRepFile = nestedHop2Root.resolve("report.md").apply { writeText("nested report\n") }
+        val nestedRuleFile = nestedHop2Root.resolve("rule-report.json").apply { writeText("{}\n") }
+        val nestedReceipt = writeR2(
+            "neg-nested-hop.json",
+            r2.copy(
+                hops = listOf(
+                    r2.hops[0],
+                    r2.hops[1].copy(
+                        outputDir = "hop-01-forge-1.20.1-to-neoforge-1.21.1/nested-hop2/project",
+                        reportPath = "hop-01-forge-1.20.1-to-neoforge-1.21.1/nested-hop2/report.md",
+                        reportSha256 = MultiHopComposer.sha256File(nestedRepFile),
+                        ruleReportPath = "hop-01-forge-1.20.1-to-neoforge-1.21.1/nested-hop2/rule-report.json",
+                        ruleReportSha256 = MultiHopComposer.sha256File(nestedRuleFile)
+                    )
+                )
+            )
+        )
+        val nestedRep = MultiHopComposer.verifyReceiptReport(nestedReceipt, producerSha, strictReplayCheck = true)
+        assertFalse(nestedRep.verified)
+        assertEquals(MultiHopVerificationErrorCode.DUPLICATE_OR_FORKED_HOP, nestedRep.diagnostics.single().code)
+        nestedReceipt.deleteExisting()
+
+        // 4e. Refusing export into sourceDir, intermediateRoot, or over existing bundle file.
+        val exportInSrc = VerifyReceiptCommand().test(
+            listOf(outcome2.receiptPath.toString(), "--export-bundle", src2.resolve("evil-bundle.json").toString())
+        )
+        assertEquals(1, exportInSrc.statusCode)
+        assertFalse(src2.resolve("evil-bundle.json").exists())
+        val exportOverwrite = VerifyReceiptCommand().test(
+            listOf(outcome2.receiptPath.toString(), "--export-bundle", bundle2File.toString())
+        )
+        assertEquals(1, exportOverwrite.statusCode)
+
+        // 4f. Tampered bundle digest rejected fail-closed!
+        val tamperedBundle = negDir.resolve("tampered-bundle.json")
+        tamperedBundle.writeText(
+            MultiHopComposer.formatBundleJson(
+                parsedBundle2.copy(
+                    receiptPath = "../bundle-2hop-inter/multihop-receipt.json",
+                    merkleRootSha256 = "f".repeat(64)
+                )
+            ) + "\n"
+        )
+        val tamBCli = VerifyReceiptCommand().test(listOf("--bundle", tamperedBundle.toString(), "--expected-producer-sha256", producerSha))
+        assertEquals(1, tamBCli.statusCode)
+        val tamBDoc = MultiHopComposer.prettyJson.decodeFromString(MultiHopVerificationReport.serializer(), tamBCli.stdout)
+        assertFalse(tamBDoc.verified)
+        assertEquals(MultiHopVerificationErrorCode.TAMPERED_ARTIFACT, tamBDoc.diagnostics.single().code)
+
+        // 4g. Tampered bundle metadata WITH forged matching bundleDigestSha256 STILL rejected against live receipt!
+        val forgedUnsigned = parsedBundle2.copy(
+            receiptPath = "../bundle-2hop-inter/multihop-receipt.json",
+            merkleRootSha256 = "e".repeat(64)
+        )
+        val forgedBundle = negDir.resolve("forged-bundle.json")
+        forgedBundle.writeText(
+            MultiHopComposer.formatBundleJson(
+                forgedUnsigned.copy(bundleDigestSha256 = MultiHopComposer.computeBundleDigestSha256(forgedUnsigned))
+            ) + "\n"
+        )
+        val forgedCli = VerifyReceiptCommand().test(listOf("--bundle", forgedBundle.toString(), "--expected-producer-sha256", producerSha))
+        assertEquals(1, forgedCli.statusCode)
+        val forgedDoc = MultiHopComposer.prettyJson.decodeFromString(MultiHopVerificationReport.serializer(), forgedCli.stdout)
+        assertFalse(forgedDoc.verified)
+        assertEquals(MultiHopVerificationErrorCode.PROVENANCE_CHAIN_INVALID, forgedDoc.diagnostics.single().code)
+
+        // 4h. Mismatched explicit receipt path against bundle rejected!
+        val mismatchCli = VerifyReceiptCommand().test(
+            listOf(outcome3.receiptPath.toString(), "--bundle", bundle2File.toString(), "--expected-producer-sha256", producerSha)
+        )
+        assertEquals(1, mismatchCli.statusCode)
+
+        // 4i. Symlink bundle refused!
+        val symBundle = negDir.resolve("sym-bundle.json")
+        val canSym = runCatching { Files.createSymbolicLink(symBundle, bundle2File); true }.getOrElse { false }
+        if (canSym) {
+            val symCli = VerifyReceiptCommand().test(listOf("--bundle", symBundle.toString()))
+            assertEquals(1, symCli.statusCode)
+            val symDoc = MultiHopComposer.prettyJson.decodeFromString(MultiHopVerificationReport.serializer(), symCli.stdout)
+            assertEquals(MultiHopVerificationErrorCode.SYMLINK_REFUSED, symDoc.diagnostics.single().code)
+            symBundle.deleteExisting()
+        }
+    }
+
+    @Test
+    fun `explain-plan --json output validates against structured modporter multihop-plan v1 schema and rejects malformed plans`() {
+        // 1. Executable 2-hop cross-loader plan via `compose --explain-plan --json` -> exit 0 + schema-valid JSON.
+        val okRes = MultiHopCommand().test(
+            listOf("--explain-plan", "--json", "--from", "forge@1.20.1", "--to", "neoforge@26.1.2", "--experimental")
+        )
+        assertEquals(0, okRes.statusCode, okRes.stderr)
+        val okPlan = MultiHopComposer.validatePlanJsonSchema(okRes.stdout)
+        assertTrue(okPlan.executable)
+        assertEquals(2, okPlan.hops.size)
+        assertEquals(listOf(true, false), okPlan.hops.map { it.crossLoader })
+
+        // 2. Non-executable 3-hop SDK-locked plan (missing lock map) -> exit 1, still schema-valid JSON with MISSING_SDK_LOCK_MAP.
+        val sdkMissingRes = MultiHopCommand().test(
+            listOf("--explain-plan", "--json", "--from", "forge@1.16.5", "--to", "forge@1.20.1", "--experimental")
+        )
+        assertEquals(1, sdkMissingRes.statusCode)
+        val sdkMissingPlan = MultiHopComposer.validatePlanJsonSchema(sdkMissingRes.stdout)
+        assertFalse(sdkMissingPlan.executable)
+        assertTrue(sdkMissingPlan.refusals.any { it.code == MultiHopRefusalCode.MISSING_SDK_LOCK_MAP })
+        assertEquals(3, sdkMissingPlan.requiredSdkLockKeys.size)
+
+        // 3. Missing route plan -> exit 1, schema-valid JSON with NO_REGISTERED_PATH.
+        val noPathRes = MultiHopCommand().test(
+            listOf("--explain-plan", "--json", "--from", "fabric@1.20.1", "--to", "forge@1.7.10", "--experimental")
+        )
+        assertEquals(1, noPathRes.statusCode)
+        val noPathPlan = MultiHopComposer.validatePlanJsonSchema(noPathRes.stdout)
+        assertFalse(noPathPlan.executable)
+        assertTrue(noPathPlan.refusals.any { it.code == MultiHopRefusalCode.NO_REGISTERED_PATH })
+
+        // 4. Schema validator rejects malformed JSON, extra fields, missing required keys, and semantic violations.
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.validatePlanJsonSchema("{not-json")
+        }
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.validatePlanJsonSchema(okRes.stdout.replaceFirst("\"dryRun\": true,", "\"dryRun\": true, \"extraKey\": 1,"))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.validatePlanJsonSchema(okRes.stdout.replaceFirst("\"dryRun\": true,\n", ""))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.validatePlanJsonSchema(okRes.stdout.replaceFirst("\"dryRun\": true,", "\"dryRun\": false,"))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.validatePlanJsonSchema(sdkMissingRes.stdout.replaceFirst("\"executable\": false,", "\"executable\": true,"))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.validatePlanJsonSchema(okRes.stdout.replaceFirst("\"componentStatus\": \"STABLE\",", "\"componentStatus\": \"EXPERIMENTAL\","))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            MultiHopComposer.validatePlanJsonSchema(okRes.stdout.replaceFirst("\"kind\": \"ADJACENT_VERSION_STEP\",", "\"kind\": \"NON_ADJACENT_REFUSED\","))
+        }
+
+        // 5. CLI rejects --json without a JSON-emitting mode.
+        assertFailsWith<UsageError> {
+            MultiHopCommand().parse(listOf("--json", "--from", "forge@1.20.1", "--to", "neoforge@26.1.2"))
+        }
+        assertFailsWith<UsageError> {
+            MultiHopCommand().parse(listOf("--strict-replay-check", "--from", "forge@1.20.1", "--to", "neoforge@26.1.2"))
+        }
+    }
 }

@@ -79,6 +79,8 @@ def plan(changes, catalog, previous=None):
         elif path.startswith("docs/rules/") or path in {
                 "scripts/rules.py", "scripts/rule_inventory.py", "scripts/rule_contracts.py"}:
             scripts.add("test_rule_catalog.py")
+        elif path == "scripts/export_unified_v2_shadow.py":
+            scripts.add("test_unified_rule_v2.py")
         elif path.startswith("scripts/tests/test_") and path.endswith(".py"):
             scripts.add(Path(path).name)
         elif validation_owners(path) & catalog.smoke.keys():

@@ -32,6 +32,12 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
 
 @Serializable
 data class MultiHopAdjacencyProof(
@@ -244,9 +250,85 @@ data class MultiHopVerificationReport(
     val sourceInventorySha256: String? = null,
     val finalOutputInventorySha256: String? = null,
     val finalHopProvenanceSha256: String? = null,
+    val merkleRootSha256: String? = null,
     val chainReopenChecked: Boolean = false,
     val expectedSdkLockCount: Int = 0,
+    val strictReplayChecked: Boolean = false,
+    val distinctHopTreesVerified: Boolean = false,
+    val distinctHopReportsVerified: Boolean = false,
+    val bundleVerified: Boolean = false,
+    val bundlePath: String? = null,
+    val bundleDigestSha256: String? = null,
     val diagnostics: List<MultiHopVerificationDiagnostic> = emptyList()
+)
+
+@Serializable
+data class MultiHopBundleHopEntry(
+    val crossLoader: Boolean,
+    val edgeId: String,
+    val from: String,
+    val hopIndex: Int,
+    val hopProvenanceSha256: String,
+    val inputDir: String,
+    val inputInventorySha256: String,
+    val outputDir: String,
+    val outputInventorySha256: String,
+    val previousHopProvenanceSha256: String,
+    val reportPath: String,
+    val reportSha256: String,
+    val ruleReportPath: String,
+    val ruleReportSha256: String,
+    val sdkLockSha256: String?,
+    val to: String
+)
+
+@Serializable
+private data class BundleDigestPayload(
+    val allowExperimental: Boolean,
+    val distinctHopTreeCount: Int,
+    val distinctReportCount: Int,
+    val distinctRuleReportCount: Int,
+    val finalOutputInventorySha256: String,
+    val from: String,
+    val hops: List<MultiHopBundleHopEntry>,
+    val hopsCount: Int,
+    val merkleRootSha256: String,
+    val plannedEdges: List<String>,
+    val producerSha256: String,
+    val receiptPath: String,
+    val receiptSchema: String,
+    val receiptSha256: String,
+    val schema: String,
+    val sourceInventorySha256: String,
+    val to: String
+)
+
+@Serializable
+data class MultiHopReceiptBundle(
+    val schema: String = MultiHopComposer.BUNDLE_SCHEMA,
+    val receiptSchema: String = MultiHopComposer.RECEIPT_SCHEMA,
+    val receiptPath: String,
+    val receiptSha256: String,
+    val from: String,
+    val to: String,
+    val allowExperimental: Boolean,
+    val plannedEdges: List<String>,
+    val hopsCount: Int,
+    val producerSha256: String,
+    val sourceInventorySha256: String,
+    val finalOutputInventorySha256: String,
+    val merkleRootSha256: String,
+    val distinctHopTreeCount: Int,
+    val distinctReportCount: Int,
+    val distinctRuleReportCount: Int,
+    val hops: List<MultiHopBundleHopEntry>,
+    val bundleDigestSha256: String
+)
+
+data class MultiHopBundleExportResult(
+    val bundle: MultiHopReceiptBundle,
+    val bundlePath: Path,
+    val verification: MultiHopVerificationResult
 )
 
 class MultiHopVerificationException(
@@ -467,6 +549,7 @@ object MultiHopComposer {
     const val RECEIPT_SCHEMA = "modporter.multihop-receipt.v1"
     const val PLAN_SCHEMA = "modporter.multihop-plan.v1"
     const val VERIFICATION_SCHEMA = "modporter.multihop-verification.v1"
+    const val BUNDLE_SCHEMA = "modporter.multihop-bundle.v1"
     const val STATUS_COMPLETED = "COMPLETED"
     const val STATUS_FAILED = "FAILED"
     const val HOP_STATUS_PASSED = "PASSED"
@@ -494,6 +577,36 @@ object MultiHopComposer {
     )
     private val compactJson = Json { prettyPrint = false; encodeDefaults = true }
     internal val prettyJson = Json { prettyPrint = true; encodeDefaults = true }
+    private val strictJson = Json { ignoreUnknownKeys = false; isLenient = false }
+
+    private val PLAN_ROOT_KEYS = setOf(
+        "schema", "dryRun", "executable", "requestedFrom", "requestedTo", "requestedEdges",
+        "resolvedFrom", "resolvedTo", "allowExperimental", "sourceDir", "sourceEvidence",
+        "hops", "requiredSdkLockKeys", "loaderTransitions", "mappingTransitions",
+        "javaTransitions", "refusals"
+    )
+    private val PLAN_HOP_KEYS = setOf(
+        "hopIndex", "edgeId", "routeId", "from", "to", "routeStatus", "componentStatus",
+        "validationProfile", "rulePackRevisions", "requiresSdkPair", "sdkLockKey",
+        "sdkLockStatus", "adjacencyProof", "fromLoader", "toLoader", "crossLoader",
+        "fromMappingMode", "toMappingMode", "mappingChanged", "fromJavaRelease",
+        "toJavaRelease", "javaChanged"
+    )
+    private val PLAN_ADJACENCY_KEYS = setOf(
+        "kind", "fromStepIndex", "toStepIndex", "stepDelta", "sameVersionCrossLoader", "valid"
+    )
+    private val PLAN_TRANSITION_KEYS = setOf("hopIndex", "edgeId", "from", "to", "changed")
+    private val PLAN_REFUSAL_KEYS = setOf("code", "message", "edgeId")
+    private val VALID_LOADERS = setOf("forge", "neoforge", "fabric")
+    private val VALID_SDK_STATUSES = setOf(
+        SDK_STATUS_NOT_REQUIRED, SDK_STATUS_VERIFIED, SDK_STATUS_MISSING,
+        SDK_STATUS_INVALID, SDK_STATUS_UNEXPECTED
+    )
+    private val VALID_ADJACENCY_KINDS = setOf(
+        MinecraftVersionLadder.KIND_ADJACENT_VERSION_STEP,
+        MinecraftVersionLadder.KIND_SAME_VERSION_CROSS_LOADER,
+        MinecraftVersionLadder.KIND_NON_ADJACENT_REFUSED
+    )
 
     private val defaultRunner: MultiHopRunner
         get() = MultiHopRunner(
@@ -551,8 +664,193 @@ object MultiHopComposer {
     fun planJson(request: MultiHopPlanRequest): MultiHopPlanReport =
         defaultRunner.buildPlanReport(request)
 
-    fun formatPlanJson(report: MultiHopPlanReport): String =
-        prettyJson.encodeToString(MultiHopPlanReport.serializer(), report)
+    fun formatPlanJson(report: MultiHopPlanReport): String {
+        validatePlanReportSchema(report)
+        return prettyJson.encodeToString(MultiHopPlanReport.serializer(), report)
+    }
+
+    /**
+     * Validates a raw `modporter.multihop-plan.v1` JSON string against `docs/schemas/multihop-plan.v1.schema.json`
+     * (exact key sets, types, enums, and cross-field semantic invariants), matching Python's `validate_explain_plan_json`.
+     */
+    fun validatePlanJsonSchema(rawJson: String): MultiHopPlanReport {
+        val element = try {
+            strictJson.parseToJsonElement(rawJson)
+        } catch (error: Exception) {
+            throw IllegalArgumentException("Malformed multi-hop plan JSON: ${error.message}", error)
+        }
+        val root = element as? JsonObject
+            ?: throw IllegalArgumentException("Multi-hop plan JSON root must be an object")
+        require(root.keys == PLAN_ROOT_KEYS) {
+            val missing = (PLAN_ROOT_KEYS - root.keys).sorted()
+            val extra = (root.keys - PLAN_ROOT_KEYS).sorted()
+            "Multi-hop plan JSON root keys violate modporter.multihop-plan.v1 schema (missing=$missing, extra=$extra)"
+        }
+        val schemaPrim = root["schema"] as? JsonPrimitive
+        require(schemaPrim != null && schemaPrim.isString && schemaPrim.content == PLAN_SCHEMA) {
+            "Multi-hop plan schema must be '$PLAN_SCHEMA'"
+        }
+        val dryRunPrim = root["dryRun"] as? JsonPrimitive
+        require(dryRunPrim != null && !dryRunPrim.isString && dryRunPrim.booleanOrNull == true) {
+            "Multi-hop plan dryRun must be boolean true"
+        }
+        val execPrim = root["executable"] as? JsonPrimitive
+        require(execPrim != null && !execPrim.isString && execPrim.booleanOrNull != null) {
+            "Multi-hop plan executable must be a boolean"
+        }
+        val expPrim = root["allowExperimental"] as? JsonPrimitive
+        require(expPrim != null && !expPrim.isString && expPrim.booleanOrNull != null) {
+            "Multi-hop plan allowExperimental must be a boolean"
+        }
+
+        val hopsArr = root["hops"] as? JsonArray
+            ?: throw IllegalArgumentException("Multi-hop plan hops must be an array")
+        for ((idx, hopElem) in hopsArr.withIndex()) {
+            val hopObj = hopElem as? JsonObject
+                ?: throw IllegalArgumentException("Multi-hop plan hops[$idx] must be an object")
+            require(hopObj.keys == PLAN_HOP_KEYS) {
+                val missing = (PLAN_HOP_KEYS - hopObj.keys).sorted()
+                val extra = (hopObj.keys - PLAN_HOP_KEYS).sorted()
+                "Multi-hop plan hops[$idx] keys violate schema (missing=$missing, extra=$extra)"
+            }
+            val adjObj = hopObj["adjacencyProof"] as? JsonObject
+                ?: throw IllegalArgumentException("Multi-hop plan hops[$idx].adjacencyProof must be an object")
+            require(adjObj.keys == PLAN_ADJACENCY_KEYS) {
+                val missing = (PLAN_ADJACENCY_KEYS - adjObj.keys).sorted()
+                val extra = (adjObj.keys - PLAN_ADJACENCY_KEYS).sorted()
+                "Multi-hop plan hops[$idx].adjacencyProof keys violate schema (missing=$missing, extra=$extra)"
+            }
+            val revObj = hopObj["rulePackRevisions"] as? JsonObject
+                ?: throw IllegalArgumentException("Multi-hop plan hops[$idx].rulePackRevisions must be an object")
+            for ((packId, revElem) in revObj) {
+                val revPrim = revElem as? JsonPrimitive
+                val revVal = revPrim?.takeIf { !it.isString }?.intOrNull
+                require(revVal != null && revVal >= 1) {
+                    "Multi-hop plan hops[$idx].rulePackRevisions['$packId'] must be an integer >= 1"
+                }
+            }
+        }
+        for (listKey in listOf("loaderTransitions", "mappingTransitions", "javaTransitions")) {
+            val arr = root[listKey] as? JsonArray
+                ?: throw IllegalArgumentException("Multi-hop plan $listKey must be an array")
+            for ((idx, item) in arr.withIndex()) {
+                val obj = item as? JsonObject
+                    ?: throw IllegalArgumentException("Multi-hop plan $listKey[$idx] must be an object")
+                require(obj.keys == PLAN_TRANSITION_KEYS) {
+                    val missing = (PLAN_TRANSITION_KEYS - obj.keys).sorted()
+                    val extra = (obj.keys - PLAN_TRANSITION_KEYS).sorted()
+                    "Multi-hop plan $listKey[$idx] keys violate schema (missing=$missing, extra=$extra)"
+                }
+            }
+        }
+        val refArr = root["refusals"] as? JsonArray
+            ?: throw IllegalArgumentException("Multi-hop plan refusals must be an array")
+        for ((idx, item) in refArr.withIndex()) {
+            val obj = item as? JsonObject
+                ?: throw IllegalArgumentException("Multi-hop plan refusals[$idx] must be an object")
+            require(obj.keys == PLAN_REFUSAL_KEYS) {
+                val missing = (PLAN_REFUSAL_KEYS - obj.keys).sorted()
+                val extra = (obj.keys - PLAN_REFUSAL_KEYS).sorted()
+                "Multi-hop plan refusals[$idx] keys violate schema (missing=$missing, extra=$extra)"
+            }
+            val edgeElem = obj["edgeId"]
+            require(edgeElem is JsonNull || (edgeElem is JsonPrimitive && edgeElem.isString)) {
+                "Multi-hop plan refusals[$idx].edgeId must be string or null"
+            }
+        }
+
+        val decoded = try {
+            strictJson.decodeFromString(MultiHopPlanReport.serializer(), rawJson)
+        } catch (error: Exception) {
+            throw IllegalArgumentException("Multi-hop plan JSON violates modporter.multihop-plan.v1 schema: ${error.message}", error)
+        }
+        validatePlanReportSchema(decoded)
+        return decoded
+    }
+
+    fun validatePlanReportSchema(report: MultiHopPlanReport) {
+        require(report.schema == PLAN_SCHEMA) { "Invalid plan schema: '${report.schema}' (expected '$PLAN_SCHEMA')" }
+        require(report.dryRun) { "Multi-hop plan report must have dryRun=true" }
+        val expectedExecutable = report.refusals.isEmpty() && report.hops.size >= 2
+        require(report.executable == expectedExecutable) {
+            "Multi-hop plan executable=${report.executable} disagrees with refusals=${report.refusals.size}, hops=${report.hops.size}"
+        }
+        require(report.loaderTransitions.size == report.hops.size &&
+            report.mappingTransitions.size == report.hops.size &&
+            report.javaTransitions.size == report.hops.size) {
+            "Transition arrays must match hops length (${report.hops.size})"
+        }
+        val expectedSdkKeys = report.hops.filter { it.requiresSdkPair }.map { it.edgeId }
+        require(report.requiredSdkLockKeys == expectedSdkKeys) {
+            "requiredSdkLockKeys (${report.requiredSdkLockKeys}) disagrees with hops ($expectedSdkKeys)"
+        }
+        for ((idx, hop) in report.hops.withIndex()) {
+            val expectedIndex = idx + 1
+            require(hop.hopIndex == expectedIndex) { "Non-consecutive plan hopIndex at $idx: ${hop.hopIndex}" }
+            require(hop.edgeId.isNotBlank() && hop.routeId == hop.edgeId) {
+                "Plan hop $expectedIndex routeId ('${hop.routeId}') must equal non-blank edgeId ('${hop.edgeId}')"
+            }
+            val parsedFrom = PlatformCoordinate.parse(hop.from)
+            val parsedTo = PlatformCoordinate.parse(hop.to)
+            require(hop.fromLoader in VALID_LOADERS && hop.toLoader in VALID_LOADERS) {
+                "Plan hop $expectedIndex has invalid loader(s): ${hop.fromLoader} -> ${hop.toLoader}"
+            }
+            require(hop.fromLoader == parsedFrom.loader && hop.toLoader == parsedTo.loader) {
+                "Plan hop $expectedIndex loader fields disagree with coordinates"
+            }
+            require(hop.crossLoader == (hop.fromLoader != hop.toLoader)) {
+                "Plan hop $expectedIndex crossLoader flag disagrees with loaders"
+            }
+            require(hop.routeStatus in setOf(RouteStatus.AVAILABLE.name, RouteStatus.EXPERIMENTAL.name, RouteStatus.PLANNED.name)) {
+                "Plan hop $expectedIndex invalid routeStatus: '${hop.routeStatus}'"
+            }
+            require(hop.componentStatus == componentStatusFor(hop.routeStatus)) {
+                "Plan hop $expectedIndex componentStatus ('${hop.componentStatus}') disagrees with routeStatus ('${hop.routeStatus}')"
+            }
+            require(hop.sdkLockStatus in VALID_SDK_STATUSES) {
+                "Plan hop $expectedIndex invalid sdkLockStatus: '${hop.sdkLockStatus}'"
+            }
+            require(hop.sdkLockKey == (if (hop.requiresSdkPair) hop.edgeId else null)) {
+                "Plan hop $expectedIndex sdkLockKey disagrees with requiresSdkPair=${hop.requiresSdkPair}"
+            }
+            val proof = hop.adjacencyProof
+            require(proof.kind in VALID_ADJACENCY_KINDS) {
+                "Plan hop $expectedIndex invalid adjacencyProof.kind: '${proof.kind}'"
+            }
+            require(proof.valid == (proof.kind != MinecraftVersionLadder.KIND_NON_ADJACENT_REFUSED)) {
+                "Plan hop $expectedIndex adjacencyProof.valid disagrees with kind '${proof.kind}'"
+            }
+            require(proof.sameVersionCrossLoader == (proof.kind == MinecraftVersionLadder.KIND_SAME_VERSION_CROSS_LOADER)) {
+                "Plan hop $expectedIndex adjacencyProof.sameVersionCrossLoader disagrees with kind '${proof.kind}'"
+            }
+            require(hop.fromMappingMode.isNotBlank() && hop.toMappingMode.isNotBlank() &&
+                hop.mappingChanged == (hop.fromMappingMode != hop.toMappingMode)) {
+                "Plan hop $expectedIndex mapping transition inconsistent"
+            }
+            require(hop.fromJavaRelease >= 8 && hop.toJavaRelease >= 8 &&
+                hop.javaChanged == (hop.fromJavaRelease != hop.toJavaRelease)) {
+                "Plan hop $expectedIndex Java release transition inconsistent"
+            }
+            val lt = report.loaderTransitions[idx]
+            val mt = report.mappingTransitions[idx]
+            val jt = report.javaTransitions[idx]
+            require(lt.hopIndex == expectedIndex && lt.edgeId == hop.edgeId &&
+                lt.from == hop.fromLoader && lt.to == hop.toLoader && lt.changed == hop.crossLoader) {
+                "loaderTransitions[$idx] disagrees with hop $expectedIndex"
+            }
+            require(mt.hopIndex == expectedIndex && mt.edgeId == hop.edgeId &&
+                mt.from == hop.fromMappingMode && mt.to == hop.toMappingMode && mt.changed == hop.mappingChanged) {
+                "mappingTransitions[$idx] disagrees with hop $expectedIndex"
+            }
+            require(jt.hopIndex == expectedIndex && jt.edgeId == hop.edgeId &&
+                jt.from == hop.fromJavaRelease.toString() && jt.to == hop.toJavaRelease.toString() && jt.changed == hop.javaChanged) {
+                "javaTransitions[$idx] disagrees with hop $expectedIndex"
+            }
+        }
+        for ((idx, refusal) in report.refusals.withIndex()) {
+            require(refusal.message.isNotBlank()) { "Plan refusal[$idx] message must not be blank" }
+        }
+    }
 
     fun execute(request: MultiHopExecutionRequest): MultiHopExecutionResult =
         defaultRunner.execute(request)
@@ -576,9 +874,49 @@ object MultiHopComposer {
         receiptPath: Path,
         expectedProducerSha256: String? = null,
         expectedSdkLockSha256ByEdge: Map<String, String> = emptyMap(),
-        expectedSdkLockMapFile: Path? = null
+        expectedSdkLockMapFile: Path? = null,
+        strictReplayCheck: Boolean = false
     ): MultiHopVerificationReport = defaultRunner.verifyReceiptReport(
         receiptPath = receiptPath,
+        expectedProducerSha256 = expectedProducerSha256,
+        expectedSdkLockSha256ByEdge = expectedSdkLockSha256ByEdge,
+        expectedSdkLockMapFile = expectedSdkLockMapFile,
+        strictReplayCheck = strictReplayCheck
+    )
+
+    fun verifyStrictReplay(
+        receiptPath: Path,
+        expectedProducerSha256: String? = null,
+        expectedSdkLockSha256ByEdge: Map<String, String> = emptyMap()
+    ): MultiHopVerificationResult = defaultRunner.verifyStrictReplay(
+        receiptPath = receiptPath,
+        expectedProducerSha256 = expectedProducerSha256,
+        expectedSdkLockSha256ByEdge = expectedSdkLockSha256ByEdge
+    )
+
+    fun exportReceiptBundle(
+        receiptPath: Path,
+        bundleOut: Path,
+        expectedProducerSha256: String? = null,
+        expectedSdkLockSha256ByEdge: Map<String, String> = emptyMap(),
+        expectedSdkLockMapFile: Path? = null
+    ): MultiHopBundleExportResult = defaultRunner.exportReceiptBundle(
+        receiptPath = receiptPath,
+        bundleOut = bundleOut,
+        expectedProducerSha256 = expectedProducerSha256,
+        expectedSdkLockSha256ByEdge = expectedSdkLockSha256ByEdge,
+        expectedSdkLockMapFile = expectedSdkLockMapFile
+    )
+
+    fun verifyReceiptBundleReport(
+        bundlePath: Path,
+        expectedReceiptPath: Path? = null,
+        expectedProducerSha256: String? = null,
+        expectedSdkLockSha256ByEdge: Map<String, String> = emptyMap(),
+        expectedSdkLockMapFile: Path? = null
+    ): MultiHopVerificationReport = defaultRunner.verifyReceiptBundleReport(
+        bundlePath = bundlePath,
+        expectedReceiptPath = expectedReceiptPath,
         expectedProducerSha256 = expectedProducerSha256,
         expectedSdkLockSha256ByEdge = expectedSdkLockSha256ByEdge,
         expectedSdkLockMapFile = expectedSdkLockMapFile
@@ -586,6 +924,65 @@ object MultiHopComposer {
 
     fun formatVerificationJson(report: MultiHopVerificationReport): String =
         prettyJson.encodeToString(MultiHopVerificationReport.serializer(), report)
+
+    fun formatBundleJson(bundle: MultiHopReceiptBundle): String =
+        prettyJson.encodeToString(MultiHopReceiptBundle.serializer(), bundle)
+
+    /**
+     * Domain-separated deterministic SHA-256 Merkle root over `[sourceInventorySha256] + hopProvenanceSha256s`,
+     * matching `scripts/verify_multihop_receipt.py::compute_chain_merkle_root_sha256` bit-for-bit.
+     */
+    fun computeChainMerkleRootSha256(
+        sourceInventorySha256: String,
+        hopProvenanceSha256s: List<String>
+    ): String {
+        val validSource = requireValidSha256(sourceInventorySha256, "sourceInventorySha256")
+        require(hopProvenanceSha256s.size >= 2) {
+            "Merkle root requires at least 2 hop provenance digests, found ${hopProvenanceSha256s.size}"
+        }
+        val validLeaves = listOf(validSource) + hopProvenanceSha256s.mapIndexed { idx, sha ->
+            requireValidSha256(sha, "hop[${idx + 1}].hopProvenanceSha256")
+        }
+        var level = validLeaves.map { leaf ->
+            sha256Bytes("leaf:$leaf".toByteArray(Charsets.UTF_8))
+        }
+        while (level.size > 1) {
+            val next = mutableListOf<String>()
+            var i = 0
+            while (i < level.size) {
+                val left = level[i]
+                val right = if (i + 1 < level.size) level[i + 1] else level[i]
+                next += sha256Bytes("node:$left:$right".toByteArray(Charsets.UTF_8))
+                i += 2
+            }
+            level = next
+        }
+        return level.single()
+    }
+
+    internal fun computeBundleDigestSha256(bundle: MultiHopReceiptBundle): String {
+        val payload = BundleDigestPayload(
+            allowExperimental = bundle.allowExperimental,
+            distinctHopTreeCount = bundle.distinctHopTreeCount,
+            distinctReportCount = bundle.distinctReportCount,
+            distinctRuleReportCount = bundle.distinctRuleReportCount,
+            finalOutputInventorySha256 = bundle.finalOutputInventorySha256,
+            from = bundle.from,
+            hops = bundle.hops,
+            hopsCount = bundle.hopsCount,
+            merkleRootSha256 = bundle.merkleRootSha256,
+            plannedEdges = bundle.plannedEdges,
+            producerSha256 = bundle.producerSha256,
+            receiptPath = bundle.receiptPath,
+            receiptSchema = bundle.receiptSchema,
+            receiptSha256 = bundle.receiptSha256,
+            schema = bundle.schema,
+            sourceInventorySha256 = bundle.sourceInventorySha256,
+            to = bundle.to
+        )
+        val canonicalJson = compactJson.encodeToString(BundleDigestPayload.serializer(), payload)
+        return sha256Bytes(canonicalJson.toByteArray(Charsets.UTF_8))
+    }
 
     /**
      * Deterministic per-hop chained provenance SHA-256 matching `scripts/verify_multihop_receipt.py`.
@@ -2066,51 +2463,526 @@ internal class MultiHopRunner(
         return verified
     }
 
-    fun verifyReceiptReport(
+    fun verifyStrictReplay(
         receiptPath: Path,
+        expectedProducerSha256: String? = null,
+        expectedSdkLockSha256ByEdge: Map<String, String> = emptyMap()
+    ): MultiHopVerificationResult {
+        val verified = verifyChainReopen(receiptPath, expectedProducerSha256, expectedSdkLockSha256ByEdge)
+        enforceStrictReplayInvariants(verified)
+        return verified
+    }
+
+    private fun enforceStrictReplayInvariants(verified: MultiHopVerificationResult): String {
+        val receipt = verified.receipt
+        val receiptBase = verified.receiptPath.parent
+        val sourceDir = requireExistingCanonicalDirectory(resolveReceiptPath(receiptBase, receipt.sourceDir), "sourceDir")
+        val intermediateRoot = requireExistingCanonicalDirectory(
+            resolveReceiptPath(receiptBase, receipt.intermediateRoot),
+            "intermediateRoot"
+        )
+        val finalDir = receipt.finalOutputDir?.let {
+            requireExistingCanonicalDirectory(resolveReceiptPath(receiptBase, it), "finalOutputDir")
+        }
+
+        val hopRoots = mutableListOf<Pair<Int, Path>>()
+        val hopOutputDirs = mutableListOf<Pair<Int, Path>>()
+        val seenReportFiles = linkedSetOf<Path>()
+        val seenRuleReportFiles = linkedSetOf<Path>()
+        val provenanceLeaves = mutableListOf<String>()
+
+        for (hop in receipt.hops) {
+            val prevProv = hop.previousHopProvenanceSha256
+            val hopProv = hop.hopProvenanceSha256
+            if (hop.producerSha256 == null || prevProv == null || hopProv == null) {
+                throw MultiHopVerificationException(
+                    MultiHopVerificationErrorCode.PROVENANCE_CHAIN_INVALID,
+                    "Strict replay check requires complete per-hop Merkle provenance binding at hop ${hop.hopIndex} (${hop.edgeId})",
+                    hopIndex = hop.hopIndex,
+                    edgeId = hop.edgeId
+                )
+            }
+            provenanceLeaves += hopProv
+
+            val hopOutputDir = requireExistingCanonicalDirectory(
+                resolveReceiptPath(receiptBase, hop.outputDir, hop.hopIndex, hop.edgeId),
+                "hop[${hop.hopIndex}].outputDir",
+                hop.hopIndex,
+                hop.edgeId
+            )
+            val hopRoot = hopOutputDir.parent
+                ?: throw MultiHopVerificationException(
+                    MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE,
+                    "Strict replay check requires hop ${hop.hopIndex} (${hop.edgeId}) to reside in its own isolated directory inside intermediateRoot: $hopOutputDir",
+                    hopIndex = hop.hopIndex,
+                    edgeId = hop.edgeId
+                )
+            verifyRequire(
+                hopRoot.startsWith(intermediateRoot) && hopRoot != intermediateRoot,
+                MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE,
+                hopIndex = hop.hopIndex,
+                edgeId = hop.edgeId
+            ) {
+                "Strict replay check requires hop ${hop.hopIndex} (${hop.edgeId}) to reside in its own isolated directory inside intermediateRoot: $hopOutputDir"
+            }
+
+            // Pairwise non-overlapping hop output trees and hop temp roots.
+            for ((otherIdx, otherOut) in hopOutputDirs) {
+                verifyRequire(
+                    !hopOutputDir.startsWith(otherOut) && !otherOut.startsWith(hopOutputDir),
+                    MultiHopVerificationErrorCode.DUPLICATE_OR_FORKED_HOP,
+                    hopIndex = hop.hopIndex,
+                    edgeId = hop.edgeId
+                ) {
+                    "Strict replay check detected overlapping hop output trees between hop $otherIdx ($otherOut) and hop ${hop.hopIndex} ($hopOutputDir)"
+                }
+            }
+            for ((otherIdx, otherRoot) in hopRoots) {
+                verifyRequire(
+                    !hopRoot.startsWith(otherRoot) && !otherRoot.startsWith(hopRoot),
+                    MultiHopVerificationErrorCode.DUPLICATE_OR_FORKED_HOP,
+                    hopIndex = hop.hopIndex,
+                    edgeId = hop.edgeId
+                ) {
+                    "Strict replay check detected overlapping hop isolated roots between hop $otherIdx ($otherRoot) and hop ${hop.hopIndex} ($hopRoot)"
+                }
+            }
+            verifyRequire(
+                !hopRoot.startsWith(sourceDir) && !sourceDir.startsWith(hopRoot),
+                MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE,
+                hopIndex = hop.hopIndex,
+                edgeId = hop.edgeId
+            ) {
+                "Strict replay check detected hop ${hop.hopIndex} root overlapping sourceDir: $hopRoot"
+            }
+            if (finalDir != null) {
+                verifyRequire(
+                    !hopRoot.startsWith(finalDir) && !finalDir.startsWith(hopRoot) &&
+                        !hopOutputDir.startsWith(finalDir) && !finalDir.startsWith(hopOutputDir),
+                    MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE,
+                    hopIndex = hop.hopIndex,
+                    edgeId = hop.edgeId
+                ) {
+                    "Strict replay check detected hop ${hop.hopIndex} tree overlapping finalOutputDir: $hopRoot"
+                }
+            }
+            hopRoots += hop.hopIndex to hopRoot
+            hopOutputDirs += hop.hopIndex to hopOutputDir
+
+            // Distinct raw report / rule-report files confined to each hop's own isolated root and outside its project tree.
+            val reportFile = resolveReceiptPath(receiptBase, hop.reportPath, hop.hopIndex, hop.edgeId).toRealPath()
+            val ruleReportFile = resolveReceiptPath(receiptBase, hop.ruleReportPath, hop.hopIndex, hop.edgeId).toRealPath()
+            verifyRequire(
+                reportFile != ruleReportFile,
+                MultiHopVerificationErrorCode.TAMPERED_ARTIFACT,
+                hopIndex = hop.hopIndex,
+                edgeId = hop.edgeId
+            ) {
+                "Strict replay check requires distinct reportPath and ruleReportPath at hop ${hop.hopIndex} (${hop.edgeId})"
+            }
+            verifyRequire(
+                reportFile.startsWith(hopRoot) && !reportFile.startsWith(hopOutputDir),
+                MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE,
+                hopIndex = hop.hopIndex,
+                edgeId = hop.edgeId
+            ) {
+                "Strict replay check requires hop ${hop.hopIndex} reportPath ($reportFile) inside its own hop root ($hopRoot) and outside its project output dir"
+            }
+            verifyRequire(
+                ruleReportFile.startsWith(hopRoot) && !ruleReportFile.startsWith(hopOutputDir),
+                MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE,
+                hopIndex = hop.hopIndex,
+                edgeId = hop.edgeId
+            ) {
+                "Strict replay check requires hop ${hop.hopIndex} ruleReportPath ($ruleReportFile) inside its own hop root ($hopRoot) and outside its project output dir"
+            }
+            verifyRequire(
+                seenReportFiles.add(reportFile),
+                MultiHopVerificationErrorCode.DUPLICATE_OR_FORKED_HOP,
+                hopIndex = hop.hopIndex,
+                edgeId = hop.edgeId
+            ) {
+                "Strict replay check detected shared/duplicate raw report file across hops: $reportFile"
+            }
+            verifyRequire(
+                seenRuleReportFiles.add(ruleReportFile),
+                MultiHopVerificationErrorCode.DUPLICATE_OR_FORKED_HOP,
+                hopIndex = hop.hopIndex,
+                edgeId = hop.edgeId
+            ) {
+                "Strict replay check detected shared/duplicate rule report file across hops: $ruleReportFile"
+            }
+        }
+
+        return MultiHopComposer.computeChainMerkleRootSha256(receipt.sourceInventorySha256, provenanceLeaves)
+    }
+
+    private fun resolveExpectedSdkLocks(
+        expectedSdkLockSha256ByEdge: Map<String, String>,
+        expectedSdkLockMapFile: Path?
+    ): Map<String, String> {
+        val combined = linkedMapOf<String, String>()
+        if (expectedSdkLockMapFile != null) {
+            val loaded = try {
+                SdkLockMap.load(expectedSdkLockMapFile, routesById.keys)
+            } catch (error: MultiHopVerificationException) {
+                throw error
+            } catch (error: IllegalArgumentException) {
+                throw MultiHopVerificationException(
+                    MultiHopVerificationErrorCode.SDK_LOCK_MISMATCH,
+                    error.message ?: "Invalid expected SDK lock map: $expectedSdkLockMapFile",
+                    cause = error
+                )
+            }
+            for ((edgeId, lockFile) in loaded) {
+                combined[edgeId] = MultiHopComposer.sha256File(lockFile)
+            }
+        }
+        for ((edgeId, sha) in expectedSdkLockSha256ByEdge) {
+            val existing = combined[edgeId]
+            if (existing != null && existing != sha) {
+                throw MultiHopVerificationException(
+                    MultiHopVerificationErrorCode.SDK_LOCK_MISMATCH,
+                    "Conflicting expected SDK lock SHA-256 for edge '$edgeId': map=$existing, explicit=$sha",
+                    edgeId = edgeId
+                )
+            }
+            combined[edgeId] = sha
+        }
+        return combined
+    }
+
+    fun exportReceiptBundle(
+        receiptPath: Path,
+        bundleOut: Path,
+        expectedProducerSha256: String? = null,
+        expectedSdkLockSha256ByEdge: Map<String, String> = emptyMap(),
+        expectedSdkLockMapFile: Path? = null
+    ): MultiHopBundleExportResult {
+        val combinedExpectedSdkLocks = resolveExpectedSdkLocks(expectedSdkLockSha256ByEdge, expectedSdkLockMapFile)
+        val verified = verifyChainReopen(receiptPath, expectedProducerSha256, combinedExpectedSdkLocks)
+        val merkleRoot = enforceStrictReplayInvariants(verified)
+
+        val receipt = verified.receipt
+        val receiptBase = verified.receiptPath.parent
+        val sourceDir = requireExistingCanonicalDirectory(resolveReceiptPath(receiptBase, receipt.sourceDir), "sourceDir")
+        val intermediateRoot = requireExistingCanonicalDirectory(
+            resolveReceiptPath(receiptBase, receipt.intermediateRoot),
+            "intermediateRoot"
+        )
+        val finalDir = receipt.finalOutputDir?.let {
+            requireExistingCanonicalDirectory(resolveReceiptPath(receiptBase, it), "finalOutputDir")
+        }
+
+        val resolvedBundleOut = resolveTargetPath(bundleOut)
+        verifyRequire(!Files.isSymbolicLink(bundleOut), MultiHopVerificationErrorCode.SYMLINK_REFUSED) {
+            "Refusing to export receipt bundle to symbolic link: $bundleOut"
+        }
+        verifyRequire(!Files.exists(resolvedBundleOut, LinkOption.NOFOLLOW_LINKS), MultiHopVerificationErrorCode.TAMPERED_ARTIFACT) {
+            "Receipt bundle output already exists; refusing to overwrite: $resolvedBundleOut"
+        }
+        verifyRequire(
+            !resolvedBundleOut.startsWith(sourceDir) &&
+                !resolvedBundleOut.startsWith(intermediateRoot) &&
+                (finalDir == null || !resolvedBundleOut.startsWith(finalDir)),
+            MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE
+        ) {
+            "Receipt bundle output must reside outside sourceDir, intermediateRoot, and finalOutputDir: $resolvedBundleOut"
+        }
+
+        val bundleParent = requireNotNull(resolvedBundleOut.parent) {
+            "Receipt bundle output must have a parent directory: $resolvedBundleOut"
+        }
+        bundleParent.createDirectories()
+        val canonicalBundleParent = bundleParent.toRealPath()
+        val canonicalBundleOut = canonicalBundleParent.resolve(resolvedBundleOut.fileName)
+        val receiptSha = MultiHopComposer.sha256File(verified.receiptPath)
+        val finalInvSha = receipt.finalOutputInventorySha256 ?: receipt.hops.last().outputInventorySha256
+
+        val hopEntries = receipt.hops.map { hop ->
+            val fromCoord = PlatformCoordinate.parse(hop.from)
+            val toCoord = PlatformCoordinate.parse(hop.to)
+            MultiHopBundleHopEntry(
+                crossLoader = fromCoord.loader != toCoord.loader,
+                edgeId = hop.edgeId,
+                from = hop.from,
+                hopIndex = hop.hopIndex,
+                hopProvenanceSha256 = requireNotNull(hop.hopProvenanceSha256),
+                inputDir = hop.inputDir,
+                inputInventorySha256 = hop.inputInventorySha256,
+                outputDir = hop.outputDir,
+                outputInventorySha256 = hop.outputInventorySha256,
+                previousHopProvenanceSha256 = requireNotNull(hop.previousHopProvenanceSha256),
+                reportPath = hop.reportPath,
+                reportSha256 = hop.reportSha256,
+                ruleReportPath = hop.ruleReportPath,
+                ruleReportSha256 = hop.ruleReportSha256,
+                sdkLockSha256 = hop.sdkLockSha256,
+                to = hop.to
+            )
+        }
+
+        val unsigned = MultiHopReceiptBundle(
+            schema = MultiHopComposer.BUNDLE_SCHEMA,
+            receiptSchema = receipt.schema,
+            receiptPath = serializePath(canonicalBundleParent, verified.receiptPath),
+            receiptSha256 = receiptSha,
+            from = receipt.from,
+            to = receipt.to,
+            allowExperimental = receipt.allowExperimental,
+            plannedEdges = receipt.plannedEdges,
+            hopsCount = receipt.hops.size,
+            producerSha256 = receipt.producerSha256,
+            sourceInventorySha256 = receipt.sourceInventorySha256,
+            finalOutputInventorySha256 = finalInvSha,
+            merkleRootSha256 = merkleRoot,
+            distinctHopTreeCount = receipt.hops.size,
+            distinctReportCount = receipt.hops.size,
+            distinctRuleReportCount = receipt.hops.size,
+            hops = hopEntries,
+            bundleDigestSha256 = ""
+        )
+        val signed = unsigned.copy(bundleDigestSha256 = MultiHopComposer.computeBundleDigestSha256(unsigned))
+        canonicalBundleOut.writeText(MultiHopComposer.formatBundleJson(signed) + "\n")
+        return MultiHopBundleExportResult(signed, canonicalBundleOut, verified)
+    }
+
+    fun verifyReceiptBundleReport(
+        bundlePath: Path,
+        expectedReceiptPath: Path? = null,
         expectedProducerSha256: String? = null,
         expectedSdkLockSha256ByEdge: Map<String, String> = emptyMap(),
         expectedSdkLockMapFile: Path? = null
     ): MultiHopVerificationReport {
+        val displayBundlePath = bundlePath.toAbsolutePath().normalize().toString().replace('\\', '/')
+        val displayReceiptPath = expectedReceiptPath?.toAbsolutePath()?.normalize()?.toString()?.replace('\\', '/')
+            ?: displayBundlePath
+        val reopenRequested = expectedProducerSha256 != null ||
+            expectedSdkLockSha256ByEdge.isNotEmpty() ||
+            expectedSdkLockMapFile != null
+        var expectedSdkCount = expectedSdkLockSha256ByEdge.size
+        try {
+            val combinedExpectedSdkLocks = resolveExpectedSdkLocks(expectedSdkLockSha256ByEdge, expectedSdkLockMapFile)
+            expectedSdkCount = combinedExpectedSdkLocks.size
+
+            verifyRequire(!Files.isSymbolicLink(bundlePath), MultiHopVerificationErrorCode.SYMLINK_REFUSED) {
+                "Multi-hop receipt bundle symlink refused: $bundlePath"
+            }
+            verifyRequire(
+                Files.exists(bundlePath, LinkOption.NOFOLLOW_LINKS) &&
+                    Files.isRegularFile(bundlePath, LinkOption.NOFOLLOW_LINKS),
+                MultiHopVerificationErrorCode.RECEIPT_NOT_FOUND_OR_SYMLINK
+            ) {
+                "Multi-hop receipt bundle must be an existing regular file: $bundlePath"
+            }
+            val canonicalBundlePath = bundlePath.toRealPath()
+            val bundleBase = canonicalBundlePath.parent
+            val bundle = try {
+                MultiHopComposer.prettyJson.decodeFromString(
+                    MultiHopReceiptBundle.serializer(),
+                    Files.readString(canonicalBundlePath)
+                )
+            } catch (error: Exception) {
+                throw MultiHopVerificationException(
+                    MultiHopVerificationErrorCode.MALFORMED_RECEIPT_JSON,
+                    "Malformed multi-hop receipt bundle JSON ($bundlePath): ${error.message}",
+                    cause = error
+                )
+            }
+
+            verifyRequire(bundle.schema == MultiHopComposer.BUNDLE_SCHEMA, MultiHopVerificationErrorCode.UNSUPPORTED_SCHEMA) {
+                "Unsupported multi-hop bundle schema: '${bundle.schema}' (expected '${MultiHopComposer.BUNDLE_SCHEMA}')"
+            }
+            verifyRequire(bundle.receiptSchema == MultiHopComposer.RECEIPT_SCHEMA, MultiHopVerificationErrorCode.UNSUPPORTED_SCHEMA) {
+                "Unsupported receiptSchema in bundle: '${bundle.receiptSchema}'"
+            }
+            val recordedDigest = verifySha256(bundle.bundleDigestSha256, "bundleDigestSha256", MultiHopVerificationErrorCode.TAMPERED_ARTIFACT)
+            val computedDigest = MultiHopComposer.computeBundleDigestSha256(bundle)
+            verifyRequire(recordedDigest == computedDigest, MultiHopVerificationErrorCode.TAMPERED_ARTIFACT) {
+                "Tampered multi-hop receipt bundle digest: recorded=$recordedDigest != computed=$computedDigest"
+            }
+
+            val resolvedReceipt = resolveReceiptPath(bundleBase, bundle.receiptPath)
+            verifyRequire(!Files.isSymbolicLink(resolvedReceipt), MultiHopVerificationErrorCode.SYMLINK_REFUSED) {
+                "Bundle references a symbolic link receipt: $resolvedReceipt"
+            }
+            verifyRequire(
+                Files.exists(resolvedReceipt, LinkOption.NOFOLLOW_LINKS) &&
+                    Files.isRegularFile(resolvedReceipt, LinkOption.NOFOLLOW_LINKS),
+                MultiHopVerificationErrorCode.RECEIPT_NOT_FOUND_OR_SYMLINK
+            ) {
+                "Bundle references missing or non-regular receipt: $resolvedReceipt"
+            }
+            val canonicalReceipt = resolvedReceipt.toRealPath()
+            if (expectedReceiptPath != null) {
+                verifyRequire(!Files.isSymbolicLink(expectedReceiptPath), MultiHopVerificationErrorCode.SYMLINK_REFUSED) {
+                    "Expected receipt path symlink refused: $expectedReceiptPath"
+                }
+                verifyRequire(
+                    Files.exists(expectedReceiptPath, LinkOption.NOFOLLOW_LINKS) &&
+                        Files.isRegularFile(expectedReceiptPath, LinkOption.NOFOLLOW_LINKS),
+                    MultiHopVerificationErrorCode.RECEIPT_NOT_FOUND_OR_SYMLINK
+                ) {
+                    "Expected receipt path must be an existing regular file: $expectedReceiptPath"
+                }
+                verifyRequire(expectedReceiptPath.toRealPath() == canonicalReceipt, MultiHopVerificationErrorCode.TAMPERED_ARTIFACT) {
+                    "Bundle receiptPath ($canonicalReceipt) does not match requested receipt (${expectedReceiptPath.toRealPath()})"
+                }
+            }
+
+            val recordedReceiptSha = verifySha256(bundle.receiptSha256, "receiptSha256", MultiHopVerificationErrorCode.TAMPERED_ARTIFACT)
+            val actualReceiptSha = MultiHopComposer.sha256File(canonicalReceipt)
+            verifyRequire(actualReceiptSha == recordedReceiptSha, MultiHopVerificationErrorCode.TAMPERED_ARTIFACT) {
+                "Bundle receiptSha256 mismatch on disk: actual=$actualReceiptSha, bundle=$recordedReceiptSha"
+            }
+
+            val verified = verifyChainReopen(canonicalReceipt, expectedProducerSha256, combinedExpectedSdkLocks)
+            val liveMerkleRoot = enforceStrictReplayInvariants(verified)
+            val rec = verified.receipt
+            val liveFinalInvSha = rec.finalOutputInventorySha256 ?: rec.hops.last().outputInventorySha256
+
+            verifyRequire(
+                bundle.from == rec.from &&
+                    bundle.to == rec.to &&
+                    bundle.allowExperimental == rec.allowExperimental &&
+                    bundle.plannedEdges == rec.plannedEdges &&
+                    bundle.hopsCount == rec.hops.size &&
+                    bundle.producerSha256 == rec.producerSha256 &&
+                    bundle.sourceInventorySha256 == rec.sourceInventorySha256 &&
+                    bundle.finalOutputInventorySha256 == liveFinalInvSha &&
+                    bundle.distinctHopTreeCount == rec.hops.size &&
+                    bundle.distinctReportCount == rec.hops.size &&
+                    bundle.distinctRuleReportCount == rec.hops.size,
+                MultiHopVerificationErrorCode.TAMPERED_ARTIFACT
+            ) {
+                "Multi-hop bundle metadata disagrees with verified receipt"
+            }
+            verifyRequire(bundle.merkleRootSha256 == liveMerkleRoot, MultiHopVerificationErrorCode.PROVENANCE_CHAIN_INVALID) {
+                "Multi-hop bundle merkleRootSha256 (${bundle.merkleRootSha256}) disagrees with verified Merkle root ($liveMerkleRoot)"
+            }
+            verifyRequire(bundle.hops.size == rec.hops.size, MultiHopVerificationErrorCode.TAMPERED_ARTIFACT) {
+                "Multi-hop bundle hop count (${bundle.hops.size}) disagrees with verified receipt (${rec.hops.size})"
+            }
+            for ((idx, bHop) in bundle.hops.withIndex()) {
+                val rHop = rec.hops[idx]
+                val expectedCross = PlatformCoordinate.parse(rHop.from).loader != PlatformCoordinate.parse(rHop.to).loader
+                verifyRequire(
+                    bHop.hopIndex == rHop.hopIndex &&
+                        bHop.edgeId == rHop.edgeId &&
+                        bHop.from == rHop.from &&
+                        bHop.to == rHop.to &&
+                        bHop.crossLoader == expectedCross &&
+                        bHop.sdkLockSha256 == rHop.sdkLockSha256 &&
+                        bHop.inputDir == rHop.inputDir &&
+                        bHop.outputDir == rHop.outputDir &&
+                        bHop.inputInventorySha256 == rHop.inputInventorySha256 &&
+                        bHop.outputInventorySha256 == rHop.outputInventorySha256 &&
+                        bHop.previousHopProvenanceSha256 == rHop.previousHopProvenanceSha256 &&
+                        bHop.hopProvenanceSha256 == rHop.hopProvenanceSha256 &&
+                        bHop.reportPath == rHop.reportPath &&
+                        bHop.reportSha256 == rHop.reportSha256 &&
+                        bHop.ruleReportPath == rHop.ruleReportPath &&
+                        bHop.ruleReportSha256 == rHop.ruleReportSha256,
+                    MultiHopVerificationErrorCode.TAMPERED_ARTIFACT,
+                    hopIndex = rHop.hopIndex,
+                    edgeId = rHop.edgeId
+                ) {
+                    "Multi-hop bundle hop ${rHop.hopIndex} (${rHop.edgeId}) disagrees with verified receipt"
+                }
+            }
+
+            return MultiHopVerificationReport(
+                schema = MultiHopComposer.VERIFICATION_SCHEMA,
+                dryRun = true,
+                verified = true,
+                receiptPath = canonicalReceipt.toString().replace('\\', '/'),
+                receiptSchema = rec.schema,
+                from = rec.from,
+                to = rec.to,
+                hops = verified.verifiedHops,
+                producerSha256 = rec.producerSha256,
+                sourceInventorySha256 = rec.sourceInventorySha256,
+                finalOutputInventorySha256 = liveFinalInvSha,
+                finalHopProvenanceSha256 = rec.hops.lastOrNull()?.hopProvenanceSha256,
+                merkleRootSha256 = liveMerkleRoot,
+                chainReopenChecked = reopenRequested,
+                expectedSdkLockCount = combinedExpectedSdkLocks.size,
+                strictReplayChecked = true,
+                distinctHopTreesVerified = true,
+                distinctHopReportsVerified = true,
+                bundleVerified = true,
+                bundlePath = canonicalBundlePath.toString().replace('\\', '/'),
+                bundleDigestSha256 = recordedDigest,
+                diagnostics = emptyList()
+            )
+        } catch (error: MultiHopVerificationException) {
+            return MultiHopVerificationReport(
+                schema = MultiHopComposer.VERIFICATION_SCHEMA,
+                dryRun = true,
+                verified = false,
+                receiptPath = displayReceiptPath,
+                chainReopenChecked = reopenRequested,
+                expectedSdkLockCount = expectedSdkCount,
+                strictReplayChecked = true,
+                bundleVerified = false,
+                bundlePath = displayBundlePath,
+                diagnostics = listOf(
+                    MultiHopVerificationDiagnostic(
+                        code = error.code,
+                        message = error.message ?: "Multi-hop receipt bundle verification failed",
+                        hopIndex = error.hopIndex,
+                        edgeId = error.edgeId
+                    )
+                )
+            )
+        } catch (error: IllegalArgumentException) {
+            return MultiHopVerificationReport(
+                schema = MultiHopComposer.VERIFICATION_SCHEMA,
+                dryRun = true,
+                verified = false,
+                receiptPath = displayReceiptPath,
+                chainReopenChecked = reopenRequested,
+                expectedSdkLockCount = expectedSdkCount,
+                strictReplayChecked = true,
+                bundleVerified = false,
+                bundlePath = displayBundlePath,
+                diagnostics = listOf(
+                    MultiHopVerificationDiagnostic(
+                        code = MultiHopVerificationErrorCode.VERIFICATION_FAILED,
+                        message = error.message ?: "Multi-hop receipt bundle verification failed"
+                    )
+                )
+            )
+        }
+    }
+
+    fun verifyReceiptReport(
+        receiptPath: Path,
+        expectedProducerSha256: String? = null,
+        expectedSdkLockSha256ByEdge: Map<String, String> = emptyMap(),
+        expectedSdkLockMapFile: Path? = null,
+        strictReplayCheck: Boolean = false
+    ): MultiHopVerificationReport {
         val displayReceiptPath = receiptPath.toAbsolutePath().normalize().toString().replace('\\', '/')
-        val combinedExpectedSdkLocks = linkedMapOf<String, String>()
+        var expectedSdkCount = expectedSdkLockSha256ByEdge.size
         val reopenRequested = expectedProducerSha256 != null ||
             expectedSdkLockSha256ByEdge.isNotEmpty() ||
             expectedSdkLockMapFile != null
         try {
-            if (expectedSdkLockMapFile != null) {
-                val loaded = try {
-                    SdkLockMap.load(expectedSdkLockMapFile, routesById.keys)
-                } catch (error: MultiHopVerificationException) {
-                    throw error
-                } catch (error: IllegalArgumentException) {
-                    throw MultiHopVerificationException(
-                        MultiHopVerificationErrorCode.SDK_LOCK_MISMATCH,
-                        error.message ?: "Invalid expected SDK lock map: $expectedSdkLockMapFile",
-                        cause = error
-                    )
-                }
-                for ((edgeId, lockFile) in loaded) {
-                    combinedExpectedSdkLocks[edgeId] = MultiHopComposer.sha256File(lockFile)
-                }
-            }
-            for ((edgeId, sha) in expectedSdkLockSha256ByEdge) {
-                val existing = combinedExpectedSdkLocks[edgeId]
-                if (existing != null && existing != sha) {
-                    throw MultiHopVerificationException(
-                        MultiHopVerificationErrorCode.SDK_LOCK_MISMATCH,
-                        "Conflicting expected SDK lock SHA-256 for edge '$edgeId': map=$existing, explicit=$sha",
-                        edgeId = edgeId
-                    )
-                }
-                combinedExpectedSdkLocks[edgeId] = sha
-            }
+            val combinedExpectedSdkLocks = resolveExpectedSdkLocks(expectedSdkLockSha256ByEdge, expectedSdkLockMapFile)
+            expectedSdkCount = combinedExpectedSdkLocks.size
             val verified = verifyChainReopen(
                 receiptPath = receiptPath,
                 expectedProducerSha256 = expectedProducerSha256,
                 expectedSdkLockSha256ByEdge = combinedExpectedSdkLocks
             )
             val rec = verified.receipt
+            val provLeaves = rec.hops.mapNotNull { it.hopProvenanceSha256 }
+            val merkleRoot = if (strictReplayCheck) {
+                enforceStrictReplayInvariants(verified)
+            } else if (provLeaves.size == rec.hops.size) {
+                MultiHopComposer.computeChainMerkleRootSha256(rec.sourceInventorySha256, provLeaves)
+            } else null
             return MultiHopVerificationReport(
                 schema = MultiHopComposer.VERIFICATION_SCHEMA,
                 dryRun = true,
@@ -2124,8 +2996,12 @@ internal class MultiHopRunner(
                 sourceInventorySha256 = rec.sourceInventorySha256,
                 finalOutputInventorySha256 = rec.finalOutputInventorySha256 ?: rec.hops.lastOrNull()?.outputInventorySha256,
                 finalHopProvenanceSha256 = rec.hops.lastOrNull()?.hopProvenanceSha256,
+                merkleRootSha256 = merkleRoot,
                 chainReopenChecked = reopenRequested,
                 expectedSdkLockCount = combinedExpectedSdkLocks.size,
+                strictReplayChecked = strictReplayCheck,
+                distinctHopTreesVerified = strictReplayCheck,
+                distinctHopReportsVerified = strictReplayCheck,
                 diagnostics = emptyList()
             )
         } catch (error: MultiHopVerificationException) {
@@ -2135,7 +3011,8 @@ internal class MultiHopRunner(
                 verified = false,
                 receiptPath = displayReceiptPath,
                 chainReopenChecked = reopenRequested,
-                expectedSdkLockCount = combinedExpectedSdkLocks.size,
+                expectedSdkLockCount = expectedSdkCount,
+                strictReplayChecked = strictReplayCheck,
                 diagnostics = listOf(
                     MultiHopVerificationDiagnostic(
                         code = error.code,
@@ -2152,7 +3029,8 @@ internal class MultiHopRunner(
                 verified = false,
                 receiptPath = displayReceiptPath,
                 chainReopenChecked = reopenRequested,
-                expectedSdkLockCount = combinedExpectedSdkLocks.size,
+                expectedSdkLockCount = expectedSdkCount,
+                strictReplayChecked = strictReplayCheck,
                 diagnostics = listOf(
                     MultiHopVerificationDiagnostic(
                         code = MultiHopVerificationErrorCode.VERIFICATION_FAILED,

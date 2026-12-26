@@ -34,6 +34,7 @@ def unchanged_package(paths):
                or check_components.validation_owners(p)
                or p in {"README.md", "AGENTS.md", "scripts/update_release_readme.py",
                         "scripts/rules.py", "scripts/rule_inventory.py", "scripts/rule_contracts.py",
+                        "scripts/export_unified_v2_shadow.py",
                         "scripts/standalone_release_gate.py", "scripts/release_scope.py",
                         "scripts/check_components.py", "scripts/ci_scope.py", "scripts/case_graph.py"}
                or re.fullmatch(r"(?:backends|shared)/[^/]+/src/test/.+", p)

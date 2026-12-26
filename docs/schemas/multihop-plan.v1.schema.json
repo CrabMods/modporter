@@ -1,0 +1,320 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://modporter.dev/schemas/multihop-plan.v1.schema.json",
+  "title": "ModPorter Multi-Hop Composition Plan (modporter.multihop-plan.v1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "dryRun",
+    "executable",
+    "requestedFrom",
+    "requestedTo",
+    "requestedEdges",
+    "resolvedFrom",
+    "resolvedTo",
+    "allowExperimental",
+    "sourceDir",
+    "sourceEvidence",
+    "hops",
+    "requiredSdkLockKeys",
+    "loaderTransitions",
+    "mappingTransitions",
+    "javaTransitions",
+    "refusals"
+  ],
+  "properties": {
+    "schema": {
+      "const": "modporter.multihop-plan.v1"
+    },
+    "dryRun": {
+      "const": true
+    },
+    "executable": {
+      "type": "boolean"
+    },
+    "requestedFrom": {
+      "type": ["string", "null"]
+    },
+    "requestedTo": {
+      "type": ["string", "null"]
+    },
+    "requestedEdges": {
+      "type": ["array", "null"],
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "resolvedFrom": {
+      "type": ["string", "null"]
+    },
+    "resolvedTo": {
+      "type": ["string", "null"]
+    },
+    "allowExperimental": {
+      "type": "boolean"
+    },
+    "sourceDir": {
+      "type": ["string", "null"]
+    },
+    "sourceEvidence": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "hops": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/planHop"
+      }
+    },
+    "requiredSdkLockKeys": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "loaderTransitions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/transitionSummary"
+      }
+    },
+    "mappingTransitions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/transitionSummary"
+      }
+    },
+    "javaTransitions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/transitionSummary"
+      }
+    },
+    "refusals": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/planRefusal"
+      }
+    }
+  },
+  "$defs": {
+    "adjacencyProof": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "fromStepIndex",
+        "toStepIndex",
+        "stepDelta",
+        "sameVersionCrossLoader",
+        "valid"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "ADJACENT_VERSION_STEP",
+            "SAME_VERSION_CROSS_LOADER",
+            "NON_ADJACENT_REFUSED"
+          ]
+        },
+        "fromStepIndex": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "toStepIndex": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "stepDelta": {
+          "type": ["integer", "null"]
+        },
+        "sameVersionCrossLoader": {
+          "type": "boolean"
+        },
+        "valid": {
+          "type": "boolean"
+        }
+      }
+    },
+    "planHop": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hopIndex",
+        "edgeId",
+        "routeId",
+        "from",
+        "to",
+        "routeStatus",
+        "componentStatus",
+        "validationProfile",
+        "rulePackRevisions",
+        "requiresSdkPair",
+        "sdkLockKey",
+        "sdkLockStatus",
+        "adjacencyProof",
+        "fromLoader",
+        "toLoader",
+        "crossLoader",
+        "fromMappingMode",
+        "toMappingMode",
+        "mappingChanged",
+        "fromJavaRelease",
+        "toJavaRelease",
+        "javaChanged"
+      ],
+      "properties": {
+        "hopIndex": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "edgeId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "routeId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "from": {
+          "type": "string",
+          "pattern": "^(forge|neoforge|fabric)@[0-9][A-Za-z0-9.+_-]*$"
+        },
+        "to": {
+          "type": "string",
+          "pattern": "^(forge|neoforge|fabric)@[0-9][A-Za-z0-9.+_-]*$"
+        },
+        "routeStatus": {
+          "type": "string",
+          "enum": ["AVAILABLE", "EXPERIMENTAL", "PLANNED"]
+        },
+        "componentStatus": {
+          "type": "string",
+          "enum": ["STABLE", "EXPERIMENTAL", "PLANNED"]
+        },
+        "validationProfile": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rulePackRevisions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "requiresSdkPair": {
+          "type": "boolean"
+        },
+        "sdkLockKey": {
+          "type": ["string", "null"]
+        },
+        "sdkLockStatus": {
+          "type": "string",
+          "enum": ["NOT_REQUIRED", "VERIFIED", "MISSING", "INVALID", "UNEXPECTED"]
+        },
+        "adjacencyProof": {
+          "$ref": "#/$defs/adjacencyProof"
+        },
+        "fromLoader": {
+          "type": "string",
+          "enum": ["forge", "neoforge", "fabric"]
+        },
+        "toLoader": {
+          "type": "string",
+          "enum": ["forge", "neoforge", "fabric"]
+        },
+        "crossLoader": {
+          "type": "boolean"
+        },
+        "fromMappingMode": {
+          "type": "string",
+          "minLength": 1
+        },
+        "toMappingMode": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mappingChanged": {
+          "type": "boolean"
+        },
+        "fromJavaRelease": {
+          "type": "integer",
+          "minimum": 8
+        },
+        "toJavaRelease": {
+          "type": "integer",
+          "minimum": 8
+        },
+        "javaChanged": {
+          "type": "boolean"
+        }
+      }
+    },
+    "transitionSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hopIndex", "edgeId", "from", "to", "changed"],
+      "properties": {
+        "hopIndex": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "edgeId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "from": {
+          "type": "string",
+          "minLength": 1
+        },
+        "to": {
+          "type": "string",
+          "minLength": 1
+        },
+        "changed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "planRefusal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message", "edgeId"],
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "IDENTICAL_ENDPOINTS",
+            "SINGLE_HOP_ONLY",
+            "NO_REGISTERED_PATH",
+            "UNREGISTERED_EDGE",
+            "DISCONTIGUOUS_CHAIN",
+            "VERSION_SKIP_REJECTED",
+            "CYCLE_DETECTED",
+            "PLANNED_EDGE_DISABLED",
+            "EXPERIMENTAL_FLAG_REQUIRED",
+            "MISSING_SDK_LOCK_MAP",
+            "MISSING_SDK_LOCK_ENTRY",
+            "INVALID_SDK_LOCK",
+            "UNEXPECTED_SDK_LOCK",
+            "SOURCE_INSPECTION_CONFLICT"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "edgeId": {
+          "type": ["string", "null"]
+        }
+      }
+    }
+  }
+}

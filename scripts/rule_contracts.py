@@ -269,6 +269,41 @@ CONTRACT_REJECT_TO_UNIFIED = {
     "side-effect": {"EVALUATION_ORDER_UNSAFE"},
     "method-reference": {"EVALUATION_ORDER_UNSAFE", "NON_LOSSLESS_FEATURE"},
 }
+LOADER_API_PREFIXES = (
+    "net.minecraftforge.",
+    "net.neoforged.",
+    "cpw.mods.fml.",
+    "net.fabricmc.",
+)
+
+
+def is_loader_api_owner(owner):
+    return isinstance(owner, str) and owner.startswith(LOADER_API_PREFIXES)
+
+
+def crosses_mcp_srg_boundary(src_ns, dst_ns):
+    return bool(src_ns and dst_ns and src_ns != dst_ns and "mcp-srg" in {src_ns, dst_ns})
+
+
+def _expected_contracts_by_route(specs, relations_by_route, edges):
+    expected_types = defaultdict(dict)
+    expected_calls = defaultdict(dict)
+    for spec in specs:
+        fwd, rev = project(spec, edges)
+        for target_route, proj in (
+            (spec["route"], fwd),
+            (spec.get("reverse", {}).get("route"), rev),
+        ):
+            if not target_route or target_route not in relations_by_route:
+                continue
+            op = proj["operation"]
+            if op in {"rename-type", "merge-types"}:
+                srcs = tuple(sorted(proj["match"] if isinstance(proj["match"], list) else [proj["match"]]))
+                expected_types[target_route][(srcs, proj["result"])] = (spec, proj)
+            elif op in {"append-literal", "remove-proven-literal"}:
+                key = (proj["owner"], proj["match"], tuple(proj["parameters"]), proj["result"])
+                expected_calls[target_route][key] = (spec, proj)
+    return expected_types, expected_calls
 
 
 def check_contract_drift(specs, relations_by_route, edges):
@@ -277,6 +312,9 @@ def check_contract_drift(specs, relations_by_route, edges):
     Returns (checked_records, drift_findings). Any non-empty drift_findings blocks checks.
     """
     specs_by_id = {spec["id"]: spec for spec in specs}
+    expected_types_by_route, expected_calls_by_route = _expected_contracts_by_route(
+        specs, relations_by_route, edges
+    )
     checked = []
     findings = []
 
@@ -317,6 +355,8 @@ def check_contract_drift(specs, relations_by_route, edges):
             continue
         edge = edges[route]
         reverse_targets_by_set = defaultdict(lambda: defaultdict(list))
+        route_expected_types = expected_types_by_route.get(route, {})
+        route_expected_calls = expected_calls_by_route.get(route, {})
 
         for item in rel.unified_rules:
             rule = item["value"]
@@ -337,8 +377,92 @@ def check_contract_drift(specs, relations_by_route, edges):
                             else rule["kind"])
                 reverse_targets_by_set[meta.get("id", path)][(inv_kind, symbol_signature_key(rule["target"]))].append(rid)
 
-            # Contract-to-unified-v2 alignment check
+            # Missing/stale contract link check against reviewed contracts for this route
             cid = rule.get("contractId")
+            expected_match = None
+            if rule["kind"] == "TYPE_RENAME" and rule.get("target"):
+                actual_sources = tuple(sorted(
+                    s["owner"] for s in [rule["source"], *rule.get("additionalSources", ())]
+                ))
+                expected_match = route_expected_types.get((actual_sources, rule["target"]["owner"]))
+            elif rule["kind"] in {"CALL_APPEND_LITERAL", "CALL_REMOVE_LITERAL"} and rule.get("target"):
+                src = rule["source"]
+                call_key = (
+                    src["owner"],
+                    src["member"],
+                    tuple(src.get("parameters", ())),
+                    rule["target"]["member"],
+                )
+                expected_match = route_expected_calls.get(call_key)
+
+            if expected_match is not None:
+                exp_spec, _ = expected_match
+                if not cid:
+                    add_finding(
+                        "MISSING_CONTRACT_LINK",
+                        route,
+                        f"unified-v2 rule {rid} matches reviewed contract {exp_spec['id']} but omits contractId",
+                        contract_id=exp_spec["id"],
+                        rule_id=rid,
+                        path=path,
+                    )
+                elif cid != exp_spec["id"] and cid in specs_by_id:
+                    add_finding(
+                        "STALE_CONTRACT_LINK",
+                        route,
+                        f"unified-v2 rule {rid} links contract {cid!r}, expected {exp_spec['id']!r}",
+                        contract_id=cid,
+                        rule_id=rid,
+                        path=path,
+                    )
+
+            # Structural reversibility and baseline guard checks for TYPE_RENAME rules
+            if rule["kind"] == "TYPE_RENAME" and rule.get("target"):
+                dst_owner = rule["target"]["owner"]
+                src_owners = [s["owner"] for s in [rule["source"], *rule.get("additionalSources", ())]]
+                is_parameterized = "<" in dst_owner
+                is_generated = dst_owner.startswith(("$C.", "com.modporter.generated."))
+                is_merge = len(src_owners) > 1
+                is_constrained = any(
+                    r["kind"] == "constraints"
+                    for s_owner in src_owners
+                    for r in rel.types.get(s_owner, [])
+                    if r["role"] != "unified-v2"
+                )
+                if (is_parameterized or is_generated or is_merge or is_constrained) and rule["reversibility"] != "ONE_WAY":
+                    add_finding(
+                        "REVERSIBILITY_DRIFT",
+                        route,
+                        f"unified-v2 rule {rid} ({src_owners} -> {dst_owner}) must declare ONE_WAY reversibility, got {rule['reversibility']}",
+                        contract_id=cid,
+                        rule_id=rid,
+                        path=path,
+                    )
+
+                guard_set = set(rule["guards"])
+                all_owners = [*src_owners, dst_owner]
+                if any(is_loader_api_owner(owner) for owner in all_owners) and "LOADER_API" not in guard_set:
+                    add_finding(
+                        "GUARD_WEAKENING_DRIFT",
+                        route,
+                        f"unified-v2 rule {rid} references loader API symbol without LOADER_API guard",
+                        contract_id=cid,
+                        rule_id=rid,
+                        path=path,
+                    )
+                src_ns = rule["source"].get("namespace")
+                dst_ns = rule["target"].get("namespace")
+                if crosses_mcp_srg_boundary(src_ns, dst_ns) and "SOURCE_NAMESPACE" not in guard_set:
+                    add_finding(
+                        "GUARD_WEAKENING_DRIFT",
+                        route,
+                        f"unified-v2 rule {rid} crosses {src_ns} -> {dst_ns} without SOURCE_NAMESPACE guard",
+                        contract_id=cid,
+                        rule_id=rid,
+                        path=path,
+                    )
+
+            # Contract-to-unified-v2 alignment check
             if cid:
                 spec = specs_by_id.get(cid)
                 if spec is None:

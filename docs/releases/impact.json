@@ -1,5 +1,5 @@
 {
-  "baseCommit": "e6bb6e73c801bf1e5f3983708abdf60829ead743",
+  "baseCommit": "36b9cceafe1bc849acb4c0c1c75ea0d5ad0902db",
   "files": {
     "src/main/kotlin/com/modporter/rules/unified/SymbolResolverAdapter.kt": {
       "blob": "fd63b1bdef507afd8ea4194eb2a34e25abf5c7bd",
@@ -32,14 +32,14 @@
       "reason": "Registers additive opt-in compose and verify-receipt CLI commands without altering existing single-step commands."
     },
     "src/main/kotlin/com/modporter/cli/VersionCommands.kt": {
-      "blob": "cf11975ecbd7aaed8ee98b7b13e560c3baaafe1d",
+      "blob": "6eab13357d3566d4e7e31f3c9e46ca5221393975",
       "routes": [],
-      "reason": "Implements additive opt-in multi-hop compose CLI command, --plan-json, --explain-plan, --verify-receipt, and verify-receipt dry-run JSON verification."
+      "reason": "Implements additive opt-in multi-hop compose CLI command, --explain-plan --json, --verify-receipt, --strict-replay-check, and receipt bundle export/verify commands."
     },
     "src/main/kotlin/com/modporter/routes/MultiHopComposer.kt": {
-      "blob": "44013f59cd8fe04aedff64e2f2aa92bd22964e6e",
+      "blob": "3bfae141d3fca47ef8cb5f3a24cf7a87c7eb0a03",
       "routes": [],
-      "reason": "Additive opt-in multi-hop composition executor with 26.2 ladder, cross-loader adjacency proofs, --explain-plan / plan(), chained per-hop provenance, and dry-run JSON receipt verification (not invoked by existing single-step routes)."
+      "reason": "Additive opt-in multi-hop composition executor with 26.2 ladder, cross-loader adjacency proofs, --explain-plan JSON schema validation, strict replay Merkle checks, and bundle export/verify (not invoked by existing single-step routes)."
     }
   }
 }
