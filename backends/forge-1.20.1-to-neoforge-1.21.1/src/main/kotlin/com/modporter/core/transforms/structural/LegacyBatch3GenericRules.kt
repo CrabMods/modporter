@@ -1268,7 +1268,7 @@ internal object LegacyBatch3GenericRules {
             val line = call.begin.map { it.line }.orElse(1)
             errors += "[UNSUPPORTED_LOADER_API] $RULE_CONFIG_SPEC_SET_CONFIG: $file:$line calls $scope.setConfig(${call.arguments[0]}); " +
                 "NeoForge 1.21.1 removed ModConfigSpec#setConfig and sealed IConfigSpec.ILoadedConfig to package-private LoadedConfig, " +
-                "so eager manual config binding has no public lossless replacement (use ModContainer#registerConfig)."
+                "so eager direct config binding has no public lossless replacement (use ModContainer#registerConfig)."
         }
         return source
     }

@@ -11,6 +11,7 @@ import com.github.javaparser.ast.body.ConstructorDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.expr.*
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
+import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.visitor.ModifierVisitor
 import com.github.javaparser.ast.visitor.Visitable
@@ -43,7 +44,7 @@ class AstTransformPass(
         val javaFiles = Files.walk(projectDir)
             .filter { it.extension == "java" }
             .filter { !projectDir.relativize(it).toString().replace('\\', '/').let { rel ->
-                rel.startsWith("build/") || rel.contains("/build/")
+                com.modporter.core.transforms.util.JavaSourceText.isInBuildOutputDirectory(rel)
             }}
             .toList()
 
@@ -438,6 +439,63 @@ class EndVertexRemover(
     private val changes: MutableList<Change>
 ) : ModifierVisitor<Void>() {
 
+    override fun visit(n: MethodDeclaration, arg: Void?): Visitable? {
+        if (n.nameAsString == "endVertex" && n.parameters.isEmpty() && n.type.isVoidType) {
+            val owner = n.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+            val isVertexConsumer = owner != null && (
+                owner.implementedTypes.any { it.nameAsString == "VertexConsumer" } ||
+                    owner.extendedTypes.any { it.nameAsString == "VertexConsumer" }
+                )
+            if (isVertexConsumer) {
+                val overrideAnn = n.annotations.firstOrNull { it.nameAsString == "Override" }
+                if (overrideAnn != null) {
+                    val line = overrideAnn.begin.map { it.line }.orElse(0)
+                    overrideAnn.remove()
+                    changes.add(Change(
+                        file = file, line = line,
+                        description = "Remove obsolete @Override on endVertex() (removed from VertexConsumer in 1.21)",
+                        before = "@Override",
+                        after = "",
+                        confidence = Confidence.HIGH,
+                        ruleId = "ast-remove-endvertex"
+                    ))
+                }
+            }
+        }
+        return super.visit(n, arg)
+    }
+
+    override fun visit(n: ExpressionStmt, arg: Void?): Visitable? {
+        val expr = n.expression
+        if (expr is MethodCallExpr && expr.nameAsString == "endVertex" && expr.arguments.isEmpty()) {
+            val scope = expr.scope.orElse(null)
+            if (scope == null || !isStatementExpression(scope)) {
+                val line = n.begin.map { it.line }.orElse(0)
+                changes.add(Change(
+                    file = file, line = line,
+                    description = "Remove standalone endVertex() statement (auto-flushed in 1.21)",
+                    before = n.toString(),
+                    after = "",
+                    confidence = Confidence.HIGH,
+                    ruleId = "ast-remove-endvertex"
+                ))
+                return null
+            }
+        }
+        return super.visit(n, arg)
+    }
+
+    private fun isStatementExpression(expr: Expression): Boolean =
+        expr is MethodCallExpr ||
+            expr is AssignExpr ||
+            expr is ObjectCreationExpr ||
+            (expr is UnaryExpr && expr.operator in setOf(
+                UnaryExpr.Operator.POSTFIX_INCREMENT,
+                UnaryExpr.Operator.POSTFIX_DECREMENT,
+                UnaryExpr.Operator.PREFIX_INCREMENT,
+                UnaryExpr.Operator.PREFIX_DECREMENT
+            ))
+
     override fun visit(n: MethodCallExpr, arg: Void?): Visitable {
         if (n.nameAsString == "endVertex" && n.arguments.isEmpty()) {
             val line = n.begin.map { it.line }.orElse(0)
@@ -560,6 +618,9 @@ class SelectionListConstructorTransformer(
             ("getLeft" to 0) to "getX",
             ("getTop" to 0) to "getY"
         )
+        private val REMOVED_SELECTION_LIST_SETTERS = setOf(
+            "setRenderBackground", "setRenderTopAndBottom"
+        )
     }
 
     override fun visit(n: ClassOrInterfaceDeclaration, arg: Void?): Visitable {
@@ -574,6 +635,25 @@ class SelectionListConstructorTransformer(
                 transformConstructorParams(constructor, removedBottomArg)
             }
             rewriteLegacyBoundsCalls(n)
+            for (stmt in n.findAll(ExpressionStmt::class.java).toList()) {
+                val call = stmt.expression as? MethodCallExpr ?: continue
+                if (call.arguments.size != 1) continue
+                val scope = call.scope.orElse(null)
+                if (scope != null && scope !is ThisExpr) continue
+                if (call.nameAsString in REMOVED_SELECTION_LIST_SETTERS) {
+                    val line = stmt.begin.map { it.line }.orElse(0)
+                    val before = stmt.toString().trim()
+                    stmt.remove()
+                    changes.add(Change(
+                        file = file, line = line,
+                        description = "Remove ${call.nameAsString}() call (removed from AbstractSelectionList in 1.21.1)",
+                        before = before,
+                        after = "",
+                        confidence = Confidence.HIGH,
+                        ruleId = "ast-selection-list-setters"
+                    ))
+                }
+            }
         }
         return super.visit(n, arg)
     }

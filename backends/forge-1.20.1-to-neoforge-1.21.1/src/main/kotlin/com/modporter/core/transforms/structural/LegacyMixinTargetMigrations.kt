@@ -39,6 +39,7 @@ import com.github.javaparser.ast.type.Type
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.mapping.LegacyMembers
+import com.modporter.mapping.SrgMemberNames
 import com.modporter.mapping.TargetMembers
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -70,6 +71,7 @@ import kotlin.io.path.writeText
 internal fun StructuralRefactorPass.migrateLegacyMixinTargets(source: String): String {
     var result = source
     if (result.contains("@Mixin")) {
+        result = migrateDisplayInterpolationAccessors(result)
         result = migrateSplitBlockUseSelectors(result)
         result = migrateRemovedInvokeTargets(result)
         result = migrateMovedEnclosingRedirects(result)
@@ -78,6 +80,40 @@ internal fun StructuralRefactorPass.migrateLegacyMixinTargets(source: String): S
     result = migrateInsertedInvokerArguments(result)
     result = migrateUnreachableMixinPluginGuards(result)
     return result
+}
+
+// The legacy start_interpolation and interpolation_duration tags still control
+// transformations. The new teleport_duration field is a different animation.
+private fun StructuralRefactorPass.migrateDisplayInterpolationAccessors(source: String): String {
+    if (!source.contains("DATA_INTERPOLATION_")) return source
+    val parsed = parseMixinSource(source) ?: return source
+    val owner = "net.minecraft.world.entity.Display"
+    val fields = mapOf(
+        "DATA_INTERPOLATION_START_DELTA_TICKS_ID" to "f_276329_",
+        "DATA_INTERPOLATION_DURATION_ID" to "f_268449_"
+    )
+    val edits = mutableListOf<MixinEdit>()
+    for (type in parsed.unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+        if (parsed.mixinTarget(type) != owner) continue
+        for (method in type.methods) {
+            if (!method.isStatic || method.parameters.isNotEmpty()) continue
+            val annotation = parsed.annotation(method.annotations, ACCESSOR) ?: continue
+            val literal = annotation.member("value") as? StringLiteralExpr ?: continue
+            val old = literal.value
+            val srg = fields[old] ?: continue
+            if (SrgMemberNames.field(owner, srg) != old || TargetMembers.hasField(owner, old)) continue
+            val target = old.replaceFirst("DATA_", "DATA_TRANSFORMATION_")
+            val result = method.type as? ClassOrInterfaceType ?: continue
+            val parameter = result.typeArguments.orElse(null)?.singleOrNull() ?: continue
+            if (parsed.descriptor(parameter) != "Ljava/lang/Integer;" ||
+                parsed.descriptor(result) != "Lnet/minecraft/network/syncher/EntityDataAccessor;" ||
+                TargetMembers.fieldSignatures(owner)[target] !=
+                    "Lnet/minecraft/network/syncher/EntityDataAccessor<Ljava/lang/Integer;>;"
+            ) continue
+            edits += parsed.replace(literal, javaString(target)) ?: return source
+        }
+    }
+    return applyMixinEdits(source, edits) ?: source
 }
 
 /**
@@ -1383,6 +1419,7 @@ internal object LegacyMixinMemberMoves {
 
     fun migrate(pass: StructuralRefactorPass, projectDir: Path, dryRun: Boolean): List<Change> {
         val project = MixinProject.open(pass, projectDir) ?: return emptyList()
+        project.migrateInitialScreenActions()
         project.moveInjectors()
         project.migrateStaticFieldAccessors()
         project.migrateInvokerFieldAccessors()
@@ -1392,6 +1429,96 @@ internal object LegacyMixinMemberMoves {
 }
 
 private const val ACCESSOR = "org.spongepowered.asm.mixin.gen.Accessor"
+
+/**
+ * 1.21.1 Minecraft.buildInitialScreens stores its terminal Runnable first,
+ * then wraps it with the initial screens and ClientModLoader.completeModLoading.
+ * Replace only that first store. A HEAD cancellation of buildInitialScreens
+ * would lose the wrappers, and executing the legacy body eagerly is too early.
+ */
+private fun MixinProject.migrateInitialScreenActions() {
+    val owner = "net.minecraft.client.Minecraft"
+    val cookie = "$owner\$GameLoadCookie"
+    val realms = "Lcom/mojang/realmsclient/client/RealmsClient;"
+    val quick = "Lnet/minecraft/client/main/GameConfig\$QuickPlayData;"
+    val reload = "Lnet/minecraft/server/packs/resources/ReloadInstance;"
+    val original = "($realms$reload$quick)V"
+    val constructor = "($realms$quick)V"
+    val target = "(Lnet/minecraft/client/Minecraft\$GameLoadCookie;)Ljava/lang/Runnable;"
+    val candidates = mixinClasses().filter { it.list == "client" && text(it.path).contains("setInitialScreen") }
+    if (candidates.isEmpty() || !LegacyMembers.declaresMethod(owner, "setInitialScreen", original) ||
+        TargetMembers.methodDescriptors(owner, "setInitialScreen").isNotEmpty() ||
+        TargetMembers.methodDescriptors(owner, "buildInitialScreens") != setOf(target) ||
+        constructor !in TargetMembers.methodDescriptors(cookie, "<init>") ||
+        "()$realms" !in TargetMembers.methodDescriptors(cookie, "realmsClient") ||
+        "()$quick" !in TargetMembers.methodDescriptors(cookie, "quickPlayData")) return
+
+    val atFile = javaRoot.resolveSibling("resources/META-INF/accesstransformer.cfg")
+    if (!atFile.parent.isDirectory()) return
+    val access = accessTransformerText(atFile) ?: return
+    val entries = access.lineSequence().map { it.substringBefore('#').trim() }
+        .filter { it.split(Regex("""\s+""")).getOrNull(1) == cookie }.toList()
+    // NeoForm requires a record's canonical constructor to be at least as
+    // accessible as its class. Verify and widen the pair together.
+    val required = listOf("public $cookie", "public $cookie <init>$constructor")
+    if (entries.any { it !in required }) return
+    for (file in candidates.distinctBy { it.path }) {
+        val parsed = parse(file.path) ?: continue
+        val type = parsed.typeNamed(file.fqn) ?: continue
+        if (parsed.mixinTarget(type) != owner) continue
+        val method = type.methods.singleOrNull { m ->
+            val inject = parsed.injector(m) ?: return@singleOrNull false
+            inject.kind == INJECT && inject.annotation.singleString("method")?.value == "setInitialScreen"
+        } ?: continue
+        val annotation = parsed.injector(method)?.annotation ?: continue
+        if (!method.isPrivate || method.isStatic || !method.type.isVoidType ||
+            method.annotations.size != 1 || method.typeParameters.isNotEmpty() || method.thrownExceptions.isNotEmpty() ||
+            !annotation.isNormalAnnotationExpr || annotation.asNormalAnnotationExpr().pairs.size != 3 ||
+            (annotation.member("cancellable") as? BooleanLiteralExpr)?.value != true) continue
+        val at = parsed.singleAt(annotation) ?: continue
+        if (!at.isSingleMemberAnnotationExpr || at.singleString("value")?.value != "HEAD") continue
+        val params = method.parameters
+        if (params.map { parsed.descriptor(it.type) } != listOf(realms, reload, quick, "Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;") ||
+            params.any { it.annotations.isNotEmpty() || it.isVarArgs }) continue
+        val body = method.body.orElse(null) ?: continue
+        val terminal = body.statements.lastOrNull() as? ExpressionStmt ?: continue
+        val cancel = terminal.expression as? MethodCallExpr ?: continue
+        val callback = params[3].nameAsString
+        if (cancel.nameAsString != "cancel" || cancel.scope.orElse(null)?.toString() != callback ||
+            cancel.arguments.isNotEmpty() || body.findAll(ReturnStmt::class.java).isNotEmpty()) continue
+        val names = body.findAll(NameExpr::class.java).map { it.nameAsString }
+        if (params[1].nameAsString in names || names.count { it == callback } != 1) continue
+        val action = "modporter\$initialAction"
+        val context = "modporter\$loadCookie"
+        val raw = parsed.text(method) ?: continue
+        if (action in raw || context in raw) continue
+        val start = parsed.range(body)?.first ?: continue
+        val end = parsed.range(terminal)?.first ?: continue
+        val statements = parsed.source.substring(start + 1, end).trimEnd()
+        val replacement = """
+            |@org.spongepowered.asm.mixin.injection.ModifyVariable(
+            |        method = "buildInitialScreens", at = @org.spongepowered.asm.mixin.injection.At(value = "STORE", ordinal = 0),
+            |        ordinal = 0, require = 1, allow = 1)
+            |private java.lang.Runnable ${method.nameAsString}(java.lang.Runnable $action, $owner.GameLoadCookie $context) {
+            |    if ($context == null) return $action;
+            |    return () -> {
+            |        var ${params[0].nameAsString} = $context.realmsClient();
+            |        var ${params[2].nameAsString} = $context.quickPlayData();
+            |        __INITIAL_BODY__
+            |    };
+            |}
+        """.trimMargin().replace("        __INITIAL_BODY__", statements)
+        val edit = parsed.replace(method, replacement) ?: continue
+        val output = applyMixinEdits(parsed.source, listOf(edit)) ?: continue
+        write(file.path, output, "Move the cancelled initial screen handler to the terminal screen action")
+        val missing = required - entries.toSet()
+        if (missing.isNotEmpty()) {
+            val prefix = access.trimEnd().let { if (it.isEmpty()) "" else "$it\n" }
+            write(atFile, prefix + missing.joinToString("\n", postfix = "\n"),
+                "Expose Minecraft.GameLoadCookie and its canonical constructor to the initial screen handler")
+        }
+    }
+}
 
 private class MixinConfigFile(val path: Path, val packageName: String, val lists: Map<String, List<String>>)
 
@@ -1415,6 +1542,15 @@ private class MixinProject(
     fun text(path: Path): String = current[path] ?: path.readText().also {
         originals[path] = it
         current[path] = it
+    }
+
+    // The build pass collects additional entries later. Stage the initial file
+    // with the Java edit so a dry run never creates a resource on disk.
+    fun accessTransformerText(path: Path): String? {
+        if (path.isRegularFile()) return text(path)
+        if (!Files.notExists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return null
+        originals.putIfAbsent(path, "")
+        return current.getOrPut(path) { "" }
     }
 
     fun write(path: Path, text: String, description: String) {

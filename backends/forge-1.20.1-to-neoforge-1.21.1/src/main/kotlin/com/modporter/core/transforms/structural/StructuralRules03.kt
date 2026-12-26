@@ -37,7 +37,7 @@ internal fun StructuralRefactorPass.migrateCommonNeoForge121Apis(
         .filter { !it.toString().replace('\\', '/').contains("/com/modporter/generated/") }
         .toList()
     val javaSourceTypes = collectJavaSourceTypes(javaFiles)
-    val recordComponents = collectJavaRecordComponents(srcDir)
+    val scopedRecordComponents = collectScopedJavaRecordComponents(srcDir)
     val mapCodecConstantOwners = collectMapCodecConstantOwners(srcDir)
     val mapCodecRequiredOwners = collectMapCodecRequiredOwners(srcDir)
     val codecConstantOwners = collectCodecConstantOwners(srcDir)
@@ -536,7 +536,10 @@ internal fun StructuralRefactorPass.migrateCommonNeoForge121Apis(
                 text = customDataMigrated
             }
 
-            val recordAccessorMigrated = migrateRecordComponentFieldAccessSource(text, recordComponents)
+            val recordAccessorMigrated = migrateRecordComponentFieldAccessSource(
+                text,
+                resolveApplicableRecordComponents(text, scopedRecordComponents)
+            )
             if (recordAccessorMigrated != text) {
                 changes.add(Change(
                     file = javaFile,
@@ -4409,6 +4412,105 @@ internal fun String.lineStartIndent(index: Int): String {
     return substring(lineStart, index).takeWhile { it == ' ' || it == '\t' }
 }
 
+internal data class ScopedJavaRecord(
+    val packageName: String?,
+    val simpleName: String,
+    val components: Set<String>,
+    val nestedIn: String?
+)
+
+internal fun StructuralRefactorPass.collectScopedJavaRecordComponents(srcDir: Path): List<ScopedJavaRecord> {
+    val records = mutableListOf<ScopedJavaRecord>()
+    walkJavaSourceRoots(srcDir)
+        .filter { it.toString().endsWith(".java") }
+        .forEach { javaFile ->
+            val source = javaFile.readText()
+            if (!source.contains("record ")) return@forEach
+            val pkg = packageNameOf(source).ifBlank { null }
+            val executableCode = maskJavaCommentsAndLiterals(source)
+            val topLevel = classNameOfJavaSource(executableCode)
+            Regex("""\brecord\s+([A-Za-z_$][\w$]*)\s*\(""").findAll(executableCode).forEach { match ->
+                val openParen = match.range.last
+                val closeParen = findMatchingParen(executableCode, openParen)
+                if (closeParen < 0) return@forEach
+                val components = splitTopLevelJavaArgs(source.substring(openParen + 1, closeParen))
+                    .mapNotNull { component ->
+                        Regex("""([A-Za-z_$][\w$]*)\s*(?:\[\s*\])?\s*$""")
+                            .find(component.trim())
+                            ?.groupValues
+                            ?.get(1)
+                    }
+                    .filter { it.isNotBlank() }
+                    .toSet()
+                if (components.isEmpty()) return@forEach
+                val name = match.groupValues[1]
+                val braceDepth = executableCode.substring(0, match.range.first).let { prefix ->
+                    prefix.count { it == '{' } - prefix.count { it == '}' }
+                }
+                val nestedIn = if (braceDepth > 0 && topLevel != null && topLevel != name) topLevel else null
+                records += ScopedJavaRecord(pkg, name, components, nestedIn)
+            }
+        }
+    return records
+}
+
+internal fun StructuralRefactorPass.resolveApplicableRecordComponents(
+    source: String,
+    scopedRecords: List<ScopedJavaRecord>
+): Map<String, Set<String>> {
+    if (scopedRecords.isEmpty()) return emptyMap()
+    val filePackage = packageNameOf(source).ifBlank { null }
+    val imports = javaNonStaticImports(source)
+    val wildcardImports = Regex("""(?m)^[ \t]*import\s+(?!static\b)([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.\*\s*;""")
+        .findAll(source)
+        .map { it.groupValues[1] }
+        .toSet()
+    val executable = maskJavaCommentsAndLiterals(source)
+    val localNonRecordTypes = Regex("""\b(?:class|interface|enum)\s+([A-Za-z_$][\w$]*)\b""")
+        .findAll(executable)
+        .map { it.groupValues[1] }
+        .toSet()
+    val localRecords = collectJavaRecordComponentsFromSource(source).keys
+
+    val candidates = linkedMapOf<String, MutableSet<Set<String>>>()
+    for (rec in scopedRecords) {
+        if (rec.simpleName in localNonRecordTypes || rec.simpleName in localRecords) continue
+        val outerFqn = when {
+            rec.nestedIn == null -> null
+            rec.packageName != null -> "${rec.packageName}.${rec.nestedIn}"
+            else -> rec.nestedIn
+        }
+        val fqn = when {
+            outerFqn != null -> "$outerFqn.${rec.simpleName}"
+            rec.packageName != null -> "${rec.packageName}.${rec.simpleName}"
+            else -> rec.simpleName
+        }
+        val visible = if (rec.nestedIn == null) {
+            rec.packageName == filePackage ||
+                imports[rec.simpleName] == fqn ||
+                (rec.packageName != null && rec.packageName in wildcardImports)
+        } else {
+            imports[rec.simpleName] == fqn ||
+                (outerFqn != null && imports[rec.nestedIn] == outerFqn) ||
+                (rec.packageName != null && rec.packageName in wildcardImports && executable.contains("${rec.nestedIn}.${rec.simpleName}")) ||
+                (rec.packageName == filePackage && executable.contains("${rec.nestedIn}.${rec.simpleName}")) ||
+                executable.contains(fqn)
+        }
+        if (visible) {
+            candidates.getOrPut(rec.simpleName) { linkedSetOf() } += rec.components
+        }
+    }
+    return candidates
+        .filterValues { it.size == 1 }
+        .mapValues { (_, sets) -> sets.single() }
+}
+
+private fun isPrecededByUnaryUpdate(source: String, offset: Int): Boolean {
+    var idx = offset - 1
+    while (idx >= 0 && source[idx].isWhitespace()) idx--
+    return idx >= 1 && ((source[idx] == '+' && source[idx - 1] == '+') || (source[idx] == '-' && source[idx - 1] == '-'))
+}
+
 internal fun StructuralRefactorPass.collectJavaRecordComponents(srcDir: Path): Map<String, Set<String>> {
     val recordComponentSets = linkedMapOf<String, MutableSet<Set<String>>>()
     walkJavaSourceRoots(srcDir)
@@ -5191,13 +5293,19 @@ internal fun StructuralRefactorPass.migrateRecordComponentFieldAccessSource(
     source: String,
     recordComponents: Map<String, Set<String>>
 ): String {
-    val componentsByType = recordComponents.toMutableMap()
-    componentsByType.putAll(collectJavaRecordComponentsFromSource(source))
+    val executableSource = maskJavaCommentsAndLiterals(source)
+    val localNonRecordTypes = Regex("""\b(?:class|interface|enum)\s+([A-Za-z_$][\w$]*)\b""")
+        .findAll(executableSource)
+        .map { it.groupValues[1] }
+        .toSet()
+    val localRecordDefs = collectJavaRecordComponentsFromSource(source)
+    val componentsByType = recordComponents.filterKeys { it !in localNonRecordTypes || it in localRecordDefs }.toMutableMap()
+    componentsByType.putAll(localRecordDefs)
     // Dependency types that became records in the target artifact (the declared library API
     // contracts) apply only where the file names that exact type, through its import owner or
     // its qualified name.
-    val executableSource = maskJavaCommentsAndLiterals(source)
     val imports = javaNonStaticImports(source)
+    val mutationGuard = """(?!\s*(?:\(|(?:[+\-*/%&|^]|<<|>>|>>>)?=(?!=)|\+\+|--))"""
     ExactExternalTypeContracts.recordComponentSurfaces.forEach { surface ->
         val importedOwner = surface.sourceType.substringBefore('.')
         val simpleType = surface.sourceType.substringAfterLast('.')
@@ -5227,8 +5335,8 @@ internal fun StructuralRefactorPass.migrateRecordComponentFieldAccessSource(
             components.forEach { component ->
                 result = replaceExecutableRegex(
                     result,
-                    Regex("""(?<![.\w$])${Regex.escape(variable)}\.${Regex.escape(component)}\b(?!\s*\()""")
-                ) { "$variable.$component()" }
+                    Regex("""(?<![.\w$])${Regex.escape(variable)}\.${Regex.escape(component)}\b$mutationGuard""")
+                ) { match -> if (isPrecededByUnaryUpdate(result, match.range.first)) match.value else "$variable.$component()" }
             }
         }
     }
@@ -5245,8 +5353,8 @@ internal fun StructuralRefactorPass.migrateRecordComponentFieldAccessSource(
                 componentsByType[recordType].orEmpty().forEach { component ->
                     result = replaceExecutableRegex(
                         result,
-                        Regex("""(?<![\w$])${Regex.escape(ownerVariable)}\.${Regex.escape(fieldName)}\.${Regex.escape(component)}\b(?!\s*\()""")
-                    ) { "$ownerVariable.$fieldName.$component()" }
+                        Regex("""(?<![\w$])${Regex.escape(ownerVariable)}\.${Regex.escape(fieldName)}\.${Regex.escape(component)}\b$mutationGuard""")
+                    ) { match -> if (isPrecededByUnaryUpdate(result, match.range.first)) match.value else "$ownerVariable.$fieldName.$component()" }
                 }
             }
         }
@@ -5255,12 +5363,24 @@ internal fun StructuralRefactorPass.migrateRecordComponentFieldAccessSource(
     localRecordComponents.values.flatten().toSet().forEach { component ->
         result = replaceExecutableRegex(
             result,
-            Regex("""(\b[A-Za-z_$][\w$]*\s*->\s*[A-Za-z_$][\w$]*)\.${Regex.escape(component)}\b(?!\s*\()""")
-        ) { match -> if (isJavaSwitchCaseArrow(result, match.range.first)) match.value else "${match.groupValues[1]}.$component()" }
+            Regex("""(\b[A-Za-z_$][\w$]*\s*->\s*[A-Za-z_$][\w$]*)\.${Regex.escape(component)}\b$mutationGuard""")
+        ) { match ->
+            if (isJavaSwitchCaseArrow(result, match.range.first) || isPrecededByUnaryUpdate(result, match.range.first)) {
+                match.value
+            } else {
+                "${match.groupValues[1]}.$component()"
+            }
+        }
         result = replaceExecutableRegex(
             result,
-            Regex("""(\(\s*[A-Za-z_$][\w$]*\s*\)\s*->\s*[A-Za-z_$][\w$]*)\.${Regex.escape(component)}\b(?!\s*\()""")
-        ) { match -> if (isJavaSwitchCaseArrow(result, match.range.first)) match.value else "${match.groupValues[1]}.$component()" }
+            Regex("""(\(\s*[A-Za-z_$][\w$]*\s*\)\s*->\s*[A-Za-z_$][\w$]*)\.${Regex.escape(component)}\b$mutationGuard""")
+        ) { match ->
+            if (isJavaSwitchCaseArrow(result, match.range.first) || isPrecededByUnaryUpdate(result, match.range.first)) {
+                match.value
+            } else {
+                "${match.groupValues[1]}.$component()"
+            }
+        }
     }
     return result
 }
@@ -6195,10 +6315,7 @@ internal fun StructuralRefactorPass.javaScreenBaseTypes(): Set<String> = setOf(
 )
 
 internal fun StructuralRefactorPass.migrateBaseContainerBlockEntityItemsSource(source: String): String {
-    if (!source.contains("extends BaseContainerBlockEntity") ||
-        !source.contains("NonNullList<ItemStack>") ||
-        !source.contains("items")
-    ) {
+    if (!source.contains("extends BaseContainerBlockEntity")) {
         return source
     }
     val unit = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE))
@@ -6207,35 +6324,76 @@ internal fun StructuralRefactorPass.migrateBaseContainerBlockEntityItemsSource(s
     if (owner.extendedTypes.singleOrNull()?.nameAsString != "BaseContainerBlockEntity") return source
     fun inventory(type: String) = type.replace("net.minecraft.core.", "")
         .replace("net.minecraft.world.item.", "").replace(" ", "") == "NonNullList<ItemStack>"
-    if (owner.fields.none { field -> !field.isStatic && field.variables.any {
-            it.nameAsString == "items" && inventory(it.typeAsString)
-        } }) return source
+    val hasItemsField = owner.fields.any { field -> !field.isStatic && field.variables.any {
+        it.nameAsString == "items" && inventory(it.typeAsString)
+    } }
+    val hasDelegatingInventorySurface = owner.getMethodsByName("getContainerSize").any { it.parameters.isEmpty() } &&
+        owner.getMethodsByName("getItem").any { it.parameters.size == 1 } &&
+        owner.getMethodsByName("setItem").any { it.parameters.size == 2 }
+    if (!hasItemsField && !hasDelegatingInventorySurface) return source
     val hasGetter = owner.getMethodsByName("getItems").any { it.parameters.isEmpty() && inventory(it.typeAsString) }
     val hasSetter = owner.getMethodsByName("setItems").any {
         it.parameters.size == 1 && it.type.isVoidType && inventory(it.getParameter(0).typeAsString)
     }
     if (hasGetter && hasSetter) return source
     val insertion = buildString {
-        if (!hasGetter) append("""
+        if (!hasGetter) append(
+            if (hasItemsField) {
+                """
 
   @Override
   protected NonNullList<ItemStack> getItems() {
     return this.items;
   }
-""".trimEnd())
-        if (!hasSetter) append("""
+""".trimEnd()
+            } else {
+                """
+
+  @Override
+  protected NonNullList<ItemStack> getItems() {
+    NonNullList<ItemStack> list = NonNullList.withSize(this.getContainerSize(), ItemStack.EMPTY);
+    for (int i = 0; i < list.size(); i++) {
+      list.set(i, this.getItem(i));
+    }
+    return list;
+  }
+""".trimEnd()
+            }
+        )
+        if (!hasSetter) append(
+            if (hasItemsField) {
+                """
 
   @Override
   protected void setItems(NonNullList<ItemStack> items) {
     this.items = items;
   }
-""".trimEnd())
+""".trimEnd()
+            } else {
+                """
+
+  @Override
+  protected void setItems(NonNullList<ItemStack> items) {
+    int limit = Math.min(items.size(), this.getContainerSize());
+    for (int i = 0; i < limit; i++) {
+      this.setItem(i, items.get(i));
+    }
+  }
+""".trimEnd()
+            }
+        )
     }
     val anchor = Regex("""(?m)^([ \t]*)@Override\s*\r?\n[ \t]*protected\s+AbstractContainerMenu\s+createMenu\b""").find(source)
-    if (anchor != null) {
-        return source.substring(0, anchor.range.first) + insertion + "\n\n" + source.substring(anchor.range.first)
+    var updated = if (anchor != null) {
+        source.substring(0, anchor.range.first) + insertion + "\n\n" + source.substring(anchor.range.first)
+    } else {
+        insertBeforeLastClassBrace(source, insertion)
     }
-    return insertBeforeLastClassBrace(source, insertion)
+    if (!hasItemsField) {
+        updated = addImportIfMissing(updated, "net.minecraft.core.NonNullList")
+        updated = addImportIfMissing(updated, "net.minecraft.world.item.ItemStack")
+    }
+    return updated
 }
 
 internal fun StructuralRefactorPass.migrateBaseContainerCustomNameSetterSource(source: String): String {
@@ -6528,16 +6686,18 @@ internal fun StructuralRefactorPass.migrateMobEffectHolderCallsSource(
 
     result = replaceExecutableRegex(
         result,
-        Regex("""\bMobEffect\s+(\w+)\s*=\s*($holderConstant)\.get\(\)\s*;""")
+        Regex("""\b((?:net\.minecraft\.world\.effect\.)?)MobEffect\s+(\w+)\s*=\s*($holderConstant)\.get\(\)\s*;""")
     ) { match ->
-        "Holder<MobEffect> ${match.groupValues[1]} = ${match.groupValues[2]};"
+        val fqn = match.groupValues[1].isNotEmpty()
+        val holderType = if (fqn) "net.minecraft.core.Holder<net.minecraft.world.effect.MobEffect>" else "Holder<MobEffect>"
+        "$holderType ${match.groupValues[2]} = ${match.groupValues[3]};"
     }
 
-    val holderVariables = Regex("""\bHolder\s*<\s*MobEffect\s*>\s+(\w+)\s*=""")
+    val holderVariables = Regex("""\b(?:net\.minecraft\.core\.)?Holder\s*<\s*(?:net\.minecraft\.world\.effect\.)?MobEffect\s*>\s+(\w+)\s*=""")
         .findAll(maskJavaCommentsAndLiterals(result))
         .map { it.groupValues[1] }
         .toSet()
-    val mobEffectVariables = Regex("""\bMobEffect\s+(\w+)\s*=""")
+    val mobEffectVariables = Regex("""\b(?:net\.minecraft\.world\.effect\.)?MobEffect\s+(\w+)\s*=""")
         .findAll(maskJavaCommentsAndLiterals(result))
         .map { it.groupValues[1] }
         .toSet()
@@ -6775,13 +6935,19 @@ internal fun StructuralRefactorPass.migrateMobEffectInstanceEffectAssignments(so
     for (variable in mobEffectInstanceVariables) {
         result = replaceExecutableRegex(
             result,
-            Regex("""\bMobEffect\s+([A-Za-z_$][\w$]*)\s*=\s*${Regex.escape(variable)}\.getEffect\(\)\s*;""")
-        ) { match -> "Holder<MobEffect> ${match.groupValues[1]} = $variable.getEffect();" }
+            Regex("""\b((?:net\.minecraft\.world\.effect\.)?)MobEffect\s+([A-Za-z_$][\w$]*)\s*=\s*${Regex.escape(variable)}\.getEffect\(\)\s*;""")
+        ) { match ->
+            val holderType = if (match.groupValues[1].isNotEmpty()) "net.minecraft.core.Holder<net.minecraft.world.effect.MobEffect>" else "Holder<MobEffect>"
+            "$holderType ${match.groupValues[2]} = $variable.getEffect();"
+        }
     }
     result = replaceExecutableRegex(
         result,
-        Regex("""\bMobEffect\s+([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*\(\))*)\.getEffectInstance\(\)\.getEffect\(\)\s*;""")
-    ) { match -> "Holder<MobEffect> ${match.groupValues[1]} = ${match.groupValues[2]}.getEffectInstance().getEffect();" }
+        Regex("""\b((?:net\.minecraft\.world\.effect\.)?)MobEffect\s+([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*\(\))*)\.getEffectInstance\(\)\.getEffect\(\)\s*;""")
+    ) { match ->
+        val holderType = if (match.groupValues[1].isNotEmpty()) "net.minecraft.core.Holder<net.minecraft.world.effect.MobEffect>" else "Holder<MobEffect>"
+        "$holderType ${match.groupValues[2]} = ${match.groupValues[3]}.getEffectInstance().getEffect();"
+    }
     if (result != source && result.contains("Holder<MobEffect>")) {
         result = addImportIfMissing(result, "net.minecraft.core.Holder")
     }
@@ -6793,26 +6959,30 @@ internal fun StructuralRefactorPass.migrateMobEffectEnhancedForHolderVariables(s
     if (!executableCode.contains("for") || !executableCode.contains("MobEffect")) return source
     var result = source
     val replacements = mutableListOf<Pair<IntRange, String>>()
-    val loopPattern = Regex("""for\s*\(\s*MobEffect\s+([A-Za-z_$][\w$]*)\s*:\s*((?:[^()]|\([^()]*\))*)\)\s*\{""")
+    val loopPattern = Regex("""for\s*\(\s*((?:net\.minecraft\.world\.effect\.)?)MobEffect\s+([A-Za-z_$][\w$]*)\s*:\s*((?:[^()]|\([^()]*\))*)\)\s*\{""")
     for (match in loopPattern.findAll(executableCode)) {
         val openBrace = executableCode.indexOf('{', match.range.last)
         if (openBrace < 0) continue
         val closeBrace = findMatchingBrace(executableCode, openBrace)
         if (closeBrace < 0) continue
-        val variable = match.groupValues[1]
+        val fqn = match.groupValues[1].isNotEmpty()
+        val variable = match.groupValues[2]
         val variablePattern = Regex.escape(variable)
         val body = executableCode.substring(openBrace + 1, closeBrace)
         val holderApiUse =
             Regex("""\b(?:hasEffect|getEffect|removeEffect)\s*\(\s*$variablePattern\s*\)""").containsMatchIn(body) ||
-                Regex("""new\s+MobEffectInstance\s*\(\s*$variablePattern\b""").containsMatchIn(body)
+                Regex("""new\s+(?:net\.minecraft\.world\.effect\.)?MobEffectInstance\s*\(\s*$variablePattern\b""").containsMatchIn(body)
         if (!holderApiUse) continue
-        replacements += match.range to "for (Holder<MobEffect> $variable : ${match.groupValues[2].trim()}) {"
+        val holderType = if (fqn) "net.minecraft.core.Holder<net.minecraft.world.effect.MobEffect>" else "Holder<MobEffect>"
+        replacements += match.range to "for ($holderType $variable : ${match.groupValues[3].trim()}) {"
     }
     if (replacements.isEmpty()) return source
     for ((range, replacement) in replacements.sortedByDescending { it.first.first }) {
         result = result.replaceRange(range, replacement)
     }
-    result = addImportIfMissing(result, "net.minecraft.core.Holder")
+    if (result.contains("Holder<MobEffect>")) {
+        result = addImportIfMissing(result, "net.minecraft.core.Holder")
+    }
     return result
 }
 
@@ -6821,23 +6991,39 @@ internal fun StructuralRefactorPass.migrateMobEffectHolderMethodBoundaries(
     mobEffectDeferredHolderFields: Set<String>
 ): String {
     val executableCode = maskJavaCommentsAndLiterals(source)
-    if (!executableCode.contains("MobEffect") || !executableCode.contains("MobEffects.")) return source
+    if (!executableCode.contains("MobEffect")) return source
     var result = source
 
+    val holderLocalNames = Regex("""\b(?:net\.minecraft\.core\.)?Holder\s*<\s*(?:net\.minecraft\.world\.effect\.)?MobEffect\s*>\s+([A-Za-z_$][\w$]*)\b""")
+        .findAll(executableCode)
+        .map { it.groupValues[1] }
+        .toSet()
     val collectionPattern = Regex(
-        """\b(((?:java\.util\.)?(?:List|Set|Collection))\s*<\s*MobEffect\s*>)\s+([A-Za-z_$][\w$]*)\s*="""
+        """\b(((?:java\.util\.)?(?:List|Set|Collection))\s*<\s*((?:net\.minecraft\.world\.effect\.)?)MobEffect\s*>)\s+([A-Za-z_$][\w$]*)\s*="""
     )
     val collectionEdits = mutableListOf<Pair<IntRange, String>>()
-    collectionPattern.findAll(maskJavaCommentsAndLiterals(result)).forEach { match ->
-        val name = match.groupValues[3]
-        val usage = Regex("""\b${Regex.escape(name)}\.add\s*\([^;\r\n]*\.getEffect\(\)\s*\)""")
-            .containsMatchIn(maskJavaCommentsAndLiterals(result))
-        if (usage) {
-            collectionEdits += match.groups[1]!!.range to "${match.groupValues[2]}<Holder<MobEffect>>"
+    val currentExec = maskJavaCommentsAndLiterals(result)
+    collectionPattern.findAll(currentExec).forEach { match ->
+        val name = match.groupValues[4]
+        val fqn = match.groupValues[3].isNotEmpty()
+        val addsGetEffect = Regex("""\b${Regex.escape(name)}\.add\s*\([^;\r\n]*\.getEffect\(\)\s*\)""").containsMatchIn(currentExec)
+        val addsHolderLocal = holderLocalNames.any { local ->
+            Regex("""\b${Regex.escape(name)}\.add\s*\(\s*${Regex.escape(local)}\s*\)""").containsMatchIn(currentExec)
+        }
+        if (addsGetEffect || addsHolderLocal) {
+            val elementType = if (fqn) "net.minecraft.core.Holder<net.minecraft.world.effect.MobEffect>" else "Holder<MobEffect>"
+            collectionEdits += match.groups[1]!!.range to "${match.groupValues[2]}<$elementType>"
         }
     }
     if (collectionEdits.isNotEmpty()) {
         result = applyStringEdits(result, collectionEdits)
+    }
+
+    if (!executableCode.contains("MobEffects.")) {
+        if (result != source && result.contains("Holder<MobEffect>")) {
+            result = addImportIfMissing(result, "net.minecraft.core.Holder")
+        }
+        return result
     }
 
     for (method in javaMethodRangesIncludingDefault(result).asReversed()) {
@@ -7307,17 +7493,36 @@ internal fun StructuralRefactorPass.migrateMobEffectHolderLookups(source: String
     val args = """((?:[^()]|\([^()]*\))+)"""
     var result = replaceExecutableRegex(
         source,
-        Regex("""new\s+MobEffectInstance\(\s*BuiltInRegistries\.MOB_EFFECT\.get\($args\)\s*,""")
-    ) { match -> "new MobEffectInstance(BuiltInRegistries.MOB_EFFECT.getHolder(${match.groupValues[1].trim()}).orElseThrow()," }
+        Regex("""(new\s+(?:net\.minecraft\.world\.effect\.)?MobEffectInstance\(\s*)((?:net\.minecraft\.core\.registries\.)?BuiltInRegistries\.MOB_EFFECT)\.get\($args\)\s*,""")
+    ) { match -> "${match.groupValues[1]}${match.groupValues[2]}.getHolder(${match.groupValues[3].trim()}).orElseThrow()," }
 
-    val holderUse = Regex("""(?:\.(?:getEffect|hasEffect|removeEffect)\(|new\s+MobEffectInstance\(|null\s*[!=]=)\s*$""")
+    result = replaceExecutableRegex(
+        result,
+        Regex("""((?:net\.minecraft\.core\.registries\.)?BuiltInRegistries\.MOB_EFFECT\s*\.\s*getKey\(\s*(?:[^()]|\([^()]*\))*?\.getEffect\(\))(\s*\))""")
+    ) { match -> "${match.groupValues[1]}.value()${match.groupValues[2]}" }
+
+    val declaredHolderLocals = Regex("""\b(?:net\.minecraft\.core\.)?Holder\s*<\s*(?:net\.minecraft\.world\.effect\.)?MobEffect\s*>\s+([A-Za-z_$][\w$]*)\b""")
+        .findAll(maskJavaCommentsAndLiterals(result))
+        .map { it.groupValues[1] }
+        .toSet()
+    if (declaredHolderLocals.isNotEmpty()) {
+        result = replaceExecutableRegex(
+            result,
+            Regex("""((?:net\.minecraft\.core\.registries\.)?BuiltInRegistries\.MOB_EFFECT\s*\.\s*getKey\(\s*)([A-Za-z_$][\w$]*)(\s*\))""")
+        ) { match ->
+            val arg = match.groupValues[2]
+            if (arg in declaredHolderLocals) "${match.groupValues[1]}$arg.value()${match.groupValues[3]}" else match.value
+        }
+    }
+
+    val holderUse = Regex("""(?:\.(?:getEffect|hasEffect|removeEffect)\(|new\s+(?:net\.minecraft\.world\.effect\.)?MobEffectInstance\(|null\s*[!=]=)\s*$""")
     val holderUseAfter = Regex("""^\s*[!=]=\s*null""")
     result = rewriteJavaLocalsByUsage(
         result,
-        Regex("""(?m)^([ \t]*)(?:var|(?:net\.minecraft\.world\.effect\.)?MobEffect)\s+([A-Za-z_$][\w$]*)\s*=\s*BuiltInRegistries\.MOB_EFFECT\.get\($args\)\s*;"""),
+        Regex("""(?m)^([ \t]*)(?:var|(?:net\.minecraft\.world\.effect\.)?MobEffect)\s+([A-Za-z_$][\w$]*)\s*=\s*((?:net\.minecraft\.core\.registries\.)?BuiltInRegistries\.MOB_EFFECT)\.get\($args\)\s*;"""),
         nameGroup = 2,
         usesMatch = { before, after -> holderUse.containsMatchIn(before) || holderUseAfter.containsMatchIn(after) }
-    ) { match -> "${match.groupValues[1]}var ${match.groupValues[2]} = BuiltInRegistries.MOB_EFFECT.getHolder(${match.groupValues[3].trim()}).orElse(null);" }
+    ) { match -> "${match.groupValues[1]}var ${match.groupValues[2]} = ${match.groupValues[3]}.getHolder(${match.groupValues[4].trim()}).orElse(null);" }
 
     val valueUse = Regex("""MOB_EFFECT\.(?:getKey|getId|getResourceKey|wrapAsHolder)\(\s*$""")
     val valueUseAfter = Regex("""^\s*\.(?:isBeneficial|getCategory|getDescriptionId|getDisplayName|getColor|isInstantenous|getAttributeModifiers|createModifiers)\(""")
@@ -7350,7 +7555,9 @@ internal fun StructuralRefactorPass.rewriteJavaLocalsByUsage(
         val uses = Regex("""(?<![\w$.])${Regex.escape(name)}(?![\w$])""").findAll(region).toList()
         if (uses.isEmpty()) return@forEach
         if (!uses.all { use -> usesMatch(region.substring(0, use.range.first), region.substring(use.range.last + 1)) }) return@forEach
-        edits += match.range to replacement(match)
+        val backed = SourceBackedMatchResult(source, match)
+        val sourceMatch = declaration.find(source, match.range.first)?.takeIf { it.range == match.range }
+        edits += match.range to replacement(sourceMatch ?: backed)
     }
     if (edits.isEmpty()) return source
     var result = source

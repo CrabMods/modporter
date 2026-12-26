@@ -20,8 +20,59 @@ object SrgMemberNames {
     private val srgPattern = Regex("""^[fm]_\d+_$""")
 
     private val members: Map<Pair<String, String>, List<Member>> by lazy { load() }
+    private val uniqueBySrg: Map<String, String> by lazy {
+        val namesBySrg = HashMap<String, MutableSet<String>>()
+        for (list in members.values) {
+            for (member in list) {
+                val expectedKind = when {
+                    member.srg.startsWith("f_") -> 'F'
+                    member.srg.startsWith("m_") -> 'M'
+                    else -> continue
+                }
+                if (member.kind == expectedKind) {
+                    namesBySrg.getOrPut(member.srg) { HashSet() }.add(member.mojang)
+                }
+            }
+        }
+        namesBySrg.mapNotNull { (srg, names) ->
+            names.singleOrNull()?.let { srg to it }
+        }.toMap()
+    }
 
     fun isSrgName(name: String): Boolean = srgPattern.matches(name)
+
+    /** Unique Mojang member name for a Forge 1.20.1 SRG field/method id, or null when unknown or ambiguous. */
+    fun uniqueMojangName(srg: String): String? =
+        if (isSrgName(srg)) uniqueBySrg[srg] else null
+
+    /**
+     * Descriptor-qualified Mojang selector (`name(desc)ret`) for a Forge 1.20.1 SRG method id
+     * when all rows agree on one Mojang name and one descriptor, at least one declaring owner
+     * has overloads of that Mojang name (in 1.20.1 or 1.21.1), and the descriptor still exists
+     * on at least one declaring owner in 1.21.1. Returns null otherwise so callers fall back to
+     * the bare Mojang name (for structural rules or non-overloaded targets).
+     */
+    fun uniqueOverloadedMethodSelector(srg: String): String? {
+        if (!isSrgName(srg) || !srg.startsWith("m_")) return null
+        val rows = members.values.asSequence()
+            .flatten()
+            .filter { it.kind == 'M' && it.srg == srg }
+            .toList()
+        if (rows.isEmpty()) return null
+        val mojang = rows.map { it.mojang }.distinct().singleOrNull() ?: return null
+        val descriptor = rows.map { it.descriptor }.distinct().singleOrNull()?.takeIf { it.isNotEmpty() } ?: return null
+        val owners = rows.map { it.owner }.distinct()
+        val overloaded = owners.any { owner ->
+            LegacyMembers.methodDescriptors(owner, mojang).size > 1 ||
+                TargetMembers.methodDescriptors(owner, mojang).size > 1
+        }
+        if (!overloaded) return null
+        val existsInTarget = owners.any { owner ->
+            descriptor in TargetMembers.methodDescriptors(owner, mojang)
+        }
+        if (!existsInTarget) return null
+        return "$mojang$descriptor"
+    }
 
     /** Mojang field name declared on [owner] for an SRG field id, or null when unknown. */
     fun field(owner: String, srg: String): String? =

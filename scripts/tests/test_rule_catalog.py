@@ -181,7 +181,7 @@ class RuleCatalogTest(unittest.TestCase):
     def test_sensitive_inputs_do_not_get_a_lenient_json_parser(self):
         path = next(ROOT.glob("backends/*/src/main/resources/**/text-replacements.json"))
         raw = path.read_bytes()
-        self.assertEqual(len(inventory.table_data(path.name, raw)["replacements"]), 488)
+        self.assertEqual(len(inventory.table_data(path.name, raw)["replacements"]), 514)
         with self.assertRaises(ValueError):
             inventory.table_data(path.name, b'{"id":"x" "replacement":"x"}')
         with self.assertRaises(ValueError):

@@ -62,6 +62,36 @@ class LegacyMixinTargetMigrationsTest {
     // --- facts -----------------------------------------------------------------------------
 
     @Test
+    fun `display accessors follow transformation interpolation only for the verified static fields`() {
+        val pass = StructuralRefactorPass()
+        val source = """
+            package example;
+            import net.minecraft.world.entity.Display;
+            import net.minecraft.network.syncher.EntityDataAccessor;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.gen.Accessor;
+            @Mixin(Display.class)
+            interface AnimationData {
+                @Accessor("DATA_INTERPOLATION_START_DELTA_TICKS_ID")
+                static EntityDataAccessor<Integer> delay() { throw new AssertionError(); }
+                @Accessor(value = "DATA_INTERPOLATION_DURATION_ID")
+                static EntityDataAccessor<Integer> duration() { throw new AssertionError(); }
+                String note = "DATA_INTERPOLATION_DURATION_ID";
+            }
+        """.trimIndent()
+        val expected = source.replace("@Accessor(\"DATA_INTERPOLATION_", "@Accessor(\"DATA_TRANSFORMATION_INTERPOLATION_")
+            .replace("@Accessor(value = \"DATA_INTERPOLATION_", "@Accessor(value = \"DATA_TRANSFORMATION_INTERPOLATION_")
+        assertEquals(expected, pass.migrateLegacyMixinTargets(source))
+        assertEquals(expected, pass.migrateLegacyMixinTargets(expected))
+        for (negative in listOf(
+            source.replace("Display.class", "net.minecraft.world.entity.Entity.class"),
+            source.replace("<Integer>", "<Float>"),
+            source.replace("static EntityDataAccessor", "default EntityDataAccessor"),
+            source.replace("org.spongepowered.asm.mixin.gen.Accessor", "example.Accessor")
+        )) assertEquals(negative, pass.migrateLegacyMixinTargets(negative))
+    }
+
+    @Test
     fun `generated and curated facts agree with the platform member tables`() {
         val legacy = LegacyMixinTargetFacts.legacyUseDescriptor
         assertEquals(legacyUse, legacy)

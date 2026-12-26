@@ -252,6 +252,26 @@
     "rationale": "JourneyMap v2 is a published client API: its FullscreenRenderEvent is posted right after the fullscreen map is drawn, where JourneyMap 5 mods injected into the internal Fullscreen screen."
   },
   {
+    "id": "botany-pots-recipes",
+    "type": "library-api",
+    "resourceTypeIds": ["botanypots:soil", "botanypots:crop", "botanypots:pot_interaction", "botanypots:loot_table"],
+    "ruleIdPrefixes": ["res-botany-pots-"],
+    "allowedFiles": [
+      "src/main/kotlin/com/modporter/resources/BotanyPotRecipesPass.kt"
+    ],
+    "rationale": "The pinned Botany Pots serializers define soil membership, display states, harvest drops and interactions shared across data packs."
+  },
+  {
+    "id": "patchouli-book-data",
+    "type": "library-api",
+    "resourceTypeIds": ["patchouli:shapeless_book_recipe", "patchouli:guide_book", "patchouli:book"],
+    "ruleIdPrefixes": ["res-patchouli-book-"],
+    "allowedFiles": [
+      "src/main/kotlin/com/modporter/resources/PatchouliBookDataPass.kt"
+    ],
+    "rationale": "Patchouli's book component identifies the same guide for both its crafting recipe and its advancement reward."
+  },
+  {
     "id": "dependency-coordinate-normalization",
     "type": "dependency-coordinate-api",
     "packagePrefixes": [
@@ -281,6 +301,7 @@
       "src/main/kotlin/com/modporter/core/transforms/structural/LegacyBlockEntityCapabilityQueries.kt",
       "src/main/kotlin/com/modporter/core/transforms/structural/LegacyJeiRecipeBoundaries.kt",
       "src/main/kotlin/com/modporter/core/transforms/structural/StructuralRules04.kt",
+      "src/main/kotlin/com/modporter/resources/BotanyPotRecipesPass.kt",
       "src/main/resources/mappings/forge2neo/library-provider-carriers.json",
       "src/main/resources/mappings/forge2neo/library-call-contracts.json"
     ],

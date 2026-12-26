@@ -120,4 +120,77 @@ class PortCandidateCatalogTest {
         assertTrue(stage.resolve("build.gradle").readText().contains("org.crabmods:example-port:1.0"))
         assertTrue(receipt.changedSourceFiles.isEmpty())
     }
+
+    @Test fun `sourceAliases resolve exact alias and fail closed on duplicates or malformed aliases`() {
+        val jar = temp.resolve("maven/org/crabmods/alias-port/1.0/alias-port-1.0.jar")
+        jar.parent.createDirectories()
+        jar.writeBytes(byteArrayOf(4, 5, 6))
+        val receipt = temp.resolve("alias-receipt.json").apply { writeText("{\"testFixture\":true}") }
+        val entry = PortCandidate(
+            "upstream:example-1.21.1", target.toString(), "org.crabmods:alias-port:1.0", "maven", hash(jar),
+            "https://example.org/upstream", "b".repeat(40), "MIT", listOf("example.alias."),
+            "alias-receipt.json", hash(receipt), transitive = false,
+            sourceAliases = listOf("upstream:example-1.21")
+        )
+        fun writeCatalog(vararg candidates: PortCandidate): Path {
+            val doc = buildJsonObject {
+                put("schemaVersion", 1)
+                put("candidates", buildJsonArray { candidates.forEach { add(Json.encodeToJsonElement(it)) } })
+            }
+            return temp.resolve("alias-ports.json").apply { writeText(doc.toString()) }
+        }
+        val catalog = PortCandidateCatalog.load(writeCatalog(entry))
+        assertEquals("org.crabmods:alias-port:1.0", catalog.find("upstream:example-1.21", target)?.entry?.coordinate)
+        assertNull(catalog.find("upstream:example-1.20", target))
+
+        val resolver = DependencyResolver(offlineMode = true, portCandidates = catalog)
+        val resolved = resolver.resolve("compileOnly(\"upstream:example-1.21:old\")") as DepResolution.Resolved
+        assertEquals("org.crabmods:alias-port:1.0", resolved.coords.single().coord)
+        assertFalse(resolved.coords.single().transitive)
+
+        val stage = temp.resolve(".modporter/tmp/alias/target").createDirectories()
+        stage.resolve("build.gradle").writeText("plugins { id 'net.minecraftforge.gradle' version '[6.0,6.2)' }\ndependencies {\n    compileOnly fg.deobf(\"upstream:example-1.21:old\")\n}\n")
+        val prepReceipt = BuildSystemPass(offlineMode = true, portCandidates = catalog)
+            .offlineForDependencyPreparation().prepareDependencies(
+                stage,
+                listOf(BuildResolvedSourceDependency("upstream:example-1.21:old", setOf("compileOnly"), "b".repeat(64)))
+            )
+        assertEquals("upstream:example-1.21", prepReceipt.decisions.single().sourceSelector)
+
+        assertFailsWith<IllegalArgumentException> {
+            PortCandidateCatalog.load(writeCatalog(entry.copy(sourceAliases = listOf("upstream:example-1.21.1"))))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            PortCandidateCatalog.load(writeCatalog(entry.copy(sourceAliases = listOf("not-a-module"))))
+        }
+        val other = entry.copy(
+            sourceModule = "upstream:other-mod",
+            coordinate = "org.crabmods:other-port:1.0",
+            sourceAliases = listOf("upstream:example-1.21")
+        )
+        assertFailsWith<IllegalArgumentException> {
+            PortCandidateCatalog.load(writeCatalog(entry, other))
+        }
+    }
+
+    @Test fun `apiInMainArtifact defaults to false and round-trips when true`() {
+        val jar = temp.resolve("maven/org/crabmods/api-main-port/1.0/api-main-port-1.0.jar")
+        jar.parent.createDirectories()
+        jar.writeBytes(byteArrayOf(7, 8, 9))
+        val receipt = temp.resolve("api-main-receipt.json").apply { writeText("{\"testFixture\":true}") }
+        val entry = PortCandidate(
+            "upstream:apimain", target.toString(), "org.crabmods:api-main-port:1.0", "maven", hash(jar),
+            "https://example.org/upstream", "c".repeat(40), "MIT", listOf("example.apimain."),
+            "api-main-receipt.json", hash(receipt), transitive = false, apiInMainArtifact = true
+        )
+        assertFalse(entry.copy(apiInMainArtifact = false).apiInMainArtifact)
+        val doc = buildJsonObject {
+            put("schemaVersion", 1)
+            put("candidates", buildJsonArray { add(Json.encodeToJsonElement(entry)) })
+        }
+        val file = temp.resolve("api-main-ports.json").apply { writeText(doc.toString()) }
+        val loaded = PortCandidateCatalog.load(file).find("upstream:apimain", target)
+        assertNotNull(loaded)
+        assertTrue(loaded.entry.apiInMainArtifact)
+    }
 }

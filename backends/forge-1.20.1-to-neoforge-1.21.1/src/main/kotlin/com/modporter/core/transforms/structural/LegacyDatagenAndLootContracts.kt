@@ -488,7 +488,7 @@ internal object LegacyDatagenAndLootContracts {
     }
 
     /**
-     * StateHolder switched from equality to identity keys. A model selector may
+     * StateHolder switched from equality to identity keys. A model or light selector may
      * request the vanilla property while the state was built with an equal local
      * property. Rebind only this read; keep the distinct property objects intact.
      */
@@ -514,17 +514,34 @@ internal object LegacyDatagenAndLootContracts {
         for (file in ws.javaFiles) {
             val text = ws.text(file)
             if ("getValue" !in text || helper in text ||
-                ("horizontalBlock" !in text && "directionalBlock" !in text)) continue
+                ("horizontalBlock" !in text && "directionalBlock" !in text && "ToIntFunction" !in text)) continue
             val cu = ws.parse(file) ?: continue
             val owner = cu.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: continue
             val edits = mutableListOf<Pair<IntRange, String>>()
+            val callbacks = mutableListOf<LambdaExpr>()
+            val exact = ExactJavaSemantics(cu)
+            // Light emission factories are evaluated while BlockState instances
+            // are being constructed. Prove the lambda parameter from the factory
+            // return type, independently of the identifier used at the call site.
+            for (method in owner.methods) {
+                val result = method.type as? ClassOrInterfaceType ?: continue
+                if (!exact.exactTypeReference(result.nameWithScope, "ToIntFunction", "java.util.function.ToIntFunction")) continue
+                val argument = result.typeArguments.orElse(null)?.singleOrNull() ?: continue
+                if (!exact.exactTypeReference(argument.asString(), "BlockState", "net.minecraft.world.level.block.state.BlockState") ||
+                    (owner.typeParameters + method.typeParameters).any { it.nameAsString in setOf("BlockState", "ToIntFunction") }) continue
+                val returned = method.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt ?: continue
+                val lambda = returned.expression.orElse(null) as? LambdaExpr ?: continue
+                callbacks += lambda
+            }
             for (call in owner.findAll(MethodCallExpr::class.java)) {
                 if (call.nameAsString !in setOf("horizontalBlock", "directionalBlock") || call.arguments.size != 2 ||
                     call.scope.map { it !is ThisExpr || it.typeName.isPresent }.orElse(false) ||
                     call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) !== owner ||
                     call.findAncestor(ObjectCreationExpr::class.java).isPresent ||
                     !inherited(owner, call.nameAsString)) continue
-                val callback = call.getArgument(1) as? LambdaExpr ?: continue
+                callbacks += call.getArgument(1) as? LambdaExpr ?: continue
+            }
+            for (callback in callbacks) {
                 val param = callback.parameters.singleOrNull() ?: continue
                 if (!param.type.isUnknownType && param.typeAsString !in setOf("BlockState", "net.minecraft.world.level.block.state.BlockState")) continue
                 for (read in callback.body.findAll(MethodCallExpr::class.java)) {
@@ -559,7 +576,7 @@ internal object LegacyDatagenAndLootContracts {
             }
             """.trimIndent()
             ws.applyReplacements(file, edits, "struct-model-state-property-identity",
-                "Resolve equivalent state properties for inherited block model selectors")
+                "Resolve equivalent state properties for block model selectors and typed state functions")
         }
     }
 

@@ -6,4 +6,5 @@
 005-updates-gradle-wrapper-below-mod-dev-minimum.ktfrag
 006-keeps-curse-maven-compile-only-integrations-in-source-set-without-exclud.ktfrag
 007-custom-stat-migration-rejects-mixed-namespaces-instead-of-choosing-first.ktfrag
+007b-mojang-remapped-reflection-members.ktfrag
 008-reflected-copper-transition-maps-migrate-to-registered-neoforge-data-map.ktfrag

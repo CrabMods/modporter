@@ -68,11 +68,41 @@ private val INGREDIENT_LIST_KEYS = setOf(
     "repair_ingredients"
 )
 private val COMMON_TAG_PATH_RENAMES = mapOf(
+    "berries" to "foods/berry",
+    "bread" to "foods/bread",
     "cobblestone" to "cobblestones",
+    "cooked_bacon" to "foods/cooked_bacon",
+    "cooked_beef" to "foods/cooked_beef",
+    "cooked_chicken" to "foods/cooked_chicken",
+    "cooked_cod" to "foods/cooked_cod",
+    "cooked_eggs" to "foods/cooked_egg",
+    "cooked_fishes" to "foods/cooked_fish",
+    "cooked_mutton" to "foods/cooked_mutton",
+    "cooked_pork" to "foods/cooked_pork",
+    "cooked_salmon" to "foods/cooked_salmon",
+    "cookies" to "foods/cookie",
+    "dough" to "foods/dough",
+    "dough/wheat" to "foods/dough/wheat",
+    "fruits" to "foods/fruit",
     "glass" to "glass_blocks",
     "gravel" to "gravels",
     "leather" to "leathers",
+    "milk" to "drinks/milk",
+    "netherrack" to "netherracks",
+    "pasta" to "foods/pasta",
+    "pies" to "foods/pie",
+    "raw_bacon" to "foods/raw_bacon",
+    "raw_beef" to "foods/raw_beef",
+    "raw_chicken" to "foods/raw_chicken",
+    "raw_cod" to "foods/raw_cod",
+    "raw_fishes" to "foods/raw_fish",
+    "raw_mutton" to "foods/raw_mutton",
+    "raw_pork" to "foods/raw_pork",
+    "raw_salmon" to "foods/raw_salmon",
+    "salad_ingredients" to "foods/leafy_green",
     "sand" to "sands",
+    "sandstone" to "sandstone/blocks",
+    "soups" to "foods/soup",
     "stone" to "stones",
     "string" to "strings",
     "tools/bows" to "tools/bow",
@@ -83,7 +113,8 @@ private val COMMON_TAG_PATH_RENAMES = mapOf(
     "tools/shears" to "tools/shear",
     "tools/shields" to "tools/shield",
     "tools/tridents" to "tools/spear",
-    "tools/wrenches" to "tools/wrench"
+    "tools/wrenches" to "tools/wrench",
+    "vegetables" to "foods/vegetable"
 )
 private val COMMON_TAG_PATH_PREFIX_RENAMES = mapOf(
     "cobblestone/" to "cobblestones/",
@@ -2209,6 +2240,15 @@ class ResourceMigrationPass(
                         }
                     }
 
+                    if (isLootTableFile) {
+                        val migrated = LegacyBlockLoot.migrate(content)
+                        if (migrated != content) {
+                            changes += Change(file, 0, "Move tool predicates and container loot to native item components",
+                                content, migrated, Confidence.HIGH, "res-block-loot-components")
+                            content = migrated
+                            modified = true
+                        }
+                    }
                     // Loot function renames: set_nbt -> set_custom_data, copy_nbt -> copy_custom_data
                     if (content.contains("set_nbt") || content.contains("copy_nbt")) {
                         val newContent = content

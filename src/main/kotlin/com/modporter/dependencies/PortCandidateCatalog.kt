@@ -23,7 +23,12 @@ data class PortCandidate(
     val producer: String = "ModPorter",
     val transitive: Boolean = true,
     val mavenRepositories: List<String> = emptyList(),
-)
+    val sourceAliases: List<String> = emptyList(),
+    val apiInMainArtifact: Boolean = false
+) {
+    fun sourceModules(): List<String> = listOf(sourceModule) + sourceAliases
+    fun matchesSourceModule(module: String): Boolean = module == sourceModule || module in sourceAliases
+}
 
 @Serializable
 private data class CandidateFile(val schemaVersion: Int, val candidates: List<PortCandidate>)
@@ -54,7 +59,7 @@ data class PinnedPortCandidate(val entry: PortCandidate, val repository: Path, v
 /** Explicit local Maven pins for our generated ports, separate from upstream dependency mappings. */
 class PortCandidateCatalog private constructor(private val entries: List<PinnedPortCandidate>) {
     fun find(sourceModule: String, target: PlatformCoordinate): PinnedPortCandidate? =
-        entries.singleOrNull { it.entry.sourceModule == sourceModule && it.entry.targetPlatform == target.toString() }
+        entries.singleOrNull { it.entry.matchesSourceModule(sourceModule) && it.entry.targetPlatform == target.toString() }
             ?.also { it.verify() }
 
     fun verifyFor(target: PlatformCoordinate): List<PinnedPortCandidate> =
@@ -66,12 +71,18 @@ class PortCandidateCatalog private constructor(private val entries: List<PinnedP
         fun load(file: Path): PortCandidateCatalog {
             val document = Json.decodeFromString<CandidateFile>(Files.readString(file))
             require(document.schemaVersion == 1) { "Unsupported port candidate catalog schema" }
-            val keys = document.candidates.map { it.sourceModule to it.targetPlatform }
+            val keys = document.candidates.flatMap { entry ->
+                entry.sourceModules().map { it to entry.targetPlatform }
+            }
             require(keys.distinct().size == keys.size) { "Ambiguous port candidate pins for the same module/platform" }
+            val moduleRegex = Regex("[A-Za-z0-9_.-]+:[A-Za-z0-9_.+-]+")
             val base = file.toAbsolutePath().normalize().parent
             val entries = document.candidates.map { entry ->
                 PlatformCoordinate.parse(entry.targetPlatform)
-                require(entry.sourceModule.matches(Regex("[A-Za-z0-9_.-]+:[A-Za-z0-9_.+-]+")))
+                require(entry.sourceModule.matches(moduleRegex))
+                require(entry.sourceAliases.all { it.matches(moduleRegex) }) {
+                    "Port candidate sourceAlias is not group:artifact: ${entry.sourceAliases}"
+                }
                 require(entry.coordinate.matches(Regex("[A-Za-z0-9_.-]+:[A-Za-z0-9_.+-]+:[A-Za-z0-9_.+-]+"))) {
                     "Port candidate requires a literal group:artifact:version"
                 }
