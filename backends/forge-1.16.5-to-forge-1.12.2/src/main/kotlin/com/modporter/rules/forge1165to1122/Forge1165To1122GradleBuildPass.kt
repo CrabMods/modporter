@@ -731,8 +731,10 @@ private fun parseStaticGroovyStringCoord(expr: String, props: Map<String, String
             out.append(expanded)
         } else {
             val propRef = Regex("""^(?:(?:project|rootProject)\.)?([A-Za-z_][A-Za-z0-9_]*)$""").matchEntire(part)
+            val propKey = propRef?.groupValues?.get(1)
+                ?: Regex("""^(?:project|rootProject)\.property\(\s*['"]([A-Za-z0-9_.-]+)['"]\s*\)$""").matchEntire(part)?.groupValues?.get(1)
                 ?: return null
-            val valStr = props[propRef.groupValues[1]]?.let { expandPlaceholders(it, props) } ?: return null
+            val valStr = props[propKey]?.let { expandPlaceholders(it, props) } ?: return null
             if (hasUnresolvedPlaceholder(valStr)) return null
             out.append(valStr)
         }

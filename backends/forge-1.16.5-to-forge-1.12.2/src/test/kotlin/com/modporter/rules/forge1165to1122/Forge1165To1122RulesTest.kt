@@ -1304,4 +1304,274 @@ class Forge1165To1122RulesTest {
         )
         assertTrue(badArmorMat.totalErrors > 0, "Expected refusal for IArmorMaterial")
     }
+
+    @Test
+    fun `handles M6 Mojmap block item creative tab forward config biome hud dragon world APIs and fails closed`() {
+        // 1. Positive: Mojmap AbstractBlock.Properties.of/strength, Item.Properties.tab/stacksTo/durability,
+        //    ItemGroup.TABS/makeIcon/fillItemList, World.isClientSide/dimension()==World.END/getEntitiesOfClass,
+        //    EnderDragonEntity/EnderCrystalEntity/DragonFightManager/AxisAlignedBB.inflate,
+        //    forward PREINITIALIZATION/POSTINITIALIZATION + ModMetadata + ModporterLegacyConfiguration.@Config +
+        //    RenderSystem matrix + FontRenderer.drawString(new MatrixStack(), ...) + getChunkBiome + project.property()
+        val (dir, res) = runPipeline(
+            mapOf(
+                "gradle.properties" to "forge_version=1.16.5-36.2.39\n",
+                "build.gradle" to """
+                    plugins { id 'net.minecraftforge.gradle' version '5.1.+' }
+                    group = 'org.acme.m6'
+                    version = '1.0.0'
+                    archivesBaseName = 'm6mod'
+                    dependencies {
+                        minecraft 'net.minecraftforge:forge:' + project.property('forge_version')
+                    }
+                """.trimIndent(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "m6mod", version = "1.0.0"),
+                "src/main/java/org/acme/m6/M6Blocks.java" to """
+                    package org.acme.m6;
+                    import net.minecraft.block.AbstractBlock;
+                    import net.minecraft.block.Block;
+                    import net.minecraft.block.SoundType;
+                    import net.minecraft.block.material.Material;
+                    import net.minecraft.item.BlockItem;
+                    import net.minecraft.item.Item;
+                    import net.minecraft.item.ItemGroup;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.util.NonNullList;
+                    import net.minecraftforge.fml.RegistryObject;
+                    import net.minecraftforge.registries.DeferredRegister;
+                    import net.minecraftforge.registries.ForgeRegistries;
+                    public class M6Blocks {
+                        public static final DeferredRegister<Block> BLOCKS = DeferredRegister.create(ForgeRegistries.BLOCKS, "m6mod");
+                        public static final DeferredRegister<Item> ITEMS = DeferredRegister.create(ForgeRegistries.ITEMS, "m6mod");
+                        public static final RegistryObject<Block> RED = BLOCKS.register("red_plank", () -> new Block(AbstractBlock.Properties.of(Material.WOOD).strength(2.0F).sound(SoundType.WOOD)));
+                        public static final RegistryObject<Item> RED_ITEM = ITEMS.register("red_plank", () -> new BlockItem(RED.get(), new Item.Properties().tab(null).stacksTo(16)));
+                        public static final ItemGroup TAB = new CustomTab(ItemGroup.TABS.length, "m6tab");
+                        public static class CustomTab extends ItemGroup {
+                            public CustomTab(int idx, String label) { super(idx, label); }
+                            @Override public ItemStack makeIcon() { return new ItemStack(RED.get()); }
+                            @Override public void fillItemList(NonNullList<ItemStack> items) { super.fillItemList(items); }
+                        }
+                    }
+                """.trimIndent(),
+                "src/main/java/org/acme/m6/M6DragonAndHud.java" to """
+                    package org.acme.m6;
+                    import java.util.List;
+                    import com.mojang.blaze3d.systems.RenderSystem;
+                    import net.minecraft.client.Minecraft;
+                    import net.minecraft.entity.Entity;
+                    import net.minecraft.entity.boss.dragon.EnderDragonEntity;
+                    import net.minecraft.entity.item.EnderCrystalEntity;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.world.World;
+                    import net.minecraft.world.biome.Biome;
+                    import net.minecraft.world.chunk.Chunk;
+                    import net.minecraft.world.end.DragonFightManager;
+                    import net.minecraftforge.client.event.RenderGameOverlayEvent;
+                    import net.minecraftforge.event.entity.EntityJoinWorldEvent;
+                    import net.minecraftforge.eventbus.api.SubscribeEvent;
+                    import net.minecraftforge.fml.common.Mod;
+                    import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
+                    @Mod("m6mod")
+                    public class M6DragonAndHud {
+                        public M6DragonAndHud() {
+                            net.minecraftforge.eventbus.api.IEventBus bus = net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext.get().getModEventBus();
+                            bus.addListener((FMLCommonSetupEvent evt) -> M6DragonAndHud.preInit(evt));
+                        }
+                        public static void preInit(FMLCommonSetupEvent event) {
+                            final net.minecraftforge.fml.ModContainer modporterActiveContainer = net.minecraftforge.fml.ModLoadingContext.get().getActiveContainer();
+                            final Object modporterActiveExt = net.minecraftforge.fml.ModLoadingContext.get().extension();
+                            Runnable modporterLifecycleTask = () -> {
+                                System.setProperty("modporter.1165.loaderState", "PREINITIALIZATION");
+                                try {
+                                    try {
+                                        ModporterLegacyLoader.ModMetadata meta = org.acme.m6.ModporterLegacyLoader.currentModMetadata();
+                                        meta.autogenerated = false;
+                                    } catch (Throwable modporterLifecycleErr) {
+                                        throw new RuntimeException(modporterLifecycleErr);
+                                    }
+                                } finally {}
+                            };
+                            event.enqueueWork(modporterLifecycleTask);
+                        }
+                        @SubscribeEvent
+                        public static void onJoin(EntityJoinWorldEvent e) {
+                            World level = e.getWorld();
+                            Entity entity = e.getEntity();
+                            if (!level.isClientSide && level.dimension() == World.END && entity instanceof EnderDragonEntity) {
+                                DragonFightManager dfm = ((EnderDragonEntity) entity).getDragonFight();
+                                List<EnderCrystalEntity> list = level.getEntitiesOfClass(EnderCrystalEntity.class, entity.getBoundingBox().inflate(320.0D));
+                                for (EnderCrystalEntity c : list) c.kill();
+                                dfm.setDragonKilled((EnderDragonEntity) entity);
+                            }
+                        }
+                        @SubscribeEvent
+                        public void onHud(RenderGameOverlayEvent.Text e) {
+                            Minecraft mc = Minecraft.getInstance();
+                            BlockPos pos = new BlockPos(mc.getRenderViewEntity().getPosX(), mc.getRenderViewEntity().getBoundingBox().minY, mc.getRenderViewEntity().getPosZ());
+                            Chunk chunk = mc.world.getChunk(pos);
+                            Biome b = org.acme.m6.ModporterLegacyWorldCompat.getChunkBiome(chunk, pos, org.acme.m6.ModporterLegacyWorldCompat.worldProvider(mc.world).getBiomeProvider());
+                            RenderSystem.pushMatrix();
+                            RenderSystem.scaled(1.0, 1.0, 1.0);
+                            mc.fontRenderer.drawStringWithShadow(new com.mojang.blaze3d.matrix.MatrixStack(), b.getBiomeName(), 3, 3, 0xFFFFFF);
+                            mc.fontRenderer.drawString(new com.mojang.blaze3d.matrix.MatrixStack(), b.getBiomeName(), 3, 15, 0xFFFFFF);
+                            RenderSystem.popMatrix();
+                        }
+                        @SubscribeEvent
+                        public static void onUpdate(net.minecraftforge.event.entity.living.LivingEvent.LivingUpdateEvent ev) {
+                            ev.getEntity().setMotion(ev.getEntity().getMotion().x, ev.getEntity().getMotion().y - 0.03D, ev.getEntity().getMotion().z);
+                            net.minecraft.entity.LivingEntity ent = ev.getEntityLiving();
+                            if (((ent) instanceof org.acme.m6.ModporterLegacyWorldCompat.IEntityOwnable || (ent) instanceof net.minecraft.entity.passive.TameableEntity || (ent) instanceof net.minecraft.entity.passive.horse.AbstractHorseEntity)) {
+                                Entity owner = org.acme.m6.ModporterLegacyWorldCompat.getOwner(ent);
+                                if (owner != null && net.minecraft.potion.Effect.get(13) != null) {
+                                    net.minecraft.util.text.Style st = net.minecraft.util.text.Style.EMPTY.setFormatting(net.minecraft.util.text.TextFormatting.AQUA);
+                                    if (st != null) owner.getUniqueID();
+                                }
+                            }
+                        }
+                        @SubscribeEvent
+                        public static void onInput(net.minecraftforge.client.event.InputUpdateEvent ev) {
+                            ev.getPlayer().isInWater();
+                        }
+                    }
+                """.trimIndent(),
+                "src/main/java/org/acme/m6/M6Config.java" to """
+                    package org.acme.m6;
+                    import net.minecraftforge.eventbus.api.SubscribeEvent;
+                    @ModporterLegacyConfiguration.Config(modid = "m6mod")
+                    public class M6Config {
+                        @ModporterLegacyConfiguration.Config.Name("Enabled")
+                        public static boolean enabled = true;
+                        @SubscribeEvent
+                        public static void onCfg(ModporterLegacyConfiguration.ConfigChangedEvent.OnConfigChangedEvent e) {
+                            ModporterLegacyConfiguration.ConfigManager.sync("m6mod", ModporterLegacyConfiguration.Config.Type.INSTANCE);
+                        }
+                    }
+                """.trimIndent(),
+                "src/main/java/org/acme/m6/ModporterLegacyLoader.java" to """
+                    package org.acme.m6;
+                    /** Zero-reflection compatibility wrapper around Forge 1.16.5 ModList and ModLoadingContext. */
+                    public final class ModporterLegacyLoader {}
+                """.trimIndent(),
+                "src/main/java/org/acme/m6/ModporterLegacyConfiguration.java" to """
+                    package org.acme.m6;
+                    /** Reflection-free, file-backed compatibility adapter for Forge 1.12.2 Configuration calls. */
+                    public class ModporterLegacyConfiguration {}
+                """.trimIndent(),
+                "src/main/java/org/acme/m6/ModporterLegacyWorldCompat.java" to """
+                    package org.acme.m6;
+                    /** Compilation-preserving 1.16.5 world compatibility shim. */
+                    public final class ModporterLegacyWorldCompat {}
+                """.trimIndent(),
+            )
+        )
+        assertEquals(0, res.totalErrors, res.passResults.flatMap { it.errors }.joinToString("\n"))
+        assertFalse(dir.resolve("src/main/java/org/acme/m6/ModporterLegacyLoader.java").exists())
+        assertFalse(dir.resolve("src/main/java/org/acme/m6/ModporterLegacyConfiguration.java").exists())
+        assertFalse(dir.resolve("src/main/java/org/acme/m6/ModporterLegacyWorldCompat.java").exists())
+        val blocksOut = dir.resolve("src/main/java/org/acme/m6/M6Blocks.java").readText()
+        assertTrue("this.setHardness(2.0F); this.setResistance(2.0F); this.setSoundType(SoundType.WOOD);" in blocksOut, blocksOut)
+        assertTrue("new ItemBlock(RED).setCreativeTab(null).setMaxStackSize(16)" in blocksOut, blocksOut)
+        assertTrue("CreativeTabs.CREATIVE_TAB_ARRAY.length" in blocksOut, blocksOut)
+        assertTrue("public ItemStack createIcon()" in blocksOut, blocksOut)
+        assertTrue("public void displayAllRelevantItems(NonNullList<ItemStack> items)" in blocksOut, blocksOut)
+        assertTrue("super.displayAllRelevantItems(items);" in blocksOut, blocksOut)
+        val dhOut = dir.resolve("src/main/java/org/acme/m6/M6DragonAndHud.java").readText()
+        assertTrue("@Mod.EventHandler\n    public static void preInit(FMLPreInitializationEvent event)" in dhOut, dhOut)
+        assertTrue("net.minecraftforge.fml.common.ModMetadata meta = event.getModMetadata();" in dhOut, dhOut)
+        assertTrue("!level.isRemote && level.provider.getDimension() == 1" in dhOut, dhOut)
+        assertTrue("((EntityDragon) entity).getFightManager()" in dhOut, dhOut)
+        assertTrue("level.getEntitiesWithinAABB(EntityEnderCrystal.class, entity.getEntityBoundingBox().grow(320.0D))" in dhOut, dhOut)
+        assertTrue("c.onKillCommand();" in dhOut, dhOut)
+        assertTrue("dfm.processDragonDeath((EntityDragon) entity);" in dhOut, dhOut)
+        assertTrue("mc.getRenderViewEntity().posX" in dhOut && "mc.getRenderViewEntity().getEntityBoundingBox().minY" in dhOut, dhOut)
+        assertTrue("chunk.getBiome(pos, mc.world.getBiomeProvider())" in dhOut, dhOut)
+        assertTrue("GlStateManager.pushMatrix();" in dhOut && "GlStateManager.scale(1.0, 1.0, 1.0);" in dhOut, dhOut)
+        assertTrue("mc.fontRenderer.drawStringWithShadow(b.getBiomeName(), 3, 3, 0xFFFFFF);" in dhOut, dhOut)
+        assertTrue("mc.fontRenderer.drawString(b.getBiomeName(), 3, 15, 0xFFFFFF);" in dhOut, dhOut)
+        assertTrue("ev.getEntity().motionY = ev.getEntity().motionY - 0.03D;" in dhOut, dhOut)
+        assertTrue("ent instanceof net.minecraft.entity.IEntityOwnable" in dhOut, dhOut)
+        assertTrue("((net.minecraft.entity.IEntityOwnable) (ent)).getOwner()" in dhOut, dhOut)
+        assertTrue("net.minecraft.potion.Potion.getPotionById(13)" in dhOut, dhOut)
+        assertTrue("new net.minecraft.util.text.Style().setColor(net.minecraft.util.text.TextFormatting.AQUA)" in dhOut, dhOut)
+        assertTrue("ev.getEntityPlayer().isInWater();" in dhOut, dhOut)
+        val cfgOut = dir.resolve("src/main/java/org/acme/m6/M6Config.java").readText()
+        assertTrue("@net.minecraftforge.common.config.Config(modid = \"m6mod\")" in cfgOut, cfgOut)
+        assertTrue("@net.minecraftforge.common.config.Config.Name(\"Enabled\")" in cfgOut, cfgOut)
+        assertTrue("net.minecraftforge.fml.client.event.ConfigChangedEvent.OnConfigChangedEvent" in cfgOut, cfgOut)
+        assertTrue("net.minecraftforge.common.config.ConfigManager.sync(\"m6mod\", net.minecraftforge.common.config.Config.Type.INSTANCE);" in cfgOut, cfgOut)
+
+        // 2. Negative fail-closed tests: unsupported MatrixStack usage, currentModMetadata outside PREINITIALIZATION, unresolved project.property()
+        val (badMsDir, badMs) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "msmod", version = "1.0.0"),
+                "src/main/java/org/acme/ms/BadMs.java" to """
+                    package org.acme.ms;
+                    import com.mojang.blaze3d.matrix.MatrixStack;
+                    public class BadMs { void render(MatrixStack stack) { stack.pushPose(); } }
+                """.trimIndent(),
+            )
+        )
+        assertTrue(badMs.totalErrors > 0, "Expected refusal for MatrixStack parameter outside drawString")
+        assertFalse(badMsDir.resolve("src/main/resources/mcmod.info").exists())
+
+        val (_, badMeta) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "mmmod", version = "1.0.0"),
+                "src/main/java/org/acme/mm/BadMeta.java" to """
+                    package org.acme.mm;
+                    public class BadMeta { Object m() { return ModporterLegacyLoader.currentModMetadata(); } }
+                """.trimIndent(),
+            )
+        )
+        assertTrue(badMeta.totalErrors > 0, "Expected refusal for currentModMetadata() outside PREINITIALIZATION")
+
+        val (_, badProp) = runPipeline(
+            mapOf(
+                "build.gradle" to """
+                    plugins { id 'net.minecraftforge.gradle' version '5.1.+' }
+                    group = 'org.acme.bp'
+                    version = '1.0.0'
+                    dependencies {
+                        minecraft 'net.minecraftforge:forge:' + project.property('missing_forge_ver')
+                    }
+                """.trimIndent(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "bp2", version = "1.0.0"),
+            )
+        )
+        assertTrue(badProp.totalErrors > 0, "Expected refusal for unresolved project.property() in dependencies")
+
+        val (_, badRgb) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "rgbmod", version = "1.0.0"),
+                "src/main/java/org/acme/rgb/BadRgb.java" to """
+                    package org.acme.rgb;
+                    import net.minecraft.util.text.Color;
+                    import net.minecraft.util.text.Style;
+                    public class BadRgb { Style s = Style.EMPTY.withColor(Color.fromRgb(0xFF0000)); }
+                """.trimIndent(),
+            )
+        )
+        assertTrue(badRgb.totalErrors > 0, "Expected refusal for 1.16+ RGB net.minecraft.util.text.Color")
+
+        val (_, badMixedRs) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "mrsmod", version = "1.0.0"),
+                "src/main/java/org/acme/mrs/BadMixedRs.java" to """
+                    package org.acme.mrs;
+                    import com.mojang.blaze3d.systems.RenderSystem;
+                    public class BadMixedRs {
+                        void draw() {
+                            RenderSystem.pushMatrix();
+                            Object x = RenderSystem.class;
+                            RenderSystem.popMatrix();
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        assertTrue(badMixedRs.totalErrors > 0, "Expected identity-tracked refusal when valid RenderSystem calls coexist with RenderSystem.class")
+    }
 }

@@ -227,6 +227,8 @@ net.minecraft.client.entity.player.AbstractClientPlayerEntity	net.minecraft.clie
 net.minecraft.client.entity.player.ClientPlayerEntity	net.minecraft.client.entity.EntityPlayerSP
 net.minecraft.client.entity.player.RemoteClientPlayerEntity	net.minecraft.client.entity.EntityOtherPlayerMP
 net.minecraft.entity.item.ItemEntity	net.minecraft.entity.item.EntityItem
+net.minecraft.entity.item.EnderCrystalEntity	net.minecraft.entity.item.EntityEnderCrystal
+net.minecraft.entity.boss.dragon.EnderDragonEntity	net.minecraft.entity.boss.EntityDragon
 net.minecraft.entity.item.EnderPearlEntity	net.minecraft.entity.item.EntityEnderPearl
 net.minecraft.entity.effect.LightningBoltEntity	net.minecraft.entity.effect.EntityLightningBolt
 net.minecraft.entity.item.ExperienceOrbEntity	net.minecraft.entity.item.EntityXPOrb
