@@ -1,45 +1,10 @@
 {
-  "baseCommit": "e6bb6e73c801bf1e5f3983708abdf60829ead743",
+  "baseCommit": "806d8f1987603891471077c3d385bff9900e1a0c",
   "files": {
-    "src/main/kotlin/com/modporter/rules/unified/SymbolResolverAdapter.kt": {
-      "blob": "fd63b1bdef507afd8ea4194eb2a34e25abf5c7bd",
+    "src/main/kotlin/com/modporter/core/pipeline/GradleDslParser.kt": {
+      "blob": "994650883cfefa03739819c1a673e7930df15728",
       "routes": [],
-      "reason": "Additive Unified Rule Architecture v2 symbol resolver adapter (not wired into any existing route)."
-    },
-    "src/main/kotlin/com/modporter/rules/unified/UnifiedRuleLoader.kt": {
-      "blob": "0b15c3ce582b079ffe12bdb5f77b30f0cbf1733a",
-      "routes": [],
-      "reason": "Additive Unified Rule Architecture v2 declarative rule loader (not wired into any existing route)."
-    },
-    "src/main/kotlin/com/modporter/rules/unified/UnifiedRuleModel.kt": {
-      "blob": "1e52a7e8e3480b0ccda55b1da36176869c72ca73",
-      "routes": [],
-      "reason": "Additive Unified Rule Architecture v2 IR model (not wired into any existing route)."
-    },
-    "src/main/kotlin/com/modporter/rules/unified/UnifiedRulePassAdapter.kt": {
-      "blob": "96c7cbe99a4c72a393730b692aebf513eb4e8f98",
-      "routes": [],
-      "reason": "Additive Unified Rule Architecture v2 pass adapter (not wired into any existing route)."
-    },
-    "src/main/kotlin/com/modporter/rules/unified/UnifiedRulePlanner.kt": {
-      "blob": "f6ad8229ffca43f5a6b5e07cf8a644259a971921",
-      "routes": [],
-      "reason": "Additive Unified Rule Architecture v2 planner (not wired into any existing route)."
-    },
-    "src/main/kotlin/com/modporter/cli/Main.kt": {
-      "blob": "d72d7d0738d84215e24def61f30186030da7b77e",
-      "routes": [],
-      "reason": "Registers additive opt-in compose and verify-receipt CLI commands without altering existing single-step commands."
-    },
-    "src/main/kotlin/com/modporter/cli/VersionCommands.kt": {
-      "blob": "cf11975ecbd7aaed8ee98b7b13e560c3baaafe1d",
-      "routes": [],
-      "reason": "Implements additive opt-in multi-hop compose CLI command, --plan-json, --explain-plan, --verify-receipt, and verify-receipt dry-run JSON verification."
-    },
-    "src/main/kotlin/com/modporter/routes/MultiHopComposer.kt": {
-      "blob": "44013f59cd8fe04aedff64e2f2aa92bd22964e6e",
-      "routes": [],
-      "reason": "Additive opt-in multi-hop composition executor with 26.2 ladder, cross-loader adjacency proofs, --explain-plan / plan(), chained per-hop provenance, and dry-run JSON receipt verification (not invoked by existing single-step routes)."
+      "reason": "Additive Phase 1 canonical pure Gradle Groovy/Kotlin DSL lexer, block-scope tree parser, and disjoint span TextEdit utility (not wired into any route or backend yet)."
     }
   }
 }
