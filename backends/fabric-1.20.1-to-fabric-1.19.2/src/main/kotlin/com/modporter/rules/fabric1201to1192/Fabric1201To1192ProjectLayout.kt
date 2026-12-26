@@ -92,12 +92,14 @@ internal object Fabric1201To1192ProjectLayout {
         }
         val settingsText = settingsFile?.readText()
 
+        val buildParsed = buildText?.let { Fabric1201To1192GradleDsl.parse(it, isKotlinDsl) }
         val javaRels = linkedSetOf("src/main/java")
         val resRels = linkedSetOf("src/main/resources")
         if (root.resolve("src/client/java").isDirectory()) javaRels.add("src/client/java")
         if (root.resolve("src/client/resources").isDirectory()) resRels.add("src/client/resources")
-        if (buildText != null) {
-            for (m in SRC_DIR_PLUS_EQ.findAll(buildText)) {
+        if (buildParsed != null) {
+            val uncommentedBuild = Fabric1201To1192GradleDsl.stripComments(buildParsed)
+            for (m in SRC_DIR_PLUS_EQ.findAll(uncommentedBuild)) {
                 val target = if (m.groupValues[1] == "java") javaRels else resRels
                 for (lit in QUOTED.findAll(m.groupValues[2])) {
                     val rel = lit.groupValues[1].trim()
@@ -110,8 +112,14 @@ internal object Fabric1201To1192ProjectLayout {
         val resRoots = resRels.map { root.resolve(it) }.filter { it.isDirectory() }
             .ifEmpty { listOf(root.resolve("src/main/resources")) }
 
-        val hasYarn = buildText != null && (buildText.contains("net.fabricmc:yarn:") || buildText.contains("yarn_mappings"))
-        val hasOfficial = buildText != null && buildText.contains("officialMojangMappings")
+        val hasYarn = buildParsed != null && buildParsed.codeTokens.any { tok ->
+            (tok.kind == Fabric1201To1192GradleDsl.TokenKind.STRING &&
+                ((tok.stringContent ?: "").contains("net.fabricmc:yarn:") || (tok.stringContent ?: "").contains("yarn_mappings"))) ||
+                (tok.kind == Fabric1201To1192GradleDsl.TokenKind.IDENT && tok.text == "yarn_mappings")
+        }
+        val hasOfficial = buildParsed != null && buildParsed.codeTokens.any { tok ->
+            tok.kind == Fabric1201To1192GradleDsl.TokenKind.IDENT && tok.text == "officialMojangMappings"
+        }
         val mappingMode = when {
             hasYarn && hasOfficial -> MappingMode.AMBIGUOUS
             hasOfficial -> MappingMode.OFFICIAL
@@ -159,6 +167,14 @@ internal object Fabric1201To1192ProjectLayout {
         val root = projectDir.toAbsolutePath().normalize()
         if (!root.resolve("build.gradle").isRegularFile() && !root.resolve("build.gradle.kts").isRegularFile()) return false
         val info = inspect(root)
-        return info.fabricModJson != null || (info.buildGradleText?.contains("fabric-loom") == true)
+        if (info.fabricModJson != null) return true
+        val buildText = info.buildGradleText ?: return false
+        val parsed = Fabric1201To1192GradleDsl.parse(buildText, info.isKotlinDsl)
+        return parsed.codeTokens.any { tok ->
+            tok.kind == Fabric1201To1192GradleDsl.TokenKind.STRING &&
+                (tok.stringContent == "fabric-loom" ||
+                    tok.stringContent == "net.fabricmc.fabric-loom" ||
+                    tok.stringContent == "net.fabricmc.fabric-loom-remap")
+        }
     }
 }

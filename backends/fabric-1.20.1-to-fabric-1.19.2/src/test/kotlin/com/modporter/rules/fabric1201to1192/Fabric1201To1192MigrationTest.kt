@@ -984,4 +984,251 @@ class Fabric1201To1192MigrationTest {
             innerTable.remapDescriptorString("resolveAll(Lnet/minecraft/registry/tag/TagEntry\$ValueGetter;Ljava/util/List;)V"),
         )
     }
+
+    @Test
+    fun `backports synthetic Mixin PlayerEntity super ctor refuses non-Mixin PlayerEntity subclass and legacy Loom 0_x shadow DSL`() {
+        // 1. Positive: @Mixin extending PlayerEntity with 4-arg dummy super(...) -> 5-arg super(..., null)
+        val mixinPlayer = tempDir.resolve("mixin-player-ctor-1201")
+        writeProject(
+            mixinPlayer,
+            mapOf(
+                "com/synth/demo1201/ServerPlayerMixin.java" to """
+                    package com.synth.demo1201;
+                    import com.mojang.authlib.GameProfile;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import net.minecraft.server.network.ServerPlayerEntity;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.world.World;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    @Mixin(ServerPlayerEntity.class)
+                    public abstract class ServerPlayerMixin extends PlayerEntity {
+                        public ServerPlayerMixin(World world, BlockPos pos, float yaw, GameProfile profile) {
+                            super(world, pos, yaw, profile);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val okCtx = Fabric1201To1192SdkContext(null)
+        assertEquals(0, Fabric1201To1192GradleBuildPass(okCtx).apply(mixinPlayer).refusals.size)
+        assertEquals(0, Fabric1201To1192TypedApiPass(okCtx).apply(mixinPlayer).refusals.size)
+        assertEquals(0, Fabric1201To1192ValidationPass(okCtx).apply(mixinPlayer).refusals.size)
+        val outMixin = mixinPlayer.resolve("src/main/java/com/synth/demo1201/ServerPlayerMixin.java").readText()
+        assertTrue(outMixin.contains("super(world, pos, yaw, profile, null);"), outMixin)
+
+        // 2. Negative: non-Mixin PlayerEntity subclass 4-arg super(...) -> explicit refusal + zero disk writes
+        val livePlayer = tempDir.resolve("live-player-ctor-1201")
+        writeProject(
+            livePlayer,
+            mapOf(
+                "com/synth/demo1201/CustomPlayer.java" to """
+                    package com.synth.demo1201;
+                    import com.mojang.authlib.GameProfile;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.world.World;
+                    public abstract class CustomPlayer extends PlayerEntity {
+                        public CustomPlayer(World world, BlockPos pos, float yaw, GameProfile profile) {
+                            super(world, pos, yaw, profile);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val origProps = livePlayer.resolve("gradle.properties").readText()
+        val badCtx = Fabric1201To1192SdkContext(null)
+        assertEquals(0, Fabric1201To1192GradleBuildPass(badCtx).apply(livePlayer).refusals.size)
+        val badRes = Fabric1201To1192TypedApiPass(badCtx).apply(livePlayer)
+        assertTrue(badRes.refusals.any { it.reason.contains("Non-Mixin PlayerEntity subclass") }, "${badRes.refusals}")
+        Fabric1201To1192ValidationPass(badCtx).apply(livePlayer)
+        assertEquals(origProps, livePlayer.resolve("gradle.properties").readText())
+
+        // 3. Negative: legacy Gradle 7 Shadow 7.1.2 + Loom 0.x prepareRemapJar -> explicit UNSUPPORTED_LOADER_API refusal
+        val legacyGradle = tempDir.resolve("legacy-loom0-shadow7")
+        writeProject(legacyGradle, emptyMap())
+        legacyGradle.resolve("build.gradle").writeText(
+            """
+            plugins {
+                id 'fabric-loom' version '0.12-SNAPSHOT'
+                id 'com.github.johnrengelman.shadow' version '7.1.2'
+            }
+            dependencies {
+                minecraft "com.mojang:minecraft:1.20.1"
+                mappings "net.fabricmc:yarn:1.20.1+build.10:v2"
+            }
+            prepareRemapJar { dependsOn(shadowJar) }
+            """.trimIndent() + "\n"
+        )
+        val legacyRes = Fabric1201To1192GradleBuildPass(Fabric1201To1192SdkContext(null)).apply(legacyGradle)
+        assertTrue(legacyRes.refusals.any { it.ruleId == "fabric.b1201.loom-plugin" && it.reason.contains("Shadow plugin '7.1.2'") }, "${legacyRes.refusals}")
+        assertTrue(legacyRes.refusals.any { it.ruleId == "fabric.b1201.loom-plugin" && it.reason.contains("prepareRemapJar") }, "${legacyRes.refusals}")
+    }
+
+    @Test
+    fun `rewrites Gradle DSL strictly within valid blocks preserving comments strings escapes and non-DSL expressions`() {
+        // 1. Groovy build.gradle: exact ChatGPT counterexamples + block comments + single/double/triple-quoted strings + repositories/ext/tasks
+        val groovyProj = tempDir.resolve("gradle-dsl-groovy-scope")
+        writeProject(groovyProj, emptyMap())
+        val groovyBuild = """
+            // id 'fabric-loom' version '0.11.0'
+            /* id 'fabric-loom' version '0.10.0' */
+            /*
+            plugins {
+                id 'fabric-loom' version '0.9.0'
+                id 'com.github.johnrengelman.shadow' version '7.1.2'
+            }
+            */
+            plugins {
+                // id 'fabric-loom' version '0.11.1'
+                /* id 'fabric-loom' version '0.10.1' */
+                id 'fabric-loom' version '1.0.1'
+                id 'maven-publish'
+            }
+            def message = id 'fabric-loom' version '0.12.1'
+            def singleEsc = 'escaped \' id \'fabric-loom\' version \'0.8.0\' \''
+            def doubleEsc = "escaped \" id 'fabric-loom' version '0.7.0' \" \\"
+            def tripleSingle = '''
+                plugins { id 'fabric-loom' version '0.6.0' }
+                com.mojang:minecraft:1.20.1
+                JavaVersion.VERSION_21
+            '''
+            def tripleDouble = ${"\"\"\""}
+                plugins { id 'fabric-loom' version '0.5.0' }
+                net.fabricmc:yarn:1.20.1+build.10:v2
+                options.release = 21
+            ${"\"\"\""}
+            ext {
+                noteMc = "com.mojang:minecraft:1.20.1"
+                noteModrinth = "maven.modrinth:fake:1.0.0"
+                noteJava = "JavaVersion.VERSION_21"
+            }
+            repositories {
+                // maven.modrinth:commented:1.0.0
+                maven { url = 'https://example.invalid/com.mojang:minecraft:1.20.1' }
+            }
+            // mappings loom.officialMojangMappings()
+            // prepareRemapJar
+            // JavaVersion.VERSION_21
+            /* options.release = 21 */
+            java {
+                sourceCompatibility = JavaVersion.VERSION_21
+            }
+            dependencies {
+                // modImplementation "maven.modrinth:commented-dep:1.0.0"
+                /* modImplementation "io.wispforest:commented-owo:0.11.2" */
+                minecraft "com.mojang:minecraft:1.20.1"
+                mappings "net.fabricmc:yarn:1.20.1+build.10:v2"
+                modImplementation "net.fabricmc:fabric-loader:${'$'}{project.loader_version}"
+                modImplementation "net.fabricmc.fabric-api:fabric-api:${'$'}{project.fabric_version}"
+            }
+        """.trimIndent() + "\n"
+        groovyProj.resolve("build.gradle").writeText(groovyBuild)
+        groovyProj.resolve("settings.gradle").writeText(
+            """
+            // id 'fabric-loom' version '0.11.0'
+            // maven { url = 'https://maven.fabricmc.net/' }
+            pluginManagement {
+                plugins {
+                    id 'fabric-loom' version '1.3.0'
+                }
+            }
+            def sMsg = id 'fabric-loom' version '0.12.1'
+            rootProject.name = 'dsl-scope'
+            """.trimIndent() + "\n"
+        )
+        val groovyCtx = Fabric1201To1192SdkContext(
+            sdkPair = null,
+            targetModsOverride = mapOf(
+                "fabricloader" to Fabric1201To1192SdkContext.ModInfo("fabricloader", "0.16.10", groovyProj.resolve("loader.jar")),
+                "fabric-api" to Fabric1201To1192SdkContext.ModInfo("fabric-api", "0.77.0+1.19.2", groovyProj.resolve("fapi.jar")),
+            ),
+        )
+        val gBuildRes = Fabric1201To1192GradleBuildPass(groovyCtx).apply(groovyProj)
+        assertEquals(0, gBuildRes.refusals.size, "Comments/strings/ext must never cause false refusals: ${gBuildRes.refusals}")
+        assertEquals(0, Fabric1201To1192ValidationPass(groovyCtx).apply(groovyProj).refusals.size)
+
+        val outBuild = groovyProj.resolve("build.gradle").readText()
+        // Positive: ONLY real declarations inside plugins {} / dependencies {} / code were rewritten
+        assertTrue(outBuild.contains("id 'fabric-loom' version '1.8.13'"), outBuild)
+        assertTrue(outBuild.contains("sourceCompatibility = JavaVersion.VERSION_17"), outBuild)
+        assertTrue(outBuild.contains("""minecraft "com.mojang:minecraft:1.19.2""""), outBuild)
+        assertTrue(outBuild.contains("""mappings "net.fabricmc:yarn:1.19.2+build.28:v2""""), outBuild)
+        // Negative: ALL comments, strings, escapes, triple-quoted strings, ext, repositories, and non-plugins expressions preserved verbatim
+        assertTrue(outBuild.contains("// id 'fabric-loom' version '0.11.0'"), outBuild)
+        assertTrue(outBuild.contains("// id 'fabric-loom' version '0.11.1'"), outBuild)
+        assertTrue(outBuild.contains("/* id 'fabric-loom' version '0.10.1' */"), outBuild)
+        assertTrue(outBuild.contains("/* id 'fabric-loom' version '0.10.0' */"), outBuild)
+        assertTrue(outBuild.contains("id 'fabric-loom' version '0.9.0'"), outBuild)
+        assertTrue(outBuild.contains("def message = id 'fabric-loom' version '0.12.1'"), outBuild)
+        assertTrue(outBuild.contains("id \\'fabric-loom\\' version \\'0.8.0\\'"), outBuild)
+        assertTrue(outBuild.contains("id 'fabric-loom' version '0.7.0'"), outBuild)
+        assertTrue(outBuild.contains("plugins { id 'fabric-loom' version '0.6.0' }"), outBuild)
+        assertTrue(outBuild.contains("plugins { id 'fabric-loom' version '0.5.0' }"), outBuild)
+        assertTrue(outBuild.contains("""noteMc = "com.mojang:minecraft:1.20.1""""), outBuild)
+        assertTrue(outBuild.contains("""noteModrinth = "maven.modrinth:fake:1.0.0""""), outBuild)
+        assertTrue(outBuild.contains("""noteJava = "JavaVersion.VERSION_21""""), outBuild)
+        assertTrue(outBuild.contains("url = 'https://example.invalid/com.mojang:minecraft:1.20.1'"), outBuild)
+        assertTrue(outBuild.contains("// JavaVersion.VERSION_21"), outBuild)
+        assertTrue(outBuild.contains("/* options.release = 21 */"), outBuild)
+        assertTrue(outBuild.contains("options.release = 21"), outBuild)
+
+        val outSettings = groovyProj.resolve("settings.gradle").readText()
+        assertTrue(outSettings.contains("id 'fabric-loom' version '1.8.13'"), outSettings)
+        assertTrue(outSettings.contains("https://maven.fabricmc.net/"), outSettings)
+        assertEquals(1, Regex("""\bpluginManagement\s*\{""").findAll(outSettings).count(), "Must insert repositories inside existing pluginManagement, never duplicate it: $outSettings")
+        assertTrue(outSettings.contains("// id 'fabric-loom' version '0.11.0'"), outSettings)
+        assertTrue(outSettings.contains("def sMsg = id 'fabric-loom' version '0.12.1'"), outSettings)
+
+        // 2. Kotlin DSL build.gradle.kts: nested /* /* */ */ block comments, raw """...""" strings, apply false preserved
+        val ktsProj = tempDir.resolve("gradle-dsl-kts-scope")
+        writeProject(ktsProj, emptyMap())
+        Files.delete(ktsProj.resolve("build.gradle"))
+        ktsProj.resolve("build.gradle.kts").writeText(
+            """
+            // id("fabric-loom") version "0.11.0"
+            /* outer /* inner */ id("fabric-loom") version "0.10.0" */
+            plugins {
+                id("net.fabricmc.fabric-loom") version "1.0.1" apply false
+                `maven-publish`
+            }
+            val msg = "id(\"fabric-loom\") version \"0.12.1\""
+            val raw = ${"\"\"\""}
+                plugins { id("fabric-loom") version "0.9.0" }
+            ${"\"\"\""}
+            dependencies {
+                minecraft("com.mojang:minecraft:1.20.1")
+                mappings("net.fabricmc:yarn:1.20.1+build.10:v2")
+                modImplementation("net.fabricmc:fabric-loader:${'$'}{project.property("loader_version")}")
+            }
+            """.trimIndent() + "\n"
+        )
+        val ktsCtx = Fabric1201To1192SdkContext(null)
+        assertEquals(0, Fabric1201To1192GradleBuildPass(ktsCtx).apply(ktsProj).refusals.size)
+        assertEquals(0, Fabric1201To1192ValidationPass(ktsCtx).apply(ktsProj).refusals.size)
+        val outKts = ktsProj.resolve("build.gradle.kts").readText()
+        assertTrue(outKts.contains("""id("fabric-loom") version "1.8.13" apply false"""), outKts)
+        assertTrue(outKts.contains("""// id("fabric-loom") version "0.11.0""""), outKts)
+        assertTrue(outKts.contains("""/* outer /* inner */ id("fabric-loom") version "0.10.0" */"""), outKts)
+        assertTrue(outKts.contains("""val msg = "id(\"fabric-loom\") version \"0.12.1\"" """.trim()), outKts)
+        assertTrue(outKts.contains("""plugins { id("fabric-loom") version "0.9.0" }"""), outKts)
+        assertTrue(outKts.contains("""minecraft("com.mojang:minecraft:1.19.2")"""), outKts)
+        assertTrue(outKts.contains("""mappings("net.fabricmc:yarn:1.19.2+build.28:v2")"""), outKts)
+
+        // 3. Negative: build.gradle with ONLY def message = id 'fabric-loom' version '0.12.1' and comment (no plugins block) -> untouched!
+        val noPluginsProj = tempDir.resolve("gradle-dsl-no-plugins-block")
+        writeProject(noPluginsProj, emptyMap())
+        val noPluginsBuild = """
+            def message = id 'fabric-loom' version '0.12.1'
+            // id 'fabric-loom' version '0.11.0'
+            dependencies {
+                minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
+                mappings "net.fabricmc:yarn:${'$'}{project.yarn_mappings}:v2"
+            }
+        """.trimIndent() + "\n"
+        noPluginsProj.resolve("build.gradle").writeText(noPluginsBuild)
+        val npCtx = Fabric1201To1192SdkContext(null)
+        assertEquals(0, Fabric1201To1192GradleBuildPass(npCtx).apply(noPluginsProj).refusals.size)
+        assertEquals(0, Fabric1201To1192ValidationPass(npCtx).apply(noPluginsProj).refusals.size)
+        assertEquals(noPluginsBuild, noPluginsProj.resolve("build.gradle").readText())
+    }
 }

@@ -22,6 +22,7 @@ import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
@@ -300,6 +301,7 @@ internal class Fabric1201To1192TypedApiPass(
             add("net.minecraft.loot.context.LootContext")
             add("net.minecraft.loot.context.LootContext.Builder")
             add("net.minecraft.loot.context.LootContextType")
+            add("net.minecraft.entity.player.PlayerEntity")
             add("net.minecraft.util.Identifier")
             add("net.fabricmc.fabric.api.event.Event")
             addAll(table.targetClasses)
@@ -664,11 +666,33 @@ internal class Fabric1201To1192TypedApiPass(
                 }
             }
             for (cd in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
-                if (!r.hasSuperType(cd, setOf("net.minecraft.block.Block", "net.minecraft.block.AbstractBlock"))) continue
-                for (md in cd.methods) {
-                    if (md.nameAsString == "isTransparent" && md.parameters.size == 3) {
-                        md.setName("isTranslucent")
-                        hitRules.add("fabric.b1201.entity-and-block-api")
+                if (r.hasSuperType(cd, setOf("net.minecraft.block.Block", "net.minecraft.block.AbstractBlock"))) {
+                    for (md in cd.methods) {
+                        if (md.nameAsString == "isTransparent" && md.parameters.size == 3) {
+                            md.setName("isTranslucent")
+                            hitRules.add("fabric.b1201.entity-and-block-api")
+                        }
+                    }
+                }
+                val directPlayerSuper = cd.extendedTypes.any {
+                    r.resolveTypeFqn(it)?.replace('$', '.') == "net.minecraft.entity.player.PlayerEntity"
+                }
+                if (directPlayerSuper) {
+                    val isMixinClass = r.resolveMixinTargets(cd).isNotEmpty()
+                    for (ctor in cd.constructors) {
+                        for (inv in ctor.findAll(ExplicitConstructorInvocationStmt::class.java)) {
+                            if (inv.isThis || inv.arguments.size != 4) continue
+                            if (isMixinClass) {
+                                inv.addArgument(NullLiteralExpr())
+                                hitRules.add("fabric.b1201.entity-and-block-api")
+                            } else {
+                                refuse(
+                                    "fabric.b1201.refuse-unsupported-1201-feature",
+                                    inv.begin.map { it.line }.orElse(1),
+                                    "[NON_LOSSLESS_FEATURE] Non-Mixin PlayerEntity subclass calls 4-arg super(World, BlockPos, float, GameProfile); Fabric 1.19.2 requires a 5th PlayerPublicKey parameter.",
+                                )
+                            }
+                        }
                     }
                 }
             }

@@ -100,6 +100,55 @@ internal class Fabric1201To1192GradleBuildPass(
             "trim_pattern",
             "trim_material",
         )
+
+        private val LOOM_PLUGIN_IDS = setOf(
+            "fabric-loom",
+            "net.fabricmc.fabric-loom",
+            "net.fabricmc.fabric-loom-remap",
+        )
+
+        private val ALL_DEP_CONFIGS = setOf(
+            "minecraft",
+            "mappings",
+            "modImplementation",
+            "modApi",
+            "modCompileOnly",
+            "modRuntimeOnly",
+            "modLocalRuntime",
+            "implementation",
+            "api",
+            "compileOnly",
+            "runtimeOnly",
+            "include",
+            "annotationProcessor",
+            "compileOnlyApi",
+        )
+
+        private val MODRINTH_REFUSAL_CONFIGS = setOf(
+            "modImplementation",
+            "modApi",
+            "modCompileOnly",
+            "modRuntimeOnly",
+            "modLocalRuntime",
+            "implementation",
+            "api",
+            "compileOnly",
+            "runtimeOnly",
+            "include",
+        )
+
+        private val EXTERNAL_FABRIC_DEP_CONFIGS = setOf(
+            "modImplementation",
+            "modApi",
+            "modCompileOnly",
+            "modRuntimeOnly",
+            "include",
+        )
+
+        private val HARD_MC_COORD_RX = Regex("""^com\.mojang:minecraft:1\.20(?:\.[0-9]+)?$""")
+        private val HARD_YARN_COORD_RX = Regex("""^net\.fabricmc:yarn:1\.20[^'"]+:v2$""")
+        private val LEGACY_SHADOW_VER_RX = Regex("""^[0-7]\.""")
+        private val COORD_LIT_RX = Regex("""^([^'"\s:]+):([^'"\s:]+):([^'"\s]+)$""")
     }
 
     override fun isApplicable(projectDir: Path): Boolean = Fabric1201To1192ProjectLayout.isFabricProject(projectDir)
@@ -153,22 +202,34 @@ internal class Fabric1201To1192GradleBuildPass(
 
         // 2. gradle.properties -> minecraft_version=1.19.2, yarn_mappings, loom_version, target dep versions
         val origBuildText = info.buildGradleText ?: ""
-        val combinedScriptText = buildString {
-            if (origBuildText.isNotEmpty()) append(origBuildText).append('\n')
-            info.settingsGradleText?.let { append(it).append('\n') }
-        }
+        val buildParsed = if (origBuildText.isNotEmpty()) {
+            Fabric1201To1192GradleDsl.parse(origBuildText, info.isKotlinDsl)
+        } else null
+        val settingsFile = info.settingsGradlePath
+        val origSettingsText = if (settingsFile != null && settingsFile.isRegularFile()) {
+            info.settingsGradleText ?: settingsFile.readText()
+        } else null
+        val isSettingsKts = settingsFile?.fileName?.toString()?.endsWith(".kts") == true
+        val settingsParsed = origSettingsText?.let { Fabric1201To1192GradleDsl.parse(it, isSettingsKts) }
+        val parsedScripts = listOfNotNull(buildParsed, settingsParsed)
+
         val dynamicDepModByProp = linkedMapOf<String, String>()
         dynamicDepModByProp.putAll(DEP_MOD_BY_PROP)
-        if (origBuildText.isNotEmpty()) {
-            for ((oldPrefix, modPair) in DEP_MOD_BY_COORD) {
-                val propRx = Regex("""['"]${Regex.escape(oldPrefix)}\$\{?(?:project\.)?([A-Za-z0-9_.-]+)\}?['"]""")
-                for (pm in propRx.findAll(origBuildText)) {
-                    dynamicDepModByProp.putIfAbsent(pm.groupValues[1], modPair.first)
+        if (buildParsed != null) {
+            val depStmts = Fabric1201To1192GradleDsl.findDependencyStatements(buildParsed, ALL_DEP_CONFIGS)
+            for (stmt in depStmts) {
+                for (strTok in stmt.stringTokens) {
+                    val content = strTok.stringContent ?: continue
+                    for ((oldPrefix, modPair) in DEP_MOD_BY_COORD) {
+                        val propRx = Regex("""^${Regex.escape(oldPrefix)}\$\{?(?:project\.)?([A-Za-z0-9_.-]+)\}?$""")
+                        propRx.matchEntire(content)?.let { pm ->
+                            dynamicDepModByProp.putIfAbsent(pm.groupValues[1], modPair.first)
+                        }
+                    }
                 }
             }
-            val fapiModRx = Regex("""fabricApi\.module\s*\([^,]+,\s*(?:project\.)?([A-Za-z0-9_.-]+)\s*\)""")
-            for (fm in fapiModRx.findAll(origBuildText)) {
-                dynamicDepModByProp.putIfAbsent(fm.groupValues[1], "fabric-api")
+            for (propName in Fabric1201To1192GradleDsl.findFabricApiModulePropertyNames(buildParsed, ALL_DEP_CONFIGS)) {
+                dynamicDepModByProp.putIfAbsent(propName, "fabric-api")
             }
         }
         val propsFile = root.resolve("gradle.properties")
@@ -194,7 +255,7 @@ internal class Fabric1201To1192GradleBuildPass(
                     "java_version", "javaVersion", "target_java_version" -> if (oldVal != TARGET_JAVA.toString()) TARGET_JAVA.toString() else null
                     else -> {
                         val modId = dynamicDepModByProp[key]
-                        if (modId != null && isPropertyReferenced(key, combinedScriptText)) {
+                        if (modId != null && Fabric1201To1192GradleDsl.isPropertyReferenced(key, parsedScripts)) {
                             sdk.targetModsById[modId]?.version ?: run {
                                 if (sdk.enforceSdkDependencies) {
                                     execution.match("fabric.b1201.gradle-properties", propsFile, idx + 1).refuse(
@@ -218,35 +279,70 @@ internal class Fabric1201To1192GradleBuildPass(
             if (changed) pendingWrites[propsFile.toAbsolutePath().normalize()] = outLines.joinToString(nl)
         }
 
-        // 2b. settings.gradle(.kts) -> ensure Fabric Maven plugin repo & pin fabric-loom 1.8.13
-        val settingsFile = info.settingsGradlePath
-        if (settingsFile != null && settingsFile.isRegularFile()) {
-            val origSettings = info.settingsGradleText ?: settingsFile.readText()
-            val isSettingsKts = settingsFile.fileName.toString().endsWith(".kts")
-            var updatedSettings = rewriteLoomPluginInScript(origSettings, isSettingsKts, settingsFile, changes, execution)
-            if ("maven.fabricmc.net" !in updatedSettings && "fabric-loom" in origBuildText) {
+        // 2b. settings.gradle(.kts) -> ensure Fabric Maven plugin repo & pin fabric-loom 1.8.13 (comment/string/block-scoped)
+        val usesFabricLoomInBuild = buildParsed != null && (
+            Fabric1201To1192GradleDsl.findPluginDeclarations(buildParsed, allowPluginManagementPlugins = false)
+                .any { it.pluginId in LOOM_PLUGIN_IDS } ||
+                buildParsed.codeTokens.any { it.kind == Fabric1201To1192GradleDsl.TokenKind.IDENT && it.text == "loom" }
+            )
+        if (settingsFile != null && origSettingsText != null && settingsParsed != null) {
+            val settingsEdits = mutableListOf<Fabric1201To1192GradleDsl.TextEdit>()
+            collectLoomPluginEdits(
+                parsed = settingsParsed,
+                allowPluginManagementPlugins = true,
+                file = settingsFile,
+                edits = settingsEdits,
+                changes = changes,
+                execution = execution,
+            )
+            val pmBlock = settingsParsed.blocks.firstOrNull { it.name == "pluginManagement" && it.depth == 0 }
+            val hasFabricMavenInPm = if (pmBlock != null) {
+                settingsParsed.codeTokens
+                    .subList(pmBlock.lbraceTokenIndex, pmBlock.rbraceTokenIndex + 1)
+                    .any { it.kind == Fabric1201To1192GradleDsl.TokenKind.STRING && (it.stringContent ?: "").contains("maven.fabricmc.net") }
+            } else false
+            if (usesFabricLoomInBuild && !hasFabricMavenInPm) {
                 val repoLine = if (isSettingsKts) {
                     "        maven(url = \"https://maven.fabricmc.net/\") { name = \"Fabric\" }\n"
                 } else {
                     "        maven { name = 'Fabric'; url = 'https://maven.fabricmc.net/' }\n"
                 }
-                val pmRepoRx = Regex("""(pluginManagement\s*\{[\s\S]*?repositories\s*\{)""")
-                val pmMatch = pmRepoRx.find(updatedSettings)
-                updatedSettings = if (pmMatch != null) {
-                    updatedSettings.replaceRange(pmMatch.range, "${pmMatch.groupValues[1]}\n$repoLine")
-                } else {
-                    val pmBlock = if (isSettingsKts) {
-                        "pluginManagement {\n    repositories {\n$repoLine        mavenCentral()\n        gradlePluginPortal()\n    }\n}\n\n"
-                    } else {
-                        "pluginManagement {\n    repositories {\n$repoLine        mavenCentral()\n        gradlePluginPortal()\n    }\n}\n\n"
+                if (pmBlock != null) {
+                    val repoBlock = settingsParsed.blocks.firstOrNull {
+                        it.name == "repositories" &&
+                            it.depth == 1 &&
+                            it.parentName == "pluginManagement" &&
+                            it.lbraceTokenIndex > pmBlock.lbraceTokenIndex &&
+                            it.rbraceTokenIndex < pmBlock.rbraceTokenIndex
                     }
-                    pmBlock + updatedSettings
+                    if (repoBlock != null) {
+                        settingsEdits.add(
+                            Fabric1201To1192GradleDsl.TextEdit(
+                                repoBlock.lbraceCharOffset + 1,
+                                repoBlock.lbraceCharOffset + 1,
+                                "\n$repoLine",
+                            )
+                        )
+                    } else {
+                        val nestedRepo = "\n    repositories {\n$repoLine        mavenCentral()\n        gradlePluginPortal()\n    }\n"
+                        settingsEdits.add(
+                            Fabric1201To1192GradleDsl.TextEdit(
+                                pmBlock.lbraceCharOffset + 1,
+                                pmBlock.lbraceCharOffset + 1,
+                                nestedRepo,
+                            )
+                        )
+                    }
+                } else {
+                    val pmBlockText = "pluginManagement {\n    repositories {\n$repoLine        mavenCentral()\n        gradlePluginPortal()\n    }\n}\n\n"
+                    settingsEdits.add(Fabric1201To1192GradleDsl.TextEdit(0, 0, pmBlockText))
                 }
                 changes.add(Change(settingsFile, 1, "Add Fabric Maven repository to pluginManagement for fabric-loom $TARGET_LOOM_VERSION", "(missing maven.fabricmc.net)", "https://maven.fabricmc.net/", Confidence.HIGH, "fabric.b1201.loom-plugin"))
                 execution.match("fabric.b1201.loom-plugin", settingsFile, 1).accept()
             }
-            if (updatedSettings != origSettings) pendingWrites[settingsFile.toAbsolutePath().normalize()] = updatedSettings
-        } else if (info.buildGradlePath != null && "fabric-loom" in origBuildText) {
+            val updatedSettings = Fabric1201To1192GradleDsl.applyEdits(origSettingsText, settingsEdits)
+            if (updatedSettings != origSettingsText) pendingWrites[settingsFile.toAbsolutePath().normalize()] = updatedSettings
+        } else if (info.buildGradlePath != null && usesFabricLoomInBuild) {
             val generatedSettings = root.resolve(if (info.isKotlinDsl) "settings.gradle.kts" else "settings.gradle")
             val content = if (info.isKotlinDsl) {
                 "pluginManagement {\n    repositories {\n        maven(url = \"https://maven.fabricmc.net/\") { name = \"Fabric\" }\n        mavenCentral()\n        gradlePluginPortal()\n    }\n}\n"
@@ -258,141 +354,143 @@ internal class Fabric1201To1192GradleBuildPass(
             pendingWrites[generatedSettings.toAbsolutePath().normalize()] = content
         }
 
-        // 3. build.gradle(.kts) -> fabric-loom 1.8.13, Java 17, target Maven coordinates
+        // 3. build.gradle(.kts) -> fabric-loom 1.8.13, Java 17, target Maven coordinates (comment/string/block-scoped)
         val buildFile = info.buildGradlePath
-        if (buildFile != null && buildFile.isRegularFile()) {
-            val orig = origBuildText
-            var updated = orig
+        if (buildFile != null && buildFile.isRegularFile() && buildParsed != null) {
+            val buildEdits = mutableListOf<Fabric1201To1192GradleDsl.TextEdit>()
 
-            val loomGroovyRx = Regex("""id\s+(['"])(?:net\.fabricmc\.fabric-loom(?:-remap)?|fabric-loom)\1\s+version\s+(['"])[^'"]+\2""")
-            val loomKtsRx = Regex("""id\s*\(\s*"(?:net\.fabricmc\.fabric-loom(?:-remap)?|fabric-loom)"\s*\)\s+version\s+"[^"]+"""")
-            if (info.isKotlinDsl && loomKtsRx.containsMatchIn(updated)) {
-                val before = loomKtsRx.find(updated)!!.value
-                val rep = """id("$TARGET_LOOM_PLUGIN") version "$TARGET_LOOM_VERSION""""
-                if (before != rep) {
-                    updated = loomKtsRx.replace(updated, rep)
-                    changes.add(Change(buildFile, 1, "Pin Fabric Loom $TARGET_LOOM_VERSION for Fabric 1.19.2", before, rep, Confidence.HIGH, "fabric.b1201.loom-plugin"))
-                    execution.match("fabric.b1201.loom-plugin", buildFile, 1).accept()
-                }
-            } else if (loomGroovyRx.containsMatchIn(updated)) {
-                val before = loomGroovyRx.find(updated)!!.value
-                val rep = "id '$TARGET_LOOM_PLUGIN' version '$TARGET_LOOM_VERSION'"
-                if (before != rep) {
-                    updated = loomGroovyRx.replace(updated, rep)
-                    changes.add(Change(buildFile, 1, "Pin Fabric Loom $TARGET_LOOM_VERSION for Fabric 1.19.2", before, rep, Confidence.HIGH, "fabric.b1201.loom-plugin"))
-                    execution.match("fabric.b1201.loom-plugin", buildFile, 1).accept()
-                }
-            }
-
-            // Hardcoded Minecraft / Yarn coordinates when not property-driven
-            val hardMcRx = Regex("""(['"])com\.mojang:minecraft:1\.20(?:\.[0-9]+)?\1""")
-            if (hardMcRx.containsMatchIn(updated)) {
-                val before = hardMcRx.find(updated)!!.value
-                updated = hardMcRx.replace(updated) { m -> "${m.groupValues[1]}com.mojang:minecraft:1.19.2${m.groupValues[1]}" }
-                changes.add(Change(buildFile, 1, "Update hardcoded Minecraft dependency to 1.19.2", before, "com.mojang:minecraft:1.19.2", Confidence.HIGH, "fabric.b1201.dependency-coord"))
-                execution.match("fabric.b1201.dependency-coord", buildFile, 1).accept()
-            }
-            val hardYarnRx = Regex("""(['"])net\.fabricmc:yarn:1\.20[^'"]+:v2\1""")
-            if (hardYarnRx.containsMatchIn(updated)) {
-                val before = hardYarnRx.find(updated)!!.value
-                updated = hardYarnRx.replace(updated) { m -> "${m.groupValues[1]}net.fabricmc:yarn:$targetYarn:v2${m.groupValues[1]}" }
-                changes.add(Change(buildFile, 1, "Update hardcoded Yarn dependency to $targetYarn", before, "net.fabricmc:yarn:$targetYarn:v2", Confidence.HIGH, "fabric.b1201.dependency-coord"))
-                execution.match("fabric.b1201.dependency-coord", buildFile, 1).accept()
-            }
-
-            for ((rx, rep) in listOf(
-                Regex("""JavaVersion\.VERSION_21""") to "JavaVersion.VERSION_$TARGET_JAVA",
-                Regex("""JavaLanguageVersion\.of\(\s*21\s*\)""") to "JavaLanguageVersion.of($TARGET_JAVA)",
-                Regex("""options\.release\s*=\s*21\b""") to "options.release = $TARGET_JAVA",
-                Regex("""options\.release\.set\(\s*21\s*\)""") to "options.release.set($TARGET_JAVA)",
-                Regex("""\btargetJavaVersion\s*=\s*21\b""") to "targetJavaVersion = $TARGET_JAVA",
-            )) {
-                if (rx.containsMatchIn(updated)) {
-                    val before = rx.find(updated)!!.value
-                    updated = rx.replace(updated, rep)
-                    changes.add(Change(buildFile, 1, "Set Java release to $TARGET_JAVA for Fabric 1.19.2", before.trim(), rep.trim(), Confidence.HIGH, "fabric.b1201.java-release"))
-                    execution.match("fabric.b1201.java-release", buildFile, 1).accept()
-                }
-            }
-
-            // Hardcoded Maven coordinates -> strictly fail closed if missing from 1.19.2 SDK lock
-            for ((oldPrefix, modPair) in DEP_MOD_BY_COORD) {
-                val (modId, newGroupArt) = modPair
-                val coordRx = Regex("""(['"])${Regex.escape(oldPrefix)}([^'"]+)\1""")
-                for (m in coordRx.findAll(updated).toList()) {
-                    val oldVer = m.groupValues[2]
-                    if (oldVer.startsWith("\${") || oldVer.startsWith("\$")) {
-                        if (newGroupArt != oldPrefix.removeSuffix(":")) {
-                            val rep = "${m.groupValues[1]}$newGroupArt:$oldVer${m.groupValues[1]}"
-                            updated = updated.replace(m.value, rep)
-                            changes.add(Change(buildFile, 1, "Retarget Maven coordinate for $modId to 1.19.2", m.value, rep, Confidence.HIGH, "fabric.b1201.dependency-coord"))
-                            execution.match("fabric.b1201.dependency-coord", buildFile, 1).accept()
-                        }
-                        continue
-                    }
-                    val tgt = sdk.targetModsById[modId]
-                    if (tgt == null) {
-                        if (sdk.enforceSdkDependencies) {
-                            execution.match("fabric.b1201.dependency-coord", buildFile, 1).refuse(
-                                "[MISSING_TARGET_SDK] Missing target 1.19.2 SDK JAR for hardcoded dependency '${m.value}' (mod id '$modId')."
-                            )
-                        }
-                        continue
-                    }
-                    val rep = "${m.groupValues[1]}$newGroupArt:${tgt.version}${m.groupValues[1]}"
-                    if (rep != m.value) {
-                        updated = updated.replace(m.value, rep)
-                        changes.add(Change(buildFile, 1, "Update dependency coordinate for $modId from 1.19.2 SDK lock", m.value, rep, Confidence.HIGH, "fabric.b1201.dependency-coord"))
-                        execution.match("fabric.b1201.dependency-coord", buildFile, 1).accept()
-                    }
-                }
-            }
-
-            // Fail closed on opaque 1.20.1 maven.modrinth:* and unmapped external modImplementation/modApi/include coordinates
-            if (sdk.enforceSdkDependencies) {
-                val modrinthDepRx = Regex("""(?m)^[ \t]*(?:modImplementation|modApi|modCompileOnly|modRuntimeOnly|implementation|api|compileOnly|runtimeOnly|include)\b[^\r\n]*?['"](maven\.modrinth:[^'"]+)['"]""")
-                for (m in modrinthDepRx.findAll(updated)) {
-                    execution.match("fabric.b1201.dependency-coord", buildFile, 1).refuse(
-                        "[MISSING_TARGET_SDK] Opaque Modrinth Maven coordinate '${m.groupValues[1]}' pins a 1.20.1 artifact with no verified 1.19.2 coordinate in the SDK lock."
+            // 3a. Top-level plugins { ... } declarations ONLY (never comments, strings, or non-plugins expressions)
+            val pluginDecls = collectLoomPluginEdits(
+                parsed = buildParsed,
+                allowPluginManagementPlugins = false,
+                file = buildFile,
+                edits = buildEdits,
+                changes = changes,
+                execution = execution,
+            )
+            for (decl in pluginDecls) {
+                if (decl.pluginId == "com.github.johnrengelman.shadow" &&
+                    decl.version != null &&
+                    LEGACY_SHADOW_VER_RX.containsMatchIn(decl.version)
+                ) {
+                    execution.match("fabric.b1201.loom-plugin", buildFile, decl.line).refuse(
+                        "[UNSUPPORTED_LOADER_API] Legacy Gradle 7 Shadow plugin '${decl.version}' is incompatible with Gradle $TARGET_GRADLE_VERSION / Fabric Loom $TARGET_LOOM_VERSION."
                     )
                 }
-                val extDepLineRx = Regex("""(?m)^[ \t]*(?!//)(?!\*)(?:modImplementation|modApi|modCompileOnly|modRuntimeOnly|include)\b[^\r\n]*$""")
-                val coordLitRx = Regex("""['"]([^'"\s:]+):([^'"\s:]+):([^'"\s]+)['"]""")
-                val knownCoordPrefixes = DEP_MOD_BY_COORD.map { it.first } + DEP_MOD_BY_COORD.map { it.second.second + ":" }
-                for (lineMatch in extDepLineRx.findAll(updated)) {
-                    val lineText = lineMatch.value
-                    val lineNum = updated.substring(0, lineMatch.range.first).count { it == '\n' } + 1
-                    for (cm in coordLitRx.findAll(lineText)) {
-                        val grp = cm.groupValues[1]
-                        val art = cm.groupValues[2]
-                        val coord = "$grp:$art:${cm.groupValues[3]}"
-                        if (grp == "maven.modrinth") continue // already refused above
-                        if (knownCoordPrefixes.any { coord.startsWith(it) }) continue // already handled/refused above
-                        if (grp == "net.fabricmc" && art == "fabric-loader") continue
-                        if (grp == "net.fabricmc.fabric-api") {
-                            if ("fabric-api" !in sdk.targetModsById) {
-                                execution.match("fabric.b1201.dependency-coord", buildFile, lineNum).refuse(
-                                    "[MISSING_TARGET_SDK] Missing target 1.19.2 Fabric API JAR in SDK lock for dependency '$coord'."
+            }
+            buildParsed.codeTokens
+                .firstOrNull { it.kind == Fabric1201To1192GradleDsl.TokenKind.IDENT && it.text == "prepareRemapJar" }
+                ?.let { tok ->
+                    execution.match("fabric.b1201.loom-plugin", buildFile, tok.line).refuse(
+                        "[UNSUPPORTED_LOADER_API] Legacy Fabric Loom 0.x 'prepareRemapJar' DSL is removed in Fabric Loom $TARGET_LOOM_VERSION."
+                    )
+                }
+
+            // 3b. Java 21 -> 17 token sequences strictly outside comments and string literals
+            for ((edit, beforeDesc) in Fabric1201To1192GradleDsl.findJava21Edits(buildParsed, TARGET_JAVA)) {
+                buildEdits.add(edit)
+                changes.add(Change(buildFile, 1, "Set Java release to $TARGET_JAVA for Fabric 1.19.2", beforeDesc, edit.replacement, Confidence.HIGH, "fabric.b1201.java-release"))
+                execution.match("fabric.b1201.java-release", buildFile, 1).accept()
+            }
+
+            // 3c. Project dependencies { ... } statements ONLY (excludes comments, strings outside dependencies, repositories, ext, buildscript)
+            val knownCoordPrefixes = DEP_MOD_BY_COORD.map { it.first } + DEP_MOD_BY_COORD.map { it.second.second + ":" }
+            val depStmts = Fabric1201To1192GradleDsl.findDependencyStatements(buildParsed, ALL_DEP_CONFIGS)
+            for (stmt in depStmts) {
+                for (strTok in stmt.stringTokens) {
+                    val content = strTok.stringContent ?: continue
+                    val quote = strTok.stringQuote ?: "\""
+
+                    // Hardcoded Minecraft / Yarn coordinates when not property-driven
+                    if (stmt.configuration == "minecraft" && HARD_MC_COORD_RX.matches(content)) {
+                        val rep = "${quote}com.mojang:minecraft:1.19.2${quote}"
+                        buildEdits.add(Fabric1201To1192GradleDsl.TextEdit(strTok.start, strTok.end, rep))
+                        changes.add(Change(buildFile, strTok.line, "Update hardcoded Minecraft dependency to 1.19.2", strTok.text, "com.mojang:minecraft:1.19.2", Confidence.HIGH, "fabric.b1201.dependency-coord"))
+                        execution.match("fabric.b1201.dependency-coord", buildFile, strTok.line).accept()
+                        continue
+                    }
+                    if (stmt.configuration == "mappings" && HARD_YARN_COORD_RX.matches(content)) {
+                        val rep = "${quote}net.fabricmc:yarn:$targetYarn:v2${quote}"
+                        buildEdits.add(Fabric1201To1192GradleDsl.TextEdit(strTok.start, strTok.end, rep))
+                        changes.add(Change(buildFile, strTok.line, "Update hardcoded Yarn dependency to $targetYarn", strTok.text, "net.fabricmc:yarn:$targetYarn:v2", Confidence.HIGH, "fabric.b1201.dependency-coord"))
+                        execution.match("fabric.b1201.dependency-coord", buildFile, strTok.line).accept()
+                        continue
+                    }
+
+                    // Known ecosystem coordinates -> exact span rewrite or fail closed if missing from 1.19.2 SDK lock
+                    val matchedKnown = DEP_MOD_BY_COORD.firstOrNull { (oldPrefix, _) -> content.startsWith(oldPrefix) }
+                    if (matchedKnown != null) {
+                        val (oldPrefix, modPair) = matchedKnown
+                        val (modId, newGroupArt) = modPair
+                        val oldVer = content.removePrefix(oldPrefix)
+                        if (oldVer.startsWith("\${") || oldVer.startsWith("\$")) {
+                            if (newGroupArt != oldPrefix.removeSuffix(":")) {
+                                val rep = "${quote}$newGroupArt:$oldVer${quote}"
+                                buildEdits.add(Fabric1201To1192GradleDsl.TextEdit(strTok.start, strTok.end, rep))
+                                changes.add(Change(buildFile, strTok.line, "Retarget Maven coordinate for $modId to 1.19.2", strTok.text, rep, Confidence.HIGH, "fabric.b1201.dependency-coord"))
+                                execution.match("fabric.b1201.dependency-coord", buildFile, strTok.line).accept()
+                            }
+                            continue
+                        }
+                        val tgt = sdk.targetModsById[modId]
+                        if (tgt == null) {
+                            if (sdk.enforceSdkDependencies) {
+                                execution.match("fabric.b1201.dependency-coord", buildFile, strTok.line).refuse(
+                                    "[MISSING_TARGET_SDK] Missing target 1.19.2 SDK JAR for hardcoded dependency '${strTok.text}' (mod id '$modId')."
                                 )
                             }
                             continue
                         }
-                        val artNorm = art.removeSuffix("-fabric").lowercase()
-                        val backedBySdk = sdk.targetModsById.values.any { mod ->
-                            val idLow = mod.id.lowercase()
-                            val jarLow = mod.jar.fileName.toString().lowercase()
-                            idLow == art.lowercase() || idLow == artNorm || jarLow.startsWith("${art.lowercase()}-")
+                        val rep = "${quote}$newGroupArt:${tgt.version}${quote}"
+                        if (rep != strTok.text) {
+                            buildEdits.add(Fabric1201To1192GradleDsl.TextEdit(strTok.start, strTok.end, rep))
+                            changes.add(Change(buildFile, strTok.line, "Update dependency coordinate for $modId from 1.19.2 SDK lock", strTok.text, rep, Confidence.HIGH, "fabric.b1201.dependency-coord"))
+                            execution.match("fabric.b1201.dependency-coord", buildFile, strTok.line).accept()
                         }
-                        if (!backedBySdk) {
-                            execution.match("fabric.b1201.dependency-coord", buildFile, lineNum).refuse(
-                                "[MISSING_TARGET_SDK] External Fabric dependency '$coord' is not backed by any target 1.19.2 SDK JAR in the SDK lock."
+                        continue
+                    }
+
+                    // Fail closed on opaque 1.20.1 maven.modrinth:* and unmapped external modImplementation/modApi/include coordinates
+                    if (sdk.enforceSdkDependencies) {
+                        if (stmt.configuration in MODRINTH_REFUSAL_CONFIGS && content.startsWith("maven.modrinth:")) {
+                            execution.match("fabric.b1201.dependency-coord", buildFile, strTok.line).refuse(
+                                "[MISSING_TARGET_SDK] Opaque Modrinth Maven coordinate '$content' pins a 1.20.1 artifact with no verified 1.19.2 coordinate in the SDK lock."
                             )
+                            continue
+                        }
+                        if (stmt.configuration in EXTERNAL_FABRIC_DEP_CONFIGS) {
+                            val cm = COORD_LIT_RX.matchEntire(content) ?: continue
+                            val grp = cm.groupValues[1]
+                            val art = cm.groupValues[2]
+                            val coord = "$grp:$art:${cm.groupValues[3]}"
+                            if (knownCoordPrefixes.any { coord.startsWith(it) }) continue
+                            if (grp == "net.fabricmc" && art == "fabric-loader") continue
+                            if (grp == "net.fabricmc.fabric-api") {
+                                if ("fabric-api" !in sdk.targetModsById) {
+                                    execution.match("fabric.b1201.dependency-coord", buildFile, strTok.line).refuse(
+                                        "[MISSING_TARGET_SDK] Missing target 1.19.2 Fabric API JAR in SDK lock for dependency '$coord'."
+                                    )
+                                }
+                                continue
+                            }
+                            val artNorm = art.removeSuffix("-fabric").lowercase()
+                            val backedBySdk = sdk.targetModsById.values.any { mod ->
+                                val idLow = mod.id.lowercase()
+                                val jarLow = mod.jar.fileName.toString().lowercase()
+                                idLow == art.lowercase() || idLow == artNorm || jarLow.startsWith("${art.lowercase()}-")
+                            }
+                            if (!backedBySdk) {
+                                execution.match("fabric.b1201.dependency-coord", buildFile, strTok.line).refuse(
+                                    "[MISSING_TARGET_SDK] External Fabric dependency '$coord' is not backed by any target 1.19.2 SDK JAR in the SDK lock."
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            if (updated != orig) pendingWrites[buildFile.toAbsolutePath().normalize()] = updated
+            val updated = Fabric1201To1192GradleDsl.applyEdits(origBuildText, buildEdits)
+            if (updated != origBuildText) pendingWrites[buildFile.toAbsolutePath().normalize()] = updated
         }
 
         // 4. fabric.mod.json depends: fabricloader, minecraft, java
@@ -591,31 +689,40 @@ internal class Fabric1201To1192GradleBuildPass(
         return passResult
     }
 
-    private fun isPropertyReferenced(key: String, scriptText: String): Boolean {
-        if (scriptText.isBlank()) return true
-        return Regex("""\b${Regex.escape(key)}\b""").containsMatchIn(scriptText)
-    }
-
-    private fun rewriteLoomPluginInScript(
-        input: String,
-        isKts: Boolean,
+    private fun collectLoomPluginEdits(
+        parsed: Fabric1201To1192GradleDsl.ParsedScript,
+        allowPluginManagementPlugins: Boolean,
         file: Path,
+        edits: MutableList<Fabric1201To1192GradleDsl.TextEdit>,
         changes: MutableList<Change>,
         execution: RuleExecution,
-    ): String {
-        val loomRx = Regex("""id[ \t]*(?:\([ \t]*)?(['"])(?:net\.fabricmc\.fabric-loom(?:-remap)?|fabric-loom)\1(?:[ \t]*\))?[ \t]+version[ \t]*(?:\([ \t]*)?(['"])[^'"\r\n]+\2(?:[ \t]*\))?""")
-        val m = loomRx.find(input) ?: return input
-        val rep = if (isKts) {
-            """id("$TARGET_LOOM_PLUGIN") version "$TARGET_LOOM_VERSION""""
-        } else {
-            "id '$TARGET_LOOM_PLUGIN' version '$TARGET_LOOM_VERSION'"
+    ): List<Fabric1201To1192GradleDsl.PluginDeclaration> {
+        val decls = Fabric1201To1192GradleDsl.findPluginDeclarations(parsed, allowPluginManagementPlugins)
+        for (decl in decls) {
+            if (decl.pluginId !in LOOM_PLUGIN_IDS) continue
+            val verTok = decl.versionToken ?: continue
+            val needsIdRewrite = decl.pluginId != TARGET_LOOM_PLUGIN
+            val needsVerRewrite = decl.version != TARGET_LOOM_VERSION
+            if (!needsIdRewrite && !needsVerRewrite) continue
+            val defaultQuote = if (parsed.isKts) "\"" else "'"
+            if (needsIdRewrite) {
+                val idQ = decl.idToken.stringQuote ?: defaultQuote
+                edits.add(Fabric1201To1192GradleDsl.TextEdit(decl.idToken.start, decl.idToken.end, "$idQ$TARGET_LOOM_PLUGIN$idQ"))
+            }
+            if (needsVerRewrite) {
+                val verQ = verTok.stringQuote ?: defaultQuote
+                edits.add(Fabric1201To1192GradleDsl.TextEdit(verTok.start, verTok.end, "$verQ$TARGET_LOOM_VERSION$verQ"))
+            }
+            val before = parsed.source.substring(decl.startOffset, decl.endOffset)
+            val after = if (parsed.isKts) {
+                """id("$TARGET_LOOM_PLUGIN") version "$TARGET_LOOM_VERSION""""
+            } else {
+                "id '$TARGET_LOOM_PLUGIN' version '$TARGET_LOOM_VERSION'"
+            }
+            changes.add(Change(file, decl.line, "Pin Fabric Loom $TARGET_LOOM_VERSION for Fabric 1.19.2", before, after, Confidence.HIGH, "fabric.b1201.loom-plugin"))
+            execution.match("fabric.b1201.loom-plugin", file, decl.line).accept()
         }
-        val replaced = loomRx.replace(input, rep)
-        if (replaced != input) {
-            changes.add(Change(file, 1, "Pin Fabric Loom $TARGET_LOOM_VERSION for Fabric 1.19.2", m.value, rep, Confidence.HIGH, "fabric.b1201.loom-plugin"))
-            execution.match("fabric.b1201.loom-plugin", file, 1).accept()
-        }
-        return replaced
+        return decls
     }
 
     private fun isIncompatible1201DepBound(bound: String, targetVersion: String): Boolean {
