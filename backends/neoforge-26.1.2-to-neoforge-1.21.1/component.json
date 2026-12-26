@@ -1,0 +1,82 @@
+{
+  "module": "backend-neoforge-2612-to-1211",
+  "api": 1,
+  "version": "1.0.0",
+  "order": 10,
+  "routes": [
+    {
+      "id": "neoforge-26.1.2-to-neoforge-1.21.1",
+      "from": "neoforge@26.1.2",
+      "to": "neoforge@1.21.1",
+      "rulePacks": [
+        "neoforge2612-neoforge1211"
+      ],
+      "validationProfile": "neoforge-1.21.1-backport-strict",
+      "status": "EXPERIMENTAL",
+      "note": "First-hop NeoForge backport. Native strict acceptance is in progress; --experimental is required."
+    }
+  ],
+  "packs": [
+    {
+      "id": "neoforge2612-neoforge1211",
+      "revision": 1,
+      "from": "neoforge@26.1.2",
+      "to": "neoforge@1.21.1",
+      "previewOnProjectCopy": true,
+      "validationPatterns": [
+        "net.minecraft.resources.Identifier",
+        "net.minecraft.IdentifierException",
+        "net.minecraft.commands.arguments.IdentifierArgument",
+        "net.minecraft.world.item.ToolMaterial",
+        "net.neoforged.neoforge.client.network.ClientPacketDistributor",
+        "net.neoforged.neoforge.event.level.block.BreakBlockEvent",
+        "net.neoforged.neoforge.data.event.GatherDataEvent.Client"
+      ]
+    }
+  ],
+  "profiles": [
+    {
+      "platform": "neoforge@26.1.2",
+      "javaRelease": 25,
+      "mappingMode": "unobfuscated",
+      "loaderVersion": "26.1.2.126",
+      "gradleVersion": "9.2.1",
+      "buildPlugin": "net.neoforged.moddev",
+      "buildPluginVersion": "2.0.148",
+      "minecraftRange": "[26.1.2]",
+      "loaderRange": "[26.1.2.126,)",
+      "dataPackFormat": 101,
+      "dataPackMinor": 1,
+      "resourcePackFormat": 84,
+      "resourcePackMinor": 0,
+      "gradleDistributionSha256": "72f44c9f8ebcb1af43838f45ee5c4aa9c5444898b3468ab3f4af7b6076c5bc3f"
+    },
+    {
+      "platform": "neoforge@1.21.1",
+      "javaRelease": 21,
+      "mappingMode": "mojang-mapped",
+      "loaderVersion": "21.1.230",
+      "gradleVersion": "8.14.4",
+      "buildPlugin": "net.neoforged.moddev",
+      "buildPluginVersion": "2.0.140",
+      "minecraftRange": "[1.21.1,1.22)",
+      "loaderRange": "[21.1,)",
+      "dataPackFormat": 48,
+      "resourcePackFormat": 34
+    }
+  ],
+  "providers": {
+    "neoforge2612-neoforge1211": "com.modporter.rules.neoforge2612to1211.Neo2612To1211RulePackProvider"
+  },
+  "smoke": {
+    "neoforge-26.1.2-to-neoforge-1.21.1": {
+      "adapter": "component",
+      "runner": "validation/smoke_runner.py"
+    }
+  },
+  "isolated": true,
+  "pythonTests": [
+    "test_neo2612_to_1211_backport.py",
+    "test_neo2612_strict_verifier.py"
+  ]
+}

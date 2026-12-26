@@ -1,0 +1,20 @@
+{
+  "id": "minecraft.forge1165.server-level",
+  "route": "forge-1.16.5-to-forge-1.18.2",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.world.server.ServerWorld",
+  "to": "net.minecraft.server.level.ServerLevel",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "source-namespace",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

@@ -20,6 +20,7 @@ SCANS = {
     "forge-1.18.2-to-forge-1.19.2": "forge1192",
     "forge-1.19.2-to-forge-1.20.1": "forge1201",
     "forge-1.20.1-to-forge-1.19.2": "forge1192_backport",
+    "neoforge-1.21.1-to-forge-1.20.1": "neo1211_backport",
 }
 
 
@@ -78,6 +79,8 @@ def plan(changes, catalog, previous=None):
         elif path.startswith("docs/rules/") or path in {
                 "scripts/rules.py", "scripts/rule_inventory.py", "scripts/rule_contracts.py"}:
             scripts.add("test_rule_catalog.py")
+        elif path == "scripts/export_unified_v2_shadow.py":
+            scripts.add("test_unified_rule_v2.py")
         elif path.startswith("scripts/tests/test_") and path.endswith(".py"):
             scripts.add(Path(path).name)
         elif validation_owners(path) & catalog.smoke.keys():
@@ -93,7 +96,8 @@ def plan(changes, catalog, previous=None):
         elif path == "scripts/update_release_readme.py":
             scripts.add("test_update_release_readme.py")
         elif path in {"scripts/check_components.py", "scripts/ci_scope.py", "scripts/release_scope.py"}:
-            scripts.update(("test_ci_scope.py", "test_strict_artifacts.py", "test_components.py", "test_case_graph.py"))
+            scripts.update(("test_ci_scope.py", "test_strict_artifacts.py", "test_components.py",
+                            "test_case_graph.py", "test_neo2612_backport_publication.py"))
         elif path.startswith("scripts/"):
             tools = True
             if path == "scripts/components.py":

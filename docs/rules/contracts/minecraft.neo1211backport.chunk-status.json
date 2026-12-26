@@ -1,0 +1,19 @@
+{
+  "id": "minecraft.neo1211backport.chunk-status",
+  "route": "neoforge-1.21.1-to-forge-1.20.1",
+  "table": "api-types.json",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.world.level.chunk.status.ChunkStatus",
+  "to": "net.minecraft.world.level.chunk.ChunkStatus",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

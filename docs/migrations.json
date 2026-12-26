@@ -101,6 +101,17 @@
     ]
   },
   {
+    "id": "fabric-1.21.1-to-neoforge-1.21.1",
+    "from": "fabric@1.21.1",
+    "to": "neoforge@1.21.1",
+    "rulePacks": [
+      "fabric1211-neoforge1211"
+    ],
+    "validationProfile": "neoforge-1.21.1-fabric-port",
+    "status": "EXPERIMENTAL",
+    "note": "Use --experimental and --sdk-lock with named Fabric 1.21.1 (Yarn or Official) and NeoForge 1.21.1 (Mojang) SDKs."
+  },
+  {
     "id": "fabric-1.21.1-to-fabric-26.1.2",
     "from": "fabric@1.21.1",
     "to": "fabric@26.1.2",
@@ -112,6 +123,17 @@
     "note": "Use --experimental and --sdk-lock with named 1.21.1 (Yarn or Official) and unobfuscated 26.1.2 Fabric SDKs."
   },
   {
+    "id": "neoforge-1.21.1-to-forge-1.20.1",
+    "from": "neoforge@1.21.1",
+    "to": "forge@1.20.1",
+    "rulePacks": [
+      "neoforge1211-forge1201"
+    ],
+    "validationProfile": "forge-1.20.1-backport-strict",
+    "status": "EXPERIMENTAL",
+    "note": "Second-hop NeoForge 1.21.1 to Forge 1.20.1 backport. Requires --experimental; custom DataComponentType, CustomPacketPayload, and AttachmentType without proof are rejected."
+  },
+  {
     "id": "neoforge-1.21.1-to-neoforge-26.1.2",
     "from": "neoforge@1.21.1",
     "to": "neoforge@26.1.2",
@@ -121,5 +143,27 @@
     "validationProfile": "neoforge-26.1.2",
     "status": "EXPERIMENTAL",
     "note": "Active implementation. Native strict acceptance is not yet complete; --experimental is required."
+  },
+  {
+    "id": "neoforge-26.1.2-to-neoforge-1.21.1",
+    "from": "neoforge@26.1.2",
+    "to": "neoforge@1.21.1",
+    "rulePacks": [
+      "neoforge2612-neoforge1211"
+    ],
+    "validationProfile": "neoforge-1.21.1-backport-strict",
+    "status": "EXPERIMENTAL",
+    "note": "First-hop NeoForge backport. Native strict acceptance is in progress; --experimental is required."
+  },
+  {
+    "id": "neoforge-26.2-to-neoforge-26.1.2",
+    "from": "neoforge@26.2",
+    "to": "neoforge@26.1.2",
+    "rulePacks": [
+      "neoforge262-neoforge2612"
+    ],
+    "validationProfile": "neoforge-26.1.2",
+    "status": "EXPERIMENTAL",
+    "note": "Reverse backport targeting NeoForge 26.1.2.126 (Java 25, unobfuscated, ModDevGradle 2.0.148). --experimental is required."
   }
 ]

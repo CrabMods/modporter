@@ -1,0 +1,14 @@
+{
+  "id": "fabric-1.21.1-to-neoforge-1.21.1",
+  "packs": [
+    "fabric1211-neoforge1211"
+  ],
+  "tables": {},
+  "directionSpecific": [
+    "FabricToNeoForge1211ProjectLayout.kt",
+    "FabricToNeoForge1211SdkContext.kt",
+    "FabricToNeoForge1211GradlePass.kt",
+    "FabricToNeoForge1211MappingPass.kt",
+    "FabricToNeoForge1211ApiPass.kt"
+  ]
+}
