@@ -26,6 +26,7 @@ FORGE_BACKPORT = ("forge@1.20.1", "forge@1.19.2")
 NEO1211_BACKPORT = ("neoforge@1.21.1", "forge@1.20.1")
 NEOFORGE_BACKPORT = ("neoforge@26.1.2", "neoforge@1.21.1")
 FABRIC_TO_NEO1211 = ("fabric@1.21.1", "neoforge@1.21.1")
+NEOFORGE_262_TO_2612 = ("neoforge@26.2", "neoforge@26.1.2")
 FORGE1122 = ("forge@1.8.9", "forge@1.12.2")
 
 
@@ -521,6 +522,110 @@ def verify_neo1211_backport_publication(suite, producer, tag, forward=None):
         check(source_pin(r.get("source")) and digest(r.get("reportSha256"))
               and r.get("status") in valid_refusal_statuses
               and type(r.get("errors")) is int and r["errors"] > 0,
+              f"Invalid refusal record for {rid}")
+
+
+def verify_neoforge_262_to_2612_publication(suite, producer, tag):
+    """Fail-closed release gate for the NeoForge 26.2 -> 26.1.2 reverse backport route."""
+    def digest(value):
+        return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-f]{64}", value)) and value != "0" * 64
+
+    def commit_sha(value):
+        return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-f]{40}", value))
+
+    def no_machine_paths(value):
+        raw = json.dumps(value, ensure_ascii=False)
+        return not re.search(r"(?:[A-Za-z]:\\\\|/[Uu]sers/|/[Hh]ome/|/var/lib/mp-lane-)", raw)
+
+    check(isinstance(suite, dict)
+          and suite.get("schema") == "modporter.neoforge-262-to-2612-observations.v1"
+          and key(suite) == NEOFORGE_262_TO_2612
+          and suite.get("routeStatus") == "EXPERIMENTAL"
+          and isinstance(tag, str) and bool(re.fullmatch(r"v\d+\.\d+\.\d+", tag))
+          and suite.get("tag") == tag
+          and digest(producer) and suite.get("producerSha256") == producer
+          and suite.get("policy") in ("verified-upstream-and-vanilla.v2", "verified-upstream-and-vanilla.v4")
+          and suite.get("host") == "Windows"
+          and digest(suite.get("componentsZipSha256"))
+          and digest(suite.get("sdkLockSha256"))
+          and commit_sha(suite.get("producerCommit"))
+          and type(suite.get("producerRun")) is int and suite["producerRun"] > 0
+          and no_machine_paths(suite),
+          "Wrong NeoForge 26.2 -> 26.1.2 producer, schema, policy, host, or release metadata")
+
+    bp = suite.get("baselineProof")
+    check(isinstance(bp, dict)
+          and bp.get("schema") == "modporter.baseline-control-proof.v1"
+          and bp.get("origin") == "vanilla-sdk"
+          and digest(bp.get("sha256"))
+          and bp.get("minecraft") == "26.1.2"
+          and bp.get("loader") == "neoforge"
+          and bp.get("loaderVersion") == "26.1.2.126"
+          and bp.get("javaMajor") == 25,
+          "Missing or invalid NeoForge 26.1.2 baseline control proof")
+
+    raw_cases = suite.get("cases")
+    check(isinstance(raw_cases, list) and len(raw_cases) > 0,
+          "Empty NeoForge 26.2 -> 26.1.2 observation suite")
+    seen_ids = set()
+    seen_logs = set()
+    required_log_keys = {
+        "serverBoot1Log",
+        "serverBoot1GameLog",
+        "serverBoot2Log",
+        "serverBoot2GameLog",
+        "clientLog",
+        "clientGameLog",
+    }
+    for row in raw_cases:
+        check(isinstance(row, dict), "Invalid observation case entry")
+        cid = row.get("id")
+        check(isinstance(cid, str) and bool(cid) and cid not in seen_ids,
+              f"Invalid or duplicate case id: {cid!r}")
+        seen_ids.add(cid)
+        check((commit_sha(row.get("source")) or digest(row.get("source")))
+              and row.get("passed") is True
+              and row.get("clientStrictVerified") is True
+              and row.get("serverBoot1Passed") is True
+              and row.get("serverBoot2Passed") is True
+              and isinstance(row.get("blockingErrors"), list) and not row["blockingErrors"]
+              and row.get("atomicZeroDiskDiff") is True
+              and row.get("verification") == "fresh"
+              and row.get("testedProducer") == producer
+              and row.get("jarSha256") == row.get("testedJar")
+              and row.get("builtPayload") == row.get("testedPayload")
+              and all(digest(row.get(k)) for k in (
+                  "reportSha256", "projectDigest", "jarSha256", "testedJar",
+                  "builtPayload", "testedPayload", "testedProducer", "runtimeKey",
+                  "serverBoot1Sha256", "serverBoot2Sha256", "clientSha256",
+              ))
+              and isinstance(row.get("dependencyPayloads"), list)
+              and all(digest(h) for h in row["dependencyPayloads"]),
+              f"Incomplete or mismatched evidence for {cid}")
+        logs = row.get("rawLogSha256")
+        check(isinstance(logs, dict)
+              and set(logs) == required_log_keys
+              and all(digest(v) for v in logs.values())
+              and len(set(logs.values())) == len(logs)
+              and seen_logs.isdisjoint(logs.values()),
+              f"Incomplete or replayed raw logs for {cid}")
+        seen_logs.update(logs.values())
+
+    refusals = suite.get("refusals")
+    check(isinstance(refusals, list) and len(refusals) > 0,
+          "Expected explicit atomic refusal records for NeoForge 26.2 -> 26.1.2")
+    seen_refusals = set()
+    for r in refusals:
+        check(isinstance(r, dict), "Invalid refusal record")
+        rid = r.get("id")
+        check(isinstance(rid, str) and bool(rid) and rid not in seen_refusals,
+              f"Invalid or duplicate refusal id: {rid!r}")
+        seen_refusals.add(rid)
+        check((commit_sha(r.get("source")) or digest(r.get("source")))
+              and digest(r.get("reportSha256"))
+              and r.get("portExit") == 1
+              and type(r.get("errors")) is int and r["errors"] > 0
+              and r.get("atomicZeroDiskDiff") is True,
               f"Invalid refusal record for {rid}")
 
 
@@ -1071,6 +1176,10 @@ def main():
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         f2n = json.loads(Path(f"docs/verification-{args.tag[1:]}-fabric-to-neoforge-1211.json").read_bytes())
         verify_fabric_to_neoforge_1211_publication(f2n, digest, args.tag)
+    if list(NEOFORGE_262_TO_2612) in scope["affected"]:
+        check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
+        nf262 = json.loads(Path(f"docs/verification-{args.tag[1:]}-neoforge-262-to-2612.json").read_bytes())
+        verify_neoforge_262_to_2612_publication(nf262, digest, args.tag)
     if list(FORGE1182) in scope["affected"]:
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         suite = json.loads(Path(f"docs/strict-{args.tag[1:]}-forge1182.json").read_bytes())

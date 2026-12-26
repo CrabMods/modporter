@@ -154,5 +154,16 @@
     "validationProfile": "neoforge-1.21.1-backport-strict",
     "status": "EXPERIMENTAL",
     "note": "First-hop NeoForge backport. Native strict acceptance is in progress; --experimental is required."
+  },
+  {
+    "id": "neoforge-26.2-to-neoforge-26.1.2",
+    "from": "neoforge@26.2",
+    "to": "neoforge@26.1.2",
+    "rulePacks": [
+      "neoforge262-neoforge2612"
+    ],
+    "validationProfile": "neoforge-26.1.2",
+    "status": "EXPERIMENTAL",
+    "note": "Reverse backport targeting NeoForge 26.1.2.126 (Java 25, unobfuscated, ModDevGradle 2.0.148). --experimental is required."
   }
 ]
