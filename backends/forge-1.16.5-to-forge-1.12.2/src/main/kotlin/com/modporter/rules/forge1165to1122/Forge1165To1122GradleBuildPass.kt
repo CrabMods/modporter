@@ -270,22 +270,31 @@ internal class Forge1165To1122GradleBuildPass(
         var hasMavenLocal = false
         val depRepoScope = removeNamedBlocks(cleanText, "publishing")
         for (block in extractNamedBlocks(depRepoScope, "repositories")) {
-            if ("mavenLocal()" in block) hasMavenLocal = true
-            // Inspect maven { ... } declarations
-            for (mavenBody in extractNamedBlocks(block, "maven")) {
-                val urlMatch = Regex("""url\s*(?:=|\s)\s*(?:uri\s*\(\s*)?['"]([^'"]+)['"]""").find(mavenBody)
-                    ?: throw IllegalArgumentException(
-                        "Unrecognized maven repository block in $fileLabel without static URL"
-                    )
-                val rawUrl = expandPlaceholders(urlMatch.groupValues[1], props).trim().trimEnd('/')
-                if (rawUrl.lowercase(Locale.ROOT) !in allowedRepoUrls) {
-                    throw IllegalArgumentException(
-                        "Unmapped third-party repository in $fileLabel: '$rawUrl'"
-                    )
+            for (stmt in splitGroovyBlockStatements(block, "$fileLabel repositories")) {
+                when {
+                    stmt in setOf("mavenCentral()", "mavenCentral", "jcenter()", "jcenter", "gradlePluginPortal()", "gradlePluginPortal") -> Unit
+                    stmt == "mavenLocal()" || stmt == "mavenLocal" -> hasMavenLocal = true
+                    Regex("""^maven\s*\{.*\}$""", setOf(RegexOption.DOT_MATCHES_ALL)).matches(stmt) -> {
+                        val open = stmt.indexOf('{')
+                        val mavenBody = stmt.substring(open + 1, stmt.lastIndex)
+                        val urlMatch = Regex(
+                            """(?:url\s*(?:=|\s)\s*(?:uri\s*\(\s*)?|setUrl\s*\(\s*(?:uri\s*\(\s*)?)['"]([^'"]+)['"]"""
+                        ).find(mavenBody)
+                            ?: throw IllegalArgumentException(
+                                "Unrecognized maven repository block in $fileLabel without static URL"
+                            )
+                        val rawUrl = expandPlaceholders(urlMatch.groupValues[1], props).trim().trimEnd('/')
+                        if (rawUrl.lowercase(Locale.ROOT) !in allowedRepoUrls) {
+                            throw IllegalArgumentException(
+                                "Unmapped third-party repository in $fileLabel: '$rawUrl'"
+                            )
+                        }
+                    }
+                    Regex("""^flatDir\s*\{""").containsMatchIn(stmt) || Regex("""^ivy\s*\{""").containsMatchIn(stmt) ->
+                        throw IllegalArgumentException("Unsupported flatDir/ivy repository in $fileLabel")
+                    else ->
+                        throw IllegalArgumentException("Unmapped third-party repository in $fileLabel: '$stmt'")
                 }
-            }
-            if (Regex("""\b(?:flatDir|ivy)\s*\{""").containsMatchIn(block)) {
-                throw IllegalArgumentException("Unsupported flatDir/ivy repository in $fileLabel")
             }
         }
         return hasMavenLocal
@@ -295,49 +304,35 @@ internal class Forge1165To1122GradleBuildPass(
         val testDeps = mutableListOf<String>()
         // Strip buildscript { ... } before scanning project dependencies { ... }
         val withoutBuildscript = removeNamedBlocks(cleanText, "buildscript")
-        val depRegex = Regex(
-            """^\s*(minecraft|implementation|compileOnly|runtimeOnly|api|compile|testImplementation|testCompile|annotationProcessor|fg\.deobf)\s*(?:\(\s*)?(['"])([^'"]+)\2""",
-            RegexOption.MULTILINE,
-        )
-        val fgDeobfRegex = Regex(
-            """^\s*(implementation|compileOnly|runtimeOnly|api|compile)\s+fg\.deobf\s*\(\s*(['"])([^'"]+)\2\s*\)""",
-            RegexOption.MULTILINE,
-        )
         for (block in extractNamedBlocks(withoutBuildscript, "dependencies")) {
-            for (m in fgDeobfRegex.findAll(block)) {
-                val coord = expandPlaceholders(m.groupValues[3], props)
+            for (stmt in splitGroovyBlockStatements(block, "build.gradle dependencies")) {
+                val parsed = parseAllowlistedDependencyStmt(stmt, props)
+                if (parsed == null) {
+                    if (Regex("""\b(?:files|fileTree|project)\s*\(""").containsMatchIn(stmt)) {
+                        throw IllegalArgumentException(
+                            "Unsupported local/project dependency in build.gradle: $stmt"
+                        )
+                    }
+                    throw IllegalArgumentException(
+                        "Unmapped third-party dependency in build.gradle (no verified Forge 1.12.2 mapping): $stmt"
+                    )
+                }
+                val (cfg, coord) = parsed
+                if (cfg == "minecraft") {
+                    require(coord.startsWith("net.minecraftforge:forge:1.16.")) {
+                        "Unexpected minecraft dependency coordinate in build.gradle: '$coord'"
+                    }
+                    continue
+                }
+                if (cfg in setOf("testImplementation", "testCompile") &&
+                    (coord.startsWith("junit:junit:") || coord.startsWith("org.junit."))
+                ) {
+                    testDeps += "    testCompile '$coord'"
+                    continue
+                }
                 throw IllegalArgumentException(
-                    "Unmapped third-party dependency in build.gradle: ${m.value.trim()} ($coord)"
+                    "Unmapped third-party dependency in build.gradle (no verified Forge 1.12.2 mapping): $stmt ($coord)"
                 )
-            }
-            for (rawLine in block.lines()) {
-                val line = rawLine.trim()
-                if (line.isEmpty() || line.startsWith("//")) continue
-                val m = depRegex.find(line)
-                if (m != null) {
-                    val cfg = m.groupValues[1]
-                    val coord = expandPlaceholders(m.groupValues[3], props)
-                    if (cfg == "minecraft") {
-                        require(coord.startsWith("net.minecraftforge:forge:1.16.")) {
-                            "Unexpected minecraft dependency coordinate in build.gradle: '$coord'"
-                        }
-                        continue
-                    }
-                    if (cfg in setOf("testImplementation", "testCompile") &&
-                        (coord.startsWith("junit:junit:") || coord.startsWith("org.junit."))
-                    ) {
-                        testDeps += "    testCompile '$coord'"
-                        continue
-                    }
-                    throw IllegalArgumentException(
-                        "Unmapped third-party dependency in build.gradle (no verified Forge 1.12.2 mapping): $line"
-                    )
-                }
-                if (Regex("""\b(?:files|fileTree|project)\s*\(""").containsMatchIn(line)) {
-                    throw IllegalArgumentException(
-                        "Unsupported local/project dependency in build.gradle: $line"
-                    )
-                }
             }
         }
         return testDeps
@@ -409,7 +404,7 @@ minecraft {
         client {
             workingDirectory project.file('run')
             mods {
-                $modId {
+                '$modId' {
                     source sourceSets.main
                 }
             }
@@ -417,7 +412,7 @@ minecraft {
         server {
             workingDirectory project.file('run')
             mods {
-                $modId {
+                '$modId' {
                     source sourceSets.main
                 }
             }
@@ -460,27 +455,290 @@ internal fun readForge1165GradleProperties(project: Path): Map<String, String> {
 internal fun stripGroovyComments(src: String): String {
     val out = StringBuilder(src.length)
     var i = 0
-    var inSingle = false
-    var inDouble = false
+    // 0 = code, 1 = '...', 2 = "...", 3 = '''...''', 4 = """..."""
+    var mode = 0
     while (i < src.length) {
         val c = src[i]
         val next = src.getOrNull(i + 1)
-        if (!inSingle && !inDouble && c == '/' && next == '/') {
-            while (i < src.length && src[i] != '\n') i++
-            continue
+        val next2 = src.getOrNull(i + 2)
+        if (mode == 0) {
+            if (c == '/' && next == '/') {
+                while (i < src.length && src[i] != '\n') i++
+                continue
+            }
+            if (c == '/' && next == '*') {
+                i += 2
+                while (i + 1 < src.length && !(src[i] == '*' && src[i + 1] == '/')) {
+                    if (src[i] == '\n') out.append('\n')
+                    i++
+                }
+                out.append(' ')
+                i = (i + 2).coerceAtMost(src.length)
+                continue
+            }
+            if (c == '\'' && next == '\'' && next2 == '\'') {
+                mode = 3
+                out.append("'''")
+                i += 3
+                continue
+            }
+            if (c == '"' && next == '"' && next2 == '"') {
+                mode = 4
+                out.append("\"\"\"")
+                i += 3
+                continue
+            }
+            if (c == '\'') {
+                mode = 1
+                out.append(c)
+                i++
+                continue
+            }
+            if (c == '"') {
+                mode = 2
+                out.append(c)
+                i++
+                continue
+            }
+            out.append(c)
+            i++
+        } else {
+            if (c == '\\' && i + 1 < src.length) {
+                out.append(c)
+                out.append(src[i + 1])
+                i += 2
+                continue
+            }
+            if (mode == 3 && c == '\'' && next == '\'' && next2 == '\'') {
+                mode = 0
+                out.append("'''")
+                i += 3
+                continue
+            }
+            if (mode == 4 && c == '"' && next == '"' && next2 == '"') {
+                mode = 0
+                out.append("\"\"\"")
+                i += 3
+                continue
+            }
+            if (mode == 1 && c == '\'') mode = 0
+            if (mode == 2 && c == '"') mode = 0
+            out.append(c)
+            i++
         }
-        if (!inSingle && !inDouble && c == '/' && next == '*') {
-            i += 2
-            while (i + 1 < src.length && !(src[i] == '*' && src[i + 1] == '/')) i++
-            i = (i + 2).coerceAtMost(src.length)
-            continue
-        }
-        if (c == '\'' && !inDouble && src.getOrNull(i - 1) != '\\') inSingle = !inSingle
-        if (c == '"' && !inSingle && src.getOrNull(i - 1) != '\\') inDouble = !inDouble
-        out.append(c)
-        i++
     }
     return out.toString()
+}
+
+private fun advanceGroovyString(src: String, start: Int): Int {
+    val c = src[start]
+    val triple = start + 2 < src.length && src[start + 1] == c && src[start + 2] == c
+    var i = start + if (triple) 3 else 1
+    while (i < src.length) {
+        val ch = src[i]
+        if (ch == '\\') {
+            i += 2
+            continue
+        }
+        if (triple) {
+            if (i + 2 < src.length && ch == c && src[i + 1] == c && src[i + 2] == c) return i + 3
+        } else {
+            if (ch == c) return i + 1
+        }
+        i++
+    }
+    throw IllegalArgumentException("Unterminated string literal in Groovy build script")
+}
+
+private fun findMatchingBrace(src: String, openBrace: Int, blockLabel: String): Int {
+    var depth = 1
+    var i = openBrace + 1
+    while (i < src.length && depth > 0) {
+        when (src[i]) {
+            '\'', '"' -> {
+                i = advanceGroovyString(src, i)
+                continue
+            }
+            '{' -> depth++
+            '}' -> depth--
+        }
+        i++
+    }
+    if (depth != 0) throw IllegalArgumentException("Unclosed Groovy block '$blockLabel'")
+    return i - 1
+}
+
+private fun findTopLevelNamedBlockSpans(src: String, name: String): List<Pair<Int, Int>> {
+    val spans = mutableListOf<Pair<Int, Int>>()
+    var i = 0
+    while (i < src.length) {
+        val c = src[i]
+        if (c == '\'' || c == '"') {
+            i = advanceGroovyString(src, i)
+            continue
+        }
+        if (src.startsWith(name, i)) {
+            val prevOk = i == 0 || !src[i - 1].isLetterOrDigit() && src[i - 1] != '_' && src[i - 1] != '.'
+            val afterName = i + name.length
+            val nextOk = afterName < src.length && !src[afterName].isLetterOrDigit() && src[afterName] != '_'
+            if (prevOk && nextOk) {
+                var j = afterName
+                while (j < src.length && src[j].isWhitespace()) j++
+                if (j < src.length && src[j] == '{') {
+                    val close = findMatchingBrace(src, j, name)
+                    spans += i to close
+                    i = close + 1
+                    continue
+                }
+            }
+        }
+        i++
+    }
+    return spans
+}
+
+internal fun splitGroovyBlockStatements(blockBody: String, blockLabel: String): List<String> {
+    val stmts = mutableListOf<String>()
+    val cur = StringBuilder()
+    var i = 0
+    var parenDepth = 0
+    var bracketDepth = 0
+    var braceDepth = 0
+    while (i < blockBody.length) {
+        val c = blockBody[i]
+        if (c == '\'' || c == '"') {
+            val end = advanceGroovyString(blockBody, i)
+            cur.append(blockBody, i, end)
+            i = end
+            continue
+        }
+        when (c) {
+            '(' -> { parenDepth++; cur.append(c) }
+            ')' -> {
+                parenDepth--
+                if (parenDepth < 0) throw IllegalArgumentException("Unbalanced ')' in $blockLabel")
+                cur.append(c)
+            }
+            '[' -> { bracketDepth++; cur.append(c) }
+            ']' -> {
+                bracketDepth--
+                if (bracketDepth < 0) throw IllegalArgumentException("Unbalanced ']' in $blockLabel")
+                cur.append(c)
+            }
+            '{' -> { braceDepth++; cur.append(c) }
+            '}' -> {
+                braceDepth--
+                if (braceDepth < 0) throw IllegalArgumentException("Unbalanced '}' in $blockLabel")
+                cur.append(c)
+            }
+            '\n', ';' -> {
+                if (parenDepth == 0 && bracketDepth == 0 && braceDepth == 0) {
+                    val trimmed = cur.toString().trim()
+                    if (trimmed.isNotEmpty()) stmts += trimmed
+                    cur.setLength(0)
+                } else {
+                    cur.append(c)
+                }
+            }
+            else -> cur.append(c)
+        }
+        i++
+    }
+    if (parenDepth != 0 || bracketDepth != 0 || braceDepth != 0) {
+        throw IllegalArgumentException("Unclosed delimiter in $blockLabel")
+    }
+    val tail = cur.toString().trim()
+    if (tail.isNotEmpty()) stmts += tail
+    return stmts
+}
+
+private fun parseAllowlistedDependencyStmt(stmt: String, props: Map<String, String>): Pair<String, String>? {
+    val s = stmt.trim().removeSuffix(";").trim()
+    val identMatch = Regex("""^([A-Za-z_][A-Za-z0-9_]*)""").find(s) ?: return null
+    val cfg = identMatch.groupValues[1]
+    if (cfg !in setOf("minecraft", "testImplementation", "testCompile")) return null
+    val rest = s.substring(identMatch.range.last + 1).trimStart()
+    if (rest.isEmpty()) return null
+    val argExpr = if (rest.startsWith('(')) {
+        // Verify opening '(' matches the very last character ')' (no trailing closure or extra tokens!)
+        var depth = 0
+        var i = 0
+        var closeIdx = -1
+        while (i < rest.length) {
+            val c = rest[i]
+            if (c == '\'' || c == '"') {
+                i = advanceGroovyString(rest, i)
+                continue
+            }
+            if (c == '(') depth++
+            else if (c == ')') {
+                depth--
+                if (depth == 0) {
+                    closeIdx = i
+                    break
+                }
+            }
+            i++
+        }
+        if (closeIdx != rest.lastIndex) return null
+        rest.substring(1, closeIdx).trim()
+    } else {
+        // Unparenthesized form must have whitespace between cfg and arg
+        if (s.length == identMatch.range.last + 1 || !s[identMatch.range.last + 1].isWhitespace()) return null
+        rest
+    }
+    val coord = parseStaticGroovyStringCoord(argExpr, props) ?: return null
+    return cfg to coord
+}
+
+private fun parseStaticGroovyStringCoord(expr: String, props: Map<String, String>): String? {
+    val trimmed = expr.trim()
+    if (trimmed.isEmpty()) return null
+    // Split on top-level '+' only (supports `"net.minecraftforge:forge:" + mc_version + "-" + forge_version`
+    // while strictly rejecting map notation `group: 'a'`, method calls `fg.deobf(...)`, closures `{ ... }`, or unknown vars)
+    val parts = mutableListOf<String>()
+    val cur = StringBuilder()
+    var i = 0
+    while (i < trimmed.length) {
+        val c = trimmed[i]
+        if (c == '\'' || c == '"') {
+            val end = advanceGroovyString(trimmed, i)
+            cur.append(trimmed, i, end)
+            i = end
+            continue
+        }
+        if (c == '+') {
+            parts += cur.toString().trim()
+            cur.setLength(0)
+            i++
+            continue
+        }
+        cur.append(c)
+        i++
+    }
+    parts += cur.toString().trim()
+    if (parts.any { it.isEmpty() }) return null
+
+    val out = StringBuilder()
+    for (part in parts) {
+        if ((part.startsWith('\'') && part.endsWith('\'')) || (part.startsWith('"') && part.endsWith('"'))) {
+            val end = advanceGroovyString(part, 0)
+            if (end != part.length) return null
+            val triple = part.length >= 6 && part.startsWith(part.substring(0, 3)) && part.endsWith(part.substring(0, 3))
+            val inner = if (triple) part.substring(3, part.length - 3) else part.substring(1, part.length - 1)
+            val expanded = if (part[0] == '"') expandPlaceholders(inner, props) else inner
+            if (hasUnresolvedPlaceholder(expanded)) return null
+            out.append(expanded)
+        } else {
+            val propRef = Regex("""^(?:(?:project|rootProject)\.)?([A-Za-z_][A-Za-z0-9_]*)$""").matchEntire(part)
+                ?: return null
+            val valStr = props[propRef.groupValues[1]]?.let { expandPlaceholders(it, props) } ?: return null
+            if (hasUnresolvedPlaceholder(valStr)) return null
+            out.append(valStr)
+        }
+    }
+    val result = out.toString()
+    return if (result.isNotBlank() && !hasUnresolvedPlaceholder(result)) result else null
 }
 
 internal fun expandPlaceholders(raw: String, props: Map<String, String>): String {
@@ -561,52 +819,21 @@ internal fun resolveGroovyScalar(expr: String, props: Map<String, String>): Stri
 }
 
 internal fun extractNamedBlocks(src: String, name: String): List<String> {
-    val results = mutableListOf<String>()
-    val re = Regex("""(?<![A-Za-z0-9_.])${Regex.escape(name)}\s*\{""")
-    var pos = 0
-    while (pos < src.length) {
-        val m = re.find(src, pos) ?: break
-        val openBrace = m.range.last
-        var depth = 1
-        var i = openBrace + 1
-        while (i < src.length && depth > 0) {
-            when (src[i]) {
-                '{' -> depth++
-                '}' -> depth--
-            }
-            i++
-        }
-        if (depth == 0) {
-            results += src.substring(openBrace + 1, i - 1)
-            pos = i
-        } else {
-            break
-        }
+    return findTopLevelNamedBlockSpans(src, name).map { (start, close) ->
+        val open = src.indexOf('{', start + name.length)
+        src.substring(open + 1, close)
     }
-    return results
 }
 
 internal fun removeNamedBlocks(src: String, name: String): String {
-    val out = StringBuilder()
-    val re = Regex("""(?<![A-Za-z0-9_.])${Regex.escape(name)}\s*\{""")
-    var pos = 0
-    while (pos < src.length) {
-        val m = re.find(src, pos)
-        if (m == null) {
-            out.append(src.substring(pos))
-            break
-        }
-        out.append(src.substring(pos, m.range.first))
-        var depth = 1
-        var i = m.range.last + 1
-        while (i < src.length && depth > 0) {
-            when (src[i]) {
-                '{' -> depth++
-                '}' -> depth--
-            }
-            i++
-        }
-        pos = i
+    val spans = findTopLevelNamedBlockSpans(src, name)
+    if (spans.isEmpty()) return src
+    val out = StringBuilder(src.length)
+    var cursor = 0
+    for ((start, close) in spans) {
+        out.append(src, cursor, start)
+        cursor = close + 1
     }
+    out.append(src, cursor, src.length)
     return out.toString()
 }

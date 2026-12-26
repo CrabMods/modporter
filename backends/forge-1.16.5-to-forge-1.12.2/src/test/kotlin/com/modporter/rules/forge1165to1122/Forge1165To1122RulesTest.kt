@@ -258,25 +258,68 @@ class Forge1165To1122RulesTest {
         assertTrue(noMetaRes.totalErrors > 0)
         assertTrue(noMetaRes.passResults.flatMap { it.errors }.any { "group" in it.lowercase() })
 
-        // 3. Unmapped third-party dependency fails closed
-        val (_, depRes) = runPipeline(
-            mapOf(
-                "build.gradle" to baseBuildGradle(extraDeps = "implementation fg.deobf('mezz.jei:jei-1.16.5:7.7.1.153')"),
-                "src/main/resources/META-INF/mods.toml" to baseModsToml(),
-            )
+        // 3. Unmapped third-party dependencies fail closed atomically across ALL Groovy syntax forms
+        val badDependencyForms = listOf(
+            "implementation fg.deobf('mezz.jei:jei-1.16.5:7.7.1.153')",
+            "implementation(fg.deobf('mezz.jei:jei-1.16.5:7.7.1.153'))",
+            "runtimeOnly(group: 'a', name: 'b', version: '1.0')",
+            "runtimeOnly group: 'a', name: 'b', version: '1.0'",
+            "runtimeOnly(\n    group: 'a',\n    name: 'b',\n    version: '1.0'\n)",
+            "implementation extraMod",
+            "implementation('com.example:lib:1.0') { transitive = false }",
+            "minecraft 'net.minecraftforge:forge:1.16.5-36.2.42'; implementation extraMod",
+            "compileOnly('org.jetbrains:annotations:24.0.0')",
         )
-        assertTrue(depRes.totalErrors > 0)
-        assertTrue(depRes.passResults.flatMap { it.errors }.any { "Unmapped third-party dependency" in it })
+        for (badDep in badDependencyForms) {
+            val origBg = baseBuildGradle(extraDeps = badDep)
+            val origToml = baseModsToml()
+            val (depDir, depRes) = runPipeline(
+                mapOf(
+                    "build.gradle" to origBg,
+                    "src/main/resources/META-INF/mods.toml" to origToml,
+                )
+            )
+            assertTrue(depRes.totalErrors > 0, "Expected refusal for dependency syntax: $badDep")
+            assertTrue(
+                depRes.passResults.flatMap { it.errors }.any { "Unmapped third-party dependency" in it },
+                "Expected Unmapped third-party dependency error for: $badDep -> ${depRes.passResults.flatMap { it.errors }}",
+            )
+            assertEquals(origBg, depDir.resolve("build.gradle").readText(), "Zero disk mutation required for: $badDep")
+            assertEquals(origToml, depDir.resolve("src/main/resources/META-INF/mods.toml").readText())
+            assertFalse(depDir.resolve("src/main/resources/mcmod.info").exists(), "mcmod.info must not be created on refusal: $badDep")
+        }
 
-        // 4. Unmapped third-party repository fails closed
-        val (_, repoRes) = runPipeline(
+        // 3b. Positive: parenthesized minecraft(...) and allowlisted testImplementation('junit:junit:...') pass cleanly
+        val (okParenDir, okParenRes) = runPipeline(
             mapOf(
-                "build.gradle" to baseBuildGradle(extraRepos = "maven { url = 'https://maven.thirdparty.invalid/' }"),
+                "build.gradle" to baseBuildGradle(
+                    extraDeps = "/* block comment */\n    testImplementation('junit:junit:4.13.2') // trailing comment"
+                ).replace(
+                    "minecraft 'net.minecraftforge:forge:1.16.5-36.2.42'",
+                    "minecraft('net.minecraftforge:forge:1.16.5-36.2.42')",
+                ),
                 "src/main/resources/META-INF/mods.toml" to baseModsToml(),
             )
         )
-        assertTrue(repoRes.totalErrors > 0)
-        assertTrue(repoRes.passResults.flatMap { it.errors }.any { "Unmapped third-party repository" in it })
+        assertEquals(0, okParenRes.totalErrors, okParenRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        assertTrue("testCompile 'junit:junit:4.13.2'" in okParenDir.resolve("build.gradle").readText())
+
+        // 4. Unmapped third-party repository fails closed (including setUrl and unknown DSL calls)
+        for (badRepo in listOf(
+            "maven { url = 'https://maven.thirdparty.invalid/' }",
+            "maven { setUrl('https://maven.thirdparty.invalid/') }",
+            "google()",
+        )) {
+            val (repoDir, repoRes) = runPipeline(
+                mapOf(
+                    "build.gradle" to baseBuildGradle(extraRepos = badRepo),
+                    "src/main/resources/META-INF/mods.toml" to baseModsToml(),
+                )
+            )
+            assertTrue(repoRes.totalErrors > 0, "Expected refusal for repo: $badRepo")
+            assertTrue(repoRes.passResults.flatMap { it.errors }.any { "Unmapped third-party repository" in it })
+            assertFalse(repoDir.resolve("src/main/resources/mcmod.info").exists())
+        }
     }
 
     @Test
@@ -1110,5 +1153,155 @@ class Forge1165To1122RulesTest {
         assertFalse("@net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)\n    @SubscribeEvent\n    public void onTick" in seOut, seOut)
         assertTrue("net.minecraftforge.fml.common.FMLCommonHandler.instance().exitJava(0, false);" in seOut, seOut)
         assertTrue("public void shadowed(ShadowSys System) { System.exit(1); }" in seOut, seOut)
+    }
+
+    @Test
+    fun `handles M5 hyphenated modid DISPLAYTEST acceptableRemoteVersions GUI InitGuiEvent RenderSystem fog and Entity getName`() {
+        // 1. Positive: hyphenated modId quoting + DISPLAYTEST -> acceptableRemoteVersions="*" + InitGuiEvent + RenderSystem fog + @OnlyIn dedup + Entity.getName().getString()
+        val (dir, res) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "my-cool-mod", version = "1.2.0"),
+                "src/main/java/org/acme/m5/CoolMod.java" to """
+                    package org.acme.m5;
+                    import org.apache.commons.lang3.tuple.Pair;
+                    import net.minecraftforge.fml.ExtensionPoint;
+                    import net.minecraftforge.fml.ModLoadingContext;
+                    import net.minecraftforge.fml.common.Mod;
+                    import net.minecraftforge.fml.network.FMLNetworkConstants;
+                    @Mod("my-cool-mod")
+                    public class CoolMod {
+                        public CoolMod() {
+                            ModLoadingContext.get().registerExtensionPoint(ExtensionPoint.DISPLAYTEST, () -> Pair.of(() -> FMLNetworkConstants.IGNORESERVERONLY, (a, b) -> true));
+                        }
+                    }
+                """.trimIndent(),
+                "src/main/java/org/acme/m5/ClientStuff.java" to """
+                    package org.acme.m5;
+                    import com.mojang.blaze3d.systems.RenderSystem;
+                    import com.mojang.blaze3d.systems.RenderSystem;
+                    import net.minecraft.client.gui.screen.IngameMenuScreen;
+                    import net.minecraft.client.gui.widget.button.Button;
+                    import net.minecraft.entity.MobEntity;
+                    import net.minecraftforge.api.distmarker.Dist;
+                    import net.minecraftforge.api.distmarker.OnlyIn;
+                    import net.minecraftforge.client.event.EntityViewRenderEvent;
+                    import net.minecraftforge.client.event.GuiScreenEvent;
+                    import net.minecraftforge.eventbus.api.SubscribeEvent;
+                    public class ClientStuff {
+                        @OnlyIn(Dist.CLIENT)
+                        @SubscribeEvent
+                        public void onFog(EntityViewRenderEvent.FogDensity e) {
+                            RenderSystem.fogMode(com.mojang.blaze3d.platform.GlStateManager.FogMode.EXP);
+                            RenderSystem.fogDensity(0.1F);
+                        }
+                        @SubscribeEvent
+                        public static void onGui(GuiScreenEvent.InitGuiEvent.Post e) {
+                            if (e.getGui() instanceof IngameMenuScreen) {
+                                Button b = (Button) e.getWidgetList().get(0);
+                                e.removeWidget(b);
+                                e.addWidget(b);
+                            }
+                        }
+                        public String mobName(MobEntity m) { return m.getName().getString(); }
+                    }
+                """.trimIndent(),
+            )
+        )
+        assertEquals(0, res.totalErrors, res.passResults.flatMap { it.errors }.joinToString("\n"))
+        val bgOut = dir.resolve("build.gradle").readText()
+        assertTrue("'my-cool-mod' {" in bgOut, bgOut)
+        val modOut = dir.resolve("src/main/java/org/acme/m5/CoolMod.java").readText()
+        assertTrue("acceptableRemoteVersions = \"*\"" in modOut, modOut)
+        assertFalse("ExtensionPoint" in modOut || "ModLoadingContext" in modOut || "FMLNetworkConstants" in modOut || "Pair" in modOut, modOut)
+        val cliOut = dir.resolve("src/main/java/org/acme/m5/ClientStuff.java").readText()
+        assertTrue("import net.minecraft.client.renderer.GlStateManager;" in cliOut, cliOut)
+        assertFalse("com.mojang.blaze3d" in cliOut, cliOut)
+        assertTrue("GlStateManager.setFog(net.minecraft.client.renderer.GlStateManager.FogMode.EXP);" in cliOut, cliOut)
+        assertTrue("GlStateManager.setFogDensity(0.1F);" in cliOut, cliOut)
+        assertEquals(1, Regex("@(?:net\\.minecraftforge\\.fml\\.relauncher\\.)?SideOnly\\(").findAll(cliOut.substringBefore("onFog")).count(), cliOut)
+        assertEquals(1, Regex("@(?:net\\.minecraftforge\\.fml\\.relauncher\\.)?SideOnly\\(").findAll(cliOut.substringAfter("onFog").substringBefore("onGui")).count(), cliOut)
+        assertTrue("GuiIngameMenu" in cliOut && "GuiButton" in cliOut, cliOut)
+        assertTrue("e.getButtonList().get(0)" in cliOut, cliOut)
+        assertTrue("e.getButtonList().remove(b);" in cliOut, cliOut)
+        assertTrue("e.getButtonList().add(b);" in cliOut, cliOut)
+        assertTrue("return m.getName();" in cliOut, cliOut)
+
+        // 2. Negative fail-closed tests: non-true DISPLAYTEST predicate, CONFIGGUIFACTORY, unverified RenderSystem call, GatherDataEvent / net.minecraft.data
+        val (_, badPred) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "bpmod", version = "1.0.0"),
+                "src/main/java/org/acme/bp/BadPred.java" to """
+                    package org.acme.bp;
+                    import org.apache.commons.lang3.tuple.Pair;
+                    import net.minecraftforge.fml.ExtensionPoint;
+                    import net.minecraftforge.fml.ModLoadingContext;
+                    import net.minecraftforge.fml.common.Mod;
+                    import net.minecraftforge.fml.network.FMLNetworkConstants;
+                    @Mod("bpmod")
+                    public class BadPred {
+                        public BadPred() {
+                            ModLoadingContext.get().registerExtensionPoint(ExtensionPoint.DISPLAYTEST, () -> Pair.of(() -> FMLNetworkConstants.IGNORESERVERONLY, (a, b) -> false));
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        assertTrue(badPred.totalErrors > 0, "Expected refusal for non-true DISPLAYTEST predicate")
+
+        val (_, badRs) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "rsmod", version = "1.0.0"),
+                "src/main/java/org/acme/rs/BadRs.java" to """
+                    package org.acme.rs;
+                    import com.mojang.blaze3d.systems.RenderSystem;
+                    public class BadRs { void draw() { RenderSystem.defaultAlphaFunc(); } }
+                """.trimIndent(),
+            )
+        )
+        assertTrue(badRs.totalErrors > 0, "Expected refusal for unverified RenderSystem call")
+
+        val (badDataDir, badData) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "dtmod", version = "1.0.0"),
+                "src/main/java/org/acme/dt/BadData.java" to """
+                    package org.acme.dt;
+                    import net.minecraft.data.DataGenerator;
+                    import net.minecraftforge.fml.event.lifecycle.GatherDataEvent;
+                    public class BadData { void onData(GatherDataEvent e) { DataGenerator g = e.getGenerator(); } }
+                """.trimIndent(),
+            )
+        )
+        assertTrue(badData.totalErrors > 0, "Expected refusal for 1.13+ net.minecraft.data / GatherDataEvent")
+        assertFalse(badDataDir.resolve("src/main/resources/mcmod.info").exists())
+
+        val (_, badLazyOpt) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "lomod", version = "1.0.0"),
+                "src/main/java/org/acme/lo/BadLo.java" to """
+                    package org.acme.lo;
+                    import net.minecraftforge.common.util.LazyOptional;
+                    public class BadLo { LazyOptional<Object> x; }
+                """.trimIndent(),
+            )
+        )
+        assertTrue(badLazyOpt.totalErrors > 0, "Expected refusal for LazyOptional")
+
+        val (_, badArmorMat) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "ammod", version = "1.0.0"),
+                "src/main/java/org/acme/am/BadArmorMat.java" to """
+                    package org.acme.am;
+                    import net.minecraft.item.IArmorMaterial;
+                    public abstract class BadArmorMat implements IArmorMaterial {}
+                """.trimIndent(),
+            )
+        )
+        assertTrue(badArmorMat.totalErrors > 0, "Expected refusal for IArmorMaterial")
     }
 }

@@ -9,6 +9,7 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.LambdaExpr
@@ -107,7 +108,35 @@ internal class Forge1165To1122TypedApiPass(
             "net.minecraft.item.SpawnEggItem" to "1.13+ per-entity SpawnEggItem has no lossless automatic Forge 1.12.2 ItemMonsterPlacer equivalent",
             "net.minecraft.entity.item.PaintingType" to "1.13+ PaintingType registry replaced Forge 1.12.2 closed enum EntityPainting.EnumArt",
             "net.minecraft.stats.Stats" to "1.16.5 Stats registry API has no lossless automatic Forge 1.12.2 StatList backport",
+            "net.minecraft.data." to "1.13+ Minecraft data generators have no Forge 1.12.2 equivalent",
+            "net.minecraftforge.fml.event.lifecycle.GatherDataEvent" to "1.14+ Forge GatherDataEvent has no Forge 1.12.2 equivalent",
+            "net.minecraftforge.common.util.LazyOptional" to "1.13+ Forge LazyOptional capability wrapper has no direct Forge 1.12.2 equivalent",
+            "net.minecraft.item.IArmorMaterial" to "1.13+ IArmorMaterial interface replaced Forge 1.12.2 EnumHelper.addArmorMaterial",
             "net.minecraftforge.fml.loading." to "1.16.5 FML loading APIs (FMLEnvironment/FMLPaths) have no direct Forge 1.12.2 equivalent",
+        )
+
+        private val displayTestAllowedPrefixes: Set<String> = setOf(
+            "net.minecraftforge.fml.ModLoadingContext",
+            "net.minecraftforge.fml.ExtensionPoint",
+            "net.minecraftforge.fml.network.FMLNetworkConstants",
+        )
+
+        private val renderSystemAllowedMethods: Map<String, Pair<String, Int>> = mapOf(
+            "fogMode" to ("setFog" to 1),
+            "fogDensity" to ("setFogDensity" to 1),
+            "fogStart" to ("setFogStart" to 1),
+            "fogEnd" to ("setFogEnd" to 1),
+            "enableFog" to ("enableFog" to 0),
+            "disableFog" to ("disableFog" to 0),
+        )
+
+        private val initGuiEventOwnedTypes: List<Pair<String, String>> = listOf(
+            "GuiScreenEvent.InitGuiEvent" to "net.minecraftforge.client.event.GuiScreenEvent",
+            "GuiScreenEvent.InitGuiEvent.Pre" to "net.minecraftforge.client.event.GuiScreenEvent",
+            "GuiScreenEvent.InitGuiEvent.Post" to "net.minecraftforge.client.event.GuiScreenEvent",
+            "InitGuiEvent" to "net.minecraftforge.client.event.GuiScreenEvent.InitGuiEvent",
+            "InitGuiEvent.Pre" to "net.minecraftforge.client.event.GuiScreenEvent.InitGuiEvent",
+            "InitGuiEvent.Post" to "net.minecraftforge.client.event.GuiScreenEvent.InitGuiEvent",
         )
 
         private val livingPotionMethodRenames: Map<String, String> = mapOf(
@@ -516,6 +545,10 @@ internal class Forge1165To1122TypedApiPass(
 
         // 1. Fail-closed checks for unsupported 1.16.5 APIs (imports, wildcard simple names, FQN types, annotations, static calls/fields)
         val declaredClassNames = unit.findAll(ClassOrInterfaceDeclaration::class.java).map { it.nameAsString }.toSet()
+        val hasModImportEarly = importsBySimple["Mod"] == "net.minecraftforge.fml.common.Mod"
+        val modClasses = unit.findAll(ClassOrInterfaceDeclaration::class.java).filter { cls ->
+            cls.annotations.any { it.nameAsString == "net.minecraftforge.fml.common.Mod" || (hasModImportEarly && it.nameAsString == "Mod") }
+        }.toSet()
         // Map each forward-route lifecycle wrapper method to its exact user `innerTry.tryBlock`:
         // - ModLoadingContext is exempted ONLY in the generated wrapper scaffolding OUTSIDE `innerTry.tryBlock`
         // - net.minecraftforge.fml.loading. is exempted ONLY on exact `FMLPaths.CONFIGDIR.get().toFile()` calls inside `innerTry.tryBlock`
@@ -533,6 +566,57 @@ internal class Forge1165To1122TypedApiPass(
             }
             return false
         }
+        // Strictly recognize Forge 1.16.5 one-side-optional DISPLAYTEST boilerplate inside @Mod constructors:
+        // `ModLoadingContext.get().registerExtensionPoint(ExtensionPoint.DISPLAYTEST, () -> Pair.of(() -> FMLNetworkConstants.IGNORESERVERONLY, (a, b) -> true));`
+        // Maps 1-to-1 to Forge 1.12.2 `@Mod(..., acceptableRemoteVersions = "*")`.
+        fun unwrapLambdaExpr(lam: LambdaExpr): Expression? {
+            val body = lam.body
+            if (body is ExpressionStmt) return body.expression
+            if (body is BlockStmt && body.statements.size == 1 && body.statements[0] is ReturnStmt) {
+                return (body.statements[0] as ReturnStmt).expression.orElse(null)
+            }
+            return null
+        }
+        fun isOwnedStaticTarget(expr: Expression?, simple: String, fqn: String): Boolean {
+            val s = expr?.toString() ?: return false
+            return s == fqn || (importsBySimple[simple] == fqn && s == simple)
+        }
+        fun isDisplayTestIgnoreServerOnlyStmt(stmt: ExpressionStmt): Boolean {
+            val mc = stmt.expression as? MethodCallExpr ?: return false
+            if (mc.nameAsString != "registerExtensionPoint" || mc.arguments.size != 2) return false
+            val getCall = mc.scope.orElse(null) as? MethodCallExpr ?: return false
+            if (getCall.nameAsString != "get" || getCall.arguments.isNotEmpty()) return false
+            if (!isOwnedStaticTarget(getCall.scope.orElse(null), "ModLoadingContext", "net.minecraftforge.fml.ModLoadingContext")) return false
+            val arg0 = mc.getArgument(0) as? FieldAccessExpr ?: return false
+            if (arg0.nameAsString != "DISPLAYTEST") return false
+            if (!isOwnedStaticTarget(arg0.scope, "ExtensionPoint", "net.minecraftforge.fml.ExtensionPoint")) return false
+            val outerLam = mc.getArgument(1) as? LambdaExpr ?: return false
+            if (outerLam.parameters.isNotEmpty()) return false
+            val pairCall = unwrapLambdaExpr(outerLam) as? MethodCallExpr ?: return false
+            if (pairCall.nameAsString != "of" || pairCall.arguments.size != 2) return false
+            if (!isOwnedStaticTarget(pairCall.scope.orElse(null), "Pair", "org.apache.commons.lang3.tuple.Pair")) return false
+            val verLam = pairCall.getArgument(0) as? LambdaExpr ?: return false
+            if (verLam.parameters.isNotEmpty()) return false
+            val verExpr = unwrapLambdaExpr(verLam) as? FieldAccessExpr ?: return false
+            if (verExpr.nameAsString != "IGNORESERVERONLY") return false
+            if (!isOwnedStaticTarget(verExpr.scope, "FMLNetworkConstants", "net.minecraftforge.fml.network.FMLNetworkConstants")) return false
+            val predLam = pairCall.getArgument(1) as? LambdaExpr ?: return false
+            if (predLam.parameters.size != 2) return false
+            val predExpr = unwrapLambdaExpr(predLam) as? BooleanLiteralExpr ?: return false
+            return predExpr.value
+        }
+        val displayTestStmtsByClass = linkedMapOf<ClassOrInterfaceDeclaration, List<ExpressionStmt>>()
+        val allDisplayTestStmts = mutableListOf<ExpressionStmt>()
+        for (cls in modClasses) {
+            val matchedStmts = cls.constructors.flatMap { ctor ->
+                ctor.body.statements.filterIsInstance<ExpressionStmt>().filter { isDisplayTestIgnoreServerOnlyStmt(it) }
+            }
+            if (matchedStmts.isNotEmpty()) {
+                displayTestStmtsByClass[cls] = matchedStmts
+                allDisplayTestStmts += matchedStmts
+            }
+        }
+        fun isInsideDisplayTestStmt(node: Node): Boolean = allDisplayTestStmts.any { isDescendantOf(node, it) }
         fun isExactFmlPathsConfigDirToFile(node: Node): Boolean {
             var cur: Node = node
             while (cur is FieldAccessExpr || cur is NameExpr) {
@@ -551,6 +635,7 @@ internal class Forge1165To1122TypedApiPass(
             return false
         }
         fun isAllowedForwardWrapperNode(prefix: String, node: Node): Boolean {
+            if (prefix in displayTestAllowedPrefixes && isInsideDisplayTestStmt(node)) return true
             val m = node.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
             val innerTry = forwardLifecycleWrappers[m] ?: return false
             val inUserBody = isDescendantOf(node, innerTry)
@@ -559,6 +644,17 @@ internal class Forge1165To1122TypedApiPass(
                 "net.minecraftforge.fml.loading." -> inUserBody && isExactFmlPathsConfigDirToFile(node)
                 else -> false
             }
+        }
+        fun allSimpleRefsInsideDisplayTest(simpleName: String, prefix: String): Boolean {
+            if (allDisplayTestStmts.isEmpty()) return false
+            val badName = unit.findAll(NameExpr::class.java).any {
+                it.nameAsString == simpleName && !isInsideDisplayTestStmt(it) && !isAllowedForwardWrapperNode(prefix, it)
+            }
+            if (badName) return false
+            val badType = unit.findAll(ClassOrInterfaceType::class.java).any {
+                it.nameAsString == simpleName && !isInsideDisplayTestStmt(it) && !isAllowedForwardWrapperNode(prefix, it)
+            }
+            return !badType
         }
         fun matchUnsupportedFqn(candidate: String): Pair<String, String>? {
             for (pair in unsupportedPrefixes) {
@@ -583,8 +679,16 @@ internal class Forge1165To1122TypedApiPass(
         }
         for (imp in unit.imports) {
             val fqn = imp.nameAsString
+            if (imp.isAsterisk && fqn == "com.mojang.blaze3d.systems") {
+                throw IllegalArgumentException("1.15+ Blaze3D wildcard import com.mojang.blaze3d.systems.* has no verified Forge 1.12.2 backport")
+            }
             for ((prefix, reason) in unsupportedPrefixes) {
                 if (fqn == prefix || fqn.startsWith(prefix) || (prefix.endsWith(".") && "$fqn." == prefix)) {
+                    if (!imp.isStatic && !imp.isAsterisk && fqn in displayTestAllowedPrefixes &&
+                        allSimpleRefsInsideDisplayTest(fqn.substringAfterLast('.'), prefix)
+                    ) {
+                        continue
+                    }
                     throw IllegalArgumentException("$reason (imported: $fqn)")
                 }
             }
@@ -670,18 +774,13 @@ internal class Forge1165To1122TypedApiPass(
             removedImports += fqn
         }
 
-        val hasModImport = isOwned("Mod", "net.minecraftforge.fml.common.Mod")
+        val hasModImport = hasModImportEarly
         val hasCommonSetupImport = isOwned("FMLCommonSetupEvent", "net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent")
         val hasClientSetupImport = isOwned("FMLClientSetupEvent", "net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent")
         val hasJavaFmlCtx = isOwned("FMLJavaModLoadingContext", "net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext")
         val hasIEventBus = isOwned("IEventBus", "net.minecraftforge.eventbus.api.IEventBus")
         val hasServerLifecycleHooks = isOwned("ServerLifecycleHooks", "net.minecraftforge.fml.server.ServerLifecycleHooks")
         val hasUtilImport = isOwned("Util", "net.minecraft.util.Util")
-
-        // Collect all @Mod classes in this CU
-        val modClasses = unit.findAll(ClassOrInterfaceDeclaration::class.java).filter { cls ->
-            cls.annotations.any { it.nameAsString == "net.minecraftforge.fml.common.Mod" || (hasModImport && it.nameAsString == "Mod") }
-        }.toSet()
 
         // Fail closed if FMLCommonSetupEvent / FMLClientSetupEvent / Server lifecycle events appear outside a @Mod class
         for (cls in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
@@ -709,9 +808,11 @@ internal class Forge1165To1122TypedApiPass(
 
         // 3. @Mod class bootstrap rewrite
         for (cls in modClasses) {
+            val clsDisplayTestStmts = displayTestStmtsByClass[cls].orEmpty()
             val modAnn = cls.annotations.first {
                 it.nameAsString == "net.minecraftforge.fml.common.Mod" || (hasModImport && it.nameAsString == "Mod")
             }
+            val remoteAttr = if (clsDisplayTestStmts.isNotEmpty()) ", acceptableRemoteVersions = \"*\"" else ""
             if (modAnn is SingleMemberAnnotationExpr) {
                 require(modMeta != null) {
                     "@Mod(${modAnn.memberValue}) requires proven name and version from META-INF/mods.toml or mcmod.info"
@@ -719,7 +820,29 @@ internal class Forge1165To1122TypedApiPass(
                 val (as_, ae) = bounds(modAnn)
                 val escName = escapeJavaString(modMeta.displayName)
                 val escVer = escapeJavaString(modMeta.version)
-                addEdit(as_, ae, "@Mod(modid = ${modAnn.memberValue}, name = \"$escName\", version = \"$escVer\")")
+                addEdit(as_, ae, "@Mod(modid = ${modAnn.memberValue}, name = \"$escName\", version = \"$escVer\"$remoteAttr)")
+            } else if (modAnn is NormalAnnotationExpr && clsDisplayTestStmts.isNotEmpty() &&
+                modAnn.pairs.none { it.nameAsString == "acceptableRemoteVersions" }
+            ) {
+                val (_, ae) = bounds(modAnn)
+                addEdit(ae - 1, ae - 1, remoteAttr)
+            }
+            for (dtStmt in clsDisplayTestStmts) {
+                val (ds, de) = bounds(dtStmt)
+                addEdit(ds, de, "")
+            }
+            if (clsDisplayTestStmts.isNotEmpty()) {
+                removeImport("net.minecraftforge.fml.ModLoadingContext")
+                removeImport("net.minecraftforge.fml.ExtensionPoint")
+                removeImport("net.minecraftforge.fml.network.FMLNetworkConstants")
+                if (isOwned("Pair", "org.apache.commons.lang3.tuple.Pair")) {
+                    val hasOtherPairRef = unit.findAll(NameExpr::class.java).any {
+                        it.nameAsString == "Pair" && !isInsideDisplayTestStmt(it)
+                    } || unit.findAll(ClassOrInterfaceType::class.java).any {
+                        it.nameAsString == "Pair" && !isInsideDisplayTestStmt(it)
+                    }
+                    if (!hasOtherPairRef) removeImport("org.apache.commons.lang3.tuple.Pair")
+                }
             }
 
             // Detect setup listeners registered in @Mod constructor: `bus.addListener(this::setup)`
@@ -1314,7 +1437,52 @@ internal class Forge1165To1122TypedApiPass(
         val minecraftVars = collectVarsOfOwnedType(unit, "Minecraft", "net.minecraft.client.Minecraft", importsBySimple)
         val shaderGroupVars = collectVarsOfOwnedType(unit, "ShaderGroup", "net.minecraft.client.shader.ShaderGroup", importsBySimple)
         val framebufferVars = collectVarsOfOwnedType(unit, "Framebuffer", "net.minecraft.client.shader.Framebuffer", importsBySimple)
+        val initGuiEventVars = collectInitGuiEventVars(unit, importsBySimple)
+        val hasRenderSystemImport = isOwned("RenderSystem", "com.mojang.blaze3d.systems.RenderSystem")
         val hasMinecraftImport = isOwned("Minecraft", "net.minecraft.client.Minecraft")
+        // Verify every RenderSystem reference is an explicitly verified 1-to-1 GlStateManager fog call; fail closed otherwise
+        if (hasRenderSystemImport || "com.mojang.blaze3d.systems.RenderSystem" in source) {
+            val allowedRenderSystemScopes = mutableSetOf<Node>()
+            for (mc in unit.findAll(MethodCallExpr::class.java)) {
+                val sc = mc.scope.orElse(null) ?: continue
+                val scStr = sc.toString()
+                val isRs = (hasRenderSystemImport && scStr == "RenderSystem") ||
+                    scStr == "com.mojang.blaze3d.systems.RenderSystem"
+                if (!isRs) continue
+                val mapped = renderSystemAllowedMethods[mc.nameAsString]
+                if (mapped == null || mc.arguments.size != mapped.second) {
+                    throw IllegalArgumentException(
+                        "1.15+ Blaze3D RenderSystem.${mc.nameAsString}(...) has no verified automatic Forge 1.12.2 GlStateManager backport"
+                    )
+                }
+                allowedRenderSystemScopes += sc
+                val (ss, se) = bounds(sc)
+                addEdit(ss, se, "GlStateManager")
+                if (mapped.first != mc.nameAsString) {
+                    val (ns, ne) = bounds(mc.name)
+                    addEdit(ns, ne, mapped.first)
+                }
+                extraImports += "net.minecraft.client.renderer.GlStateManager"
+            }
+            if (hasRenderSystemImport) {
+                removeImport("com.mojang.blaze3d.systems.RenderSystem")
+                val badRsName = unit.findAll(NameExpr::class.java).any { ne ->
+                    ne.nameAsString == "RenderSystem" && ne !in allowedRenderSystemScopes
+                }
+                val badRsType = unit.findAll(ClassOrInterfaceType::class.java).any {
+                    it.nameAsString == "RenderSystem" || it.nameWithScope == "com.mojang.blaze3d.systems.RenderSystem"
+                }
+                if (badRsName || badRsType) {
+                    throw IllegalArgumentException("Unsupported Blaze3D RenderSystem reference has no verified Forge 1.12.2 GlStateManager backport")
+                }
+            }
+            val badRsFqn = unit.findAll(FieldAccessExpr::class.java).any { fa ->
+                fa.toString() == "com.mojang.blaze3d.systems.RenderSystem" && fa !in allowedRenderSystemScopes
+            }
+            if (badRsFqn) {
+                throw IllegalArgumentException("Unsupported Blaze3D RenderSystem reference has no verified Forge 1.12.2 GlStateManager backport")
+            }
+        }
         fun isMinecraftScopeExpr(expr: Expression?): Boolean {
             if (expr == null) return false
             if (expr is NameExpr && expr.nameAsString in minecraftVars) return true
@@ -1401,25 +1569,48 @@ internal class Forge1165To1122TypedApiPass(
                     addEdit(ns, ce, "addExperienceLevel(($arg) - $pName.experienceLevel)")
                 }
             }
+            // Owned Entity.getName().getString() -> Entity.getName() (in 1.12.2 Entity.getName() already returns String)
             // Owned ITextComponent.getString() -> getUnformattedText() (variable, `new TranslationTextComponent(...)`, or `ownedEntity.getDisplayName().getString()`)
             if (mc.nameAsString == "getString" && mc.arguments.isEmpty() && scope != null) {
-                val isTextCtorScope = scope is ObjectCreationExpr && run {
-                    val tFull = scope.type.nameWithScope
-                    val tSimple = scope.type.nameAsString
-                    tFull in setOf(
-                        "net.minecraft.util.text.TranslationTextComponent",
-                        "net.minecraft.util.text.StringTextComponent",
-                        "net.minecraft.util.text.TextComponentTranslation",
-                        "net.minecraft.util.text.TextComponentString",
-                    ) || textComponentOwnedTypes.any { (s, f) -> tSimple == s && isOwned(s, f) }
+                val isEntityGetNameScope = scope is MethodCallExpr && scope.nameAsString == "getName" &&
+                    scope.arguments.isEmpty() &&
+                    scope.scope.map { it is NameExpr && it.nameAsString in entityVars }.orElse(false)
+                if (isEntityGetNameScope) {
+                    val (_, scEnd) = bounds(scope)
+                    val (_, mcEnd) = bounds(mc)
+                    addEdit(scEnd, mcEnd, "")
+                } else {
+                    val isTextCtorScope = scope is ObjectCreationExpr && run {
+                        val tFull = scope.type.nameWithScope
+                        val tSimple = scope.type.nameAsString
+                        tFull in setOf(
+                            "net.minecraft.util.text.TranslationTextComponent",
+                            "net.minecraft.util.text.StringTextComponent",
+                            "net.minecraft.util.text.TextComponentTranslation",
+                            "net.minecraft.util.text.TextComponentString",
+                        ) || textComponentOwnedTypes.any { (s, f) -> tSimple == s && isOwned(s, f) }
+                    }
+                    val isTextScope = (scope is NameExpr && scope.nameAsString in textComponentVars) ||
+                        isTextCtorScope ||
+                        (scope is MethodCallExpr && scope.nameAsString == "getDisplayName" && scope.arguments.isEmpty() &&
+                            scope.scope.map { it is NameExpr && it.nameAsString in entityVars }.orElse(false))
+                    if (isTextScope) {
+                        val (ns, ne) = bounds(mc.name)
+                        addEdit(ns, ne, "getUnformattedText")
+                    }
                 }
-                val isTextScope = (scope is NameExpr && scope.nameAsString in textComponentVars) ||
-                    isTextCtorScope ||
-                    (scope is MethodCallExpr && scope.nameAsString == "getDisplayName" && scope.arguments.isEmpty() &&
-                        scope.scope.map { it is NameExpr && it.nameAsString in entityVars }.orElse(false))
-                if (isTextScope) {
+            }
+            // Owned GuiScreenEvent.InitGuiEvent: getWidgetList() -> getButtonList(), removeWidget(w) -> getButtonList().remove(w), addWidget(w) -> getButtonList().add(w)
+            if (scope is NameExpr && scope.nameAsString in initGuiEventVars) {
+                if (mc.nameAsString == "getWidgetList" && mc.arguments.isEmpty()) {
                     val (ns, ne) = bounds(mc.name)
-                    addEdit(ns, ne, "getUnformattedText")
+                    addEdit(ns, ne, "getButtonList")
+                } else if (mc.nameAsString == "removeWidget" && mc.arguments.size == 1) {
+                    val (ns, ne) = bounds(mc.name)
+                    addEdit(ns, ne, "getButtonList().remove")
+                } else if (mc.nameAsString == "addWidget" && mc.arguments.size == 1) {
+                    val (ns, ne) = bounds(mc.name)
+                    addEdit(ns, ne, "getButtonList().add")
                 }
             }
             // Owned ItemStack.getDamage()/getDamageValue() -> getItemDamage(), setDamage() -> setItemDamage(), isDamaged() -> isItemDamaged(), getXpRepairRatio() -> 2.0F
@@ -1644,16 +1835,25 @@ internal class Forge1165To1122TypedApiPass(
             }
             if (!hasOwnedSubscribeEvent) continue
             val hasMethodSideOnly = m.annotations.any { ann ->
-                ann.nameAsString == "SideOnly" || ann.nameAsString == "net.minecraftforge.fml.relauncher.SideOnly"
+                ann.nameAsString in setOf(
+                    "SideOnly",
+                    "net.minecraftforge.fml.relauncher.SideOnly",
+                    "OnlyIn",
+                    "net.minecraftforge.api.distmarker.OnlyIn",
+                )
             }
             if (hasMethodSideOnly) continue
             val enclosingCls = m.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
             val clsAlreadyClientOnly = enclosingCls?.annotations?.any { ann ->
                 val nm = ann.nameAsString
                 val txt = ann.toString()
-                (nm == "SideOnly" || nm == "net.minecraftforge.fml.relauncher.SideOnly") ||
-                    ((nm == "EventBusSubscriber" || nm.endsWith(".EventBusSubscriber")) &&
-                        ("Dist.CLIENT" in txt || "Side.CLIENT" in txt))
+                nm in setOf(
+                    "SideOnly",
+                    "net.minecraftforge.fml.relauncher.SideOnly",
+                    "OnlyIn",
+                    "net.minecraftforge.api.distmarker.OnlyIn",
+                ) || ((nm == "EventBusSubscriber" || nm.endsWith(".EventBusSubscriber")) &&
+                    ("Dist.CLIENT" in txt || "Side.CLIENT" in txt))
             } == true
             if (clsAlreadyClientOnly) continue
 
@@ -1705,8 +1905,9 @@ internal class Forge1165To1122TypedApiPass(
             }
         }
 
-        // 8. Injective class & import renames (strictly ownership-checked!)
+        // 8. Injective class & import renames (strictly ownership-checked + deduplicated!)
         val renamedSimpleMap = linkedMapOf<String, String>()
+        val seenFinalImports = mutableSetOf<String>()
         for (imp in unit.imports) {
             if (imp.isStatic || imp.isAsterisk) continue
             val fqn = imp.nameAsString
@@ -1724,10 +1925,22 @@ internal class Forge1165To1122TypedApiPass(
                 if (oldSimple != newSimple) {
                     renamedSimpleMap[oldSimple] = newSimple
                 }
-                val (ns, ne) = bounds(imp.name)
-                addEdit(ns, ne, targetFqn)
+                if (!seenFinalImports.add(targetFqn)) {
+                    var (is_, ie) = bounds(imp)
+                    if (ie < source.length && source[ie] == '\r') ie++
+                    if (ie < source.length && source[ie] == '\n') ie++
+                    addEdit(is_, ie, "")
+                } else {
+                    val (ns, ne) = bounds(imp.name)
+                    addEdit(ns, ne, targetFqn)
+                }
             } else if (fqn == "net.minecraft.block.AbstractBlock") {
                 // Remove AbstractBlock import once Properties calls have been lowered
+                var (is_, ie) = bounds(imp)
+                if (ie < source.length && source[ie] == '\r') ie++
+                if (ie < source.length && source[ie] == '\n') ie++
+                addEdit(is_, ie, "")
+            } else if (!seenFinalImports.add(fqn)) {
                 var (is_, ie) = bounds(imp)
                 if (ie < source.length && source[ie] == '\r') ie++
                 if (ie < source.length && source[ie] == '\n') ie++
@@ -2059,6 +2272,28 @@ internal class Forge1165To1122TypedApiPass(
         }
         for (p in unit.findAll(com.github.javaparser.ast.body.Parameter::class.java)) {
             if (isEntityPlayerEventType(p.typeAsString, importsBySimple)) names += p.nameAsString
+        }
+        return names
+    }
+
+    private fun collectInitGuiEventVars(
+        unit: CompilationUnit,
+        importsBySimple: Map<String, String>,
+    ): Set<String> {
+        fun isInitGui(t: String): Boolean {
+            if (t.startsWith("net.minecraftforge.client.event.GuiScreenEvent.InitGuiEvent")) return true
+            for ((simple, ownerFqn) in initGuiEventOwnedTypes) {
+                val rootSimple = simple.substringBefore('.')
+                if (t == simple && importsBySimple[rootSimple] == ownerFqn) return true
+            }
+            return false
+        }
+        val names = mutableSetOf<String>()
+        for (v in unit.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java)) {
+            if (isInitGui(v.typeAsString)) names += v.nameAsString
+        }
+        for (p in unit.findAll(com.github.javaparser.ast.body.Parameter::class.java)) {
+            if (isInitGui(p.typeAsString)) names += p.nameAsString
         }
         return names
     }

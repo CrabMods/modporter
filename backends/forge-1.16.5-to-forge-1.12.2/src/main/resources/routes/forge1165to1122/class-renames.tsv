@@ -264,11 +264,14 @@ net.minecraft.inventory.CraftingInventory	net.minecraft.inventory.InventoryCraft
 net.minecraft.entity.player.PlayerInventory	net.minecraft.entity.player.InventoryPlayer
 net.minecraft.client.gui.AbstractGui	net.minecraft.client.gui.Gui
 net.minecraft.client.gui.screen.Screen	net.minecraft.client.gui.GuiScreen
+net.minecraft.client.gui.screen.IngameMenuScreen	net.minecraft.client.gui.GuiIngameMenu
+net.minecraft.client.gui.screen.MainMenuScreen	net.minecraft.client.gui.GuiMainMenu
 net.minecraft.client.gui.screen.inventory.ContainerScreen	net.minecraft.client.gui.inventory.GuiContainer
 net.minecraft.client.gui.screen.inventory.InventoryScreen	net.minecraft.client.gui.inventory.GuiInventory
 net.minecraft.client.gui.widget.button.Button	net.minecraft.client.gui.GuiButton
 net.minecraft.client.gui.widget.TextFieldWidget	net.minecraft.client.gui.GuiTextField
 net.minecraft.client.GameSettings	net.minecraft.client.settings.GameSettings
+com.mojang.blaze3d.platform.GlStateManager	net.minecraft.client.renderer.GlStateManager
 net.minecraft.client.renderer.WorldRenderer	net.minecraft.client.renderer.RenderGlobal
 net.minecraft.client.renderer.GameRenderer	net.minecraft.client.renderer.EntityRenderer
 net.minecraft.client.renderer.texture.AtlasTexture	net.minecraft.client.renderer.texture.TextureMap
