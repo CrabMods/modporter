@@ -1,0 +1,20 @@
+{
+  "id": "forge.forge1182.chunk-watch-watch-event",
+  "route": "forge-1.18.2-to-forge-1.19.2",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraftforge.event.world.ChunkWatchEvent$Watch",
+  "to": "net.minecraftforge.event.level.ChunkWatchEvent$Watch",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "loader-api",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}
