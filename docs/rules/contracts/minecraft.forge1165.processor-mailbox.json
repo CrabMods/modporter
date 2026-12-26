@@ -1,0 +1,19 @@
+{
+  "id": "minecraft.forge1165.processor-mailbox",
+  "route": "forge-1.16.5-to-forge-1.18.2",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.util.concurrent.DelegatedTaskExecutor",
+  "to": "net.minecraft.util.thread.ProcessorMailbox",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}
