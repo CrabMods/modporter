@@ -131,7 +131,7 @@ class Hop1IntegrationRegressionTest {
     }
 
     @Test
-    fun `single-arg forge common tag parses migrate at tag sinks and stay untouched at non-tag sinks`() {
+    fun `single-arg forge common tag parses migrate at tag sinks and stay untouched on non-tag, custom, and near-miss inputs`() {
         val dir = Files.createTempDirectory("hop1-common-tag-single-arg-")
         try {
             val file = dir.resolve("src/main/java/example/CropLookup.java")
@@ -145,14 +145,32 @@ class Hop1IntegrationRegressionTest {
                 import net.minecraft.world.item.Item;
                 public class CropLookup {
                     static final TagKey<Item> CROPS = ItemTags.create(ResourceLocation.parse("forge:crops"));
+                    static final TagKey<Item> BERRIES = ItemTags.create(ResourceLocation.parse("forge:berries"));
+                    static final String PLAIN_LITERAL = "forge:crops";
                     static final ResourceLocation NON_TAG = ResourceLocation.parse("forge:crops");
+                    static final TagKey<Item> OWN_NS = ItemTags.create(ResourceLocation.parse("mymod:crops"));
+                    static final TagKey<Item> NEAR_NS = ItemTags.create(ResourceLocation.parse("forge_extra:crops"));
+                    static final TagKey<Item> CROPS_EXTRA = ItemTags.create(ResourceLocation.parse("forge:crops_extra"));
+                    static final TagKey<Item> BERRIES_EXTRA = ItemTags.create(ResourceLocation.parse("forge:berries_extra"));
+                    static final String NON_TAG_EXTRA = "forge:crops_extra";
                 }
                 """.trimIndent()
             )
             LegacyCommonTagNamespaces.migrate(dir, dryRun = false)
             val after = file.readText()
-            assertTrue(after.contains("""ItemTags.create(ResourceLocation.parse("c:crops"))"""), after)
+            // Positive: legacy forge common tags at TagKey sinks migrate to NeoForge c: namespace & normalized paths.
+            assertTrue(after.contains("""CROPS = ItemTags.create(ResourceLocation.parse("c:crops"))"""), after)
+            assertTrue(after.contains("""BERRIES = ItemTags.create(ResourceLocation.parse("c:foods/berry"))"""), after)
+            // Negative: plain string literals, non-tag ResourceLocation parses, custom namespaces, and near-miss namespaces stay unchanged.
+            assertTrue(after.contains("""PLAIN_LITERAL = "forge:crops";"""), after)
             assertTrue(after.contains("""NON_TAG = ResourceLocation.parse("forge:crops")"""), after)
+            assertTrue(after.contains("""OWN_NS = ItemTags.create(ResourceLocation.parse("mymod:crops"))"""), after)
+            assertTrue(after.contains("""NEAR_NS = ItemTags.create(ResourceLocation.parse("forge_extra:crops"))"""), after)
+            assertTrue(after.contains("""NON_TAG_EXTRA = "forge:crops_extra";"""), after)
+            // Near-miss paths: legacy forge namespace moves to c: while preserving the exact non-matching suffix without false path renames.
+            assertTrue(after.contains("""CROPS_EXTRA = ItemTags.create(ResourceLocation.parse("c:crops_extra"))"""), after)
+            assertTrue(after.contains("""BERRIES_EXTRA = ItemTags.create(ResourceLocation.parse("c:berries_extra"))"""), after)
+            assertFalse(after.contains("foods/berry_extra"), after)
         } finally {
             dir.toFile().deleteRecursively()
         }
