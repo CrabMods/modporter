@@ -84,6 +84,9 @@ internal class NeoToFabric2612SdkContext(val sdkPair: SdkPair? = null) {
         var needsClientBootstrap: Boolean = false
         var needsServerBootstrap: Boolean = false
         var needsEnumArgumentBridge: Boolean = false
+        var needsConfigBridge: Boolean = false
+        var needsNightConfigCore: Boolean = false
+        var needsNightConfigToml: Boolean = false
         var convertedAccessWidenerFileName: String? = null
         val autoWidenedAwEntries: MutableSet<String> = linkedSetOf()
         val removedDatagenFiles: MutableSet<Path> = linkedSetOf()
@@ -108,6 +111,9 @@ internal class NeoToFabric2612SdkContext(val sdkPair: SdkPair? = null) {
             needsClientBootstrap = false
             needsServerBootstrap = false
             needsEnumArgumentBridge = false
+            needsConfigBridge = false
+            needsNightConfigCore = false
+            needsNightConfigToml = false
             convertedAccessWidenerFileName = null
             autoWidenedAwEntries.clear()
             removedDatagenFiles.clear()

@@ -85,6 +85,8 @@ internal class NeoToFabric2612ApiPass(
         NeoToFabric2612RuleIds.API_NETWORKING,
         NeoToFabric2612RuleIds.API_PARTICLES,
         NeoToFabric2612RuleIds.API_BLOCK_COLORS,
+        NeoToFabric2612RuleIds.API_CONFIG,
+        NeoToFabric2612RuleIds.API_TAGS,
         NeoToFabric2612RuleIds.BUILD_DATAGEN_CLEANUP,
     )
 
@@ -334,6 +336,9 @@ internal class NeoToFabric2612ApiPass(
                             state.needsClientEventsBridge = true
                             state.needsClientBootstrap = true
                         }
+                        if (evSpec.neoFqn.startsWith("net.neoforged.fml.event.config.ModConfigEvent")) {
+                            state.needsConfigBridge = true
+                        }
                         if (evSpec.isClientOnly) {
                             state.needsClientEventsBridge = true
                             state.needsClientBootstrap = true
@@ -378,6 +383,24 @@ internal class NeoToFabric2612ApiPass(
                         )
                     }
                 }
+            }
+
+            // Detect NeoForge-transitive NightConfig (core / toml) direct usage so BuildPass declares & JiJ-bundles it on Fabric Loom
+            for (imp in cu.imports) {
+                val impName = imp.nameAsString
+                if (impName == "com.electronwill.nightconfig.toml" || impName.startsWith("com.electronwill.nightconfig.toml.")) {
+                    state.needsNightConfigCore = true
+                    state.needsNightConfigToml = true
+                } else if (impName == "com.electronwill.nightconfig.core" || impName.startsWith("com.electronwill.nightconfig.core.")) {
+                    state.needsNightConfigCore = true
+                }
+            }
+            val rawCuText = cu.toString()
+            if (rawCuText.contains("com.electronwill.nightconfig.toml.")) {
+                state.needsNightConfigCore = true
+                state.needsNightConfigToml = true
+            } else if (rawCuText.contains("com.electronwill.nightconfig.core.")) {
+                state.needsNightConfigCore = true
             }
 
             // 1c. BinaryExpr: FMLLoader.getCurrent().getLoadingModList().getModFileById(x) != null / == null
@@ -537,13 +560,45 @@ internal class NeoToFabric2612ApiPass(
                     }
                 }
 
-                // Refuse ModContainer.registerConfig / registerExtensionPoint
+                // ModContainer.registerConfig (lossless for ModConfig.Type + ModConfigSpec) vs registerExtensionPoint (always refused)
                 if ((call.nameAsString == "registerConfig" || call.nameAsString == "registerExtensionPoint") && scope != null) {
                     val scopeType = resolver.resolveExprType(scope)?.replace('$', '.')
                     if (scopeType == "net.neoforged.fml.ModContainer") {
+                        if (call.nameAsString == "registerConfig" && call.arguments.size in 2..3) {
+                            val typeArg = call.getArgument(0)
+                            val specArg = call.getArgument(1)
+                            val typeArgFqn = resolver.resolveExprType(typeArg)?.replace('$', '.')
+                            val specArgFqn = resolveModConfigSpecExprFqn(specArg, resolver)
+                            val fileNameOk = if (call.arguments.size == 3) {
+                                val fnArg = call.getArgument(2)
+                                fnArg is StringLiteralExpr || resolver.resolveExprType(fnArg)?.replace('$', '.') == "java.lang.String"
+                            } else true
+                            val validType = typeArgFqn == "net.neoforged.fml.config.ModConfig.Type" ||
+                                typeArgFqn == "$bridgePkg.ModporterFabricConfig.ModConfig.Type"
+                            val validSpec = specArgFqn == "net.neoforged.neoforge.common.ModConfigSpec" ||
+                                specArgFqn == "$bridgePkg.ModporterFabricConfig.ModConfigSpec"
+                            if (validType && validSpec && fileNameOk) {
+                                state.needsConfigBridge = true
+                                state.needsBusBridge = true
+                                state.needsEventsBridge = true
+                                recordEdit(
+                                    NeoToFabric2612RuleIds.API_CONFIG,
+                                    line,
+                                    "Bind ModContainer.registerConfig to Fabric TOML config bridge",
+                                    call.toString(),
+                                    call.toString(),
+                                )
+                                continue
+                            }
+                            exec.match(NeoToFabric2612RuleIds.API_CONFIG, file, line).refuse(
+                                RefusalCategory.UNSUPPORTED_LOADER_API,
+                                "ModContainer.registerConfig requires statically proven ModConfig.Type and ModConfigSpec arguments (resolved type='${typeArgFqn ?: "unknown"}', spec='${specArgFqn ?: "unknown"}').",
+                            )
+                            continue
+                        }
                         exec.match(NeoToFabric2612RuleIds.LOADER_FML_LOADER, file, line).refuse(
                             RefusalCategory.UNSUPPORTED_LOADER_API,
-                            "ModContainer.${call.nameAsString} uses NeoForge config/extension-point APIs with no lossless Fabric 26.1.2 equivalent.",
+                            "ModContainer.${call.nameAsString} uses NeoForge extension-point/config APIs with no lossless Fabric 26.1.2 equivalent.",
                         )
                         continue
                     }
@@ -656,6 +711,9 @@ internal class NeoToFabric2612ApiPass(
                         val detectedEventFqn = detectListenerEventFqn(call, resolver, cu, allTypes)
                         val evSpec = detectedEventFqn?.let { SUPPORTED_EVENTS[it] }
                         if (evSpec != null && evSpec.isClientOnly) {
+                            stripRedundantSubscribeEventOnAddListenerTarget(
+                                call, evSpec, resolver, cu, allTypes, parsed, crossFileModified, removableNeoImports, ::recordEdit,
+                            )
                             val before = call.toString()
                             val wrapperClassExpr = "$bridgePkg.ModporterFabricClientEvents.${evSpec.wrapperSimpleName}.class"
                             val argsStr = if (call.arguments.size == 1) {
@@ -679,11 +737,17 @@ internal class NeoToFabric2612ApiPass(
                             recordEdit(evSpec.ruleId, line, "Route client event ${evSpec.neoFqn.substringAfterLast('.')} to Fabric client bridge", before, after)
                             continue
                         } else if (evSpec != null) {
+                            stripRedundantSubscribeEventOnAddListenerTarget(
+                                call, evSpec, resolver, cu, allTypes, parsed, crossFileModified, removableNeoImports, ::recordEdit,
+                            )
                             if (isGameBus) state.needsEventsBridge = true else state.needsBusBridge = true
                             if (evSpec.neoFqn == "net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent") {
                                 state.needsNetworkingBridge = true
                                 state.needsClientEventsBridge = true
                                 state.needsClientBootstrap = true
+                            }
+                            if (evSpec.neoFqn.startsWith("net.neoforged.fml.event.config.ModConfigEvent")) {
+                                state.needsConfigBridge = true
                             }
                             if (call.arguments.size == 1) {
                                 val before = call.toString()
@@ -802,6 +866,46 @@ internal class NeoToFabric2612ApiPass(
                     state.needsEventsBridge = true
                     removableNeoImports.add("net.neoforged.neoforge.common.NeoForge")
                     recordEdit(NeoToFabric2612RuleIds.API_SERVER_LIFECYCLE, line, "NeoForge.EVENT_BUS -> Fabric event bridge", before, rep)
+                } else if (owner == "net.neoforged.fml.config.ModConfig.Type") {
+                    if (fa.nameAsString in setOf("COMMON", "CLIENT", "SERVER", "STARTUP")) {
+                        val before = fa.toString()
+                        val rep = "$bridgePkg.ModporterFabricConfig.ModConfig.Type.${fa.nameAsString}"
+                        fa.replace(parseExpr(rep))
+                        state.needsConfigBridge = true
+                        state.needsBusBridge = true
+                        state.needsEventsBridge = true
+                        removableNeoImports.add("net.neoforged.fml.config.ModConfig")
+                        removableNeoImports.add("net.neoforged.fml.config.ModConfig.Type")
+                        recordEdit(NeoToFabric2612RuleIds.API_CONFIG, line, "ModConfig.Type.${fa.nameAsString} -> Fabric config bridge", before, rep)
+                    } else {
+                        exec.match(NeoToFabric2612RuleIds.API_CONFIG, file, line).refuse(
+                            RefusalCategory.UNSUPPORTED_LOADER_API,
+                            "Unsupported ModConfig.Type constant '${fa.nameAsString}'.",
+                        )
+                    }
+                } else if (owner in NEOFORGE_TO_FABRIC_TAG_CLASS) {
+                    val fabricTagFqn = NEOFORGE_TO_FABRIC_TAG_CLASS.getValue(owner)
+                    val fieldName = fa.nameAsString
+                    val existsInTarget = if (sdk.hasTargetSdk()) {
+                        sdk.targetClassMembers(fabricTagFqn)?.publicFields?.any { it.first == fieldName } == true
+                    } else {
+                        VERIFIED_FABRIC_CONVENTION_TAGS[fabricTagFqn]?.contains(fieldName) == true
+                    }
+                    if (existsInTarget) {
+                        val fabricSimple = fabricTagFqn.substringAfterLast('.')
+                        val before = fa.toString()
+                        val rep = "$fabricSimple.$fieldName"
+                        fa.replace(parseExpr(rep))
+                        neededImports.add(fabricTagFqn)
+                        removableNeoImports.add("net.neoforged.neoforge.common.Tags")
+                        removableNeoImports.add(owner)
+                        recordEdit(NeoToFabric2612RuleIds.API_TAGS, line, "$before -> $rep", before, rep)
+                    } else {
+                        exec.match(NeoToFabric2612RuleIds.API_TAGS, file, line).refuse(
+                            RefusalCategory.MISSING_TARGET_SDK,
+                            "NeoForge tag '$owner.$fieldName' does not exist in Fabric 26.1.2 '$fabricTagFqn'.",
+                        )
+                    }
                 } else if (owner == "net.neoforged.neoforge.client.gui.VanillaGuiLayers") {
                     val mapped = VANILLA_GUI_LAYERS_MAP[fa.nameAsString]
                     if (mapped != null) {
@@ -1030,6 +1134,43 @@ internal class NeoToFabric2612ApiPass(
                         removableNeoImports.add(fqn)
                         replaceTypeWith("$bridgePkg.ModporterFabricEnumArgument", NeoToFabric2612RuleIds.API_COMMANDS, "EnumArgument -> Fabric ArgumentTypeRegistry bridge")
                     }
+                    "net.neoforged.neoforge.common.ModConfigSpec" -> {
+                        state.needsConfigBridge = true
+                        state.needsBusBridge = true
+                        state.needsEventsBridge = true
+                        removableNeoImports.add(fqn)
+                        replaceTypeWith("$bridgePkg.ModporterFabricConfig.ModConfigSpec", NeoToFabric2612RuleIds.API_CONFIG, "ModConfigSpec -> Fabric TOML config bridge")
+                    }
+                    "net.neoforged.neoforge.common.ModConfigSpec.Builder",
+                    "net.neoforged.neoforge.common.ModConfigSpec.BooleanValue",
+                    "net.neoforged.neoforge.common.ModConfigSpec.IntValue",
+                    "net.neoforged.neoforge.common.ModConfigSpec.LongValue",
+                    "net.neoforged.neoforge.common.ModConfigSpec.DoubleValue",
+                    "net.neoforged.neoforge.common.ModConfigSpec.EnumValue",
+                    "net.neoforged.neoforge.common.ModConfigSpec.ConfigValue" -> {
+                        val inner = fqn.substringAfterLast('.')
+                        state.needsConfigBridge = true
+                        state.needsBusBridge = true
+                        state.needsEventsBridge = true
+                        removableNeoImports.add("net.neoforged.neoforge.common.ModConfigSpec")
+                        removableNeoImports.add(fqn)
+                        replaceTypeWith("$bridgePkg.ModporterFabricConfig.ModConfigSpec.$inner", NeoToFabric2612RuleIds.API_CONFIG, "ModConfigSpec.$inner -> Fabric TOML config bridge")
+                    }
+                    "net.neoforged.fml.config.ModConfig" -> {
+                        state.needsConfigBridge = true
+                        state.needsBusBridge = true
+                        state.needsEventsBridge = true
+                        removableNeoImports.add(fqn)
+                        replaceTypeWith("$bridgePkg.ModporterFabricConfig.ModConfig", NeoToFabric2612RuleIds.API_CONFIG, "ModConfig -> Fabric TOML config bridge")
+                    }
+                    "net.neoforged.fml.config.ModConfig.Type" -> {
+                        state.needsConfigBridge = true
+                        state.needsBusBridge = true
+                        state.needsEventsBridge = true
+                        removableNeoImports.add("net.neoforged.fml.config.ModConfig")
+                        removableNeoImports.add(fqn)
+                        replaceTypeWith("$bridgePkg.ModporterFabricConfig.ModConfig.Type", NeoToFabric2612RuleIds.API_CONFIG, "ModConfig.Type -> Fabric TOML config bridge")
+                    }
                     else -> {
                         val evSpec = SUPPORTED_EVENTS[fqn]
                         if (evSpec != null) {
@@ -1037,6 +1178,9 @@ internal class NeoToFabric2612ApiPass(
                                 state.needsNetworkingBridge = true
                                 state.needsClientEventsBridge = true
                                 state.needsClientBootstrap = true
+                            }
+                            if (evSpec.neoFqn.startsWith("net.neoforged.fml.event.config.ModConfigEvent")) {
+                                state.needsConfigBridge = true
                             }
                             val bridgeClass = if (evSpec.isClientOnly) {
                                 state.needsClientEventsBridge = true
@@ -1754,6 +1898,82 @@ internal class NeoToFabric2612ApiPass(
         return tryWrapper(rawTypeText)
     }
 
+    private fun resolveModConfigSpecExprFqn(expr: Expression, resolver: NeoToFabric2612AstResolver): String? {
+        resolver.resolveExprType(expr)?.replace('$', '.')?.let { return it }
+        if (expr is MethodCallExpr && expr.nameAsString == "build" && expr.arguments.isEmpty()) {
+            val s = expr.scope.orElse(null)
+            val sType = s?.let { resolver.resolveExprType(it)?.replace('$', '.') }
+            if (sType == "net.neoforged.neoforge.common.ModConfigSpec.Builder" ||
+                (sType != null && sType.endsWith(".ModporterFabricConfig.ModConfigSpec.Builder"))
+            ) {
+                return "net.neoforged.neoforge.common.ModConfigSpec"
+            }
+        }
+        return null
+    }
+
+    private fun stripRedundantSubscribeEventOnAddListenerTarget(
+        call: MethodCallExpr,
+        evSpec: EventBridgeSpec,
+        resolver: NeoToFabric2612AstResolver,
+        cu: CompilationUnit,
+        allTypes: Map<String, com.github.javaparser.ast.body.TypeDeclaration<*>>,
+        parsed: Map<Path, CompilationUnit>,
+        crossFileModified: MutableSet<Path>,
+        removableNeoImports: MutableSet<String>,
+        recordEdit: (String, Int, String, String, String) -> Unit,
+    ) {
+        val mref = call.arguments.filterIsInstance<MethodReferenceExpr>().firstOrNull() ?: return
+        val methodName = mref.identifier
+        val ownerFqn = resolver.resolveStaticTypeExpr(mref.scope)?.replace('$', '.')
+            ?: resolver.resolveExprType(mref.scope)?.replace('$', '.')
+        val localMatch = cu.findAll(MethodDeclaration::class.java).firstOrNull { m ->
+            m.nameAsString == methodName && m.parameters.size == 1 &&
+                (ownerFqn == null || m.findAncestor(ClassOrInterfaceDeclaration::class.java)
+                    .map { resolver.typeDeclFqn(it) == ownerFqn }.orElse(true))
+        }
+        if (localMatch != null) {
+            val pType = localMatch.parameters[0].type
+            val pFqn = mapBridgeWrapperToNeoEvent(resolver.resolveTypeFqn(pType)?.replace('$', '.'), pType.asString())
+            if (pFqn == evSpec.neoFqn) {
+                val subAnns = localMatch.annotations.filter {
+                    resolveAnnotationFqn(it, resolver) == "net.neoforged.bus.api.SubscribeEvent"
+                }
+                if (subAnns.isNotEmpty()) {
+                    val mLine = localMatch.begin.map { it.line }.orElse(1)
+                    for (a in subAnns) a.remove()
+                    removableNeoImports.add("net.neoforged.bus.api.SubscribeEvent")
+                    recordEdit(
+                        evSpec.ruleId,
+                        mLine,
+                        "Strip redundant @SubscribeEvent on method '$methodName' explicitly registered via addListener",
+                        "@SubscribeEvent $methodName",
+                        methodName,
+                    )
+                }
+            }
+            return
+        }
+        if (ownerFqn != null) {
+            val otherTd = allTypes[ownerFqn] ?: return
+            val otherCu = otherTd.findCompilationUnit().orElse(null) ?: return
+            val otherFile = parsed.entries.firstOrNull { it.value === otherCu }?.key ?: return
+            val otherResolver = NeoToFabric2612AstResolver(otherCu, allTypes, false, KNOWN_NEOFORGE_TYPES)
+            val otherM = otherTd.methods.firstOrNull { it.nameAsString == methodName && it.parameters.size == 1 } ?: return
+            val pType = otherM.parameters[0].type
+            val pFqn = mapBridgeWrapperToNeoEvent(otherResolver.resolveTypeFqn(pType)?.replace('$', '.'), pType.asString())
+            if (pFqn == evSpec.neoFqn) {
+                val subAnns = otherM.annotations.filter {
+                    resolveAnnotationFqn(it, otherResolver) == "net.neoforged.bus.api.SubscribeEvent"
+                }
+                if (subAnns.isNotEmpty()) {
+                    for (a in subAnns) a.remove()
+                    crossFileModified.add(otherFile)
+                }
+            }
+        }
+    }
+
     private fun detectListenerEventFqn(
         call: MethodCallExpr,
         resolver: NeoToFabric2612AstResolver,
@@ -1896,6 +2116,9 @@ internal class NeoToFabric2612ApiPass(
         internal val SUPPORTED_EVENTS: Map<String, EventBridgeSpec> = listOf(
             // Mod-bus common events
             EventBridgeSpec("net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent", "FMLCommonSetupEvent", true, false, NeoToFabric2612RuleIds.API_MOD_LIFECYCLE),
+            EventBridgeSpec("net.neoforged.fml.event.config.ModConfigEvent", "ModConfigEvent", true, false, NeoToFabric2612RuleIds.API_CONFIG),
+            EventBridgeSpec("net.neoforged.fml.event.config.ModConfigEvent.Loading", "ModConfigLoadingEvent", true, false, NeoToFabric2612RuleIds.API_CONFIG),
+            EventBridgeSpec("net.neoforged.fml.event.config.ModConfigEvent.Reloading", "ModConfigReloadingEvent", true, false, NeoToFabric2612RuleIds.API_CONFIG),
             EventBridgeSpec("net.neoforged.neoforge.registries.RegisterEvent", "RegisterEvent", true, false, NeoToFabric2612RuleIds.API_REGISTER_EVENT),
             EventBridgeSpec("net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent", "BuildCreativeModeTabContentsEvent", true, false, NeoToFabric2612RuleIds.API_CREATIVE_TABS),
             EventBridgeSpec("net.neoforged.neoforge.event.entity.EntityAttributeCreationEvent", "EntityAttributeCreationEvent", true, false, NeoToFabric2612RuleIds.API_ENTITIES),
@@ -1928,6 +2151,8 @@ internal class NeoToFabric2612ApiPass(
             EventBridgeSpec("net.neoforged.neoforge.event.level.LevelEvent.Unload", "LevelUnloadEvent", false, false, NeoToFabric2612RuleIds.API_WORLD_ENTITY_EVENTS),
             EventBridgeSpec("net.neoforged.neoforge.event.RegisterCommandsEvent", "RegisterCommandsEvent", false, false, NeoToFabric2612RuleIds.API_COMMANDS),
             EventBridgeSpec("net.neoforged.neoforge.event.AddServerReloadListenersEvent", "AddServerReloadListenersEvent", false, false, NeoToFabric2612RuleIds.API_RESOURCE_RELOAD),
+            EventBridgeSpec("net.neoforged.neoforge.event.TagsUpdatedEvent", "TagsUpdatedEvent", false, false, NeoToFabric2612RuleIds.API_TAGS),
+            EventBridgeSpec("net.neoforged.neoforge.event.TagsUpdatedEvent.ServerDataLoad", "TagsUpdatedServerDataLoadEvent", false, false, NeoToFabric2612RuleIds.API_TAGS),
             EventBridgeSpec("net.neoforged.neoforge.event.LootTableLoadEvent", "LootTableLoadEvent", false, false, NeoToFabric2612RuleIds.API_LOOT_TABLES),
             EventBridgeSpec("net.neoforged.neoforge.event.entity.player.PlayerInteractEvent.LeftClickBlock", "LeftClickBlockEvent", false, false, NeoToFabric2612RuleIds.API_INTERACT_EVENTS),
             EventBridgeSpec("net.neoforged.neoforge.event.entity.player.PlayerInteractEvent.RightClickBlock", "RightClickBlockEvent", false, false, NeoToFabric2612RuleIds.API_INTERACT_EVENTS),
@@ -1952,6 +2177,56 @@ internal class NeoToFabric2612ApiPass(
 
         private val SUPPORTED_EVENTS_BY_WRAPPER: Map<String, EventBridgeSpec> =
             SUPPORTED_EVENTS.values.associateBy { it.wrapperSimpleName }
+
+        private val NEOFORGE_TO_FABRIC_TAG_CLASS: Map<String, String> = mapOf(
+            "net.neoforged.neoforge.common.Tags.Blocks" to "net.fabricmc.fabric.api.tag.convention.v2.ConventionalBlockTags",
+            "net.neoforged.neoforge.common.Tags.Items" to "net.fabricmc.fabric.api.tag.convention.v2.ConventionalItemTags",
+            "net.neoforged.neoforge.common.Tags.Biomes" to "net.fabricmc.fabric.api.tag.convention.v2.ConventionalBiomeTags",
+            "net.neoforged.neoforge.common.Tags.EntityTypes" to "net.fabricmc.fabric.api.tag.convention.v2.ConventionalEntityTypeTags",
+            "net.neoforged.neoforge.common.Tags.Fluids" to "net.fabricmc.fabric.api.tag.convention.v2.ConventionalFluidTags",
+            "net.neoforged.neoforge.common.Tags.Enchantments" to "net.fabricmc.fabric.api.tag.convention.v2.ConventionalEnchantmentTags",
+            "net.neoforged.neoforge.common.Tags.Structures" to "net.fabricmc.fabric.api.tag.convention.v2.ConventionalStructureTags",
+        )
+
+        private val VERIFIED_FABRIC_CONVENTION_TAGS: Map<String, Set<String>> = mapOf(
+            "net.fabricmc.fabric.api.tag.convention.v2.ConventionalBlockTags" to setOf(
+                "STONES", "COBBLESTONES", "DEEPSLATE_COBBLESTONES", "INFESTED_COBBLESTONES",
+                "MOSSY_COBBLESTONES", "NORMAL_COBBLESTONES", "NETHERRACKS", "END_STONES",
+                "GRAVELS", "OBSIDIANS", "NORMAL_OBSIDIANS", "CRYING_OBSIDIANS", "FROGLIGHTS",
+                "ORES", "COAL_ORES", "COPPER_ORES", "DIAMOND_ORES", "EMERALD_ORES", "GOLD_ORES",
+                "IRON_ORES", "LAPIS_ORES", "NETHERITE_SCRAP_ORES", "QUARTZ_ORES", "REDSTONE_ORES",
+                "BARRELS", "WOODEN_BARRELS", "BOOKSHELVES", "CHESTS", "WOODEN_CHESTS",
+                "TRAPPED_CHESTS", "ENDER_CHESTS", "GLASS_BLOCKS", "GLASS_BLOCKS_COLORLESS",
+                "GLASS_BLOCKS_CHEAP", "GLASS_BLOCKS_TINTED", "GLASS_PANES", "GLASS_PANES_COLORLESS",
+                "GLAZED_TERRACOTTAS", "CONCRETES", "BUDDING_BLOCKS", "BUDS", "CLUSTERS",
+                "VILLAGER_JOB_SITES", "STORAGE_BLOCKS", "SANDS", "SANDSTONE_BLOCKS",
+            ),
+            "net.fabricmc.fabric.api.tag.convention.v2.ConventionalItemTags" to setOf(
+                "ORES", "STORAGE_BLOCKS", "INGOTS", "NUGGETS", "GEMS", "DUSTS", "RAW_MATERIALS",
+                "TOOLS", "MELEE_WEAPON_TOOLS", "RANGED_WEAPON_TOOLS", "MINING_TOOL_TOOLS",
+                "SHEAR_TOOLS", "SHIELD_TOOLS", "BOW_TOOLS", "CROSSBOW_TOOLS", "FOODS", "DRINKS",
+                "SEEDS", "CROPS", "DYES", "CHESTS", "GLASS_BLOCKS", "GLASS_PANES", "STONES",
+            ),
+            "net.fabricmc.fabric.api.tag.convention.v2.ConventionalBiomeTags" to setOf(
+                "IS_OVERWORLD", "IS_NETHER", "IS_END", "IS_HOT", "IS_COLD", "IS_TEMPERATE",
+                "IS_WET", "IS_DRY", "IS_FOREST", "IS_PLAINS", "IS_DESERT", "IS_SWAMP",
+                "IS_OCEAN", "IS_RIVER", "IS_BEACH", "IS_MOUNTAIN", "IS_CAVE", "IS_TAIGA",
+                "IS_JUNGLE", "IS_SAVANNA", "IS_BADLANDS", "IS_SNOWY", "IS_ICY",
+            ),
+            "net.fabricmc.fabric.api.tag.convention.v2.ConventionalEntityTypeTags" to setOf(
+                "BOSSES", "MINECARTS", "BOATS", "CAPTURING_NOT_SUPPORTED", "TELEPORTING_NOT_SUPPORTED",
+            ),
+            "net.fabricmc.fabric.api.tag.convention.v2.ConventionalFluidTags" to setOf(
+                "WATER", "LAVA", "MILK", "GASEOUS", "HONEY", "EXPERIENCE", "POTION",
+            ),
+            "net.fabricmc.fabric.api.tag.convention.v2.ConventionalEnchantmentTags" to setOf(
+                "INCREASE_BLOCK_DROPS", "INCREASE_ENTITY_DROPS", "WEAPON_DAMAGE_ENHANCEMENTS",
+                "ENTITY_SPEED_ENHANCEMENTS", "ENTITY_DEFENSE_ENHANCEMENTS", "ENTITY_AUXILIARY_MOVEMENT_ENHANCEMENTS",
+            ),
+            "net.fabricmc.fabric.api.tag.convention.v2.ConventionalStructureTags" to setOf(
+                "HIDDEN_FROM_DISPLAYERS", "HIDDEN_FROM_LOCATOR_SELECTION",
+            ),
+        )
 
         private val VANILLA_GUI_LAYERS_MAP: Map<String, String> = mapOf(
             "CAMERA_OVERLAYS" to "MISC_OVERLAYS",
@@ -2018,6 +2293,26 @@ internal class NeoToFabric2612ApiPass(
             add("net.neoforged.neoforge.common.util.FakePlayer")
             add("net.neoforged.neoforge.common.util.FakePlayerFactory")
             add("net.neoforged.neoforge.server.command.EnumArgument")
+            add("net.neoforged.neoforge.common.ModConfigSpec")
+            add("net.neoforged.neoforge.common.ModConfigSpec.Builder")
+            add("net.neoforged.neoforge.common.ModConfigSpec.BooleanValue")
+            add("net.neoforged.neoforge.common.ModConfigSpec.IntValue")
+            add("net.neoforged.neoforge.common.ModConfigSpec.LongValue")
+            add("net.neoforged.neoforge.common.ModConfigSpec.DoubleValue")
+            add("net.neoforged.neoforge.common.ModConfigSpec.EnumValue")
+            add("net.neoforged.neoforge.common.ModConfigSpec.ConfigValue")
+            add("net.neoforged.fml.config.ModConfig")
+            add("net.neoforged.fml.config.ModConfig.Type")
+            add("net.neoforged.fml.event.config.ModConfigEvent")
+            add("net.neoforged.neoforge.common.Tags")
+            add("net.neoforged.neoforge.common.Tags.Blocks")
+            add("net.neoforged.neoforge.common.Tags.Items")
+            add("net.neoforged.neoforge.common.Tags.Biomes")
+            add("net.neoforged.neoforge.common.Tags.EntityTypes")
+            add("net.neoforged.neoforge.common.Tags.Fluids")
+            add("net.neoforged.neoforge.common.Tags.Enchantments")
+            add("net.neoforged.neoforge.common.Tags.Structures")
+            add("net.neoforged.neoforge.event.TagsUpdatedEvent")
             add("net.neoforged.neoforge.event.entity.living.LivingDamageEvent")
             add("net.neoforged.neoforge.client.event.ScreenEvent")
             add("net.neoforged.neoforge.client.event.ScreenEvent.Init")

@@ -122,8 +122,9 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
         val needServerBootstrap = state.needsServerBootstrap || serverMods.isNotEmpty() || serverSubs.isNotEmpty()
 
         val needNetworking = state.needsNetworkingBridge
-        val needBus = state.needsBusBridge || state.needsRegistryBridge || needNetworking || mainSubs.any { it.isModBusEvent }
-        val needEvents = state.needsEventsBridge || needBus || needNetworking || mainSubs.any { !it.isModBusEvent } || serverSubs.isNotEmpty()
+        val needConfig = state.needsConfigBridge
+        val needBus = state.needsBusBridge || state.needsRegistryBridge || needNetworking || needConfig || mainSubs.any { it.isModBusEvent }
+        val needEvents = state.needsEventsBridge || needBus || needNetworking || needConfig || mainSubs.any { !it.isModBusEvent } || serverSubs.isNotEmpty()
         val needClientEvents = state.needsClientEventsBridge || needNetworking || clientSubs.isNotEmpty()
 
         if (needNetworking) {
@@ -134,12 +135,20 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
                 generateNetworkingBridge(bridgePkg),
             )
         }
+        if (needConfig) {
+            emitFile(
+                NeoToFabric2612RuleIds.ENTRYPOINT_RUNTIME_BRIDGE,
+                "$bridgeDirRel/ModporterFabricConfig.java",
+                "Generate server-safe Fabric 26.1.2 TOML ModConfigSpec persistence bridge",
+                generateConfigBridge(bridgePkg),
+            )
+        }
         if (needEvents) {
             emitFile(
                 NeoToFabric2612RuleIds.ENTRYPOINT_RUNTIME_BRIDGE,
                 "$bridgeDirRel/ModporterFabricEvents.java",
                 "Generate server-safe Fabric 26.1.2 common event bridge",
-                generateCommonEventsBridge(bridgePkg, needNetworking),
+                generateCommonEventsBridge(bridgePkg, needNetworking, needConfig),
             )
         }
         if (needBus) {
@@ -147,13 +156,13 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
                 NeoToFabric2612RuleIds.ENTRYPOINT_RUNTIME_BRIDGE,
                 "$bridgeDirRel/ModporterFabricBus.java",
                 "Generate Fabric 26.1.2 mod-lifecycle bus bridge",
-                generateBusBridge(bridgePkg, needNetworking),
+                generateBusBridge(bridgePkg, needNetworking, needConfig),
             )
             emitFile(
                 NeoToFabric2612RuleIds.ENTRYPOINT_RUNTIME_BRIDGE,
                 "$bridgeDirRel/ModporterFabricModContainer.java",
                 "Generate Fabric 26.1.2 ModContainer bridge",
-                generateModContainerBridge(bridgePkg),
+                generateModContainerBridge(bridgePkg, needConfig),
             )
         }
         if (state.needsRegistryBridge) {
@@ -260,7 +269,7 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
         }
         if (needBus) {
             sb.appendLine("        ModporterFabricBus modBus = new ModporterFabricBus();")
-            sb.appendLine("        ModporterFabricModContainer modContainer = new ModporterFabricModContainer(MOD_ID);")
+            sb.appendLine("        ModporterFabricModContainer modContainer = new ModporterFabricModContainer(MOD_ID, modBus);")
         }
         for (m in mods) {
             sb.appendLine("        ${instantiateModStmt(m)}")
@@ -309,7 +318,7 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
         sb.appendLine("    public void onInitializeClient() {")
         if (needBus && needsBusOrContainer(mods)) {
             sb.appendLine("        ModporterFabricBus modBus = new ModporterFabricBus();")
-            sb.appendLine("        ModporterFabricModContainer modContainer = new ModporterFabricModContainer(\"$modId\");")
+            sb.appendLine("        ModporterFabricModContainer modContainer = new ModporterFabricModContainer(\"$modId\", modBus);")
         }
         for (m in mods) {
             sb.appendLine("        ${instantiateModStmt(m)}")
@@ -361,7 +370,7 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
         sb.appendLine("    public void onInitializeServer() {")
         if (needBus && needsBusOrContainer(mods)) {
             sb.appendLine("        ModporterFabricBus modBus = new ModporterFabricBus();")
-            sb.appendLine("        ModporterFabricModContainer modContainer = new ModporterFabricModContainer(\"$modId\");")
+            sb.appendLine("        ModporterFabricModContainer modContainer = new ModporterFabricModContainer(\"$modId\", modBus);")
         }
         for (m in mods) {
             sb.appendLine("        ${instantiateModStmt(m)}")
@@ -379,16 +388,38 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
         return sb.toString()
     }
 
-    private fun generateModContainerBridge(bridgePkg: String): String = """package $bridgePkg;
+    private fun generateModContainerBridge(bridgePkg: String, needConfig: Boolean): String {
+        val configMethods = if (needConfig) {
+            """
+
+    public void registerConfig(ModporterFabricConfig.ModConfig.Type type, ModporterFabricConfig.ModConfigSpec spec) {
+        registerConfig(type, spec, this.modId + "-" + type.extension() + ".toml");
+    }
+
+    public void registerConfig(ModporterFabricConfig.ModConfig.Type type, ModporterFabricConfig.ModConfigSpec spec, String fileName) {
+        ModporterFabricConfig.ModConfig cfg = ModporterFabricConfig.registerAndLoad(this.modId, type, spec, fileName, this.modBus);
+        if (cfg != null && this.modBus != null) {
+            this.modBus.queueConfigLoaded(cfg);
+        }
+    }
+"""
+        } else ""
+        return """package $bridgePkg;
 
 import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.api.ModContainer;
 
 public final class ModporterFabricModContainer {
     private final String modId;
+    private final ModporterFabricBus modBus;
 
     public ModporterFabricModContainer(String modId) {
+        this(modId, null);
+    }
+
+    public ModporterFabricModContainer(String modId, ModporterFabricBus modBus) {
         this.modId = modId;
+        this.modBus = modBus;
     }
 
     public String getModId() {
@@ -401,11 +432,11 @@ public final class ModporterFabricModContainer {
 
     public ModContainer getFabricContainer() {
         return FabricLoader.getInstance().getModContainer(this.modId).orElse(null);
-    }
-}
+    }$configMethods}
 """
+    }
 
-    private fun generateBusBridge(bridgePkg: String, needNetworking: Boolean): String {
+    private fun generateBusBridge(bridgePkg: String, needNetworking: Boolean, needConfig: Boolean): String {
         val netField = if (needNetworking) {
             "    private final List<Consumer<ModporterFabricEvents.RegisterPayloadHandlersEvent>> payloadListeners = new ArrayList<>();\n"
         } else ""
@@ -422,6 +453,63 @@ public final class ModporterFabricModContainer {
                 listener.accept(ev);
             }
         }
+"""
+        } else ""
+        val cfgFields = if (needConfig) {
+            """    private final List<ModporterFabricConfig.ModConfig> pendingLoadedConfigs = new ArrayList<>();
+    private final List<Consumer<ModporterFabricEvents.ModConfigEvent>> configAnyListeners = new ArrayList<>();
+    private final List<Consumer<ModporterFabricEvents.ModConfigLoadingEvent>> configLoadingListeners = new ArrayList<>();
+    private final List<Consumer<ModporterFabricEvents.ModConfigReloadingEvent>> configReloadingListeners = new ArrayList<>();
+"""
+        } else ""
+        val cfgBranches = if (needConfig) {
+            """        } else if (cls == ModporterFabricEvents.ModConfigEvent.class) {
+            configAnyListeners.add((Consumer<ModporterFabricEvents.ModConfigEvent>) listener);
+        } else if (cls == ModporterFabricEvents.ModConfigLoadingEvent.class) {
+            configLoadingListeners.add((Consumer<ModporterFabricEvents.ModConfigLoadingEvent>) listener);
+        } else if (cls == ModporterFabricEvents.ModConfigReloadingEvent.class) {
+            configReloadingListeners.add((Consumer<ModporterFabricEvents.ModConfigReloadingEvent>) listener);
+"""
+        } else ""
+        val cfgMethods = if (needConfig) {
+            """
+    public void queueConfigLoaded(ModporterFabricConfig.ModConfig config) {
+        if (dispatched) {
+            fireConfigLoading(config);
+        } else {
+            pendingLoadedConfigs.add(config);
+        }
+    }
+
+    public void fireConfigLoading(ModporterFabricConfig.ModConfig config) {
+        if (configLoadingListeners.isEmpty() && configAnyListeners.isEmpty()) return;
+        ModporterFabricEvents.ModConfigLoadingEvent ev = new ModporterFabricEvents.ModConfigLoadingEvent(config);
+        for (Consumer<ModporterFabricEvents.ModConfigLoadingEvent> listener : configLoadingListeners) {
+            listener.accept(ev);
+        }
+        for (Consumer<ModporterFabricEvents.ModConfigEvent> listener : configAnyListeners) {
+            listener.accept(ev);
+        }
+    }
+
+    public void fireConfigReloading(ModporterFabricConfig.ModConfig config) {
+        if (configReloadingListeners.isEmpty() && configAnyListeners.isEmpty()) return;
+        ModporterFabricEvents.ModConfigReloadingEvent ev = new ModporterFabricEvents.ModConfigReloadingEvent(config);
+        for (Consumer<ModporterFabricEvents.ModConfigReloadingEvent> listener : configReloadingListeners) {
+            listener.accept(ev);
+        }
+        for (Consumer<ModporterFabricEvents.ModConfigEvent> listener : configAnyListeners) {
+            listener.accept(ev);
+        }
+    }
+"""
+        } else ""
+        val cfgDispatch = if (needConfig) {
+            """
+        for (ModporterFabricConfig.ModConfig cfg : pendingLoadedConfigs) {
+            fireConfigLoading(cfg);
+        }
+        pendingLoadedConfigs.clear();
 """
         } else ""
         return """package $bridgePkg;
@@ -445,7 +533,7 @@ public final class ModporterFabricBus {
     private final List<Consumer<ModporterFabricEvents.RegisterSpawnPlacementsEvent>> spawnPlacementListeners = new ArrayList<>();
     private final List<Consumer<ModporterFabricEvents.BuildCreativeModeTabContentsEvent>> tabListeners = new ArrayList<>();
     private final List<Consumer<ModporterFabricEvents.FMLCommonSetupEvent>> commonSetupListeners = new ArrayList<>();
-$netField    private boolean dispatched = false;
+$netField$cfgFields    private boolean dispatched = false;
 
     private static int registryOrderPriority(ResourceKey<? extends Registry<?>> key) {
         if (key == null) return 60;
@@ -472,7 +560,7 @@ $netField    private boolean dispatched = false;
             deferredRegisters.add(new DeferredEntry(registryOrderPriority(registryKey), action));
         }
     }
-
+$cfgMethods
     @SuppressWarnings("unchecked")
     public <E> void addListener(Class<E> cls, Consumer<E> listener) {
         if (cls == ModporterFabricEvents.RegisterEvent.class) {
@@ -485,7 +573,7 @@ $netField    private boolean dispatched = false;
             tabListeners.add((Consumer<ModporterFabricEvents.BuildCreativeModeTabContentsEvent>) listener);
         } else if (cls == ModporterFabricEvents.FMLCommonSetupEvent.class) {
             commonSetupListeners.add((Consumer<ModporterFabricEvents.FMLCommonSetupEvent>) listener);
-$netBranch        } else {
+$netBranch$cfgBranches        } else {
             throw new IllegalArgumentException("Unsupported Fabric mod-bus event class: " + cls.getName());
         }
     }
@@ -536,7 +624,7 @@ $netDispatch
                 }
             });
         }
-
+$cfgDispatch
         if (!commonSetupListeners.isEmpty()) {
             ModporterFabricEvents.FMLCommonSetupEvent ev = new ModporterFabricEvents.FMLCommonSetupEvent();
             for (Consumer<ModporterFabricEvents.FMLCommonSetupEvent> listener : commonSetupListeners) {
@@ -1138,13 +1226,30 @@ public final class ModporterFabricNetworking {
 }
 """
 
-    private fun generateCommonEventsBridge(bridgePkg: String, needNetworking: Boolean): String {
+    private fun generateCommonEventsBridge(bridgePkg: String, needNetworking: Boolean, needConfig: Boolean): String {
         val payloadEventClass = if (needNetworking) {
             """
     public static final class RegisterPayloadHandlersEvent {
         public ModporterFabricNetworking.PayloadRegistrar registrar(String versionOrNamespace) {
             return new ModporterFabricNetworking.PayloadRegistrar();
         }
+    }
+"""
+        } else ""
+        val configEventClasses = if (needConfig) {
+            """
+    public static class ModConfigEvent {
+        private final ModporterFabricConfig.ModConfig config;
+        public ModConfigEvent(ModporterFabricConfig.ModConfig config) { this.config = config; }
+        public ModporterFabricConfig.ModConfig getConfig() { return config; }
+    }
+
+    public static final class ModConfigLoadingEvent extends ModConfigEvent {
+        public ModConfigLoadingEvent(ModporterFabricConfig.ModConfig config) { super(config); }
+    }
+
+    public static final class ModConfigReloadingEvent extends ModConfigEvent {
+        public ModConfigReloadingEvent(ModporterFabricConfig.ModConfig config) { super(config); }
     }
 """
         } else ""
@@ -1158,6 +1263,7 @@ import java.util.function.Supplier;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.creativetab.v1.FabricCreativeModeTabOutput;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.CommonLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLevelEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
@@ -1176,6 +1282,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.Registry;
+import net.minecraft.core.RegistryAccess;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
@@ -1252,7 +1359,31 @@ public final class ModporterFabricEvents {
         public ResourceKey<CreativeModeTab> getTabKey() { return tabKey; }
         public CreativeModeTab getTab() { return tab; }
         public void accept(ItemLike item) { output.accept(item); }
+        public void accept(ItemLike item, CreativeModeTab.TabVisibility visibility) { output.accept(new ItemStack(item), visibility); }
         public void accept(ItemStack stack) { output.accept(stack); }
+        public void accept(ItemStack stack, CreativeModeTab.TabVisibility visibility) { output.accept(stack, visibility); }
+        public void insertBefore(ItemStack existingEntry, ItemStack newEntry, CreativeModeTab.TabVisibility visibility) {
+            output.insertBefore(existingEntry, List.of(newEntry), visibility);
+        }
+        public void insertAfter(ItemStack existingEntry, ItemStack newEntry, CreativeModeTab.TabVisibility visibility) {
+            output.insertAfter(existingEntry, List.of(newEntry), visibility);
+        }
+        public void insertBefore(ItemLike existingEntry, ItemStack newEntry, CreativeModeTab.TabVisibility visibility) {
+            output.insertBefore(existingEntry, List.of(newEntry), visibility);
+        }
+        public void insertAfter(ItemLike existingEntry, ItemStack newEntry, CreativeModeTab.TabVisibility visibility) {
+            output.insertAfter(existingEntry, List.of(newEntry), visibility);
+        }
+        public void insertBefore(ItemLike existingEntry, ItemLike newEntry, CreativeModeTab.TabVisibility visibility) {
+            output.insertBefore(existingEntry, List.of(new ItemStack(newEntry)), visibility);
+        }
+        public void insertAfter(ItemLike existingEntry, ItemLike newEntry, CreativeModeTab.TabVisibility visibility) {
+            output.insertAfter(existingEntry, List.of(new ItemStack(newEntry)), visibility);
+        }
+        public void insertFirst(ItemStack newEntry) { output.prepend(newEntry); }
+        public void insertFirst(ItemStack newEntry, CreativeModeTab.TabVisibility visibility) { output.prepend(newEntry, visibility); }
+        public void insertFirst(ItemLike newEntry) { output.prepend(newEntry); }
+        public void insertFirst(ItemLike newEntry, CreativeModeTab.TabVisibility visibility) { output.prepend(newEntry, visibility); }
     }
 
     public static final class EntityAttributeCreationEvent {
@@ -1510,7 +1641,29 @@ public final class ModporterFabricEvents {
         public boolean isCanceled() { return canceled; }
         public void setCanceled(boolean canceled) { this.canceled = canceled; }
     }
-$payloadEventClass
+    public static class TagsUpdatedEvent {
+        public enum UpdateCause {
+            SERVER_DATA_LOAD,
+            CLIENT_PACKET_RECEIVED
+        }
+        private final RegistryAccess registries;
+        private final UpdateCause updateCause;
+        public TagsUpdatedEvent(RegistryAccess registries, UpdateCause updateCause) {
+            this.registries = registries;
+            this.updateCause = updateCause;
+        }
+        public HolderLookup.Provider getLookupProvider() { return registries; }
+        public RegistryAccess getRegistryAccess() { return registries; }
+        public UpdateCause getUpdateCause() { return updateCause; }
+        public boolean shouldUpdateStaticData() { return updateCause == UpdateCause.SERVER_DATA_LOAD; }
+    }
+
+    public static final class TagsUpdatedServerDataLoadEvent extends TagsUpdatedEvent {
+        public TagsUpdatedServerDataLoadEvent(RegistryAccess registries) {
+            super(registries, UpdateCause.SERVER_DATA_LOAD);
+        }
+    }
+$payloadEventClass$configEventClasses
     public static final class GameBus {
         @SuppressWarnings("unchecked")
         public <E> void addListener(Class<E> cls, Consumer<E> listener) {
@@ -1553,6 +1706,15 @@ $payloadEventClass
             } else if (cls == AddServerReloadListenersEvent.class) {
                 Consumer<AddServerReloadListenersEvent> l = (Consumer<AddServerReloadListenersEvent>) listener;
                 l.accept(new AddServerReloadListenersEvent());
+            } else if (cls == TagsUpdatedEvent.class) {
+                Consumer<TagsUpdatedEvent> l = (Consumer<TagsUpdatedEvent>) listener;
+                CommonLifecycleEvents.TAGS_LOADED.register((registries, client) ->
+                    l.accept(new TagsUpdatedEvent(registries, client ? TagsUpdatedEvent.UpdateCause.CLIENT_PACKET_RECEIVED : TagsUpdatedEvent.UpdateCause.SERVER_DATA_LOAD)));
+            } else if (cls == TagsUpdatedServerDataLoadEvent.class) {
+                Consumer<TagsUpdatedServerDataLoadEvent> l = (Consumer<TagsUpdatedServerDataLoadEvent>) listener;
+                CommonLifecycleEvents.TAGS_LOADED.register((registries, client) -> {
+                    if (!client) l.accept(new TagsUpdatedServerDataLoadEvent(registries));
+                });
             } else if (cls == LootTableLoadEvent.class) {
                 Consumer<LootTableLoadEvent> l = (Consumer<LootTableLoadEvent>) listener;
                 LootTableEvents.REPLACE.register((key, orig, source, regs) -> {
@@ -2175,6 +2337,1001 @@ public final class ModporterFabricEnumArgument<T extends Enum<T>> implements Arg
             @Override
             public ArgumentTypeInfo<ModporterFabricEnumArgument<?>, ?> type() {
                 return Info.this;
+            }
+        }
+    }
+}
+"""
+
+    private fun generateConfigBridge(bridgePkg: String): String = """package $bridgePkg;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.BooleanSupplier;
+import java.util.function.DoubleSupplier;
+import java.util.function.Function;
+import java.util.function.IntSupplier;
+import java.util.function.LongSupplier;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+import net.fabricmc.api.EnvType;
+import net.fabricmc.loader.api.FabricLoader;
+import org.apache.commons.lang3.tuple.Pair;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+public final class ModporterFabricConfig {
+    private static final Logger LOGGER = LoggerFactory.getLogger("modporter-fabric-config");
+
+    private ModporterFabricConfig() {}
+
+    public static final class ModConfig {
+        public enum Type {
+            COMMON("common"),
+            CLIENT("client"),
+            SERVER("server"),
+            STARTUP("startup");
+
+            private final String ext;
+
+            Type(String ext) {
+                this.ext = ext;
+            }
+
+            public String extension() {
+                return this.ext;
+            }
+        }
+
+        private final String modId;
+        private final Type type;
+        private final ModConfigSpec spec;
+        private final String fileName;
+        private final Path fullPath;
+
+        ModConfig(String modId, Type type, ModConfigSpec spec, String fileName, Path fullPath) {
+            this.modId = modId;
+            this.type = type;
+            this.spec = spec;
+            this.fileName = fileName;
+            this.fullPath = fullPath;
+        }
+
+        public String getModId() { return modId; }
+        public Type getType() { return type; }
+        public ModConfigSpec getSpec() { return spec; }
+        public String getFileName() { return fileName; }
+        public Path getFullPath() { return fullPath; }
+    }
+
+    static ModConfig registerAndLoad(
+        String modId,
+        ModConfig.Type type,
+        ModConfigSpec spec,
+        String fileName,
+        ModporterFabricBus modBus
+    ) {
+        if (type == ModConfig.Type.CLIENT && FabricLoader.getInstance().getEnvironmentType() != EnvType.CLIENT) {
+            return null;
+        }
+        Path fullPath = FabricLoader.getInstance().getConfigDir().resolve(fileName);
+        ModConfig cfg = new ModConfig(modId, type, spec, fileName, fullPath);
+        spec.bindAndLoad(cfg, modBus);
+        return cfg;
+    }
+
+    public static final class ModConfigSpec {
+        private final List<ConfigValue<?>> entries;
+        private final Map<List<String>, ConfigValue<?>> byPath;
+        private final Map<List<String>, List<String>> sectionComments;
+        private volatile ModConfig modConfig;
+        private volatile ModporterFabricBus modBus;
+        private volatile boolean loaded = false;
+
+        ModConfigSpec(
+            List<ConfigValue<?>> entries,
+            Map<List<String>, List<String>> sectionComments
+        ) {
+            this.entries = Collections.unmodifiableList(new ArrayList<>(entries));
+            Map<List<String>, ConfigValue<?>> map = new LinkedHashMap<>();
+            for (ConfigValue<?> entry : entries) {
+                entry.attachSpec(this);
+                map.put(entry.path, entry);
+            }
+            this.byPath = Collections.unmodifiableMap(map);
+            this.sectionComments = Collections.unmodifiableMap(new LinkedHashMap<>(sectionComments));
+        }
+
+        public ConfigValue<?> getEntry(List<String> path) {
+            return this.byPath.get(path);
+        }
+
+        public boolean isLoaded() {
+            return this.loaded;
+        }
+
+        public boolean isCorrecting() {
+            return false;
+        }
+
+        public ModConfig getModConfig() {
+            return this.modConfig;
+        }
+
+        public void afterReload() {}
+
+        synchronized void bindAndLoad(ModConfig cfg, ModporterFabricBus bus) {
+            this.modConfig = cfg;
+            this.modBus = bus;
+            boolean dirty = false;
+            Path path = cfg.getFullPath();
+            if (Files.isRegularFile(path)) {
+                try {
+                    String text = Files.readString(path, StandardCharsets.UTF_8);
+                    Map<List<String>, Object> parsed = parseToml(text);
+                    for (ConfigValue<?> entry : entries) {
+                        if (parsed.containsKey(entry.path)) {
+                            if (!entry.applyParsedValue(parsed.get(entry.path))) {
+                                entry.resetToDefault();
+                                dirty = true;
+                            }
+                        } else {
+                            entry.resetToDefault();
+                            dirty = true;
+                        }
+                    }
+                } catch (Exception e) {
+                    LOGGER.warn("Could not read TOML config '{}'; regenerating defaults: {}", path, e.toString());
+                    for (ConfigValue<?> entry : entries) {
+                        entry.resetToDefault();
+                    }
+                    dirty = true;
+                }
+            } else {
+                for (ConfigValue<?> entry : entries) {
+                    entry.resetToDefault();
+                }
+                dirty = true;
+            }
+            this.loaded = true;
+            if (dirty) {
+                writeToml(path);
+            }
+        }
+
+        public synchronized void save() {
+            ModConfig cfg = this.modConfig;
+            if (cfg == null) return;
+            writeToml(cfg.getFullPath());
+            ModporterFabricBus bus = this.modBus;
+            if (bus != null) {
+                bus.fireConfigReloading(cfg);
+            }
+        }
+
+        private void writeToml(Path path) {
+            try {
+                Path parent = path.getParent();
+                if (parent != null) Files.createDirectories(parent);
+                String content = serializeToml();
+                Path tmp = path.resolveSibling(path.getFileName().toString() + ".tmp");
+                Files.writeString(tmp, content, StandardCharsets.UTF_8);
+                Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException e) {
+                LOGGER.warn("Could not write TOML config '{}': {}", path, e.toString());
+            }
+        }
+
+        private String serializeToml() {
+            Map<List<String>, List<ConfigValue<?>>> grouped = new LinkedHashMap<>();
+            for (ConfigValue<?> entry : entries) {
+                List<String> table = entry.path.size() > 1
+                    ? entry.path.subList(0, entry.path.size() - 1)
+                    : Collections.emptyList();
+                grouped.computeIfAbsent(table, k -> new ArrayList<>()).add(entry);
+            }
+            StringBuilder sb = new StringBuilder();
+            boolean firstSection = true;
+            for (Map.Entry<List<String>, List<ConfigValue<?>>> sec : grouped.entrySet()) {
+                List<String> table = sec.getKey();
+                if (!firstSection) sb.append('\n');
+                firstSection = false;
+                if (!table.isEmpty()) {
+                    List<String> sComments = sectionComments.get(table);
+                    if (sComments != null) {
+                        appendComments(sb, sComments);
+                    }
+                    sb.append('[');
+                    for (int i = 0; i < table.size(); i++) {
+                        if (i > 0) sb.append('.');
+                        sb.append(formatTomlKey(table.get(i)));
+                    }
+                    sb.append("]\n");
+                }
+                for (ConfigValue<?> entry : sec.getValue()) {
+                    if (!entry.comments.isEmpty()) {
+                        appendComments(sb, entry.comments);
+                    }
+                    String key = entry.path.get(entry.path.size() - 1);
+                    sb.append(formatTomlKey(key)).append(" = ").append(formatTomlValue(entry.getRawValue())).append('\n');
+                }
+            }
+            return sb.toString();
+        }
+
+        private static void appendComments(StringBuilder sb, List<String> comments) {
+            for (String raw : comments) {
+                if (raw == null) continue;
+                for (String line : raw.split("\\r?\\n", -1)) {
+                    sb.append("# ").append(line).append('\n');
+                }
+            }
+        }
+
+        private static String formatTomlKey(String key) {
+            if (key.matches("[A-Za-z0-9_-]+")) return key;
+            return formatTomlString(key);
+        }
+
+        private static String formatTomlString(String s) {
+            StringBuilder out = new StringBuilder(s.length() + 2);
+            out.append('"');
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                switch (c) {
+                    case '\\' -> out.append("\\\\");
+                    case '"' -> out.append("\\\"");
+                    case '\n' -> out.append("\\n");
+                    case '\r' -> out.append("\\r");
+                    case '\t' -> out.append("\\t");
+                    default -> out.append(c);
+                }
+            }
+            out.append('"');
+            return out.toString();
+        }
+
+        private static String formatTomlValue(Object val) {
+            if (val instanceof Boolean b) return b ? "true" : "false";
+            if (val instanceof Integer || val instanceof Long) return val.toString();
+            if (val instanceof Double d) return Double.isFinite(d) ? Double.toString(d) : "0.0";
+            if (val instanceof Float f) return Float.isFinite(f) ? Float.toString(f) : "0.0";
+            if (val instanceof Enum<?> e) return formatTomlString(e.name());
+            if (val instanceof String s) return formatTomlString(s);
+            if (val instanceof List<?> list) {
+                StringBuilder out = new StringBuilder("[");
+                for (int i = 0; i < list.size(); i++) {
+                    if (i > 0) out.append(", ");
+                    out.append(formatTomlValue(list.get(i)));
+                }
+                out.append(']');
+                return out.toString();
+            }
+            return formatTomlString(String.valueOf(val));
+        }
+
+        private static Map<List<String>, Object> parseToml(String text) {
+            Map<List<String>, Object> result = new LinkedHashMap<>();
+            if (text.startsWith("\uFEFF")) text = text.substring(1);
+            String[] lines = text.split("\\r?\\n");
+            List<String> currentTable = Collections.emptyList();
+            String pendingKey = null;
+            StringBuilder pendingVal = null;
+            int bracketDepth = 0;
+
+            for (String rawLine : lines) {
+                String line = stripTomlComment(rawLine).trim();
+                if (line.isEmpty()) continue;
+
+                if (pendingKey != null) {
+                    pendingVal.append(' ').append(line);
+                    bracketDepth += countBracketsOutsideStrings(line);
+                    if (bracketDepth <= 0) {
+                        List<String> fullPath = new ArrayList<>(currentTable);
+                        fullPath.addAll(splitTomlKeyPath(pendingKey));
+                        result.put(fullPath, parseTomlValue(pendingVal.toString().trim()));
+                        pendingKey = null;
+                        pendingVal = null;
+                        bracketDepth = 0;
+                    }
+                    continue;
+                }
+
+                if (line.startsWith("[") && line.endsWith("]") && !line.startsWith("[[")) {
+                    String inner = line.substring(1, line.length() - 1).trim();
+                    currentTable = splitTomlKeyPath(inner);
+                    continue;
+                }
+
+                int eq = findUnquotedChar(line, '=');
+                if (eq <= 0) continue;
+                String keyPart = line.substring(0, eq).trim();
+                String valPart = line.substring(eq + 1).trim();
+                int delta = countBracketsOutsideStrings(valPart);
+                if (delta > 0) {
+                    pendingKey = keyPart;
+                    pendingVal = new StringBuilder(valPart);
+                    bracketDepth = delta;
+                } else {
+                    List<String> fullPath = new ArrayList<>(currentTable);
+                    fullPath.addAll(splitTomlKeyPath(keyPart));
+                    result.put(fullPath, parseTomlValue(valPart));
+                }
+            }
+            return result;
+        }
+
+        private static String stripTomlComment(String line) {
+            boolean inDouble = false;
+            boolean inSingle = false;
+            boolean escape = false;
+            for (int i = 0; i < line.length(); i++) {
+                char c = line.charAt(i);
+                if (escape) { escape = false; continue; }
+                if (inDouble) {
+                    if (c == '\\') escape = true;
+                    else if (c == '"') inDouble = false;
+                } else if (inSingle) {
+                    if (c == '\'') inSingle = false;
+                } else {
+                    if (c == '"') inDouble = true;
+                    else if (c == '\'') inSingle = true;
+                    else if (c == '#') return line.substring(0, i);
+                }
+            }
+            return line;
+        }
+
+        private static int findUnquotedChar(String s, char target) {
+            boolean inDouble = false;
+            boolean inSingle = false;
+            boolean escape = false;
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (escape) { escape = false; continue; }
+                if (inDouble) {
+                    if (c == '\\') escape = true;
+                    else if (c == '"') inDouble = false;
+                } else if (inSingle) {
+                    if (c == '\'') inSingle = false;
+                } else {
+                    if (c == '"') inDouble = true;
+                    else if (c == '\'') inSingle = true;
+                    else if (c == target) return i;
+                }
+            }
+            return -1;
+        }
+
+        private static int countBracketsOutsideStrings(String s) {
+            int depth = 0;
+            boolean inDouble = false;
+            boolean inSingle = false;
+            boolean escape = false;
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (escape) { escape = false; continue; }
+                if (inDouble) {
+                    if (c == '\\') escape = true;
+                    else if (c == '"') inDouble = false;
+                } else if (inSingle) {
+                    if (c == '\'') inSingle = false;
+                } else {
+                    if (c == '"') inDouble = true;
+                    else if (c == '\'') inSingle = true;
+                    else if (c == '[') depth++;
+                    else if (c == ']') depth--;
+                }
+            }
+            return depth;
+        }
+
+        private static List<String> splitTomlKeyPath(String raw) {
+            List<String> parts = new ArrayList<>();
+            StringBuilder cur = new StringBuilder();
+            boolean inDouble = false;
+            boolean inSingle = false;
+            boolean escape = false;
+            for (int i = 0; i < raw.length(); i++) {
+                char c = raw.charAt(i);
+                if (escape) { cur.append(c); escape = false; continue; }
+                if (inDouble) {
+                    if (c == '\\') escape = true;
+                    else if (c == '"') inDouble = false;
+                    else cur.append(c);
+                } else if (inSingle) {
+                    if (c == '\'') inSingle = false;
+                    else cur.append(c);
+                } else {
+                    if (c == '"') inDouble = true;
+                    else if (c == '\'') inSingle = true;
+                    else if (c == '.') {
+                        String p = cur.toString().trim();
+                        if (!p.isEmpty()) parts.add(p);
+                        cur.setLength(0);
+                    } else {
+                        cur.append(c);
+                    }
+                }
+            }
+            String tail = cur.toString().trim();
+            if (!tail.isEmpty()) parts.add(tail);
+            return parts;
+        }
+
+        private static Object parseTomlValue(String raw) {
+            if (raw.isEmpty()) return "";
+            if (raw.equals("true")) return Boolean.TRUE;
+            if (raw.equals("false")) return Boolean.FALSE;
+            if (raw.length() >= 2 && raw.startsWith("\"") && raw.endsWith("\"")) {
+                return unescapeDoubleQuoted(raw.substring(1, raw.length() - 1));
+            }
+            if (raw.length() >= 2 && raw.startsWith("'") && raw.endsWith("'")) {
+                return raw.substring(1, raw.length() - 1);
+            }
+            if (raw.startsWith("[") && raw.endsWith("]")) {
+                String inner = raw.substring(1, raw.length() - 1).trim();
+                List<Object> list = new ArrayList<>();
+                if (inner.isEmpty()) return list;
+                for (String elem : splitTomlArray(inner)) {
+                    String t = elem.trim();
+                    if (!t.isEmpty()) list.add(parseTomlValue(t));
+                }
+                return list;
+            }
+            String num = raw.replace("_", "");
+            if (num.matches("[+-]?[0-9]+")) {
+                try {
+                    long lv = Long.parseLong(num);
+                    if (lv >= Integer.MIN_VALUE && lv <= Integer.MAX_VALUE) return (int) lv;
+                    return lv;
+                } catch (NumberFormatException ignored) {}
+            }
+            try {
+                double dv = Double.parseDouble(num);
+                if (Double.isFinite(dv)) return dv;
+            } catch (NumberFormatException ignored) {}
+            return raw;
+        }
+
+        private static List<String> splitTomlArray(String inner) {
+            List<String> out = new ArrayList<>();
+            StringBuilder cur = new StringBuilder();
+            boolean inDouble = false;
+            boolean inSingle = false;
+            boolean escape = false;
+            int nested = 0;
+            for (int i = 0; i < inner.length(); i++) {
+                char c = inner.charAt(i);
+                if (escape) { cur.append(c); escape = false; continue; }
+                if (inDouble) {
+                    cur.append(c);
+                    if (c == '\\') escape = true;
+                    else if (c == '"') inDouble = false;
+                } else if (inSingle) {
+                    cur.append(c);
+                    if (c == '\'') inSingle = false;
+                } else {
+                    if (c == '"') { inDouble = true; cur.append(c); }
+                    else if (c == '\'') { inSingle = true; cur.append(c); }
+                    else if (c == '[') { nested++; cur.append(c); }
+                    else if (c == ']') { nested--; cur.append(c); }
+                    else if (c == ',' && nested == 0) {
+                        out.add(cur.toString());
+                        cur.setLength(0);
+                    } else {
+                        cur.append(c);
+                    }
+                }
+            }
+            if (cur.length() > 0) out.add(cur.toString());
+            return out;
+        }
+
+        private static String unescapeDoubleQuoted(String s) {
+            StringBuilder out = new StringBuilder(s.length());
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (c == '\\' && i + 1 < s.length()) {
+                    char n = s.charAt(++i);
+                    switch (n) {
+                        case '\\' -> out.append('\\');
+                        case '"' -> out.append('"');
+                        case 'n' -> out.append('\n');
+                        case 'r' -> out.append('\r');
+                        case 't' -> out.append('\t');
+                        default -> out.append(n);
+                    }
+                } else {
+                    out.append(c);
+                }
+            }
+            return out.toString();
+        }
+
+        public static class ConfigValue<T> implements Supplier<T> {
+            final List<String> path;
+            final Supplier<T> defaultSupplier;
+            final Predicate<Object> validator;
+            final List<String> comments;
+            final boolean isList;
+            final boolean allowEmptyList;
+            final Predicate<Object> listElementValidator;
+            volatile T value;
+            volatile ModConfigSpec spec;
+
+            ConfigValue(
+                List<String> path,
+                Supplier<T> defaultSupplier,
+                Predicate<Object> validator,
+                List<String> comments,
+                boolean isList,
+                boolean allowEmptyList,
+                Predicate<Object> listElementValidator
+            ) {
+                this.path = Collections.unmodifiableList(new ArrayList<>(path));
+                this.defaultSupplier = defaultSupplier;
+                this.validator = validator;
+                this.comments = Collections.unmodifiableList(new ArrayList<>(comments));
+                this.isList = isList;
+                this.allowEmptyList = allowEmptyList;
+                this.listElementValidator = listElementValidator;
+                this.value = copyIfList(defaultSupplier.get());
+            }
+
+            void attachSpec(ModConfigSpec spec) {
+                this.spec = spec;
+            }
+
+            @SuppressWarnings("unchecked")
+            private static <V> V copyIfList(V v) {
+                if (v instanceof List<?> l) {
+                    return (V) Collections.unmodifiableList(new ArrayList<>(l));
+                }
+                return v;
+            }
+
+            void resetToDefault() {
+                this.value = copyIfList(defaultSupplier.get());
+            }
+
+            Object getRawValue() {
+                return this.value;
+            }
+
+            @SuppressWarnings("unchecked")
+            boolean applyParsedValue(Object parsed) {
+                if (isList) {
+                    if (!(parsed instanceof List<?> rawList)) return false;
+                    if (!allowEmptyList && rawList.isEmpty()) return false;
+                    List<Object> accepted = new ArrayList<>(rawList.size());
+                    for (Object elem : rawList) {
+                        if (listElementValidator != null && !listElementValidator.test(elem)) return false;
+                        accepted.add(elem);
+                    }
+                    this.value = (T) Collections.unmodifiableList(accepted);
+                    return true;
+                }
+                if (validator != null && !validator.test(parsed)) return false;
+                try {
+                    this.value = (T) parsed;
+                    return true;
+                } catch (ClassCastException e) {
+                    return false;
+                }
+            }
+
+            public List<String> getPath() { return path; }
+            public ModConfigSpec getSpec() { return spec; }
+
+            @Override
+            public T get() {
+                return this.value;
+            }
+
+            public T getDefault() {
+                return copyIfList(defaultSupplier.get());
+            }
+
+            public void set(T value) {
+                Objects.requireNonNull(value, "Config value must not be null");
+                this.value = copyIfList(value);
+            }
+
+            public void save() {
+                ModConfigSpec s = this.spec;
+                if (s != null) s.save();
+            }
+        }
+
+        public static final class BooleanValue extends ConfigValue<Boolean> implements BooleanSupplier {
+            BooleanValue(List<String> path, Supplier<Boolean> defaultSupplier, List<String> comments) {
+                super(path, defaultSupplier, o -> o instanceof Boolean, comments, false, true, null);
+            }
+
+            @Override
+            public boolean getAsBoolean() {
+                return Boolean.TRUE.equals(get());
+            }
+        }
+
+        public static final class IntValue extends ConfigValue<Integer> implements IntSupplier {
+            private final int min;
+            private final int max;
+
+            IntValue(List<String> path, Supplier<Integer> defaultSupplier, int min, int max, List<String> comments) {
+                super(path, defaultSupplier, o -> o instanceof Number, comments, false, true, null);
+                this.min = min;
+                this.max = max;
+            }
+
+            @Override
+            boolean applyParsedValue(Object parsed) {
+                if (!(parsed instanceof Number n)) return false;
+                long lv = n.longValue();
+                if (lv < min || lv > max) return false;
+                this.value = (int) lv;
+                return true;
+            }
+
+            @Override
+            public int getAsInt() {
+                return get();
+            }
+        }
+
+        public static final class LongValue extends ConfigValue<Long> implements LongSupplier {
+            private final long min;
+            private final long max;
+
+            LongValue(List<String> path, Supplier<Long> defaultSupplier, long min, long max, List<String> comments) {
+                super(path, defaultSupplier, o -> o instanceof Number, comments, false, true, null);
+                this.min = min;
+                this.max = max;
+            }
+
+            @Override
+            boolean applyParsedValue(Object parsed) {
+                if (!(parsed instanceof Number n)) return false;
+                long lv = n.longValue();
+                if (lv < min || lv > max) return false;
+                this.value = lv;
+                return true;
+            }
+
+            @Override
+            public long getAsLong() {
+                return get();
+            }
+        }
+
+        public static final class DoubleValue extends ConfigValue<Double> implements DoubleSupplier {
+            private final double min;
+            private final double max;
+
+            DoubleValue(List<String> path, Supplier<Double> defaultSupplier, double min, double max, List<String> comments) {
+                super(path, defaultSupplier, o -> o instanceof Number, comments, false, true, null);
+                this.min = min;
+                this.max = max;
+            }
+
+            @Override
+            boolean applyParsedValue(Object parsed) {
+                if (!(parsed instanceof Number n)) return false;
+                double dv = n.doubleValue();
+                if (Double.isNaN(dv) || dv < min || dv > max) return false;
+                this.value = dv;
+                return true;
+            }
+
+            @Override
+            public double getAsDouble() {
+                return get();
+            }
+        }
+
+        public static final class EnumValue<T extends Enum<T>> extends ConfigValue<T> {
+            private final Class<T> enumClass;
+
+            EnumValue(List<String> path, Supplier<T> defaultSupplier, Class<T> enumClass, Predicate<Object> validator, List<String> comments) {
+                super(path, defaultSupplier, validator, comments, false, true, null);
+                this.enumClass = enumClass;
+            }
+
+            @Override
+            boolean applyParsedValue(Object parsed) {
+                T resolved = null;
+                if (enumClass.isInstance(parsed)) {
+                    resolved = enumClass.cast(parsed);
+                } else if (parsed instanceof String s) {
+                    for (T constant : enumClass.getEnumConstants()) {
+                        if (constant.name().equals(s) || constant.name().equalsIgnoreCase(s)) {
+                            resolved = constant;
+                            break;
+                        }
+                    }
+                }
+                if (resolved == null) return false;
+                if (validator != null && !validator.test(resolved)) return false;
+                this.value = resolved;
+                return true;
+            }
+        }
+
+        public static final class Builder {
+            private final Deque<String> currentPath = new ArrayDeque<>();
+            private final List<String> pendingComments = new ArrayList<>();
+            private final List<ConfigValue<?>> entries = new ArrayList<>();
+            private final Map<List<String>, List<String>> sectionComments = new LinkedHashMap<>();
+
+            public Builder comment(String comment) {
+                if (comment != null) pendingComments.add(comment);
+                return this;
+            }
+
+            public Builder comment(String... comments) {
+                if (comments != null) {
+                    for (String c : comments) {
+                        if (c != null) pendingComments.add(c);
+                    }
+                }
+                return this;
+            }
+
+            public Builder translation(String translationKey) { return this; }
+            public Builder worldRestart() { return this; }
+            public Builder gameRestart() { return this; }
+
+            public Builder push(String path) {
+                return push(splitPath(path));
+            }
+
+            public Builder push(List<String> path) {
+                for (String seg : path) currentPath.addLast(seg);
+                if (!pendingComments.isEmpty()) {
+                    sectionComments.put(new ArrayList<>(currentPath), new ArrayList<>(pendingComments));
+                    pendingComments.clear();
+                }
+                return this;
+            }
+
+            public Builder pop() {
+                return pop(1);
+            }
+
+            public Builder pop(int count) {
+                for (int i = 0; i < count && !currentPath.isEmpty(); i++) {
+                    currentPath.removeLast();
+                }
+                return this;
+            }
+
+            private List<String> resolvePath(List<String> sub) {
+                List<String> full = new ArrayList<>(currentPath);
+                full.addAll(sub);
+                return full;
+            }
+
+            private static List<String> splitPath(String path) {
+                if (!path.contains(".")) return Collections.singletonList(path);
+                return Arrays.asList(path.split("\\."));
+            }
+
+            private List<String> consumeComments() {
+                if (pendingComments.isEmpty()) return Collections.emptyList();
+                List<String> copy = new ArrayList<>(pendingComments);
+                pendingComments.clear();
+                return copy;
+            }
+
+            public BooleanValue define(String path, boolean defaultValue) {
+                return define(splitPath(path), defaultValue);
+            }
+
+            public BooleanValue define(List<String> path, boolean defaultValue) {
+                return define(path, () -> defaultValue);
+            }
+
+            public BooleanValue define(String path, Supplier<Boolean> defaultSupplier) {
+                return define(splitPath(path), defaultSupplier);
+            }
+
+            public BooleanValue define(List<String> path, Supplier<Boolean> defaultSupplier) {
+                BooleanValue v = new BooleanValue(resolvePath(path), defaultSupplier, consumeComments());
+                entries.add(v);
+                return v;
+            }
+
+            public <T> ConfigValue<T> define(String path, T defaultValue) {
+                return define(splitPath(path), defaultValue);
+            }
+
+            public <T> ConfigValue<T> define(List<String> path, T defaultValue) {
+                return define(path, defaultValue, o -> o != null && (defaultValue == null || defaultValue.getClass().isInstance(o)));
+            }
+
+            public <T> ConfigValue<T> define(String path, T defaultValue, Predicate<Object> validator) {
+                return define(splitPath(path), () -> defaultValue, validator);
+            }
+
+            public <T> ConfigValue<T> define(List<String> path, T defaultValue, Predicate<Object> validator) {
+                return define(path, () -> defaultValue, validator);
+            }
+
+            public <T> ConfigValue<T> define(String path, Supplier<T> defaultSupplier, Predicate<Object> validator) {
+                return define(splitPath(path), defaultSupplier, validator);
+            }
+
+            public <T> ConfigValue<T> define(List<String> path, Supplier<T> defaultSupplier, Predicate<Object> validator) {
+                ConfigValue<T> v = new ConfigValue<>(resolvePath(path), defaultSupplier, validator, consumeComments(), false, true, null);
+                entries.add(v);
+                return v;
+            }
+
+            public <T> ConfigValue<T> defineInList(String path, T defaultValue, Collection<? extends T> acceptableValues) {
+                return define(path, defaultValue, acceptableValues::contains);
+            }
+
+            public <T> ConfigValue<T> defineInList(List<String> path, T defaultValue, Collection<? extends T> acceptableValues) {
+                return define(path, defaultValue, acceptableValues::contains);
+            }
+
+            public IntValue defineInRange(String path, int defaultValue, int min, int max) {
+                return defineInRange(splitPath(path), defaultValue, min, max);
+            }
+
+            public IntValue defineInRange(List<String> path, int defaultValue, int min, int max) {
+                return defineInRange(path, () -> defaultValue, min, max);
+            }
+
+            public IntValue defineInRange(String path, Supplier<Integer> defaultSupplier, int min, int max) {
+                return defineInRange(splitPath(path), defaultSupplier, min, max);
+            }
+
+            public IntValue defineInRange(List<String> path, Supplier<Integer> defaultSupplier, int min, int max) {
+                IntValue v = new IntValue(resolvePath(path), defaultSupplier, min, max, consumeComments());
+                entries.add(v);
+                return v;
+            }
+
+            public LongValue defineInRange(String path, long defaultValue, long min, long max) {
+                return defineInRange(splitPath(path), defaultValue, min, max);
+            }
+
+            public LongValue defineInRange(List<String> path, long defaultValue, long min, long max) {
+                return defineInRange(path, () -> defaultValue, min, max);
+            }
+
+            public LongValue defineInRange(String path, Supplier<Long> defaultSupplier, long min, long max) {
+                return defineInRange(splitPath(path), defaultSupplier, min, max);
+            }
+
+            public LongValue defineInRange(List<String> path, Supplier<Long> defaultSupplier, long min, long max) {
+                LongValue v = new LongValue(resolvePath(path), defaultSupplier, min, max, consumeComments());
+                entries.add(v);
+                return v;
+            }
+
+            public DoubleValue defineInRange(String path, double defaultValue, double min, double max) {
+                return defineInRange(splitPath(path), defaultValue, min, max);
+            }
+
+            public DoubleValue defineInRange(List<String> path, double defaultValue, double min, double max) {
+                return defineInRange(path, () -> defaultValue, min, max);
+            }
+
+            public DoubleValue defineInRange(String path, Supplier<Double> defaultSupplier, double min, double max) {
+                return defineInRange(splitPath(path), defaultSupplier, min, max);
+            }
+
+            public DoubleValue defineInRange(List<String> path, Supplier<Double> defaultSupplier, double min, double max) {
+                DoubleValue v = new DoubleValue(resolvePath(path), defaultSupplier, min, max, consumeComments());
+                entries.add(v);
+                return v;
+            }
+
+            public <V extends Enum<V>> EnumValue<V> defineEnum(String path, V defaultValue) {
+                return defineEnum(splitPath(path), defaultValue);
+            }
+
+            public <V extends Enum<V>> EnumValue<V> defineEnum(List<String> path, V defaultValue) {
+                return defineEnum(path, defaultValue, o -> true);
+            }
+
+            public <V extends Enum<V>> EnumValue<V> defineEnum(String path, V defaultValue, Predicate<Object> validator) {
+                return defineEnum(splitPath(path), defaultValue, validator);
+            }
+
+            public <V extends Enum<V>> EnumValue<V> defineEnum(List<String> path, V defaultValue, Predicate<Object> validator) {
+                @SuppressWarnings("unchecked")
+                Class<V> cls = (Class<V>) defaultValue.getDeclaringClass();
+                EnumValue<V> v = new EnumValue<>(resolvePath(path), () -> defaultValue, cls, validator, consumeComments());
+                entries.add(v);
+                return v;
+            }
+
+            public <V extends Enum<V>> EnumValue<V> defineEnum(String path, V defaultValue, Collection<V> acceptableValues) {
+                return defineEnum(splitPath(path), defaultValue, acceptableValues::contains);
+            }
+
+            @SafeVarargs
+            public final <V extends Enum<V>> EnumValue<V> defineEnum(String path, V defaultValue, V... acceptableValues) {
+                List<V> allowed = Arrays.asList(acceptableValues);
+                return defineEnum(splitPath(path), defaultValue, allowed::contains);
+            }
+
+            public <T> ConfigValue<List<? extends T>> defineList(String path, List<? extends T> defaultValue, Predicate<Object> elementValidator) {
+                return defineList(splitPath(path), () -> defaultValue, elementValidator);
+            }
+
+            public <T> ConfigValue<List<? extends T>> defineList(List<String> path, List<? extends T> defaultValue, Predicate<Object> elementValidator) {
+                return defineList(path, () -> defaultValue, elementValidator);
+            }
+
+            public <T> ConfigValue<List<? extends T>> defineList(String path, Supplier<List<? extends T>> defaultSupplier, Predicate<Object> elementValidator) {
+                return defineList(splitPath(path), defaultSupplier, elementValidator);
+            }
+
+            public <T> ConfigValue<List<? extends T>> defineList(List<String> path, Supplier<List<? extends T>> defaultSupplier, Predicate<Object> elementValidator) {
+                ConfigValue<List<? extends T>> v = new ConfigValue<>(resolvePath(path), defaultSupplier, null, consumeComments(), true, false, elementValidator);
+                entries.add(v);
+                return v;
+            }
+
+            public <T> ConfigValue<List<? extends T>> defineList(String path, List<? extends T> defaultValue, Supplier<T> newElementSupplier, Predicate<Object> elementValidator) {
+                return defineList(splitPath(path), () -> defaultValue, elementValidator);
+            }
+
+            public <T> ConfigValue<List<? extends T>> defineList(List<String> path, List<? extends T> defaultValue, Supplier<T> newElementSupplier, Predicate<Object> elementValidator) {
+                return defineList(path, () -> defaultValue, elementValidator);
+            }
+
+            public <T> ConfigValue<List<? extends T>> defineListAllowEmpty(String path, List<? extends T> defaultValue, Predicate<Object> elementValidator) {
+                return defineListAllowEmpty(splitPath(path), () -> defaultValue, elementValidator);
+            }
+
+            public <T> ConfigValue<List<? extends T>> defineListAllowEmpty(List<String> path, List<? extends T> defaultValue, Predicate<Object> elementValidator) {
+                return defineListAllowEmpty(path, () -> defaultValue, elementValidator);
+            }
+
+            public <T> ConfigValue<List<? extends T>> defineListAllowEmpty(String path, Supplier<List<? extends T>> defaultSupplier, Predicate<Object> elementValidator) {
+                return defineListAllowEmpty(splitPath(path), defaultSupplier, elementValidator);
+            }
+
+            public <T> ConfigValue<List<? extends T>> defineListAllowEmpty(List<String> path, Supplier<List<? extends T>> defaultSupplier, Predicate<Object> elementValidator) {
+                ConfigValue<List<? extends T>> v = new ConfigValue<>(resolvePath(path), defaultSupplier, null, consumeComments(), true, true, elementValidator);
+                entries.add(v);
+                return v;
+            }
+
+            public <T> ConfigValue<List<? extends T>> defineListAllowEmpty(String path, List<? extends T> defaultValue, Supplier<T> newElementSupplier, Predicate<Object> elementValidator) {
+                return defineListAllowEmpty(splitPath(path), () -> defaultValue, elementValidator);
+            }
+
+            public <T> ConfigValue<List<? extends T>> defineListAllowEmpty(List<String> path, List<? extends T> defaultValue, Supplier<T> newElementSupplier, Predicate<Object> elementValidator) {
+                return defineListAllowEmpty(path, () -> defaultValue, elementValidator);
+            }
+
+            public ModConfigSpec build() {
+                return new ModConfigSpec(entries, sectionComments);
+            }
+
+            public <T> Pair<T, ModConfigSpec> configure(Function<Builder, T> consumer) {
+                T o = consumer.apply(this);
+                return Pair.of(o, this.build());
             }
         }
     }

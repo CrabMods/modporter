@@ -343,7 +343,13 @@ internal class NeoToFabric2612BuildAndMetadataPass(
             if (changed) state.stageWrite(propsFile, outLines.joinToString(nl).trimEnd() + nl)
         }
 
-        // 5. build.gradle / build.gradle.kts (and applied *.gradle helpers) -> Fabric Loom 1.17.21 + Fabric 26.1.2
+        // 5. META-INF/neoforge.mods.toml -> fabric.mod.json (emit first so build.gradle knows whether Groovy expand is safe/needed)
+        val renderedFabricModJson = migrateModsTomlToFabricModJson(modsToml, meta, info, state, convertedAwName, changes, exec)
+        // Groovy Copy.expand uses SimpleTemplateEngine which unescapes JSON backslash escapes (\n, \", \\) into raw control chars;
+        // when fabric.mod.json has JSON escapes and zero ${...} placeholders, do NOT route it through filesMatching expand!
+        val rewriteFilesMatchingToFabricModJson = !('\\' in renderedFabricModJson && "\${" !in renderedFabricModJson)
+
+        // 6. build.gradle / build.gradle.kts (and applied *.gradle helpers) -> Fabric Loom 1.17.21 + Fabric 26.1.2
         val anySourceOrResourceUsesJei = hasJeiReferences(info, state)
         val tomlDeclaresJei = meta.dependencies.any { it.modId.equals("jei", ignoreCase = true) }
 
@@ -357,6 +363,9 @@ internal class NeoToFabric2612BuildAndMetadataPass(
                 convertedAwName = convertedAwName,
                 allowStripUnusedOptionalJei = !anySourceOrResourceUsesJei && !tomlDeclaresJei,
                 isPrimaryBuildScript = true,
+                rewriteFilesMatchingToFabricModJson = rewriteFilesMatchingToFabricModJson,
+                needsNightConfigCore = state.needsNightConfigCore,
+                needsNightConfigToml = state.needsNightConfigToml,
                 changes = changes,
                 exec = exec,
             )
@@ -372,14 +381,14 @@ internal class NeoToFabric2612BuildAndMetadataPass(
                 convertedAwName = null,
                 allowStripUnusedOptionalJei = !anySourceOrResourceUsesJei && !tomlDeclaresJei,
                 isPrimaryBuildScript = false,
+                rewriteFilesMatchingToFabricModJson = rewriteFilesMatchingToFabricModJson,
+                needsNightConfigCore = false,
+                needsNightConfigToml = false,
                 changes = changes,
                 exec = exec,
             )
             if (updated != orig) state.stageWrite(appliedFile, updated)
         }
-
-        // 6. META-INF/neoforge.mods.toml -> fabric.mod.json
-        migrateModsTomlToFabricModJson(modsToml, meta, info, state, convertedAwName, changes, exec)
 
         // 7. *.mixins.json -> compatibilityLevel JAVA_25
         for (decl in info.mixinDeclarations) {
@@ -778,6 +787,9 @@ $fabricRepoSnippet
         convertedAwName: String?,
         allowStripUnusedOptionalJei: Boolean,
         isPrimaryBuildScript: Boolean,
+        rewriteFilesMatchingToFabricModJson: Boolean,
+        needsNightConfigCore: Boolean,
+        needsNightConfigToml: Boolean,
         changes: MutableList<Change>,
         exec: RuleExecution,
     ): String {
@@ -917,7 +929,7 @@ $fabricRepoSnippet
                 )
             }
             var rewritten = line
-            if (codeTrimmed.isNotEmpty() &&
+            if (rewriteFilesMatchingToFabricModJson && codeTrimmed.isNotEmpty() &&
                 (codeOnlyLine.contains("\"META-INF/neoforge.mods.toml\"") || codeOnlyLine.contains("'META-INF/neoforge.mods.toml'"))
             ) {
                 val commentIdx = findLineCommentStart(rewritten)
@@ -970,6 +982,27 @@ loom {
                 }
             } else ""
 
+            val nightConfigDeps = buildString {
+                if (needsNightConfigCore) {
+                    if (isKts) {
+                        appendLine("""    implementation("com.electronwill.night-config:core:$TARGET_NIGHT_CONFIG_VERSION")""")
+                        appendLine("""    include("com.electronwill.night-config:core:$TARGET_NIGHT_CONFIG_VERSION")""")
+                    } else {
+                        appendLine("""    implementation "com.electronwill.night-config:core:$TARGET_NIGHT_CONFIG_VERSION"""")
+                        appendLine("""    include "com.electronwill.night-config:core:$TARGET_NIGHT_CONFIG_VERSION"""")
+                    }
+                }
+                if (needsNightConfigToml) {
+                    if (isKts) {
+                        appendLine("""    implementation("com.electronwill.night-config:toml:$TARGET_NIGHT_CONFIG_VERSION")""")
+                        appendLine("""    include("com.electronwill.night-config:toml:$TARGET_NIGHT_CONFIG_VERSION")""")
+                    } else {
+                        appendLine("""    implementation "com.electronwill.night-config:toml:$TARGET_NIGHT_CONFIG_VERSION"""")
+                        appendLine("""    include "com.electronwill.night-config:toml:$TARGET_NIGHT_CONFIG_VERSION"""")
+                    }
+                }
+            }
+
             val fabricBlock = if (isKts) {
                 """
 repositories {
@@ -988,7 +1021,7 @@ dependencies {
     minecraft("com.mojang:minecraft:$TARGET_MC_VERSION")
     implementation("net.fabricmc:fabric-loader:$TARGET_FABRIC_LOADER_VERSION")
     implementation("net.fabricmc.fabric-api:fabric-api:$TARGET_FABRIC_API_VERSION")
-}
+$nightConfigDeps}
 
 java {
     toolchain.languageVersion.set(JavaLanguageVersion.of($TARGET_JAVA))
@@ -1012,7 +1045,7 @@ dependencies {
     minecraft "com.mojang:minecraft:$TARGET_MC_VERSION"
     implementation "net.fabricmc:fabric-loader:$TARGET_FABRIC_LOADER_VERSION"
     implementation "net.fabricmc.fabric-api:fabric-api:$TARGET_FABRIC_API_VERSION"
-}
+$nightConfigDeps}
 
 java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
 """
@@ -1043,7 +1076,7 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
         convertedAwName: String?,
         changes: MutableList<Change>,
         exec: RuleExecution,
-    ) {
+    ): String {
         val allBuildTexts = buildString {
             info.buildGradleText?.let { appendLine(it) }
             for (af in info.appliedGradleFiles) {
@@ -1124,6 +1157,7 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
         )
         state.stageWrite(fmjPath, rendered)
         state.stageDelete(modsToml)
+        return rendered
     }
 
     private fun isUnportedNeoForgeModDepLine(trimmed: String): Boolean {
@@ -1139,6 +1173,7 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
         const val TARGET_GRADLE_SHA256 = "553c78f50dafcd54d65b9a444649057857469edf836431389695608536d6b746"
         const val TARGET_LOOM_PLUGIN = "net.fabricmc.fabric-loom"
         const val TARGET_LOOM_VERSION = "1.17.21"
+        const val TARGET_NIGHT_CONFIG_VERSION = "3.8.3"
         const val TARGET_JAVA = 25
 
         private val ALLOWED_NEOFORGE_DEPENDS = setOf("neoforge", "minecraft", "java")

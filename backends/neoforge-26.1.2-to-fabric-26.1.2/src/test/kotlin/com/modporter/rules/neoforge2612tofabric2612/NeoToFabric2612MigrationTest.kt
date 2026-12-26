@@ -961,16 +961,19 @@ class NeoToFabric2612MigrationTest {
                 "com/synth/edge/UnsupportedNeoApis.java" to """
                     package com.synth.edge;
                     import net.neoforged.fml.ModContainer;
+                    import net.neoforged.fml.config.IConfigSpec;
                     import net.neoforged.fml.config.ModConfig;
                     import net.neoforged.neoforge.attachment.AttachmentType;
-                    import net.neoforged.neoforge.common.ModConfigSpec;
+                    import net.neoforged.neoforge.client.gui.ConfigurationScreen;
+                    import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
                     import net.neoforged.neoforge.common.brewing.IBrewingRecipe;
                     import net.neoforged.neoforge.entity.PartEntity;
                     import net.neoforged.neoforge.registries.datamaps.DataMapType;
                     import net.neoforged.neoforge.transfer.transaction.Transaction;
                     public class UnsupportedNeoApis {
-                        void useAll(ModContainer c, ModConfigSpec s, AttachmentType<?> a, DataMapType<?, ?> d, Transaction t, PartEntity<?> p, IBrewingRecipe b) {
+                        void useAll(ModContainer c, IConfigSpec s, AttachmentType<?> a, DataMapType<?, ?> d, Transaction t, PartEntity<?> p, IBrewingRecipe b) {
                             c.registerConfig(ModConfig.Type.COMMON, s);
+                            c.registerExtensionPoint(IConfigScreenFactory.class, ConfigurationScreen::new);
                         }
                     }
                 """.trimIndent(),
@@ -981,6 +984,7 @@ class NeoToFabric2612MigrationTest {
         assertTrue(edgeRefusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("BadCtorMod") }, "$edgeRefusals")
         assertTrue(edgeRefusals.any { it.reason.startsWith("[NON_LOSSLESS_FEATURE]") && it.reason.contains("instanceHandler") }, "$edgeRefusals")
         assertTrue(edgeRefusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("registerConfig") }, "$edgeRefusals")
+        assertTrue(edgeRefusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("registerExtensionPoint") }, "$edgeRefusals")
         assertTrue(edgeRefusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("AttachmentType") }, "$edgeRefusals")
         assertTrue(edgeRefusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("DataMapType") }, "$edgeRefusals")
         assertTrue(edgeRefusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("Transaction") }, "$edgeRefusals")
@@ -2114,6 +2118,253 @@ class NeoToFabric2612MigrationTest {
             writeShort(0) // class attributes
         }
         return out.toByteArray()
+    }
+
+    @Test
+    fun `migrates M6 ModConfigSpec TOML bridge, ConventionalTags, TagsUpdatedEvent, creative tab insertBefore-After, and addListener SubscribeEvent while refusing IConfigScreenFactory and unmapped tags atomically`() {
+        // 1. Positive: full M6 feature set
+        val posProj = tempDir.resolve("m6-pos-config-tags")
+        writeNeoForge2612Project(
+            root = posProj,
+            modId = "m6demo",
+            javaFiles = mapOf(
+                "com/synth/m6/DemoConfig.java" to """
+                    package com.synth.m6;
+                    import java.util.List;
+                    import net.neoforged.neoforge.common.ModConfigSpec;
+                    public final class DemoConfig {
+                        public enum Mode { FAST, SAFE }
+                        public static final ModConfigSpec SPEC;
+                        public static final ModConfigSpec.BooleanValue ENABLED;
+                        public static final ModConfigSpec.IntValue RADIUS;
+                        public static final ModConfigSpec.DoubleValue SCALE;
+                        public static final ModConfigSpec.EnumValue<Mode> MODE;
+                        public static final ModConfigSpec.ConfigValue<List<? extends String>> BLOCKS;
+                        static {
+                            ModConfigSpec.Builder b = new ModConfigSpec.Builder();
+                            b.comment("General settings").push("general");
+                            ENABLED = b.comment("Enable feature").define("enabled", true);
+                            RADIUS = b.defineInRange("radius", 4, 1, 16);
+                            SCALE = b.defineInRange("scale", 1.5, 0.0, 5.0);
+                            MODE = b.defineEnum("mode", Mode.FAST);
+                            BLOCKS = b.defineListAllowEmpty(List.of("blocks"), () -> List.of("minecraft:stone"), o -> o instanceof String);
+                            b.pop();
+                            SPEC = b.build();
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/m6/M6DemoMod.java" to """
+                    package com.synth.m6;
+                    import net.minecraft.world.item.CreativeModeTab;
+                    import net.minecraft.world.item.CreativeModeTabs;
+                    import net.minecraft.world.item.Items;
+                    import net.minecraft.world.level.block.state.BlockState;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.ModContainer;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.fml.config.ModConfig;
+                    import net.neoforged.fml.event.config.ModConfigEvent;
+                    import net.neoforged.neoforge.common.NeoForge;
+                    import net.neoforged.neoforge.common.Tags;
+                    import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
+                    import net.neoforged.neoforge.event.TagsUpdatedEvent;
+                    import net.neoforged.neoforge.event.tick.ServerTickEvent;
+                    @Mod("m6demo")
+                    public class M6DemoMod {
+                        public M6DemoMod(IEventBus modBus, ModContainer container) {
+                            container.registerConfig(ModConfig.Type.COMMON, DemoConfig.SPEC);
+                            modBus.addListener((ModConfigEvent.Loading e) -> {});
+                            modBus.addListener((ModConfigEvent.Reloading e) -> {});
+                            modBus.addListener(this::onTabs);
+                            NeoForge.EVENT_BUS.addListener(this::onTags);
+                            NeoForge.EVENT_BUS.addListener(this::onTick);
+                        }
+                        private void onTabs(BuildCreativeModeTabContentsEvent e) {
+                            if (e.getTabKey() == CreativeModeTabs.BUILDING_BLOCKS) {
+                                e.insertBefore(Items.STONE.getDefaultInstance(), Items.DIRT.getDefaultInstance(), CreativeModeTab.TabVisibility.PARENT_AND_SEARCH_TABS);
+                                e.insertAfter(Items.STONE.getDefaultInstance(), Items.GRAVEL.getDefaultInstance(), CreativeModeTab.TabVisibility.PARENT_AND_SEARCH_TABS);
+                            }
+                        }
+                        private void onTags(TagsUpdatedEvent.ServerDataLoad e) {}
+                        @SubscribeEvent
+                        public void onTick(ServerTickEvent.Post e) {}
+                        public static boolean isOreOrStorage(BlockState state) {
+                            return state.is(Tags.Blocks.ORES) || state.is(Tags.Blocks.STORAGE_BLOCKS);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val posRefusals = runPipeline(posProj, write = true).flatMap { it.refusals }
+        assertTrue(posRefusals.isEmpty(), "Expected zero refusals, got: $posRefusals")
+        val cfgMigrated = posProj.resolve("src/main/java/com/synth/m6/DemoConfig.java").readText()
+        val modMigrated = posProj.resolve("src/main/java/com/synth/m6/M6DemoMod.java").readText()
+        assertFalse(cfgMigrated.contains("net.neoforged."))
+        assertFalse(modMigrated.contains("net.neoforged."))
+        assertTrue(cfgMigrated.contains("com.synth.m6.modporter_fabric.ModporterFabricConfig.ModConfigSpec.Builder"))
+        assertTrue(cfgMigrated.contains("com.synth.m6.modporter_fabric.ModporterFabricConfig.ModConfigSpec.ConfigValue<List<? extends String>>"))
+        assertTrue(modMigrated.contains("com.synth.m6.modporter_fabric.ModporterFabricConfig.ModConfig.Type.COMMON"))
+        assertTrue(modMigrated.contains("ConventionalBlockTags.ORES"))
+        assertTrue(modMigrated.contains("ConventionalBlockTags.STORAGE_BLOCKS"))
+        assertTrue(modMigrated.contains("import net.fabricmc.fabric.api.tag.convention.v2.ConventionalBlockTags;"))
+        assertTrue(modMigrated.contains("ModporterFabricEvents.TagsUpdatedServerDataLoadEvent"))
+        assertTrue(modMigrated.contains("ModporterFabricEvents.ModConfigLoadingEvent"))
+        assertTrue(modMigrated.contains("ModporterFabricEvents.ModConfigReloadingEvent"))
+        assertFalse(modMigrated.contains("@SubscribeEvent"))
+        val cfgBridge = posProj.resolve("src/main/java/com/synth/m6/modporter_fabric/ModporterFabricConfig.java").readText()
+        assertTrue(cfgBridge.contains("defineListAllowEmpty"))
+        assertTrue(cfgBridge.contains("FabricLoader.getInstance().getConfigDir()"))
+        val eventsBridge = posProj.resolve("src/main/java/com/synth/m6/modporter_fabric/ModporterFabricEvents.java").readText()
+        assertTrue(eventsBridge.contains("CommonLifecycleEvents.TAGS_LOADED"))
+        assertTrue(eventsBridge.contains("public void insertBefore(ItemStack existingEntry, ItemStack newEntry"))
+        assertTrue(eventsBridge.contains("public void insertAfter(ItemStack existingEntry, ItemStack newEntry"))
+        val containerBridge = posProj.resolve("src/main/java/com/synth/m6/modporter_fabric/ModporterFabricModContainer.java").readText()
+        assertTrue(containerBridge.contains("public void registerConfig("))
+        val bootstrapBridge = posProj.resolve("src/main/java/com/synth/m6/modporter_fabric/ModporterFabricBootstrap.java").readText()
+        assertTrue(bootstrapBridge.contains("new ModporterFabricModContainer(MOD_ID, modBus);"))
+
+        // 2. Negative: IConfigScreenFactory / ConfigurationScreen paired with valid ModConfigSpec -> refused atomically!
+        val guiRefuseProj = tempDir.resolve("m6-neg-config-screen")
+        writeNeoForge2612Project(
+            root = guiRefuseProj,
+            modId = "cfgscreen",
+            javaFiles = mapOf(
+                "com/synth/cfg/GuiConfigMod.java" to """
+                    package com.synth.cfg;
+                    import net.neoforged.fml.ModContainer;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.fml.config.ModConfig;
+                    import net.neoforged.neoforge.client.gui.ConfigurationScreen;
+                    import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
+                    import net.neoforged.neoforge.common.ModConfigSpec;
+                    @Mod("cfgscreen")
+                    public class GuiConfigMod {
+                        public static final ModConfigSpec SPEC = new ModConfigSpec.Builder().build();
+                        public GuiConfigMod(ModContainer c) {
+                            c.registerConfig(ModConfig.Type.COMMON, SPEC);
+                            c.registerExtensionPoint(IConfigScreenFactory.class, ConfigurationScreen::new);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val origGuiMod = guiRefuseProj.resolve("src/main/java/com/synth/cfg/GuiConfigMod.java").readText()
+        val origGuiBuild = guiRefuseProj.resolve("build.gradle").readText()
+        val guiRefusals = runPipeline(guiRefuseProj, write = true).flatMap { it.refusals }
+        assertTrue(guiRefusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("registerExtensionPoint") }, "$guiRefusals")
+        assertEquals(origGuiMod, guiRefuseProj.resolve("src/main/java/com/synth/cfg/GuiConfigMod.java").readText())
+        assertEquals(origGuiBuild, guiRefuseProj.resolve("build.gradle").readText())
+        assertFalse(Files.exists(guiRefuseProj.resolve("src/main/java/com/synth/cfg/modporter_fabric/ModporterFabricConfig.java")))
+
+        // 3. Negative: unmapped NeoForge tag constant -> MISSING_TARGET_SDK + atomic rollback!
+        val tagRefuseProj = tempDir.resolve("m6-neg-unmapped-tag")
+        writeNeoForge2612Project(
+            root = tagRefuseProj,
+            modId = "badtag",
+            javaFiles = mapOf(
+                "com/synth/tag/BadTagMod.java" to """
+                    package com.synth.tag;
+                    import net.minecraft.world.level.block.state.BlockState;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.neoforge.common.Tags;
+                    @Mod("badtag")
+                    public class BadTagMod {
+                        public static boolean check(BlockState s) {
+                            return s.is(Tags.Blocks.NEOFORGE_ONLY_NONEXISTENT_TAG);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val origTagMod = tagRefuseProj.resolve("src/main/java/com/synth/tag/BadTagMod.java").readText()
+        val tagRefusals = runPipeline(tagRefuseProj, write = true).flatMap { it.refusals }
+        assertTrue(tagRefusals.any { it.reason.startsWith("[MISSING_TARGET_SDK]") && it.reason.contains("NEOFORGE_ONLY_NONEXISTENT_TAG") }, "$tagRefusals")
+        assertEquals(origTagMod, tagRefuseProj.resolve("src/main/java/com/synth/tag/BadTagMod.java").readText())
+
+        // 4. Negative: orphaned @SubscribeEvent NOT passed to addListener -> still refused atomically!
+        val orphanProj = tempDir.resolve("m6-neg-orphan-sub")
+        writeNeoForge2612Project(
+            root = orphanProj,
+            modId = "orphansub",
+            javaFiles = mapOf(
+                "com/synth/orphan/OrphanSubMod.java" to """
+                    package com.synth.orphan;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.neoforge.event.tick.ServerTickEvent;
+                    @Mod("orphansub")
+                    public class OrphanSubMod {
+                        @SubscribeEvent
+                        public void neverWired(ServerTickEvent.Post e) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val origOrphan = orphanProj.resolve("src/main/java/com/synth/orphan/OrphanSubMod.java").readText()
+        val orphanRefusals = runPipeline(orphanProj, write = true).flatMap { it.refusals }
+        assertTrue(orphanRefusals.isNotEmpty(), "Orphaned @SubscribeEvent must be refused")
+        assertEquals(origOrphan, orphanProj.resolve("src/main/java/com/synth/orphan/OrphanSubMod.java").readText())
+
+        // 5. Multiline TOML description with JSON \n escapes and zero ${...} placeholders must NOT route fabric.mod.json through Groovy expand
+        val multilineProj = tempDir.resolve("m6-pos-multiline-desc")
+        writeNeoForge2612Project(
+            root = multilineProj,
+            modId = "multidesc",
+            javaFiles = mapOf(
+                "com/synth/md/MultiDescMod.java" to """
+                    package com.synth.md;
+                    import net.neoforged.fml.common.Mod;
+                    @Mod("multidesc")
+                    public class MultiDescMod {}
+                """.trimIndent(),
+            ),
+        )
+        multilineProj.resolve("src/main/resources/META-INF/neoforge.mods.toml").writeText(
+            """
+            modLoader = "javafml"
+            license = "MIT"
+            [[mods]]
+            modId = "multidesc"
+            version = "1.2.0"
+            displayName = "Multi Desc"
+            description = '''Line 1
+            Line 2 with "quotes"'''
+            """.trimIndent() + "\n"
+        )
+        val mdRefusals = runPipeline(multilineProj, write = true).flatMap { it.refusals }
+        assertTrue(mdRefusals.isEmpty(), "Expected zero refusals, got: $mdRefusals")
+        val mdFmj = multilineProj.resolve("src/main/resources/fabric.mod.json").readText()
+        assertTrue(mdFmj.contains("\\n"), "Multiline description must be JSON-escaped:\n$mdFmj")
+        val mdBuild = multilineProj.resolve("build.gradle").readText()
+        assertFalse(mdBuild.contains("filesMatching(\"fabric.mod.json\")"), "Resolved JSON with escapes must not be routed through Groovy expand:\n$mdBuild")
+        assertFalse(mdBuild.contains("com.electronwill.night-config"), "Mods without NightConfig must not add night-config deps:\n$mdBuild")
+
+        // 6. Direct NeoForge-transitive NightConfig core/toml usage -> auto-declared + JiJ-bundled on Fabric Loom
+        val ncProj = tempDir.resolve("m6-pos-nightconfig-jij")
+        writeNeoForge2612Project(
+            root = ncProj,
+            modId = "ncdemo",
+            javaFiles = mapOf(
+                "com/synth/nc/NcMod.java" to """
+                    package com.synth.nc;
+                    import com.electronwill.nightconfig.core.Config;
+                    import com.electronwill.nightconfig.toml.TomlFormat;
+                    import net.neoforged.fml.common.Mod;
+                    @Mod("ncdemo")
+                    public class NcMod {
+                        public static Config empty() { return TomlFormat.newConfig(); }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val ncRefusals = runPipeline(ncProj, write = true).flatMap { it.refusals }
+        assertTrue(ncRefusals.isEmpty(), "Expected zero refusals, got: $ncRefusals")
+        val ncBuild = ncProj.resolve("build.gradle").readText()
+        assertTrue(ncBuild.contains("implementation \"com.electronwill.night-config:core:3.8.3\""), ncBuild)
+        assertTrue(ncBuild.contains("include \"com.electronwill.night-config:core:3.8.3\""), ncBuild)
+        assertTrue(ncBuild.contains("implementation \"com.electronwill.night-config:toml:3.8.3\""), ncBuild)
+        assertTrue(ncBuild.contains("include \"com.electronwill.night-config:toml:3.8.3\""), ncBuild)
     }
 
     @Test

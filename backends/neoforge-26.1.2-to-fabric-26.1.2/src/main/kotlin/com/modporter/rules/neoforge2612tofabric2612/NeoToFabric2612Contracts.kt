@@ -56,6 +56,8 @@ internal object NeoToFabric2612RuleIds {
     const val API_NETWORKING = "neo2612-fabric2612.api.networking"
     const val API_PARTICLES = "neo2612-fabric2612.api.particle-providers"
     const val API_BLOCK_COLORS = "neo2612-fabric2612.api.block-colors"
+    const val API_CONFIG = "neo2612-fabric2612.api.config"
+    const val API_TAGS = "neo2612-fabric2612.api.tags"
 
     // Build, metadata & access transformers
     const val BUILD_GRADLE_WRAPPER = "neo2612-fabric2612.build.gradle-wrapper"

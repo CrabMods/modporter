@@ -334,13 +334,36 @@ internal class NeoToFabric2612AstResolver(
                 return resolveUnqualifiedType(expr.nameAsString, expr)
             }
             is FieldAccessExpr -> {
-                resolveStaticTypeExpr(expr)?.let { return it }
                 val scopeFqn = resolveStaticTypeExpr(expr.scope)?.replace('$', '.')
                     ?: resolveExprType(expr.scope)?.replace('$', '.')
                 precomputedScopeFqn = scopeFqn
                 if (scopeFqn == "net.neoforged.neoforge.common.NeoForge" && expr.nameAsString == "EVENT_BUS") {
                     return "net.neoforged.bus.api.IEventBus"
                 }
+                if (scopeFqn == "net.neoforged.fml.config.ModConfig.Type" &&
+                    expr.nameAsString in setOf("COMMON", "CLIENT", "SERVER", "STARTUP")
+                ) {
+                    return "net.neoforged.fml.config.ModConfig.Type"
+                }
+                if (scopeFqn != null) {
+                    val targetTd = allTypes[scopeFqn]
+                    val fieldVar = targetTd?.fields?.flatMap { it.variables }
+                        ?.firstOrNull { it.nameAsString == expr.nameAsString }
+                    if (fieldVar != null) {
+                        val fieldCu = targetTd.findCompilationUnit().orElse(null)
+                        val fieldResolver = if (fieldCu === cu) {
+                            this
+                        } else {
+                            fieldCu?.let {
+                                NeoToFabric2612AstResolver(it, allTypes, symbolSolverActive, knownTypeFqns, typeSolver, sdk)
+                            }
+                        }
+                        fieldResolver?.resolveTypeFqn(fieldVar.type)?.replace('$', '.')?.let { return it }
+                        val rawType = stripGenerics(fieldVar.type.asString()).trim()
+                        if (rawType.contains('.')) return rawType
+                    }
+                }
+                resolveStaticTypeExpr(expr)?.let { return it }
             }
             is MethodCallExpr -> {
                 val scopeExpr = expr.scope.orElse(null)

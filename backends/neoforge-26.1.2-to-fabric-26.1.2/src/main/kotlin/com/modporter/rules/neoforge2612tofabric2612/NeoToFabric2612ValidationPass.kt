@@ -333,7 +333,6 @@ internal class NeoToFabric2612ValidationPass(
             fqn.startsWith("net.neoforged.neoforge.client.gui.ConfigurationScreen") ||
             fqn.startsWith("net.neoforged.neoforge.client.gui.IConfigScreenFactory") ||
             fqn.startsWith("net.neoforged.neoforge.client.renderstate.") ||
-            fqn.startsWith("net.neoforged.neoforge.common.ModConfigSpec") ||
             fqn.startsWith("net.neoforged.neoforge.common.world.BiomeModifier")
 
     companion object {
