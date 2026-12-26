@@ -333,7 +333,7 @@ class Neo2612RecipeLookupsTest {
         assertTrue(output.contains("$lookup.of(level).byKey(net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.RECIPE, last))"), output)
         // An argument the 1.21.1 classpath cannot type binds through the receiver's single byKey declaration.
         assertTrue(output.contains("$lookup.of(level).byKey(net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.RECIPE, undeclared.Tracker.key()));"), output)
-        assertTrue(jei.readText().contains("$lookup.of(MC.level).getAllRecipesFor(type)"), jei.readText())
+        assertTrue(jei.readText().contains("$lookup.of(net.minecraft.client.Minecraft.getInstance().level).getAllRecipesFor(type)"), jei.readText())
         val servers = server.readText()
         assertTrue(servers.contains("return $lookup.of(server).getAllRecipesFor(Types.COOKING.get());"), servers)
         assertTrue(servers.contains("return server.getRecipeManager().getRecipeFor(Types.COOKING.get(), input, level);"), servers)
@@ -342,9 +342,14 @@ class Neo2612RecipeLookupsTest {
         assertTrue(common.contains("package com.modporter.generated.example.v2612.recipes;") && common.contains("@EventBusSubscriber(modid = \"example\")"), common)
         assertTrue(common.contains("event.sendRecipes(BuiltInRegistries.RECIPE_TYPE);") &&
             common.contains("Identifier.fromNamespaceAndPath(\"example\", \"modporter_recipe_order\")"), common)
+        assertTrue(common.contains("if (BuiltInRegistries.RECIPE_TYPE.getKey(type) == null)") &&
+            common.contains("RecipeHolder.STREAM_CODEC.apply(ByteBufCodecs.list())") &&
+            common.contains("if (this.unregisteredSynced && BuiltInRegistries.RECIPE_TYPE.getKey(type) == null)"), common)
         val client = helpers.resolve("LegacyClientRecipeLookup.java").readText()
         assertTrue(client.contains("@EventBusSubscriber(modid = \"example\", value = Dist.CLIENT)") &&
-            client.contains("@SubscribeEvent(priority = EventPriority.HIGHEST)"), client)
+            client.contains("@SubscribeEvent(priority = EventPriority.HIGHEST)") &&
+            client.contains("order.unregisteredRecipes()") &&
+            client.contains("snapshot.unregisteredSynced()"), client)
         // Level-typed receivers can reach the runtime refusal; ClientLevel and server receivers cannot.
         val notes = result.notes.map { it.text }
         assertEquals(5, notes.count { it.startsWith("src/main/java/example/Machine.java:") || it.startsWith("example.Machine:") }, notes.joinToString("\n"))
@@ -789,7 +794,8 @@ class Neo2612RecipeLookupsTest {
         val helper = source.resolve("src/main/java/com/modporter/generated/example/v2612/recipes/LegacyRecipeLookup.java").readText()
         assertTrue(helper.contains("public Collection<RecipeHolder<?>> getRecipes() {") && helper.contains("return this.values;"), helper)
         val client = source.resolve("src/main/java/com/modporter/generated/example/v2612/recipes/LegacyClientRecipeLookup.java").readText()
-        assertTrue(client.contains("event.getRecipeMap().values());"), client)
+        assertTrue(client.contains("Collection<RecipeHolder<?>> values = event.getRecipeMap().values();") &&
+            client.contains("combined.sort(Comparator.comparing(holder -> holder.id().identifier()));"), client)
     }
 
     @Test fun `axe dig queries keep the axe class and the interned ability name`() {
@@ -971,5 +977,203 @@ class Neo2612RecipeLookupsTest {
         val badResult = apply(badSource, badApi)
         assertTrue(badResult.errors.any { "escapes the supported recipe lookups" in it }, badResult.errors.joinToString())
         assertEquals(before, snapshot(badSource))
+    }
+
+    @Test fun `switch-pattern guarded recipe list and null-only getResultItem check pass while unguarded value reads refuse`() {
+        val (source, api) = fixture("switch-crawl")
+        put(api, "net/minecraft/world/item/crafting/ShapelessRecipe.java", """
+            package net.minecraft.world.item.crafting;
+            public class ShapelessRecipe implements CraftingRecipe {
+                @Override public boolean matches(RecipeInput input, net.minecraft.world.level.Level level) { return false; }
+                @Override public net.minecraft.world.item.ItemStack getResultItem(net.minecraft.core.HolderLookup.Provider registries) { return null; }
+            }
+        """)
+        put(api, "net/minecraft/world/item/crafting/CustomRecipe.java", """
+            package net.minecraft.world.item.crafting;
+            public abstract class CustomRecipe implements CraftingRecipe {
+                public net.minecraft.world.item.ItemStack getResultItem(net.minecraft.core.HolderLookup.Provider registries) { return null; }
+            }
+        """)
+        put(api, "net/minecraft/world/item/crafting/AbstractCookingRecipe.java", """
+            package net.minecraft.world.item.crafting;
+            public abstract class AbstractCookingRecipe implements Recipe<RecipeInput> {
+                public net.minecraft.world.item.ItemStack getResultItem(net.minecraft.core.HolderLookup.Provider registries) { return null; }
+            }
+        """)
+        val crawler = put(source, "src/main/java/example/Crawler.java", """
+            package example;
+            import java.util.*;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.crafting.*;
+            public class Crawler {
+                private static final List<Recipe<?>> toDigest = new ArrayList<>();
+                public static void scan(Collection<RecipeHolder<?>> holders, HolderLookup.Provider access) {
+                    for (RecipeHolder<?> holder : holders) {
+                        Recipe<?> recipe = holder.value();
+                        if (recipe.getResultItem(access) == null) throw new IllegalStateException();
+                        boolean isMisc = false;
+                        switch (recipe) {
+                            case ShapedRecipe sr -> {}
+                            case ShapelessRecipe sr -> {}
+                            case CustomRecipe cr -> {}
+                            case AbstractCookingRecipe acr -> {}
+                            default -> isMisc = true;
+                        }
+                        if (!isMisc) toDigest.add(recipe);
+                    }
+                    for (Recipe<?> r : toDigest) digest(r, access);
+                }
+                private static void digest(Recipe<?> recipe, HolderLookup.Provider access) {
+                    ItemStack out = recipe.getResultItem(access);
+                    if (out == null) throw new IllegalStateException();
+                }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val table = "com.modporter.generated.example.v2612.recipes.LegacyRecipeResults"
+        val out = crawler.readText()
+        assertTrue(out.contains("$table.getResultItemOrEmpty(recipe, access) == null") ||
+            out.contains("$table.getResultItemOrEmpty(holder, access) == null"), out)
+        assertTrue(out.contains("$table.getResultItem(recipe, access)"), out)
+        val resultsSrc = source.resolve("src/main/java/com/modporter/generated/example/v2612/recipes/LegacyRecipeResults.java").readText()
+        assertTrue(resultsSrc.contains("public static ItemStack getResultItemOrEmpty(RecipeHolder<?> holder, HolderLookup.Provider registries)"), resultsSrc)
+        val lenientBody = resultsSrc.substringAfter("private static ItemStack resultOrEmpty(").substringBefore("private static ItemStack smithingTrimPreview(")
+        assertTrue(lenientBody.contains("if (id == null) {\n                return ItemStack.EMPTY;\n            }"), lenientBody)
+        assertFalse(lenientBody.contains("26.1.2 TransmuteRecipe needs its recipe id"), lenientBody)
+        val strictBody = resultsSrc.substringAfter("private static ItemStack result(")
+        assertTrue(strictBody.contains("throw new IllegalStateException(\"26.1.2 TransmuteRecipe needs its recipe id for a 1.21.1 result\");"), strictBody)
+        assertTrue(resultsSrc.contains("throw new IllegalStateException(\"1.21.1 Recipe#getResultItem has no 26.1.2 result for recipe class \" + type.getName());"), resultsSrc)
+
+        // Negative: reading the ItemStack value from an arbitrary holder (not just null-checking) must still refuse.
+        val (badSource, badApi) = fixture("switch-crawl-refuse")
+        put(badSource, "src/main/java/example/BadCrawler.java", """
+            package example;
+            import java.util.*;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.crafting.*;
+            public class BadCrawler {
+                public static ItemStack readAny(Collection<RecipeHolder<?>> holders, HolderLookup.Provider access) {
+                    for (RecipeHolder<?> holder : holders) {
+                        return holder.value().getResultItem(access);
+                    }
+                    return null;
+                }
+            }
+        """)
+        val beforeBad = snapshot(badSource)
+        val badRes = apply(badSource, badApi)
+        assertTrue(badRes.errors.any { "has no 26.1.2 result table" in it }, badRes.errors.joinToString())
+        assertEquals(beforeBad, snapshot(badSource))
+    }
+
+    @Test fun `EmiRegistry getRecipeManager rewrites to LegacyRecipeLookup of getRecipeMap`() {
+        val (source, api) = fixture("emi-recipe-manager")
+        put(api, "dev/emi/emi/api/EmiRegistry.java", """
+            package dev.emi.emi.api;
+            import net.minecraft.world.item.crafting.RecipeManager;
+            public interface EmiRegistry { RecipeManager getRecipeManager(); }
+        """)
+        val plugin = put(source, "src/main/java/example/EmiPlugin.java", """
+            package example;
+            import dev.emi.emi.api.EmiRegistry;
+            import net.minecraft.world.item.crafting.RecipeManager;
+            import net.minecraft.world.item.crafting.RecipeType;
+            public class EmiPlugin {
+                void register(EmiRegistry registry, RecipeType<?> type) {
+                    RecipeManager manager = registry.getRecipeManager();
+                    manager.getAllRecipesFor(type);
+                }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val out = plugin.readText()
+        val helper = "com.modporter.generated.example.v2612.recipes.LegacyRecipeLookup"
+        assertTrue(out.contains("$helper manager = $helper.of(registry.getRecipeMap());"), out)
+        val generated = source.resolve("src/main/java/com/modporter/generated/example/v2612/recipes/LegacyRecipeLookup.java").readText()
+        assertTrue(generated.contains("public static LegacyRecipeLookup of(RecipeMap recipes)"), generated)
+    }
+
+    @Test fun `RecipeBookComponent setupGhostRecipe getResultItem resolves cleanly via getResultItemOrEmpty`() {
+        val (source, api) = fixture("ghost-recipe-result")
+        put(api, "net/minecraft/client/gui/screens/recipebook/RecipeBookComponent.java", """
+            package net.minecraft.client.gui.screens.recipebook;
+            import java.util.List;
+            import net.minecraft.world.inventory.Slot;
+            import net.minecraft.world.item.crafting.RecipeHolder;
+            public class RecipeBookComponent {
+                public void setupGhostRecipe(RecipeHolder<?> recipe, List<Slot> slots) {}
+            }
+        """)
+        put(api, "net/minecraft/world/inventory/Slot.java", "package net.minecraft.world.inventory; public class Slot {}")
+        val comp = put(source, "src/main/java/example/CustomBookComponent.java", """
+            package example;
+            import java.util.List;
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.client.gui.screens.recipebook.RecipeBookComponent;
+            import net.minecraft.world.inventory.Slot;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.crafting.RecipeHolder;
+            public class CustomBookComponent extends RecipeBookComponent {
+                @Override
+                public void setupGhostRecipe(RecipeHolder<?> recipe, List<Slot> slots) {
+                    ItemStack result = recipe.value().getResultItem(Minecraft.getInstance().level.registryAccess());
+                }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val out = comp.readText()
+        val table = "com.modporter.generated.example.v2612.recipes.LegacyRecipeResults"
+        assertTrue(out.contains("$table.getResultItemOrEmpty(recipe, "), out)
+    }
+
+    @Test fun `Optional of and ofNullable getRecipeManager flatMap rewrite while escaping map refuses`() {
+        val (source, api) = fixture("optional-flatmap-recipe-manager")
+        val helper = "com.modporter.generated.example.v2612.recipes.LegacyRecipeLookup"
+        val user = put(source, "src/main/java/example/OptionalLookup.java", """
+            package example;
+            import java.util.Optional;
+            import net.minecraft.world.item.crafting.RecipeHolder;
+            import net.minecraft.world.item.crafting.RecipeType;
+            import net.minecraft.world.level.Level;
+            public class OptionalLookup {
+                Optional<RecipeHolder<Cooking>> ofQuery(Level level, RecipeType<Cooking> type, Input input) {
+                    return Optional.of(level.getRecipeManager())
+                        .flatMap(manager -> manager.getRecipeFor(type, input, level));
+                }
+                Optional<Cooking> ofNullableQuery(Level level, RecipeType<Cooking> type, Input input) {
+                    return Optional.ofNullable(level.getRecipeManager())
+                        .flatMap(manager -> manager.getRecipeFor(type, input, level)).map(RecipeHolder::value);
+                }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val out = user.readText()
+        val normalized = out.replace(Regex("\\s+"), " ").replace(" .", ".")
+        assertTrue(normalized.contains("Optional.of(level).flatMap(manager -> $helper.of(manager).getRecipeFor(type, input, level))"), out)
+        assertFalse(out.contains("ofNullable("), out)
+        assertFalse(out.contains("getRecipeManager"), out)
+
+        val (badSource, badApi) = fixture("optional-escape-recipe-manager")
+        val escaping = put(badSource, "src/main/java/example/EscapingLookup.java", """
+            package example;
+            import java.util.Optional;
+            import net.minecraft.world.item.crafting.RecipeManager;
+            import net.minecraft.world.level.Level;
+            public class EscapingLookup {
+                Optional<RecipeManager> escape(Level level) {
+                    return Optional.of(level.getRecipeManager()).map(manager -> manager);
+                }
+            }
+        """)
+        val beforeBad = escaping.readText()
+        val badResult = apply(badSource, badApi)
+        assertTrue(badResult.errors.any { "escapes the supported recipe lookups" in it }, badResult.errors.joinToString())
+        assertEquals(beforeBad, escaping.readText())
     }
 }

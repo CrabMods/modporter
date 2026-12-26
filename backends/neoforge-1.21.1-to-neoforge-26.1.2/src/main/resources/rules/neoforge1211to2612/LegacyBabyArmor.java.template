@@ -26,6 +26,10 @@ public final class LegacyBabyArmor {
     public static final Set<ResourceKey<EquipmentAsset>> ASSETS = Set.of(
 @ASSETS@
     );
+    /** This mod's equipment assets with 1.21.1 dyeable layers (tinted only when in #minecraft:dyeable). */
+    public static final Set<ResourceKey<EquipmentAsset>> DYEABLE_ASSETS = Set.of(
+@DYEABLE_ASSETS@
+    );
     private static final Map<Model<?>, Young> YOUNG = Collections.synchronizedMap(new IdentityHashMap<>());
 
     private LegacyBabyArmor() {

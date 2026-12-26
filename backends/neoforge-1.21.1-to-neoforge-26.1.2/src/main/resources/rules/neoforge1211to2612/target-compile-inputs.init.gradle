@@ -8,6 +8,23 @@ import groovy.json.JsonOutput
 // another project's classes) and the compiler of the build's own toolchain; it never runs the compile task itself.
 // Resolution is strict: any failure fails.
 def targetProject = new File(System.getProperty('modporter.targetCompileProject')).canonicalFile
+// Under --configure-on-demand, an intermediate aggregator subproject whose build script wires
+// `subprojects` tasks via `tasks.named(...)` requires its descendants to be evaluated (parents
+// before children) before Gradle realizes the aggregator task through the target dependency graph.
+allprojects { p ->
+    if (p != p.rootProject && !p.subprojects.isEmpty() && p.buildFile.isFile()) {
+        def text = p.buildFile.text
+        if (text.contains('subprojects') && text.contains('tasks.named(')) {
+            p.afterEvaluate {
+                p.subprojects.sort { it.path.count(':') }.each { child ->
+                    if (!child.state.executed) {
+                        p.evaluationDependsOn(child.path)
+                    }
+                }
+            }
+        }
+    }
+}
 allprojects { project ->
     if (project.projectDir.canonicalFile != targetProject) return
     plugins.withId('java') {
@@ -41,7 +58,7 @@ allprojects { project ->
                     project: projectPath,
                     projectDir: projectDir,
                     task: compile.path,
-                    sources: compile.source.files.collect { it.canonicalPath }.sort(),
+                    sources: compile.source.files.findAll { it.name.endsWith('.java') }.collect { it.canonicalPath }.sort(),
                     classpath: compile.classpath.files.collect { it.canonicalPath },
                     sourcepath: options.sourcepath == null ? null : options.sourcepath.files.collect { it.canonicalPath },
                     release: options.release.orNull,
@@ -54,7 +71,7 @@ allprojects { project ->
                     javaHome: compiler == null ? null : compiler.metadata.installationPath.asFile.canonicalPath,
                     javaLanguageVersion: compiler == null ? null : compiler.metadata.languageVersion.asInt(),
                     testTask: testCompile == null ? null : testCompile.path,
-                    testSources: testCompile == null ? null : testCompile.source.files.collect { it.canonicalPath }.sort(),
+                    testSources: testCompile == null ? null : testCompile.source.files.findAll { it.name.endsWith('.java') }.collect { it.canonicalPath }.sort(),
                     testClasspath: testCompile == null ? null : (testCompile.classpath.files - mainOutput.files).collect { it.canonicalPath }
                 ]))
             }

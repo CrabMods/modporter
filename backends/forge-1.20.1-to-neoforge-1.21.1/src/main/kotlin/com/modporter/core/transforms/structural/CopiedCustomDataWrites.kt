@@ -38,6 +38,7 @@ internal object CopiedCustomDataWrites {
 
     private fun aliases(source: String): String {
         val insertions = mutableListOf<Pair<Int, String>>()
+        val bracelessEdits = mutableListOf<Triple<Int, Int, String>>()
         val masked = JavaSourceText.maskCommentsAndLiterals(source)
         for (declaration in alias.findAll(masked).toList().asReversed()) {
             val tag = declaration.groupValues[1]
@@ -54,17 +55,56 @@ internal object CopiedCustomDataWrites {
             val e = Regex.escape(tag)
             val written = Regex("""(?<![\w$.])$e\s*\.\s*(?:put\w*|remove|merge|getCompound|getList)\s*\(|[(,]\s*$e\s*[,)]""").containsMatchIn(span)
             if (!written ||
-                // an exit inside a lambda or anonymous class body does not leave this block
-                Regex("""\b(?:return|throw|break|continue|yield)\b""").containsMatchIn(withoutNestedBodies(span)) ||
                 Regex("""(?<![\w$.])$e\s*=(?!=)|=\s*$e\s*;""").containsMatchIn(span) ||
                 Regex("""(?<![\w$])(?:this\s*\.\s*)?$stack\s*=(?!=)""").containsMatchIn(span) ||
                 Regex("""(?<![\w$])(?:this\s*\.\s*)?$stack\s*\.\s*set\s*\(\s*(?:net\.minecraft\.core\.component\.)?DataComponents\.CUSTOM_DATA""")
                     .containsMatchIn(masked.substring(declaration.range.last + 1, blockClose))
             ) continue
-            val indent = lineIndent(source, declaration.range.first)
-            insertions += (last.second + 1) to "\n$indent${receiver.trim()}.set($SET_BACK($tag));"
+            // An exit inside a lambda or anonymous class body does not leave this block.
+            val cleanSpan = withoutNestedBodies(span)
+            val hasEarlyExit = Regex("""\b(?:return|throw|break|continue|yield)\b""").containsMatchIn(cleanSpan)
+            if (!hasEarlyExit) {
+                val indent = lineIndent(source, declaration.range.first)
+                insertions += (last.second + 1) to "\n$indent${receiver.trim()}.set($SET_BACK($tag));"
+            } else {
+                val spanStart = declaration.range.last + 1
+                val mutCall = Regex("""(?<![\w$.])$e\s*\.\s*(?:put\w*|remove|merge)\s*\(""")
+                val seenEnds = mutableSetOf<Int>()
+                val setBackStmt = "${receiver.trim()}.set($SET_BACK($tag));"
+                val edits = mutableListOf<Triple<Int, Int, String>>()
+                for (m in mutCall.findAll(cleanSpan)) {
+                    val stmtStart = spanStart + m.range.first
+                    val open = spanStart + m.range.last
+                    val close = JavaSourceText.matchingParen(masked, open)
+                    val stmtEnd = statementEnd(masked, close) ?: continue
+                    if (!statementStart(masked, stmtStart) || !seenEnds.add(stmtEnd)) continue
+                    var prev = stmtStart - 1
+                    while (prev >= 0 && masked[prev].isWhitespace()) prev--
+                    if (prev >= 0 && masked[prev] in setOf(';', '{', '}')) {
+                        val indent = lineIndent(source, stmtStart)
+                        edits += Triple(stmtEnd + 1, stmtEnd + 1, "\n$indent$setBackStmt")
+                    } else {
+                        val stmtText = source.substring(stmtStart, stmtEnd + 1)
+                        edits += Triple(stmtStart, stmtEnd + 1, "{ $stmtText $setBackStmt }")
+                    }
+                }
+                if (edits.isNotEmpty()) {
+                    edits.forEach { (s, end, repl) ->
+                        if (s == end) insertions += s to repl
+                    }
+                    // Handle any braceless replacements via separate range map below.
+                    bracelessEdits += edits.filter { it.first != it.second }
+                }
+            }
         }
-        return insertions.sortedByDescending { it.first }.fold(source) { text, (at, insertion) -> text.substring(0, at) + insertion + text.substring(at) }
+        var output = source
+        val allEdits = (insertions.map { Triple(it.first, it.first, it.second) } + bracelessEdits)
+            .distinct()
+            .sortedByDescending { it.first }
+        for ((s, e, repl) in allEdits) {
+            output = output.substring(0, s) + repl + output.substring(e)
+        }
+        return output
     }
 
     /** [masked] with the bodies of lambdas (`-> { ... }`) and anonymous classes (`new X(...) { ... }`) blanked. */

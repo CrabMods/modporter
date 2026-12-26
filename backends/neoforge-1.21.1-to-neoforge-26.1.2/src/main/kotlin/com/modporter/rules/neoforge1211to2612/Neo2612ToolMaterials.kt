@@ -99,6 +99,7 @@ internal class Neo2612ToolMaterials(private val project: Path, private val units
         simpleTiers()
         tierClasses()
         tierEnums()
+        anonymousTiers()
         enchantable()
     }
 
@@ -137,7 +138,18 @@ internal class Neo2612ToolMaterials(private val project: Path, private val units
     fun generated(): Map<Path, String> = tags.entries.associate { (path, ids) ->
         project.resolve("src/main/resources/data/$modId/tags/item/$path.json") to
             Json { prettyPrint = true }.encodeToString(JsonObject.serializer(), buildJsonObject { putJsonArray("values") { ids.forEach { add(it) } } }) + "\n"
-    } + builderCheck()
+    } + emiRepairExclusions() + builderCheck()
+
+    /** Synthetic internal repair tags have no player-facing translation key and must stay excluded from EMI tag displays. */
+    private fun emiRepairExclusions(): Map<Path, String> {
+        if (tags.isEmpty()) return emptyMap()
+        val entries = tags.keys.sorted().map { "$modId:$it" }
+        val json = Json { prettyPrint = true }.encodeToString(
+            JsonObject.serializer(),
+            buildJsonObject { putJsonArray("item") { entries.forEach { add(it) } } }
+        ) + "\n"
+        return mapOf(project.resolve("src/main/resources/assets/emi/tag/exclusions/modporter_repair_$modId.json") to json)
+    }
 
     /** The generated registration check of the builder-registered ids that repair tags name. */
     private fun builderCheck(): Map<Path, String> {
@@ -528,14 +540,120 @@ internal class Neo2612ToolMaterials(private val project: Path, private val units
         }
     }
 
-    /** Stateless source classes implementing Tier: every getter returns an instance-independent expression. */
+    /** Anonymous `new Tier() { ... }` constants holding the 6 pure getters become 26.1.2 `new ToolMaterial(...)`. */
+    private fun anonymousTiers() {
+        val getterOrder = listOf(
+            "getIncorrectBlocksForDrops",
+            "getUses",
+            "getSpeed",
+            "getAttackDamageBonus",
+            "getEnchantmentValue",
+            "getRepairIngredient"
+        )
+        val getterSet = getterOrder.toSet()
+        for (unit in units) for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
+            val bodyMembers = creation.anonymousClassBody.orElse(null) ?: continue
+            val typeName = runCatching { creation.type.resolve().asReferenceType().qualifiedName }.getOrNull() ?: continue
+            if (typeName != "net.minecraft.world.item.Tier") continue
+            require(creation.arguments.isEmpty()) { "Anonymous Tier construction cannot take arguments: $creation" }
+            val variable = creation.parentNode.orElse(null) as? VariableDeclarator
+            val field = variable?.parentNode?.orElse(null) as? FieldDeclaration
+            require(variable != null && field != null && field.isStatic && field.isFinal) {
+                "Anonymous Tier needs a static final field to name its repair tag: $creation"
+            }
+            val methods = bodyMembers.filterIsInstance<MethodDeclaration>()
+            require(methods.size == bodyMembers.size && bodyMembers.size == getterOrder.size &&
+                methods.all { it.parameters.isEmpty() && it.nameAsString in getterSet }) {
+                "Anonymous Tier must declare only the six 0-arg Tier getters: $creation"
+            }
+            val byName = methods.associateBy { it.nameAsString }
+            require(byName.size == getterOrder.size) { "Anonymous Tier has duplicate getter declarations: $creation" }
+            fun returnExpr(name: String): Expression {
+                val method = byName.getValue(name)
+                val body = method.body.orElse(null)
+                    ?: throw IllegalArgumentException("Anonymous Tier getter $name has no body: $creation")
+                var expr = (body.statements.singleOrNull() as? ReturnStmt)?.expression?.orElse(null)
+                    ?: throw IllegalArgumentException("Anonymous Tier getter $name must be a single return statement: $creation")
+                while (expr is EnclosedExpr) expr = expr.inner
+                require(expr.findAll(ThisExpr::class.java).isEmpty() && expr.findAll(SuperExpr::class.java).isEmpty()) {
+                    "Anonymous Tier getter $name references this or super: $creation"
+                }
+                return expr
+            }
+            val owner = variable.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow().nameAsString
+            val operands = getterOrder.dropLast(1).map { returnExpr(it).clone() }
+            materialOperands["$owner.${variable.nameAsString}"] = operands
+            materialUses["$owner.${variable.nameAsString}"] = {
+                units.any { other -> (other.findAll(NameExpr::class.java) + other.findAll(FieldAccessExpr::class.java)).any { use ->
+                    (if (use is NameExpr) use.nameAsString else (use as FieldAccessExpr).nameAsString) == variable.nameAsString &&
+                        runCatching { (if (use is NameExpr) use.resolve() else (use as FieldAccessExpr).resolve()).takeIf { it.isField }?.asField()?.toAst()?.orElse(null) }
+                            .getOrDefault(variable).let { it == null || it === variable || it === field }
+                } }
+            }
+            val tag = repairTag(returnExpr("getRepairIngredient"), "${owner.lowercase()}/${variable.nameAsString.lowercase()}", creation)
+            add(unit) {
+                val material = ObjectCreationExpr(
+                    null,
+                    StaticJavaParser.parseClassOrInterfaceType("net.minecraft.world.item.ToolMaterial"),
+                    com.github.javaparser.ast.NodeList(operands.map { it.clone() } + StaticJavaParser.parseExpression<Expression>(tag))
+                )
+                creation.replace(material)
+            }
+        }
+    }
+
+    /**
+     * Source classes implementing Tier:
+     * - Stateless classes (every getter returns an instance-independent expression) become a shared `MODPORTER_MATERIAL`.
+     * - Standalone stateful value classes (no superclass/subclass, implementing all 6 Tier getters, and never used where
+     *   a 1.21.1 Tier is expected) drop `implements Tier` and expose `asToolMaterial(TagKey<Item> repairItems)`.
+     */
     private fun tierClasses() {
+        val tierQname = "net.minecraft.world.item.Tier"
         val getters = listOf("getIncorrectBlocksForDrops", "getUses", "getSpeed", "getAttackDamageBonus", "getEnchantmentValue", "getRepairIngredient")
         for (unit in units) for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
-            val tier = type.implementedTypes.singleOrNull { it.nameAsString == "Tier" && runCatching { it.resolve().asReferenceType().qualifiedName }.getOrNull() == "net.minecraft.world.item.Tier" } ?: continue
-            require(!type.isInterface && type.extendedTypes.isEmpty() && type.implementedTypes.size == 1 && type.fields.isEmpty() &&
-                type.constructors.all { it.parameters.isEmpty() && it.body.statements.isEmpty() } && (type.isStatic || type.isTopLevelType)) {
-                "Tier implementation has state or inheritance without a ToolMaterial contract: ${type.nameAsString}"
+            val tier = type.implementedTypes.singleOrNull { it.nameAsString == "Tier" && runCatching { it.resolve().asReferenceType().qualifiedName }.getOrNull() == tierQname } ?: continue
+            val isStateless = !type.isInterface && !type.isAbstract && type.extendedTypes.isEmpty() && type.implementedTypes.size == 1 && type.fields.isEmpty() &&
+                type.constructors.all { it.parameters.isEmpty() && it.body.statements.isEmpty() } && (type.isStatic || type.isTopLevelType)
+            if (!isStateless) {
+                val qualified = type.fullyQualifiedName.orElse(null)
+                val otherImplementsTier = type.implementedTypes.any { other ->
+                    other !== tier && runCatching {
+                        val ref = other.resolve().asReferenceType()
+                        ref.qualifiedName == tierQname || ref.allAncestors.any { it.qualifiedName == tierQname }
+                    }.getOrDefault(true)
+                }
+                val getterMethods = getters.mapNotNull { name ->
+                    type.methods.singleOrNull { it.nameAsString == name && it.parameters.isEmpty() && it.body.isPresent && !it.isStatic }
+                }
+                val canStandalone = qualified != null && !type.isInterface && !type.isAbstract &&
+                    type.extendedTypes.isEmpty() && (type.isStatic || type.isTopLevelType) &&
+                    !otherImplementsTier && getterMethods.size == getters.size &&
+                    !hasSubclassOrTierConsumer(qualified, type.nameAsString, tierQname)
+                require(canStandalone) {
+                    "Tier implementation has state or inheritance without a ToolMaterial contract: ${type.nameAsString}"
+                }
+                add(unit) {
+                    type.implementedTypes.removeIf { it === tier || it.nameAsString in setOf("Tier", "ToolMaterial") }
+                    getterMethods.forEach { method ->
+                        method.annotations.removeIf { it.nameAsString in setOf("Override", "java.lang.Override") }
+                    }
+                    if (type.methods.none { it.nameAsString == "asToolMaterial" && it.parameters.size == 1 }) {
+                        type.addMember(StaticJavaParser.parseBodyDeclaration(
+                            "public net.minecraft.world.item.ToolMaterial asToolMaterial(net.minecraft.tags.TagKey<net.minecraft.world.item.Item> repairItems) { " +
+                                "return new net.minecraft.world.item.ToolMaterial(this.getIncorrectBlocksForDrops(), this.getUses(), this.getSpeed(), this.getAttackDamageBonus(), this.getEnchantmentValue(), repairItems); }"
+                        ))
+                    }
+                    for ((fqn, simple) in listOf(tierQname to "Tier", "net.minecraft.world.item.ToolMaterial" to "ToolMaterial")) {
+                        val stillUsed = unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java).any { it.nameAsString == simple && it.scope.isEmpty } ||
+                            unit.findAll(NameExpr::class.java).any { it.nameAsString == simple } ||
+                            unit.findAll(FieldAccessExpr::class.java).any { it.nameAsString == simple }
+                        if (!stillUsed) {
+                            unit.imports.removeIf { !it.isStatic && !it.isAsterisk && it.nameAsString == fqn }
+                        }
+                    }
+                }
+                continue
             }
             val bodies = getters.associateWith { name ->
                 val method = type.methods.singleOrNull { it.nameAsString == name && it.parameters.isEmpty() }
@@ -580,6 +698,132 @@ internal class Neo2612ToolMaterials(private val project: Path, private val units
                     "Tier implementation type escapes its material constant: ${reference.parentNode.orElse(reference)}"
                 }
                 add(unit) { reference.replace(StaticJavaParser.parseClassOrInterfaceType("net.minecraft.world.item.ToolMaterial")) }
+            }
+        }
+    }
+
+    /** True if [qualified] has any project subclass, anonymous subclass, or expression used where [tierQname] is expected. */
+    private fun hasSubclassOrTierConsumer(qualified: String, simpleName: String, tierQname: String): Boolean {
+        for (other in units) {
+            if (other.findAll(ClassOrInterfaceDeclaration::class.java).any { cls ->
+                    cls.extendedTypes.any { ext -> runCatching { ext.resolve().asReferenceType().qualifiedName }.getOrNull() == qualified }
+                }) return true
+            for (creation in other.findAll(ObjectCreationExpr::class.java).filter { it.type.nameAsString == simpleName }) {
+                val created = runCatching { creation.type.resolve().asReferenceType().qualifiedName }.getOrNull() ?: return true
+                if (created != qualified) continue
+                if (creation.anonymousClassBody.isPresent) return true
+                if (expectsTierContext(creation, tierQname, includeContained = true)) return true
+            }
+            val exprs = other.findAll(NameExpr::class.java) +
+                other.findAll(FieldAccessExpr::class.java) +
+                other.findAll(MethodCallExpr::class.java) +
+                other.findAll(CastExpr::class.java) +
+                other.findAll(ArrayAccessExpr::class.java) +
+                other.findAll(ThisExpr::class.java)
+            for (expr in exprs) {
+                val p = expr.parentNode.orElse(null)
+                if (p is FieldAccessExpr && p.scope === expr) {
+                    val parentStatic = runCatching { p.resolve().let { (it.isField && it.asField().isStatic) || it.isEnumConstant } }.getOrDefault(false)
+                    if (parentStatic) continue
+                }
+                val desc = runCatching { expr.calculateResolvedType().describe() }.getOrNull() ?: continue
+                if (desc != qualified) continue
+                if (expectsTierContext(expr, tierQname, includeContained = true)) return true
+            }
+        }
+        return false
+    }
+
+    private fun expectsTierContext(node: Expression, tierQname: String, includeContained: Boolean = false): Boolean {
+        fun matchesTier(desc: String?): Boolean = desc != null && (desc == tierQname || (includeContained && tierQname in desc))
+        var current: com.github.javaparser.ast.Node = node
+        while (true) {
+            val p = current.parentNode.orElse(null) ?: return false
+            when {
+                p is EnclosedExpr -> current = p
+                p is ConditionalExpr && (p.thenExpr === current || p.elseExpr === current) -> current = p
+                p is MethodCallExpr -> {
+                    val idx = p.arguments.indexOfFirst { it === current }
+                    if (idx < 0) return false
+                    val resolved = runCatching { p.resolve() }.getOrNull() ?: return includeContained
+                    val paramIdx = if (resolved.numberOfParams > 0 && idx >= resolved.numberOfParams && resolved.getParam(resolved.numberOfParams - 1).isVariadic)
+                        resolved.numberOfParams - 1 else idx
+                    if (paramIdx >= resolved.numberOfParams) return false
+                    val type = resolved.getParam(paramIdx).type
+                    val desc = if (resolved.getParam(paramIdx).isVariadic && idx >= resolved.numberOfParams - 1 && type.isArray)
+                        runCatching { type.asArrayType().componentType.describe() }.getOrNull()
+                    else runCatching { type.describe() }.getOrNull()
+                    return matchesTier(desc)
+                }
+                p is ObjectCreationExpr -> {
+                    val idx = p.arguments.indexOfFirst { it === current }
+                    if (idx < 0) return false
+                    val resolved = runCatching { p.resolve() }.getOrNull() ?: return includeContained
+                    val paramIdx = if (resolved.numberOfParams > 0 && idx >= resolved.numberOfParams && resolved.getParam(resolved.numberOfParams - 1).isVariadic)
+                        resolved.numberOfParams - 1 else idx
+                    if (paramIdx >= resolved.numberOfParams) return false
+                    val type = resolved.getParam(paramIdx).type
+                    val desc = if (resolved.getParam(paramIdx).isVariadic && idx >= resolved.numberOfParams - 1 && type.isArray)
+                        runCatching { type.asArrayType().componentType.describe() }.getOrNull()
+                    else runCatching { type.describe() }.getOrNull()
+                    return matchesTier(desc)
+                }
+                p is com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt -> {
+                    val idx = p.arguments.indexOfFirst { it === current }
+                    if (idx < 0) return false
+                    val resolved = runCatching { p.resolve() }.getOrNull() ?: return includeContained
+                    val paramIdx = if (resolved.numberOfParams > 0 && idx >= resolved.numberOfParams && resolved.getParam(resolved.numberOfParams - 1).isVariadic)
+                        resolved.numberOfParams - 1 else idx
+                    if (paramIdx >= resolved.numberOfParams) return false
+                    val type = resolved.getParam(paramIdx).type
+                    val desc = if (resolved.getParam(paramIdx).isVariadic && idx >= resolved.numberOfParams - 1 && type.isArray)
+                        runCatching { type.asArrayType().componentType.describe() }.getOrNull()
+                    else runCatching { type.describe() }.getOrNull()
+                    return matchesTier(desc)
+                }
+                p is VariableDeclarator -> {
+                    if (p.initializer.orElse(null) !== current || "Tier" !in p.type.toString()) return false
+                    return matchesTier(runCatching { p.type.resolve().describe() }.getOrNull())
+                }
+                p is AssignExpr -> {
+                    if (p.value !== current) return false
+                    return matchesTier(runCatching { p.target.calculateResolvedType().describe() }.getOrNull())
+                }
+                p is CastExpr -> {
+                    if ("Tier" !in p.type.toString()) return false
+                    return matchesTier(runCatching { p.type.resolve().describe() }.getOrNull())
+                }
+                p is InstanceOfExpr -> {
+                    return "Tier" in p.type.toString() && matchesTier(runCatching { p.type.resolve().describe() }.getOrNull())
+                }
+                p is ArrayInitializerExpr -> {
+                    val grand = p.parentNode.orElse(null)
+                    val arrayType = when (grand) {
+                        is ArrayCreationExpr -> runCatching { grand.elementType.resolve().describe() }.getOrNull()
+                        is VariableDeclarator -> runCatching { grand.type.resolve().takeIf { it.isArray }?.asArrayType()?.componentType?.describe() }.getOrNull()
+                        else -> null
+                    }
+                    return matchesTier(arrayType)
+                }
+                p is LambdaExpr -> {
+                    val type = runCatching { p.calculateResolvedType() }.getOrNull()?.takeIf { it.isReferenceType }?.asReferenceType() ?: return false
+                    val sam = type.typeDeclaration.orElse(null)?.declaredMethods?.singleOrNull { it.isAbstract } ?: return false
+                    return matchesTier(runCatching { sam.returnType.describe() }.getOrNull())
+                }
+                p is ReturnStmt -> {
+                    if (p.expression.orElse(null) !== current) return false
+                    val ownerLambda = p.findAncestor(LambdaExpr::class.java).orElse(null)
+                    val ownerMethod = p.findAncestor(MethodDeclaration::class.java).orElse(null)
+                    return if (ownerLambda != null && (ownerMethod == null || ownerLambda.isAncestorOf(ownerMethod).not() && ownerMethod.isAncestorOf(ownerLambda))) {
+                        val type = runCatching { ownerLambda.calculateResolvedType() }.getOrNull()?.takeIf { it.isReferenceType }?.asReferenceType() ?: return false
+                        val sam = type.typeDeclaration.orElse(null)?.declaredMethods?.singleOrNull { it.isAbstract } ?: return false
+                        matchesTier(runCatching { sam.returnType.describe() }.getOrNull())
+                    } else if (ownerMethod != null) {
+                        if ("Tier" !in ownerMethod.type.toString()) return false
+                        matchesTier(runCatching { ownerMethod.type.resolve().describe() }.getOrNull())
+                    } else false
+                }
+                else -> return false
             }
         }
     }

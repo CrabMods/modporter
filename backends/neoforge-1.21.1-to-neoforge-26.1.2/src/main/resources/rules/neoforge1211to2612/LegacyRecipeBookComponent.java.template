@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package @PACKAGE@;
 
+import java.util.Iterator;
 import java.util.List;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -10,10 +11,15 @@ import net.minecraft.client.gui.narration.NarratableEntry;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
+import net.minecraft.util.Mth;
+import net.minecraft.world.inventory.AbstractFurnaceMenu;
+import net.minecraft.world.inventory.CraftingMenu;
+import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.inventory.RecipeBookMenu;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.item.crafting.RecipeHolder;
+import net.minecraft.world.item.crafting.ShapedRecipe;
 import net.minecraft.world.item.crafting.display.RecipeDisplay;
 import org.jspecify.annotations.Nullable;
 
@@ -78,6 +84,125 @@ public class LegacyRecipeBookComponent implements GuiEventListener, Renderable, 
     }
 
     public void fillGhostRecipe(RecipeDisplay display) {
+    }
+
+    public interface MenuMetrics {
+        int getResultSlotIndex();
+
+        int getGridWidth();
+
+        int getGridHeight();
+
+        int getSize();
+    }
+
+    public static int getResultSlotIndex(RecipeBookMenu menu) {
+        if (menu instanceof MenuMetrics metrics) {
+            return metrics.getResultSlotIndex();
+        }
+        if (menu instanceof CraftingMenu || menu instanceof InventoryMenu) {
+            return 0;
+        }
+        if (menu instanceof AbstractFurnaceMenu) {
+            return 2;
+        }
+        throw new IllegalStateException("Unsupported 26.1.2 RecipeBookMenu getResultSlotIndex: " + menu.getClass().getName());
+    }
+
+    public static int getGridWidth(RecipeBookMenu menu) {
+        if (menu instanceof MenuMetrics metrics) {
+            return metrics.getGridWidth();
+        }
+        if (menu instanceof CraftingMenu) {
+            return 3;
+        }
+        if (menu instanceof InventoryMenu) {
+            return 2;
+        }
+        if (menu instanceof AbstractFurnaceMenu) {
+            return 1;
+        }
+        throw new IllegalStateException("Unsupported 26.1.2 RecipeBookMenu getGridWidth: " + menu.getClass().getName());
+    }
+
+    public static int getGridHeight(RecipeBookMenu menu) {
+        if (menu instanceof MenuMetrics metrics) {
+            return metrics.getGridHeight();
+        }
+        if (menu instanceof CraftingMenu) {
+            return 3;
+        }
+        if (menu instanceof InventoryMenu) {
+            return 2;
+        }
+        if (menu instanceof AbstractFurnaceMenu) {
+            return 1;
+        }
+        throw new IllegalStateException("Unsupported 26.1.2 RecipeBookMenu getGridHeight: " + menu.getClass().getName());
+    }
+
+    public static int getSize(RecipeBookMenu menu) {
+        if (menu instanceof MenuMetrics metrics) {
+            return metrics.getSize();
+        }
+        if (menu instanceof CraftingMenu) {
+            return 10;
+        }
+        if (menu instanceof InventoryMenu) {
+            return 5;
+        }
+        if (menu instanceof AbstractFurnaceMenu) {
+            return 3;
+        }
+        throw new IllegalStateException("Unsupported 26.1.2 RecipeBookMenu getSize: " + menu.getClass().getName());
+    }
+
+    public void placeRecipe(int width, int height, int outputSlot, RecipeHolder<?> recipe, Iterator<Ingredient> ingredients, int maxAmount) {
+        int recipeWidth = width;
+        int recipeHeight = height;
+        if (recipe.value() instanceof ShapedRecipe shaped) {
+            recipeWidth = shaped.getWidth();
+            recipeHeight = shaped.getHeight();
+        }
+        int slot = 0;
+        for (int y = 0; y < height; y++) {
+            if (slot == outputSlot) {
+                slot++;
+            }
+            boolean centerY = (float) recipeHeight < (float) height / 2.0F;
+            int offsetY = Mth.floor((float) height / 2.0F - (float) recipeHeight / 2.0F);
+            if (centerY && offsetY > y) {
+                slot += width;
+                y++;
+            }
+            for (int x = 0; x < width; x++) {
+                if (!ingredients.hasNext()) {
+                    return;
+                }
+                boolean centerX = (float) recipeWidth < (float) width / 2.0F;
+                int offsetX = Mth.floor((float) width / 2.0F - (float) recipeWidth / 2.0F);
+                int limit = recipeWidth;
+                boolean inRow = x < recipeWidth;
+                if (centerX) {
+                    limit = offsetX + recipeWidth;
+                    inRow = offsetX <= x && x < offsetX + recipeWidth;
+                }
+                if (inRow) {
+                    this.addItemToSlot(ingredients.next(), slot, maxAmount, x, y);
+                } else if (limit == x) {
+                    slot += width - x;
+                    break;
+                }
+                slot++;
+            }
+        }
+    }
+
+    public void addItemToSlot(Ingredient ingredient, int slot, int maxAmount, int x, int y) {
+        if (this.menu != null && slot >= 0 && slot < this.menu.slots.size()) {
+            Slot targetSlot = this.menu.slots.get(slot);
+            this.ghostRecipe.addIngredient(ingredient, targetSlot.x, targetSlot.y);
+        }
     }
 
     public void render(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 private record FillState(@JOURNAL@.SearchQueue.State queue,
                          List<BlockPosEntry> frontier, Set<BlockPos> visited) {}
 

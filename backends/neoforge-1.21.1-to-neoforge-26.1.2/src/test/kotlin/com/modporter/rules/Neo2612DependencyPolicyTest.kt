@@ -101,7 +101,7 @@ class Neo2612DependencyPolicyTest {
     }
 
     /** Reapply only the dependency rule; a second whole build pass has independent generated-script guards. */
-    private fun repeatDependencies(root: Path, kotlinDsl: Boolean = false): String {
+    private fun repeatDependencies(root: Path, kotlinDsl: Boolean = false, catalog: PortCandidateCatalog = PortCandidateCatalog.EMPTY): String {
         fun blocks(source: String): List<IntRange> {
             val code = SourceMask.mask(source)
             return Regex("""\bdependencies\s*\{""").findAll(code).map { match ->
@@ -114,7 +114,7 @@ class Neo2612DependencyPolicyTest {
                 match.range.first until end
             }.toList()
         }
-        val rule = Neo2612Dependencies(context().target.coordinate, PortCandidateCatalog.EMPTY)
+        val rule = Neo2612Dependencies(context().target.coordinate, catalog)
         val plan = rule.plan(root, listOf(root), root, ::blocks, emptyList(), emptyMap())
         assertTrue(plan.errors.isEmpty(), plan.errors.joinToString())
         val source = root.resolve(if (kotlinDsl) "build.gradle.kts" else "build.gradle").readText()
@@ -985,6 +985,340 @@ class Neo2612DependencyPolicyTest {
         assertTrue(run(unrecorded, module("com.example:unknown-mod:1.0", unknown)).errors.any { it.contains("No NeoForge 26.1.2 decision is recorded for com.example:unknown-mod") })
     }
 
+    @Test fun `parameterized static mod-loaded guard helpers prune guarded branches and reject early-true guards`() {
+        fun buildCase(name: String, earlyReturnBeforeCheck: String): Path {
+            val root = project(name, "    compileOnly \"curse.maven:thirst-was-taken-679270:7017923\"")
+            put(root, "src/main/java/example/CompatHub.java", """
+                package example;
+
+                import dev.ghen.thirst.ThirstApi;
+                import net.neoforged.fml.common.EventBusSubscriber;
+                import net.neoforged.fml.loading.FMLLoader;
+
+                @EventBusSubscriber
+                public class CompatHub {
+                    private static final boolean THIRST_LOADED = modLoaded("thirst", "1.21.1-2.1.0");
+
+                    public static boolean modLoaded(String modID, String minVer, String maxVer) {
+                        $earlyReturnBeforeCheck
+                        var mod = FMLLoader.getLoadingModList().getModFileById(modID);
+                        if (mod == null) { return false; }
+                        return !minVer.isEmpty() || maxVer.isEmpty();
+                    }
+
+                    public static boolean modLoaded(String modID, String minVer) { return modLoaded(modID, minVer, ""); }
+                    public static boolean modLoaded(String modID) { return modLoaded(modID, ""); }
+                    public static boolean isThirstLoaded() { return THIRST_LOADED; }
+
+                    public static int purity(Object stack) {
+                        if (THIRST_LOADED) {
+                            return ThirstApi.getPurity(stack);
+                        }
+                        return 0;
+                    }
+                }
+            """.trimIndent())
+            put(root, "src/main/java/example/Waterskin.java", """
+                package example;
+
+                import dev.ghen.thirst.ThirstApi;
+
+                public class Waterskin {
+                    public static void clean(Object stack) {
+                        if (CompatHub.isThirstLoaded()) {
+                            ThirstApi.clear(stack);
+                        }
+                    }
+                }
+            """.trimIndent())
+            return root
+        }
+        val thirst = jar("thirst-param-guard", "thirst", "dev.ghen.thirst.ThirstApi")
+        val accepted = buildCase("param-guard-ok", "if (modID.isEmpty()) { return false; }")
+        val ok = run(accepted, module("curse.maven:thirst-was-taken-679270:7017923", thirst))
+        assertTrue(ok.errors.isEmpty(), ok.errors.joinToString())
+        val hubText = accepted.resolve("src/main/java/example/CompatHub.java").readText()
+        val skinText = accepted.resolve("src/main/java/example/Waterskin.java").readText()
+        assertFalse(hubText.contains("ThirstApi"), hubText)
+        assertTrue(hubText.contains("return 0;") && hubText.contains("isThirstLoaded()"), hubText)
+        assertFalse(skinText.contains("ThirstApi"), skinText)
+        assertTrue(skinText.contains("public static void clean"), skinText)
+
+        // Early `return true` before the mod-file check invalidates the absent-mod guarantee.
+        val rejected = buildCase("param-guard-bad", "if (Boolean.getBoolean(\"force\")) { return true; }")
+        val bad = run(rejected, module("curse.maven:thirst-was-taken-679270:7017923", thirst))
+        assertTrue(bad.errors.isNotEmpty(), "Expected early-true parameterized helper to fail closed")
+    }
+
+    @Test fun `base-class instance mod-flag guards and dead signature-tainted helper methods keep manager classes intact`() {
+        fun buildCase(name: String, extraLiveCall: String, extraFlagMutation: String = ""): Path {
+            val root = project(name, """
+                compileOnly "curse.maven:BetterThirdPerson-435044:5833474"
+                compileOnly "curse.maven:EpicFight-405076:7489617"
+            """.trimIndent())
+            put(root, "src/main/java/example/ModManager.java", """
+                package example;
+
+                import net.neoforged.fml.ModList;
+
+                public abstract class ModManager {
+                    private boolean installed = false;
+                    private final String modId;
+
+                    public ModManager(String modId) {
+                        this.modId = modId;
+                    }
+
+                    public void init() {
+                        var mod = ModList.get().getModFileById(modId);
+                        installed = mod != null;
+                    }
+
+                    $extraFlagMutation
+
+                    public boolean isInstalled() {
+                        return installed;
+                    }
+                }
+            """.trimIndent())
+            put(root, "src/main/java/example/CameraManager.java", """
+                package example;
+
+                import io.socol.betterthirdperson.ThirdPartyCamera;
+
+                public class CameraManager extends ModManager {
+                    public CameraManager() { super("betterthirdperson"); }
+
+                    public boolean isDecoupled(boolean thirdPerson) {
+                        return isInstalled() && thirdPerson && ThirdPartyCamera.isActive();
+                    }
+                }
+            """.trimIndent())
+            put(root, "src/main/java/example/CombatHandler.java", """
+                package example;
+
+                import yesman.epicfight.PlayerPatch;
+
+                public class CombatHandler implements Runnable {
+                    private final CombatManager manager;
+                    public CombatHandler(CombatManager manager) { this.manager = manager; }
+                    @Override public void run() {
+                        PlayerPatch patch = manager.getPlayerPatch(this);
+                        if (patch != null) patch.consume();
+                    }
+                }
+            """.trimIndent())
+            put(root, "src/main/java/example/CombatManager.java", """
+                package example;
+
+                import yesman.epicfight.EpicApi;
+                import yesman.epicfight.PlayerPatch;
+
+                public class CombatManager extends ModManager {
+                    public CombatManager() { super("epicfight"); }
+
+                    public Runnable createHandler(Object player) {
+                        if (isUsingExternal(lookup(player))) {
+                            return new CombatHandler(this);
+                        }
+                        return () -> {};
+                    }
+
+                    PlayerPatch getPlayerPatch(Object player) {
+                        if (!isInstalled()) {
+                            return null;
+                        }
+                        return EpicApi.getPatch(player);
+                    }
+
+                    public boolean isUsingExternal(Object ctx) {
+                        if (!isInstalled()) return false;
+                        return ctx != null;
+                    }
+
+                    private Object lookup(Object player) { return player; }
+                }
+            """.trimIndent())
+            put(root, "src/main/java/example/ModsRegistry.java", """
+                package example;
+
+                public class ModsRegistry {
+                    public static final CameraManager CAMERA = new CameraManager();
+                    public static final CombatManager COMBAT = new CombatManager();
+                    public static void probe(Object player) {
+                        CAMERA.isDecoupled(true);
+                        COMBAT.createHandler(player);
+                        $extraLiveCall
+                    }
+                }
+            """.trimIndent())
+            return root
+        }
+        val btp = jar("btp-flag", "betterthirdperson", "io.socol.betterthirdperson.ThirdPartyCamera")
+        val ef = jar("ef-flag", "epicfight", "yesman.epicfight.EpicApi", "yesman.epicfight.PlayerPatch")
+        val mods = arrayOf(
+            module("curse.maven:BetterThirdPerson-435044:5833474", btp),
+            module("curse.maven:EpicFight-405076:7489617", ef)
+        )
+
+        val accepted = buildCase("base-flag-ok", "")
+        val ok = run(accepted, *mods)
+        assertTrue(ok.errors.isEmpty(), ok.errors.joinToString())
+        assertFalse(accepted.resolve("src/main/java/example/CombatHandler.java").exists())
+        val camText = accepted.resolve("src/main/java/example/CameraManager.java").readText()
+        assertFalse(camText.contains("ThirdPartyCamera"), camText)
+        assertTrue(camText.contains("isInstalled() && thirdPerson && false"), camText)
+        val combatText = accepted.resolve("src/main/java/example/CombatManager.java").readText()
+        assertFalse(combatText.contains("PlayerPatch") || combatText.contains("EpicApi") || combatText.contains("CombatHandler"), combatText)
+        assertTrue(combatText.contains("if (isUsingExternal(lookup(player))) {}"), combatText)
+
+        // Live unguarded call to the signature-tainted helper refuses atomically.
+        val liveCall = buildCase("base-flag-live-call", "COMBAT.getPlayerPatch(player);")
+        val badCall = run(liveCall, *mods)
+        assertTrue(badCall.errors.isNotEmpty(), "Expected live unguarded call to dead helper to fail closed")
+
+        // Second mutation setting installed=true invalidates the base-class mod-flag proof.
+        val mutatedFlag = buildCase("base-flag-mutated", "", "public void forceEnable() { installed = true; }")
+        val badFlag = run(mutatedFlag, *mods)
+        assertTrue(badFlag.errors.isNotEmpty(), "Expected mutable installed flag to fail closed")
+    }
+
+    @Test fun `deep overload chains of parameterized static guards do not poison cache and cycles fail closed`() {
+        fun buildChainCase(name: String, cyclic: Boolean): Path {
+            val root = project(name, """
+                compileOnly "curse.maven:primal-winter-393321:5811975"
+                compileOnly "curse.maven:thirst-was-taken-679270:7017923"
+            """.trimIndent())
+            val terminalBody = if (cyclic) {
+                "return modLoaded(modId);"
+            } else {
+                """
+                var file = FMLLoader.getLoadingModList().getModFileById(modId);
+                if (file == null) return false;
+                return min != null || max != null || true;
+                """.trimIndent()
+            }
+            put(root, "src/main/java/example/CompatManager.java", """
+                package example;
+
+                import net.neoforged.fml.loading.FMLLoader;
+
+                public class CompatManager {
+                    private static final boolean PRIMAL_WINTER = modLoaded("primalwinter");
+                    private static final boolean THIRST = modLoaded("thirst");
+
+                    public static boolean isPrimalWinterLoaded() { return PRIMAL_WINTER; }
+                    public static boolean isThirstLoaded() { return THIRST; }
+                    public static boolean modLoaded(String modId) { return modLoaded(modId, null); }
+                    public static boolean modLoaded(String modId, String min) { return modLoaded(modId, min, null); }
+                    public static boolean modLoaded(String modId, String min, String max) {
+                        $terminalBody
+                    }
+                }
+            """.trimIndent())
+            // Lexicographically first caller triggers deep chain: isPrimalWinterLoaded -> PRIMAL_WINTER -> modLoaded(1) -> modLoaded(2) -> modLoaded(3).
+            put(root, "src/main/java/example/AlphaCaller.java", """
+                package example;
+
+                import com.alcatrazescapee.primalwinter.PrimalApi;
+                import dev.ghen.thirst.ThirstApi;
+                import net.neoforged.bus.api.SubscribeEvent;
+                import net.neoforged.fml.common.EventBusSubscriber;
+
+                @EventBusSubscriber
+                public class AlphaCaller {
+                    @SubscribeEvent
+                    public static void run(Object event) {
+                        if (CompatManager.isPrimalWinterLoaded()) {
+                            PrimalApi.freeze();
+                        }
+                        if (CompatManager.isThirstLoaded()) {
+                            ThirstApi.drink();
+                        }
+                    }
+                }
+            """.trimIndent())
+            return root
+        }
+        val pw = jar("pw-chain", "primalwinter", "com.alcatrazescapee.primalwinter.PrimalApi")
+        val thirst = jar("thirst-chain", "thirst", "dev.ghen.thirst.ThirstApi")
+        val mods = arrayOf(
+            module("curse.maven:primal-winter-393321:5811975", pw),
+            module("curse.maven:thirst-was-taken-679270:7017923", thirst)
+        )
+        val okRoot = buildChainCase("chain-ok", cyclic = false)
+        val ok = run(okRoot, *mods)
+        assertTrue(ok.errors.isEmpty(), ok.errors.joinToString("\n"))
+        val alpha = okRoot.resolve("src/main/java/example/AlphaCaller.java").readText()
+        assertFalse(alpha.contains("PrimalApi") || alpha.contains("ThirstApi"), alpha)
+
+        val cycleRoot = buildChainCase("chain-cycle", cyclic = true)
+        val bad = run(cycleRoot, *mods)
+        assertTrue(bad.errors.isNotEmpty(), "Expected cyclic modLoaded helper to fail closed")
+    }
+
+    @Test fun `local sibling jar files dependency maps generically to verified port candidate and fails closed when ambiguous`() {
+        val root = project("local-jar", "    implementation files('../Sibling/build/libs/helperlib-1.21.1-2.7.0.jar')\n    implementation files('../Other/build/libs/unrelated-1.0.0.jar')")
+        put(root, "src/main/resources/META-INF/neoforge.mods.toml", "[[mods]]\nmodId=\"example\"\n[[dependencies.example]]\nmodId=\"helperlib\"\n")
+        put(root, "src/main/java/example/UseHelper.java", "package example;\nimport example.helper.HelperApi;\npublic class UseHelper {}\n")
+        val candJar = temp.resolve("ports-local/maven/org/example/ports/helperlib-port/2.7.0-26.1.2-modporter.1/helperlib-port-2.7.0-26.1.2-modporter.1.jar")
+        candJar.parent.createDirectories()
+        java.util.jar.JarOutputStream(java.nio.file.Files.newOutputStream(candJar)).use { jos ->
+            jos.putNextEntry(java.util.jar.JarEntry("META-INF/neoforge.mods.toml"))
+            jos.write("[[mods]]\nmodId=\"helperlib\"\n".toByteArray())
+            jos.closeEntry()
+        }
+        val receipt = put(temp, "ports-local/r.json", "{\"fixture\":true}")
+        fun sha(path: Path) = java.security.MessageDigest.getInstance("SHA-256").digest(path.readBytes()).joinToString("") { "%02x".format(it) }
+        val catalogFile = put(
+            temp,
+            "ports-local/ports.json",
+            """{"schemaVersion":1,"candidates":[{"sourceModule":"example.lib:helperlib","targetPlatform":"neoforge@26.1.2","coordinate":"org.example.ports:helperlib-port:2.7.0-26.1.2-modporter.1","repository":"maven","sha256":"${sha(candJar)}","upstreamUrl":"https://example.invalid/helperlib","sourceRevision":"${"a".repeat(40)}","license":"MIT","packagePrefixes":["example.helper."],"validationReceipt":"r.json","validationReceiptSha256":"${sha(receipt)}"}]}"""
+        )
+        val depRule = Neo2612Dependencies(context().target.coordinate, PortCandidateCatalog.load(catalogFile))
+        val blocks: (String) -> List<IntRange> = { src ->
+            val code = SourceMask.mask(src)
+            Regex("""\bdependencies\s*\{""").findAll(code).map { it.range.first..matchingBrace(code, it.range.last) }.toList()
+        }
+        val plan = depRule.plan(root, listOf(root), root, blocks, emptyList(), emptyMap())
+        assertTrue(plan.errors.isEmpty(), plan.errors.joinToString())
+        val migrated = depRule.migrate(root.resolve("build.gradle").readText(), blocks(root.resolve("build.gradle").readText()), false, plan)
+        assertContains(migrated, "implementation 'org.example.ports:helperlib-port:2.7.0-26.1.2-modporter.1'")
+        assertContains(migrated, "implementation files('../Other/build/libs/unrelated-1.0.0.jar')")
+        assertContains(migrated, "repositories { maven { url = uri(")
+
+        // Negative: two candidates matching the same modId must fail closed as ambiguous
+        val candJar2 = temp.resolve("ports-local/maven/org/example/ports/helperlib-port-alt/2.7.0-26.1.2-modporter.1/helperlib-port-alt-2.7.0-26.1.2-modporter.1.jar")
+        candJar2.parent.createDirectories()
+        java.nio.file.Files.copy(candJar, candJar2)
+        val ambigCatalog = put(
+            temp,
+            "ports-local/ports-ambig.json",
+            """{"schemaVersion":1,"candidates":[{"sourceModule":"example.lib:helperlib","targetPlatform":"neoforge@26.1.2","coordinate":"org.example.ports:helperlib-port:2.7.0-26.1.2-modporter.1","repository":"maven","sha256":"${sha(candJar)}","upstreamUrl":"https://example.invalid/helperlib","sourceRevision":"${"a".repeat(40)}","license":"MIT","packagePrefixes":["example.helper."],"validationReceipt":"r.json","validationReceiptSha256":"${sha(receipt)}"},{"sourceModule":"example.lib:helperlib-alt","targetPlatform":"neoforge@26.1.2","coordinate":"org.example.ports:helperlib-port-alt:2.7.0-26.1.2-modporter.1","repository":"maven","sha256":"${sha(candJar2)}","upstreamUrl":"https://example.invalid/helperlib","sourceRevision":"${"b".repeat(40)}","license":"MIT","packagePrefixes":["example.helper."],"validationReceipt":"r.json","validationReceiptSha256":"${sha(receipt)}"}]}"""
+        )
+        val ambigPlan = Neo2612Dependencies(context().target.coordinate, PortCandidateCatalog.load(ambigCatalog))
+            .plan(root, listOf(root), root, blocks, emptyList(), emptyMap())
+        assertTrue(ambigPlan.errors.any { "Ambiguous port candidate match" in it }, ambigPlan.errors.joinToString())
+
+        // Missing source classpath JAR substitution prefers hash-verified 1.21.1 receipt inputArchive, falls back to candidate artifact, and fails closed when unmatched/ambiguous
+        val resolvedFromCandidate = depRule.resolveMissingSourceClasspathJar(root, root.resolve("../Sibling/build/libs/helperlib-1.21.1-2.7.0.jar"))
+        assertEquals(candJar, resolvedFromCandidate?.file)
+        assertEquals("example.lib:helperlib", resolvedFromCandidate?.sourceModule?.key)
+        assertEquals(null, depRule.resolveMissingSourceClasspathJar(root, root.resolve("../Other/build/libs/unrelated-1.0.0.jar")))
+
+        val input1211Jar = temp.resolve("ports-local/helperlib-1.21.1.jar")
+        java.nio.file.Files.copy(candJar, input1211Jar)
+        val receiptWithInput = put(temp, "ports-local/r-input.json", """{"licenseCarryOver":{"inputArchive":{"path":"${input1211Jar.toString().replace("\\", "\\\\")}","sha256":"${sha(input1211Jar)}"}}}""")
+        val catalogWithInput = put(
+            temp,
+            "ports-local/ports-input.json",
+            """{"schemaVersion":1,"candidates":[{"sourceModule":"example.lib:helperlib","targetPlatform":"neoforge@26.1.2","coordinate":"org.example.ports:helperlib-port:2.7.0-26.1.2-modporter.1","repository":"maven","sha256":"${sha(candJar)}","upstreamUrl":"https://example.invalid/helperlib","sourceRevision":"${"a".repeat(40)}","license":"MIT","packagePrefixes":["example.helper."],"validationReceipt":"r-input.json","validationReceiptSha256":"${sha(receiptWithInput)}"}]}"""
+        )
+        val resolvedFromInput = Neo2612Dependencies(context().target.coordinate, PortCandidateCatalog.load(catalogWithInput))
+            .resolveMissingSourceClasspathJar(root, root.resolve("../Sibling/build/libs/helperlib-1.21.1-2.7.0.jar"))
+        assertEquals(input1211Jar, resolvedFromInput?.file)
+    }
+
     @Test fun `Gradle version ordering and ranges`() {
         assertTrue(GradleVersions.inRange("1.0.7-mc26.1-16", "[1.0,2.0)"))
         assertTrue(GradleVersions.inRange("26.1.2-1.3.5-neoforge", "[1.21.1-1.1.25-neoforge,)"))
@@ -992,5 +1326,190 @@ class Neo2612DependencyPolicyTest {
         assertFalse(GradleVersions.inRange("2.0.1", "[1.0,2.0)"))
         assertTrue(GradleVersions.compare("1.0-beta", "1.0") < 0)
         assertTrue(GradleVersions.compare("1.0.1", "1.0") > 0)
+    }
+
+    @Test fun `port candidate sourceAliases and Groovy localCoordinate apply non-transitive settings idempotently and fail closed on unaliased modules`() {
+        fun sha(path: Path) = java.security.MessageDigest.getInstance("SHA-256").digest(path.readBytes()).joinToString("") { "%02x".format(it) }
+        val candJar = temp.resolve("ports-alias/maven/org/crabmods/ports/example-lib-port/2.0.0-26.1.2-modporter.1/example-lib-port-2.0.0-26.1.2-modporter.1.jar")
+        candJar.parent.createDirectories()
+        java.util.jar.JarOutputStream(java.nio.file.Files.newOutputStream(candJar)).use { jos ->
+            jos.putNextEntry(java.util.jar.JarEntry("META-INF/neoforge.mods.toml"))
+            jos.write("[[mods]]\nmodId=\"examplelib\"\n".toByteArray())
+            jos.closeEntry()
+        }
+        val receipt = put(temp, "ports-alias/r.json", "{\"fixture\":true}")
+        val catalogFile = put(
+            temp,
+            "ports-alias/ports.json",
+            """{"schemaVersion":1,"candidates":[{"sourceModule":"com.example:lib-1.21.1","sourceAliases":["com.example:lib-1.21"],"targetPlatform":"neoforge@26.1.2","coordinate":"org.crabmods.ports:example-lib-port:2.0.0-26.1.2-modporter.1","repository":"maven","sha256":"${sha(candJar)}","upstreamUrl":"https://example.invalid/lib","sourceRevision":"${"c".repeat(40)}","license":"MIT","packagePrefixes":["com.example.lib."],"validationReceipt":"r.json","validationReceiptSha256":"${sha(receipt)}","transitive":false}]}"""
+        )
+        val catalog = PortCandidateCatalog.load(catalogFile)
+
+        val root = project(
+            "alias-local-coord",
+            """
+                def ctDep = "com.example:lib-${'$'}{lib_mc}:${'$'}{lib_ver}"
+                compileOnly ctDep
+                runtimeOnly ctDep
+            """.trimIndent(),
+            "minecraft_version=1.21.1\nneo_version=21.1.228\nlib_mc=1.21\nlib_ver=1.5.0\n"
+        )
+        val result = Neo2612BuildPass(context(), catalog).apply(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val build = root.resolve("build.gradle").readText()
+        assertContains(build, "def ctDep = \"org.crabmods.ports:example-lib-port:\${lib_ver}\"")
+        assertContains(build, "compileOnly(ctDep) { setTransitive(false) }")
+        assertContains(build, "runtimeOnly(ctDep) { setTransitive(false) }")
+        assertContains(build, "repositories { maven { url = uri(")
+        val props = root.resolve("gradle.properties").readText()
+        assertContains(props, "lib_mc=1.21")
+        assertContains(props, "lib_ver=2.0.0-26.1.2-modporter.1")
+        assertEquals(build, repeatDependencies(root, catalog = catalog), "localCoordinate candidate rewrite must be idempotent")
+
+        // Negative: a similar module NOT in sourceAliases must fail closed when it provides a modId
+        val similar = project("similar-unaliased", "    compileOnly \"com.example:lib-1.20.1:1.0\"")
+        val similarJar = jar("lib-1.20.1", "examplelib")
+        val refused = Neo2612BuildPass(context(), catalog, sourceModules = { listOf(module("com.example:lib-1.20.1:1.0", similarJar)) }).apply(similar)
+        assertTrue(refused.errors.any { "No NeoForge 26.1.2 decision" in it && "com.example:lib-1.20.1" in it }, refused.errors.joinToString())
+    }
+
+    @Test fun `port candidate apiInMainArtifact strips api classifier on compileOnly and rejects mismatched classifiers`() {
+        fun sha(path: Path) = java.security.MessageDigest.getInstance("SHA-256").digest(path.readBytes()).joinToString("") { "%02x".format(it) }
+        fun buildCatalog(dir: String, apiInMainArtifact: Boolean): PortCandidateCatalog {
+            val candJar = temp.resolve("$dir/maven/org/crabmods/ports/apimain-port/2.0.0-26.1.2-repair.1/apimain-port-2.0.0-26.1.2-repair.1.jar")
+            candJar.parent.createDirectories()
+            java.util.jar.JarOutputStream(java.nio.file.Files.newOutputStream(candJar)).use { jos ->
+                jos.putNextEntry(java.util.jar.JarEntry("META-INF/neoforge.mods.toml"))
+                jos.write("[[mods]]\nmodId=\"apimain\"\n".toByteArray())
+                jos.closeEntry()
+            }
+            val receipt = put(temp, "$dir/r.json", "{\"fixture\":true}")
+            val catalogFile = put(
+                temp,
+                "$dir/ports.json",
+                """{"schemaVersion":1,"candidates":[{"sourceModule":"dev.example:apimain-neoforge","targetPlatform":"neoforge@26.1.2","coordinate":"org.crabmods.ports:apimain-port:2.0.0-26.1.2-repair.1","repository":"maven","sha256":"${sha(candJar)}","upstreamUrl":"https://example.invalid/apimain","sourceRevision":"${"d".repeat(40)}","license":"MIT","packagePrefixes":["dev.example.apimain."],"validationReceipt":"r.json","validationReceiptSha256":"${sha(receipt)}","transitive":false,"apiInMainArtifact":$apiInMainArtifact}]}"""
+            )
+            return PortCandidateCatalog.load(catalogFile)
+        }
+
+        // MATCH: compileOnly drops :api when candidate declares apiInMainArtifact=true, while runtimeOnly keeps main coordinate
+        val matchRoot = project(
+            "api-main-match",
+            """
+                compileOnly "dev.example:apimain-neoforge:${'$'}{apimain_ver}:api"
+                runtimeOnly "dev.example:apimain-neoforge:${'$'}{apimain_ver}"
+            """.trimIndent(),
+            "minecraft_version=1.21.1\nneo_version=21.1.228\napimain_ver=1.0.0\n"
+        )
+        val trueCatalog = buildCatalog("ports-api-main-true", true)
+        val matched = Neo2612BuildPass(context(), trueCatalog).apply(matchRoot)
+        assertTrue(matched.errors.isEmpty(), matched.errors.joinToString())
+        val matchedBuild = matchRoot.resolve("build.gradle").readText()
+        assertContains(matchedBuild, "compileOnly(\"org.crabmods.ports:apimain-port:\${apimain_ver}\") { setTransitive(false) }")
+        assertContains(matchedBuild, "runtimeOnly(\"org.crabmods.ports:apimain-port:\${apimain_ver}\") { setTransitive(false) }")
+        assertFalse(":api\"" in matchedBuild)
+        assertEquals(matchedBuild, repeatDependencies(matchRoot, catalog = trueCatalog))
+
+        // UNRELATED: apiInMainArtifact=false retains :api classifier untouched
+        val unrelatedRoot = project(
+            "api-main-unrelated",
+            """
+                compileOnly "dev.example:apimain-neoforge:${'$'}{apimain_ver}:api"
+                runtimeOnly "dev.example:apimain-neoforge:${'$'}{apimain_ver}"
+            """.trimIndent(),
+            "minecraft_version=1.21.1\nneo_version=21.1.228\napimain_ver=1.0.0\n"
+        )
+        val unrelated = Neo2612BuildPass(context(), buildCatalog("ports-api-main-false", false)).apply(unrelatedRoot)
+        assertTrue(unrelated.errors.isEmpty(), unrelated.errors.joinToString())
+        assertContains(unrelatedRoot.resolve("build.gradle").readText(), "compileOnly(\"org.crabmods.ports:apimain-port:\${apimain_ver}:api\") { setTransitive(false) }")
+
+        // REJECT: compileOnly with non-api classifier is NOT stripped when apiInMainArtifact=true (keeps non-api classifier or fails closed on wrong shape)
+        val nonApiRoot = project(
+            "api-main-non-api",
+            """
+                compileOnly "dev.example:apimain-neoforge:${'$'}{apimain_ver}:slim"
+            """.trimIndent(),
+            "minecraft_version=1.21.1\nneo_version=21.1.228\napimain_ver=1.0.0\n"
+        )
+        val nonApi = Neo2612BuildPass(context(), buildCatalog("ports-api-main-nonapi", true)).apply(nonApiRoot)
+        assertTrue(nonApi.errors.isEmpty(), nonApi.errors.joinToString())
+        assertContains(nonApiRoot.resolve("build.gradle").readText(), ":slim\"")
+    }
+
+    @Test fun `retired optional integrations clear dead-file test assertions and prune assertAll arms on edited files`() {
+        val depJar = jar("opt-dep", "farmersdelight", "vectorwing.farmersdelight.common.registry.ModEffects")
+        val root = project("retired-test-assertions", "    compileOnly \"curse.maven:farmers-delight-398521:8083481\"")
+        put(root, "src/main/java/example/OptGuard.java", """
+            package example;
+            import net.neoforged.fml.ModList;
+            public class OptGuard {
+                public static boolean loaded() { return ModList.get().isLoaded("farmersdelight"); }
+            }
+        """.trimIndent())
+        put(root, "src/main/java/example/OptCompat.java", """
+            package example;
+            import vectorwing.farmersdelight.common.registry.ModEffects;
+            public class OptCompat {
+                public static Object run() { return ModEffects.NOURISHMENT; }
+            }
+        """.trimIndent())
+        put(root, "src/main/java/example/OptModifier.java", """
+            package example;
+            import vectorwing.farmersdelight.common.registry.ModEffects;
+            public class OptModifier {
+                public static Object apply() { return ModEffects.NOURISHMENT; }
+            }
+        """.trimIndent())
+        put(root, "src/main/java/example/Effects.java", """
+            package example;
+            public class Effects {
+                public static void drink() {
+                    ActiveModifier.apply();
+                    if (OptGuard.loaded()) {
+                        OptModifier.apply();
+                    }
+                }
+            }
+        """.trimIndent())
+        put(root, "src/main/java/example/ActiveModifier.java", "package example; public class ActiveModifier { public static void apply() {} }\n")
+        val testFile = put(root, "src/test/java/example/IntegrationContractTest.java", """
+            package example;
+            import org.junit.jupiter.api.Test;
+            import java.nio.file.Files;
+            import java.nio.file.Path;
+            import static org.junit.jupiter.api.Assertions.assertAll;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+            class IntegrationContractTest {
+                private static String read(Path p) throws Exception { return Files.readString(p); }
+                @Test void retiredCompatStillGuarded() throws Exception {
+                    String s = read(Path.of("src/main/java/example/OptCompat.java"));
+                    assertTrue(s.contains("ModEffects.NOURISHMENT"));
+                }
+                @Test void keepsActiveChecksAlongsideOptionalExclusion() throws Exception {
+                    String s = read(Path.of("src/main/java/example/Effects.java"));
+                    assertAll(
+                        () -> assertTrue(s.contains("ActiveModifier"), "active stays"),
+                        () -> assertTrue(s.contains("OptModifier"), "retired optional pruned")
+                    );
+                }
+                @Test void leavesUnmodifiedFileTestAlone() throws Exception {
+                    String s = read(Path.of("src/main/java/example/ActiveModifier.java"));
+                    assertTrue(s.contains("class ActiveModifier"));
+                }
+            }
+        """.trimIndent())
+
+        val result = run(root, module("curse.maven:farmers-delight-398521:8083481", depJar))
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertFalse(root.resolve("src/main/java/example/OptCompat.java").exists())
+        assertFalse(root.resolve("src/main/java/example/OptModifier.java").exists())
+        val updatedTest = testFile.readText()
+        assertFalse("OptCompat.java" in updatedTest, updatedTest)
+        assertFalse("OptModifier" in updatedTest, updatedTest)
+        assertTrue("ActiveModifier" in updatedTest, updatedTest)
+        assertTrue("class ActiveModifier" in updatedTest, updatedTest)
+        val excluded = notes(result, "Excluded integrations")
+        assertTrue("cleared assertions reading retired integration file" in excluded, excluded)
+        assertTrue("removed assertions checking retired integration symbol(s) OptModifier" in excluded, excluded)
     }
 }

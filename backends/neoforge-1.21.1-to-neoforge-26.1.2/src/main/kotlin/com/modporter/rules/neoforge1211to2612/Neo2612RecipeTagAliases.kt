@@ -5,7 +5,7 @@ import kotlinx.serialization.json.*
 import java.nio.file.Path
 import kotlin.io.path.isRegularFile
 
-/** Preserve a removed NeoForge common tag's original members when a bound recipe uses it. */
+/** Preserve a removed NeoForge common tag's original members when recipes reference it. */
 internal object Neo2612RecipeTagAliases {
     const val RULE = "neo2612-recipe-tag-alias"
     private val aliases by lazy {

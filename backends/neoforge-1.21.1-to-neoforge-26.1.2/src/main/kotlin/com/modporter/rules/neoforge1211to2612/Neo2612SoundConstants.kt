@@ -182,8 +182,15 @@ internal class Neo2612SoundConstants(private val project: Path, units: List<Comp
             "RESPAWN_ANCHOR_DEPLETE" to "minecraft:block.respawn_anchor.deplete"
         )
 
+        private val directRenames = mapOf(
+            "LEASH_KNOT_PLACE" to "LEAD_TIED",
+            "LEASH_KNOT_BREAK" to "LEAD_BREAK",
+            // 1.21.1 SoundEvents.PUFFER_FISH_AMBIENT was removed in 26.1.2; map to intentionally_empty.
+            "PUFFER_FISH_AMBIENT" to "EMPTY"
+        )
+
         /** Exact source field names used by the pass's textual prefilter. */
-        val names: List<String> = (variants.keys + holders.keys).map { "$SOUND_EVENTS.$it" }
+        val names: List<String> = (variants.keys + holders.keys + directRenames.keys).map { "$SOUND_EVENTS.$it" }
     }
 
     private val helperPackage by lazy { "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.sounds" }
@@ -244,13 +251,13 @@ internal class Neo2612SoundConstants(private val project: Path, units: List<Comp
         val unitActions = actions.getOrPut(unit) { mutableListOf() }
         val rewrittenImports = java.util.Collections.newSetFromMap(IdentityHashMap<ImportDeclaration, Boolean>())
         for (access in unit.findAll(FieldAccessExpr::class.java)) {
-            if (access.nameAsString !in variants && access.nameAsString !in holders) continue
+            if (access.nameAsString !in variants && access.nameAsString !in holders && access.nameAsString !in directRenames) continue
             val field = resolvedSourceField(access) ?: continue
             requireTypeScope(access)
             bindAccess(unit, unitActions, access, field)
         }
         for (name in unit.findAll(NameExpr::class.java)) {
-            if (name.nameAsString !in variants && name.nameAsString !in holders) continue
+            if (name.nameAsString !in variants && name.nameAsString !in holders && name.nameAsString !in directRenames) continue
             val field = resolvedSourceField(name) ?: continue
             bindName(unit, unitActions, name, field, rewrittenImports)
         }
@@ -269,7 +276,8 @@ internal class Neo2612SoundConstants(private val project: Path, units: List<Comp
         } ?: return null
         if (!resolved.isField) return null
         val field = resolved.asField()
-        if (field.declaringType().qualifiedName != SOUND_EVENTS || field.name !in variants && field.name !in holders) return null
+        if (field.declaringType().qualifiedName != SOUND_EVENTS ||
+            (field.name !in variants && field.name !in holders && field.name !in directRenames)) return null
         val sourceType = field.type
         // A source Holder field is already a holder contract. In particular, never append value() merely because its name matches.
         if (!sourceType.isReferenceType || sourceType.asReferenceType().qualifiedName != SOUND_EVENT) return null
@@ -290,6 +298,12 @@ internal class Neo2612SoundConstants(private val project: Path, units: List<Comp
 
     private fun bindAccess(unit: CompilationUnit, unitActions: MutableList<() -> Unit>, access: FieldAccessExpr,
                            field: ResolvedFieldDeclaration) {
+        if (field.name in directRenames) {
+            val next = directRenames.getValue(field.name)
+            note(unit, access, field.name, next, "renamed 26.1.2 SoundEvents constant")
+            unitActions += { access.setName(next) }
+            return
+        }
         if (field.name in variants) {
             generated = true
             usedVariants.add(field.name)
@@ -308,6 +322,16 @@ internal class Neo2612SoundConstants(private val project: Path, units: List<Comp
 
     private fun bindName(unit: CompilationUnit, unitActions: MutableList<() -> Unit>, name: NameExpr,
                          field: ResolvedFieldDeclaration, rewrittenImports: MutableSet<ImportDeclaration>) {
+        if (field.name in directRenames) {
+            val next = directRenames.getValue(field.name)
+            val imported = unit.imports.firstOrNull { it.isStatic && !it.isAsterisk && it.nameAsString == "$SOUND_EVENTS.${field.name}" }
+            if (imported != null) {
+                if (rewrittenImports.add(imported)) unitActions += { imported.setName("$SOUND_EVENTS.$next") }
+            }
+            unitActions += { name.setName(next) }
+            note(unit, name, field.name, next, "renamed 26.1.2 SoundEvents constant")
+            return
+        }
         if (field.name in variants) {
             generated = true
             usedVariants.add(field.name)

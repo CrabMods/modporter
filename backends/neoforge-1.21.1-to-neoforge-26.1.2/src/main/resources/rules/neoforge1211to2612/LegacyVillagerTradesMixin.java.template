@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.npc.villager.Villager;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+/** Appends dynamic 1.21.1 {@code VillagerTradesEvent} offers after 26.1.2 {@code Villager#updateTrades}. */
+@Mixin(Villager.class)
+public abstract class LegacyVillagerTradesMixin {
+    @Inject(method = "updateTrades(Lnet/minecraft/server/level/ServerLevel;)V", at = @At("TAIL"))
+    private void modporter$appendDynamicVillagerTrades(ServerLevel level, CallbackInfo ci) {
+        @RUNTIME@.appendVillagerOffers((Villager) (Object) this, level);
+    }
+}

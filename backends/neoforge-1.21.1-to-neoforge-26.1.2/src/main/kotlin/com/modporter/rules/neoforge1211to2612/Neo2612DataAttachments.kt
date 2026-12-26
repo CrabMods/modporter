@@ -28,7 +28,7 @@ import java.nio.file.Path
  * Other 21.1 attachment serializer shapes (a project `IAttachmentSerializer<S, T>`, `Builder#serialize(Codec)`) change their
  * saved form and fail closed, as does a wildcard import of the removed package member.
  */
-internal class Neo2612DataAttachments {
+internal class Neo2612DataAttachments(private val projectUnits: List<CompilationUnit> = emptyList()) {
     private val users = mutableSetOf<Path>()
     private val notes = mutableMapOf<Path, MutableSet<ReportNote>>()
 
@@ -74,15 +74,19 @@ internal class Neo2612DataAttachments {
             if (call.nameAsString !in setOf("serializable", "serialize")) continue
             val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull()
             // A method reference argument to the Supplier/Function overload pair may not resolve: a static call on the
-            // AttachmentType type itself is still identified by its scope.
-            val owner = resolved?.declaringType()?.qualifiedName ?: call.scope.orElse(null)?.takeIf { it is NameExpr || it is FieldAccessExpr }?.let { scope ->
-                runCatching {
-                    val context = com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory.getContext(scope, types)
-                    val text = scope.toString()
-                    if (context.solveSymbol(text.substringBefore('.')).isSolved) null
-                    else context.solveType(text).correspondingDeclaration.asReferenceType().qualifiedName
-                }.getOrNull()
-            }?.takeIf { it == ATTACHMENT_TYPE && call.nameAsString == "serializable" } ?: continue
+            // AttachmentType type itself (or chained builder(...).serialize(...)) is still identified by its scope chain.
+            val owner = resolved?.declaringType()?.qualifiedName ?: when (call.nameAsString) {
+                "serializable" -> call.scope.orElse(null)?.takeIf { it is NameExpr || it is FieldAccessExpr }?.let { scope ->
+                    runCatching {
+                        val context = com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory.getContext(scope, types)
+                        val text = scope.toString()
+                        if (context.solveSymbol(text.substringBefore('.')).isSolved) null
+                        else context.solveType(text).correspondingDeclaration.asReferenceType().qualifiedName
+                    }.getOrNull()
+                }?.takeIf { it == ATTACHMENT_TYPE }
+                "serialize" -> if (isAttachmentBuilderChain(call, types)) "$ATTACHMENT_TYPE.Builder" else null
+                else -> null
+            } ?: continue
             when {
                 owner == ATTACHMENT_TYPE && call.nameAsString == "serializable" && call.arguments.size == 1 -> {
                     val arguments = call.typeArguments.orElse(null)
@@ -96,11 +100,112 @@ internal class Neo2612DataAttachments {
                         call.typeArguments.ifPresent { old -> call.setTypeArguments(NodeList(old[1].clone())) }
                     }
                 }
-                owner == "$ATTACHMENT_TYPE.Builder" && call.nameAsString == "serialize" -> throw IllegalArgumentException(
-                    "$CHANGED: 21.1 AttachmentType.Builder#serialize stores the attachment as a tag of its own (a codec's or a serializer's), " +
-                        "which 26.1.2 replaced by a child compound written through a MapCodec or IAttachmentSerializer: $call")
+                owner == "$ATTACHMENT_TYPE.Builder" && call.nameAsString == "serialize" -> {
+                    val codecArg = call.arguments.firstOrNull()
+                    val argType = codecArg?.let { runCatching { it.calculateResolvedType().erasure().describe() }.getOrNull() }
+                    if (argType in setOf("com.mojang.serialization.MapCodec", ATTACHMENT_SERIALIZER)) continue
+                    if (codecArg != null && call.arguments.size in 1..2 && isProvenRecordMapCodec(codecArg, unit, types)) {
+                        actions += codecArg to {
+                            val original = codecArg.clone()
+                            codecArg.replace(
+                                MethodCallExpr(
+                                    StaticJavaParser.parseExpression("com.mojang.serialization.MapCodec"),
+                                    "assumeMapUnsafe",
+                                    NodeList(original)
+                                )
+                            )
+                        }
+                        notes.getOrPut(key(project)) { linkedSetOf() } += ReportNote(
+                            SECTION,
+                            "Adapted proven record-map Codec attachment serializer `$call` via `MapCodec.assumeMapUnsafe(...)` to preserve its 1.21.1 compound keys under NeoForge 26.1.2 `AttachmentType.Builder#serialize(MapCodec)`."
+                        )
+                        continue
+                    }
+                    throw IllegalArgumentException(
+                        "$CHANGED: 21.1 AttachmentType.Builder#serialize stores the attachment as a tag of its own (a codec's or a serializer's), " +
+                            "which 26.1.2 replaced by a child compound written through a MapCodec or IAttachmentSerializer: $call")
+                }
             }
         }
+    }
+
+    private fun isAttachmentBuilderChain(call: MethodCallExpr, types: TypeSolver): Boolean {
+        var cur: Expression? = call.scope.orElse(null)
+        while (cur is MethodCallExpr) {
+            if (cur.nameAsString == "builder") {
+                val base = cur.scope.orElse(null)
+                if (base is NameExpr || base is FieldAccessExpr) {
+                    val resolvedType = runCatching {
+                        val context = com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory.getContext(base, types)
+                        val text = base.toString()
+                        if (context.solveSymbol(text.substringBefore('.')).isSolved) null
+                        else context.solveType(text).correspondingDeclaration.asReferenceType().qualifiedName
+                    }.getOrNull()
+                    if (resolvedType == ATTACHMENT_TYPE) return true
+                }
+            }
+            cur = cur.scope.orElse(null)
+        }
+        return false
+    }
+
+    private fun isProvenRecordMapCodec(expr: Expression, unit: CompilationUnit, types: TypeSolver, depth: Int = 0): Boolean {
+        if (depth > 4) return false
+        var unwrapped = expr
+        while (unwrapped is EnclosedExpr) unwrapped = unwrapped.inner
+        if (unwrapped is MethodCallExpr) {
+            val resolved = runCatching { Neo2612Resolution.method(unwrapped, types) }.getOrNull()
+            if (unwrapped.nameAsString == "create" && unwrapped.arguments.size == 1) {
+                val owner = resolved?.declaringType()?.qualifiedName
+                if (owner == "com.mojang.serialization.codecs.RecordCodecBuilder") return true
+                val scopeText = unwrapped.scope.orElse(null)?.toString()
+                if (scopeText == "RecordCodecBuilder" || scopeText == "com.mojang.serialization.codecs.RecordCodecBuilder") {
+                    val hasImport = unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == "com.mojang.serialization.codecs.RecordCodecBuilder" }
+                    if (scopeText.contains('.') || hasImport) return true
+                }
+            }
+            if (unwrapped.nameAsString == "codec" && unwrapped.arguments.isEmpty()) {
+                val scopeType = unwrapped.scope.orElse(null)?.let { runCatching { it.calculateResolvedType().erasure().describe() }.getOrNull() }
+                if (scopeType == "com.mojang.serialization.MapCodec") return true
+            }
+            return false
+        }
+        val fieldName = when (unwrapped) {
+            is FieldAccessExpr -> unwrapped.nameAsString
+            is NameExpr -> unwrapped.nameAsString
+            else -> return false
+        }
+        val ownerFqn = runCatching {
+            val decl = when (unwrapped) {
+                is FieldAccessExpr -> unwrapped.resolve()
+                is NameExpr -> unwrapped.resolve()
+                else -> null
+            }
+            if (decl?.isField == true) decl.asField().declaringType().qualifiedName else null
+        }.getOrNull() ?: run {
+            if (unwrapped is FieldAccessExpr) {
+                val scopeName = unwrapped.scope.toString()
+                unit.imports.firstOrNull { !it.isStatic && !it.isAsterisk && it.name.identifier == scopeName }?.nameAsString
+                    ?: unit.packageDeclaration.map { "${it.nameAsString}.$scopeName" }.orElse(scopeName)
+            } else {
+                unit.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java).firstOrNull()?.fullyQualifiedName?.orElse(null)
+            }
+        } ?: return false
+        val searchUnits = if (projectUnits.isNotEmpty()) projectUnits else listOf(unit)
+        for (u in searchUnits) {
+            for (decl in u.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java)) {
+                if (decl.fullyQualifiedName.orElse(null) != ownerFqn) continue
+                for (field in decl.fields) {
+                    if (!field.isStatic || !field.isFinal) continue
+                    for (variable in field.variables) {
+                        if (variable.nameAsString != fieldName) continue
+                        val init = variable.initializer.orElse(null) ?: return false
+                        return isProvenRecordMapCodec(init, u, types, depth + 1)
+                    }
+                }
+            }
+        }
+        return false
     }
 
     private fun compound(type: Type): Boolean = runCatching { type.resolve().asReferenceType().qualifiedName }.getOrNull() == "net.minecraft.nbt.CompoundTag"

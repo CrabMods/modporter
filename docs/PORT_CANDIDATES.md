@@ -50,9 +50,14 @@ resolution, with the candidate's actual dependencies.
 
 The resolver checks the selected JAR and receipt hashes before copying a project
 and at dependency resolution. It preserves the source declaration's configuration;
-`transitive` is an explicit candidate policy. Duplicate module/platform entries,
-wrong hashes, missing files and another platform's mapping catalog are refused.
-A pin does not match a similarly named module or another Minecraft version.
+`transitive` is an explicit candidate policy. Optional `sourceAliases` may list
+explicit exact `group:artifact` aliases for the same upstream mod on the same
+source family (for example when one consumer declares the `-1.21` artifact and
+another declares `-1.21.1`); aliases are validated for per-platform uniqueness
+and never match wildcards, partial names, or other Minecraft versions. Duplicate
+module/platform entries, wrong hashes, missing files and another platform's
+mapping catalog are refused. A pin does not match a similarly named module or
+another Minecraft version.
 
 The receipt is preserved and hash-bound as provenance. The catalog loader does
 not interpret arbitrary receipt contents as a server/client/GameTest pass.

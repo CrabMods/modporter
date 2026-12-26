@@ -99,6 +99,39 @@ class Neo2612EntityDropsTest {
         assertTrue(text.contains("LegacyHangingEntityDrops.spawnAtLocation(this, stack, 0.25F)"),text)
         assertTrue(root.resolve("src/main/java/com/modporter/generated/example/v2612/entities/LegacyHangingEntityDrops.java").isRegularFile())
     }
+
+    @Test fun `stack drop override bridges server overload and narrowed LivingEntity drop accepts`() {
+        val root = temp.resolve("override-narrow").createDirectories()
+        put(root, "gradle.properties", "mod_id=example\n")
+        val api = temp.resolve("override-narrow-api")
+        files(false).forEach { (n, t) -> put(api, n, t) }
+        put(api, "net/minecraft/server/level/ServerLevel.java", "package net.minecraft.server.level; public class ServerLevel extends net.minecraft.world.level.Level {}")
+        val worm = put(root, "src/main/java/example/GlowWorm.java", """
+            package example;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.entity.LivingEntity;
+            import net.minecraft.world.entity.item.ItemEntity;
+            import net.minecraft.world.item.ItemStack;
+            public class GlowWorm extends LivingEntity {
+                @Override public ItemEntity spawnAtLocation(ItemStack stack) {
+                    return super.spawnAtLocation(stack);
+                }
+                static ItemEntity narrowed(Entity target, ItemStack stack) {
+                    if (target instanceof LivingEntity living) {
+                        return target.spawnAtLocation(stack);
+                    }
+                    return null;
+                }
+            }
+        """.trimIndent())
+        val result = migrate(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = worm.readText()
+        assertTrue(text.contains("implements com.modporter.generated.example.v2612.entities.LegacyEntityDrops.StackDropOverride"), text)
+        assertTrue(text.contains("LegacyEntityDrops.spawnAtLocationDefault(this, stack)"), text)
+        assertTrue(text.contains("spawnAtLocation(net.minecraft.server.level.ServerLevel modporterLevel"), text)
+        assertTrue(text.contains("LegacyEntityDrops.spawnAtLocation(target, stack)"), text)
+    }
     private fun compile(target:Boolean,sources:List<String>):String {
         val root=temp.resolve(if(target)"target" else "reference").createDirectories();val files=files(target).map{(n,t)->put(root,n,t).toString()}.toMutableList()
         for(text in sources) {

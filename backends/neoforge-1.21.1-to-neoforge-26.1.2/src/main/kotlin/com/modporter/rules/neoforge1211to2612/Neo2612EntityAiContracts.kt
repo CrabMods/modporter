@@ -5,6 +5,7 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.Expression
@@ -55,7 +56,8 @@ internal class Neo2612EntityAiContracts(
         val type: ClassOrInterfaceDeclaration,
         val method: MethodDeclaration,
         val guard: Expression? = null,
-        val mobFallback: MethodCallExpr? = null
+        val mobFallback: MethodCallExpr? = null,
+        val neverLocal: Boolean = false
     )
 
     private val actions = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
@@ -69,6 +71,33 @@ internal class Neo2612EntityAiContracts(
     private val sourceTypes = units.flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java) }
         .mapNotNull { declaration -> runCatching { declaration.resolve().qualifiedName }.getOrNull() }
         .toSet()
+    private val projectClassDecls: List<ResolvedReferenceTypeDeclaration> by lazy {
+        units.flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java) }
+            .mapNotNull { runCatching { it.resolve() }.getOrNull() }
+    }
+    private val temptGoalMobTypes: Set<String> by lazy {
+        val found = hashSetOf<String>()
+        for (unit in units) {
+            for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
+                val created = runCatching { creation.type.resolve().asReferenceType().typeDeclaration.orElse(null) }.getOrNull() ?: continue
+                if (!inherits(created, TEMPT_GOAL)) continue
+                var ancestor: Node? = creation.parentNode.orElse(null)
+                while (ancestor != null) {
+                    val cls = ancestor as? ClassOrInterfaceDeclaration
+                    if (cls != null) {
+                        val decl = runCatching { cls.resolve() }.getOrNull()
+                        if (decl != null && inherits(decl, MOB)) found += decl.qualifiedName
+                    }
+                    ancestor = ancestor.parentNode.orElse(null)
+                }
+                creation.arguments.firstOrNull()?.let { mobArg ->
+                    val argDecl = runCatching { mobArg.calculateResolvedType().asReferenceType().typeDeclaration.orElse(null) }.getOrNull()
+                    if (argDecl != null && inherits(argDecl, MOB)) found += argDecl.qualifiedName
+                }
+            }
+        }
+        found
+    }
 
     init {
         val predicates = mutableListOf<PredicateArgument>()
@@ -83,7 +112,7 @@ internal class Neo2612EntityAiContracts(
         bindMobHooks()
         bindNearbyQueries()
         val mobTravel = localControlOverrides.any { it.mobFallback != null }
-        val needsAuthorityBridge = authority.isNotEmpty() || mobTravel || localControlOverrides.any { it.guard != null }
+        val needsAuthorityBridge = authority.isNotEmpty() || mobTravel || localControlOverrides.any { it.guard != null || it.neverLocal }
 
         if (predicates.isNotEmpty()) {
             requireLegacyType(TARGETING_CONDITIONS, "predicate-selector owner")
@@ -200,7 +229,7 @@ internal class Neo2612EntityAiContracts(
         }
         if (FAMILY_AUTHORITY in used) {
             val hasMobOverride = localControlOverrides.any { it.mobFallback != null }
-            val hasCustomOverride = hasMobOverride || localControlOverrides.any { it.guard != null }
+            val hasCustomOverride = hasMobOverride || localControlOverrides.isNotEmpty()
             val overrideInterface = buildString {
                 if (hasCustomOverride) append("\n    public interface Override {\n        boolean modporter\$isControlledByLocalInstance();\n    }\n")
                 if (hasMobOverride) append("\n    public interface LegacyMobTravel extends Override {}\n")
@@ -233,6 +262,12 @@ internal class Neo2612EntityAiContracts(
             "The native Animal attribute factory retains the Mob defaults and supplies the 10-block temptation range " +
                 "read by 26.1.2 TemptGoal. Authored attribute overrides follow it in their original order."
         ))
+        if (FAMILY_SUPERCLASS_ATTRIBUTES in used) add(ReportNote(
+            "Inherited entity attributes",
+            "Vanilla Mob subclasses whose native lifecycle hooks unconditionally dereference subclass-only attributes " +
+                "(Rabbit/Goat ATTACK_DAMAGE, Zombie SPAWN_REINFORCEMENTS_CHANCE) receive those vanilla defaults when " +
+                "an authored Mob/LivingEntity/Animal attribute builder omits them, leaving explicit overrides intact."
+        ))
         if (FAMILY_PREDICATE in used) add(ReportNote(
             "Entity AI predicate selectors",
             "1.21.1 Predicate<LivingEntity> arguments are retained and adapted once to 26.1.2 TargetingConditions.Selector; " +
@@ -253,10 +288,15 @@ internal class Neo2612EntityAiContracts(
                 "$TARGET_PLAYER_SHA256) while retaining project overrides/super dispatch and native Mob/ArmorStand behavior. This is " +
                 "not a public rename or normal-tick approximation; native mixin weaving remains a separate runtime gate."
         ))
-        if (localControlOverrides.any { it.guard == null && it.mobFallback == null }) add(ReportNote(
+        if (localControlOverrides.any { it.guard == null && it.mobFallback == null && !it.neverLocal }) add(ReportNote(
             "Project entity local control",
             "The constant-true legacy override keeps its source entry point. The target client authority hook calls it for packet and motion handling. " +
                 "The inherited null controlling passenger leaves server authority with the server. The legacy effective-AI default remains server-only."
+        ))
+        if (localControlOverrides.any { it.neverLocal }) add(ReportNote(
+            "Project entity non-local control",
+            "The constant-false legacy override keeps its source entry point and disables both client and server local-instance authority hooks " +
+                "regardless of controlling passengers, while retaining the legacy server-only Entity#isEffectiveAi default."
         ))
         if (localControlOverrides.any { it.mobFallback != null }) add(ReportNote(
             "Project Mob control and travel",
@@ -276,12 +316,13 @@ internal class Neo2612EntityAiContracts(
                     refuse("Project FlyingPathNavigation#setCanPassDoors overrides need a separate target hook", method)
                 method.nameAsString == "isControlledByLocalInstance" && method.parameters.isEmpty() && inherits(resolvedOwner, ENTITY) -> {
                     val always = supportsAlwaysLocalControl(owner, method, resolvedOwner)
-                    val guard = if (always) null else guardedSuperLocalControl(owner, method, resolvedOwner)
-                    val mobFallback = if (!always && guard == null) mobControlFallback(owner, method, resolvedOwner) else null
-                    require(always || guard != null || mobFallback != null) {
+                    val never = if (always) false else supportsNeverLocalControl(owner, method, resolvedOwner)
+                    val guard = if (always || never) null else guardedSuperLocalControl(owner, method, resolvedOwner)
+                    val mobFallback = if (!always && !never && guard == null) mobControlFallback(owner, method, resolvedOwner) else null
+                    require(always || never || guard != null || mobFallback != null) {
                         "Project Entity#isControlledByLocalInstance override needs a separate target authority bridge: ${resolvedOwner.qualifiedName}"
                     }
-                    localControlOverrides += LocalControlOverride(unit, owner, method, guard, mobFallback)
+                    localControlOverrides += LocalControlOverride(unit, owner, method, guard, mobFallback, never)
                 }
                 method.nameAsString == "selector" && method.parameters.size == 1 &&
                     inherits(resolvedOwner, TARGETING_CONDITIONS) && isPredicate(method.parameters.single().type.resolve()) ->
@@ -298,6 +339,32 @@ internal class Neo2612EntityAiContracts(
         if (!result.value || !method.isPublic || method.isStatic || !method.type.isPrimitiveType || method.type.asString() != "boolean") return false
         val hooks = setOf("getControllingPassenger", "isEffectiveAi", "isClientAuthoritative", "isLocalClientAuthoritative",
             "isLocalInstanceAuthoritative", "canSimulateMovement", "isControlledByLocalInstance")
+        if (owner.methods.any { it !== method && it.nameAsString in hooks && it.parameters.isEmpty() }) return false
+        val nativeHierarchy = types.solveType(ENTITY).allAncestors.map { it.qualifiedName }.toSet() + ENTITY
+        val intermediates = resolvedOwner.allAncestors.map { it.typeDeclaration.orElse(null) ?: return false }
+            .filter { !it.isInterface && it.qualifiedName !in nativeHierarchy }
+        if (intermediates.any { ancestor -> ancestor.qualifiedName !in sourceTypes ||
+                ancestor.declaredMethods.any { it.name in hooks && it.numberOfParams == 0 }
+            }) return false
+        return units.none { unit -> unit.findAll(ClassOrInterfaceDeclaration::class.java).any { declaration ->
+            declaration !== owner && declaration.extendedTypes.isNotEmpty() &&
+                runCatching { inherits(declaration.resolve(), resolvedOwner.qualifiedName) }
+                    .getOrElse { declaration.extendedTypes.any { it.nameAsString == owner.nameAsString } }
+        } }
+    }
+
+    /**
+     * A plain Entity whose legacy isControlledByLocalInstance unconditionally returns false has no local authority on
+     * either logical side (even when it overrides getControllingPassenger), while keeping Entity's server-only isEffectiveAi.
+     */
+    private fun supportsNeverLocalControl(owner: ClassOrInterfaceDeclaration, method: MethodDeclaration,
+                                          resolvedOwner: ResolvedReferenceTypeDeclaration): Boolean {
+        val body = method.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt ?: return false
+        val result = body.expression.orElse(null) as? BooleanLiteralExpr ?: return false
+        if (result.value || !method.isPublic || method.isStatic || !method.type.isPrimitiveType || method.type.asString() != "boolean") return false
+        val hooks = setOf("isEffectiveAi", "isClientAuthoritative", "isLocalClientAuthoritative",
+            "isLocalInstanceAuthoritative", "canSimulateMovement", "isControlledByLocalInstance",
+            "modporter\$isControlledByLocalInstance")
         if (owner.methods.any { it !== method && it.nameAsString in hooks && it.parameters.isEmpty() }) return false
         val nativeHierarchy = types.solveType(ENTITY).allAncestors.map { it.qualifiedName }.toSet() + ENTITY
         val intermediates = resolvedOwner.allAncestors.map { it.typeDeclaration.orElse(null) ?: return false }
@@ -351,6 +418,24 @@ internal class Neo2612EntityAiContracts(
             }
         }
         return if (noSubclasses) guard else null
+    }
+
+    /** Vanilla fields that were Predicate<LivingEntity> in 1.21.1 and became TargetingConditions.Selector in 26.1.2. */
+    private fun isTargetSelectorConstant(expression: Expression): Boolean {
+        val resolved = runCatching {
+            when (expression) {
+                is FieldAccessExpr -> Neo2612Resolution.field(expression, types)
+                is NameExpr -> expression.resolve()
+                else -> null
+            }
+        }.getOrNull() ?: return false
+        if (!resolved.isField) return false
+        val field = resolved.asField()
+        val owner = runCatching { field.declaringType().qualifiedName }.getOrNull() ?: return false
+        return (owner in setOf("net.minecraft.world.entity.animal.Turtle", "net.minecraft.world.entity.animal.turtle.Turtle") &&
+            field.name == "BABY_ON_LAND_SELECTOR") ||
+            (owner in setOf("net.minecraft.world.entity.animal.Wolf", "net.minecraft.world.entity.animal.wolf.Wolf") &&
+                field.name == "PREY_SELECTOR")
     }
 
     /**
@@ -410,6 +495,13 @@ internal class Neo2612EntityAiContracts(
                     "? super.isClientAuthoritative() : !this.isControlledByLocalInstance(); }"))
             candidate.type.addMember(StaticJavaParser.parseBodyDeclaration(
                 "@Override public boolean isEffectiveAi() { return !this.level().isClientSide() && !this.isNoAi(); }"))
+        } else if (candidate.neverLocal) {
+            candidate.type.addMember(StaticJavaParser.parseBodyDeclaration(
+                "@Override protected boolean isLocalClientAuthoritative() { return this.isControlledByLocalInstance(); }"))
+            candidate.type.addMember(StaticJavaParser.parseBodyDeclaration(
+                "@Override public boolean isClientAuthoritative() { return this.level().isClientSide() ? false : !this.isControlledByLocalInstance(); }"))
+            candidate.type.addMember(StaticJavaParser.parseBodyDeclaration(
+                "@Override public boolean isEffectiveAi() { return !this.level().isClientSide(); }"))
         } else if (candidate.guard == null) {
             // ClientPacketListener and LocalPlayer use isLocalInstanceAuthoritative in 26.1.2 where they asked the
             // source isControlledByLocalInstance. Entity.java:3506-3526 splits that check across client and server.
@@ -492,7 +584,7 @@ internal class Neo2612EntityAiContracts(
                 continue
             }
             val owner = ownerResolution.getOrThrow()
-            if (owner != NEAREST_TARGET_GOAL) continue
+            if (owner !in setOf(NEAREST_TARGET_GOAL, NON_TAME_RANDOM_TARGET_GOAL)) continue
             val resolved = runCatching { creation.resolve() }.getOrElse { failure ->
                 throw IllegalArgumentException("Cannot bind legacy NearestAttackableTargetGoal construction $creation", failure)
             }
@@ -505,7 +597,7 @@ internal class Neo2612EntityAiContracts(
                 refuse("Unknown NearestAttackableTargetGoal legacy selector descriptor ${last.describe()}", creation)
             }
             val index = count - 1
-            if (!isNeutralMobAngryAtRef(creation.arguments[index])) {
+            if (!isNeutralMobAngryAtRef(creation.arguments[index]) && !isTargetSelectorConstant(creation.arguments[index])) {
                 out += PredicateArgument(unit, creation, index, creation.arguments[index])
             }
         }
@@ -526,7 +618,7 @@ internal class Neo2612EntityAiContracts(
                         refuse("Unknown NearestAttackableTargetGoal legacy super selector descriptor ${last.describe()}", inv)
                     }
                     val index = count - 1
-                    if (!isNeutralMobAngryAtRef(inv.arguments[index])) {
+                    if (!isNeutralMobAngryAtRef(inv.arguments[index]) && !isTargetSelectorConstant(inv.arguments[index])) {
                         out += PredicateArgument(unit, inv, index, inv.arguments[index])
                     }
                 }
@@ -543,28 +635,125 @@ internal class Neo2612EntityAiContracts(
         }
     }
 
-    /** 1.21.1 TemptGoal used a fixed range of 10. The new Animal factory adds that attribute to the Mob defaults. */
+    private fun needsTemptRange(owner: ResolvedReferenceTypeDeclaration): Boolean {
+        if (inherits(owner, ANIMAL)) return true
+        if (owner.qualifiedName in temptGoalMobTypes) return true
+        if (runCatching { owner.allAncestors.any { it.qualifiedName in temptGoalMobTypes } }.getOrDefault(false)) return true
+        return projectClassDecls.any { sub -> inherits(sub, owner.qualifiedName) && sub.qualifiedName in temptGoalMobTypes }
+    }
+
+    private fun attributeName(expression: Expression?): String? = when (expression) {
+        is NameExpr -> expression.nameAsString
+        is FieldAccessExpr -> expression.nameAsString
+        else -> null
+    }
+
+    private fun requiredSuperclassAttributes(owner: ResolvedReferenceTypeDeclaration): List<Pair<String, Double>> {
+        val attrs = linkedMapOf<String, Double>()
+        if (inherits(owner, RABBIT) || inherits(owner, RABBIT_2612)) attrs.putIfAbsent("ATTACK_DAMAGE", 3.0)
+        if (inherits(owner, GOAT)) attrs.putIfAbsent("ATTACK_DAMAGE", 2.0)
+        if (inherits(owner, ZOMBIE) || inherits(owner, ZOMBIE_2612)) attrs.putIfAbsent("SPAWN_REINFORCEMENTS_CHANCE", 0.0)
+        return attrs.entries.map { it.key to it.value }
+    }
+
+    private fun extractEntityCreationTarget(put: MethodCallExpr): ResolvedReferenceTypeDeclaration? {
+        if (put.nameAsString != "put" || put.arguments.size != 2) return null
+        val resolvedPut = runCatching { Neo2612Resolution.method(put, types) }.getOrNull() ?: return null
+        if (resolvedPut.declaringType().qualifiedName != ENTITY_ATTRIBUTE_CREATION_EVENT) return null
+        val argType = runCatching { put.getArgument(0).calculateResolvedType() }.getOrNull() ?: return null
+        val ref = argType.takeIf { it.isReferenceType }?.asReferenceType() ?: return null
+        if (ref.qualifiedName != ENTITY_TYPE) return null
+        val typeParam = ref.typeParametersValues().singleOrNull() ?: return null
+        val entityType = if (typeParam.isWildcard && typeParam.asWildcard().isExtends) typeParam.asWildcard().boundedType else typeParam
+        return entityType.takeIf { it.isReferenceType }?.asReferenceType()?.typeDeclaration?.orElse(null)
+    }
+
+    /**
+     * 1.21.1 TemptGoal used a fixed range of 10; 26.1.2 queries Attributes.TEMPT_RANGE for Animal and TemptGoal mobs.
+     * Vanilla Rabbit/Goat/Zombie hooks in 26.1.2 also unconditionally dereference subclass-only attributes.
+     */
     private fun planAnimalAttributes(unit: CompilationUnit, call: MethodCallExpr) {
-        if (call.arguments.isNotEmpty() || call.scope.map { it.toString() }.orElse("") !in setOf("Mob", MOB)) return
-        val factory = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return
-        val owner = factory.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return
-        if (!factory.isStatic || owner.extendedTypes.isEmpty()) return
-        val resolved = Neo2612Resolution.method(call, types)
-        if (resolved.declaringType().qualifiedName != MOB || !resolved.isStatic ||
-            erased(resolved.returnType) != ATTRIBUTE_BUILDER || !inherits(owner.resolve(), ANIMAL)) return
-        if (erased(factory.resolve().returnType) != ATTRIBUTE_BUILDER) return
+        if (call.arguments.isNotEmpty()) return
+        val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: return
+        val ownerName = resolved.declaringType().qualifiedName
+        if (!resolved.isStatic || erased(resolved.returnType) != ATTRIBUTE_BUILDER) return
+        val supportedFactory = (ownerName == MOB && resolved.name == "createMobAttributes") ||
+            (ownerName == MONSTER && resolved.name == "createMonsterAttributes") ||
+            (ownerName == LIVING_ENTITY && resolved.name == "createLivingAttributes") ||
+            (ownerName == ANIMAL && resolved.name == "createAnimalAttributes")
+        if (!supportedFactory) return
+        val explicitAttributes = hashSetOf<String>()
+        if (ownerName == MONSTER && resolved.name == "createMonsterAttributes") explicitAttributes += "ATTACK_DAMAGE"
+        if (ownerName == ANIMAL && resolved.name == "createAnimalAttributes") explicitAttributes += "TEMPT_RANGE"
         var expression: Expression = call
         while (true) {
             val step = expression.parentNode.orElse(null) as? MethodCallExpr ?: break
-            if (step.scope.orElse(null) !== expression || step.nameAsString != "add") return
-            expression = step
+            if (step.scope.orElse(null) !== expression) break
+            when {
+                step.nameAsString == "add" -> {
+                    attributeName(step.arguments.firstOrNull())?.let { explicitAttributes += it }
+                    expression = step
+                }
+                step.nameAsString == "build" && step.arguments.isEmpty() -> {
+                    expression = step
+                    break
+                }
+                else -> return
+            }
         }
-        val returned = expression.parentNode.orElse(null) as? ReturnStmt ?: return
-        if (returned.expression.orElse(null) !== expression) return
-        used += FAMILY_ANIMAL_ATTRIBUTES
+        val parent = expression.parentNode.orElse(null)
+        val targetOwner: ResolvedReferenceTypeDeclaration? = when {
+            parent is ReturnStmt && parent.expression.orElse(null) === expression -> {
+                val factory = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return
+                val owner = factory.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return
+                if (!factory.isStatic || owner.extendedTypes.isEmpty()) return
+                if (erased(factory.resolve().returnType) !in setOf(ATTRIBUTE_BUILDER, ATTRIBUTE_SUPPLIER)) return
+                owner.resolve()
+            }
+            parent is VariableDeclarator && parent.initializer.orElse(null) === expression -> {
+                val factory = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return
+                val owner = factory.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return
+                if (!factory.isStatic || owner.extendedTypes.isEmpty()) return
+                if (erased(factory.resolve().returnType) !in setOf(ATTRIBUTE_BUILDER, ATTRIBUTE_SUPPLIER)) return
+                factory.body.ifPresent { body ->
+                    for (mc in body.findAll(MethodCallExpr::class.java)) {
+                        if (mc.nameAsString == "add") attributeName(mc.arguments.firstOrNull())?.let { explicitAttributes += it }
+                    }
+                }
+                owner.resolve()
+            }
+            parent is MethodCallExpr && parent.arguments.getOrNull(1) === expression -> {
+                extractEntityCreationTarget(parent) ?: return
+            }
+            else -> return
+        }
+        if (targetOwner == null) return
+        val needTemptRange = needsTemptRange(targetOwner) && "TEMPT_RANGE" !in explicitAttributes
+        val missingSuperclassAttrs = requiredSuperclassAttributes(targetOwner).filter { (attr, _) -> attr !in explicitAttributes }
+        if (!needTemptRange && missingSuperclassAttrs.isEmpty()) return
+        if (needTemptRange) used += FAMILY_ANIMAL_ATTRIBUTES
+        if (missingSuperclassAttrs.isNotEmpty()) used += FAMILY_SUPERCLASS_ATTRIBUTES
+        val useAnimalFactory = needTemptRange && ownerName == MOB && resolved.name == "createMobAttributes" && inherits(targetOwner, ANIMAL)
+        val extras = buildList {
+            if (needTemptRange && !useAnimalFactory) add("TEMPT_RANGE" to 10.0)
+            addAll(missingSuperclassAttrs)
+        }
         add(unit) {
-            call.setScope(StaticJavaParser.parseExpression(ANIMAL))
-            call.setName("createAnimalAttributes")
+            if (useAnimalFactory) {
+                call.setScope(StaticJavaParser.parseExpression(ANIMAL))
+                call.setName("createAnimalAttributes")
+            }
+            if (extras.isNotEmpty()) {
+                var chained: Expression = call.clone()
+                for ((attr, defaultValue) in extras) {
+                    val wrapped = StaticJavaParser.parseExpression<MethodCallExpr>(
+                        "placeholder.add($ATTRIBUTES.$attr, ${defaultValue}D)"
+                    )
+                    wrapped.setScope(chained)
+                    chained = wrapped
+                }
+                check(call.replace(chained)) { "Cannot append required entity attributes to $call" }
+            }
         }
     }
 
@@ -575,7 +764,7 @@ internal class Neo2612EntityAiContracts(
     ) {
         for (unit in units) for (call in unit.findAll(MethodCallExpr::class.java)) {
             val name = call.nameAsString
-            if (name == "createMobAttributes") {
+            if (name in setOf("createMobAttributes", "createMonsterAttributes", "createLivingAttributes", "createAnimalAttributes")) {
                 planAnimalAttributes(unit, call)
                 continue
             }
@@ -592,7 +781,7 @@ internal class Neo2612EntityAiContracts(
             when {
                 name == "selector" && legacyMethod(name, resolved) -> {
                     require(call.arguments.size == 1) { "Legacy TargetingConditions#selector needs one argument: $call" }
-                    if (!isNeutralMobAngryAtRef(call.arguments[0])) {
+                    if (!isNeutralMobAngryAtRef(call.arguments[0]) && !isTargetSelectorConstant(call.arguments[0])) {
                         predicates += PredicateArgument(unit, call, 0, call.arguments[0])
                     }
                 }
@@ -811,18 +1000,31 @@ internal class Neo2612EntityAiContracts(
         private const val TARGETING_CONDITIONS = "net.minecraft.world.entity.ai.targeting.TargetingConditions"
         private const val TARGET_SELECTOR = "$TARGETING_CONDITIONS.Selector"
         private const val NEAREST_TARGET_GOAL = "net.minecraft.world.entity.ai.goal.target.NearestAttackableTargetGoal"
+        private const val NON_TAME_RANDOM_TARGET_GOAL = "net.minecraft.world.entity.ai.goal.target.NonTameRandomTargetGoal"
         private const val FLYING_NAVIGATION = "net.minecraft.world.entity.ai.navigation.FlyingPathNavigation"
         private const val PATH_NAVIGATION = "net.minecraft.world.entity.ai.navigation.PathNavigation"
         private const val ENTITY = "net.minecraft.world.entity.Entity"
+        private const val LIVING_ENTITY = "net.minecraft.world.entity.LivingEntity"
         private const val MOB = "net.minecraft.world.entity.Mob"
+        private const val MONSTER = "net.minecraft.world.entity.monster.Monster"
+        private const val TEMPT_GOAL = "net.minecraft.world.entity.ai.goal.TemptGoal"
         private const val ENTITY_TYPE = "net.minecraft.world.entity.EntityType"
         private const val IRON_GOLEM = "net.minecraft.world.entity.animal.IronGolem"
         private const val FAMILY_TYPE_FILTER = "entity-ai-mob-type-filter"
         private const val FAMILY_SUN = "entity-ai-daylight-hook"
         private const val FAMILY_NEARBY = "entity-ai-nearby-noncombat"
         private const val ANIMAL = "net.minecraft.world.entity.animal.Animal"
-        private const val ATTRIBUTE_BUILDER = "net.minecraft.world.entity.ai.attributes.AttributeSupplier.Builder"
+        private const val RABBIT = "net.minecraft.world.entity.animal.Rabbit"
+        private const val RABBIT_2612 = "net.minecraft.world.entity.animal.rabbit.Rabbit"
+        private const val GOAT = "net.minecraft.world.entity.animal.goat.Goat"
+        private const val ZOMBIE = "net.minecraft.world.entity.monster.Zombie"
+        private const val ZOMBIE_2612 = "net.minecraft.world.entity.monster.zombie.Zombie"
+        private const val ATTRIBUTE_SUPPLIER = "net.minecraft.world.entity.ai.attributes.AttributeSupplier"
+        private const val ATTRIBUTE_BUILDER = "$ATTRIBUTE_SUPPLIER.Builder"
+        private const val ATTRIBUTES = "net.minecraft.world.entity.ai.attributes.Attributes"
+        private const val ENTITY_ATTRIBUTE_CREATION_EVENT = "net.neoforged.neoforge.event.entity.EntityAttributeCreationEvent"
         private const val FAMILY_ANIMAL_ATTRIBUTES = "entity-ai-animal-attributes"
+        private const val FAMILY_SUPERCLASS_ATTRIBUTES = "entity-ai-superclass-attributes"
         private const val PLAYER = "net.minecraft.world.entity.player.Player"
         private const val PREDICATE = "java.util.function.Predicate"
         private const val FAMILY_PREDICATE = "entity-ai-predicate-selector"
@@ -835,6 +1037,11 @@ internal class Neo2612EntityAiContracts(
             "canAttackType", "isSunBurnTick",
             "getNearbyEntities",
             "createMobAttributes",
+            "createMonsterAttributes",
+            "createLivingAttributes",
+            "createAnimalAttributes",
+            "TemptGoal",
+            "EntityAttributeCreationEvent",
             TARGETING_CONDITIONS,
             TARGET_SELECTOR,
             NEAREST_TARGET_GOAL,

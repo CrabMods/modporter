@@ -6,12 +6,16 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.expr.BooleanLiteralExpr
+import com.github.javaparser.ast.expr.ClassExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SuperExpr
+import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.TypeExpr
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.resolution.TypeSolver
@@ -119,34 +123,47 @@ internal class Neo2612RecipeBookContracts(
                         if (ov != null) addAction(ov) { ov.remove() }
                     }
                 }
-                if (directMenuParent) {
-                    val hasPlacement = clazz.methods.any { it.nameAsString == "handlePlacement" && it.parameters.size == 5 }
-                    val hasBookType = clazz.methods.any { it.nameAsString == "getRecipeBookType" && it.parameters.isEmpty() }
-                    val bookTypeField = clazz.fields.flatMap { it.variables }.firstOrNull {
+                val metricNames = setOf("getResultSlotIndex", "getGridWidth", "getGridHeight", "getSize")
+                val declaredMetrics = clazz.methods.filter {
+                    !it.isStatic && it.parameters.isEmpty() && it.nameAsString in metricNames && it.isPublic
+                }.map { it.nameAsString }.toSet()
+                val addMenuMetrics = declaredMetrics == metricNames &&
+                    clazz.implementedTypes.none { it.nameAsString.endsWith("MenuMetrics") }
+                val hasPlacement = !directMenuParent || clazz.methods.any { it.nameAsString == "handlePlacement" && it.parameters.size == 5 }
+                val hasBookType = !directMenuParent || clazz.methods.any { it.nameAsString == "getRecipeBookType" && it.parameters.isEmpty() }
+                val bookTypeField = if (!hasBookType) {
+                    clazz.fields.flatMap { it.variables }.firstOrNull {
                         it.nameAsString == "recipeBookType"
                     }?.nameAsString
-                    if (!hasPlacement || !hasBookType) {
-                        addAction(clazz) {
-                            if (!hasPlacement) {
-                                clazz.addMember(
-                                    StaticJavaParser.parseMethodDeclaration(
-                                        "@Override public net.minecraft.world.inventory.RecipeBookMenu.PostPlaceAction handlePlacement(" +
-                                            "boolean modporterCraftAll, boolean modporterCreative, " +
-                                            "net.minecraft.world.item.crafting.RecipeHolder<?> modporterRecipe, " +
-                                            "net.minecraft.server.level.ServerLevel modporterLevel, " +
-                                            "net.minecraft.world.entity.player.Inventory modporterInventory) { " +
-                                            "return net.minecraft.world.inventory.RecipeBookMenu.PostPlaceAction.NOTHING; }"
-                                    )
+                } else null
+                if (addMenuMetrics || !hasPlacement || !hasBookType) {
+                    val ifaceTarget = if (addMenuMetrics) {
+                        markHelper("LegacyRecipeBookComponent")
+                        "$guiPkg.LegacyRecipeBookComponent.MenuMetrics"
+                    } else null
+                    addAction(clazz) {
+                        if (ifaceTarget != null) {
+                            clazz.addImplementedType(StaticJavaParser.parseClassOrInterfaceType(ifaceTarget))
+                        }
+                        if (!hasPlacement) {
+                            clazz.addMember(
+                                StaticJavaParser.parseMethodDeclaration(
+                                    "@Override public net.minecraft.world.inventory.RecipeBookMenu.PostPlaceAction handlePlacement(" +
+                                        "boolean modporterCraftAll, boolean modporterCreative, " +
+                                        "net.minecraft.world.item.crafting.RecipeHolder<?> modporterRecipe, " +
+                                        "net.minecraft.server.level.ServerLevel modporterLevel, " +
+                                        "net.minecraft.world.entity.player.Inventory modporterInventory) { " +
+                                        "return net.minecraft.world.inventory.RecipeBookMenu.PostPlaceAction.NOTHING; }"
                                 )
-                            }
-                            if (!hasBookType) {
-                                val expr = if (bookTypeField != null) "this.$bookTypeField" else "net.minecraft.world.inventory.RecipeBookType.CRAFTING"
-                                clazz.addMember(
-                                    StaticJavaParser.parseMethodDeclaration(
-                                        "@Override public net.minecraft.world.inventory.RecipeBookType getRecipeBookType() { return $expr; }"
-                                    )
+                            )
+                        }
+                        if (!hasBookType) {
+                            val expr = if (bookTypeField != null) "this.$bookTypeField" else "net.minecraft.world.inventory.RecipeBookType.CRAFTING"
+                            clazz.addMember(
+                                StaticJavaParser.parseMethodDeclaration(
+                                    "@Override public net.minecraft.world.inventory.RecipeBookType getRecipeBookType() { return $expr; }"
                                 )
-                            }
+                            )
                         }
                     }
                 }
@@ -173,8 +190,24 @@ internal class Neo2612RecipeBookContracts(
             }
         }
 
+        fun inRecipeBookComponent(node: Node): Boolean =
+            generateSequence(node.parentNode.orElse(null)) { it.parentNode.orElse(null) }.any { anc ->
+                when (anc) {
+                    is ClassOrInterfaceDeclaration ->
+                        anc.extendedTypes.any { it.nameAsString == "RecipeBookComponent" || it.nameAsString == "LegacyRecipeBookComponent" } ||
+                            runCatching { anc.resolve() }.getOrNull()?.let { isA(it.qualifiedName, RECIPE_BOOK_COMPONENT, it) } == true
+                    is ObjectCreationExpr ->
+                        anc.anonymousClassBody.isPresent && (
+                            anc.type.nameAsString == "RecipeBookComponent" || anc.type.nameAsString == "LegacyRecipeBookComponent" ||
+                                runCatching { anc.type.resolve().asReferenceType().typeDeclaration.orElse(null) }.getOrNull()
+                                    ?.let { isA(it.qualifiedName, RECIPE_BOOK_COMPONENT, it) } == true
+                        )
+                    else -> false
+                }
+            }
+
         // 2. Rewrite RecipeCraftingHolder#setRecipeUsed(Level, ServerPlayer, RecipeHolder) -> setRecipeUsed(ServerPlayer, RecipeHolder)
-        // and RecipeBookMenu#getSize() -> Math.max(0, receiver.slots.size() - 36)
+        // and RecipeBookMenu#getSize() -> Math.max(0, receiver.slots.size() - 36) outside RecipeBookComponent subclasses
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString == "setRecipeUsed" && call.arguments.size == 3) {
                 val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
@@ -192,7 +225,7 @@ internal class Neo2612RecipeBookContracts(
                 if (!recvType.isReferenceType) continue
                 val refDecl = recvType.asReferenceType().typeDeclaration.orElse(null) ?: continue
                 if (refDecl.qualifiedName != RECIPE_BOOK_MENU && refDecl.declaredMethods.any { it.name == "getSize" && it.numberOfParams == 0 }) continue
-                if (isA(refDecl.qualifiedName, RECIPE_BOOK_MENU, refDecl)) {
+                if (isA(refDecl.qualifiedName, RECIPE_BOOK_MENU, refDecl) && !inRecipeBookComponent(call)) {
                     addAction(call) {
                         call.replace(StaticJavaParser.parseExpression("java.lang.Math.max(0, $scope.slots.size() - 36)"))
                     }
@@ -232,6 +265,93 @@ internal class Neo2612RecipeBookContracts(
                         t.setName("LegacyRecipeBookHolder")
                     }
                 }
+            }
+        }
+
+        // Menu metric calls on RecipeBookMenu receivers: menu.getGridWidth() -> LegacyRecipeBookComponent.getGridWidth(menu)
+        val menuMetricNames = setOf("getResultSlotIndex", "getGridWidth", "getGridHeight", "getSize")
+        for (mc in unit.findAll(MethodCallExpr::class.java)) {
+            if (mc.nameAsString !in menuMetricNames || mc.arguments.isNotEmpty() || mc in queued) continue
+            val scope = mc.scope.orElse(null)
+            if (scope is SuperExpr) continue
+            if (scope == null || scope is ThisExpr) continue
+            val scopeType = runCatching { scope.calculateResolvedType() }.getOrNull() ?: continue
+            if (!scopeType.isReferenceType) continue
+            val ref = scopeType.asReferenceType()
+            val isMenuReceiver = ref.qualifiedName == RECIPE_BOOK_MENU ||
+                runCatching { ref.allAncestors.any { it.qualifiedName == RECIPE_BOOK_MENU } }.getOrDefault(false)
+            if (!isMenuReceiver) continue
+            markHelper("LegacyRecipeBookComponent")
+            val compExpr = if ("LegacyRecipeBookComponent" in sourceSimpleTypeNames) "$guiPkg.LegacyRecipeBookComponent"
+            else "LegacyRecipeBookComponent".also { importsToAdd += "$guiPkg.LegacyRecipeBookComponent" }
+            val mName = mc.nameAsString
+            addAction(mc) {
+                mc.replace(
+                    MethodCallExpr(
+                        StaticJavaParser.parseExpression(compExpr),
+                        mName,
+                        com.github.javaparser.ast.NodeList(scope.clone())
+                    )
+                )
+            }
+        }
+
+        // EnumProxy<RecipeBookCategories> -> LegacyRecipeBookCategories.Proxy & EnumProxy<HumanoidModel.ArmPose> offhand boolean
+        val rewrittenEnumProxyNodes = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Node, Boolean>())
+        for (occ in unit.findAll(ObjectCreationExpr::class.java)) {
+            if (occ.type.nameAsString != "EnumProxy") continue
+            val typeFqn = resolveTypeFqn(occ.type)
+            if (typeFqn != null && typeFqn != ENUM_PROXY) continue
+            val arg0Class = (occ.arguments.firstOrNull() as? ClassExpr)?.type
+            val arg0Fqn = (arg0Class as? ClassOrInterfaceType)?.let(::resolveTypeFqn) ?: arg0Class?.toString()
+            when {
+                arg0Fqn == CLIENT_RECIPE_BOOK_CATEGORIES || arg0Fqn == "RecipeBookCategories" -> {
+                    markHelper("LegacyRecipeBookCategories")
+                    val targetProxy = "$guiPkg.LegacyRecipeBookCategories.Proxy"
+                    val targetCat = "$guiPkg.LegacyRecipeBookCategories"
+                    rewrittenEnumProxyNodes += occ
+                    rewrittenEnumProxyNodes += occ.type
+                    addAction(occ.type) {
+                        occ.setType(StaticJavaParser.parseClassOrInterfaceType(targetProxy))
+                    }
+                    occ.arguments.firstOrNull()?.takeIf { it is ClassExpr }?.let { ce ->
+                        rewrittenEnumProxyNodes += ce
+                        addAction(ce) {
+                            (ce as ClassExpr).setType(StaticJavaParser.parseClassOrInterfaceType(targetCat))
+                        }
+                    }
+                }
+                (arg0Fqn == HUMANOID_ARM_POSE || arg0Fqn == "HumanoidModel.ArmPose" || arg0Fqn?.endsWith(".ArmPose") == true) &&
+                    occ.arguments.size == 3 -> {
+                    addAction(occ) {
+                        occ.arguments.add(2, BooleanLiteralExpr(false))
+                    }
+                }
+            }
+        }
+        for (t in unit.findAll(ClassOrInterfaceType::class.java)) {
+            if (t.nameAsString != "EnumProxy" || t in rewrittenEnumProxyNodes) continue
+            val parentOcc = t.parentNode.orElse(null) as? ObjectCreationExpr
+            if (parentOcc != null && parentOcc.type === t) continue
+            val singleArg = t.typeArguments.orElse(null)?.singleOrNull() as? ClassOrInterfaceType ?: continue
+            val argFqn = resolveTypeFqn(singleArg)
+            if (argFqn == CLIENT_RECIPE_BOOK_CATEGORIES || singleArg.nameAsString == "RecipeBookCategories") {
+                markHelper("LegacyRecipeBookCategories")
+                rewrittenEnumProxyNodes += t
+                val targetProxy = "$guiPkg.LegacyRecipeBookCategories.Proxy"
+                addAction(t) {
+                    t.replace(StaticJavaParser.parseClassOrInterfaceType(targetProxy))
+                }
+            }
+        }
+        val remainingEnumProxy = unit.findAll(ClassOrInterfaceType::class.java).any {
+            it.nameAsString == "EnumProxy" && it !in rewrittenEnumProxyNodes
+        } || unit.findAll(ObjectCreationExpr::class.java).any {
+            it.type.nameAsString == "EnumProxy" && it !in rewrittenEnumProxyNodes
+        }
+        if (rewrittenEnumProxyNodes.isNotEmpty() && !remainingEnumProxy) {
+            unit.imports.firstOrNull { !it.isStatic && !it.isAsterisk && it.nameAsString == ENUM_PROXY }?.let { imp ->
+                addAction(imp) { imp.remove() }
             }
         }
 
@@ -396,6 +516,8 @@ internal class Neo2612RecipeBookContracts(
         const val RECIPE_UPDATE_LISTENER = "net.minecraft.client.gui.screens.recipebook.RecipeUpdateListener"
         const val CLIENT_RECIPE_BOOK_CATEGORIES = "net.minecraft.client.RecipeBookCategories"
         const val REGISTER_RECIPE_BOOK_CATEGORIES_EVENT = "net.neoforged.neoforge.client.event.RegisterRecipeBookCategoriesEvent"
+        const val ENUM_PROXY = "net.neoforged.fml.common.asm.enumextension.EnumProxy"
+        const val HUMANOID_ARM_POSE = "net.minecraft.client.model.HumanoidModel.ArmPose"
         const val LEVEL = "net.minecraft.world.level.Level"
 
         val names: List<String> = listOf(
@@ -409,7 +531,8 @@ internal class Neo2612RecipeBookContracts(
             "RecipeUpdateListener",
             "getRecipeBookComponent",
             "RecipeBookCategories",
-            "RegisterRecipeBookCategoriesEvent"
+            "RegisterRecipeBookCategoriesEvent",
+            "EnumProxy"
         )
     }
 }

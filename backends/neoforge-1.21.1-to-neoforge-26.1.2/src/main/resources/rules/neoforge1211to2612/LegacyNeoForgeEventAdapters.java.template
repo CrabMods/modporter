@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.flag.FeatureFlags;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.crafting.RecipeType;
+import net.minecraft.world.level.block.entity.FuelValues;
+import net.neoforged.fml.loading.FMLEnvironment;
+import net.neoforged.neoforge.event.entity.player.ArrowNockEvent;
+import net.neoforged.neoforge.server.ServerLifecycleHooks;
+import org.jetbrains.annotations.Nullable;
+
+/**
+ * Compatibility helpers for NeoForge 1.21.1 Item#getBurnTime(RecipeType) and ArrowNockEvent
+ * InteractionResultHolder contracts in NeoForge 26.1.2 without reflection.
+ */
+public final class LegacyNeoForgeEventAdapters {
+    private static volatile @Nullable FuelValues vanillaFuelValues;
+
+    private LegacyNeoForgeEventAdapters() {}
+
+    private static FuelValues fallbackFuelValues() {
+        FuelValues cached = vanillaFuelValues;
+        if (cached == null) {
+            cached = FuelValues.vanillaBurnTimes(
+                RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY),
+                FeatureFlags.DEFAULT_FLAGS
+            );
+            vanillaFuelValues = cached;
+        }
+        return cached;
+    }
+
+    private static final class ClientFuelValues {
+        private ClientFuelValues() {}
+
+        static @Nullable FuelValues get() {
+            Minecraft mc = Minecraft.getInstance();
+            return mc.level != null ? mc.level.fuelValues() : null;
+        }
+    }
+
+    public static int getBurnTime(ItemStack stack, @Nullable RecipeType<?> recipeType) {
+        FuelValues fuelValues = null;
+        MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
+        if (server != null) {
+            fuelValues = server.fuelValues();
+        }
+        if (fuelValues == null && FMLEnvironment.getDist().isClient()) {
+            fuelValues = ClientFuelValues.get();
+        }
+        if (fuelValues == null) {
+            fuelValues = fallbackFuelValues();
+        }
+        return stack.getBurnTime(recipeType, fuelValues);
+    }
+
+    public static InteractionResult getArrowNockResult(ArrowNockEvent event) {
+        return event.getAction();
+    }
+
+    public static ItemStack getArrowNockObject(ArrowNockEvent event) {
+        InteractionResult action = event.getAction();
+        if (action instanceof InteractionResult.Success success && success.heldItemTransformedTo() != null) {
+            return success.heldItemTransformedTo();
+        }
+        return event.getBow();
+    }
+
+    public static InteractionResult toArrowNockResult(InteractionResult result, @Nullable ItemStack stack) {
+        if (result instanceof InteractionResult.Success success && stack != null) {
+            return success.heldItemTransformedTo(stack);
+        }
+        return result;
+    }
+
+    /** 1.21.1 NeoForge VanillaInventoryCodeHooks#extractHook(Level, Hopper) over the 26.1.2 transfer API. */
+    public static @Nullable Boolean extractHook(net.minecraft.world.level.Level level, net.minecraft.world.level.block.entity.Hopper dest) {
+        net.minecraft.core.BlockPos pos = net.minecraft.core.BlockPos.containing(dest.getLevelX(), dest.getLevelY() + 1.0D, dest.getLevelZ());
+        net.minecraft.world.level.block.state.BlockState state = level.getBlockState(pos);
+        if (level.getBlockEntity(pos) instanceof net.minecraft.world.Container) {
+            return null;
+        }
+        net.neoforged.neoforge.transfer.ResourceHandler<net.neoforged.neoforge.transfer.item.ItemResource> handler =
+            level.getCapability(net.neoforged.neoforge.capabilities.Capabilities.Item.BLOCK, pos, state, null, net.minecraft.core.Direction.DOWN);
+        if (handler == null) {
+            net.neoforged.neoforge.transfer.item.ContainerOrHandler entityResult =
+                net.neoforged.neoforge.transfer.item.VanillaInventoryCodeHooks.getEntityContainerOrHandler(
+                    level, dest.getLevelX(), dest.getLevelY() + 1.0D, dest.getLevelZ(), net.minecraft.core.Direction.DOWN);
+            if (entityResult.container() != null) {
+                return null;
+            }
+            handler = entityResult.itemHandler();
+        }
+        if (handler == null) {
+            return null;
+        }
+        return net.neoforged.neoforge.transfer.item.VanillaInventoryCodeHooks.extractHook(dest, handler);
+    }
+}

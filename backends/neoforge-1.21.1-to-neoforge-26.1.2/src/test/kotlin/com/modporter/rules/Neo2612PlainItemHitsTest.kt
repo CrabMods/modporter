@@ -255,6 +255,20 @@ class Neo2612PlainItemHitsTest {
         val planner = Neo2612PlainItemHits(tool.root, tool.units, tool.solver, Neo2612GeneratedMixins())
         assertTrue(tool.units.all { planner.plan(it).isEmpty() })
         assertTrue(planner.generated().isEmpty())
+
+        val blockItem = fixture("block-item", mapOf("example/Skillet.java" to """
+            package example;
+            import net.minecraft.world.item.*;
+            import net.minecraft.world.entity.LivingEntity;
+            public final class Skillet extends BlockItem {
+                public Skillet(Properties properties) { super(properties); }
+                @Override public boolean hurtEnemy(ItemStack stack, LivingEntity target, LivingEntity attacker) { return true; }
+            }
+        """))
+        val blockApplied = apply(blockItem)
+        val skilletOut = blockApplied.printed.getValue("example/Skillet.java")
+        assertContains(skilletOut, "modporter\$legacyHurtEnemy(")
+        assertContains(skilletOut, "LegacyItemHitFrames.activate(stack, this);")
     }
 
     private fun sourceProject(itemSource: String = perkinSource("true"), extra: String = ""): Map<String, String> = mapOf(
@@ -356,6 +370,10 @@ class Neo2612PlainItemHitsTest {
             package net.minecraft.world.item;
             public class DiggerItem extends Item { public DiggerItem(Properties properties) { super(properties); } }
         """,
+        "net/minecraft/world/item/BlockItem.java" to """
+            package net.minecraft.world.item;
+            public class BlockItem extends Item { public BlockItem(Properties properties) { super(properties); } }
+        """,
         "net/minecraft/world/item/ItemStack.java" to oldItemStack()
     )
 
@@ -373,6 +391,10 @@ class Neo2612PlainItemHitsTest {
         "net/minecraft/world/item/DiggerItem.java" to """
             package net.minecraft.world.item;
             public class DiggerItem extends Item { public DiggerItem(Properties properties) { super(properties); } }
+        """,
+        "net/minecraft/world/item/BlockItem.java" to """
+            package net.minecraft.world.item;
+            public class BlockItem extends Item { public BlockItem(Properties properties) { super(properties); } }
         """,
         "net/minecraft/world/item/ItemStack.java" to targetItemStack()
     )

@@ -27,6 +27,15 @@ internal class Neo2612UiResources {
                 listOf("int", "int", "boolean") -> actions += { creation.arguments.addFirst(StringLiteralExpr("dynamic")) }
             }
         }
+        for (superCall in unit.findAll(com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt::class.java)) {
+            if (superCall.isThis || superCall.arguments.size !in setOf(1, 3)) continue
+            val ctor = runCatching { Neo2612Resolution.constructor(superCall, types) }.getOrNull() ?: continue
+            if (ctor.declaringType().qualifiedName != DYNAMIC) continue
+            when ((0 until ctor.numberOfParams).map { ctor.getParam(it).type.describe() }) {
+                listOf(IMAGE) -> actions += { superCall.arguments.addFirst(StaticJavaParser.parseExpression("() -> \"dynamic\"")) }
+                listOf("int", "int", "boolean") -> actions += { superCall.arguments.addFirst(StringLiteralExpr("dynamic")) }
+            }
+        }
         var cycleAdapter = false
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             val receiver = call.scope.orElse(null) ?: continue

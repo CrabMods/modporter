@@ -75,7 +75,7 @@ internal class Neo2612DamageOverrides(
             val serverIfs: Set<IfStmt>
         ) : Shape
     }
-    private data class InvulnerabilityCall(val call: MethodCallExpr, val living: Boolean)
+    private data class InvulnerabilityCall(val call: MethodCallExpr, val living: Boolean, val needsAccessor: Boolean = false)
     private data class Plan(
         val method: MethodDeclaration,
         val owner: ClassOrInterfaceDeclaration,
@@ -83,7 +83,8 @@ internal class Neo2612DamageOverrides(
         val levelName: String,
         val rewrites: List<MethodCallExpr>,
         val invulnerability: List<InvulnerabilityCall>,
-        val parameters: List<Parameter>
+        val parameters: List<Parameter>,
+        var invulnAccessor: String? = null
     )
 
     private val actions = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
@@ -127,8 +128,7 @@ internal class Neo2612DamageOverrides(
             val invulnerability = invulnerabilityCalls(
                 invulnerabilityRoot,
                 method,
-                shape is Shape.Shared,
-                allowCustom = shape is Shape.DualSideBridge
+                shape is Shape.Shared
             )
             rewrites.forEach { transportedCalls[it] = true }
             if (shape is Shape.IncomingEvent || shape is Shape.DualSideBridge) {
@@ -137,7 +137,16 @@ internal class Neo2612DamageOverrides(
             }
             plans += Plan(method, owner, shape, levelName, rewrites, invulnerability, method.parameters.map { it.clone() })
         }
+        val needsInvulnAccessor = plans.any { plan ->
+            plan.invulnerability.any { it.needsAccessor } ||
+                (plan.shape as? Shape.DualSideBridge)?.invulnCalls?.any { !isSelfOrSuperScope(it) } == true
+        }
+        val invulnAccessor = if (needsInvulnAccessor) {
+            requireNotNull(clientAmount) { "External Entity#isInvulnerableToBase transport requires an owning mod" }
+                .requireInvulnerabilityAccessor()
+        } else null
         for (plan in plans) {
+            plan.invulnAccessor = invulnAccessor
             val unit = plan.method.findCompilationUnit().orElseThrow()
             actions.getOrPut(unit) { mutableListOf() } += { apply(plan) }
         }
@@ -149,14 +158,19 @@ internal class Neo2612DamageOverrides(
     fun owns(call: MethodCallExpr): Boolean = transportedCalls.containsKey(call)
 
     private fun apply(plan: Plan) {
-        val bridgeBody = (plan.shape as? Shape.DualSideBridge)?.let { buildDualSideBridgeBody(plan.method.body.orElseThrow(), it) }
+        val bridgeBody = (plan.shape as? Shape.DualSideBridge)?.let {
+            buildDualSideBridgeBody(plan.method.body.orElseThrow(), it, plan.invulnAccessor)
+        }
         for (call in plan.rewrites) {
             call.setName("hurtServer")
             call.arguments.add(0, StaticJavaParser.parseExpression(plan.levelName))
         }
-        for ((call, living) in plan.invulnerability) {
-            if (living) call.arguments.addFirst(NameExpr(plan.levelName))
-            else call.setName("isInvulnerableToBase")
+        for ((call, living, needsAccessor) in plan.invulnerability) {
+            when {
+                living -> call.arguments.addFirst(NameExpr(plan.levelName))
+                needsAccessor -> rewriteToInvulnAccessor(call, requireNotNull(plan.invulnAccessor))
+                else -> call.setName("isInvulnerableToBase")
+            }
         }
         val at = plan.owner.members.indexOf(plan.method)
         require(at >= 0) { "Damage override left its declaring class before application: ${plan.method.declarationAsString}" }
@@ -307,8 +321,9 @@ internal class Neo2612DamageOverrides(
                 }
             } else if (call.nameAsString == "isInvulnerableTo" && call.arguments.size == 1) {
                 val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
-                val ownerName = resolved.declaringType().qualifiedName
-                if (resolved.getParam(0).type.erasure().describe() == DAMAGE_SOURCE && ownerName in setOf(ENTITY, LIVING_ENTITY)) {
+                val ownerType = resolved.declaringType()
+                if (resolved.getParam(0).type.erasure().describe() == DAMAGE_SOURCE &&
+                    (ownerType.qualifiedName == ENTITY || isA(ownerType, LIVING_ENTITY))) {
                     invulnRewrites += call
                 }
             }
@@ -322,7 +337,7 @@ internal class Neo2612DamageOverrides(
         return Shape.DualSideBridge(client, superHurtCalls, hurtRewrites, invulnRewrites, serverIfs)
     }
 
-    private fun buildDualSideBridgeBody(originalBody: BlockStmt, shape: Shape.DualSideBridge): BlockStmt {
+    private fun buildDualSideBridgeBody(originalBody: BlockStmt, shape: Shape.DualSideBridge, invulnAccessor: String?): BlockStmt {
         val origCalls = originalBody.findAll(MethodCallExpr::class.java)
         val origIfs = originalBody.findAll(IfStmt::class.java)
         val superIndices = origCalls.withIndex().filter { it.value in shape.superHurtCalls }.map { it.index }.toSet()
@@ -342,7 +357,12 @@ internal class Neo2612DamageOverrides(
             cloneCalls[idx].setName("hurtOrSimulate")
         }
         for (idx in invulnIndices) {
-            cloneCalls[idx].setName("isInvulnerableToBase")
+            val c = cloneCalls[idx]
+            if (isSelfOrSuperScope(c)) {
+                c.setName("isInvulnerableToBase")
+            } else {
+                rewriteToInvulnAccessor(c, requireNotNull(invulnAccessor))
+            }
         }
         // Prune server-only IfStmts bottom-up so inner statements are preserved before outer removal
         for (idx in serverIfIndices.sortedDescending()) {
@@ -440,18 +460,33 @@ internal class Neo2612DamageOverrides(
             damage.resolve().declaringType().qualifiedName == "net.neoforged.neoforge.common.damagesource.DamageContainer"
     }
 
-    private fun invulnerabilityCalls(body: BlockStmt, method: MethodDeclaration, shared: Boolean, allowCustom: Boolean = false): List<InvulnerabilityCall> =
+    private fun isSelfOrSuperScope(call: MethodCallExpr): Boolean = call.scope.map {
+        (it is ThisExpr && it.typeName.isEmpty) || (it is SuperExpr && it.typeName.isEmpty)
+    }.orElse(true)
+
+    private fun rewriteToInvulnAccessor(call: MethodCallExpr, accessor: String) {
+        val receiver = call.scope.orElseThrow().clone()
+        val arg = call.getArgument(0).clone()
+        call.setScope(StaticJavaParser.parseExpression("(($accessor) (Object) ($receiver))"))
+        call.setName("modporter\$damage\$isInvulnerableToBase")
+        call.arguments.clear()
+        call.addArgument(arg)
+    }
+
+    private fun invulnerabilityCalls(body: BlockStmt, method: MethodDeclaration, shared: Boolean): List<InvulnerabilityCall> =
         body.findAll(MethodCallExpr::class.java).mapNotNull { call ->
             if (call.nameAsString != "isInvulnerableTo" || call.arguments.size != 1 || !owned(call, method)) return@mapNotNull null
             val target = Neo2612Resolution.method(call, types)
-            val owner = target.declaringType().qualifiedName
-            if (target.getParam(0).type.erasure().describe() != DAMAGE_SOURCE || !isA(target.declaringType(), ENTITY)) return@mapNotNull null
-            if (allowCustom && owner !in setOf(ENTITY, LIVING_ENTITY)) return@mapNotNull null
-            require(call.scope.map { it is ThisExpr && it.typeName.isEmpty }.orElse(true) &&
-                (owner == ENTITY || !shared && owner == LIVING_ENTITY)) {
+            val ownerType = target.declaringType()
+            val owner = ownerType.qualifiedName
+            if (target.getParam(0).type.erasure().describe() != DAMAGE_SOURCE || !isA(ownerType, ENTITY)) return@mapNotNull null
+            val living = isA(ownerType, LIVING_ENTITY)
+            val plainEntity = owner == ENTITY
+            val self = isSelfOrSuperScope(call)
+            require((plainEntity && (self || clientAmount != null)) || (!shared && living)) {
                 "Entity#hurt invulnerability needs the proven base or server predicate: $call"
             }
-            InvulnerabilityCall(call, owner == LIVING_ENTITY)
+            InvulnerabilityCall(call, living = living, needsAccessor = plainEntity && !self)
         }
 
     private fun rewrites(server: BlockStmt, method: MethodDeclaration, superOnly: Boolean = false): List<MethodCallExpr> {

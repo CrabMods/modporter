@@ -550,4 +550,48 @@ class Neo2612LevelInternalsTest {
         val badResult = pass(badSource, badApi)
         assertTrue(badResult.errors.isNotEmpty(), "Expected outside tryGenerateStructure call to fail closed")
     }
+
+    @Test fun `addRegionTicket POST_TELEPORT with entity getId rewrites to LegacyServerApis while remove fails closed`() {
+        val (source, api) = fixture()
+        put(api, "net/minecraft/world/entity/Entity.java", """
+            package net.minecraft.world.entity;
+            public class Entity {
+                public int getId() { return 1; }
+            }
+        """.trimIndent())
+        val teleport = put(source, "src/main/java/example/PortalTicket.java", """
+            package example;
+            import net.minecraft.server.level.ServerLevel;
+            import net.minecraft.server.level.TicketType;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.level.ChunkPos;
+            class PortalTicket {
+                void mark(ServerLevel level, ChunkPos pos, Entity entity) {
+                    level.getChunkSource().addRegionTicket(TicketType.POST_TELEPORT, pos, 1, entity.getId());
+                }
+            }
+        """.trimIndent())
+        val ok = pass(source, api)
+        assertTrue(ok.errors.isEmpty(), ok.errors.joinToString())
+        val out = teleport.readText()
+        assertTrue(out.contains("addTicketWithRadius($helper.POST_TELEPORT_TICKET, pos, 1)"), out)
+        assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/server/LegacyServerApis.java").readText().contains("POST_TELEPORT_TICKET"))
+
+        val (badSource, badApi) = fixture(temp.resolve("bad-post-teleport").createDirectories())
+        put(badApi, "net/minecraft/world/entity/Entity.java", "package net.minecraft.world.entity; public class Entity { public int getId() { return 1; } }")
+        put(badSource, "src/main/java/example/BadPortalTicket.java", """
+            package example;
+            import net.minecraft.server.level.ServerLevel;
+            import net.minecraft.server.level.TicketType;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.level.ChunkPos;
+            class BadPortalTicket {
+                void unmark(ServerLevel level, ChunkPos pos, Entity entity) {
+                    level.getChunkSource().removeRegionTicket(TicketType.POST_TELEPORT, pos, 1, entity.getId());
+                }
+            }
+        """.trimIndent())
+        val bad = pass(badSource, badApi)
+        assertTrue(bad.errors.isNotEmpty(), "Expected removeRegionTicket(POST_TELEPORT) to fail closed")
+    }
 }

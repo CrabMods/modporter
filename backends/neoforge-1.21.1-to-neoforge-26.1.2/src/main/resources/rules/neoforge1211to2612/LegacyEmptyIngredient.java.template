@@ -27,6 +27,8 @@ import net.neoforged.neoforge.common.crafting.ICustomIngredient;
 import net.neoforged.neoforge.common.crafting.IngredientType;
 import net.neoforged.neoforge.common.crafting.CompoundIngredient;
 import net.neoforged.neoforge.common.crafting.CustomDisplayIngredient;
+import net.neoforged.neoforge.common.crafting.DifferenceIngredient;
+import net.neoforged.neoforge.common.crafting.IntersectionIngredient;
 import net.neoforged.neoforge.registries.NeoForgeRegistries;
 import net.neoforged.neoforge.registries.RegisterEvent;
 
@@ -135,34 +137,171 @@ public final class LegacyEmptyIngredient {
                 }
             }
             var map = ops.getMap(input).result();
-            if (map.isPresent() && map.get().get("type") == null && map.get().get("neoforge:ingredient_type") == null) {
-                T item = map.get().get("item"), tag = map.get().get("tag");
-                if (item != null && tag != null) return DataResult.error(() -> "Ingredient must contain exactly one of item or tag");
-                if (item != null) return Ingredient.CODEC.decode(ops, item).map(pair -> pair.mapFirst(LegacyEmptyIngredient::canonical));
-                if (tag != null) return ops.getStringValue(tag).flatMap(id -> Ingredient.CODEC.decode(ops, ops.createString("#" + id)))
-                    .map(pair -> pair.mapFirst(LegacyEmptyIngredient::canonical));
+            if (map.isPresent()) {
+                T ingredientType = map.get().get("neoforge:ingredient_type");
+                boolean legacyTypeKey = false;
+                if (ingredientType == null) {
+                    ingredientType = map.get().get("type");
+                    legacyTypeKey = ingredientType != null;
+                }
+                if (ingredientType != null) {
+                    String typeId = ops.getStringValue(ingredientType).result().orElse(null);
+                    if ("neoforge:compound".equals(typeId)) {
+                        T children = map.get().get("children");
+                        T ingredients = map.get().get("ingredients");
+                        if (children != null && ingredients != null) {
+                            return DataResult.error(() -> "Compound ingredient cannot specify both children and ingredients");
+                        }
+                        T list = children != null ? children : ingredients;
+                        if (list == null) return DataResult.error(() -> "Compound ingredient missing children");
+                        return LIST_CODEC_NONEMPTY.parse(ops, list)
+                            .map(decoded -> Pair.of(canonical(CompoundIngredient.of(decoded.toArray(Ingredient[]::new))), ops.empty()));
+                    }
+                    if ("neoforge:intersection".equals(typeId)) {
+                        T children = map.get().get("children");
+                        if (children == null) return DataResult.error(() -> "Intersection ingredient missing children");
+                        return LIST_CODEC_NONEMPTY.parse(ops, children)
+                            .map(decoded -> Pair.of(canonical(IntersectionIngredient.of(decoded.toArray(Ingredient[]::new))), ops.empty()));
+                    }
+                    if ("neoforge:difference".equals(typeId)) {
+                        T base = map.get().get("base");
+                        T subtracted = map.get().get("subtracted");
+                        if (base == null) return DataResult.error(() -> "Difference ingredient missing base");
+                        if (subtracted == null) return DataResult.error(() -> "Difference ingredient missing subtracted");
+                        return CODEC.parse(ops, base).flatMap(baseIngredient ->
+                            CODEC.parse(ops, subtracted).map(subtractedIngredient ->
+                                Pair.of(canonical(DifferenceIngredient.of(baseIngredient, subtractedIngredient)), ops.empty())));
+                    }
+                    if (legacyTypeKey) {
+                        var builder = ops.mapBuilder();
+                        builder.add("neoforge:ingredient_type", ingredientType);
+                        map.get().entries().forEach(entry -> {
+                            if (!"type".equals(ops.getStringValue(entry.getFirst()).result().orElse(null))) {
+                                builder.add(entry.getFirst(), entry.getSecond());
+                            }
+                        });
+                        return builder.build(ops.empty()).flatMap(mapped ->
+                            Ingredient.CODEC.decode(ops, mapped).map(pair -> pair.mapFirst(LegacyEmptyIngredient::canonical)));
+                    }
+                } else {
+                    T item = map.get().get("item"), tag = map.get().get("tag");
+                    if (item != null && tag != null) return DataResult.error(() -> "Ingredient must contain exactly one of item or tag");
+                    if (item != null) return Ingredient.CODEC.decode(ops, item).map(pair -> pair.mapFirst(LegacyEmptyIngredient::canonical));
+                    if (tag != null) return ops.getStringValue(tag).flatMap(id -> Ingredient.CODEC.decode(ops, ops.createString("#" + id)))
+                        .map(pair -> pair.mapFirst(LegacyEmptyIngredient::canonical));
+                }
             }
             return Ingredient.CODEC.decode(ops, input).map(pair -> pair.mapFirst(LegacyEmptyIngredient::canonical));
         }
         @Override public <T> DataResult<T> encode(Ingredient value, DynamicOps<T> ops, T prefix) {
             if (legacy(value)) return ops.mergeToList(prefix, List.of());
-            if (value.getCustomIngredient() instanceof CompoundIngredient compound) return CODEC_NONEMPTY.listOf().encode(compound.children(), ops, prefix);
-            ItemStackTemplate stack = stackValue(value);
-            if (stack != null || !value.isCustom()) {
-                // 1.21.1 Value.MAP_CODEC writes item/tag objects. Reading a tag's identity must not
-                // enumerate its members: data-run named sets are deliberately still unbound here.
-                var values = stack == null ? value.getValues() : HolderSet.direct(stack.item());
-                var tag = values.unwrapKey();
-                if (tag.isPresent()) return ops.mapBuilder().add("tag", ops.createString(tag.get().location().toString())).build(prefix);
-                List<T> items = values.stream().map(holder -> ops.createMap(Stream.of(Pair.of(ops.createString("item"),
-                    ops.createString(BuiltInRegistries.ITEM.getKey(holder.value()).toString()))))).toList();
-                return items.size() == 1 ? ops.mergeToMap(prefix, ops.getMap(items.getFirst()).getOrThrow()) : ops.mergeToList(prefix, items);
+            if (value.getCustomIngredient() instanceof CompoundIngredient compound) {
+                return LIST_CODEC_NONEMPTY.encode(compound.children(), ops, prefix);
             }
-            return Ingredient.CODEC.encode(value, ops, prefix);
+            ItemStackTemplate stack = stackValue(value);
+            if (stack == null && !value.isCustom()) {
+                var values = value.getValues();
+                if (values.unwrapKey().isEmpty() && values.size() != 1) {
+                    List<T> items = values.stream().map(holder -> ops.createMap(Stream.of(Pair.of(ops.createString("item"),
+                        ops.createString(BuiltInRegistries.ITEM.getKey(holder.value()).toString()))))).toList();
+                    return ops.mergeToList(prefix, items);
+                }
+            }
+            return encodeMap(value, ops, prefix);
         }
     };
+    private static <T> DataResult<T> encodeCustomMap(Ingredient value, DynamicOps<T> ops, T prefix) {
+        return Ingredient.CODEC.encode(value, ops, ops.empty()).flatMap(encoded -> {
+            var mapResult = ops.getMap(encoded);
+            if (mapResult.result().isPresent()) {
+                var map = mapResult.result().get();
+                T ingredientType = map.get("neoforge:ingredient_type");
+                if (ingredientType == null) return ops.mergeToMap(prefix, map);
+                var builder = ops.mapBuilder();
+                builder.add("type", ingredientType);
+                map.entries().forEach(entry -> {
+                    if (!"neoforge:ingredient_type".equals(ops.getStringValue(entry.getFirst()).result().orElse(null))) {
+                        builder.add(entry.getFirst(), entry.getSecond());
+                    }
+                });
+                return builder.build(prefix);
+            }
+            var str = ops.getStringValue(encoded).result();
+            if (str.isPresent()) {
+                String text = str.get();
+                if (text.startsWith("#")) {
+                    String tagId = text.substring(1);
+                    Identifier parsed = Identifier.tryParse(tagId);
+                    if (parsed != null && !parsed.getPath().isEmpty()) {
+                        return ops.mapBuilder().add("tag", ops.createString(tagId)).build(prefix);
+                    }
+                } else {
+                    Identifier parsed = Identifier.tryParse(text);
+                    if (parsed != null && !parsed.getPath().isEmpty()) {
+                        return ops.mapBuilder().add("item", ops.createString(text)).build(prefix);
+                    }
+                }
+            }
+            return mapResult.flatMap(ignored -> DataResult.error(() -> "Cannot serialize custom ingredient as a map: " + encoded));
+        });
+    }
+    private static <T> DataResult<T> encodeMap(Ingredient value, DynamicOps<T> ops, T prefix) {
+        if (legacy(value)) return DataResult.error(() -> "Cannot serialize empty ingredient using the map codec");
+        if (value.getCustomIngredient() instanceof CompoundIngredient compound) {
+            return LIST_CODEC_NONEMPTY.encodeStart(ops, compound.children()).flatMap(children ->
+                ops.mapBuilder()
+                    .add("type", ops.createString("neoforge:compound"))
+                    .add("children", children)
+                    .build(prefix));
+        }
+        if (value.getCustomIngredient() instanceof IntersectionIngredient intersection) {
+            return LIST_CODEC_NONEMPTY.encodeStart(ops, intersection.children()).flatMap(children ->
+                ops.mapBuilder()
+                    .add("type", ops.createString("neoforge:intersection"))
+                    .add("children", children)
+                    .build(prefix));
+        }
+        if (value.getCustomIngredient() instanceof DifferenceIngredient difference) {
+            return CODEC.encodeStart(ops, difference.base()).flatMap(base ->
+                CODEC.encodeStart(ops, difference.subtracted()).flatMap(subtracted ->
+                    ops.mapBuilder()
+                        .add("type", ops.createString("neoforge:difference"))
+                        .add("base", base)
+                        .add("subtracted", subtracted)
+                        .build(prefix)));
+        }
+        ItemStackTemplate stack = stackValue(value);
+        if (stack != null || !value.isCustom()) {
+            // 1.21.1 Value.MAP_CODEC writes item/tag objects. Reading a tag's identity must not
+            // enumerate its members: data-run named sets are deliberately still unbound here.
+            var values = stack == null ? value.getValues() : HolderSet.direct(stack.item());
+            var tag = values.unwrapKey();
+            if (tag.isPresent()) return ops.mapBuilder().add("tag", ops.createString(tag.get().location().toString())).build(prefix);
+            List<T> items = values.stream().map(holder -> ops.createMap(Stream.of(Pair.of(ops.createString("item"),
+                ops.createString(BuiltInRegistries.ITEM.getKey(holder.value()).toString()))))).toList();
+            if (items.isEmpty()) return DataResult.error(() -> "Cannot serialize empty ingredient using the map codec");
+            if (items.size() == 1) return ops.mergeToMap(prefix, ops.getMap(items.getFirst()).getOrThrow());
+            return ops.mapBuilder()
+                .add("type", ops.createString("neoforge:compound"))
+                .add("children", ops.createList(items.stream()))
+                .build(prefix);
+        }
+        return encodeCustomMap(value, ops, prefix);
+    }
     public static final Codec<Ingredient> CODEC_NONEMPTY = CODEC.validate(value -> legacy(value)
         ? DataResult.error(() -> "Empty ingredients are not allowed here") : DataResult.success(value));
+    private static final Codec<Ingredient> LIST_ELEMENT_CODEC = new Codec<>() {
+        @Override public <T> DataResult<Pair<Ingredient, T>> decode(DynamicOps<T> ops, T input) {
+            return CODEC_NONEMPTY.decode(ops, input);
+        }
+        @Override public <T> DataResult<T> encode(Ingredient value, DynamicOps<T> ops, T prefix) {
+            return encodeMap(value, ops, prefix);
+        }
+    };
+    public static final MapCodec<Ingredient> MAP_CODEC_NONEMPTY = MapCodec.assumeMapUnsafe(LIST_ELEMENT_CODEC);
+    public static final Codec<List<Ingredient>> LIST_CODEC = LIST_ELEMENT_CODEC.listOf();
+    public static final Codec<List<Ingredient>> LIST_CODEC_NONEMPTY = LIST_CODEC.validate(list -> list.isEmpty()
+        ? DataResult.error(() -> "Item array cannot be empty, at least one item must be defined") : DataResult.success(list));
 
     public static final StreamCodec<RegistryFriendlyByteBuf, Ingredient> CONTENTS_STREAM_CODEC = new StreamCodec<>() {
         @Override public Ingredient decode(RegistryFriendlyByteBuf buffer) { return canonical(Ingredient.CONTENTS_STREAM_CODEC.decode(buffer)); }

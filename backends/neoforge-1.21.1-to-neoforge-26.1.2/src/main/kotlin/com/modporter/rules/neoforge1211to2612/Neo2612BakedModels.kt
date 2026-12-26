@@ -55,6 +55,7 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
         const val MODEL_BAKER = "net.minecraft.client.resources.model.ModelBaker"
         const val MODEL_BAKER_EXT = "net.neoforged.neoforge.client.extensions.IModelBakerExtension"
         const val MODIFY = "net.neoforged.neoforge.client.event.ModelEvent.ModifyBakingResult"
+        const val BAKING_COMPLETED = "net.neoforged.neoforge.client.event.ModelEvent.BakingCompleted"
         const val MINECRAFT = "net.minecraft.client.Minecraft"
         const val DISPATCHER = "net.minecraft.client.renderer.block.BlockRenderDispatcher"
         const val SHAPER = "net.minecraft.client.renderer.block.BlockModelShaper"
@@ -82,7 +83,7 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
             UNBAKED_GEOMETRY_HELPER to setOf("bakeElementFace"),
             FACE_BAKERY to setOf("bakeQuad"),
             MODEL_BAKER to setOf("getModelTextureGetter"),
-            MODEL_BAKER_EXT to emptySet(),
+            MODEL_BAKER_EXT to setOf("getModelTextureGetter"),
             GEOMETRY_EVENT to setOf("register"),
             "net.minecraft.client.renderer.block.model.BlockElement" to setOf("from", "to", "faces", "rotation", "shade", "uvsByFace", "getFaceData", "setFaceData"),
             "net.minecraft.client.renderer.block.model.BlockElementFace" to setOf("cullForDirection", "tintIndex", "texture", "uv", "faceData", "parent", "NO_TINT"),
@@ -134,8 +135,7 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
         const val DATA_PACKAGE = "net.neoforged.neoforge.client.model.data"
         /** Consumer calls on 1.21.1 model renderers with no transport in this round. */
         val PENDING_CALLS = mapOf(
-            "$DISPATCHER#renderBatched" to "draws a block model into a buffer",
-            "$DISPATCHER#renderBreakingTexture" to "draws a breaking overlay into a buffer")
+            "$DISPATCHER#renderBatched" to "draws a block model into a buffer")
         private val pendingCallNames = PENDING_CALLS.keys.mapTo(mutableSetOf()) { it.substringAfter('#') }
         const val MODEL_RENDERER = "net.minecraft.client.renderer.block.ModelBlockRenderer"
         const val VERTEX_CONSUMER = "com.mojang.blaze3d.vertex.VertexConsumer"
@@ -154,6 +154,7 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
         val BLOCK_STATE_GENERATORS = setOf("BlockStateProvider", "BlockModelProvider", "BlockModelBuilder", "ConfiguredModel",
             "VariantBlockStateBuilder", "MultiPartBlockStateBuilder")
         const val ITEM_TRANSFORM = "net.minecraft.client.renderer.block.model.ItemTransform"
+        const val MODEL_BAKERY = "net.minecraft.client.resources.model.ModelBakery"
         val ITEM_TRANSFORM_FIELDS = setOf("rotation", "translation", "scale", "rightRotation")
         /**
          * 1.21.1 consumers drawing a legacy model into a buffer the caller took from a buffer source: the argument count
@@ -249,6 +250,7 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
     private val legacyBlockConsumers = Neo2612LegacyBlockConsumers(sourceModules, targetPonderPinned)
     private val cutoutPipeline by lazy { Neo2612LegacyRenderTypes.cutoutPipeline(project, units) }
     private var simpleModel = false
+    private var forwardedLoaderReg = false
 
     /** Project block classes whose inherited vanilla render shape 26.1.2 changed (1.21.1 BaseEntityBlock INVISIBLE). */
     private val renderShapes = Neo2612InheritedRenderShapes(units)
@@ -519,11 +521,11 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
         }
         val masked = com.modporter.platforms.SourceMask.mask(unit.toString())
         val names = (MODEL_TYPES + PENDING_TYPES.keys + BAKER_TYPES.keys + GEOMETRY_TYPES + QUAD_TYPES +
-                listOf(MODIFY, DISPATCHER, SHAPER, GEOMETRY_EVENT, ITEM_TRANSFORM, ITEM_TRANSFORMS)).map { it.substringAfterLast('.') } +
+                listOf(MODIFY, BAKING_COMPLETED, DISPATCHER, SHAPER, GEOMETRY_EVENT, ITEM_TRANSFORM, ITEM_TRANSFORMS)).map { it.substringAfterLast('.') } +
             listOf("ModelData", "ModelProperty", "getModels", "getBlockModel", "renderSingleBlock", "tesselateBlock", "renderModel", "getModel", "getMissingModel", "getItemModel", "renderBatched",
                 "renderBreakingTexture", "BLOCK_ATLAS", "identity", "renderQuadList", "translucentCullBlockSheet", "RegisterAdditional", "getParticleIcon", "getBlockRenderer",
                 "getItemRenderer", "renderModelLists", "getTransform", "enableCaching", "clearCache", "getModelRenderer", "solidBlockSheet",
-                "SimpleBakedModel", "PartialItemModelRenderer", "getFoilBufferDirect")
+                "SimpleBakedModel", "PartialItemModelRenderer", "getFoilBufferDirect", "ModelBakery", "MODEL_LISTER", "MISSING_MODEL_VARIANT")
         val directBufferDraw = "getBuffer" in masked && "RenderType" in masked
         val hasChunkLayers = "chunkBufferLayers" in masked
         val hasBlockEntityRenderType = "getRenderType" in masked && "cutoutMipped" in masked
@@ -541,13 +543,19 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
             if (imported != null && bakerTypes.none { it.scope.isPresent }) unitActions += { imported.setName("$pkg.ModelBaker") }
             else for (type in bakerTypes) { reprint(unit, type); unitActions += { type.replace(StaticJavaParser.parseClassOrInterfaceType("$pkg.ModelBaker")) } }
         }
-        // Constants 26.1.2 keeps under another name with the same value.
+        // Constants 26.1.2 keeps under another name with the same value or in a helper type.
         for (access in unit.findAll(com.github.javaparser.ast.expr.FieldAccessExpr::class.java)) {
-            if (access.nameAsString != "BLOCK_ATLAS") continue
-            val field = runCatching { access.resolve() }.getOrNull()?.takeIf { it.isField } ?: continue
-            // 1.21.1 InventoryMenu.BLOCK_ATLAS is TextureAtlas.LOCATION_BLOCKS (TextureAtlas :27); 26.1.2 keeps only the latter, same id.
-            if (field.asField().declaringType().qualifiedName != "net.minecraft.world.inventory.InventoryMenu") continue
-            unitActions += { access.replace(StaticJavaParser.parseExpression("net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS")) }
+            if (access.nameAsString == "BLOCK_ATLAS") {
+                val field = runCatching { access.resolve() }.getOrNull()?.takeIf { it.isField } ?: continue
+                // 1.21.1 InventoryMenu.BLOCK_ATLAS is TextureAtlas.LOCATION_BLOCKS (TextureAtlas :27); 26.1.2 keeps only the latter, same id.
+                if (field.asField().declaringType().qualifiedName != "net.minecraft.world.inventory.InventoryMenu") continue
+                unitActions += { access.replace(StaticJavaParser.parseExpression("net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS")) }
+            } else if (access.nameAsString == "MODEL_LISTER" && isModelBakeryScope(access, unit)) {
+                unitActions += { access.replace(StaticJavaParser.parseExpression("net.minecraft.resources.FileToIdConverter.json(\"models\")")) }
+            } else if (access.nameAsString == "MISSING_MODEL_VARIANT" && isModelBakeryScope(access, unit)) {
+                used = true; registry = true; registryUnit = registryUnit ?: unit
+                unitActions += { access.replace(StaticJavaParser.parseExpression("$pkg.LegacyModelResourceLocation.MISSING_MODEL_VARIANT")) }
+            }
         }
         // 1.21.1 ItemTransform kept its values in public final Vector3f fields; 26.1.2 ItemTransform is a record of the same
         // values (the same JSON deserializer: 1.21.1 ItemTransform.Deserializer :78-90, 26.1.2 :63-72) as read-only Vector3fc
@@ -741,8 +749,18 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             when (call.nameAsString) {
                 "register" -> if (call.arguments.size == 2 && declaringType(call) == GEOMETRY_EVENT) {
-                    loaders += identifier(call.getArgument(0)) ?: throw IllegalArgumentException(
-                        "The id of 1.21.1 geometry loader registration $call is not a compile-time identifier; the definitions reaching its models cannot be found")
+                    val literalId = identifier(call.getArgument(0))
+                    if (literalId != null) {
+                        loaders += literalId
+                    } else {
+                        val forwardedIds = forwardingGeometryLoaderIds(call)
+                            ?: throw IllegalArgumentException(
+                                "The id of 1.21.1 geometry loader registration $call is not a compile-time identifier; the definitions reaching its models cannot be found"
+                            )
+                        loaders += forwardedIds
+                        forwardedLoaderReg = true
+                        geometry = true
+                    }
                     used = true; registry = true; registryUnit = registryUnit ?: unit
                     val (event, id, loader) = Triple(call.scope.orElseThrow(), call.getArgument(0), call.getArgument(1))
                     unitActions += { call.replace(StaticJavaParser.parseExpression("$pkg.LegacyGeometries.register($event, $id, $loader)")) }
@@ -795,7 +813,7 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
                     val owner = call.scope.orElse(null)?.toString() ?: "com.mojang.math.Transformation"
                     unitActions += { call.replace(StaticJavaParser.parseExpression("$owner.IDENTITY")) }
                 }
-                "getModels" -> if (call.arguments.isEmpty() && declaringType(call) == MODIFY) {
+                "getModels" -> if (call.arguments.isEmpty() && declaringType(call) in setOf(MODIFY, BAKING_COMPLETED)) {
                     used = true; registry = true; registryUnit = registryUnit ?: unit
                     val event = call.scope.orElseThrow()
                     unitActions += { call.replace(StaticJavaParser.parseExpression("$pkg.LegacyBakedModels.models(${event})")) }
@@ -821,6 +839,13 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
                 "renderSingleBlock" -> if (consumerOwner(call) == DISPATCHER) {
                     require(call.arguments.size == 5 || call.arguments.size == 7) { "1.21.1 $DISPATCHER#renderSingleBlock overload has no legacy transport: $call" }
                     require(dispatcherScope(call.scope.orElse(null))) { "1.21.1 $DISPATCHER#renderSingleBlock on a held renderer needs the block model consumer transport: $call" }
+                    used = true; registry = true; registryUnit = registryUnit ?: unit
+                    consumerSites += unit to call.toString()
+                    unitActions += { call.setScope(StaticJavaParser.parseExpression("$pkg.LegacyBlockRenderer")) }
+                }
+                "renderBreakingTexture" -> if (consumerOwner(call) == DISPATCHER) {
+                    require(call.arguments.size == 5 || call.arguments.size == 6) { "1.21.1 $DISPATCHER#renderBreakingTexture overload has no legacy transport: $call" }
+                    require(dispatcherScope(call.scope.orElse(null))) { "1.21.1 $DISPATCHER#renderBreakingTexture on a held renderer needs the block model consumer transport: $call" }
                     used = true; registry = true; registryUnit = registryUnit ?: unit
                     consumerSites += unit to call.toString()
                     unitActions += { call.setScope(StaticJavaParser.parseExpression("$pkg.LegacyBlockRenderer")) }
@@ -908,13 +933,18 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
                     }
                 }
                 "getItemModel" -> if (call.arguments.size == 1 && consumerOwner(call) == ITEM_MODEL_SHAPER) {
-                    val scope = call.scope.orElse(null)
-                    require(scope is MethodCallExpr && scope.nameAsString == "getItemModelShaper" && scope.arguments.isEmpty() && itemRendererChain(scope.scope.orElse(null))) {
-                        "1.21.1 $ITEM_MODEL_SHAPER#getItemModel on a held model shaper has no legacy model transport: $call"
+                    val parent = call.parentNode.orElse(null) as? MethodCallExpr
+                    val entityGui3d = parent != null && parent.nameAsString == "isGui3d" && parent.arguments.isEmpty() &&
+                        parent.scope.orElse(null) === call && inLegacyEntityRenderer(call)
+                    if (!entityGui3d) {
+                        val scope = call.scope.orElse(null)
+                        require(scope is MethodCallExpr && scope.nameAsString == "getItemModelShaper" && scope.arguments.isEmpty() && itemRendererChain(scope.scope.orElse(null))) {
+                            "1.21.1 $ITEM_MODEL_SHAPER#getItemModel on a held model shaper has no legacy model transport: $call"
+                        }
+                        used = true; registry = true; registryUnit = registryUnit ?: unit
+                        viewSites += unit to call.toString()
+                        unitActions += { call.setScope(StaticJavaParser.parseExpression("$pkg.LegacyBakedModels")); call.setName("item") }
                     }
-                    used = true; registry = true; registryUnit = registryUnit ?: unit
-                    viewSites += unit to call.toString()
-                    unitActions += { call.setScope(StaticJavaParser.parseExpression("$pkg.LegacyBakedModels")); call.setName("item") }
                 }
                 // A legacy model's block render types chosen by the 1.21.1 graphics mode: the vanilla leaves layer
                 // (ItemBlockRenderTypes :345-352, renderCutout = useFancyGraphics() set by LevelRenderer.allChanged :727),
@@ -1012,21 +1042,28 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
 
     /** The native renderer registration supplies Minecraft's dispatcher. Only contained model consumers may read the field. */
     private fun bindContextDispatchers(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+        val entityRendererContext = "net.minecraft.client.renderer.entity.EntityRendererProvider.Context"
+        val entityRendererBase = "net.minecraft.client.renderer.entity.EntityRenderer"
         val removed = mutableListOf<FieldDeclaration>()
         for (type in unit.types.filterIsInstance<ClassOrInterfaceDeclaration>()) {
             val owner = type.fullyQualifiedName.orElse(null) ?: continue
             val constructor = type.constructors.singleOrNull() ?: continue
             val context = constructor.parameters.singleOrNull() ?: continue
-            if (runCatching { context.type.resolve().describe() }.getOrNull() != RENDERER_CONTEXT ||
-                type.implementedTypes.none { qualified(it) == BLOCK_ENTITY_RENDERER }) continue
+            val contextType = runCatching { context.type.resolve().describe() }.getOrNull() ?: continue
+            val isBlockEntityRenderer = contextType == RENDERER_CONTEXT &&
+                type.implementedTypes.any { qualified(it) == BLOCK_ENTITY_RENDERER }
+            val isEntityRenderer = contextType == entityRendererContext &&
+                runCatching { type.resolve().allAncestors.any { it.qualifiedName == entityRendererBase } }.getOrDefault(false)
+            if (!isBlockEntityRenderer && !isEntityRenderer) continue
             val references = units.flatMap { child -> child.findAll(MethodReferenceExpr::class.java) }.filter {
                 it.identifier == "new" && (it.scope as? TypeExpr)?.type?.let { ref ->
                     runCatching { ref.resolve().describe() }.getOrNull() == owner
                 } == true
             }
-            if (references.isEmpty() || references.any {
+            val expectedRegisterMethod = if (isBlockEntityRenderer) "registerBlockEntityRenderer" else "registerEntityRenderer"
+            if ((references.isEmpty() && !isEntityRenderer) || references.any {
                     val call = it.parentNode.orElse(null) as? MethodCallExpr
-                    call == null || call.nameAsString != "registerBlockEntityRenderer" ||
+                    call == null || call.nameAsString != expectedRegisterMethod ||
                         declaringType(call) != "net.neoforged.neoforge.client.event.EntityRenderersEvent.RegisterRenderers"
                 }) continue
             if (units.any { child -> child.findAll(ObjectCreationExpr::class.java).any {
@@ -1037,23 +1074,40 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
                 if (!field.isFinal || field.isStatic || variable.initializer.isPresent ||
                     (variable.type as? ClassOrInterfaceType)?.let(::qualified) != DISPATCHER) continue
                 val identity = owner to variable.nameAsString
-                val assignment = (constructor.body.statements.singleOrNull() as? ExpressionStmt)?.expression as? AssignExpr ?: continue
-                val access = assignment.target as? FieldAccessExpr ?: continue
+                val stmts = constructor.body.statements
+                val assignment = stmts.singleOrNull()?.let { (it as? ExpressionStmt)?.expression as? AssignExpr }
+                    ?: if (isEntityRenderer && stmts.size == 2 && stmts[0] is com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt) {
+                        (stmts[1] as? ExpressionStmt)?.expression as? AssignExpr
+                    } else null
+                if (assignment == null) continue
+                val target = assignment.target
+                val isThisOrBare = (target is FieldAccessExpr && target.scope is ThisExpr && dispatcherField(target) == identity) ||
+                    (isEntityRenderer && target is NameExpr && dispatcherField(target) == identity)
                 val getter = assignment.value as? MethodCallExpr ?: continue
-                if (assignment.operator != AssignExpr.Operator.ASSIGN || access.scope !is ThisExpr || dispatcherField(access) != identity ||
+                if (assignment.operator != AssignExpr.Operator.ASSIGN || !isThisOrBare ||
                     getter.nameAsString != "getBlockRenderDispatcher" || getter.arguments.isNotEmpty() ||
                     getter.scope.orElse(null)?.toString() != context.nameAsString ||
-                    declaringType(getter) != RENDERER_CONTEXT) continue
+                    declaringType(getter) != contextType) continue
                 val uses = units.flatMap { child ->
                     child.findAll(NameExpr::class.java).filter { it.nameAsString == variable.nameAsString } +
                         child.findAll(FieldAccessExpr::class.java).filter { it.nameAsString == variable.nameAsString }
-                }.filter { it !== access && dispatcherField(it) == identity }
+                }.filter { it !== target && dispatcherField(it) == identity }
                 if (uses.isEmpty() || uses.any {
-                        val getRenderer = it.parentNode.orElse(null) as? MethodCallExpr
-                        val draw = getRenderer?.parentNode?.orElse(null) as? MethodCallExpr
-                        getRenderer == null || getRenderer.scope.orElse(null) !== it || getRenderer.nameAsString != "getModelRenderer" ||
-                            getRenderer.arguments.isNotEmpty() || draw == null || draw.scope.orElse(null) !== getRenderer ||
-                            draw.nameAsString != "renderModel" || draw.arguments.size != 11 || consumerOwner(draw) != MODEL_RENDERER
+                        val call = it.parentNode.orElse(null) as? MethodCallExpr
+                        if (call == null || call.scope.orElse(null) !== it) return@any true
+                        when (call.nameAsString) {
+                            "getModelRenderer" -> {
+                                val draw = call.parentNode.orElse(null) as? MethodCallExpr
+                                call.arguments.isNotEmpty() || draw == null || draw.scope.orElse(null) !== call ||
+                                    declaringType(call) != DISPATCHER ||
+                                    !((draw.nameAsString == "renderModel" && draw.arguments.size == 11) ||
+                                        (isEntityRenderer && draw.nameAsString == "tesselateBlock" && draw.arguments.size in setOf(10, 12))) ||
+                                    (declaringType(draw) ?: MODEL_RENDERER) != MODEL_RENDERER
+                            }
+                            "renderSingleBlock" -> !isEntityRenderer || call.arguments.size !in setOf(5, 7) || (declaringType(call) ?: DISPATCHER) != DISPATCHER
+                            "getBlockModel" -> !isEntityRenderer || call.arguments.size != 1 || (declaringType(call) ?: DISPATCHER) != DISPATCHER
+                            else -> true
+                        }
                     }) continue
                 contextDispatchers += identity
                 removed += field
@@ -1134,6 +1188,15 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
             is ObjectCreationExpr -> owner.anonymousClassBody.isPresent && named(owner.type, ITEM_STACK_RENDERER)
             else -> false
         }
+    }
+
+    /** Whether [node] lies in an EntityRenderer or RenderLayer subclass owned by Neo2612EntityRendering. */
+    private fun inLegacyEntityRenderer(node: Node): Boolean = generateSequence(node.parentNode.orElse(null)) { it.parentNode.orElse(null) }.any { owner ->
+        val decl = owner as? ClassOrInterfaceDeclaration ?: return@any false
+        if (decl.isInterface) return@any false
+        val ancestors = runCatching { decl.resolve().allAncestors.map { it.qualifiedName } }.getOrDefault(emptyList())
+        "net.minecraft.client.renderer.entity.EntityRenderer" in ancestors ||
+            "net.minecraft.client.renderer.entity.layers.RenderLayer" in ancestors
     }
 
     /** `Minecraft.getInstance().getItemRenderer()` or a local variable holding it ([heldItemRenderers]): 1.21.1 had one ItemRenderer, Minecraft's. */
@@ -1334,7 +1397,7 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
             modelManagerChain(scope) -> MODEL_MANAGER
             itemRendererChain(scope) -> ITEM_RENDERER
             chained != null && chained.nameAsString == "getBlockRenderer" && minecraftChain(chained) -> DISPATCHER
-            scope is com.github.javaparser.ast.expr.NameExpr && dispatcherScope(scope) -> DISPATCHER
+            (scope is NameExpr || scope is FieldAccessExpr) && dispatcherScope(scope) -> DISPATCHER
             else -> null
         }
     }
@@ -1618,6 +1681,46 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
     }
 
     fun reprints(unit: CompilationUnit): List<com.github.javaparser.ast.expr.Expression> = if (unit in failures) emptyList() else reprints[unit].orEmpty()
+    /**
+     * Proves a pure forwarding wrapper class around `ModelEvent.RegisterGeometryLoaders`: a final event field initialized
+     * by a 1-arg constructor and a 2-arg `register(id, loader)` method whose body is solely `e.register(id, loader);`.
+     * Any in-project call to that wrapper (or its implemented interface) must pass a compile-time identifier.
+     */
+    private fun forwardingGeometryLoaderIds(call: MethodCallExpr): List<String>? {
+        val idArg = (call.getArgument(0) as? NameExpr)?.nameAsString ?: return null
+        val loaderArg = (call.getArgument(1) as? NameExpr)?.nameAsString ?: return null
+        val stmt = call.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ExpressionStmt ?: return null
+        val method = stmt.parentNode.orElse(null)?.parentNode?.orElse(null) as? MethodDeclaration ?: return null
+        if (method.body.orElse(null)?.statements?.singleOrNull() !== stmt) return null
+        if (method.parameters.size != 2 || method.getParameter(0).nameAsString != idArg || method.getParameter(1).nameAsString != loaderArg) return null
+        val scopeName = (call.scope.orElse(null) as? NameExpr)?.nameAsString ?: return null
+        val ownerClass = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return null
+        val hasEventField = ownerClass.fields.any { f ->
+            f.isFinal && f.variables.any { v ->
+                v.nameAsString == scopeName && runCatching { v.type.resolve().asReferenceType().qualifiedName }.getOrNull() == GEOMETRY_EVENT
+            }
+        }
+        if (!hasEventField) return null
+        val hasEventCtor = ownerClass.constructors.any { c ->
+            c.parameters.size == 1 && runCatching { c.getParameter(0).type.resolve().asReferenceType().qualifiedName }.getOrNull() == GEOMETRY_EVENT
+        }
+        if (!hasEventCtor) return null
+        val ownerFqn = ownerClass.fullyQualifiedName.orElse(null) ?: return null
+        val interfaces = runCatching { ownerClass.resolve().allAncestors.map { it.qualifiedName }.toSet() }.getOrDefault(emptySet())
+        val collected = mutableListOf<String>()
+        for (scanUnit in units) {
+            for (other in scanUnit.findAll(MethodCallExpr::class.java)) {
+                if (other === call || other.nameAsString != method.nameAsString || other.arguments.size != 2) continue
+                val otherDecl = declaringType(other) ?: continue
+                if (otherDecl == ownerFqn || otherDecl in interfaces) {
+                    val lit = identifier(other.getArgument(0)) ?: return null
+                    collected += lit
+                }
+            }
+        }
+        return collected
+    }
+
     fun plan(unit: CompilationUnit): List<() -> Unit> {
         failures[unit]?.let { throw IllegalArgumentException(it) }
         return actions[unit].orEmpty()
@@ -1771,6 +1874,8 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
      * [customItemRenderers]: the block entity renderer family transports this mod's 1.21.1 item custom renderers
      * (LegacyClientItemExtensions), which LegacyBlockRenderer.render calls for a custom-renderer model.
      */
+    fun needsBlockLayers(): Boolean = used && modId != null && registry
+
     fun generated(layers: Neo2612BlockLayers, colors: Boolean, customItemRenderers: Boolean = false, submissionBuffers: Boolean = false): Map<Path, String> {
         val render = "com.modporter.generated.$owner.v2612.client.render"
         // ENTITYBLOCK_ANIMATED states of this mod drawn in entity scenes through their items' custom renderers.
@@ -1807,7 +1912,7 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
             (if (quads) QUAD_RUNTIME else emptyList()) +
             (if (simpleModel) listOf("LegacySimpleBakedModel") else emptyList()) +
             // The legacy composite (NeoForge 21.1 CompositeModel) reads composites whose children reach this mod's geometry or need legacy composite semantics.
-            (if (mod != null && (loaders.isNotEmpty() || legacyComposites)) listOf("LegacyGeometries", "LegacyCompositeModel") else emptyList()) +
+            (if (mod != null && (loaders.isNotEmpty() || legacyComposites || forwardedLoaderReg)) listOf("LegacyGeometries", "LegacyCompositeModel") else emptyList()) +
             (if (mod != null && loaders.isNotEmpty() && parentModelUnits.isNotEmpty()) listOf("LegacyBlockModel") else emptyList())
         for (name in runtime) {
             // The legacy ModelBaker keeps its 1.21.1 simple name (its single-type import is rewritten).
@@ -1929,6 +2034,19 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
     }
 
     /** The blocks atlas source type of the generated LegacyCutoutSprites, which [Neo2612CutoutAtlas] adds to the atlas definition. */
+    private fun isModelBakeryScope(access: FieldAccessExpr, unit: CompilationUnit): Boolean {
+        val fieldOwner = runCatching { access.resolve() }.getOrNull()?.takeIf { it.isField }
+            ?.asField()?.declaringType()?.qualifiedName
+        if (fieldOwner == MODEL_BAKERY) return true
+        val sc = access.scope.toString()
+        if (sc == MODEL_BAKERY) return true
+        return sc == "ModelBakery" && (
+            unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == MODEL_BAKERY } ||
+                unit.imports.any { !it.isStatic && it.isAsterisk && it.nameAsString == "net.minecraft.client.resources.model" } ||
+                unit.packageDeclaration.orElse(null)?.nameAsString == "net.minecraft.client.resources.model"
+            )
+    }
+
     private var cutoutRuntime = false
     val cutoutSource: String? get() = modId?.takeIf { cutoutRuntime }?.let { "$it:modporter_cutout_copies" }
 }

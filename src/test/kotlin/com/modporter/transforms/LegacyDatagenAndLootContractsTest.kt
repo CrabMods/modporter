@@ -49,6 +49,37 @@ class LegacyDatagenAndLootContractsTest {
     }
 
     @Test
+    fun `light functions rebind equal property keys without guessing values or changing unrelated functions`() {
+        val pkg = project.resolve("src/main/java/example").createDirectories()
+        val text = """
+            package example;
+            import java.util.function.ToIntFunction;
+            import net.minecraft.world.level.block.state.BlockState;
+            import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+            class Emitters {
+                static ToIntFunction<BlockState> brightness(int light) {
+                    return (s) -> { return s.getValue(BlockStateProperties.LIT) ? light : 0; };
+                }
+                static ToIntFunction<Other> other() {
+                    return s -> s.getValue(BlockStateProperties.LIT) ? 10 : 1;
+                }
+            }
+        """.trimIndent()
+        val file = pkg.resolve("Emitters.java").apply { writeText(text) }
+        val unrelated = pkg.resolve("Shadow.java").apply {
+            writeText(text.replace("class Emitters", "class Shadow").replace("net.minecraft.world.level.block.state.BlockState;", "other.BlockState;"))
+        }
+        val pass = StructuralRefactorPass()
+        LegacyDatagenAndLootContracts.migrate(pass, project, dryRun = false)
+        val out = file.readText()
+        assertTrue("modporterModelProperty(s, BlockStateProperties.LIT) ? light : 0" in out, out)
+        assertTrue("s.getValue(BlockStateProperties.LIT) ? 10 : 1" in out, out)
+        assertTrue("key.equals(candidate)" in out && "return state.getValue(key);" in out)
+        assertFalse("modporterModelProperty" in unrelated.readText())
+        assertTrue(LegacyDatagenAndLootContracts.migrate(pass, project, dryRun = false).isEmpty())
+    }
+
+    @Test
     fun `generalized datagen loot and serializer contracts apply across arbitrary mod packages`() {
         fun put(path: String, text: String) = project.resolve(path).also {
             it.parent.createDirectories()

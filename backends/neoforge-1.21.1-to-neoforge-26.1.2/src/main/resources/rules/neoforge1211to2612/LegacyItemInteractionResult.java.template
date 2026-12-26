@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.InteractionResult;
+
+/** Distinct enum view preserving 1.21.1 {@code ItemInteractionResult} constants alongside {@code InteractionResult} when class-keyed annotations collide. */
+public enum LegacyItemInteractionResult {
+    SUCCESS(InteractionResult.SUCCESS),
+    CONSUME(InteractionResult.CONSUME),
+    CONSUME_PARTIAL(InteractionResult.CONSUME),
+    PASS_TO_DEFAULT_BLOCK_INTERACTION(InteractionResult.TRY_WITH_EMPTY_HAND),
+    SKIP_DEFAULT_BLOCK_INTERACTION(InteractionResult.PASS),
+    FAIL(InteractionResult.FAIL);
+
+    private final InteractionResult result;
+
+    LegacyItemInteractionResult(InteractionResult result) {
+        this.result = result;
+    }
+
+    public InteractionResult result() {
+        return this.result == InteractionResult.TRY_WITH_EMPTY_HAND ? InteractionResult.PASS : this.result;
+    }
+
+    public boolean consumesAction() {
+        return this.result.consumesAction();
+    }
+
+    public static LegacyItemInteractionResult sidedSuccess(boolean isClientSide) {
+        return isClientSide ? SUCCESS : CONSUME;
+    }
+}

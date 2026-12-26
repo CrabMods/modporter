@@ -436,13 +436,22 @@ class Neo2612GameTests(private val project: Path, units: List<Pair<CompilationUn
     }
 
     private fun modId(root: Path): String = modIds.getOrPut(root) {
-        val main = project.resolve("src/main/java").toAbsolutePath().normalize()
-        if (root.toAbsolutePath().normalize() == main) return@getOrPut Neo2612Datagen().modId(project)
+        val normalizedProject = project.toAbsolutePath().normalize()
+        val normalizedRoot = root.toAbsolutePath().normalize()
+        val main = normalizedProject.resolve("src/main/java")
+        if (normalizedRoot == main) return@getOrPut Neo2612Datagen().modId(project)
         val toml = root.parent.resolve("resources/META-INF/neoforge.mods.toml")
-        require(toml.exists()) { "GameTests in ${project.relativize(root)} belong to no mod: its source set has no META-INF/neoforge.mods.toml" }
-        val ids = Regex("""(?m)^\s*modId\s*=\s*["']([a-z][a-z0-9_]{1,63})["']""").findAll(toml.readText()).map { it.groupValues[1] }.toList()
-        require(ids.size == 1) { "GameTests in ${project.relativize(root)} need one literal modId in $toml" }
-        ids.single()
+        if (toml.exists()) {
+            val ids = Regex("""(?m)^\s*modId\s*=\s*["']([a-z][a-z0-9_]{1,63})["']""").findAll(toml.readText()).map { it.groupValues[1] }.toList()
+            require(ids.size == 1) { "GameTests in ${project.relativize(root)} need one literal modId in $toml" }
+            return@getOrPut ids.single()
+        }
+        // Multiloader sibling common main roots (e.g. ../common/src/main/java) share the loader module's modId.
+        // In-project secondary source sets (e.g. src/gametest/java) must still declare their own neoforge.mods.toml.
+        if (!normalizedRoot.startsWith(normalizedProject) && normalizedRoot.endsWith(Path.of("src", "main", "java"))) {
+            return@getOrPut Neo2612Datagen().modId(project)
+        }
+        throw IllegalArgumentException("GameTests in ${project.relativize(root)} belong to no mod: its source set has no META-INF/neoforge.mods.toml")
     }
 
     private fun generatedPackage(root: Path) = "com.modporter.generated.${modId(root)}.v2612.gametest"
@@ -653,23 +662,56 @@ class Neo2612GameTests(private val project: Path, units: List<Pair<CompilationUn
 
     fun replacement(unit: CompilationUnit): String? = reflective.replacement(unit) ?: selectionMixins[unit]
 
+    private fun selectVanillaHelperRoots(roots: Set<Path>): List<Path> {
+        val normalizedProject = project.toAbsolutePath().normalize()
+        val main = normalizedProject.resolve("src/main/java")
+        val byPkg = linkedMapOf<String, MutableList<Path>>()
+        for (root in roots) {
+            byPkg.getOrPut(generatedPackage(root)) { mutableListOf() }.add(root.toAbsolutePath().normalize())
+        }
+        return byPkg.values.flatMap { group ->
+            val external = group.filter { !it.startsWith(normalizedProject) }.distinct()
+            val otherInProject = group.filter { it.startsWith(normalizedProject) && it != main }.distinct()
+            val hasMain = main in group
+            buildList {
+                addAll(external)
+                addAll(otherInProject)
+                if (hasMain && external.isEmpty()) add(main)
+            }
+        }
+    }
+
     fun generated(): Map<Path, String> {
         val output = linkedMapOf<Path, String>()
-        for (root in shims) {
+        val normalizedProject = project.toAbsolutePath().normalize()
+        val mainRoot = normalizedProject.resolve("src/main/java")
+        for (root in selectVanillaHelperRoots(shims)) {
             val pkg = generatedPackage(root)
             output[root.resolve(pkg.replace('.', '/')).resolve("LegacyGameTestAssertException.java")] =
                 requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyGameTestAssertException.java.template"))
                     .bufferedReader().use { it.readText() }.replace("@PACKAGE@", pkg)
         }
-        for (root in untypedBlockLookups) {
+        for (root in selectVanillaHelperRoots(untypedBlockLookups)) {
             val pkg = generatedPackage(root)
             output[root.resolve(pkg.replace('.', '/')).resolve("LegacyGameTestBlockEntities.java")] =
                 requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyGameTestBlockEntities.java.template"))
                     .bufferedReader().use { it.readText() }.replace("@PACKAGE@", pkg)
         }
+        // NeoForge @EventBusSubscriber registrars must live in a NeoForge source root, never in a sibling common root.
+        val registrarTests = linkedMapOf<Path, MutableList<BoundTest>>()
+        val registrarEnvs = linkedMapOf<Path, LinkedHashMap<String, String>>()
+        val registrarModIds = linkedMapOf<Path, String>()
         for ((root, bound) in tests) {
-            val pkg = generatedPackage(root)
-            output[root.resolve(pkg.replace('.', '/')).resolve("LegacyGameTests.java")] = registrar(pkg, modId(root), environments.getValue(root), bound)
+            val normalizedRoot = root.toAbsolutePath().normalize()
+            val targetRoot = if (!normalizedRoot.startsWith(normalizedProject)) mainRoot else normalizedRoot
+            registrarTests.getOrPut(targetRoot) { mutableListOf() } += bound
+            registrarEnvs.getOrPut(targetRoot) { linkedMapOf() }.putAll(environments.getValue(root))
+            registrarModIds[targetRoot] = modId(root)
+        }
+        for ((targetRoot, bound) in registrarTests) {
+            val id = registrarModIds.getValue(targetRoot)
+            val pkg = "com.modporter.generated.$id.v2612.gametest"
+            output[targetRoot.resolve(pkg.replace('.', '/')).resolve("LegacyGameTests.java")] = registrar(pkg, id, registrarEnvs.getValue(targetRoot), bound)
         }
         return output + reflective.generated()
     }

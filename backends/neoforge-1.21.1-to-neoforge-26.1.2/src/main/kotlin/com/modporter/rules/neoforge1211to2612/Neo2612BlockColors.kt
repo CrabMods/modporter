@@ -7,6 +7,7 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.expr.*
 import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.resolution.TypeSolver
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.*
@@ -96,7 +97,7 @@ class Neo2612BlockColors {
 
     private fun describe(type: com.github.javaparser.ast.type.Type) = runCatching { type.resolve().describe() }.getOrNull()
 
-    fun plan(project: Path, unit: CompilationUnit): List<() -> Unit> {
+    fun plan(project: Path, unit: CompilationUnit, types: TypeSolver? = null): List<() -> Unit> {
         // A library's colour types and listeners are its own contract (Neo2612LibraryClientContracts).
         if (Neo2612LibraryClientContracts.isLibrary(project)) return emptyList()
         val actions = mutableListOf<() -> Unit>()
@@ -180,6 +181,77 @@ class Neo2612BlockColors {
                 actions += { color.replace(MethodCallExpr(StaticJavaParser.parseExpression(listenerHelper), "layers", com.github.javaparser.ast.NodeList(color.clone()))) }
             }
         }
+        // Wrapper classes holding a final RegisterColorHandlersEvent.Block field initialized by a single-parameter
+        // constructor whose only field uses are register(color, blocks) and getBlockColors().
+        for (owner in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (owner.isInterface) continue
+            val fieldDecl = owner.fields.singleOrNull { fd ->
+                fd.isFinal && fd.variables.size == 1 && describe(fd.variables.single().type) == EVENT
+            } ?: continue
+            val fieldVar = fieldDecl.variables.single()
+            val ctor = owner.constructors.singleOrNull { c ->
+                c.parameters.size == 1 && describe(c.getParameter(0).type) == EVENT
+            } ?: continue
+            val ctorParam = ctor.getParameter(0)
+            val fieldName = fieldVar.nameAsString
+            val registerCalls = mutableListOf<MethodCallExpr>()
+            var wrapperValid = true
+            for (method in owner.methods) {
+                for (use in method.findAll(NameExpr::class.java).filter { it.nameAsString == fieldName }) {
+                    val parent = use.parentNode.orElse(null) as? MethodCallExpr
+                    if (parent == null || parent.scope.orElse(null) !== use) { wrapperValid = false; break }
+                    when {
+                        parent.nameAsString == "register" && parent.arguments.size == 2 -> registerCalls += parent
+                        parent.nameAsString == "getBlockColors" && parent.arguments.isEmpty() -> Unit
+                        else -> { wrapperValid = false; break }
+                    }
+                }
+                if (!wrapperValid) break
+            }
+            if (!wrapperValid || registerCalls.isEmpty()) continue
+            val wrapperHelper = helper ?: helper(project)
+            used = true; helperRequired = true
+            val targetEvent = "net.neoforged.neoforge.client.event.RegisterColorHandlersEvent.BlockTintSources"
+            actions += {
+                fieldVar.setType(StaticJavaParser.parseClassOrInterfaceType(targetEvent))
+                ctorParam.setType(StaticJavaParser.parseClassOrInterfaceType(targetEvent))
+            }
+            for (call in registerCalls) {
+                val color = call.getArgument(0)
+                if (color is LambdaExpr) lambdas += color
+                actions += {
+                    color.replace(MethodCallExpr(StaticJavaParser.parseExpression(wrapperHelper), "layers", com.github.javaparser.ast.NodeList(color.clone())))
+                }
+            }
+        }
+        // Standalone ((AccessorBlockColors) bcs).accessor() calls outside RegisterColorHandlersEvent listeners.
+        val handledAccessorGetters = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<MethodCallExpr, Boolean>())
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.arguments.isNotEmpty() || call in handledAccessorGetters) continue
+            val scope = call.scope.orElse(null) ?: continue
+            val unwrappedScope = generateSequence<Expression>(scope) { e ->
+                (e as? EnclosedExpr)?.inner
+            }.last()
+            val cast = unwrappedScope as? CastExpr ?: continue
+            val accessorDecl = runCatching { cast.type.resolve().asReferenceType().typeDeclaration.orElse(null) }.getOrNull() ?: continue
+            if (!isBlockColorsAccessor(accessorDecl)) continue
+            val innerCall = generateSequence<Expression>(cast.expression) { e -> (e as? EnclosedExpr)?.inner }.last()
+            // Listener-local `((AccessorBlockColors) event.getBlockColors()).accessor()` is already rewritten above.
+            if (innerCall is MethodCallExpr && innerCall.nameAsString == "getBlockColors" && innerCall.arguments.isEmpty() &&
+                call.findAncestor(MethodDeclaration::class.java).map { m ->
+                    m.parameters.size == 1 && describe(m.getParameter(0).type) == EVENT
+                }.orElse(false)
+            ) continue
+            val accessorFqn = accessorDecl.qualifiedName
+            val viewHelper = helper ?: helper(project)
+            used = true; helperRequired = true
+            handledAccessorGetters += call
+            actions += {
+                val targetExpr = cast.expression.clone()
+                call.replace(MethodCallExpr(StaticJavaParser.parseExpression(viewHelper), "blockColorsView", com.github.javaparser.ast.NodeList(targetExpr)))
+                unit.imports.removeIf { !it.isStatic && !it.isAsterisk && it.nameAsString == accessorFqn }
+            }
+        }
         // Standalone 4-arg BlockColors#getColor(state, level, pos, tintIndex) calls outside listener colorLocals.
         fun isNullArg(expression: Expression): Boolean = when (expression) {
             is NullLiteralExpr -> true
@@ -194,9 +266,11 @@ class Neo2612BlockColors {
                 m.parameters.size == 1 && describe(m.getParameter(0).type) == "net.neoforged.neoforge.client.event.RegisterColorHandlersEvent.Item"
             } == true
             if (inItemColorListener) continue
-            val resolved = runCatching { call.resolve() }.getOrNull() ?: continue
-            if (resolved.declaringType().qualifiedName != BLOCK_COLORS) continue
             val scope = call.scope.orElse(null) ?: continue
+            val ownerFqn = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull()
+                ?: types?.let { runCatching { Neo2612Resolution.receiverType(call, it).asReferenceType().qualifiedName }.getOrNull() }
+                ?: runCatching { scope.calculateResolvedType().asReferenceType().qualifiedName }.getOrNull()
+            if (ownerFqn != BLOCK_COLORS) continue
             val callHelper = helper ?: helper(project)
             used = true; helperRequired = true
             actions += {
@@ -226,7 +300,9 @@ class Neo2612BlockColors {
             }
         }
         for (type in getterTypes) actions += { type.replace(StaticJavaParser.parseClassOrInterfaceType(TARGET_GETTER)) }
-        if (colorTypes.isNotEmpty() || getterTypes.isNotEmpty()) actions += {
+        if (colorTypes.isNotEmpty() || getterTypes.isNotEmpty() ||
+            unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == COLOR }
+        ) actions += {
             for (imported in unit.imports.filter { it.nameAsString == COLOR || it.nameAsString == GETTER }.toList()) {
                 val simple = imported.nameAsString.substringAfterLast('.')
                 if (unit.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == simple && !it.scope.isPresent } &&

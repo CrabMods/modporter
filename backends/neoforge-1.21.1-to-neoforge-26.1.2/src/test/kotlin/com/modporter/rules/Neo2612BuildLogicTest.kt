@@ -72,6 +72,7 @@ class Neo2612BuildLogicTest {
         assertContains(target, "version = '${context().target.loaderVersion}'")
         assertContains(target, "source(rootProject.fileTree('loader/src/main/java')")
         assertContains(target, "include 'com/modporter/generated/**/*.java'")
+        assertContains(target, "exclude 'com/modporter/generated/**/loader/**/*.java'")
         assertContains(target, "accessTransformers.from(file('access.cfg'))")
         assertContains(target, "commonJava sourceSets.main.java.sourceDirectories.singleFile")
         assertFalse("parchment {" in target)
@@ -414,5 +415,165 @@ class Neo2612BuildLogicTest {
         assertEquals("options.compilerArgs.add(\"-Xlint:all\")\n", pass.relaxMigratedCompilerWarnings(standaloneAdd))
         val standaloneAppend = "compileJava.options.compilerArgs << '-Werror'\ncompileJava.options.encoding = 'UTF-8'\n"
         assertEquals("compileJava.options.encoding = 'UTF-8'\n", pass.relaxMigratedCompilerWarnings(standaloneAppend))
+    }
+
+    @Test fun `ModDevGradle 2 DataFileCollection migrates accessTransformers and interfaceInjectionData add calls only inside neoForge`() {
+        val kts = """
+            val accessTransformers = mutableListOf<String>()
+            accessTransformers.add("outside.cfg")
+            neoForge {
+                version = "21.1.230"
+                accessTransformers.add(project(":common").file("src/main/resources/META-INF/accesstransformer.cfg").absolutePath)
+                interfaceInjectionData.addAll(listOf("a.json", "b.json"))
+            }
+            neoForge.accessTransformers.add(file("extra.cfg"))
+        """.trimIndent()
+        val migratedKts = logic.migrate(kts)
+        assertContains(migratedKts, """accessTransformers.add("outside.cfg")""")
+        assertContains(migratedKts, """accessTransformers.from(project(":common").file("src/main/resources/META-INF/accesstransformer.cfg").absolutePath)""")
+        assertContains(migratedKts, """interfaceInjectionData.from(listOf("a.json", "b.json"))""")
+        assertContains(migratedKts, """neoForge.accessTransformers.from(file("extra.cfg"))""")
+        assertEquals(migratedKts, logic.migrate(migratedKts))
+
+        val groovy = """
+            neoForge {
+                accessTransformers.add file('src/main/resources/META-INF/accesstransformer.cfg')
+                // accessTransformers.add('commented.cfg')
+            }
+        """.trimIndent()
+        val migratedGroovy = logic.migrate(groovy)
+        assertContains(migratedGroovy, "accessTransformers.from file('src/main/resources/META-INF/accesstransformer.cfg')")
+        assertContains(migratedGroovy, "// accessTransformers.add('commented.cfg')")
+
+        val shadowed = """
+            neoForge {
+                val accessTransformers = mutableListOf<String>()
+                accessTransformers.add("local.cfg")
+            }
+        """.trimIndent()
+        assertEquals(shadowed, logic.migrate(shadowed))
+        assertEquals(kts, Neo2612BuildLogic("net.neoforged.gradle.userdev", "7.1.25").migrate(kts))
+    }
+
+    @Test fun `gradle-mod-utils upgrades named dependencies and migrates smallChangelog to GitChangelogValue`() {
+        val buildSrc = """
+            dependencies {
+                implementation(group = "com.blamejared", name = "gradle-mod-utils", version = "1.0.3")
+                implementation group: 'com.github.johnrengelman', name: 'shadow', version: '8.1.1'
+            }
+        """.trimIndent()
+        val migratedDeps = logic.migrate(buildSrc)
+        assertContains(migratedDeps, """implementation(group = "com.blamejared", name = "gradle-mod-utils", version = "1.0.6")""")
+        assertContains(migratedDeps, "implementation group: 'com.gradleup.shadow', name: 'shadow-gradle-plugin', version: '9.2.2'")
+
+        val kts = """
+            import com.blamejared.gradle.mod.utils.GMUtils
+            val text = GMUtils.smallChangelog(project, "https://example.org/repo").take(1000)
+        """.trimIndent()
+        val migratedKts = logic.migrate(kts, kotlinDsl = true)
+        assertContains(migratedKts, "com.blamejared.gradle.mod.utils.values.GitChangelogValue::class.java")
+        assertContains(migratedKts, """parameters.repository.set("https://example.org/repo")""")
+        assertContains(migratedKts, ") }.get() }.getOrDefault(\"\").take(1000)")
+        assertEquals(migratedKts, logic.migrate(migratedKts, kotlinDsl = true))
+
+        val groovy = """
+            import com.blamejared.gradle.mod.utils.GMUtils
+            def text = GMUtils.smallChangelog(project, 'https://example.org/repo')
+        """.trimIndent()
+        val migratedGroovy = logic.migrate(groovy, kotlinDsl = false)
+        assertContains(migratedGroovy, "providers.of(com.blamejared.gradle.mod.utils.values.GitChangelogValue)")
+        assertContains(migratedGroovy, "it.parameters.repository.set('https://example.org/repo')")
+
+        val unimported = """val text = GMUtils.smallChangelog(project, "https://example.org/repo")"""
+        assertEquals(unimported, logic.migrate(unimported, kotlinDsl = true))
+
+        val capability = """
+            dependencies {
+                compileOnly(project(":common")) {
+                    capabilities {
+                        requireCapability("${'$'}group:sample")
+                        requireCapability("${'$'}{group}:other")
+                        requireCapability("${'$'}{project.group}:already")
+                        // requireCapability("${'$'}group:commented")
+                    }
+                }
+            }
+        """.trimIndent()
+        val migratedCap = logic.migrate(capability, kotlinDsl = true)
+        assertContains(migratedCap, """requireCapability("${'$'}{project.group}:sample")""")
+        assertContains(migratedCap, """requireCapability("${'$'}{project.group}:other")""")
+        assertContains(migratedCap, """requireCapability("${'$'}{project.group}:already")""")
+        assertContains(migratedCap, """// requireCapability("${'$'}group:commented")""")
+        assertEquals(migratedCap, logic.migrate(migratedCap, kotlinDsl = true))
+
+        val apKts = """
+            dependencies {
+                annotationProcessor("org.example:processor:1.0.0")
+            }
+        """.trimIndent()
+        val migratedApKts = logic.migrate(apKts, kotlinDsl = true)
+        assertContains(migratedApKts, "// modporter-gradle9-ap-fork-v1")
+        assertContains(migratedApKts, "options.isFork = true")
+        assertContains(migratedApKts, "options.forkOptions.executable")
+        assertEquals(migratedApKts, logic.migrate(migratedApKts, kotlinDsl = true))
+
+        val apGroovy = """
+            dependencies {
+                annotationProcessor 'org.example:processor:1.0.0'
+            }
+        """.trimIndent()
+        val migratedApGroovy = logic.migrate(apGroovy, kotlinDsl = false)
+        assertContains(migratedApGroovy, "// modporter-gradle9-ap-fork-v1")
+        assertContains(migratedApGroovy, "t.options.fork = true")
+        assertEquals(migratedApGroovy, logic.migrate(migratedApGroovy, kotlinDsl = false))
+
+        val noAp = """
+            dependencies {
+                implementation("org.example:lib:1.0.0")
+            }
+        """.trimIndent()
+        assertEquals(noAp, logic.migrate(noAp, kotlinDsl = true))
+    }
+
+    @Test fun `ModDevGradle 2 rewrites additionalRuntimeClasspath dependencies to runtimeOnly inside dependencies blocks only`() {
+        val groovy = """
+            neoForge.runs.configureEach {
+                additionalRuntimeClasspathConfiguration.extendsFrom(extraRuntime)
+            }
+            dependencies {
+                implementation project(':core')
+                if (providers.gradleProperty('packaged').getOrElse('false') != 'true') additionalRuntimeClasspath(project(':core')) { transitive = false }
+                additionalRuntimeClasspath 'org.example:extra:1.0.0'
+                add('additionalRuntimeClasspath', 'org.example:other:2.0.0')
+                // additionalRuntimeClasspath('org.example:commented:1.0.0')
+            }
+        """.trimIndent()
+        val migratedGroovy = logic.migrate(groovy, kotlinDsl = false)
+        assertContains(migratedGroovy, "additionalRuntimeClasspathConfiguration.extendsFrom(extraRuntime)")
+        assertContains(migratedGroovy, "if (providers.gradleProperty('packaged').getOrElse('false') != 'true') runtimeOnly(project(':core')) { transitive = false }")
+        assertContains(migratedGroovy, "runtimeOnly 'org.example:extra:1.0.0'")
+        assertContains(migratedGroovy, "add('runtimeOnly', 'org.example:other:2.0.0')")
+        assertContains(migratedGroovy, "// additionalRuntimeClasspath('org.example:commented:1.0.0')")
+        assertEquals(migratedGroovy, logic.migrate(migratedGroovy, kotlinDsl = false))
+
+        val kts = """
+            dependencies {
+                "additionalRuntimeClasspath"(project(":sub"))
+                add("additionalRuntimeClasspath", "org.example:lib:1.0.0")
+            }
+        """.trimIndent()
+        val migratedKts = logic.migrate(kts, kotlinDsl = true)
+        assertContains(migratedKts, "\"runtimeOnly\"(project(\":sub\"))")
+        assertContains(migratedKts, "add(\"runtimeOnly\", \"org.example:lib:1.0.0\")")
+        assertEquals(migratedKts, logic.migrate(migratedKts, kotlinDsl = true))
+
+        val shadowed = """
+            dependencies {
+                val additionalRuntimeClasspath = "custom"
+                println(additionalRuntimeClasspath)
+            }
+        """.trimIndent()
+        assertEquals(shadowed, logic.migrate(shadowed, kotlinDsl = true))
+        assertEquals(groovy, Neo2612BuildLogic("net.neoforged.gradle.userdev", "7.1.25").migrate(groovy, kotlinDsl = false))
     }
 }

@@ -48,6 +48,26 @@ class Neo2612VanillaItemPropertiesTest {
         assertEquals(0, pass().apply(input).changeCount)
     }
 
+    @Test fun `vanilla fishing rod cast lookup preserves owner, fishing hook, and hand precedence semantics`() {
+        val input = fixture("cast")
+        val result = pass().apply(input)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val definition = legacyItemModelChild(Json.parseToJsonElement(input.resolve("src/main/resources/assets/example/items/display.json").readText()), "example:display")
+        assertEquals("example:modporter_legacy_overrides", definition["type"]!!.jsonPrimitive.content)
+        val predicate = definition["overrides"]!!.jsonArray.single().jsonObject["predicates"]!!.jsonArray.single().jsonObject
+        assertEquals("example:modporter_legacy_property", predicate["property"]!!.jsonPrimitive.content)
+        assertEquals("minecraft:cast", predicate["id"]!!.jsonPrimitive.content)
+        assertEquals("example:item/display", definition["fallback"]!!.jsonObject["model"]!!.jsonPrimitive.content)
+        assertEquals(1, predicate["threshold"]!!.jsonPrimitive.int)
+        val contract = input.resolve("src/main/resources/assets/example/modporter/legacy_item_visuals.json")
+        assertEquals(buildJsonObject {
+            putJsonArray("properties") { add("minecraft:cast") }
+            put("colors", false)
+        }, Json.parseToJsonElement(contract.readText()))
+        execute(input.resolve("src/main/java/com/modporter/generated/example/v2612/client/LegacyItemVisuals.java"))
+        assertEquals(0, pass().apply(input).changeCount)
+    }
+
     @Test fun `unknown minecraft and custom predicates retain atomic refusal`() {
         for ((index, property) in listOf("minecraft:not_a_builtin", "other:custom").withIndex()) {
             val input = temp.resolve("unknown-$index").createDirectories()
@@ -81,16 +101,29 @@ class Neo2612VanillaItemPropertiesTest {
             // The generated colour registration takes ItemLikes and rejects AIR.
             "net/minecraft/world/level/ItemLike.java" to "package net.minecraft.world.level; public interface ItemLike { net.minecraft.world.item.Item asItem(); }",
             "net/minecraft/world/item/Item.java" to "package net.minecraft.world.item; public class Item implements net.minecraft.world.level.ItemLike { public Item asItem() { return this; } }",
-            "net/minecraft/world/item/Items.java" to "package net.minecraft.world.item; public class Items { public static final Item SHIELD = new Item(), OTHER = new Item(), AIR = new Item(); }",
+            "net/minecraft/world/item/FishingRodItem.java" to "package net.minecraft.world.item; public class FishingRodItem extends Item {}",
+            "net/minecraft/world/item/Items.java" to "package net.minecraft.world.item; public class Items { public static final Item SHIELD = new Item(), FISHING_ROD = new FishingRodItem(), OTHER = new Item(), AIR = new Item(); }",
             "net/minecraft/world/item/ItemStack.java" to "package net.minecraft.world.item; public record ItemStack(Item getItem) { public ItemStack copy() { return new ItemStack(getItem); } }",
             "net/minecraft/world/entity/ItemOwner.java" to "package net.minecraft.world.entity; public interface ItemOwner {}",
             "net/minecraft/world/entity/decoration/ItemFrame.java" to "package net.minecraft.world.entity.decoration; public class ItemFrame implements net.minecraft.world.entity.ItemOwner {}",
             "net/minecraft/world/entity/LivingEntity.java" to """
                 package net.minecraft.world.entity;
+                import net.minecraft.world.item.ItemStack;
+                import net.minecraft.world.item.Items;
                 public class LivingEntity implements ItemOwner {
-                    private final boolean using; private final net.minecraft.world.item.ItemStack stack;
-                    public LivingEntity(boolean using, net.minecraft.world.item.ItemStack stack) { this.using=using; this.stack=stack; }
-                    public boolean isUsingItem() { return using; } public net.minecraft.world.item.ItemStack getUseItem() { return stack; }
+                    private final boolean using; private final ItemStack stack;
+                    private final ItemStack mainHand; private final ItemStack offHand;
+                    public LivingEntity(boolean using, ItemStack stack) { this.using=using; this.stack=stack; this.mainHand=new ItemStack(Items.AIR); this.offHand=new ItemStack(Items.AIR); }
+                    public LivingEntity(ItemStack mainHand, ItemStack offHand) { this.using=false; this.stack=new ItemStack(Items.AIR); this.mainHand=mainHand; this.offHand=offHand; }
+                    public boolean isUsingItem() { return using; } public ItemStack getUseItem() { return stack; }
+                    public ItemStack getMainHandItem() { return mainHand; } public ItemStack getOffhandItem() { return offHand; }
+                }
+            """,
+            "net/minecraft/world/entity/player/Player.java" to """
+                package net.minecraft.world.entity.player;
+                public class Player extends net.minecraft.world.entity.LivingEntity {
+                    public Object fishing;
+                    public Player(net.minecraft.world.item.ItemStack main, net.minecraft.world.item.ItemStack off, Object fishing) { super(main, off); this.fishing = fishing; }
                 }
             """,
             "net/minecraft/client/multiplayer/ClientLevel.java" to "package net.minecraft.client.multiplayer; public class ClientLevel {}",
@@ -133,6 +166,19 @@ class Neo2612VanillaItemPropertiesTest {
                         equal(Float.NEGATIVE_INFINITY,new LegacyItemVisuals.Numeric(Identifier.parse("minecraft:unknown")).get(shield,null,null,0));
                         LegacyItemVisuals.registerProperty(Items.OTHER,key,(s,l,e,seed)->0.75F);
                         equal(0.75F,property.get(other,null,null,0));
+                        var castKey=Identifier.parse("minecraft:cast"); var castProp=new LegacyItemVisuals.Numeric(castKey);
+                        var rod=new ItemStack(Items.FISHING_ROD); var rodCopy=new ItemStack(Items.FISHING_ROD); var otherRod=new ItemStack(new FishingRodItem());
+                        var hook=new Object(); var air=new ItemStack(Items.AIR);
+                        equal(Float.NEGATIVE_INFINITY,castProp.get(other,null,new net.minecraft.world.entity.player.Player(other,air,hook),0));
+                        equal(0,castProp.get(rod,null,null,0));
+                        equal(0,castProp.get(rod,null,new LivingEntity(rod,air),0));
+                        equal(0,castProp.get(rod,null,new net.minecraft.world.entity.player.Player(rod,air,null),0));
+                        equal(1,castProp.get(rod,null,new net.minecraft.world.entity.player.Player(rod,air,hook),0));
+                        equal(0,castProp.get(rodCopy,null,new net.minecraft.world.entity.player.Player(rod,air,hook),0));
+                        equal(1,castProp.get(rod,null,new net.minecraft.world.entity.player.Player(other,rod,hook),0));
+                        equal(0,castProp.get(rod,null,new net.minecraft.world.entity.player.Player(otherRod,rod,hook),0));
+                        LegacyItemVisuals.registerProperty(Items.OTHER,castKey,(s,l,e,seed)->0.5F);
+                        equal(0.5F,castProp.get(other,null,null,0));
                         var tint=new LegacyItemVisuals.Tint(0);
                         if (tint.calculate(other,null,null)!=-1) throw new AssertionError("expected -1 for unregistered item tint");
                         LegacyItemVisuals.registerColor((s,l)->0x609860,Items.SHIELD);

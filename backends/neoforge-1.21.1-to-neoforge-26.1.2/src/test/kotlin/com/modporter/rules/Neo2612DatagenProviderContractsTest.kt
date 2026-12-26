@@ -1427,6 +1427,51 @@ class Neo2612DatagenProviderContractsTest {
         assertTrue(mixed.errors.none { "callee takes no lookup" in it }, mixed.errors.joinToString())
     }
 
+    @Test fun `runtime item predicates bind the sole unchanged registry parameter and preserve overrides`() {
+        val api = temp.resolve("advancement-api")
+        common.forEach { (path, value) -> put(api, path, value) }
+        put(api, "net/minecraft/core/RegistryAccess.java", "package net.minecraft.core; public interface RegistryAccess {}")
+        put(api, "net/minecraft/advancements/critereon/ItemPredicate.java", """
+            package net.minecraft.advancements.critereon;
+            public class ItemPredicate { public static class Builder {
+                public static Builder item() { return null; }
+                public Builder of(net.minecraft.world.level.ItemLike... items) { return this; }
+                public Builder of(net.minecraft.tags.TagKey<net.minecraft.world.item.Item> tag) { return this; }
+            } }
+        """)
+        for (mode in listOf("valid", "ambiguous", "assigned", "deferred")) {
+            val source = temp.resolve("advancement-$mode").createDirectories()
+            put(source, "gradle.properties", "mod_id=example\n")
+            val params = "RegistryAccess live" + if (mode == "ambiguous") ", RegistryAccess other" else ""
+            val calls = """
+                ItemPredicate.Builder.item().of(items);
+                ItemPredicate.Builder.item().of(tag);
+            """.trimIndent()
+            val file = put(source, "src/main/java/example/Changes.java", """
+                package example;
+                import net.minecraft.core.RegistryAccess;
+                import net.minecraft.advancements.critereon.ItemPredicate;
+                interface Callback { void apply($params); }
+                class Changes implements Callback {
+                    net.minecraft.world.level.ItemLike[] items;
+                    net.minecraft.tags.TagKey<net.minecraft.world.item.Item> tag;
+                    @Override public void apply($params) {
+                        ${if (mode == "assigned") "live = null;" else ""}
+                        ${if (mode == "deferred") "Runnable future = () -> { $calls };" else calls}
+                    }
+                }
+            """)
+            val result = run(source, api)
+            if (mode == "valid") {
+                assertTrue(result.errors.isEmpty(), result.errors.toString())
+                val text = file.readText()
+                assertContains(text, "void apply(RegistryAccess live)")
+                for (argument in listOf("items", "tag"))
+                    assertContains(text, ".of(live.lookupOrThrow(net.minecraft.core.registries.Registries.ITEM), $argument)")
+            } else assertTrue(result.errors.any { "outside the data run" in it }, "$mode: ${result.errors}")
+        }
+    }
+
     @Test fun `loot modifier provider callbacks read the registries the library assigns before calling them`() {
         val source = temp.resolve("loot").createDirectories()
         put(source, "gradle.properties", "mod_id=example\n")
@@ -1674,6 +1719,63 @@ class Neo2612DatagenProviderContractsTest {
         """)
         val refused = run(source, api)
         assertTrue(refused.errors.any { "is constructed in a level" in it && "not proven defined" in it }, refused.errors.joinToString())
+
+        // In-world Ingredient.fromValues(Stream.of(new TagValue(...))) binds against BuiltInRegistries.ITEM when every tag is proven defined.
+        put(api, "net/minecraft/world/item/crafting/Ingredient.java", """
+            package net.minecraft.world.item.crafting;
+            public class Ingredient {
+                public interface Value {}
+                public record TagValue(net.minecraft.tags.TagKey<net.minecraft.world.item.Item> tag) implements Value {}
+                public static Ingredient of(net.minecraft.tags.TagKey<net.minecraft.world.item.Item> tag) { return null; }
+                public static Ingredient fromValues(java.util.stream.Stream<? extends Value> values) { return null; }
+            }
+        """)
+        val goat = put(source, "src/main/java/example/Ram.java", """
+            package example;
+            import java.util.stream.Stream;
+            import net.minecraft.tags.ItemTags;
+            import net.minecraft.world.item.crafting.Ingredient;
+            class Ram extends net.minecraft.world.entity.Mob {
+                @Override protected void registerGoals() {
+                    Object tempt = Ingredient.fromValues(Stream.of(new Ingredient.TagValue(ItemTags.WOOL)));
+                }
+            }
+        """)
+        val setup = put(source, "src/main/java/example/Setup.java", """
+            package example;
+            import net.minecraft.tags.ItemTags;
+            import net.minecraft.world.item.crafting.Ingredient;
+            class Setup {
+                static Ingredient repair;
+                static void init() { repair = Ingredient.of(ItemTags.WOOL); }
+                @net.neoforged.bus.api.SubscribeEvent static void onSetup(Object event) { init(); }
+            }
+        """)
+        val acceptedFromValues = run(source, api)
+        assertTrue(acceptedFromValues.errors.isEmpty(), acceptedFromValues.errors.joinToString())
+        assertTrue(setup.readText().contains("LegacyIngredientTag(ItemTags.WOOL)"), setup.readText())
+        assertTrue(acceptedFromValues.notes.any { "Ingredient.fromValues" in it.text && "#minecraft:wool" in it.text },
+            acceptedFromValues.notes.joinToString { it.text })
+
+        // Unproven tag inside in-world fromValues still fails closed.
+        val badSource = temp.resolve("world-fromvalues-refused").createDirectories()
+        put(badSource, "gradle.properties", "mod_id=example\n")
+        put(badSource, "src/main/java/example/Tags.java", """
+            package example;
+            public class Tags { public static final net.minecraft.tags.TagKey<net.minecraft.world.item.Item> SAND = null; }
+        """)
+        put(badSource, "src/main/java/example/Ram.java", """
+            package example;
+            import java.util.stream.Stream;
+            import net.minecraft.world.item.crafting.Ingredient;
+            class Ram extends net.minecraft.world.entity.Mob {
+                @Override protected void registerGoals() {
+                    Object tempt = Ingredient.fromValues(Stream.of(new Ingredient.TagValue(Tags.SAND)));
+                }
+            }
+        """)
+        val refusedFromValues = run(badSource, api)
+        assertTrue(refusedFromValues.errors.any { "not proven defined" in it }, refusedFromValues.errors.joinToString())
     }
 
     @Test fun `air item stacks in datagen constructors and curried dual-callable stack helpers compile cleanly`() {
@@ -1984,5 +2086,204 @@ class Neo2612DatagenProviderContractsTest {
         val mixinFile = source.resolve("src/main/java/com/modporter/generated/example/v2612/mixin/LegacyItemLayerForceTranslucentMixin.java")
         assertTrue(mixinFile.exists())
         assertTrue(mixinFile.readText().contains("material.forceTranslucent()"))
+    }
+
+    @Test fun `datagen inline lookup provider exempts delegating recipe builders and routes datagen crafting remainders through LegacyDatagenDefaults`() {
+        val source = temp.resolve("datagen-remainders").createDirectories()
+        put(source, "gradle.properties", "mod_id=example\n")
+        val api = temp.resolve("datagen-remainders-api")
+        common.forEach { (path, value) -> put(api, path, value) }
+        mapOf(
+            "net/minecraft/world/item/Item.java" to """
+                package net.minecraft.world.item;
+                public class Item implements net.minecraft.world.level.ItemLike {
+                    public Item asItem() { return this; }
+                }
+            """,
+            "net/minecraft/world/item/ItemStack.java" to """
+                package net.minecraft.world.item;
+                public final class ItemStack {
+                    public static final ItemStack EMPTY = new ItemStack();
+                    public ItemStack() {}
+                    public ItemStack(net.minecraft.world.level.ItemLike item, int count) {}
+                    public boolean isEmpty() { return false; }
+                    public ItemStack getCraftingRemainingItem() { return EMPTY; }
+                }
+            """,
+            "net/neoforged/bus/api/Event.java" to "package net.neoforged.bus.api; public class Event {}",
+            "net/neoforged/bus/api/SubscribeEvent.java" to "package net.neoforged.bus.api; public @interface SubscribeEvent {}",
+            "net/neoforged/fml/event/IModBusEvent.java" to "package net.neoforged.fml.event; public interface IModBusEvent {}",
+            "net/neoforged/neoforge/data/event/GatherDataEvent.java" to """
+                package net.neoforged.neoforge.data.event;
+                public class GatherDataEvent extends net.neoforged.bus.api.Event implements net.neoforged.fml.event.IModBusEvent {
+                    public net.minecraft.data.DataGenerator getGenerator() { return null; }
+                    public java.util.concurrent.CompletableFuture<net.minecraft.core.HolderLookup.Provider> getLookupProvider() { return null; }
+                    public boolean includeServer() { return true; }
+                }
+            """,
+            "net/neoforged/neoforge/common/data/DatapackBuiltinEntriesProvider.java" to """
+                package net.neoforged.neoforge.common.data;
+                public class DatapackBuiltinEntriesProvider implements net.minecraft.data.DataProvider {
+                    public DatapackBuiltinEntriesProvider(net.minecraft.data.PackOutput output,
+                        java.util.concurrent.CompletableFuture<net.minecraft.core.HolderLookup.Provider> registries,
+                        Object builder, java.util.Set<String> modIds) {}
+                    public java.util.concurrent.CompletableFuture<net.minecraft.core.HolderLookup.Provider> getRegistryProvider() { return null; }
+                }
+            """
+        ).forEach { (path, value) -> put(api, path, value) }
+
+        val customRecipe = put(source, "src/main/java/example/CustomRecipe.java", """
+            package example;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.crafting.Recipe;
+            public class CustomRecipe implements Recipe<Object> {
+                private final ItemStack container;
+                public CustomRecipe(ItemStack output, ItemStack container) {
+                    if (!container.isEmpty()) {
+                        this.container = container;
+                    } else if (!output.getCraftingRemainingItem().isEmpty()) {
+                        this.container = output.getCraftingRemainingItem();
+                    } else {
+                        this.container = ItemStack.EMPTY;
+                    }
+                }
+            }
+        """)
+        val builder = put(source, "src/main/java/example/CustomBuilder.java", """
+            package example;
+            import net.minecraft.advancements.Criterion;
+            import net.minecraft.data.recipes.RecipeBuilder;
+            import net.minecraft.data.recipes.RecipeOutput;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.level.ItemLike;
+            public class CustomBuilder implements RecipeBuilder {
+                private final ItemStack stack;
+                public CustomBuilder(ItemLike result, int count) {
+                    this(new ItemStack(result, count));
+                }
+                public CustomBuilder(ItemStack stack) {
+                    this.stack = stack;
+                }
+                @Override public RecipeBuilder unlockedBy(String name, Criterion<?> criterion) { return this; }
+                @Override public void save(RecipeOutput output, ResourceLocation id) {
+                    output.accept(id, new CustomRecipe(this.stack, ItemStack.EMPTY), null);
+                }
+            }
+        """)
+        val recipes = put(source, "src/main/java/example/Recipes.java", """
+            package example;
+            import net.minecraft.data.PackOutput;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.data.recipes.RecipeOutput;
+            import net.minecraft.data.recipes.RecipeProvider;
+            import net.minecraft.resources.ResourceLocation;
+            import java.util.concurrent.CompletableFuture;
+            public class Recipes extends RecipeProvider {
+                public Recipes(PackOutput output, CompletableFuture<HolderLookup.Provider> registries) { super(output, registries); }
+                @Override protected void buildRecipes(RecipeOutput output) {
+                    new CustomBuilder(null, 1).save(output, ResourceLocation.parse("example:dish"));
+                }
+            }
+        """)
+        val dataGen = put(source, "src/main/java/example/DataGen.java", """
+            package example;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.data.DataGenerator;
+            import net.neoforged.bus.api.SubscribeEvent;
+            import net.neoforged.neoforge.common.data.DatapackBuiltinEntriesProvider;
+            import net.neoforged.neoforge.data.event.GatherDataEvent;
+            import java.util.Set;
+            import java.util.concurrent.CompletableFuture;
+            public class DataGen {
+                @SubscribeEvent
+                public static void gatherData(GatherDataEvent event) {
+                    DataGenerator generator = event.getGenerator();
+                    DatapackBuiltinEntriesProvider datapack = new DatapackBuiltinEntriesProvider(generator.getPackOutput(), event.getLookupProvider(), null, Set.of("example"));
+                    CompletableFuture<HolderLookup.Provider> lookupProvider = datapack.getRegistryProvider();
+                    generator.addProvider(event.includeServer(), new Recipes(generator.getPackOutput(), lookupProvider));
+                }
+            }
+        """)
+        val runtimeOnly = put(source, "src/main/java/example/RuntimeOnly.java", """
+            package example;
+            import net.minecraft.world.item.ItemStack;
+            public class RuntimeOnly {
+                public ItemStack remainderOf(ItemStack stack) {
+                    return stack.getCraftingRemainingItem();
+                }
+            }
+        """)
+
+        val accepted = run(source, api)
+        assertTrue(accepted.errors.isEmpty(), accepted.errors.joinToString("\n"))
+
+        val recipeText = customRecipe.readText()
+        assertTrue(recipeText.contains("LegacyDatagenDefaults.createTemplate(output.getCraftingRemainder())"), recipeText)
+        assertFalse(recipeText.contains("ItemStackTemplate::create"), recipeText)
+
+        val builderText = builder.readText()
+        assertTrue(builderText.contains("LegacyDatagenDefaults.stack(modporterRegistries, result, count)"), builderText)
+
+        val gatherText = dataGen.readText()
+        assertTrue(gatherText.contains("LegacyDatagenDefaults.registerFallback(lookupProvider);"), gatherText)
+
+        val runtimeText = runtimeOnly.readText()
+        assertTrue(runtimeText.contains("ItemStackTemplate::create"), runtimeText)
+        assertFalse(runtimeText.contains("LegacyDatagenDefaults.createTemplate"), runtimeText)
+
+        val defaults = source.resolve("src/main/java/com/modporter/generated/example/v2612/datagen/LegacyDatagenDefaults.java").readText()
+        assertTrue(defaults.contains("public static ItemStack createTemplate("), defaults)
+        assertTrue(defaults.contains("@net.neoforged.fml.common.EventBusSubscriber(modid = \"example\")"), defaults)
+        assertTrue(defaults.contains("onAddServerReloadListeners(net.neoforged.neoforge.event.AddServerReloadListenersEvent event)"), defaults)
+        assertTrue(defaults.contains("onDefaultDataComponentsBound(net.neoforged.neoforge.event.DefaultDataComponentsBoundEvent event)"), defaults)
+        assertTrue(defaults.contains("HolderLookup.Provider reload = serverReloadRegistries;"), defaults)
+    }
+
+    @Test fun `library project emits LegacyDatagenDefaults without EventBusSubscriber`() {
+        val source = temp.resolve("datagen-library-defaults").createDirectories()
+        put(source, "settings.gradle", "rootProject.name = 'samplelib'\n")
+        val api = temp.resolve("datagen-library-defaults-api")
+        common.forEach { (path, value) -> put(api, path, value) }
+        mapOf(
+            "net/minecraft/world/item/Item.java" to """
+                package net.minecraft.world.item;
+                public class Item implements net.minecraft.world.level.ItemLike {
+                    public Item asItem() { return this; }
+                }
+            """,
+            "net/minecraft/world/item/ItemStack.java" to """
+                package net.minecraft.world.item;
+                public final class ItemStack {
+                    public static final ItemStack EMPTY = new ItemStack();
+                    public ItemStack() {}
+                    public ItemStack(net.minecraft.world.level.ItemLike item, int count) {}
+                    public boolean isEmpty() { return false; }
+                    public ItemStack getCraftingRemainingItem() { return EMPTY; }
+                }
+            """
+        ).forEach { (path, value) -> put(api, path, value) }
+        put(source, "src/main/java/samplelib/CustomRecipe.java", """
+            package samplelib;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.crafting.Recipe;
+            import net.minecraft.data.recipes.RecipeOutput;
+            import net.minecraft.data.recipes.RecipeProvider;
+            import net.minecraft.data.PackOutput;
+            import net.minecraft.core.HolderLookup;
+            import java.util.concurrent.CompletableFuture;
+            public class CustomRecipe extends RecipeProvider {
+                public CustomRecipe(PackOutput output, CompletableFuture<HolderLookup.Provider> registries) { super(output, registries); }
+                @Override protected void buildRecipes(RecipeOutput output) {
+                    new ItemStack((net.minecraft.world.level.ItemLike) null, 1);
+                }
+            }
+        """)
+
+        val accepted = run(source, api)
+        assertTrue(accepted.errors.isEmpty(), accepted.errors.joinToString("\n"))
+        val defaults = source.resolve("src/main/java/com/modporter/generated/samplelib/v2612/datagen/LegacyDatagenDefaults.java").readText()
+        assertFalse(defaults.contains("@net.neoforged.fml.common.EventBusSubscriber"), defaults)
+        assertFalse(defaults.contains("@SUBSCRIBER@"), defaults)
     }
 }

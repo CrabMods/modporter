@@ -798,22 +798,39 @@ class Neo2612BlockLifecycle(private val project: Path, units: List<CompilationUn
             call.scope.orElse(null).let { it != null && (it !is ThisExpr || it.typeName.isPresent) } ||
             owner.fullyQualifiedName.orElse(null) != target.declaringType().qualifiedName ||
             owner.resolve().allAncestors.none { it.qualifiedName == BEHAVIOUR }) return null
-        val neighbour = call.getArgument(2) as? MethodCallExpr ?: return null
-        if (neighbour.nameAsString != "getBlockState" || neighbour.arguments.size != 1 ||
-            runCatching { neighbour.resolve().returnType.describe() }.getOrNull() != STATE) return null
-        val context = (call.getArgument(3) as? MethodCallExpr)?.scope?.orElse(null) as? NameExpr ?: return null
-        val parameter = method.parameters.singleOrNull { it.nameAsString == context.nameAsString } ?: return null
-        if (parameter.type.resolve().describe() !in setOf("net.minecraft.world.item.context.UseOnContext",
-                "net.minecraft.world.item.context.BlockPlaceContext")) return null
-        fun contextLevel(expression: Expression?): Boolean {
-            val getter = expression as? MethodCallExpr ?: return false
-            if (getter.nameAsString != "getLevel" || getter.arguments.isNotEmpty() ||
-                (getter.scope.orElse(null) as? NameExpr)?.nameAsString != context.nameAsString) return false
-            return runCatching {
-                getter.resolve().declaringType().qualifiedName == "net.minecraft.world.item.context.UseOnContext"
-            }.getOrDefault(false)
+        val neighbour = call.getArgument(2) as? MethodCallExpr
+        val neighbourIsGetState = neighbour != null && neighbour.nameAsString == "getBlockState" && neighbour.arguments.size == 1 &&
+            runCatching { neighbour.resolve().returnType.describe() }.getOrNull() == STATE
+        val contextCall = call.getArgument(3) as? MethodCallExpr
+        if (contextCall != null && neighbour != null && neighbourIsGetState) {
+            val context = contextCall.scope.orElse(null) as? NameExpr ?: return null
+            val parameter = method.parameters.singleOrNull { it.nameAsString == context.nameAsString } ?: return null
+            if (parameter.type.resolve().describe() !in setOf("net.minecraft.world.item.context.UseOnContext",
+                    "net.minecraft.world.item.context.BlockPlaceContext")) return null
+            fun contextLevel(expression: Expression?): Boolean {
+                val getter = expression as? MethodCallExpr ?: return false
+                if (getter.nameAsString != "getLevel" || getter.arguments.isNotEmpty() ||
+                    (getter.scope.orElse(null) as? NameExpr)?.nameAsString != context.nameAsString) return false
+                return runCatching {
+                    getter.resolve().declaringType().qualifiedName == "net.minecraft.world.item.context.UseOnContext"
+                }.getOrDefault(false)
+            }
+            if (!contextLevel(call.getArgument(3)) || !contextLevel(neighbour.scope.orElse(null))) return null
+        } else {
+            val levelName = call.getArgument(3) as? NameExpr ?: return null
+            val resolvedLevel = runCatching { levelName.resolve() }.getOrNull() ?: return null
+            if (resolvedLevel.isField) return null
+            val levelType = runCatching { resolvedLevel.type.asReferenceType() }.getOrNull() ?: return null
+            val isLiveLevel = levelType.qualifiedName == LEVEL ||
+                runCatching { levelType.allAncestors.any { it.qualifiedName == LEVEL } }.getOrDefault(false)
+            if (!isLiveLevel) return null
+            val reassigned = method.findAll(AssignExpr::class.java).any {
+                (it.target as? NameExpr)?.nameAsString == levelName.nameAsString
+            }
+            if (reassigned) return null
+            val arg2Type = runCatching { call.getArgument(2).calculateResolvedType().describe() }.getOrNull()
+            if (arg2Type != STATE) return null
         }
-        if (!contextLevel(call.getArgument(3)) || !contextLevel(neighbour.scope.orElse(null))) return null
         val helper = shapeSupport()
         return {
             // An unbound helper would dispatch through state.getBlock(), whereas this call dispatches on this block.
@@ -854,6 +871,27 @@ class Neo2612BlockLifecycle(private val project: Path, units: List<CompilationUn
          * popBook is inlined; BaseRailBlock's private isStraight field is read through isStraight().
          */
         private val VANILLA_REMOVALS = listOf(
+            // The button's notifier is private. Keep both notifications at the old
+            // removal point, and qualify the static direction lookup to avoid shadowing.
+            VanillaRemoval("net.minecraft.world.level.block.ButtonBlock", """
+                if (movedByPiston || state.is(newState.getBlock())) return;
+                if (state.getValue(net.minecraft.world.level.block.ButtonBlock.POWERED)) {
+                    level.updateNeighborsAt(pos, this);
+                    net.minecraft.core.Direction support =
+                        net.minecraft.world.level.block.FaceAttachedHorizontalDirectionalBlock.getConnectedDirection(state).getOpposite();
+                    level.updateNeighborsAt(pos.relative(support), this);
+                }
+                @SUPER@
+            """.trimIndent(), "1.21.1 ButtonBlock.java:147-155,224-227",
+                "26.1.2 ButtonBlock#affectNeighborsAfterRemoval and private updateNeighbours"),
+            // Pressure plates have virtual strength and notification hooks. Dispatch
+            // both through the project instance, including custom plate subclasses.
+            VanillaRemoval("net.minecraft.world.level.block.BasePressurePlateBlock", """
+                if (movedByPiston || state.is(newState.getBlock())) return;
+                if (this.getSignalForState(state) > 0) this.updateNeighbours(level, pos);
+                @SUPER@
+            """.trimIndent(), "1.21.1 BasePressurePlateBlock.java:113-121,126-129",
+                "26.1.2 BasePressurePlateBlock#affectNeighborsAfterRemoval, getSignalForState and updateNeighbours"),
             VanillaRemoval("net.minecraft.world.level.block.DiodeBlock", """
                 if (!movedByPiston && !state.is(newState.getBlock())) {
                     @SUPER@
@@ -926,6 +964,28 @@ class Neo2612BlockLifecycle(private val project: Path, units: List<CompilationUn
                 @SUPER@
             """.trimIndent(), "1.21.1 ChestBlock.java:228-231, Containers#dropContentsOnDestroy :51-58",
                 "26.1.2 ChestBlock.java:254-257 and BlockEntity#preRemoveSideEffects :264-268"),
+            VanillaRemoval("net.minecraft.world.level.block.HopperBlock", """
+                if (!state.is(newState.getBlock())) {
+                    $BE.BlockEntity blockEntity = level.getBlockEntity(pos);
+                    if (blockEntity instanceof net.minecraft.world.Container) {
+                        net.minecraft.world.Containers.dropContents(level, pos, (net.minecraft.world.Container) blockEntity);
+                        level.updateNeighbourForOutputSignal(pos, state.getBlock());
+                    }
+                }
+                @SUPER@
+            """.trimIndent(), "1.21.1 HopperBlock.java:153-156, Containers#dropContentsOnDestroy :51-58",
+                "26.1.2 HopperBlock.java:128-130 and BlockEntity#preRemoveSideEffects"),
+            VanillaRemoval("net.minecraft.world.level.block.LeverBlock", """
+                if (movedByPiston || state.is(newState.getBlock())) return;
+                if (state.getValue(net.minecraft.world.level.block.LeverBlock.POWERED)) {
+                    level.updateNeighborsAt(pos, this);
+                    net.minecraft.core.Direction support =
+                        net.minecraft.world.level.block.FaceAttachedHorizontalDirectionalBlock.getConnectedDirection(state).getOpposite();
+                    level.updateNeighborsAt(pos.relative(support), this);
+                }
+                @SUPER@
+            """.trimIndent(), "1.21.1 LeverBlock.java:149-157,194-197",
+                "26.1.2 LeverBlock.java:115-119,136-143"),
         ).associateBy { it.owner }
 
         /** sha256 of net/minecraft/world/level/chunk/LevelChunk.java in minecraft-patched-26.1.2.126-sources.jar. */

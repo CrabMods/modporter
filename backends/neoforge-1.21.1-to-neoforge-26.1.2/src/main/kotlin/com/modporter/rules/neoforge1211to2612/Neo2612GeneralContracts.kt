@@ -35,6 +35,11 @@ class Neo2612GeneralContracts {
     private val lootAndWorldgen = Neo2612LootAndWorldgenContracts()
     private val serverAndDatagen = Neo2612ServerAndDatagenContracts()
     private val batchA26ClientAndCompat = Neo2612BatchA26ClientAndCompatContracts()
+    private val nbtCollections = Neo2612NbtCollectionContracts()
+    private val dataComponents = Neo2612DataComponentContracts()
+    private val vanillaValues = Neo2612VanillaValueAndContextContracts()
+    private val serverAndEntity = Neo2612LegacyServerAndEntityContracts()
+    private val fluidAndNeoEvents = Neo2612FluidAndNeoEventContracts()
 
     fun bindMixins(mixins: Neo2612GeneratedMixins) {
         serverAndDatagen.bindMixins(mixins)
@@ -46,6 +51,7 @@ class Neo2612GeneralContracts {
 
     fun usesRecipeCompat(project: Path): Boolean = serverAndDatagen.usesRecipeCompat(project)
     fun markRecipeCompatUsed(project: Path) = serverAndDatagen.markRecipeCompatUsed(project)
+    fun markVillagerTradesUsed(project: Path) = serverAndDatagen.markVillagerTradesUsed(project)
 
     fun ownsWeatherCall(call: com.github.javaparser.ast.expr.MethodCallExpr, types: TypeSolver): Boolean =
         levelData.ownsWeatherCall(call, types)
@@ -55,7 +61,9 @@ class Neo2612GeneralContracts {
         replaced: (com.github.javaparser.ast.expr.MethodCallExpr) -> Boolean = { false },
         reprints: MutableList<com.github.javaparser.ast.expr.Expression> = mutableListOf(),
         inventoryRenderCall: (com.github.javaparser.ast.expr.MethodCallExpr) -> Boolean = { false },
-        projectDeclaredTypes: Set<String> = emptySet()): List<() -> Unit> {
+        projectDeclaredTypes: Set<String> = emptySet(),
+        claimedCustomModelData: Set<Node> = emptySet(),
+        claimedLevelDataCall: (com.github.javaparser.ast.expr.MethodCallExpr) -> Boolean = { false }): List<() -> Unit> {
         val entityKinds = Neo2612EntityKinds.plan(unit)
         entityKinds.mapNotNull { it.first as? com.github.javaparser.ast.expr.InstanceOfExpr }.forEach { kindPatterns += it }
         val spawnerWrapperWeights = unit.imports.any { it.nameAsString == "net.minecraft.util.random.WeightedEntry.Wrapper" } &&
@@ -70,6 +78,11 @@ class Neo2612GeneralContracts {
             reloadListeners.plan(project, unit, types) + handSlots.plan(project, unit, types) + jeiTooltips.plan(project, unit, types) + randomPatches.plan(project, unit, types) + Neo2612BlockTagRenames.plan(unit, types) + propertyCopies.plan(project, unit, types) +
             weights + lootAndWorldgen.plan(project, unit, types)
         val planned = shared + componentReloads.itemNames(project, unit) +
+            nbtCollections.plan(project, unit, types) +
+            dataComponents.plan(project, unit, types, claimedCustomModelData) +
+            vanillaValues.plan(project, unit, types, reprints) +
+            serverAndEntity.plan(project, unit, types) { call -> levelData.ownsWeatherCall(call, types) || claimedLevelDataCall(call) } +
+            fluidAndNeoEvents.plan(project, unit, types) +
             Neo2612WorldAndUiContracts.plan(project, unit, types, componentReloads) +
             serverAndDatagen.plan(project, unit, types, reprints, replaced) + batchA26ClientAndCompat.plan(project, unit, types, reprints, inventoryRenderCall) +
             Neo2612ExternalCreateInterop.plan(unit, types, projectDeclaredTypes)
@@ -80,7 +93,9 @@ class Neo2612GeneralContracts {
     fun generated(project: Path): Map<Path, String> = payloads.generated(project) + nbt.generated(project) + catnipNbt.generated(project) + levelData.generated(project) +
         gson.generated(project) + states.generated(project) + entities.generated(project) + reloadListeners.generated(project) + handSlots.generated(project) + jeiTooltips.generated(project) + randomPatches.generated(project) + propertyCopies.generated(project) +
         weightedRandom.generated(project) + lootAndWorldgen.generated(project) + serverAndDatagen.generated(project) +
-        componentReloads.generated(project) + batchA26ClientAndCompat.generated(project)
+        componentReloads.generated(project) + batchA26ClientAndCompat.generated(project) +
+        nbtCollections.generated(project) + dataComponents.generated(project) + vanillaValues.generated(project) +
+        serverAndEntity.generated(project) + fluidAndNeoEvents.generated(project)
 
     private fun depth(node: Node): Int {
         var depth = 0
@@ -94,6 +109,9 @@ class Neo2612GeneralContracts {
         val names: List<String> = listOf("byNameCodec") + Neo2612EntityKinds.names + Neo2612ChunkContracts.names + Neo2612LoaderContracts.names +
             Neo2612PayloadContracts.names + Neo2612NbtValues.names + Neo2612CatnipNbt.names + Neo2612LevelDataContracts.names + Neo2612GsonContracts.names +
             Neo2612StateValues.names + Neo2612EntityData.names + Neo2612VillagerProfessions.names + Neo2612HolderLookups.names +
-            Neo2612JsonReloadListeners.names + Neo2612HandSlots.names + Neo2612JeiTooltips.names + Neo2612RandomPatches.names + Neo2612BlockTagRenames.names + Neo2612BlockPropertyCopies.names + Neo2612ContainerUsers.names + Neo2612WeightedRandom.names + Neo2612LootAndWorldgenContracts.names + Neo2612WorldAndUiContracts.names + Neo2612ServerAndDatagenContracts.names + Neo2612BatchA26ClientAndCompatContracts.names + Neo2612ExternalCreateInterop.names
+            Neo2612JsonReloadListeners.names + Neo2612HandSlots.names + Neo2612JeiTooltips.names + Neo2612RandomPatches.names + Neo2612BlockTagRenames.names + Neo2612BlockPropertyCopies.names + Neo2612ContainerUsers.names + Neo2612WeightedRandom.names + Neo2612LootAndWorldgenContracts.names + Neo2612WorldAndUiContracts.names + Neo2612ServerAndDatagenContracts.names + Neo2612BatchA26ClientAndCompatContracts.names + Neo2612ExternalCreateInterop.names +
+            Neo2612NbtCollectionContracts.names + Neo2612DataComponentContracts.names +
+            Neo2612VanillaValueAndContextContracts.names + Neo2612LegacyServerAndEntityContracts.names +
+            Neo2612FluidAndNeoEventContracts.names
     }
 }

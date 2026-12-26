@@ -216,6 +216,154 @@ internal class Neo2612WeightedRandom {
             }
         }
 
+        // 1a. StructureSettingsBuilder.StructureSpawnOverrideBuilder#addSpawn(SpawnerData) -> addSpawn(SpawnerData, int) or addSpawn(Weighted)
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "addSpawn" || call.arguments.size != 1 || call in skipped) continue
+            val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+            if (resolved.declaringType().qualifiedName != STRUCTURE_SPAWN_OVERRIDE_BUILDER) continue
+            val spawnerArg = call.getArgument(0)
+            val spawnerType = runCatching { Neo2612Resolution.type(spawnerArg, types).describe() }.getOrNull() ?: continue
+            if (spawnerType != SPAWNER_DATA) continue
+
+            if (spawnerArg is ObjectCreationExpr && spawnerArg.arguments.size == 4) {
+                val createdType = runCatching { spawnerArg.type.resolve().asReferenceType().qualifiedName }.getOrNull()
+                if (createdType == SPAWNER_DATA) {
+                    markSkipped(spawnerArg, skipped)
+                    markSubtreeSkipped(spawnerArg.type, skipped)
+                    val entityArg = spawnerArg.getArgument(0)
+                    val weightArg = spawnerArg.getArgument(1)
+                    val minArg = spawnerArg.getArgument(2)
+                    val maxArg = spawnerArg.getArgument(3)
+                    val weightType = runCatching { Neo2612Resolution.type(weightArg, types).describe() }.getOrNull()
+                    actions += call to {
+                        val wExpr = if (weightType == WEIGHT) {
+                            MethodCallExpr(weightArg.clone(), "asInt")
+                        } else {
+                            weightArg.clone()
+                        }
+                        val vanillaSpawner = ObjectCreationExpr(
+                            null,
+                            StaticJavaParser.parseClassOrInterfaceType(SPAWNER_DATA),
+                            com.github.javaparser.ast.NodeList(entityArg.clone(), minArg.clone(), maxArg.clone())
+                        )
+                        call.setArguments(com.github.javaparser.ast.NodeList(vanillaSpawner, wExpr))
+                    }
+                    continue
+                }
+            }
+
+            requireComSafe(call, types)
+            usedSpawnerData = true
+            actions += call to {
+                val liveArg = call.getArgument(0)
+                val weighted = MethodCallExpr(null, "toWeighted")
+                call.setArgument(0, weighted)
+                weighted.setScope(liveArg)
+            }
+        }
+
+        // 1b. MobSpawnSettingsBuilder#getSpawner(MobCategory) -> LegacySpawnerData.spawnerList(call)
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "getSpawner" || call.arguments.size != 1 || call in skipped) continue
+            val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+            if (resolved.declaringType().qualifiedName != NEO_MOB_SPAWN_BUILDER) continue
+            usedSpawnerData = true
+            actions += call to {
+                call.replace(
+                    MethodCallExpr(
+                        StaticJavaParser.parseExpression(spawnerHelper),
+                        "spawnerList",
+                        com.github.javaparser.ast.NodeList(call.clone())
+                    )
+                )
+            }
+        }
+
+        // 1c. MobSpawnSettings#getMobs(MobCategory) -> LegacySpawnerData.fromVanillaWeightedList(call)
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "getMobs" || call.arguments.size != 1 || call in skipped) continue
+            val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+            if (resolved.declaringType().qualifiedName != "net.minecraft.world.level.biome.MobSpawnSettings") continue
+            usedSpawnerData = true
+            usedWeightedRandomList = true
+            markSkipped(call, skipped)
+            actions += call to {
+                call.replace(
+                    MethodCallExpr(
+                        StaticJavaParser.parseExpression(spawnerHelper),
+                        "fromVanillaWeightedList",
+                        com.github.javaparser.ast.NodeList(call.clone())
+                    )
+                )
+            }
+        }
+
+        // 3b. @Mixin(ChunkGenerator.class) @Inject targeting getMobsAt(...)Lnet/minecraft/util/random/WeightedRandomList;
+        for (cls in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            val isChunkGenMixin = cls.annotations.any { ann ->
+                ann.nameAsString.substringAfterLast('.') == "Mixin" &&
+                    ann.findAll(ClassExpr::class.java).any { ce ->
+                        runCatching { ce.type.resolve().asReferenceType().qualifiedName }.getOrNull() == CHUNK_GENERATOR ||
+                            ce.type.asString().substringAfterLast('.') == "ChunkGenerator"
+                    }
+            }
+            if (!isChunkGenMixin) continue
+            for (method in cls.methods) {
+                val inject = method.annotations.firstOrNull { it.nameAsString.substringAfterLast('.') == "Inject" } ?: continue
+                val descLiterals = inject.findAll(com.github.javaparser.ast.expr.StringLiteralExpr::class.java)
+                    .filter { "getMobsAt" in it.asString() && "Lnet/minecraft/util/random/WeightedRandomList;" in it.asString() }
+                if (descLiterals.isEmpty()) continue
+                val cirParam = method.parameters.lastOrNull { p ->
+                    p.type.asString().substringBefore('<').substringAfterLast('.') == "CallbackInfoReturnable"
+                } ?: continue
+                val cirType = cirParam.type as? ClassOrInterfaceType ?: continue
+                val cirArg = cirType.typeArguments.orElse(null)?.singleOrNull() ?: continue
+                markSubtreeSkipped(cirArg, skipped)
+                usedSpawnerData = true
+                usedWeightedRandomList = true
+                val cirName = cirParam.nameAsString
+                val body = method.body.orElse(null)
+                actions += method to {
+                    descLiterals.forEach { lit ->
+                        lit.setString(lit.asString().replace("Lnet/minecraft/util/random/WeightedRandomList;", "Lnet/minecraft/util/random/WeightedList;"))
+                    }
+                    cirType.setTypeArguments(StaticJavaParser.parseType("$TARGET_LIST<$SPAWNER_DATA>"))
+                }
+                if (body != null) {
+                    for (call in body.findAll(MethodCallExpr::class.java)) {
+                        if ((call.scope.orElse(null) as? NameExpr)?.nameAsString != cirName) continue
+                        when {
+                            call.nameAsString == "getReturnValue" && call.arguments.isEmpty() -> {
+                                markSkipped(call, skipped)
+                                actions += call to {
+                                    call.replace(
+                                        MethodCallExpr(
+                                            StaticJavaParser.parseExpression(spawnerHelper),
+                                            "fromVanillaWeightedList",
+                                            com.github.javaparser.ast.NodeList(call.clone())
+                                        )
+                                    )
+                                }
+                            }
+                            call.nameAsString == "setReturnValue" && call.arguments.size == 1 -> {
+                                val arg = call.getArgument(0)
+                                actions += call to {
+                                    call.setArgument(
+                                        0,
+                                        MethodCallExpr(
+                                            StaticJavaParser.parseExpression(spawnerHelper),
+                                            "toVanillaWeightedList",
+                                            com.github.javaparser.ast.NodeList(arg.clone())
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 2. new StructureSpawnOverride(BoundingBoxType, WeightedRandomList<SpawnerData>)
         for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
             if (creation.arguments.size != 2) continue
@@ -530,7 +678,9 @@ internal class Neo2612WeightedRandom {
         private const val WEIGHTED_RANDOM_LIST = "net.minecraft.util.random.WeightedRandomList"
         private const val SPAWNER_DATA = "net.minecraft.world.level.biome.MobSpawnSettings.SpawnerData"
         private const val MOB_SPAWN_BUILDER = "net.minecraft.world.level.biome.MobSpawnSettings.Builder"
+        private const val NEO_MOB_SPAWN_BUILDER = "net.neoforged.neoforge.common.world.MobSpawnSettingsBuilder"
         private const val STRUCTURE_SPAWN_OVERRIDE = "net.minecraft.world.level.levelgen.structure.StructureSpawnOverride"
+        private const val STRUCTURE_SPAWN_OVERRIDE_BUILDER = "net.neoforged.neoforge.common.world.StructureSettingsBuilder.StructureSpawnOverrideBuilder"
         private const val CHUNK_GENERATOR = "net.minecraft.world.level.chunk.ChunkGenerator"
         private const val LAZY_LOADED_VALUE = "net.minecraft.util.LazyLoadedValue"
 
@@ -540,7 +690,8 @@ internal class Neo2612WeightedRandom {
             "WeightedEntry",
             "Weight",
             "SpawnerData",
-            "LazyLoadedValue"
+            "LazyLoadedValue",
+            "getSpawner"
         )
     }
 }

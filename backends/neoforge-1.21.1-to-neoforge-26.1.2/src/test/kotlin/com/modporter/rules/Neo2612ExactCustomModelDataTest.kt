@@ -84,11 +84,15 @@ class Neo2612ExactCustomModelDataTest {
         val result = migrate(mapOf("Registry" to registry, "Emitter" to emitter)).getValue("Emitter")
         assertTrue(replacement("entry.selector()") in result, result)
         assertTrue("new java.math.BigDecimal((double) data.floats().get(0)).intValueExact()" in result, result)
-        assertTrue("return data.value();" in result, result)
+        assertTrue("LegacyDataComponents.customModelDataValue(data)" in result, result)
         val inexact = registry.replace("16_777_216", "16_777_217")
-        assertEquals(emitter, migrate(mapOf("Registry" to inexact, "Emitter" to emitter)).getValue("Emitter"))
+        val inexactResult = migrate(mapOf("Registry" to inexact, "Emitter" to emitter)).getValue("Emitter")
+        assertTrue("LegacyDataComponents.customModelData(entry.selector())" in inexactResult, inexactResult)
+        assertTrue("LegacyDataComponents.customModelDataValue(data)" in inexactResult, inexactResult)
         val dynamic = registry.replace("add(103)", "add(Integer.parseInt(System.getProperty(\"key\")))")
-        assertEquals(emitter, migrate(mapOf("Registry" to dynamic, "Emitter" to emitter)).getValue("Emitter"))
+        val dynamicResult = migrate(mapOf("Registry" to dynamic, "Emitter" to emitter)).getValue("Emitter")
+        assertTrue("LegacyDataComponents.customModelData(entry.selector())" in dynamicResult, dynamicResult)
+        assertTrue("LegacyDataComponents.customModelDataValue(data)" in dynamicResult, dynamicResult)
     }
 
     @Test fun exactIntegerAndFreshLocalArrayRetainEvaluationSite() {
@@ -141,7 +145,80 @@ class Neo2612ExactCustomModelDataTest {
                 Object model() { return new CustomModelData(1); }
             }
         """.trimIndent()
-        val inputs = mapOf("Keep" to source, "Foreign" to foreign)
-        assertEquals(inputs, migrate(inputs))
+        val compat = "com.modporter.generated.example.v2612.components.LegacyDataComponents"
+        val expected = source
+            .replace("new CustomModelData(n)", "$compat.customModelData(n)")
+            .replace("model.value()", "$compat.customModelDataValue(model)")
+            .replace("new CustomModelData(variants[index])", "$compat.customModelData(variants[index])")
+        val expectedForeign = foreign
+        val migrated = migrate(mapOf("Keep" to source, "Foreign" to foreign))
+        assertEquals(expected, migrated.getValue("Keep"))
+        assertEquals(expectedForeign, migrated.getValue("Foreign"))
+    }
+
+    @Test fun staticAndLocalFinalConstantIntsRewriteExactlyAndRemainIdempotent() {
+        val constants = """
+            package example;
+            public class Constants {
+                public static final int SHARED_ICON = 42;
+                public static final int OVER_LIMIT = 16_777_217;
+                public static int MUTABLE_ICON = 42;
+            }
+        """.trimIndent()
+        val holder = """
+            package example;
+            class Holder {
+                Constants instance() { return new Constants(); }
+            }
+        """.trimIndent()
+        val source = """
+            package example;
+            import net.minecraft.world.item.component.CustomModelData;
+            class TabIcon {
+                private static final int TAB_ICON_MODEL_DATA = 190001;
+                private static final int OVER_LOCAL = 16_777_217;
+                private static int MUTABLE_LOCAL = 190001;
+                private static final int DYNAMIC = next();
+                private static final int CYCLE_A = CYCLE_B;
+                private static final int CYCLE_B = CYCLE_A;
+                static int next() { return 1; }
+                Object exactStatic() { return new CustomModelData(TAB_ICON_MODEL_DATA); }
+                Object exactNegated() { return new CustomModelData(-TAB_ICON_MODEL_DATA); }
+                Object exactShared() { return new CustomModelData(Constants.SHARED_ICON); }
+                Object exactLocal() {
+                    final int localIcon = 77;
+                    return new CustomModelData(localIcon);
+                }
+                Object rejectOverLocal() { return new CustomModelData(OVER_LOCAL); }
+                Object rejectOverShared() { return new CustomModelData(Constants.OVER_LIMIT); }
+                Object rejectMutableLocal() { return new CustomModelData(MUTABLE_LOCAL); }
+                Object rejectMutableShared() { return new CustomModelData(Constants.MUTABLE_ICON); }
+                Object rejectDynamic() { return new CustomModelData(DYNAMIC); }
+                Object rejectCycle() { return new CustomModelData(CYCLE_A); }
+                Object rejectNonFinalLocal() {
+                    int nonFinal = 77;
+                    return new CustomModelData(nonFinal);
+                }
+                Object rejectSideEffectQualifier(Holder holder) {
+                    return new CustomModelData(holder.instance().SHARED_ICON);
+                }
+            }
+        """.trimIndent()
+        val compat = "com.modporter.generated.example.v2612.components.LegacyDataComponents"
+        val expected = source
+            .replace("new CustomModelData(TAB_ICON_MODEL_DATA)", replacement("TAB_ICON_MODEL_DATA"))
+            .replace("new CustomModelData(-TAB_ICON_MODEL_DATA)", replacement("-TAB_ICON_MODEL_DATA"))
+            .replace("new CustomModelData(Constants.SHARED_ICON)", replacement("Constants.SHARED_ICON"))
+            .replace("new CustomModelData(localIcon)", replacement("localIcon"))
+            .replace("new CustomModelData(MUTABLE_LOCAL)", "$compat.customModelData(MUTABLE_LOCAL)")
+            .replace("new CustomModelData(Constants.MUTABLE_ICON)", "$compat.customModelData(Constants.MUTABLE_ICON)")
+            .replace("new CustomModelData(DYNAMIC)", "$compat.customModelData(DYNAMIC)")
+            .replace("new CustomModelData(CYCLE_A)", "$compat.customModelData(CYCLE_A)")
+            .replace("new CustomModelData(nonFinal)", "$compat.customModelData(nonFinal)")
+            .replace("new CustomModelData(holder.instance().SHARED_ICON)", "$compat.customModelData(holder.instance().SHARED_ICON)")
+        val first = migrate(mapOf("Constants" to constants, "Holder" to holder, "TabIcon" to source))
+        assertEquals(expected, first.getValue("TabIcon"))
+        val second = migrate(first)
+        assertEquals(first, second)
     }
 }

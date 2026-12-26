@@ -109,7 +109,66 @@ class Neo2612Recipes(private val requireRecipeCompat: (Path) -> Unit = {}) {
                 }
                 if (method.nameAsString == "getSerializer" && method.parameters.isEmpty()) {
                     val bound = if (isCustom) "net.minecraft.world.item.crafting.CustomRecipe" else "net.minecraft.world.item.crafting.CraftingRecipe"
-                    actions += { method.setType("net.minecraft.world.item.crafting.RecipeSerializer<? extends $bound>") }
+                    val targetSerializerType = "net.minecraft.world.item.crafting.RecipeSerializer<? extends $bound>"
+                    val narrowedReturnExprs = method.body.orElse(null)?.findAll(com.github.javaparser.ast.stmt.ReturnStmt::class.java)
+                        ?.filter { it.findAncestor(com.github.javaparser.ast.body.CallableDeclaration::class.java).orElse(null) === method &&
+                            it.findAncestor(com.github.javaparser.ast.expr.LambdaExpr::class.java).isEmpty }
+                        ?.mapNotNull { ret ->
+                            val expr = ret.expression.orElse(null) ?: return@mapNotNull null
+                            if (expr.isNullLiteralExpr) return@mapNotNull null
+                            if (expr is com.github.javaparser.ast.expr.CastExpr && expr.type.toString() == targetSerializerType) {
+                                return@mapNotNull null
+                            }
+                            val resolved = runCatching { expr.calculateResolvedType() }.getOrNull()
+                            val needsCast = if (resolved != null && resolved.isReferenceType) {
+                                val ref = resolved.asReferenceType()
+                                if (ref.qualifiedName != "net.minecraft.world.item.crafting.RecipeSerializer") {
+                                    true
+                                } else {
+                                    val arg = ref.typeParametersValues().singleOrNull()
+                                    arg == null ||
+                                        (arg.isWildcard && !arg.asWildcard().isExtends) ||
+                                        (arg.isWildcard && arg.asWildcard().isExtends && runCatching {
+                                            val b = arg.asWildcard().boundedType.asReferenceType()
+                                            b.qualifiedName != bound && b.allAncestors.none { it.qualifiedName == bound }
+                                        }.getOrDefault(true)) ||
+                                        (!arg.isWildcard && runCatching {
+                                            val b = arg.asReferenceType()
+                                            b.qualifiedName != bound && b.allAncestors.none { it.qualifiedName == bound }
+                                        }.getOrDefault(true))
+                                }
+                            } else {
+                                true
+                            }
+                            if (needsCast) expr else null
+                        }.orEmpty()
+                    actions += {
+                        method.setType(targetSerializerType)
+                        if (narrowedReturnExprs.isNotEmpty()) {
+                            if (method.getAnnotationByName("SuppressWarnings").isEmpty) {
+                                method.addSingleMemberAnnotation("SuppressWarnings", com.github.javaparser.ast.expr.StringLiteralExpr("unchecked"))
+                            }
+                            for (expr in narrowedReturnExprs) {
+                                val ret = expr.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ReturnStmt
+                                if (ret != null && ret.expression.orElse(null) === expr) {
+                                    ret.removeExpression()
+                                    ret.setExpression(
+                                        com.github.javaparser.ast.expr.CastExpr(
+                                            StaticJavaParser.parseType(targetSerializerType),
+                                            com.github.javaparser.ast.expr.EnclosedExpr(expr)
+                                        )
+                                    )
+                                } else {
+                                    expr.replace(
+                                        com.github.javaparser.ast.expr.CastExpr(
+                                            StaticJavaParser.parseType(targetSerializerType),
+                                            com.github.javaparser.ast.expr.EnclosedExpr(expr.clone())
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if (isDirectCrafting) {
@@ -288,16 +347,21 @@ class Neo2612Recipes(private val requireRecipeCompat: (Path) -> Unit = {}) {
             }
         }
 
-        // Rewrite AbstractCookingRecipe#getGroup/getExperience/getCookingTime calls and method references
+        // Rewrite AbstractCookingRecipe / Recipe getGroup, and AbstractCookingRecipe getExperience / getCookingTime
         val cookingGetterRenames = mapOf(
             "getGroup" to "group",
             "getExperience" to "experience",
             "getCookingTime" to "cookingTime"
         )
+        val recipeInterfaceFqn = "net.minecraft.world.item.crafting.Recipe"
+        fun isRecipeSubtype(resolved: com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration): Boolean =
+            resolved.qualifiedName == recipeInterfaceFqn ||
+                runCatching { resolved.allAncestors.any { it.qualifiedName == recipeInterfaceFqn } }.getOrDefault(false)
         for (mr in unit.findAll(MethodReferenceExpr::class.java)) {
             val targetName = cookingGetterRenames[mr.identifier] ?: continue
             val resolvedType = runCatching { (mr.scope as? TypeExpr)?.type?.resolve()?.asReferenceType()?.typeDeclaration?.orElse(null) }.getOrNull() ?: continue
-            if (isCookingSubtype(resolvedType)) {
+            val matches = if (mr.identifier == "getGroup") isRecipeSubtype(resolvedType) else isCookingSubtype(resolvedType)
+            if (matches) {
                 actions += { mr.setIdentifier(targetName) }
             }
         }
@@ -306,7 +370,12 @@ class Neo2612Recipes(private val requireRecipeCompat: (Path) -> Unit = {}) {
             if (call.arguments.isNotEmpty()) continue
             val resolved = runCatching { call.resolve() }.getOrNull()
             val ownerOk = if (resolved != null) {
-                resolved.declaringType().qualifiedName in setOf(abstractCooking, "net.minecraft.world.item.crafting.Recipe")
+                val decl = resolved.declaringType()
+                if (call.nameAsString == "getGroup") {
+                    decl.qualifiedName.startsWith("net.minecraft.world.item.crafting.") && isRecipeSubtype(decl)
+                } else {
+                    decl.qualifiedName in setOf(abstractCooking, recipeInterfaceFqn)
+                }
             } else {
                 // Unknown lambda parameter inside RecordCodecBuilder on a cooking subtype (e.g. `(recipe) -> recipe.getCookingTime()`)
                 val sc = call.scope.orElse(null) as? NameExpr

@@ -9,7 +9,7 @@ import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.stats.Stats;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.player.Player;@GENERAL_EAT_IMPORTS@
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.gameevent.GameEvent;
@@ -51,5 +51,5 @@ public final class LegacyEntityEats {
         stack.consume(1, entity);
         entity.gameEvent(GameEvent.EAT);
         return stack;
-    }
+    }@GENERAL_EAT@
 }

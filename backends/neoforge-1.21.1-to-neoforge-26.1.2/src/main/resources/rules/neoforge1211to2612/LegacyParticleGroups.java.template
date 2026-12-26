@@ -10,6 +10,7 @@ import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.VertexFormat;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -201,6 +202,88 @@ public final class LegacyParticleGroups {
             AbstractTexture texture = this.spec.texture().apply(textureManager);
             renderPass.bindTexture("Sampler0", texture.getTextureView(), texture.getSampler());
             renderPass.drawIndexed(0, 0, preparedBuffers.indexCount(), 1);
+        }
+    }
+
+    /** 1.21.1 ParticleRenderType.CUSTOM group: dispatches each visible particle's self-managed draw during the translucent particle pass. */
+    static final class CustomGroup extends ParticleGroup<LegacyParticle> {
+        private final ParticleRenderType type;
+        private final CustomState state;
+
+        CustomGroup(ParticleEngine engine, ParticleRenderType type) {
+            super(engine);
+            this.type = type;
+            this.state = new CustomState(type);
+        }
+
+        @Override
+        public ParticleGroupRenderState extractRenderState(Frustum frustum, Camera camera, float partialTickTime) {
+            this.state.capture(this.particles, frustum, camera, partialTickTime);
+            return this.state;
+        }
+    }
+
+    static final class CustomState implements ParticleGroupRenderState, SubmitNodeCollector.ParticleGroupRenderer {
+        private final ParticleRenderType type;
+        private final List<LegacyParticle> visible = new ArrayList<>();
+        private @Nullable Camera camera;
+        private float partialTickTime;
+
+        CustomState(ParticleRenderType type) {
+            this.type = type;
+        }
+
+        void capture(Iterable<LegacyParticle> particles, Frustum frustum, Camera camera, float partialTickTime) {
+            this.visible.clear();
+            this.camera = camera;
+            this.partialTickTime = partialTickTime;
+            for (LegacyParticle particle : particles) {
+                if (frustum.isVisible(particle.getRenderBoundingBox(partialTickTime))) {
+                    this.visible.add(particle);
+                }
+            }
+        }
+
+        @Override
+        public void submit(SubmitNodeCollector submitNodeCollector, CameraRenderState camera) {
+            if (!this.visible.isEmpty()) submitNodeCollector.submitParticleGroup(this);
+        }
+
+        @Override
+        public void clear() {
+            this.visible.clear();
+            this.camera = null;
+        }
+
+        @Override
+        public boolean isEmpty() {
+            return this.visible.isEmpty();
+        }
+
+        @Override
+        public QuadParticleRenderState.@Nullable PreparedBuffers prepare(ParticleFeatureRenderer.ParticleBufferCache cachedBuffer, boolean translucent) {
+            if (!translucent || this.visible.isEmpty() || this.camera == null) return null;
+            Camera activeCamera = this.camera;
+            float tick = this.partialTickTime;
+            List<LegacyParticle> batch = new ArrayList<>(this.visible);
+            this.visible.clear();
+            for (LegacyParticle particle : batch) {
+                try {
+                    particle.render(null, activeCamera, tick);
+                } catch (Throwable throwable) {
+                    CrashReport report = CrashReport.forThrowable(throwable, "Rendering Particle");
+                    CrashReportCategory category = report.addCategory("Particle being rendered");
+                    category.setDetail("Particle", particle::toString);
+                    category.setDetail("Particle Type", this.type::toString);
+                    throw new ReportedException(report);
+                }
+            }
+            return null;
+        }
+
+        @Override
+        public void render(QuadParticleRenderState.PreparedBuffers preparedBuffers, ParticleFeatureRenderer.ParticleBufferCache bufferCache,
+                           RenderPass renderPass, TextureManager textureManager) {
         }
     }
 }

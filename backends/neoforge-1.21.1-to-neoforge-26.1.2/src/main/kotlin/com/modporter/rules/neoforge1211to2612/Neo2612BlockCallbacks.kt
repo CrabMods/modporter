@@ -70,9 +70,14 @@ internal class Neo2612BlockCallbacks(
         for (unit in units) {
             for (method in unit.findAll(MethodDeclaration::class.java)) {
                 val owner = methodOwner(method) ?: continue
+                val declForCheck = method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                val orientationType = "net.minecraft.world.level.redstone.Orientation"
                 if (method.nameAsString == "neighborChanged" && method.parameters.size == 6 &&
                     parameterTypes(method) == listOf(BLOCK_STATE, LEVEL, BLOCK_POS, BLOCK, BLOCK_POS, "boolean") &&
-                    method.type is VoidType && isA(owner, BLOCK_BEHAVIOUR) && hasOverride(method)) {
+                    method.type is VoidType && isA(owner, BLOCK_BEHAVIOUR) && !method.isPrivate && !method.isStatic &&
+                    (hasOverride(method) || declForCheck?.getMethodsByName("neighborChanged")?.none {
+                        it !== method && parameterTypes(it) == listOf(BLOCK_STATE, LEVEL, BLOCK_POS, BLOCK, orientationType, "boolean")
+                    } == true)) {
                     candidateNeighborMethods += Triple(unit, method, owner)
                     if (!canMigrateNeighborChangedWithoutSourcePos(method)) {
                         unmigratedNeighborOwners += owner.qualifiedName
@@ -82,7 +87,11 @@ internal class Neo2612BlockCallbacks(
                 when {
                     method.nameAsString == "fallOn" &&
                         parameterTypes(method) == listOf(LEVEL, BLOCK_STATE, BLOCK_POS, ENTITY, "float") &&
-                        method.type is VoidType && isA(owner, BLOCK) && hasOverride(method) -> {
+                        method.type is VoidType && isA(owner, BLOCK) && !method.isPrivate && !method.isStatic &&
+                        (hasOverride(method) || declForCheck?.methods?.none {
+                            it !== method && it.nameAsString == "fallOn" &&
+                                parameterTypes(it) == listOf(LEVEL, BLOCK_STATE, BLOCK_POS, ENTITY, "double")
+                        } == true) -> {
                         val declaration = method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow()
                         require(declaration.methods.none { it.nameAsString == "fallOn" &&
                             parameterTypes(it) == listOf(LEVEL, BLOCK_STATE, BLOCK_POS, ENTITY, "double") }) {
@@ -175,7 +184,11 @@ internal class Neo2612BlockCallbacks(
                     }
                     method.nameAsString == "entityInside" && method.parameters.size == 4 &&
                         parameterTypes(method) == listOf(BLOCK_STATE, LEVEL, BLOCK_POS, ENTITY) &&
-                        method.type is VoidType && isA(owner, BLOCK_BEHAVIOUR) && hasOverride(method) -> {
+                        method.type is VoidType && isA(owner, BLOCK_BEHAVIOUR) && !method.isPrivate && !method.isStatic &&
+                        (hasOverride(method) || declForCheck?.methods?.none {
+                            it !== method && it.nameAsString == "entityInside" &&
+                                parameterTypes(it) == listOf(BLOCK_STATE, LEVEL, BLOCK_POS, ENTITY, INSIDE_APPLIER, "boolean")
+                        } == true) -> {
                         val declaration = method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow()
                         val superCalls = method.findAll(MethodCallExpr::class.java).filter { call ->
                             call.nameAsString == "entityInside" && call.scope.orElse(null) is SuperExpr

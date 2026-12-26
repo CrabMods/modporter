@@ -21,7 +21,8 @@ internal object Neo2612WindowRedirect {
     private val inputHeads = mapOf(
         "InputConstants" to mapOf(
             "grabOrReleaseMouse" to listOf("long", "int", "double", "double", "CallbackInfo"),
-            "isKeyDown" to listOf("long", "int", "CallbackInfoReturnable<Boolean>")),
+            "isKeyDown" to listOf("long", "int", "CallbackInfoReturnable<Boolean>"),
+            "updateRawMouseInput" to listOf("long", "boolean", "CallbackInfo")),
         "ClipboardManager" to mapOf(
             "getClipboard" to listOf("long", "GLFWErrorCallbackI", "CallbackInfoReturnable<String>"),
             "setClipboard" to listOf("long", "String", "CallbackInfo"))

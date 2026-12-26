@@ -270,10 +270,22 @@ public final class LegacyServerCompat {
         return id == null ? null : new net.minecraft.network.chat.FontDescription.Resource(id);
     }
 
-    public static void setBlockEntityCustomData(ItemStack stack, net.minecraft.nbt.CompoundTag tag) {
+    private static net.minecraft.world.item.component.@Nullable CustomData fromPreviousBlockEntityData(
+            net.minecraft.world.item.component.@Nullable TypedEntityData<net.minecraft.world.level.block.entity.BlockEntityType<?>> typed) {
+        if (typed == null) {
+            return null;
+        }
+        net.minecraft.nbt.CompoundTag prev = typed.copyTagWithoutId();
+        net.minecraft.resources.Identifier prevId = net.minecraft.core.registries.BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(typed.type());
+        if (prevId != null) {
+            prev.putString("id", prevId.toString());
+        }
+        return net.minecraft.world.item.component.CustomData.of(prev);
+    }
+
+    public static net.minecraft.world.item.component.@Nullable CustomData setBlockEntityCustomData(ItemStack stack, net.minecraft.nbt.@Nullable CompoundTag tag) {
         if (tag == null || tag.isEmpty()) {
-            stack.remove(DataComponents.BLOCK_ENTITY_DATA);
-            return;
+            return fromPreviousBlockEntityData(stack.remove(DataComponents.BLOCK_ENTITY_DATA));
         }
         net.minecraft.world.level.block.entity.BlockEntityType<?> type = null;
         String id = tag.getStringOr("id", "");
@@ -292,8 +304,13 @@ public final class LegacyServerCompat {
             }
         }
         if (type != null) {
-            stack.set(DataComponents.BLOCK_ENTITY_DATA, net.minecraft.world.item.component.TypedEntityData.of(type, tag));
+            return fromPreviousBlockEntityData(stack.set(DataComponents.BLOCK_ENTITY_DATA, net.minecraft.world.item.component.TypedEntityData.of(type, tag)));
         }
+        return fromPreviousBlockEntityData(stack.get(DataComponents.BLOCK_ENTITY_DATA));
+    }
+
+    public static net.minecraft.world.item.component.@Nullable CustomData setBlockEntityData(ItemStack stack, net.minecraft.world.item.component.@Nullable CustomData data) {
+        return setBlockEntityCustomData(stack, data == null ? null : data.copyTag());
     }
 
     public static void setBlockEntityData(ItemStack stack, net.minecraft.world.level.block.entity.BlockEntityType<?> type, net.minecraft.nbt.CompoundTag tag) {
@@ -606,5 +623,12 @@ public final class LegacyServerCompat {
         if (blocksAttacks != null) {
             blocksAttacks.hurtBlockingItem(player.level(), useItem, player, player.getUsedItemHand(), damage);
         }
+    }
+
+    public static net.minecraft.world.level.saveddata.maps.MapId getFreeMapId(Level level) {
+        if (level instanceof ServerLevel sl) {
+            return sl.getFreeMapId();
+        }
+        return new net.minecraft.world.level.saveddata.maps.MapId(0);
     }
 }

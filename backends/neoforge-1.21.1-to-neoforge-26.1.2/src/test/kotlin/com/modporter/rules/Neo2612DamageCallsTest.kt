@@ -215,6 +215,249 @@ class Neo2612DamageCallsTest {
         assertEquals("override,direct:false,living:7.0,serverPart:true,clientPart:false", trace)
     }
 
+    @Test fun `public static LivingEntity doHurtTarget forwarder dispatches on ServerLevel and sets lastHurtMob on client`() {
+        val wrapper = """
+            package example;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.entity.LivingEntity;
+            public class LivingFacade {
+                public static boolean doHurtTarget(LivingEntity internal, Entity entity) {
+                    return internal.doHurtTarget(entity);
+                }
+            }
+        """
+        val bound = bind("living-forwarder", mapOf("example/LivingFacade.java" to wrapper))
+        val overrides = Neo2612DamageOverrides(bound.units, bound.solver)
+        val calls = Neo2612DamageCalls(bound.units, bound.solver, overrides)
+        for (unit in bound.units) calls.plan(unit).forEach { it() }
+        val printed = LexicalPreservingPrinter.print(bound.units.single())
+        assertTrue(printed.contains("internal.level() instanceof net.minecraft.server.level.ServerLevel modporterSl"), printed)
+        assertTrue(printed.contains("return internal.doHurtTarget(modporterSl, entity);"), printed)
+        assertTrue(printed.contains("internal.setLastHurtMob(entity);"), printed)
+        assertTrue(printed.contains("return false;"), printed)
+        assertFalse(printed.contains("java.lang.reflect"), printed)
+
+        val root = temp.resolve("living-forwarder-run").createDirectories()
+        val inputs = files(true).filterKeys { it != "probe/Driver.java" } + mapOf(
+            "example/LivingFacade.java" to printed,
+            "probe/Driver.java" to """
+                package probe;
+                import net.minecraft.server.level.ServerLevel;
+                import net.minecraft.world.level.Level;
+                import net.minecraft.world.entity.*;
+                public class Driver {
+                    public static String run() {
+                        Trace.entries.clear();
+                        var server = new ServerLevel();
+                        var client = new Level(true);
+                        LivingEntity mobOnServer = new Mob(server);
+                        LivingEntity livingOnClient = new LivingEntity(client);
+                        Entity targetOnServer = new LivingEntity(server);
+                        Entity targetOnClient = new LivingEntity(client);
+                        Trace.add("server:" + example.LivingFacade.doHurtTarget(mobOnServer, targetOnServer));
+                        Trace.add("client:" + example.LivingFacade.doHurtTarget(livingOnClient, targetOnClient));
+                        return String.join(",", Trace.entries);
+                    }
+                }
+            """
+        )
+        val paths = inputs.map { (p, text) -> put(root, p, text).toString() }
+        val classes = root.resolve("classes").createDirectories()
+        val errors = java.io.ByteArrayOutputStream()
+        assertEquals(0, assertNotNull(ToolProvider.getSystemJavaCompiler()).run(null, errors, errors,
+            *(listOf("-proc:none", "-d", classes.toString()) + paths).toTypedArray()), errors.toString())
+        val trace = URLClassLoader(arrayOf(classes.toUri().toURL()), null).use {
+            it.loadClass("probe.Driver").getMethod("run").invoke(null) as String
+        }
+        assertEquals("living:1.0,server:true,lastHurtMob,client:false", trace)
+    }
+
+    @Test fun `static Mob doHurtTarget wrapper still fails closed without ServerLevel proof`() {
+        val mobWrapper = """
+            package example;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.entity.Mob;
+            public class MobFacade {
+                public static boolean doHurtTarget(Mob internal, Entity entity) {
+                    return internal.doHurtTarget(entity);
+                }
+            }
+        """
+        val bound = bind("mob-forwarder-neg", mapOf("example/MobFacade.java" to mobWrapper))
+        val before = bound.units.single().toString()
+        val overrides = Neo2612DamageOverrides(bound.units, bound.solver)
+        assertFailsWith<IllegalArgumentException> { Neo2612DamageCalls(bound.units, bound.solver, overrides) }
+        assertEquals(before, bound.units.single().toString())
+    }
+
+    @Test fun `pure LivingEntity doHurtTarget statement dispatches on ServerLevel and sets lastHurtMob on client`() {
+        val caller = """
+            package example;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.entity.LivingEntity;
+            public class ProjectileHit {
+                public static void hit(boolean skip, LivingEntity leOwner, Entity hit) {
+                    if (skip)
+                        return;
+                    else
+                        leOwner.doHurtTarget(hit);
+                }
+            }
+        """
+        val bound = bind("living-stmt", mapOf("example/ProjectileHit.java" to caller))
+        val overrides = Neo2612DamageOverrides(bound.units, bound.solver)
+        val calls = Neo2612DamageCalls(bound.units, bound.solver, overrides)
+        for (unit in bound.units) calls.plan(unit).forEach { it() }
+        val printed = LexicalPreservingPrinter.print(bound.units.single())
+        assertTrue(printed.contains("leOwner.level() instanceof net.minecraft.server.level.ServerLevel modporterSl"), printed)
+        assertTrue(printed.contains("leOwner.doHurtTarget(modporterSl, hit);"), printed)
+        assertTrue(printed.contains("leOwner.setLastHurtMob(hit);"), printed)
+        assertFalse(printed.contains("java.lang.reflect"), printed)
+
+        val root = temp.resolve("living-stmt-run").createDirectories()
+        val inputs = files(true).filterKeys { it != "probe/Driver.java" } + mapOf(
+            "example/ProjectileHit.java" to printed,
+            "probe/Driver.java" to """
+                package probe;
+                import net.minecraft.server.level.ServerLevel;
+                import net.minecraft.world.level.Level;
+                import net.minecraft.world.entity.*;
+                public class Driver {
+                    public static String run() {
+                        Trace.entries.clear();
+                        var server = new ServerLevel();
+                        var client = new Level(true);
+                        LivingEntity mobOnServer = new Mob(server);
+                        LivingEntity livingOnClient = new LivingEntity(client);
+                        Entity target = new LivingEntity(server);
+                        example.ProjectileHit.hit(true, mobOnServer, target);
+                        example.ProjectileHit.hit(false, mobOnServer, target);
+                        example.ProjectileHit.hit(false, livingOnClient, target);
+                        return String.join(",", Trace.entries);
+                    }
+                }
+            """
+        )
+        val paths = inputs.map { (p, text) -> put(root, p, text).toString() }
+        val classes = root.resolve("classes").createDirectories()
+        val errors = java.io.ByteArrayOutputStream()
+        assertEquals(0, assertNotNull(ToolProvider.getSystemJavaCompiler()).run(null, errors, errors,
+            *(listOf("-proc:none", "-d", classes.toString()) + paths).toTypedArray()), errors.toString())
+        val trace = URLClassLoader(arrayOf(classes.toUri().toURL()), null).use {
+            it.loadClass("probe.Driver").getMethod("run").invoke(null) as String
+        }
+        assertEquals("living:1.0,lastHurtMob", trace)
+
+        // Negative: impure receiver and Mob statement without ServerLevel proof still fail closed.
+        for ((name, source) in listOf(
+            "impure-living-stmt" to """
+                package example;
+                import net.minecraft.world.entity.Entity;
+                import net.minecraft.world.entity.LivingEntity;
+                public class Bad {
+                    static LivingEntity owner() { return null; }
+                    public static void hit(Entity target) { owner().doHurtTarget(target); }
+                }
+            """,
+            "mob-stmt" to """
+                package example;
+                import net.minecraft.world.entity.Entity;
+                import net.minecraft.world.entity.Mob;
+                public class Bad {
+                    public static void hit(Mob mob, Entity target) { mob.doHurtTarget(target); }
+                }
+            """
+        )) {
+            val neg = bind(name, mapOf("example/Bad.java" to source))
+            val before = neg.units.single().toString()
+            val negOverrides = Neo2612DamageOverrides(neg.units, neg.solver)
+            assertFailsWith<IllegalArgumentException> { Neo2612DamageCalls(neg.units, neg.solver, negOverrides) }
+            assertEquals(before, neg.units.single().toString())
+        }
+    }
+
+    @Test fun `discarded self Mob and impure Goal or super doHurtTarget statements preserve evaluation order and ServerLevel guard`() {
+        val mobSource = """
+            package example;
+            import net.minecraft.world.entity.*;
+            public class SwipingMob extends Mob {
+                private Entity target;
+                public SwipingMob(net.minecraft.world.level.Level l, Entity t) { super(l); this.target = t; }
+                public Entity getTarget() { return target; }
+                public void tickSwipe() {
+                    Entity attackTarget = this.getTarget();
+                    if (attackTarget != null) {
+                        doHurtTarget(attackTarget);
+                    }
+                }
+            }
+        """
+        val superMobSource = """
+            package example;
+            import net.minecraft.world.entity.*;
+            public class DelayedMob extends Mob {
+                private Entity target;
+                public DelayedMob(net.minecraft.world.level.Level l, Entity t) { super(l); this.target = t; }
+                public Entity getTarget() { return target; }
+                @Override public boolean doHurtTarget(Entity e) { return false; }
+                public void tickStrike() {
+                    super.doHurtTarget(this.getTarget());
+                }
+            }
+        """
+        val goalSource = """
+            package example;
+            import net.minecraft.world.entity.*;
+            public class ImpureArgGoal extends net.minecraft.world.entity.ai.goal.Goal {
+                private final DelayedMob mob;
+                public ImpureArgGoal(DelayedMob mob) { this.mob = mob; }
+                public void tick() {
+                    mob.doHurtTarget(mob.getTarget());
+                }
+            }
+        """
+        val goalMobSource = """
+            package example;
+            import net.minecraft.world.entity.*;
+            public class PlainMob extends Mob {
+                private Entity target;
+                public PlainMob(net.minecraft.world.level.Level l, Entity t) { super(l); this.target = t; }
+                public Entity getTarget() { return target; }
+            }
+        """
+        val goalPlainSource = """
+            package example;
+            import net.minecraft.world.entity.*;
+            public class PlainGoal extends net.minecraft.world.entity.ai.goal.Goal {
+                private final PlainMob mob;
+                public PlainGoal(PlainMob mob) { this.mob = mob; }
+                public void tick() {
+                    mob.doHurtTarget(mob.getTarget());
+                }
+            }
+        """
+        val bound = bind("self-super-goal-stmt", mapOf(
+            "example/SwipingMob.java" to mobSource,
+            "example/DelayedMob.java" to superMobSource,
+            "example/ImpureArgGoal.java" to goalSource,
+            "example/PlainMob.java" to goalMobSource,
+            "example/PlainGoal.java" to goalPlainSource
+        ))
+        val overrides = Neo2612DamageOverrides(bound.units, bound.solver)
+        val calls = Neo2612DamageCalls(bound.units, bound.solver, overrides)
+        for (unit in bound.units) calls.plan(unit).forEach { it() }
+        val printed = bound.units.associate { it.storage.orElseThrow().path.fileName.toString() to LexicalPreservingPrinter.print(it) }
+        val swipe = printed.getValue("SwipingMob.java")
+        assertTrue(swipe.contains("this.level() instanceof net.minecraft.server.level.ServerLevel modporterSl"), swipe)
+        assertTrue(swipe.contains("this.doHurtTarget(modporterSl, attackTarget);"), swipe)
+        val delayed = printed.getValue("DelayedMob.java")
+        assertTrue(delayed.contains("net.minecraft.world.entity.Entity modporterTarget = this.getTarget();"), delayed)
+        assertTrue(delayed.contains("super.doHurtTarget(modporterSl, modporterTarget);"), delayed)
+        val plainGoal = printed.getValue("PlainGoal.java")
+        assertTrue(plainGoal.contains("net.minecraft.world.entity.Entity modporterTarget = mob.getTarget();"), plainGoal)
+        assertTrue(plainGoal.contains("mob.doHurtTarget((net.minecraft.server.level.ServerLevel)mob.level(), modporterTarget);"), plainGoal)
+    }
+
     private fun execute(target: Boolean, sources: Map<String, String>): String {
         val root = temp.resolve(if (target) "target-run" else "source-run").createDirectories()
         val inputs = files(target) + sources
@@ -248,8 +491,8 @@ class Neo2612DamageCallsTest {
                 $entity
             }
         """)
-        val living = if (target) "@Override public boolean hurtServer(net.minecraft.server.level.ServerLevel l,net.minecraft.world.damagesource.DamageSource s,float n){probe.Trace.add(\"living:\"+n);return true;}"
-            else "@Override public boolean hurt(net.minecraft.world.damagesource.DamageSource s,float n){if(level().isClientSide)return false;probe.Trace.add(\"living:\"+n);return true;}"
+        val living = if (target) "@Override public boolean hurtServer(net.minecraft.server.level.ServerLevel l,net.minecraft.world.damagesource.DamageSource s,float n){probe.Trace.add(\"living:\"+n);return true;} public boolean doHurtTarget(net.minecraft.server.level.ServerLevel l,Entity target){setLastHurtMob(target);return false;} public void setLastHurtMob(Entity target){probe.Trace.add(\"lastHurtMob\");}"
+            else "@Override public boolean hurt(net.minecraft.world.damagesource.DamageSource s,float n){if(level().isClientSide)return false;probe.Trace.add(\"living:\"+n);return true;} public boolean doHurtTarget(Entity target){setLastHurtMob(target);return false;} public void setLastHurtMob(Entity target){probe.Trace.add(\"lastHurtMob\");}"
         put("net/minecraft/world/entity/LivingEntity.java", "package net.minecraft.world.entity; public class LivingEntity extends Entity {public LivingEntity(net.minecraft.world.level.Level l){super(l);} $living}")
         val attack = if (target) "public boolean doHurtTarget(net.minecraft.server.level.ServerLevel l,Entity target){return target.hurtOrSimulate(new net.minecraft.world.damagesource.DamageSource(),1);}" else "public boolean doHurtTarget(Entity target){return target.hurt(new net.minecraft.world.damagesource.DamageSource(),1);}"
         put("net/minecraft/world/entity/Mob.java", "package net.minecraft.world.entity; public class Mob extends LivingEntity {public Mob(net.minecraft.world.level.Level l){super(l);} $attack}")

@@ -40,9 +40,12 @@ internal class Neo2612JukeboxDatagen(private val project: Path, units: List<Comp
 
     init {
         // Only static project resources contribute to this bootstrap. Song keys supplied
-        // by runtime packs still use the native Item.Properties API.
+        // by runtime packs still use the native Item.Properties API, and projects whose
+        // own DatapackBuiltinEntriesProvider/RegistrySetBuilder already registers
+        // Registries.JUKEBOX_SONG into src/generated/resources own that bootstrap natively.
         val files = songFiles()
-        val referenced = if (files.isEmpty()) emptySet() else sourceSongKeys(units)
+        val nativeDatagenOwned = files.isNotEmpty() && files.all { it.root.generated } && hasSourceJukeboxBootstrap(units)
+        val referenced = if (files.isEmpty() || nativeDatagenOwned) emptySet() else sourceSongKeys(units)
         if (referenced.isEmpty()) {
             songs = emptyList()
             used = false
@@ -85,6 +88,14 @@ internal class Neo2612JukeboxDatagen(private val project: Path, units: List<Comp
             ReportNote("Jukebox-song datagen lookup",
                 "Canonical static jukebox-song JSON supplies real sound-event holders and exact source song data to the shared datagen registry lookup.")
         ))
+    }
+
+    private fun hasSourceJukeboxBootstrap(units: List<CompilationUnit>): Boolean = units.any { unit ->
+        unit.findAll(MethodCallExpr::class.java).any { call ->
+            call.nameAsString == "add" && call.arguments.size == 2 &&
+                methodOwner(call) == "net.minecraft.core.RegistrySetBuilder" &&
+                qualifiedField(call.getArgument(0)) == "$REGISTRIES.JUKEBOX_SONG"
+        }
     }
 
     private fun sourceSongKeys(units: List<CompilationUnit>): Set<String> {

@@ -249,9 +249,22 @@ internal class Neo2612LegacyCraftingRecipes(private val project: Path? = null) {
         }
         return {
             for ((getter, value) in bindings) {
-                val target = "${getter.typeAsString.substringBefore('<')}<? extends $CRAFTING.Recipe<T>>"
-                getter.addAnnotation(StaticJavaParser.parseAnnotation("@SuppressWarnings(\"unchecked\")"))
-                value.setExpression(CastExpr(StaticJavaParser.parseType(target), value.expression.orElseThrow().clone()))
+                val rawOwner = getter.typeAsString.substringBefore('<')
+                val target = "$rawOwner<? extends $CRAFTING.Recipe<T>>"
+                if (getter.typeAsString.replace(" ", "") != target.replace(" ", "")) {
+                    getter.setType(target)
+                }
+                if (getter.annotations.none { it.nameAsString in setOf("SuppressWarnings", "java.lang.SuppressWarnings") }) {
+                    getter.addAnnotation(StaticJavaParser.parseAnnotation("@SuppressWarnings(\"unchecked\")"))
+                }
+                val current = value.expression.orElseThrow()
+                if (current !is CastExpr || current.type.toString().replace(" ", "") != target.replace(" ", "")) {
+                    val widened = CastExpr(
+                        StaticJavaParser.parseType("$rawOwner<?>"),
+                        com.github.javaparser.ast.expr.EnclosedExpr(current.clone())
+                    )
+                    value.setExpression(CastExpr(StaticJavaParser.parseType(target), widened))
+                }
             }
         }
     }

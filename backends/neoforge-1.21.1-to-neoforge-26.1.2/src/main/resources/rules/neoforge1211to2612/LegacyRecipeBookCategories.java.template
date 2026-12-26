@@ -44,4 +44,34 @@ public final class LegacyRecipeBookCategories {
     public String toString() {
         return this.name;
     }
+
+    public static final class Proxy {
+        private final java.util.List<Object> parameters;
+        private volatile LegacyRecipeBookCategories value;
+
+        public Proxy(Class<LegacyRecipeBookCategories> target, Object... parameters) {
+            this.parameters = java.util.Arrays.asList(parameters);
+        }
+
+        public Proxy(Class<LegacyRecipeBookCategories> target, java.util.List<Object> parameters) {
+            this.parameters = parameters;
+        }
+
+        public Object getParameter(int index) {
+            return this.parameters.get(index);
+        }
+
+        public LegacyRecipeBookCategories getValue() {
+            LegacyRecipeBookCategories current = this.value;
+            if (current == null) {
+                current = new LegacyRecipeBookCategories("MODPORTER_PROXY_" + System.identityHashCode(this));
+                this.value = current;
+            }
+            return current;
+        }
+
+        public void setValue(LegacyRecipeBookCategories value) {
+            this.value = value;
+        }
+    }
 }

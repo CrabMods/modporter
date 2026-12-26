@@ -43,6 +43,15 @@ class Neo2612ItemStorageContracts {
         return true
     }
 
+    private fun forwardingGetSlots(method: MethodDeclaration): Boolean {
+        if (method.nameAsString != "getSlots" || method.isStatic || method.parameters.isNotEmpty() ||
+            !method.type.isPrimitiveType || method.type.asString() != "int") return false
+        val ret = (method.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt)?.expression?.orElse(null)
+            as? MethodCallExpr ?: return false
+        return ret.scope.orElse(null) is SuperExpr && ret.nameAsString == "getSlots" && ret.arguments.isEmpty() &&
+            runCatching { ret.resolve().declaringType().qualifiedName }.getOrNull() == storage
+    }
+
     private fun backingList(access: Expression): Boolean = runCatching {
         val field = if (access is NameExpr) access.resolve() else (access as FieldAccessExpr).resolve()
         field.isField && field.asField().declaringType().qualifiedName == storage
@@ -215,7 +224,7 @@ class Neo2612ItemStorageContracts {
             for (member in members) {
                 val method = member as? MethodDeclaration
                     ?: throw IllegalArgumentException("Item storage state needs an explicit transaction journal: $member")
-                if (stackLimit(method)) continue
+                if (stackLimit(method) || forwardingGetSlots(method)) continue
                 require(method.nameAsString in setOf("onContentsChanged", "getSlotLimit") && method.parameters.size == 1 &&
                     method.getParameter(0).type.resolve().describe() == "int" && !method.isStatic && method.body.isPresent) {
                     "Item storage override needs explicit journal transport: $method"

@@ -140,4 +140,103 @@ class Neo2612SmithingTemplatesTest {
             assertEquals(before, snapshot(source))
         }
     }
+
+    @Test fun `smithing template subclasses transport via DeferredRegister or construct-then-register and loose subclasses refuse`() {
+        // Case 1: DeferredRegister-registered SmithingTemplateItem subclass
+        val (deferredSrc, deferredApi) = fixture("template-sub-deferred")
+        val subFile = put(deferredSrc, "src/main/java/example/CustomTemplate.java", """
+            package example;
+            import java.util.List;
+            import net.minecraft.network.chat.Component;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.world.item.SmithingTemplateItem;
+            public class CustomTemplate extends SmithingTemplateItem {
+                public CustomTemplate(Component a, Component b, Component c, Component d, Component e, List<ResourceLocation> f, List<ResourceLocation> g) {
+                    super(a, b, c, d, e, f, g);
+                }
+            }
+        """)
+        put(deferredSrc, "src/main/java/example/ModItems.java", registry("""
+            public static final DeferredHolder<Item, Item> CUSTOM = ITEMS.register("custom", () -> new CustomTemplate(
+                Component.translatable("a"), Component.translatable("b"), Component.translatable("c"),
+                Component.translatable("d"), Component.translatable("e"), List.of(), List.of()));
+        """))
+        val deferredRes = apply(deferredSrc, deferredApi)
+        assertTrue(deferredRes.errors.isEmpty(), deferredRes.errors.joinToString())
+        val subOut = subFile.readText().replace(Regex("\\s+"), " ")
+        assertTrue(subOut.contains("extends $items.LegacySmithingTemplateItem"), subOut)
+        assertTrue(subOut.contains("CustomTemplate(net.minecraft.resources.Identifier modporterConstructionId,"), subOut)
+        assertTrue(subOut.contains("ResourceKey.create(net.minecraft.core.registries.Registries.ITEM, modporterConstructionId)"), subOut)
+
+        // Case 2: Construct-then-register SmithingTemplateItem subclass + Item subclass (Zeta/library style)
+        val (selfSrc, selfApi) = fixture("template-sub-selfreg")
+        put(selfSrc, "src/main/java/example/CustomRegistry.java", """
+            package example;
+            import net.minecraft.core.Registry;
+            import net.minecraft.core.registries.Registries;
+            import net.minecraft.resources.ResourceKey;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.world.item.Item;
+            public class CustomRegistry {
+                public ResourceLocation newId(String name) { return ResourceLocation.fromNamespaceAndPath("example", name); }
+                public <T> void register(T obj, ResourceLocation id, ResourceKey<Registry<T>> reg) {}
+                public void registerItem(Item item, String name) { register(item, newId(name), Registries.ITEM); }
+            }
+        """)
+        val selfTemplate = put(selfSrc, "src/main/java/example/SelfTemplate.java", """
+            package example;
+            import java.util.List;
+            import net.minecraft.network.chat.Component;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.world.item.SmithingTemplateItem;
+            public class SelfTemplate extends SmithingTemplateItem {
+                protected static final ResourceLocation ICON = ResourceLocation.withDefaultNamespace("item/empty_slot_sword");
+                public SelfTemplate(String regname, CustomRegistry reg, Component a, Component b, Component c, Component d, Component e, List<ResourceLocation> f, List<ResourceLocation> g) {
+                    super(a, b, c, d, e, f, g);
+                    if (reg == null) return;
+                    reg.registerItem(this, regname);
+                }
+            }
+        """)
+        val selfItem = put(selfSrc, "src/main/java/example/SelfItem.java", """
+            package example;
+            import net.minecraft.world.item.Item;
+            public class SelfItem extends Item {
+                public SelfItem(String regname, CustomRegistry reg, Properties props) {
+                    super(props);
+                    if (reg == null) return;
+                    reg.registerItem(this, regname);
+                }
+            }
+        """)
+        val selfRes = apply(selfSrc, selfApi)
+        assertTrue(selfRes.errors.isEmpty(), selfRes.errors.joinToString())
+        val selfTemplateOut = selfTemplate.readText().replace(Regex("\\s+"), " ")
+        assertTrue(selfTemplateOut.contains("extends $items.LegacySmithingTemplateItem"), selfTemplateOut)
+        assertTrue(selfTemplateOut.contains("\"container/slot/sword\""), selfTemplateOut)
+        assertTrue(selfTemplateOut.contains("reg != null ? new net.minecraft.world.item.Item.Properties().requiredFeatures().setId(net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.ITEM, reg.newId(regname)))"), selfTemplateOut)
+        val selfItemOut = selfItem.readText().replace(Regex("\\s+"), " ")
+        assertTrue(selfItemOut.contains("super((reg != null ? props.setId(net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.ITEM, reg.newId(regname))) : props));"), selfItemOut)
+        val helperText = selfSrc.resolve("src/main/java/com/modporter/generated/example/v2612/items/LegacySmithingTemplateItem.java").readText()
+        assertTrue(helperText.contains("normalizeIcons(baseSlotEmptyIcons)"), helperText)
+
+        // Case 3: Unproven loose SmithingTemplateItem subclass refuses atomically
+        val (looseSrc, looseApi) = fixture("template-sub-loose")
+        put(looseSrc, "src/main/java/example/LooseTemplate.java", """
+            package example;
+            import java.util.List;
+            import net.minecraft.network.chat.Component;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.world.item.SmithingTemplateItem;
+            public class LooseTemplate extends SmithingTemplateItem {
+                public LooseTemplate(Component a, Component b, Component c, Component d, Component e, List<ResourceLocation> f, List<ResourceLocation> g) {
+                    super(a, b, c, d, e, f, g);
+                }
+            }
+        """)
+        val beforeLoose = snapshot(looseSrc)
+        val looseRes = apply(looseSrc, looseApi)
+        assertTrue(looseRes.errors.any { "Source subclass of the 1.21.1 SmithingTemplateItem needs explicit constructor transport" in it }, looseRes.errors.joinToString())
+        assertEquals(beforeLoose, snapshot(looseSrc))
+    }
 }

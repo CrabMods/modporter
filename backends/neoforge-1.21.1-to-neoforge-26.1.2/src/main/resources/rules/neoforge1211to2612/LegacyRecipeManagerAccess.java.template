@@ -1,0 +1,299 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.common.collect.Multimap;
+import java.util.AbstractMap;
+import java.util.AbstractSet;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.item.crafting.Recipe;
+import net.minecraft.world.item.crafting.RecipeHolder;
+import net.minecraft.world.item.crafting.RecipeManager;
+import net.minecraft.world.item.crafting.RecipeMap;
+import net.minecraft.world.item.crafting.RecipeType;
+
+/**
+ * Legacy 1.21.1 {@code RecipeManager.byType} / {@code byName} bridge over 26.1.2's {@link RecipeMap} without reflection.
+ */
+public final class LegacyRecipeManagerAccess {
+    private LegacyRecipeManagerAccess() {}
+
+    public interface RecipeManagerBridge {
+        RecipeMap modporter$getRecipes();
+
+        void modporter$setRecipes(RecipeMap recipes);
+    }
+
+    public interface RecipeMapBridge {
+        Multimap<RecipeType<?>, RecipeHolder<?>> modporter$getByType();
+
+        void modporter$setByType(Multimap<RecipeType<?>, RecipeHolder<?>> byType);
+
+        Map<ResourceKey<Recipe<?>>, RecipeHolder<?>> modporter$getByKey();
+
+        void modporter$setByKey(Map<ResourceKey<Recipe<?>>, RecipeHolder<?>> byKey);
+    }
+
+    private static RecipeMap ensureMutableMap(RecipeManager manager) {
+        RecipeManagerBridge bridge = (RecipeManagerBridge) (Object) manager;
+        RecipeMap current = bridge.modporter$getRecipes();
+        if (current == null || current == RecipeMap.EMPTY) {
+            current = RecipeMap.create(List.of());
+            bridge.modporter$setRecipes(current);
+        }
+        return current;
+    }
+
+    public static Multimap<RecipeType<?>, RecipeHolder<?>> getByType(RecipeManager manager) {
+        RecipeMap map = ((RecipeManagerBridge) (Object) manager).modporter$getRecipes();
+        return ((RecipeMapBridge) (Object) map).modporter$getByType();
+    }
+
+    public static void setByType(RecipeManager manager, Multimap<RecipeType<?>, RecipeHolder<?>> byType) {
+        RecipeMap map = ensureMutableMap(manager);
+        ((RecipeMapBridge) (Object) map).modporter$setByType(Objects.requireNonNull(byType));
+    }
+
+    public static Map<Identifier, RecipeHolder<?>> getByName(RecipeManager manager) {
+        RecipeMap map = ((RecipeManagerBridge) (Object) manager).modporter$getRecipes();
+        Map<ResourceKey<Recipe<?>>, RecipeHolder<?>> byKey = ((RecipeMapBridge) (Object) map).modporter$getByKey();
+        if (byKey instanceof ByKeyView view) {
+            return view.delegate;
+        }
+        return new ByNameView(byKey);
+    }
+
+    public static void setByName(RecipeManager manager, Map<Identifier, RecipeHolder<?>> byName) {
+        Objects.requireNonNull(byName);
+        Map<Identifier, RecipeHolder<?>> backing = (byName instanceof ByNameView) ? new HashMap<>(byName) : byName;
+        RecipeMap map = ensureMutableMap(manager);
+        ((RecipeMapBridge) (Object) map).modporter$setByKey(new ByKeyView(backing));
+    }
+
+    private static final class ByNameView extends AbstractMap<Identifier, RecipeHolder<?>> {
+        private final Map<ResourceKey<Recipe<?>>, RecipeHolder<?>> delegate;
+
+        private ByNameView(Map<ResourceKey<Recipe<?>>, RecipeHolder<?>> delegate) {
+            this.delegate = Objects.requireNonNull(delegate);
+        }
+
+        @Override
+        public RecipeHolder<?> get(Object key) {
+            if (!(key instanceof Identifier id)) {
+                return null;
+            }
+            return delegate.get(ResourceKey.create(Registries.RECIPE, id));
+        }
+
+        @Override
+        public boolean containsKey(Object key) {
+            if (!(key instanceof Identifier id)) {
+                return false;
+            }
+            return delegate.containsKey(ResourceKey.create(Registries.RECIPE, id));
+        }
+
+        @Override
+        public RecipeHolder<?> put(Identifier key, RecipeHolder<?> value) {
+            return delegate.put(ResourceKey.create(Registries.RECIPE, key), value);
+        }
+
+        @Override
+        public RecipeHolder<?> remove(Object key) {
+            if (!(key instanceof Identifier id)) {
+                return null;
+            }
+            return delegate.remove(ResourceKey.create(Registries.RECIPE, id));
+        }
+
+        @Override
+        public int size() {
+            return delegate.size();
+        }
+
+        @Override
+        public boolean isEmpty() {
+            return delegate.isEmpty();
+        }
+
+        @Override
+        public boolean containsValue(Object value) {
+            return delegate.containsValue(value);
+        }
+
+        @Override
+        public void clear() {
+            delegate.clear();
+        }
+
+        @Override
+        public Collection<RecipeHolder<?>> values() {
+            return delegate.values();
+        }
+
+        @Override
+        public Set<Entry<Identifier, RecipeHolder<?>>> entrySet() {
+            return new AbstractSet<>() {
+                @Override
+                public Iterator<Entry<Identifier, RecipeHolder<?>>> iterator() {
+                    Iterator<Entry<ResourceKey<Recipe<?>>, RecipeHolder<?>>> it = delegate.entrySet().iterator();
+                    return new Iterator<>() {
+                        @Override
+                        public boolean hasNext() {
+                            return it.hasNext();
+                        }
+
+                        @Override
+                        public Entry<Identifier, RecipeHolder<?>> next() {
+                            Entry<ResourceKey<Recipe<?>>, RecipeHolder<?>> entry = it.next();
+                            return new Entry<>() {
+                                @Override
+                                public Identifier getKey() {
+                                    return entry.getKey().identifier();
+                                }
+
+                                @Override
+                                public RecipeHolder<?> getValue() {
+                                    return entry.getValue();
+                                }
+
+                                @Override
+                                public RecipeHolder<?> setValue(RecipeHolder<?> value) {
+                                    return entry.setValue(value);
+                                }
+                            };
+                        }
+
+                        @Override
+                        public void remove() {
+                            it.remove();
+                        }
+                    };
+                }
+
+                @Override
+                public int size() {
+                    return delegate.size();
+                }
+            };
+        }
+    }
+
+    private static final class ByKeyView extends AbstractMap<ResourceKey<Recipe<?>>, RecipeHolder<?>> {
+        private final Map<Identifier, RecipeHolder<?>> delegate;
+
+        private ByKeyView(Map<Identifier, RecipeHolder<?>> delegate) {
+            this.delegate = Objects.requireNonNull(delegate);
+        }
+
+        @Override
+        public RecipeHolder<?> get(Object key) {
+            if (!(key instanceof ResourceKey<?> rk) || !rk.isFor(Registries.RECIPE)) {
+                return null;
+            }
+            return delegate.get(rk.identifier());
+        }
+
+        @Override
+        public boolean containsKey(Object key) {
+            if (!(key instanceof ResourceKey<?> rk) || !rk.isFor(Registries.RECIPE)) {
+                return false;
+            }
+            return delegate.containsKey(rk.identifier());
+        }
+
+        @Override
+        public RecipeHolder<?> put(ResourceKey<Recipe<?>> key, RecipeHolder<?> value) {
+            return delegate.put(key.identifier(), value);
+        }
+
+        @Override
+        public RecipeHolder<?> remove(Object key) {
+            if (!(key instanceof ResourceKey<?> rk) || !rk.isFor(Registries.RECIPE)) {
+                return null;
+            }
+            return delegate.remove(rk.identifier());
+        }
+
+        @Override
+        public int size() {
+            return delegate.size();
+        }
+
+        @Override
+        public boolean isEmpty() {
+            return delegate.isEmpty();
+        }
+
+        @Override
+        public boolean containsValue(Object value) {
+            return delegate.containsValue(value);
+        }
+
+        @Override
+        public void clear() {
+            delegate.clear();
+        }
+
+        @Override
+        public Collection<RecipeHolder<?>> values() {
+            return delegate.values();
+        }
+
+        @Override
+        public Set<Entry<ResourceKey<Recipe<?>>, RecipeHolder<?>>> entrySet() {
+            return new AbstractSet<>() {
+                @Override
+                public Iterator<Entry<ResourceKey<Recipe<?>>, RecipeHolder<?>>> iterator() {
+                    Iterator<Entry<Identifier, RecipeHolder<?>>> it = delegate.entrySet().iterator();
+                    return new Iterator<>() {
+                        @Override
+                        public boolean hasNext() {
+                            return it.hasNext();
+                        }
+
+                        @Override
+                        public Entry<ResourceKey<Recipe<?>>, RecipeHolder<?>> next() {
+                            Entry<Identifier, RecipeHolder<?>> entry = it.next();
+                            ResourceKey<Recipe<?>> rk = ResourceKey.create(Registries.RECIPE, entry.getKey());
+                            return new Entry<>() {
+                                @Override
+                                public ResourceKey<Recipe<?>> getKey() {
+                                    return rk;
+                                }
+
+                                @Override
+                                public RecipeHolder<?> getValue() {
+                                    return entry.getValue();
+                                }
+
+                                @Override
+                                public RecipeHolder<?> setValue(RecipeHolder<?> value) {
+                                    return entry.setValue(value);
+                                }
+                            };
+                        }
+
+                        @Override
+                        public void remove() {
+                            it.remove();
+                        }
+                    };
+                }
+
+                @Override
+                public int size() {
+                    return delegate.size();
+                }
+            };
+        }
+    }
+}

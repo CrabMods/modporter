@@ -63,6 +63,15 @@ public final class LegacyRenderFog {
     private static final boolean ALL_PASSES = @ALL_PASSES@;
     /** This frame's FOG_SKY setupFog calls in 1.21.1 order: [0] LevelRenderer#renderLevel's own (953), [n] renderSky's n-th run (956). */
     private static SkyFog[] skyCalls = new SkyFog[0];
+    /*@INSTANCE_REG{*/
+    /** Bus-registered instances owning the ported RenderFog listener, in registration order. */
+    private static final java.util.List<@INSTANCE_TYPE@> INSTANCES = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    public static <T extends @INSTANCE_TYPE@> T registerListener(T listener) {
+        INSTANCES.add(listener);
+        return listener;
+    }
+    /*}@*/
 
     private final FogMode mode;
     private final FogType type;
@@ -263,7 +272,7 @@ public final class LegacyRenderFog {
 
     private static LegacyRenderFog post(FogMode mode, FogType type, Camera camera, double partialTick, float distance, boolean foggy) {
         LegacyRenderFog event = setupFog(mode, type, camera, (float) partialTick, distance, foggy);
-        @LISTENER@(event);
+        @LISTENER_DISPATCH@
         return event;
     }
 

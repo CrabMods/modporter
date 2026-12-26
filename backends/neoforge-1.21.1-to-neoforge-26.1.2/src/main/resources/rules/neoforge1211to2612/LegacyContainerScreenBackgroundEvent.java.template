@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.neoforged.neoforge.client.event.ContainerScreenEvent;
+
+/**
+ * 1.21.1 {@code ContainerScreenEvent.Render.Background} fired right after container background extraction
+ * and before foreground labels/slots are translated and extracted in 26.1.2.
+ */
+public class LegacyContainerScreenBackgroundEvent extends ContainerScreenEvent.Render {
+    public LegacyContainerScreenBackgroundEvent(
+        AbstractContainerScreen<?> screen,
+        GuiGraphicsExtractor guiGraphics,
+        int mouseX,
+        int mouseY
+    ) {
+        super(screen, guiGraphics, mouseX, mouseY);
+    }
+}

@@ -21,6 +21,22 @@ internal object Neo2612ServerPlayerShoulders {
     }.toSet()
     private val names = descriptors.map { it.substringBefore('(') }.toSet()
 
+    fun ownsCall(call: MethodCallExpr, types: TypeSolver): Boolean {
+        if (call.nameAsString !in names) return false
+        val receiver = call.scope.orElse(null) as? NameExpr ?: return false
+        val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+        if (method.nameAsString !in setOf("useWithoutItem", "useItemOn") || !method.getAnnotationByName("Override").isPresent) return false
+        val player = method.parameters.singleOrNull { it.nameAsString == receiver.nameAsString } ?: return false
+        if (runCatching { player.type.resolve().describe() }.getOrNull() != PLAYER) return false
+        method.parameters.singleOrNull { runCatching { it.type.resolve().describe() }.getOrNull() == LEVEL } ?: return false
+        val bound = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: return false
+        if (bound.declaringType().qualifiedName != PLAYER) return false
+        val read = call.nameAsString.startsWith("get")
+        if (read && (bound.numberOfParams != 0 || bound.returnType.describe() != TAG)) return false
+        if (!read && (bound.numberOfParams != 1 || bound.getParam(0).type.describe() != TAG || !bound.returnType.isVoid)) return false
+        return true
+    }
+
     fun plan(unit: CompilationUnit, types: TypeSolver): List<() -> Unit> {
         val edits = mutableListOf<() -> Unit>()
         for (call in unit.findAll(MethodCallExpr::class.java)) {

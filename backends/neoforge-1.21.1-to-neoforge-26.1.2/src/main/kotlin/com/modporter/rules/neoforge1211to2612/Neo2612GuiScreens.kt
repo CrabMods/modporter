@@ -37,7 +37,8 @@ import java.nio.file.Path
  *   accessor mixin (LegacyWidgetTooltips#tooltip). A project override or method reference of the 1.21.1 getter fails closed.
  */
 internal class Neo2612GuiScreens(private val project: Path, private val types: TypeSolver, private val mixins: Neo2612GeneratedMixins,
-                                 private val fileOf: (CompilationUnit) -> String) {
+                                 private val fileOf: (CompilationUnit) -> String,
+                                 private val ownsBufferSource: (MethodCallExpr) -> Boolean = { false }) {
     companion object {
         const val OPTIONS_SCREEN = "net.minecraft.client.gui.screens.options.OptionsScreen"
         const val CHAT_SCREEN = "net.minecraft.client.gui.screens.ChatScreen"
@@ -48,7 +49,7 @@ internal class Neo2612GuiScreens(private val project: Path, private val types: T
         /** minecraft-patched-26.1.2.126-sources.jar net/minecraft/client/gui/components/AbstractWidget.java */
         private const val ABSTRACT_WIDGET_SHA256 = "507a025028cd8934c155d0a290d50f6163acd841dfb4f1095e81e06d740d2bca"
         /** Source APIs this family migrates, for the per-file symbol gate. */
-        val names = listOf(OPTIONS_SCREEN, CHAT_SCREEN, SCREEN, ABSTRACT_WIDGET)
+        val names = listOf(OPTIONS_SCREEN, CHAT_SCREEN, SCREEN, ABSTRACT_WIDGET, "net.minecraft.client.gui.GuiGraphics")
     }
 
     private var optionsUsed = false
@@ -158,6 +159,16 @@ internal class Neo2612GuiScreens(private val project: Path, private val types: T
                     dropped[minecraft] = true
                     actions += { check(minecraft.remove()) { "Cannot drop the Minecraft argument of $call" } }
                 }
+                call.nameAsString == "bufferSource" && call.arguments.isEmpty() && call.scope.isPresent && !ownsBufferSource(call) -> {
+                    val scopeType = runCatching { Neo2612Resolution.receiverType(call, types).asReferenceType().qualifiedName }.getOrNull()
+                    if (scopeType == "net.minecraft.client.gui.GuiGraphics") {
+                        actions += {
+                            check(call.replace(StaticJavaParser.parseExpression("net.minecraft.client.Minecraft.getInstance().renderBuffers().bufferSource()"))) {
+                                "Cannot replace $call"
+                            }
+                        }
+                    }
+                }
                 call.nameAsString == "getTooltip" && call.arguments.isEmpty() -> {
                     val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
                     if (resolved.declaringType().qualifiedName != ABSTRACT_WIDGET) continue
@@ -186,6 +197,11 @@ internal class Neo2612GuiScreens(private val project: Path, private val types: T
             // stop overriding (26.1.2 has no such member to override), so it fails closed instead.
             val texts = method.parameters.map { it.type.asString().substringAfterLast('.') }
             when {
+                method.nameAsString == "renderMenuBackground" && texts == listOf("GuiGraphics") &&
+                    method.type.isVoidType && method.isProtected && method.body.orElse(null)?.statements?.isEmpty() == true &&
+                    SCREEN in ownerLineage(method).orEmpty() -> {
+                    actions += { method.setName("extractMenuBackground") }
+                }
                 method.nameAsString == "renderBlurredBackground" && texts == listOf("float") &&
                     method.type.isVoidType && method.isProtected && method.body.orElse(null)?.statements?.isEmpty() == true &&
                     SCREEN in ownerLineage(method).orEmpty() -> {

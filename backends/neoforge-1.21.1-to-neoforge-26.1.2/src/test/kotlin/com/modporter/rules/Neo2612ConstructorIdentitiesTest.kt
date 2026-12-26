@@ -510,4 +510,82 @@ class Neo2612ConstructorIdentitiesTest {
         val out = source.resolve("src/main/java/example/Registrations.java").readText()
         assertTrue(out.contains("setId("), out)
     }
+
+    @Test fun `simpleCodec zero-arg block lambda synthesizes private properties constructor and refuses stateful ctor`() {
+        prepare("static Block PEEL = BLOCKS.register(\"peel\", () -> new Peel());")
+        input("Peel", """
+            package example;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.state.BlockBehaviour;
+            class Peel extends Block {
+                static final java.util.function.Function<BlockBehaviour.Properties, Peel> CODEC = simpleCodec(p -> new Peel());
+                Peel() { super(BlockBehaviour.Properties.of().strength(0.2F)); }
+            }
+        """)
+        val accepted = run()
+        assertTrue(accepted.errors.isEmpty(), accepted.errors.joinToString())
+        val peelOut = source.resolve("src/main/java/example/Peel.java").readText()
+        assertTrue(peelOut.contains("simpleCodec(p -> new Peel(p))"), peelOut)
+        assertTrue(peelOut.contains("private Peel(net.minecraft.world.level.block.state.BlockBehaviour.Properties modporterCodecProperties)"), peelOut)
+        assertTrue(accepted.notes.any { it.section == "26.1.2 registry constructor identities" && "private (Properties) constructor" in it.text },
+            accepted.notes.joinToString())
+
+        source.resolve("src/main/java/example/Peel.java").deleteIfExists()
+        prepare("static Block ANCHOR = BLOCKS.register(\"anchor\", () -> new Anchored());")
+        input("Anchored", """
+            package example;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.state.BlockBehaviour;
+            class Anchored extends Block {
+                static final java.util.function.Function<BlockBehaviour.Properties, Anchored> CODEC = simpleCodec(p -> new Anchored());
+                protected void registerDefaultState(Object s) {}
+                Anchored() {
+                    super(BlockBehaviour.Properties.of().strength(1.0F));
+                    this.registerDefaultState(null);
+                }
+            }
+        """)
+        val anchoredRes = run()
+        assertTrue(anchoredRes.errors.isEmpty(), anchoredRes.errors.joinToString())
+        val anchoredOut = source.resolve("src/main/java/example/Anchored.java").readText()
+        assertTrue(anchoredOut.contains("simpleCodec(p -> new Anchored(p))"), anchoredOut)
+        assertTrue(anchoredOut.contains("private Anchored(net.minecraft.world.level.block.state.BlockBehaviour.Properties modporterCodecProperties)"), anchoredOut)
+        assertTrue(anchoredOut.substringAfter("modporterCodecProperties").contains("this.registerDefaultState(null);"), anchoredOut)
+
+        source.resolve("src/main/java/example/Anchored.java").deleteIfExists()
+        prepare("static Block SAIL = BLOCKS.register(\"sail\", () -> new Sail(false));")
+        input("Sail", """
+            package example;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.state.BlockBehaviour;
+            class Sail extends Block {
+                static final java.util.function.Function<BlockBehaviour.Properties, Sail> CODEC = simpleCodec(p -> new Sail(false));
+                protected void registerDefaultState(Object s) {}
+                Sail(boolean spectre) {
+                    super(BlockBehaviour.Properties.of().strength(0.4F));
+                    this.registerDefaultState(null);
+                }
+            }
+        """)
+        val sailRes = run()
+        assertTrue(sailRes.errors.isEmpty(), sailRes.errors.joinToString())
+        val sailOut = source.resolve("src/main/java/example/Sail.java").readText()
+        assertTrue(sailOut.contains("simpleCodec(p -> new Sail(p))"), sailOut)
+        assertTrue(sailOut.contains("private Sail(net.minecraft.world.level.block.state.BlockBehaviour.Properties modporterCodecProperties)"), sailOut)
+
+        source.resolve("src/main/java/example/Sail.java").deleteIfExists()
+        prepare("static Block STATEFUL = BLOCKS.register(\"stateful\", () -> new Stateful());")
+        input("Stateful", """
+            package example;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.state.BlockBehaviour;
+            class Stateful extends Block {
+                int flag;
+                static final java.util.function.Function<BlockBehaviour.Properties, Stateful> CODEC = simpleCodec(p -> new Stateful());
+                Stateful() { super(BlockBehaviour.Properties.of()); this.flag = 1; }
+            }
+        """)
+        val refused = run()
+        assertTrue(refused.errors.any { "escapes registration identity" in it }, refused.errors.joinToString())
+    }
 }

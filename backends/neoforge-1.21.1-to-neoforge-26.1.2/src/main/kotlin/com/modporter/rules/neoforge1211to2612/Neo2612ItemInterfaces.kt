@@ -44,8 +44,10 @@ internal class Neo2612ItemInterfaces(
 ) {
     companion object {
         const val EQUIPABLE = "net.minecraft.world.item.Equipable"
+        const val EQUIPPABLE_COMPONENT = "net.minecraft.world.item.equipment.Equippable"
         const val ITEM = "net.minecraft.world.item.Item"
         const val ARMOR_ITEM = "net.minecraft.world.item.ArmorItem"
+        const val ELYTRA_ITEM = "net.minecraft.world.item.ElytraItem"
         const val ITEM_PROPERTIES = "net.minecraft.world.item.Item.Properties"
         const val ITEM_STACK = "net.minecraft.world.item.ItemStack"
         const val ITEM_INSTANCE = "net.minecraft.world.item.ItemInstance"
@@ -55,6 +57,8 @@ internal class Neo2612ItemInterfaces(
         const val PLAYER = "net.minecraft.world.entity.player.Player"
         const val LOCAL_PLAYER = "net.minecraft.client.player.LocalPlayer"
         const val EQUIPMENT_SLOT = "net.minecraft.world.entity.EquipmentSlot"
+        private const val SOUND_EVENTS = "net.minecraft.sounds.SoundEvents"
+        private const val SOUND_EVENT_HOLDER = "net.minecraft.core.Holder<net.minecraft.sounds.SoundEvent>"
         const val ITEM_ABILITY = "net.neoforged.neoforge.common.ItemAbility"
         const val ITEM_ABILITIES = "net.neoforged.neoforge.common.ItemAbilities"
         const val ITEM_STACK_EXTENSION = "net.neoforged.neoforge.common.extensions.IItemStackExtension"
@@ -173,18 +177,38 @@ internal class Neo2612ItemInterfaces(
             val callbacks = declaration.methods.filter { it.nameAsString == "getEquipmentSlot" &&
                 methodSignature(it) == ("net.minecraft.world.entity.EquipmentSlot" to emptyList<String>()) }
             require(callbacks.size == 1) { "Equipable source type needs one constant getEquipmentSlot callback: ${declaration.nameAsString}" }
-            require(declaration.methods.none { it.nameAsString in setOf("getEquipSound", "swapWithEquipmentSlot") }) {
-                "Equipable source type has custom sound/swap behaviour that needs an explicit component transport: ${declaration.nameAsString}"
+            require(declaration.methods.none { it.nameAsString == "swapWithEquipmentSlot" }) {
+                "Equipable source type has custom swap behaviour that needs an explicit component transport: ${declaration.nameAsString}"
+            }
+            val soundCallbacks = declaration.methods.filter { it.nameAsString == "getEquipSound" }
+            require(soundCallbacks.size <= 1) {
+                "Equipable source type has ambiguous getEquipSound callbacks: ${declaration.nameAsString}"
+            }
+            val soundCallback = soundCallbacks.singleOrNull()
+            val equipSound = soundCallback?.let { method ->
+                require(methodSignature(method) == (SOUND_EVENT_HOLDER to emptyList<String>())) {
+                    "Equipable source type has custom getEquipSound signature that needs an explicit component transport: ${declaration.nameAsString}"
+                }
+                constantEquipSound(method)
             }
             val callback = callbacks.single()
             callbackSignatures += runCatching { callback.resolve().qualifiedSignature }.getOrElse {
                 throw IllegalArgumentException("Cannot bind Equipable#getEquipmentSlot source callback: $callback", it)
             }
             val slot = constantSlot(callback)
-            require(declaration.methods.none { method ->
+            val existingStackSlotMethods = declaration.methods.filter { method ->
                 method !== callback && method.nameAsString == "getEquipmentSlot" && method.parameters.size == 1 &&
                     runCatching { method.getParameter(0).type.resolve().describe() == ITEM_STACK }.getOrDefault(false)
-            }) { "Equipable source type already declares the 26.1.2 getEquipmentSlot callback: ${declaration.nameAsString}" }
+            }
+            require(existingStackSlotMethods.size <= 1) {
+                "Equipable source type has ambiguous getEquipmentSlot(ItemStack) callbacks: ${declaration.nameAsString}"
+            }
+            val existingStackSlot = existingStackSlotMethods.singleOrNull()
+            if (existingStackSlot != null) {
+                require(constantSlot(existingStackSlot) == slot) {
+                    "Equipable source type declares a conflicting or dynamic 26.1.2 getEquipmentSlot(ItemStack) callback: ${declaration.nameAsString}"
+                }
+            }
             val properties = declaration.constructors.map { constructorPropertyUse(it) }
             require(properties.isNotEmpty()) { "Equipable source type has no source constructor to carry its component: ${declaration.nameAsString}" }
             val callbackName = free(callback, "modporterStack")
@@ -194,15 +218,60 @@ internal class Neo2612ItemInterfaces(
             callbackOwners += declaration
             add(sourceUnit) {
                 contracts.single().remove()
-                callback.parameters.add(Parameter(StaticJavaParser.parseType(ITEM_STACK), callbackName))
+                if (existingStackSlot != null) {
+                    callback.remove()
+                } else {
+                    callback.parameters.add(Parameter(StaticJavaParser.parseType(ITEM_STACK), callbackName))
+                }
+                if (soundCallback != null) {
+                    soundCallback.annotations.removeIf { it.nameAsString == "Override" || it.nameAsString == "java.lang.Override" }
+                }
                 for (reference in properties) reference.replace(StaticJavaParser.parseExpression<Expression>(
-                    "$helperPackage.LegacyItemInterfaces.equipable(${reference}, $EQUIPMENT_SLOT.$slot)"
+                    if (equipSound != null) {
+                        "$helperPackage.LegacyItemInterfaces.equipable(${reference}, $EQUIPMENT_SLOT.$slot, $SOUND_EVENTS.$equipSound)"
+                    } else {
+                        "$helperPackage.LegacyItemInterfaces.equipable(${reference}, $EQUIPMENT_SLOT.$slot)"
+                    }
                 ))
             }
         }
         for (sourceUnit in units) for (local in sourceUnit.findAll(VariableDeclarator::class.java)) {
             val type = local.type as? ClassOrInterfaceType ?: continue
             if (type.nameAsString == "Equipable" && qualified(type) == EQUIPABLE && bindSlotLookup(sourceUnit, local)) handled += type
+        }
+        for (sourceUnit in units) for (test in sourceUnit.findAll(InstanceOfExpr::class.java)) {
+            val pattern = test.pattern.orElse(null)
+            val type = (pattern as? TypePatternExpr)?.type as? ClassOrInterfaceType
+                ?: test.type as? ClassOrInterfaceType
+                ?: continue
+            if (type in handled) continue
+            if (qualified(type) != EQUIPABLE && !(type.nameAsString == "Equipable" &&
+                    sourceUnit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == EQUIPABLE })) continue
+            if (bindEquipableInstanceOf(sourceUnit, test, pattern, type)) {
+                handled += type
+                (test.type as? ClassOrInterfaceType)?.let { handled += it }
+            }
+        }
+        for (sourceUnit in units) for (cast in sourceUnit.findAll(CastExpr::class.java)) {
+            val type = cast.type as? ClassOrInterfaceType ?: continue
+            if (type in handled) continue
+            if (qualified(type) != EQUIPABLE && !(type.nameAsString == "Equipable" &&
+                    sourceUnit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == EQUIPABLE })) continue
+            if (bindEquipableSlotCast(sourceUnit, cast)) handled += type
+        }
+        // Non-Mixin metadata annotations referencing Equipable.class (e.g. scripting/API type registrations) map cleanly
+        // to the 26.1.2 Equippable component class; Mixin targets and executable ClassExpr uses still fail closed below.
+        for (sourceUnit in units) for (classExpr in sourceUnit.findAll(ClassExpr::class.java)) {
+            val type = classExpr.type as? ClassOrInterfaceType ?: continue
+            if (type in handled) continue
+            if (qualified(type) != EQUIPABLE && !(type.nameAsString == "Equipable" &&
+                    sourceUnit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == EQUIPABLE })) continue
+            val annotation = classExpr.findAncestor(AnnotationExpr::class.java).orElse(null) ?: continue
+            val isMixin = annotation.name.identifier == "Mixin" ||
+                runCatching { annotation.resolve().qualifiedName }.getOrNull() == "org.spongepowered.asm.mixin.Mixin"
+            if (isMixin) continue
+            handled += type
+            add(sourceUnit) { classExpr.replace(ClassExpr(StaticJavaParser.parseClassOrInterfaceType(EQUIPPABLE_COMPONENT))) }
         }
         val residual = units.flatMap { it.findAll(ClassOrInterfaceType::class.java) }
             .filter { type ->
@@ -246,19 +315,41 @@ internal class Neo2612ItemInterfaces(
         val statement = declaration.parentNode.orElse(null) as? ExpressionStmt ?: return false
         val block = statement.parentNode.orElse(null) as? BlockStmt ?: return false
         val position = block.statements.indexOfFirst { it === statement }
-        val returned = block.statements.getOrNull(position + 1) as? ReturnStmt ?: return false
-        val result = returned.expression.orElse(null) as? ConditionalExpr ?: return false
-        val condition = result.condition as? BinaryExpr ?: return false
-        val tester = condition.left as? NameExpr ?: return false
-        val slot = result.thenExpr as? MethodCallExpr ?: return false
+        val next = block.statements.getOrNull(position + 1) ?: return false
+        val method = local.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+        val (tester, slot) = when (next) {
+            is ReturnStmt -> {
+                val result = next.expression.orElse(null) as? ConditionalExpr ?: return false
+                val condition = result.condition as? BinaryExpr ?: return false
+                val left = condition.left as? NameExpr ?: return false
+                val call = result.thenExpr as? MethodCallExpr ?: return false
+                if (condition.operator != BinaryExpr.Operator.NOT_EQUALS || !condition.right.isNullLiteralExpr) return false
+                left to call
+            }
+            is com.github.javaparser.ast.stmt.IfStmt -> {
+                if (next.elseStmt.isPresent && next.elseStmt.get().findAll(NameExpr::class.java).any { it.nameAsString == local.nameAsString }) return false
+                val condition = next.condition as? BinaryExpr ?: return false
+                if (condition.operator != BinaryExpr.Operator.NOT_EQUALS) return false
+                val left = when {
+                    condition.left is NameExpr && condition.right.isNullLiteralExpr -> condition.left as NameExpr
+                    condition.right is NameExpr && condition.left.isNullLiteralExpr -> condition.right as NameExpr
+                    else -> return false
+                }
+                val calls = next.thenStmt.findAll(MethodCallExpr::class.java).filter {
+                    (it.scope.orElse(null) as? NameExpr)?.nameAsString == local.nameAsString
+                }
+                if (calls.size != 1) return false
+                left to calls.single()
+            }
+            else -> return false
+        }
         val receiver = slot.scope.orElse(null) as? NameExpr ?: return false
-        if (condition.operator != BinaryExpr.Operator.NOT_EQUALS || !condition.right.isNullLiteralExpr ||
-            tester.nameAsString != local.nameAsString || receiver.nameAsString != local.nameAsString ||
+        if (tester.nameAsString != local.nameAsString || receiver.nameAsString != local.nameAsString ||
             slot.nameAsString != "getEquipmentSlot" || slot.arguments.isNotEmpty() ||
             runCatching { slot.resolve().declaringType().qualifiedName }.getOrNull() != EQUIPABLE) return false
-        val method = local.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
         val reads = method.findAll(NameExpr::class.java).filter { it.nameAsString == local.nameAsString }
         if (reads.size != 2 || reads.any { it !== receiver && it !== tester }) return false
+        if (method.findAll(AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == local.nameAsString }) return false
         slotLookups++
         add(unit) {
             val stack = lookup.getArgument(0)
@@ -266,6 +357,84 @@ internal class Neo2612ItemInterfaces(
             lookup.setScope(stack)
             local.setType("net.minecraft.world.item.equipment.Equippable")
             slot.setName("slot")
+        }
+        return true
+    }
+
+    private fun isItemExpression(expression: Expression): Boolean {
+        val resolved = runCatching { expression.calculateResolvedType() }.getOrNull() ?: return false
+        if (!resolved.isReferenceType) return false
+        val ref = resolved.asReferenceType()
+        return ref.qualifiedName == ITEM || runCatching { ref.allAncestors.any { it.qualifiedName == ITEM } }.getOrDefault(false)
+    }
+
+    private fun bindEquipableInstanceOf(
+        unit: CompilationUnit,
+        test: InstanceOfExpr,
+        pattern: PatternExpr?,
+        type: ClassOrInterfaceType
+    ): Boolean {
+        if (!isItemExpression(test.expression)) return false
+        if (pattern == null) {
+            helpers += "LegacyEquipableQueries"
+            slotLookups++
+            add(unit) {
+                val operand = test.expression.clone()
+                test.replace(
+                    MethodCallExpr(StaticJavaParser.parseExpression("$helperPackage.LegacyEquipableQueries"), "isEquipable")
+                        .addArgument(operand)
+                )
+            }
+            return true
+        }
+        if (pattern !is TypePatternExpr) return false
+        val binding = pattern.nameAsString
+        val scope: Node = test.findAncestor(MethodDeclaration::class.java).orElse(null)
+            ?: test.findAncestor(com.github.javaparser.ast.body.BodyDeclaration::class.java).orElse(null)
+            ?: return false
+        if (scope.findAll(TypePatternExpr::class.java).count { it.nameAsString == binding } != 1 ||
+            scope.findAll(VariableDeclarator::class.java).any { it.nameAsString == binding } ||
+            scope.findAll(Parameter::class.java).any { it.nameAsString == binding } ||
+            scope.findAll(AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == binding }) return false
+        val slotCalls = mutableListOf<MethodCallExpr>()
+        for (use in scope.findAll(NameExpr::class.java).filter { it.nameAsString == binding }) {
+            val call = use.parentNode.orElse(null) as? MethodCallExpr ?: return false
+            if (call.scope.orElse(null) !== use || call.nameAsString != "getEquipmentSlot" || call.arguments.isNotEmpty()) return false
+            slotCalls += call
+        }
+        helpers += "LegacyEquipableQueries"
+        slotLookups++
+        add(unit) {
+            val operand = com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter.print(test.expression)
+            val text = "$helperPackage.LegacyEquipableQueries.equipableOf($operand) instanceof $EQUIPPABLE_COMPONENT $binding"
+            val parsed = com.github.javaparser.JavaParser(
+                com.github.javaparser.ParserConfiguration().setLanguageLevel(com.github.javaparser.ParserConfiguration.LanguageLevel.JAVA_21)
+            ).parse("class ModporterEquipableView { boolean view() { return $text; } }")
+            check(parsed.isSuccessful) { "Cannot parse Equipable pattern view `$text`: ${parsed.problems}" }
+            val snippet = parsed.result.orElseThrow()
+            com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter.setup(snippet)
+            test.replace(snippet.findFirst(ReturnStmt::class.java).orElseThrow().expression.orElseThrow())
+            slotCalls.forEach { it.setName("slot") }
+        }
+        return true
+    }
+
+    private fun bindEquipableSlotCast(unit: CompilationUnit, cast: CastExpr): Boolean {
+        if (!isItemExpression(cast.expression)) return false
+        var wrapped: Expression = cast
+        while (wrapped.parentNode.orElse(null) is EnclosedExpr) {
+            wrapped = wrapped.parentNode.get() as EnclosedExpr
+        }
+        val call = wrapped.parentNode.orElse(null) as? MethodCallExpr ?: return false
+        if (call.scope.orElse(null) !== wrapped || call.nameAsString != "getEquipmentSlot" || call.arguments.isNotEmpty()) return false
+        helpers += "LegacyEquipableQueries"
+        slotLookups++
+        add(unit) {
+            val operand = cast.expression.clone()
+            call.replace(
+                MethodCallExpr(StaticJavaParser.parseExpression("$helperPackage.LegacyEquipableQueries"), "equipmentSlotOrThrow")
+                    .addArgument(operand)
+            )
         }
         return true
     }
@@ -291,6 +460,33 @@ internal class Neo2612ItemInterfaces(
         require(name != null && resolved != null && resolved.isEnumConstant &&
             resolved.asEnumConstant().type.describe() == EQUIPMENT_SLOT && resolved.name == name) {
             "Equipment slot callback needs one native EquipmentSlot enum constant: $method"
+        }
+        return name
+    }
+
+    private fun constantEquipSound(method: MethodDeclaration): String {
+        val statement = method.body.orElseThrow { IllegalArgumentException("Equip sound callback has no source body: $method") }
+            .statements.singleOrNull() as? ReturnStmt
+            ?: throw IllegalArgumentException("Equip sound callback needs one constant return: $method")
+        val expression = statement.expression.orElse(null)
+            ?: throw IllegalArgumentException("Equip sound callback has no return value: $method")
+        val name = when (expression) {
+            is FieldAccessExpr -> expression.nameAsString
+            is NameExpr -> expression.nameAsString
+            else -> null
+        }
+        val resolved = runCatching {
+            when (expression) {
+                is FieldAccessExpr -> expression.resolve()
+                is NameExpr -> expression.resolve()
+                else -> null
+            }
+        }.getOrNull()
+        require(name != null && resolved != null && resolved.isField && resolved.asField().isStatic &&
+            resolved.asField().declaringType().qualifiedName == SOUND_EVENTS &&
+            resolved.asField().type.describe() == SOUND_EVENT_HOLDER &&
+            resolved.name == name) {
+            "Equip sound callback needs one native SoundEvents Holder<SoundEvent> constant: $method"
         }
         return name
     }
@@ -471,7 +667,7 @@ internal class Neo2612ItemInterfaces(
             require(ARMOR_ITEM in ancestry(owner)) {
                 "Source elytra callback needs an ArmorItem chest component or an explicit start transport: ${owner.nameAsString}"
             }
-            proveStaticChest(canFly)
+            val flyEnabledCall = proveElytraPredicate(canFly)
             val properties = owner.constructors.map { constructorPropertyUse(it) }
             require(properties.isNotEmpty()) { "Source elytra item has no constructor to carry GLIDER: ${owner.nameAsString}" }
             val sourceUnit = unit(owner)
@@ -480,13 +676,46 @@ internal class Neo2612ItemInterfaces(
                 for (reference in properties) reference.replace(StaticJavaParser.parseExpression<Expression>(
                     "$helperPackage.LegacyItemInterfaces.glider(${reference})"
                 ))
+                if (flyEnabledCall != null) {
+                    val stackParam = canFly.getParameter(0).nameAsString
+                    check(flyEnabledCall.replace(StaticJavaParser.parseExpression<Expression>(
+                        "$stackParam.getDamageValue() < $stackParam.getMaxDamage() - 1")))
+                }
             }
             addLate(sourceUnit) {
                 val marker = "$helperPackage.LegacyElytraItem"
                 if (owner.implementedTypes.none { it.toString() == marker }) owner.addImplementedType(marker)
+                if (flyEnabledCall != null &&
+                    sourceUnit.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == "ElytraItem" } &&
+                    sourceUnit.findAll(NameExpr::class.java).none { it.nameAsString == "ElytraItem" }) {
+                    sourceUnit.imports.removeIf { it.nameAsString == ELYTRA_ITEM }
+                }
             }
         }
         flight = true
+    }
+
+    /**
+     * Accepts either the static chest-slot identity predicate or 1.21.1 `ElytraItem.isFlyEnabled(stack)` (whose exact
+     * body was `stack.getDamageValue() < stack.getMaxDamage() - 1` before `ElytraItem` was removed in 26.1.2).
+     */
+    private fun proveElytraPredicate(method: MethodDeclaration): MethodCallExpr? {
+        val statement = method.body.orElseThrow { IllegalArgumentException("canElytraFly has no source body: $method") }
+            .statements.singleOrNull() as? ReturnStmt
+            ?: throw IllegalArgumentException("canElytraFly needs one source chest-identity return: $method")
+        val call = statement.expression.orElse(null) as? MethodCallExpr
+        if (call != null && call.nameAsString == "isFlyEnabled" && call.arguments.size == 1) {
+            val stackParam = method.getParameter(0).nameAsString
+            val arg = call.getArgument(0) as? NameExpr
+            val resolved = runCatching { call.resolve() }.getOrNull()
+            if (arg != null && arg.nameAsString == stackParam &&
+                resolved != null && resolved.declaringType().qualifiedName == ELYTRA_ITEM &&
+                resolved.numberOfParams == 1 && resolved.getParam(0).type.describe() == ITEM_STACK) {
+                return call
+            }
+        }
+        proveStaticChest(method)
+        return null
     }
 
     private fun proveStaticChest(method: MethodDeclaration) {

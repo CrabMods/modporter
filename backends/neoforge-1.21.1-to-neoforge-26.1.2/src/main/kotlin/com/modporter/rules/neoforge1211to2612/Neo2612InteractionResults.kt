@@ -38,8 +38,8 @@ class Neo2612InteractionResults {
     private var helper: String? = null
     private var assertionViews = false
 
-    fun plan(project: Path, unit: CompilationUnit, types: TypeSolver): List<() -> Unit> =
-        Planner(project, unit, types).plan()
+    fun plan(project: Path, unit: CompilationUnit, types: TypeSolver, skip: (Node) -> Boolean = { false }): List<() -> Unit> =
+        Planner(project, unit, types, skip).plan()
 
     fun generated(project: Path): Map<Path, String> {
         val qualified = helper ?: return emptyMap()
@@ -59,7 +59,7 @@ class Neo2612InteractionResults {
      * ServerPlayerGameMode#useItem return holder.getResult()), so it uses the same level evidence.
      */
     inner class ItemUse internal constructor(project: Path, unit: CompilationUnit, types: TypeSolver) {
-        private val planner = Planner(project, unit, types)
+        private val planner = Planner(project, unit, types, { false })
         /** The target swinging success for a legacy SUCCESS produced at [at]. */
         fun success(at: Expression): String = planner.swingingSuccess(at)
         /** Builds the target of a legacy `flag ? SUCCESS : CONSUME` at [at] from the flag as it reads when applied. */
@@ -84,18 +84,26 @@ class Neo2612InteractionResults {
         }
     }
 
-    private inner class Planner(private val project: Path, private val unit: CompilationUnit, private val types: TypeSolver) {
+    private inner class Planner(
+        private val project: Path,
+        private val unit: CompilationUnit,
+        private val types: TypeSolver,
+        private val skip: (Node) -> Boolean
+    ) {
         private val actions = mutableListOf<() -> Unit>()
         private val capturedSides = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<IfStmt, Boolean>())
 
         fun plan(): List<() -> Unit> {
+            val pkg = unit.packageDeclaration.map { it.nameAsString }.orElse("")
+            if (pkg.startsWith("com.modporter.generated.") && ".v2612." in pkg) return emptyList()
             val masked = com.modporter.platforms.SourceMask.mask(unit.toString())
             if (!masked.contains("InteractionResult")) return emptyList()
             val consumers = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Expression, Boolean>())
-            for (switch in unit.findAll(SwitchExpr::class.java)) switchSelector(switch.selector, switch.entries, consumers)
-            for (switch in unit.findAll(SwitchStmt::class.java)) switchSelector(switch.selector, switch.entries, consumers)
-            for (call in unit.findAll(MethodCallExpr::class.java)) legacyEqualityAssertion(call, consumers)
+            for (switch in unit.findAll(SwitchExpr::class.java)) if (!skip(switch)) switchSelector(switch.selector, switch.entries, consumers)
+            for (switch in unit.findAll(SwitchStmt::class.java)) if (!skip(switch)) switchSelector(switch.selector, switch.entries, consumers)
+            for (call in unit.findAll(MethodCallExpr::class.java)) if (!skip(call)) legacyEqualityAssertion(call, consumers)
             for (binary in unit.findAll(BinaryExpr::class.java)) {
+                if (skip(binary)) continue
                 if (binary.operator != BinaryExpr.Operator.EQUALS && binary.operator != BinaryExpr.Operator.NOT_EQUALS) continue
                 val left = constant(binary.left)
                 val right = constant(binary.right)
@@ -124,6 +132,7 @@ class Neo2612InteractionResults {
                 }
             }
             for (call in unit.findAll(MethodCallExpr::class.java)) {
+                if (skip(call)) continue
                 if (call.nameAsString == "sidedSuccess" && call.arguments.size == 1) {
                     val declaring = call.resolve().declaringType().qualifiedName
                     if (declaring == OLD || declaring == ITEM) producer(call, declaring, "sidedSuccess")
@@ -161,7 +170,7 @@ class Neo2612InteractionResults {
                 }
             }
             for (expression in candidates()) {
-                if (expression in consumers) continue
+                if (skip(expression) || expression in consumers) continue
                 val legacy = constant(expression) ?: continue
                 producer(expression, legacy.owner, legacy.name)
             }
@@ -350,8 +359,9 @@ class Neo2612InteractionResults {
         fun sidedChoice(at: Expression, flag: Expression): (Expression) -> Expression {
             val result = resultType(at)
             val source = levelSource(at)
-            val sideFlag = source != null && isSide(flag, source, at)
-            val side = if (sideFlag) knownSide(at, source!!) else null
+            val sideFlag = (source != null && isSide(flag, source, at)) ||
+                isStandaloneClientSideRead(flag) || isPureSidedSuccessWrapper(at, flag)
+            val side = if (source != null && isSide(flag, source, at)) knownSide(at, source) else null
             // A swinging success still belongs to the interaction's side unless the flag is that side.
             val success = if (sideFlag) "$result.SUCCESS" else success(at, result, source
                 ?: throw IllegalArgumentException("Interaction result side needs the interaction's level in scope: $at"))
@@ -363,6 +373,43 @@ class Neo2612InteractionResults {
                         StaticJavaParser.parseExpression(success), StaticJavaParser.parseExpression("$result.CONSUME")))
                 }
             }
+        }
+
+        /** `<levelExpr>.isClientSide` or `<levelExpr>.isClientSide()` is itself the client-side flag of 1.21.1 sidedSuccess. */
+        private fun isStandaloneClientSideRead(flag: Expression): Boolean {
+            val inner = generateSequence(flag) { (it as? EnclosedExpr)?.inner }.last()
+            return when (inner) {
+                is FieldAccessExpr -> inner.nameAsString == "isClientSide" && runCatching {
+                    val f = Neo2612Resolution.field(inner, types)
+                    f.isField && f.asField().declaringType().qualifiedName == "net.minecraft.world.level.Level"
+                }.getOrDefault(false)
+                is MethodCallExpr -> inner.nameAsString == "isClientSide" && inner.arguments.isEmpty() && runCatching {
+                    val levelTypes = setOf(
+                        "net.minecraft.world.level.Level",
+                        "net.minecraft.world.level.LevelReader",
+                        "net.minecraft.world.level.LevelAccessor",
+                        "net.minecraft.world.level.CommonLevelAccessor"
+                    )
+                    val owner = Neo2612Resolution.method(inner, types).declaringType()
+                    owner.qualifiedName in levelTypes || owner.allAncestors.any { it.qualifiedName in levelTypes }
+                }.getOrDefault(false)
+                else -> false
+            }
+        }
+
+        /** Pure delegator `static [Item]InteractionResult m(boolean p) { return [Item]InteractionResult.sidedSuccess(p); }`. */
+        private fun isPureSidedSuccessWrapper(at: Expression, flag: Expression): Boolean {
+            val ret = at.parentNode.orElse(null) as? ReturnStmt ?: return false
+            if (ret.expression.orElse(null) !== at) return false
+            val body = ret.parentNode.orElse(null) as? BlockStmt ?: return false
+            if (body.statements.size != 1) return false
+            val method = body.parentNode.orElse(null) as? MethodDeclaration ?: return false
+            if (!method.isStatic || method.parameters.size != 1) return false
+            val param = method.getParameter(0)
+            val paramType = runCatching { param.type.resolve().describe() }.getOrNull()
+            if (paramType != "boolean") return false
+            val name = generateSequence(flag) { (it as? EnclosedExpr)?.inner }.last() as? NameExpr ?: return false
+            return name.nameAsString == param.nameAsString
         }
 
         private fun success(expression: Expression, result: String, source: LevelSource): String = when (knownSide(expression, source)) {
@@ -452,7 +499,117 @@ class Neo2612InteractionResults {
                 }
                 if (owner.allAncestors.any { it.qualifiedName == BLOCK_ENTITY }) return blockEntitySide(method, node)
             }
+            val hasInteractionParameter = method.parameters.any { parameter ->
+                assignable(parameter, "net.minecraft.world.level.LevelReader") ||
+                    assignable(parameter, "net.minecraft.world.entity.player.Player") ||
+                    assignable(parameter, useContext) ||
+                    assignable(parameter, "net.neoforged.neoforge.event.entity.player.PlayerInteractEvent") ||
+                    assignable(parameter, "net.minecraft.world.entity.Entity")
+            }
+            if (!hasInteractionParameter) return dominatingLocalLevel(method, node)
             return null
+        }
+
+        /**
+         * A unique, effectively-final, unshadowed local LevelReader dominating [at] (for methods taking a custom event
+         * or context wrapper with no direct Level/Entity/UseOnContext/PlayerInteractEvent parameter) whose non-nullness
+         * is proven before [at] by a dominating dereference or null guard.
+         */
+        private fun dominatingLocalLevel(method: MethodDeclaration, at: Node): LevelSource.CapturedLevel? {
+            val body = method.body.orElse(null) ?: return null
+            val chain = mutableListOf<Pair<BlockStmt, Statement>>()
+            var cursor: Node = at
+            while (cursor !== body) {
+                val parent = cursor.parentNode.orElse(null) ?: return null
+                if (parent is LambdaExpr || parent is LocalClassDeclarationStmt ||
+                    (parent is ObjectCreationExpr && parent.anonymousClassBody.isPresent)) return null
+                if (parent is BlockStmt && cursor is Statement) chain += parent to cursor
+                cursor = parent
+            }
+            if (chain.isEmpty()) return null
+            val reassigned = method.findAll(AssignExpr::class.java).mapNotNull { (it.target as? NameExpr)?.nameAsString }.toSet() +
+                method.findAll(UnaryExpr::class.java).mapNotNull { (it.expression as? NameExpr)?.nameAsString }.toSet()
+            val paramNames = method.parameters.map { it.nameAsString }.toSet()
+            val candidates = linkedSetOf<String>()
+            for ((blockPos, pair) in chain.withIndex()) {
+                val (block, childStmt) = pair
+                val childIdx = block.statements.indexOfFirst { it === childStmt }
+                if (childIdx <= 0) continue
+                for (declIdx in 0 until childIdx) {
+                    val expr = (block.statements[declIdx] as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: continue
+                    for (local in expr.variables) {
+                        val init = local.initializer.orElse(null) ?: continue
+                        if (init is NullLiteralExpr) continue
+                        val type = runCatching { local.type.resolve() }.getOrNull()?.takeIf { it.isReferenceType }?.asReferenceType() ?: continue
+                        if (type.qualifiedName != "net.minecraft.world.level.LevelReader" &&
+                            runCatching { type.allAncestors.none { it.qualifiedName == "net.minecraft.world.level.LevelReader" } }.getOrDefault(true)) continue
+                        val name = local.nameAsString
+                        if (name in reassigned || name in paramNames ||
+                            method.findAll(VariableDeclarator::class.java).any { it !== local && it.nameAsString == name } ||
+                            method.findAll(Parameter::class.java).any { it.nameAsString == name } ||
+                            method.findAll(TypePatternExpr::class.java).any { it.nameAsString == name }) continue
+                        if (init.findAll(NameExpr::class.java).any { it.nameAsString in reassigned }) continue
+                        if (!nonNullProven(name, chain, blockPos, declIdx, at)) continue
+                        candidates += name
+                    }
+                }
+            }
+            return candidates.singleOrNull()?.let { LevelSource.CapturedLevel(it) }
+        }
+
+        private fun nonNullProven(name: String, chain: List<Pair<BlockStmt, Statement>>, declChainIndex: Int, declStmtIndex: Int, at: Node): Boolean {
+            fun isNullTest(expr: Expression, equals: Boolean): Boolean {
+                val inner = if (expr is EnclosedExpr) expr.inner else expr
+                if (inner !is BinaryExpr) return false
+                val op = if (equals) BinaryExpr.Operator.EQUALS else BinaryExpr.Operator.NOT_EQUALS
+                if (inner.operator != op) return false
+                return ((inner.left as? NameExpr)?.nameAsString == name && inner.right is NullLiteralExpr) ||
+                    ((inner.right as? NameExpr)?.nameAsString == name && inner.left is NullLiteralExpr)
+            }
+            fun dereferencesUnconditionally(expr: Expression): Boolean = when (expr) {
+                is EnclosedExpr -> dereferencesUnconditionally(expr.inner)
+                is CastExpr -> dereferencesUnconditionally(expr.expression)
+                is UnaryExpr -> dereferencesUnconditionally(expr.expression)
+                is FieldAccessExpr -> (expr.scope as? NameExpr)?.nameAsString == name || dereferencesUnconditionally(expr.scope)
+                is MethodCallExpr -> (expr.scope.orElse(null) as? NameExpr)?.nameAsString == name ||
+                    expr.scope.map(::dereferencesUnconditionally).orElse(false) ||
+                    expr.arguments.any(::dereferencesUnconditionally)
+                is BinaryExpr -> if (expr.operator in setOf(BinaryExpr.Operator.AND, BinaryExpr.Operator.OR)) {
+                    dereferencesUnconditionally(expr.left)
+                } else dereferencesUnconditionally(expr.left) || dereferencesUnconditionally(expr.right)
+                is ConditionalExpr -> dereferencesUnconditionally(expr.condition)
+                is VariableDeclarationExpr -> expr.variables.any { it.initializer.map(::dereferencesUnconditionally).orElse(false) }
+                is AssignExpr -> dereferencesUnconditionally(expr.target) || dereferencesUnconditionally(expr.value)
+                is ObjectCreationExpr -> expr.scope.map(::dereferencesUnconditionally).orElse(false) || expr.arguments.any(::dereferencesUnconditionally)
+                else -> false
+            }
+            fun statementProvesNonNull(stmt: Statement): Boolean = when (stmt) {
+                is ExpressionStmt -> dereferencesUnconditionally(stmt.expression)
+                is IfStmt -> dereferencesUnconditionally(stmt.condition) ||
+                    (stmt.elseStmt.isEmpty && exits(stmt.thenStmt) && disjuncts(stmt.condition).any { isNullTest(it, equals = true) })
+                is ReturnStmt -> stmt.expression.map(::dereferencesUnconditionally).orElse(false)
+                else -> false
+            }
+            for (pos in declChainIndex downTo 0) {
+                val (block, childStmt) = chain[pos]
+                val endIdx = block.statements.indexOfFirst { it === childStmt }
+                val startIdx = if (pos == declChainIndex) declStmtIndex + 1 else 0
+                for (i in startIdx until endIdx) {
+                    if (statementProvesNonNull(block.statements[i])) return true
+                }
+            }
+            var child: Node = at
+            var parent: Node? = at.parentNode.orElse(null)
+            val stopBlock = chain[declChainIndex].first
+            while (parent != null && parent !== stopBlock) {
+                if (parent is IfStmt && (
+                        (parent.thenStmt === child && conjuncts(parent.condition).any { dereferencesUnconditionally(it) || isNullTest(it, equals = false) }) ||
+                        (parent.elseStmt.map { it === child }.orElse(false) && dereferencesUnconditionally(parent.condition))
+                    )) return true
+                child = parent
+                parent = parent.parentNode.orElse(null)
+            }
+            return false
         }
 
         /** Reuse a dominating read of this block entity's level side without a later world access or a second evaluation. */

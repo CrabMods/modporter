@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 @Override
 public boolean isValid(int slot, net.neoforged.neoforge.transfer.fluid.FluidResource resource) {
     java.util.Objects.checkIndex(slot, getTanks());

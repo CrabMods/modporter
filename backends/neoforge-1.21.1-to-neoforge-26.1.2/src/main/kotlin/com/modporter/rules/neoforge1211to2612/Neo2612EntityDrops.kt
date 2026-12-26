@@ -17,6 +17,8 @@ internal class Neo2612EntityDrops(private val project: Path, private val units: 
     private val params=setOf(listOf("net.minecraft.world.level.ItemLike"),listOf("net.minecraft.world.level.ItemLike","int"),
         listOf("net.minecraft.world.item.ItemStack"),listOf("net.minecraft.world.item.ItemStack","float"))
     private val pkg get()="com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.entities"
+    private val stackDropOverrideClasses = linkedSetOf<String>()
+    private val bridgedOverrideClasses = mutableSetOf<String>()
     private var checked=false
     private fun parameters(method:com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration)=
         (0 until method.numberOfParams).map {method.getParam(it).type.erasure().describe()}
@@ -28,21 +30,52 @@ internal class Neo2612EntityDrops(private val project: Path, private val units: 
         for(unit in units)for(method in unit.findAll(MethodDeclaration::class.java)) {
             if(method.nameAsString!="spawnAtLocation"||method.isStatic||method.parameters.size !in 1..2)continue
             val resolved=method.resolve()
-            require(parameters(resolved) !in params || !entity(resolved.declaringType())) {
-                "A source spawnAtLocation override needs a virtual drop-hook transport: ${resolved.qualifiedSignature}"
+            val sig = parameters(resolved)
+            if (sig !in params || !entity(resolved.declaringType())) continue
+            if (sig == listOf("net.minecraft.world.item.ItemStack") && method.isPublic && method.body.isPresent) {
+                stackDropOverrideClasses += resolved.declaringType().qualifiedName
+                used = true
+                continue
             }
+            throw IllegalArgumentException("A source spawnAtLocation override needs a virtual drop-hook transport: ${resolved.qualifiedSignature}")
         }
     }
     fun plan(unit:CompilationUnit):List<()->Unit> {
         val actions=mutableListOf<()->Unit>()
+        overrides()
+        for (decl in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            val fqn = decl.fullyQualifiedName.orElse(null) ?: continue
+            if (fqn !in stackDropOverrideClasses || !bridgedOverrideClasses.add(fqn)) continue
+            val method = decl.methods.singleOrNull { m ->
+                m.nameAsString == "spawnAtLocation" && !m.isStatic && m.parameters.size == 1 &&
+                    runCatching { parameters(m.resolve()) == listOf("net.minecraft.world.item.ItemStack") }.getOrDefault(false)
+            } ?: continue
+            val iface = "$pkg.LegacyEntityDrops.StackDropOverride"
+            val hasServerOverride = decl.methods.any { m ->
+                m.nameAsString == "spawnAtLocation" && !m.isStatic && m.parameters.size == 2 &&
+                    runCatching { parameters(m.resolve()) == listOf("net.minecraft.server.level.ServerLevel", "net.minecraft.world.item.ItemStack") }.getOrDefault(false)
+            }
+            actions += {
+                method.annotations.filter { it.nameAsString in setOf("Override", "java.lang.Override") }.forEach { it.remove() }
+                if (decl.implementedTypes.none { it.asString().endsWith("StackDropOverride") }) {
+                    decl.addImplementedType(StaticJavaParser.parseClassOrInterfaceType(iface))
+                }
+                if (!hasServerOverride) {
+                    decl.addMember(StaticJavaParser.parseBodyDeclaration(
+                        "@Override public net.minecraft.world.entity.item.ItemEntity spawnAtLocation(net.minecraft.server.level.ServerLevel modporterLevel, net.minecraft.world.item.ItemStack modporterStack) { return this.spawnAtLocation(modporterStack); }"
+                    ))
+                }
+            }
+        }
         for(call in unit.findAll(MethodCallExpr::class.java)) {
             if(call.nameAsString!="spawnAtLocation"||call.arguments.size !in 1..2)continue
             val resolved=Neo2612Resolution.method(call,types)
             if(parameters(resolved) !in params || !entity(resolved.declaringType()))continue
-            overrides()
             val declaringName = resolved.declaringType().qualifiedName
-            require(declaringName == root || declaringName == hanging) {"Drop receiver uses a non-default source override: $call"}
+            val isStackOverride = declaringName in stackDropOverrideClasses && parameters(resolved) == listOf("net.minecraft.world.item.ItemStack")
+            require(declaringName == root || declaringName == hanging || isStackOverride) {"Drop receiver uses a non-default source override: $call"}
             val scope=call.scope.orElse(null)
+            val isSuperSingleStack = scope is SuperExpr && parameters(resolved) == listOf("net.minecraft.world.item.ItemStack")
             val receiver=when(scope) {
                 null,is SuperExpr -> {
                     require(scope !is SuperExpr||scope.typeName.isEmpty) {"Qualified super drop needs its enclosing receiver: $call"}
@@ -57,8 +90,8 @@ internal class Neo2612EntityDrops(private val project: Path, private val units: 
             val declaration=if(receiver is ThisExpr) call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow().resolve()
                 else Neo2612Resolution.type(receiver,types).asReferenceType().typeDeclaration.orElseThrow()
             val isHanging = declaration.qualifiedName == hanging || declaration.allAncestors.any { it.qualifiedName == hanging }
-            require(isHanging || (declaringName == root && entity(declaration) && declaration.qualifiedName != root)) {
-                "Drop receiver may be HangingEntity, whose source body has no empty/client guard: $call"
+            require(declaration.qualifiedName != root || provenNonHanging(receiver, call)) {
+                "Drop receiver may be a HangingEntity, whose spawnAtLocation overrides Entity: $call"
             }
             val adapter = if (isHanging) {
                 hangingUsed = true
@@ -68,6 +101,9 @@ internal class Neo2612EntityDrops(private val project: Path, private val units: 
                 "LegacyEntityDrops"
             }
             actions += {
+                if (isSuperSingleStack) {
+                    call.setName("spawnAtLocationDefault")
+                }
                 call.setScope(StaticJavaParser.parseExpression("$pkg.$adapter"))
                 call.arguments.addFirst(receiver)
             }
@@ -80,6 +116,49 @@ internal class Neo2612EntityDrops(private val project: Path, private val units: 
         }
         return actions
     }
+
+    /**
+     * Proves a statically typed `Entity` receiver cannot be a `HangingEntity` at [call] because an enclosing
+     * `if (... && receiver instanceof Subtype)` narrows the exact same receiver expression to a disjoint `Entity`
+     * class hierarchy (e.g. `LivingEntity`, `Mob`, `Player`).
+     */
+    private fun provenNonHanging(receiver: Expression, call: MethodCallExpr): Boolean {
+        val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+        val rootName = when (receiver) {
+            is NameExpr -> receiver.nameAsString
+            is MethodCallExpr -> (receiver.scope.orElse(null) as? NameExpr)?.nameAsString
+            is FieldAccessExpr -> (receiver.scope as? NameExpr)?.nameAsString
+            else -> null
+        }
+        if (rootName != null && method.findAll(AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == rootName }) {
+            return false
+        }
+        val receiverText = receiver.toString()
+        fun conjuncts(expr: Expression): List<Expression> = when (expr) {
+            is EnclosedExpr -> conjuncts(expr.inner)
+            is BinaryExpr -> if (expr.operator == BinaryExpr.Operator.AND) conjuncts(expr.left) + conjuncts(expr.right) else listOf(expr)
+            else -> listOf(expr)
+        }
+        var current: com.github.javaparser.ast.Node? = call
+        while (current != null && current !== method) {
+            val parent = current.parentNode.orElse(null)
+            if (parent is com.github.javaparser.ast.stmt.IfStmt && parent.thenStmt.let { it === current || it.isAncestorOf(current) }) {
+                for (cond in conjuncts(parent.condition)) {
+                    val check = cond as? InstanceOfExpr ?: continue
+                    if (check.expression.toString() != receiverText) continue
+                    val target = runCatching { check.type.resolve().asReferenceType().typeDeclaration.orElse(null) }.getOrNull() ?: continue
+                    if (!target.isClass) continue
+                    val qn = target.qualifiedName
+                    if (qn != root && qn != hanging && entity(target) && target.allAncestors.none { it.qualifiedName == hanging }) {
+                        return true
+                    }
+                }
+            }
+            current = parent
+        }
+        return false
+    }
+
     fun generated(): Map<Path, String> = buildList {
         if (used) add("LegacyEntityDrops")
         if (hangingUsed) add("LegacyHangingEntityDrops")

@@ -125,4 +125,156 @@ class Neo2612SolidRenderTest {
         assertEquals(2, notes.count { "src/main/java/example/Mirror.java:" in it.text })
         assertTrue(notes.all { "platform semantics" in it.text }, notes.joinToString())
     }
+
+    @Test fun `this field level occlusion read succeeds while foreign field read refuses`() {
+        val api = temp.resolve("field-api")
+        val source = temp.resolve("field-src").createDirectories()
+        put(source, "gradle.properties", "mod_id=example\n")
+        put(api, "net/minecraft/core/BlockPos.java", "package net.minecraft.core; public class BlockPos {}")
+        put(api, "net/minecraft/world/level/BlockGetter.java", """
+            package net.minecraft.world.level;
+            public interface BlockGetter { net.minecraft.world.level.block.state.BlockState getBlockState(net.minecraft.core.BlockPos pos); }
+        """.trimIndent())
+        put(api, "net/minecraft/world/level/LevelReader.java", "package net.minecraft.world.level; public interface LevelReader extends BlockGetter {}")
+        put(api, "net/minecraft/world/level/Level.java", "package net.minecraft.world.level; public abstract class Level implements LevelReader {}")
+        put(api, "net/minecraft/world/level/block/state/BlockBehaviour.java", """
+            package net.minecraft.world.level.block.state;
+            public abstract class BlockBehaviour {
+                public abstract static class BlockStateBase {
+                    public boolean isSolidRender(net.minecraft.world.level.BlockGetter level, net.minecraft.core.BlockPos pos) { return true; }
+                }
+            }
+        """.trimIndent())
+        put(api, "net/minecraft/world/level/block/state/BlockState.java", """
+            package net.minecraft.world.level.block.state;
+            public class BlockState extends BlockBehaviour.BlockStateBase {}
+        """.trimIndent())
+        val nav = put(source, "src/main/java/example/Nav.java", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.Level;
+            class Nav {
+                Level level;
+                boolean ok(BlockPos pos) { return this.level.getBlockState(pos).isSolidRender(this.level, pos); }
+            }
+        """.trimIndent())
+        val accepted = run(api, source)
+        assertTrue(accepted.errors.isEmpty(), accepted.errors.joinToString())
+        assertTrue(nav.readText().contains("return this.level.getBlockState(pos).isSolidRender();"), nav.readText())
+
+        put(source, "src/main/java/example/Foreign.java", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.Level;
+            class Foreign {
+                Level level;
+                boolean bad(Foreign other, BlockPos pos) { return other.level.getBlockState(pos).isSolidRender(other.level, pos); }
+            }
+        """.trimIndent())
+        val refused = run(api, source)
+        assertTrue(refused.errors.any { "Foreign.java" in it }, refused.errors.joinToString())
+    }
+
+    @Test fun `repeatable pure BlockPos offset and dead BushBlock mayPlaceOn pass while unsafe subclass refuses`() {
+        val api = temp.resolve("h21-api")
+        put(api, "net/minecraft/core/BlockPos.java", """
+            package net.minecraft.core;
+            public class BlockPos {
+                public BlockPos offset(int x, int y, int z) { return this; }
+            }
+        """.trimIndent())
+        put(api, "net/minecraft/world/level/BlockGetter.java", "package net.minecraft.world.level; public interface BlockGetter { net.minecraft.world.level.block.state.BlockState getBlockState(net.minecraft.core.BlockPos pos); }")
+        put(api, "net/minecraft/world/level/LevelReader.java", "package net.minecraft.world.level; public interface LevelReader extends BlockGetter {}")
+        put(api, "net/minecraft/world/level/Level.java", "package net.minecraft.world.level; public abstract class Level implements LevelReader {}")
+        put(api, "net/minecraft/world/level/block/state/BlockBehaviour.java", """
+            package net.minecraft.world.level.block.state;
+            public abstract class BlockBehaviour {
+                public abstract static class BlockStateBase {
+                    public boolean isSolidRender(net.minecraft.world.level.BlockGetter level, net.minecraft.core.BlockPos pos) { return true; }
+                }
+            }
+        """.trimIndent())
+        put(api, "net/minecraft/world/level/block/state/BlockState.java", "package net.minecraft.world.level.block.state; public class BlockState extends BlockBehaviour.BlockStateBase {}")
+        put(api, "net/minecraft/world/level/block/VegetationBlock.java", """
+            package net.minecraft.world.level.block;
+            public class VegetationBlock {}
+        """.trimIndent())
+        put(api, "net/minecraft/world/level/block/BushBlock.java", """
+            package net.minecraft.world.level.block;
+            public class BushBlock {
+                protected boolean mayPlaceOn(net.minecraft.world.level.block.state.BlockState state,
+                    net.minecraft.world.level.BlockGetter level, net.minecraft.core.BlockPos pos) { return false; }
+            }
+        """.trimIndent())
+        val source = temp.resolve("h21-src").createDirectories()
+        put(source, "gradle.properties", "mod_id=example\n")
+        val feature = put(source, "src/main/java/example/Portal.java", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.Level;
+            class Portal {
+                boolean scan(Level level, BlockPos pos, int i, int s) {
+                    return level.getBlockState(pos.offset(i, -s, 0)).isSolidRender(level, pos.offset(i, -s, 0));
+                }
+            }
+        """.trimIndent())
+        val deadPlant = put(source, "src/main/java/example/Mushroom.java", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.BlockGetter;
+            import net.minecraft.world.level.LevelReader;
+            import net.minecraft.world.level.block.BushBlock;
+            import net.minecraft.world.level.block.state.BlockState;
+            class Mushroom extends BushBlock {
+                protected boolean mayPlaceOn(BlockState floor, BlockGetter world, BlockPos below) {
+                    return floor.isSolidRender(world, below);
+                }
+                public boolean canSurvive(BlockState state, LevelReader level, BlockPos pos) {
+                    return true;
+                }
+            }
+        """.trimIndent())
+        put(source, "src/main/java/example/WallMushroom.java", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.LevelReader;
+            import net.minecraft.world.level.block.state.BlockState;
+            class WallMushroom extends Mushroom {
+                public boolean canSurvive(BlockState state, LevelReader level, BlockPos pos) {
+                    return false;
+                }
+            }
+        """.trimIndent())
+        val badMismatch = put(source, "src/main/java/example/Mismatch.java", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.Level;
+            class Mismatch {
+                boolean scan(Level level, BlockPos pos) {
+                    return level.getBlockState(pos).isSolidRender(level, pos.offset(1, 0, 0));
+                }
+            }
+        """.trimIndent())
+        val badSub = put(source, "src/main/java/example/BadSub.java", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.BlockGetter;
+            import net.minecraft.world.level.LevelReader;
+            import net.minecraft.world.level.block.state.BlockState;
+            class BadSub extends Mushroom {
+                public boolean canSurvive(BlockState state, LevelReader level, BlockPos pos) {
+                    return this.mayPlaceOn(state, level, pos);
+                }
+            }
+        """.trimIndent())
+        val refused = run(api, source)
+        assertTrue(refused.errors.any { "Mismatch.java" in it && "not a plain name" in it }, refused.errors.joinToString())
+        assertTrue(refused.errors.any { "BadSub.java" in it || "Mushroom.java" in it }, refused.errors.joinToString())
+        badMismatch.deleteExisting(); badSub.deleteExisting()
+
+        val ok = run(api, source)
+        assertTrue(ok.errors.isEmpty(), ok.errors.joinToString())
+        assertContains(feature.readText(), "level.getBlockState(pos.offset(i, -s, 0)).isSolidRender();")
+        assertContains(deadPlant.readText(), "return floor.isSolidRender();")
+    }
 }

@@ -315,7 +315,7 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
         }
         val holder = holderField(argument) ?: return "`$argument` (${where(argument)}) is an Item value this port cannot trace to a registration"
         val variable = declarator(holder) ?: run {
-            if (externalItemHolder(argument)) return null
+            if (isExternalItemHolder(argument)) return null
             return "`$argument` (${where(argument)}) reads $holder, which is no project field"
         }
         val initializer = variable.initializer.orElse(null) ?: return "$holder has no initializer"
@@ -323,7 +323,7 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
     }
 
     /** External non-vanilla `DeferredItem` or `DeferredHolder<Item, ...>` fields always bind a Registries.ITEM key rather than Items.AIR. */
-    private fun externalItemHolder(argument: Expression): Boolean {
+    internal fun isExternalItemHolder(argument: Expression): Boolean {
         val call = unwrap(argument) as? MethodCallExpr ?: return false
         val scope = call.scope.orElse(null) ?: return false
         val resolved = staticField(scope)?.second ?: return false
@@ -746,7 +746,15 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
      * method returning [registration], mapped through that method's calls in static field initializers.
      */
     private fun blockKeys(block: Expression, registration: MethodCallExpr): List<Pair<String, String>> {
-        val held = unwrap(block)
+        var held = unwrap(block)
+        while (true) {
+            val node = held
+            if (node is MethodCallExpr && node.nameAsString == "requireNonNull" && node.arguments.size == 1 &&
+                runCatching { node.resolve().declaringType().qualifiedName }.getOrNull() == "java.util.Objects"
+            ) {
+                held = unwrap(node.getArgument(0))
+            } else break
+        }
         val direct = holderField(held) ?: staticField(held)?.first
         if (direct != null) return staticInitializerOwner(registration)?.let { listOf(direct to it) } ?: emptyList()
         val name = ((held as? MethodCallExpr)?.takeIf { it.nameAsString in setOf("get", "value") && it.arguments.isEmpty() }?.scope?.orElse(null) ?: held)
@@ -771,7 +779,12 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
         // Co-registration helper returning a local block holder:
         // `DeferredHolder<Block, T> ret = BLOCKS.register(name, block); ITEMS.register(name, () -> new ...BlockItem(ret.get(), ...)); return ret;`
         if (registration.findAncestor(LambdaExpr::class.java).isPresent) return emptyList()
-        if ((registration.parentNode.orElse(null) as? ExpressionStmt)?.parentNode?.orElse(null) !== method.body.orElse(null)) return emptyList()
+        val topStmt = (registration.parentNode.orElse(null) as? ExpressionStmt)
+            ?: ((registration.parentNode.orElse(null) as? VariableDeclarator)
+                ?.takeIf { it.initializer.orElse(null) === registration }
+                ?.parentNode?.orElse(null) as? com.github.javaparser.ast.expr.VariableDeclarationExpr)
+                ?.parentNode?.orElse(null) as? ExpressionStmt
+        if (topStmt?.parentNode?.orElse(null) !== method.body.orElse(null)) return emptyList()
         val retDecl = method.findAll(VariableDeclarator::class.java).singleOrNull { it.nameAsString == name.nameAsString } ?: return emptyList()
         val reassigned = method.body.map { body ->
             body.findAll(com.github.javaparser.ast.expr.AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == name.nameAsString }

@@ -65,6 +65,17 @@ internal class Neo2612EntityLootQueries(
                 if (id != null && id.scope.orElse(null) === call && id.arguments.isEmpty() && id.nameAsString == "location" &&
                     Neo2612Resolution.method(id, types).declaringType().qualifiedName == KEY
                 ) {
+                    val parent = id.parentNode.orElse(null)
+                    if (parent is com.github.javaparser.ast.stmt.ReturnStmt && parent.expression.orElse(null) === id) {
+                        plans.getOrPut(unit) { mutableListOf() } += {
+                            val mapped = MethodCallExpr(call.clone(), "map")
+                                .addArgument(StaticJavaParser.parseExpression<Expression>("net.minecraft.resources.ResourceKey::identifier"))
+                            val replacement = MethodCallExpr(mapped, "orElse")
+                                .addArgument(StaticJavaParser.parseExpression<Expression>("net.minecraft.resources.Identifier.withDefaultNamespace(\"empty\")"))
+                            check(id.replace(replacement))
+                        }
+                        continue
+                    }
                     val local = id.parentNode.orElse(null) as? VariableDeclarator
                     require(local != null && local.initializer.orElse(null) === id && local.parentNode.orElse(null) is VariableDeclarationExpr) {
                         "Entity loot ID must initialize a method-local variable: $id"

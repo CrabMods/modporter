@@ -3,9 +3,11 @@ package com.modporter.rules.neoforge1211to2612
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.ArrayAccessExpr
 import com.github.javaparser.ast.expr.ArrayInitializerExpr
@@ -21,6 +23,9 @@ import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import com.github.javaparser.resolution.TypeSolver
 import com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory
+import com.github.javaparser.ast.Node
+import java.util.Collections
+import java.util.IdentityHashMap
 
 /**
  * 26.1.2 expands the old integer custom-model selector into one float channel; this is also
@@ -32,8 +37,19 @@ internal object Neo2612ExactCustomModelData {
     internal const val OWNER = "net.minecraft.world.item.component.CustomModelData"
     private const val LIMIT = 16_777_216L
 
+    data class ExactPlan(val actions: List<() -> Unit>, val claimedNodes: Set<Node>)
+
     fun plan(unit: CompilationUnit, types: TypeSolver, project: List<CompilationUnit>): List<() -> Unit> =
-        unit.findAll(ObjectCreationExpr::class.java).mapNotNull { creation ->
+        planWithClaims(unit, types, project).actions
+
+    fun isStaticOutOfRange(expression: Expression): Boolean {
+        val value = integer(unwrap(expression)) ?: return false
+        return value !in -LIMIT..LIMIT
+    }
+
+    fun planWithClaims(unit: CompilationUnit, types: TypeSolver, project: List<CompilationUnit>): ExactPlan {
+        val claimed = Collections.newSetFromMap(IdentityHashMap<Node, Boolean>())
+        val creationActions = unit.findAll(ObjectCreationExpr::class.java).mapNotNull { creation ->
             if (creation.type.nameAsString != "CustomModelData" ||
                 creation.arguments.size != 1 || creation.scope.isPresent || creation.anonymousClassBody.isPresent) return@mapNotNull null
             val constructor = runCatching { creation.resolve() }.getOrNull() ?: return@mapNotNull null
@@ -46,6 +62,7 @@ internal object Neo2612ExactCustomModelData {
             val context = JavaParserFactory.getContext(creation, types)
             if (listOf("java", "net").any { context.solveSymbol(it).isSolved || context.solveType(it).isSolved })
                 return@mapNotNull null
+            claimed.add(creation)
             val template = construction(value.toString())
             val action: () -> Unit = {
                 check(creation.arguments.singleOrNull() === value && creation.findCompilationUnit().orElse(null) === unit &&
@@ -58,7 +75,10 @@ internal object Neo2612ExactCustomModelData {
                 }
             }
             action
-        } + assertedSelectors(unit, project)
+        }
+        val assertionActions = assertedSelectors(unit, project, claimed)
+        return ExactPlan(creationActions + assertionActions, claimed)
+    }
 
     fun construction(value: String) =
         "new $OWNER(java.util.List.of((float) ($value)), java.util.List.of(), java.util.List.of(), java.util.List.of())"
@@ -111,7 +131,11 @@ internal object Neo2612ExactCustomModelData {
 
     /** Compare the first native float channel exactly. Fractional and out-of-range data fail the
      * original assertion instead of truncating to an apparently correct integer. */
-    private fun assertedSelectors(unit: CompilationUnit, project: List<CompilationUnit>): List<() -> Unit> {
+    private fun assertedSelectors(
+        unit: CompilationUnit,
+        project: List<CompilationUnit>,
+        claimed: MutableSet<Node>
+    ): List<() -> Unit> {
         if (unit.imports.none { it.nameAsString == OWNER }) return emptyList()
         return unit.findAll(MethodCallExpr::class.java).mapNotNull { call ->
             if (call.nameAsString != "value" || call.arguments.isNotEmpty()) return@mapNotNull null
@@ -120,6 +144,7 @@ internal object Neo2612ExactCustomModelData {
             if (check.nameAsString != "assertEquals" || check.arguments.size !in 2..3 || check.getArgument(1) !== call ||
                 runCatching { value.calculateResolvedType().asReferenceType().qualifiedName }.getOrNull() != OWNER ||
                 !registeredSelector(check.getArgument(0), project)) return@mapNotNull null
+            claimed.add(call)
             val replacement = StaticJavaParser.parseExpression<Expression>(
                 "new java.math.BigDecimal((double) $value.floats().get(0)).intValueExact()")
             val edit: () -> Unit = { kotlin.check(call.replace(replacement)) }
@@ -132,18 +157,74 @@ internal object Neo2612ExactCustomModelData {
         return value in -LIMIT..LIMIT
     }
 
-    private fun integer(expression: Expression): Long? = when (expression) {
+    private fun integer(
+        expression: Expression,
+        visited: MutableSet<VariableDeclarator> = Collections.newSetFromMap(IdentityHashMap())
+    ): Long? = when (expression) {
         is IntegerLiteralExpr -> runCatching { expression.asNumber().toInt().toLong() }.getOrNull()
         is UnaryExpr -> {
-            val operand = unwrap(expression.expression) as? IntegerLiteralExpr
-            val value = operand?.let { runCatching { it.asNumber().toInt().toLong() }.getOrNull() }
+            val value = integer(unwrap(expression.expression), visited)
             when (expression.operator) {
                 UnaryExpr.Operator.MINUS -> value?.let { (-it.toInt()).toLong() }
                 UnaryExpr.Operator.PLUS -> value
                 else -> null
             }
         }
+        is NameExpr -> resolveConstantIntVariable(expression, visited)
+        is FieldAccessExpr -> resolveStaticConstantIntField(expression, visited)
         else -> null
+    }
+
+    private fun resolveConstantIntVariable(expression: NameExpr, visited: MutableSet<VariableDeclarator>): Long? {
+        val binding = runCatching { expression.resolve() }.getOrNull() ?: return null
+        val node = runCatching { binding.toAst().orElse(null) }.getOrNull() ?: return null
+        return when {
+            binding.isField -> resolveStaticFinalIntDecl(node, expression.nameAsString, visited)
+            binding.isVariable -> {
+                val decl = when (node) {
+                    is VariableDeclarator -> node
+                    is VariableDeclarationExpr -> node.variables.singleOrNull { it.nameAsString == expression.nameAsString }
+                    else -> null
+                } ?: return null
+                val varExpr = decl.parentNode.orElse(null) as? VariableDeclarationExpr ?: return null
+                if (!varExpr.isFinal || decl.typeAsString != "int" || !visited.add(decl)) return null
+                decl.initializer.orElse(null)?.let { integer(unwrap(it), visited) }
+            }
+            else -> null
+        }
+    }
+
+    private fun resolveStaticConstantIntField(expression: FieldAccessExpr, visited: MutableSet<VariableDeclarator>): Long? {
+        if (!isStaticTypeQualifier(expression.scope)) return null
+        val scopeAsValue = (unwrap(expression.scope) as? NameExpr)?.let { scopeName ->
+            runCatching { scopeName.resolve() }.getOrNull()?.let { it.isVariable || it.isParameter || it.isField }
+        } == true
+        if (scopeAsValue) return null
+        val binding = runCatching { expression.resolve() }.getOrNull() ?: return null
+        if (!binding.isField) return null
+        val node = runCatching { binding.toAst().orElse(null) }.getOrNull() ?: return null
+        return resolveStaticFinalIntDecl(node, expression.nameAsString, visited)
+    }
+
+    private fun resolveStaticFinalIntDecl(
+        node: com.github.javaparser.ast.Node,
+        name: String,
+        visited: MutableSet<VariableDeclarator>
+    ): Long? {
+        val (field, decl) = when (node) {
+            is FieldDeclaration -> node to node.variables.singleOrNull { it.nameAsString == name }
+            is VariableDeclarator -> (node.parentNode.orElse(null) as? FieldDeclaration) to node
+            else -> null to null
+        }
+        if (field == null || decl == null || !field.isStatic || !field.isFinal || decl.typeAsString != "int") return null
+        if (!visited.add(decl)) return null
+        return decl.initializer.orElse(null)?.let { integer(unwrap(it), visited) }
+    }
+
+    private tailrec fun isStaticTypeQualifier(expression: Expression): Boolean = when (expression) {
+        is NameExpr -> true
+        is FieldAccessExpr -> isStaticTypeQualifier(expression.scope)
+        else -> false
     }
 
     /** Direct sibling declaration and a single read of the fresh array; no aliases/writes/captures. */

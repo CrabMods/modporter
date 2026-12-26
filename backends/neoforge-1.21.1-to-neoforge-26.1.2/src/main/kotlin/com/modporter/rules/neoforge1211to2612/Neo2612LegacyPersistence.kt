@@ -42,13 +42,16 @@ internal class Neo2612LegacyPersistence(private val project: Path) {
             }
         }
 
-        // EntityType.create(CompoundTag, Level) -> LegacyPersistence.createEntity(tag, level).
+        // EntityType.create(CompoundTag, LevelSubtype) -> LegacyPersistence.createEntity(tag, level).
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString == "create" &&
-                call.scope.orElse(null)?.toString() == "EntityType" &&
+                call.scope.orElse(null)?.toString() in setOf("EntityType", "net.minecraft.world.entity.EntityType") &&
                 call.arguments.size == 2 &&
-                runCatching { call.getArgument(0).calculateResolvedType().describe() == COMPOUND &&
-                    call.getArgument(1).calculateResolvedType().describe() == LEVEL }.getOrDefault(false)) {
+                runCatching {
+                    call.getArgument(0).calculateResolvedType().describe() == COMPOUND &&
+                        isLevelType(call.getArgument(1))
+                }.getOrDefault(false)
+            ) {
                 used = true
                 actions += { call.setScope(StaticJavaParser.parseExpression(helper)).setName("createEntity"); Unit }
             }
@@ -113,6 +116,12 @@ internal class Neo2612LegacyPersistence(private val project: Path) {
             }
             id.addArgument(resize)
         }
+    }
+
+    private fun isLevelType(expr: com.github.javaparser.ast.expr.Expression): Boolean {
+        val resolved = runCatching { expr.calculateResolvedType().asReferenceType() }.getOrNull() ?: return false
+        return resolved.qualifiedName == LEVEL ||
+            runCatching { resolved.allAncestors.any { it.qualifiedName == LEVEL } }.getOrDefault(false)
     }
 
     private companion object {

@@ -58,6 +58,7 @@ internal class Neo2612RenderContracts(
         private const val LEVEL_RENDERER = "net.minecraft.client.renderer.LevelRenderer"
         private const val VERTEX_BUFFER = "com.mojang.blaze3d.vertex.VertexBuffer"
         private const val DUST = "net.minecraft.core.particles.DustParticleOptions"
+        private const val DUST_TRANSITION = "net.minecraft.core.particles.DustColorTransitionOptions"
         private const val CATNIP_COLOR = "net.createmod.catnip.theme.Color"
         private const val MTH = "net.minecraft.util.Mth"
         private const val SKY_RENDERER_AT = "public net.minecraft.client.renderer.LevelRenderer skyRenderer"
@@ -76,7 +77,7 @@ internal class Neo2612RenderContracts(
             "AFTER_WEATHER" to "AfterWeather",
             "AFTER_LEVEL" to "AfterLevel"
         )
-        val names = listOf(RENDER_STAGE, BUFFER_UPLOADER, OLD_RENDER_TYPE, CAMERA, DUST, MTH,
+        val names = listOf(RENDER_STAGE, BUFFER_UPLOADER, OLD_RENDER_TYPE, CAMERA, DUST, DUST_TRANSITION, MTH,
             LEVEL_RENDERER, VERTEX_BUFFER,
             "getNearPlane", "lineStrip", "drawWithShader", "skyBuffer", "darkBuffer", "rainSoundTime",
             "starBuffer", "cloudBuffer", "prevCloudsType", "generateClouds", "callBuildClouds", "buildClouds",
@@ -90,7 +91,7 @@ internal class Neo2612RenderContracts(
             "CubicSampler", "getCloudsType", "getDarkenWorldAmount", "clouds", "cloudsDepthOnly",
             "setupRenderState", "clearRenderState", "getSunAngle", "getStarBrightness", "getBrightness",
             "depthMask", "disableCull", "enableCull", "enableDepthTest", "disableDepthTest", "cutout",
-            "getBlockPosition", "fromRGB24")
+            "getBlockPosition", "fromRGB24", "getCloudColor")
     }
 
     private val owner by lazy { requireNotNull(Neo2612ModMetadata.supportOwner(project)) {
@@ -119,10 +120,16 @@ internal class Neo2612RenderContracts(
     private var cameraUsed = false
     private var vboUsed = false
     private var lightTextureUsed = false
+    internal fun markLightTextureUsed() { lightTextureUsed = true }
     private var customDimEffectsUsed = false
     private var skyCloudsUsed = false
     private var rgbUsed = false
     private var shaderUsed = false
+    internal fun markShaderUsed() { shaderUsed = true }
+    internal fun markVboAndSkyCloudsUsed() {
+        vboUsed = true
+        skyCloudsUsed = true
+    }
     private var uniformUsed = false
     private var registerShadersUsed = false
     private var renderStateShardUsed = false
@@ -1316,6 +1323,30 @@ internal class Neo2612RenderContracts(
                 arguments.forEach { call.addArgument(it) }
             }
         }
+        for (creation in unit.findAll(ObjectCreationExpr::class.java).filter { it.arguments.size == 3 && it.type.nameAsString == "DustColorTransitionOptions" }) {
+            val constructor = runCatching { creation.resolve() }.getOrNull() ?: continue
+            if (constructor.declaringType().qualifiedName != DUST_TRANSITION || constructor.numberOfParams != 3 ||
+                constructor.getParam(0).type.describe() != "org.joml.Vector3f" ||
+                constructor.getParam(1).type.describe() != "org.joml.Vector3f" ||
+                constructor.getParam(2).type.describe() != "float"
+            ) continue
+            val allowed = listOf(creation.getArgument(0), creation.getArgument(1))
+            require(freshDustColor(unit, creation.getArgument(0), allowed) && freshDustColor(unit, creation.getArgument(1), allowed)) {
+                "Dust transition RGB24 conversion needs non-null fresh vectors with no retained aliases: $creation"
+            }
+            require(units.none { source -> source.findAll(MethodCallExpr::class.java).any {
+                it.nameAsString in setOf("getFromColor", "getToColor") && methodOwner(it) == DUST_TRANSITION
+            } }) { "Source DustColorTransitionOptions getter exposes mutable float vector; RGB24 needs a separate value contract" }
+            colorUsed = true
+            actions += {
+                val arguments = creation.arguments.toList()
+                val call = MethodCallExpr(StaticJavaParser.parseExpression(colorHelper), "dustTransition")
+                creation.comment.ifPresent { call.setComment(it.clone()) }
+                check(creation.replace(call)) { "Dust transition construction left its bound source unit: $creation" }
+                creation.arguments.clear()
+                arguments.forEach { call.addArgument(it) }
+            }
+        }
         for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "color" && it.arguments.size == 3 }) {
             val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
             if (method.declaringType().qualifiedName != MTH || method.numberOfParams != 3 ||
@@ -1329,7 +1360,7 @@ internal class Neo2612RenderContracts(
     }
 
     /** Local reassignment to fresh vectors is allowed, but the vector cannot escape or be mutated through another read. */
-    private fun freshDustColor(unit: CompilationUnit, expression: Expression): Boolean {
+    private fun freshDustColor(unit: CompilationUnit, expression: Expression, allowedReads: Collection<Expression> = listOf(expression)): Boolean {
         fun creates(value: Expression?, type: String): Boolean = value is ObjectCreationExpr && value.anonymousClassBody.isEmpty &&
             runCatching { value.type.resolve().asReferenceType().qualifiedName }.getOrNull() == type
         fun local(reference: NameExpr): VariableDeclarator? = runCatching {
@@ -1344,6 +1375,14 @@ internal class Neo2612RenderContracts(
             val name = value as? NameExpr ?: return false
             val variable = local(name) ?: return false
             if (variable.parentNode.orElse(null) !is VariableDeclarationExpr || !creates(variable.initializer.orElse(null), CATNIP_COLOR)) return false
+            val method = variable.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+            return method.findAll(AssignExpr::class.java).none { (it.target as? NameExpr)?.let(::local) === variable }
+        }
+        fun plainVec3(value: Expression): Boolean {
+            if (creates(value, "net.minecraft.world.phys.Vec3")) return true
+            val name = value as? NameExpr ?: return false
+            val variable = local(name) ?: return false
+            if (variable.parentNode.orElse(null) !is VariableDeclarationExpr || !creates(variable.initializer.orElse(null), "net.minecraft.world.phys.Vec3")) return false
             val method = variable.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
             return method.findAll(AssignExpr::class.java).none { (it.target as? NameExpr)?.let(::local) === variable }
         }
@@ -1367,10 +1406,12 @@ internal class Neo2612RenderContracts(
             return found
         }
         // Catnip Color.asVectorF (Ponder 1.0.87+mc1.21.1) allocates a Vector3f from the current RGB channels.
-        // Prove the virtual call uses the concrete Color factory, including a parameter shared by source callers.
+        // Vec3.toVector3f() allocates a fresh Vector3f((float) x, (float) y, (float) z) from a non-null Vec3.
         fun fresh(value: Expression): Boolean = creates(value, "org.joml.Vector3f") ||
             value is MethodCallExpr && value.nameAsString == "asVectorF" && value.arguments.isEmpty() &&
-            methodOwner(value) == CATNIP_COLOR && value.scope.orElse(null)?.let { plainColor(it) || parameterColor(it) } == true
+            methodOwner(value) == CATNIP_COLOR && value.scope.orElse(null)?.let { plainColor(it) || parameterColor(it) } == true ||
+            value is MethodCallExpr && value.nameAsString == "toVector3f" && value.arguments.isEmpty() &&
+            methodOwner(value) == "net.minecraft.world.phys.Vec3" && value.scope.orElse(null)?.let(::plainVec3) == true
         if (fresh(expression)) return true
         val name = expression as? NameExpr ?: return false
         val variable = local(name) ?: return false
@@ -1380,7 +1421,7 @@ internal class Neo2612RenderContracts(
             it.nameAsString == name.nameAsString && local(it) === variable
         }
         return references.any { it === name } && references.all { reference ->
-            if (reference === name) true else {
+            if (allowedReads.any { it === reference }) true else {
                 val assignment = reference.parentNode.orElse(null) as? AssignExpr
                 assignment != null && assignment.target === reference && assignment.operator == AssignExpr.Operator.ASSIGN && fresh(assignment.value)
             }
@@ -2030,7 +2071,7 @@ internal class Neo2612RenderContracts(
             cls.extendedTypes.any { ext -> ext.nameAsString == "RenderType" && resolveTypeFqn(ext) == OLD_RENDER_TYPE }
         }
         val usesRenderStateShard = customRenderTypeClasses.isNotEmpty() ||
-            unit.imports.any { !it.isStatic && it.nameAsString == renderStateShardFqn } ||
+            unit.imports.any { it.nameAsString == renderStateShardFqn || it.nameAsString.startsWith("$renderStateShardFqn.") } ||
             unit.findAll(MethodCallExpr::class.java).any {
                 it.nameAsString == "create" && it.arguments.size == 7 &&
                     (methodOwner(it) == OLD_RENDER_TYPE || it.getArgument(6).let { a -> resolveExprFqn(a)?.contains("CompositeState") == true || a.toString().contains("CompositeState") })
@@ -2040,8 +2081,38 @@ internal class Neo2612RenderContracts(
             lateRenderStateShardUnits += unit
             lateCustomRenderTypeClasses += customRenderTypeClasses
             for (imp in unit.imports.toList()) {
-                if (!imp.isStatic && !imp.isAsterisk && imp.nameAsString == renderStateShardFqn) {
+                if (imp.nameAsString == renderStateShardFqn) {
                     actions += { imp.setName(renderStateHelper) }
+                } else if (imp.nameAsString.startsWith("$renderStateShardFqn.")) {
+                    val suffix = imp.nameAsString.removePrefix(renderStateShardFqn)
+                    actions += { imp.setName(renderStateHelper + suffix) }
+                }
+            }
+            // DepthTestStateShard subclasses that assign setupState using removed RenderSystem.enableDepthTest/depthFunc
+            for (cls in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                val extendsDepth = cls.extendedTypes.any { ext ->
+                    ext.nameAsString == "DepthTestStateShard" &&
+                        (resolveTypeFqn(ext) == "$renderStateShardFqn.DepthTestStateShard" ||
+                            unit.imports.any { it.nameAsString == "$renderStateShardFqn.DepthTestStateShard" || it.nameAsString == renderStateShardFqn })
+                }
+                if (!extendsDepth) continue
+                for (stmt in cls.findAll(ExpressionStmt::class.java)) {
+                    val mc = stmt.expression as? MethodCallExpr ?: continue
+                    val sc = (mc.scope.orElse(null) as? NameExpr)?.nameAsString
+                    if (sc != "RenderSystem" && methodOwner(mc) != RENDER_SYSTEM) continue
+                    when {
+                        mc.nameAsString in setOf("enableDepthTest", "disableDepthTest") && mc.arguments.isEmpty() -> {
+                            actions += { if (stmt.parentNode.isPresent) stmt.remove() }
+                        }
+                        mc.nameAsString == "depthFunc" && mc.arguments.size == 1 -> {
+                            val arg = mc.getArgument(0)
+                            actions += {
+                                if (stmt.parentNode.isPresent) {
+                                    stmt.replace(StaticJavaParser.parseStatement("this.func = ${arg.clone()};"))
+                                }
+                            }
+                        }
+                    }
                 }
             }
             for (t in unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java)) {
@@ -2126,6 +2197,13 @@ internal class Neo2612RenderContracts(
             val encMethod = call.findAncestor(MethodDeclaration::class.java).orElse(null)
             val encClass = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
             val isDimEffects = isDimensionEffectsClass(encClass)
+            val isLevelRendererMixinClass = encClass?.annotations?.any { ann ->
+                ann.nameAsString.substringAfterLast('.') == "Mixin" &&
+                    ann.findAll(com.github.javaparser.ast.expr.ClassExpr::class.java).any { ce ->
+                        runCatching { ce.type.resolve().asReferenceType().qualifiedName }.getOrNull() == LEVEL_RENDERER ||
+                            ce.type.asString().substringAfterLast('.') == "LevelRenderer"
+                    }
+            } == true
             val isGuiOverlay = isDimEffects ||
                 (encClass?.implementedTypes?.any { it.nameAsString in setOf("Layer", "LayeredDraw.Layer") } == true) ||
                 (encMethod?.parameters?.any { p ->
@@ -2177,7 +2255,7 @@ internal class Neo2612RenderContracts(
                         if (call.parentNode.isPresent) call.replace(StaticJavaParser.parseExpression("net.minecraft.client.renderer.Sheets.cutoutBlockSheet()"))
                     }
                 }
-                "setupRenderState", "clearRenderState" -> if (call.arguments.isEmpty() && isDimEffects &&
+                "setupRenderState", "clearRenderState" -> if (call.arguments.isEmpty() && (isDimEffects || isLevelRendererMixinClass) &&
                     methodOwner(call) in setOf(
                         OLD_RENDER_TYPE,
                         "net.minecraft.client.renderer.rendertype.RenderType",
@@ -2295,6 +2373,21 @@ internal class Neo2612RenderContracts(
                                 MethodCallExpr(
                                     StaticJavaParser.parseExpression(skyCloudsHelper),
                                     "getStarBrightness",
+                                    com.github.javaparser.ast.NodeList(sc.clone(), call.getArgument(0).clone())
+                                )
+                            )
+                        }
+                    }
+                }
+                "getCloudColor" -> if (call.arguments.size == 1 && methodOwner(call) == clientLevelFqn) {
+                    val sc = call.scope.orElse(null) ?: continue
+                    skyCloudsUsed = true; touchedUnits += unit
+                    actions += {
+                        if (call.parentNode.isPresent) {
+                            call.replace(
+                                MethodCallExpr(
+                                    StaticJavaParser.parseExpression(skyCloudsHelper),
+                                    "getCloudColor",
                                     com.github.javaparser.ast.NodeList(sc.clone(), call.getArgument(0).clone())
                                 )
                             )
@@ -2451,7 +2544,9 @@ internal class Neo2612RenderContracts(
         if (rgbUsed) result[root.parent.resolve("PackedRgb.java")] = template("PackedRgb", rgbHelper.substringBeforeLast('.'))
         if (worldUsed || shaderUsed) {
             val id = requireNotNull(modId) { "Immediate world render pipelines need a literal owning mod_id" }
-            result[root.resolve("LegacyWorldGeometry.java")] = template("LegacyWorldGeometry").replace("@MODID@", id)
+            result[root.resolve("LegacyWorldGeometry.java")] = template("LegacyWorldGeometry")
+                .replace("@MODID@", id)
+                .replace("@LINE_CONSUMER@", if (lineUsed) "$lineHelper.nativeSegments(consumer)" else "consumer")
         }
         if (lineUsed) result[root.resolve("LegacyLineStrips.java")] = template("LegacyLineStrips")
         if (colorUsed) result[root.resolve("LegacyRenderColors.java")] = template("LegacyRenderColors")

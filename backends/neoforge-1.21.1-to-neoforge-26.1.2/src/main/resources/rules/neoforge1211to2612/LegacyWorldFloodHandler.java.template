@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 @Override public net.neoforged.neoforge.transfer.fluid.FluidResource getResource(int index) {
     return net.neoforged.neoforge.transfer.fluid.FluidResource.of(modporterObserveTank(index));
 }

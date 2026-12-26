@@ -7,6 +7,11 @@
       "id": "minecraft:blocking",
       "itemField": "SHIELD",
       "evaluation": "ACTIVE_USE_SAME_STACK"
+    },
+    {
+      "id": "minecraft:cast",
+      "itemField": "FISHING_ROD",
+      "evaluation": "FISHING_ROD_CAST"
     }
   ],
   "sourceInputs": {

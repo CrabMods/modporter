@@ -129,10 +129,24 @@ internal class Neo2612EntityQueries(private val project: Path, private val units
                 ThisExpr()
             }
             require(receiver !is SuperExpr) { "A super entity query needs its source default body: $call" }
+            val receiverType = if (call.scope.isPresent) {
+                runCatching { receiver.calculateResolvedType().erasure().describe() }.getOrNull()
+            } else {
+                runCatching { call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow().resolve().qualifiedName }.getOrNull()
+            }
+            val clientSubType = receiverType != null && receiverType.startsWith("net.minecraft.client.")
             val helper = if (armorCall) "$pkg.LegacyArmorSlots" else "$pkg.LegacyWaterQueries"
             actions += {
                 call.setScope(StaticJavaParser.parseExpression(helper))
-                call.addArgument(receiver)
+                if (clientSubType) {
+                    val castTarget = when (receiver) {
+                        is NameExpr, is FieldAccessExpr, is MethodCallExpr, is ThisExpr, is EnclosedExpr -> receiver
+                        else -> EnclosedExpr(receiver)
+                    }
+                    call.addArgument(com.github.javaparser.ast.expr.CastExpr(StaticJavaParser.parseType("Object"), castTarget))
+                } else {
+                    call.addArgument(receiver)
+                }
             }
         }
         for (reference in unit.findAll(MethodReferenceExpr::class.java).filter { it.identifier in QUERY_NAMES }) {
@@ -168,6 +182,11 @@ internal class Neo2612EntityQueries(private val project: Path, private val units
     private fun proveArmorIteration(unit: CompilationUnit, call: MethodCallExpr) {
         val parent = call.parentNode.orElse(null)
         if (parent is ForEachStmt && parent.iterable === call) return
+        if (parent is com.github.javaparser.ast.stmt.ReturnStmt && parent.expression.orElse(null) === call) {
+            val enclosing = call.findAncestor(MethodDeclaration::class.java).orElse(null)
+            val returnErasure = enclosing?.let { runCatching { it.type.resolve().erasure().describe() }.getOrNull() }
+            if (returnErasure == "java.lang.Iterable") return
+        }
         val variable = parent as? VariableDeclarator
         require(variable != null && variable.initializer.orElse(null) === call && variable.parentNode.orElse(null) is VariableDeclarationExpr &&
             variable.type.resolve().erasure().describe() == "java.lang.Iterable") {

@@ -1,0 +1,19 @@
+{
+  "id": "minecraft.villager",
+  "route": "neoforge-1.21.1-to-neoforge-26.1.2",
+  "table": "api-types.json",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.world.entity.npc.Villager",
+  "to": "net.minecraft.world.entity.npc.villager.Villager",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only"
+  ],
+  "reject": [
+    "ambiguous-target",
+    "missing-target",
+    "shadowed-owner"
+  ]
+}

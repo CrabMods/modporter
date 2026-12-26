@@ -36,7 +36,7 @@ class Neo2612GeneratedMixins {
      * [owner] names the mod of another source set it belongs to (null: the project's main mod).
      */
     data class Mixin(val name: String, val source: String, val target: String, val targetSource: String, val targetSourceSha256: String,
-        val side: Side = Side.COMMON, val family: String, val owner: Owner? = null)
+        val side: Side = Side.COMMON, val family: String, val owner: Owner? = null, val loaderOnly: Boolean = false)
 
     private val registered = linkedMapOf<Path, LinkedHashMap<String, Mixin>>()
     private val retired = linkedMapOf<Path, LinkedHashMap<String, MutableSet<String>>>()
@@ -49,16 +49,22 @@ class Neo2612GeneratedMixins {
     fun packageName(project: Path, owner: Owner?) =
         if (owner == null) packageName(project) else "com.modporter.generated.${owner.modId}.v2612.mixin"
 
+    private fun mixinPackage(project: Path, mixin: Mixin): String =
+        if (mixin.loaderOnly) "${packageName(project, mixin.owner)}.loader" else packageName(project, mixin.owner)
+
+    private fun entryName(mixin: Mixin): String =
+        if (mixin.loaderOnly) "loader.${mixin.name}" else mixin.name
+
     /** Registers [mixin] for [project] and returns its qualified class name. Registering the same class twice must agree. */
     fun register(project: Path, mixin: Mixin): String {
         require(Regex("[A-Z][A-Za-z0-9]*").matches(mixin.name)) { "Generated mixin class name is not a simple class name: ${mixin.name}" }
         require(mixin.owner == null || mixin.owner.sourceSet != "main") { "A generated mixin of the main source set has no separate owner: ${mixin.name}" }
         val mixins = registered.getOrPut(key(project)) { linkedMapOf() }
-        val slot = mixin.owner?.let { "${it.sourceSet}/${mixin.name}" } ?: mixin.name
+        val slot = (mixin.owner?.let { "${it.sourceSet}/" } ?: "") + entryName(mixin)
         val existing = mixins[slot]
         require(existing == null || existing == mixin) { "Generated mixin ${mixin.name} is registered twice with different contents" }
         mixins[slot] = mixin
-        return "${packageName(project, mixin.owner)}.${mixin.name}"
+        return "${mixinPackage(project, mixin)}.${mixin.name}"
     }
 
     fun registered(project: Path): List<Mixin> = registered[key(project)]?.values?.toList().orEmpty()
@@ -74,21 +80,42 @@ class Neo2612GeneratedMixins {
         retired.getOrPut(key(project)) { linkedMapOf() }.getOrPut(configuration) { linkedSetOf() }.add(member)
     }
 
-    internal fun retireMainRegistration(project: Path, qualifiedName: String): Boolean {
-        val resources = project.resolve("src/main/resources")
-        if (!resources.isDirectory()) return false
+    internal fun retireMainRegistration(project: Path, qualifiedName: String, extraResourceRoots: List<Path> = emptyList()): Boolean {
+        val resourceDirs = (listOfNotNull(
+            project.resolve("src/main/resources"),
+            project.parent?.resolve("common/src/main/resources")
+        ) + extraResourceRoots).map { it.toAbsolutePath().normalize() }.distinct().filter { it.isDirectory() }
+        if (resourceDirs.isEmpty()) return false
         var retiredEntry = false
-        for (configuration in resources.listDirectoryEntries("*.mixins.json").filter { it.isRegularFile() }.sorted()) {
-            val model = Json.parseToJsonElement(configuration.readText()).jsonObject
-            val pkg = model["package"]?.jsonPrimitive?.contentOrNull ?: continue
-            if (!qualifiedName.startsWith("$pkg.")) continue
-            val member = qualifiedName.removePrefix("$pkg.")
-            if (Side.entries.any { side -> (model[side.array] as? JsonArray)?.contains(JsonPrimitive(member)) == true }) {
-                retire(project, configuration.name, member)
-                retiredEntry = true
+        for (resources in resourceDirs) {
+            for (configuration in resources.listDirectoryEntries("*.mixins.json").filter { it.isRegularFile() }.sorted()) {
+                val model = Json.parseToJsonElement(configuration.readText()).jsonObject
+                val pkg = model["package"]?.jsonPrimitive?.contentOrNull ?: continue
+                if (!qualifiedName.startsWith("$pkg.")) continue
+                val member = qualifiedName.removePrefix("$pkg.")
+                if (Side.entries.any { side -> (model[side.array] as? JsonArray)?.contains(JsonPrimitive(member)) == true }) {
+                    retire(project, configuration.name, member)
+                    retiredEntry = true
+                }
             }
         }
         return retiredEntry
+    }
+
+    internal fun activeMixinPackages(project: Path, extraResourceRoots: List<Path> = emptyList()): Set<String> {
+        val resourceDirs = (listOfNotNull(
+            project.resolve("src/main/resources"),
+            project.parent?.resolve("common/src/main/resources")
+        ) + extraResourceRoots).map { it.toAbsolutePath().normalize() }.distinct().filter { it.isDirectory() }
+        val packages = linkedSetOf<String>()
+        for (resources in resourceDirs) {
+            for (configuration in resources.listDirectoryEntries("*.mixins.json").filter { it.isRegularFile() }.sorted()) {
+                val model = Json.parseToJsonElement(configuration.readText()).jsonObject
+                val pkg = model["package"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
+                packages += pkg
+            }
+        }
+        return packages
     }
 
     fun retired(project: Path): Map<String, Set<String>> = retired[key(project)].orEmpty()
@@ -138,7 +165,7 @@ class Neo2612GeneratedMixins {
 
     /** The generated mixin classes, written by the API pass with the other generated Java. */
     fun javaSources(project: Path): Map<Path, String> = registered(project).associate { mixin ->
-        val pkg = packageName(project, mixin.owner)
+        val pkg = mixinPackage(project, mixin)
         project.resolve("src/${mixin.owner?.sourceSet ?: "main"}/java/${pkg.replace('.', '/')}/${mixin.name}.java") to mixin.source.replace("@PACKAGE@", pkg)
     }
 
@@ -159,7 +186,7 @@ class Neo2612GeneratedMixins {
 
     private fun configuration(project: Path, owner: Owner?): Pair<Path, String>? {
         val mixins = registered(project).filter { it.owner == owner }.ifEmpty { return null }
-        fun array(side: Side) = mixins.filter { it.side == side }.joinToString(", ") { "\"${it.name}\"" }
+        fun array(side: Side) = mixins.filter { it.side == side }.joinToString(", ") { "\"${entryName(it)}\"" }
         val text = buildString {
             append("{\n")
             append("  \"required\": true,\n")
@@ -191,7 +218,7 @@ class Neo2612GeneratedMixins {
     }
 
     fun notes(project: Path): List<ReportNote> = registered(project).map { mixin ->
-        ReportNote("Generated mixins", "`${packageName(project, mixin.owner)}.${mixin.name}` (${mixin.family}) targets `${mixin.target}`, " +
+        ReportNote("Generated mixins", "`${mixinPackage(project, mixin)}.${mixin.name}` (${mixin.family}) targets `${mixin.target}`, " +
             "26.1.2 source `${mixin.targetSource}` sha256 `${mixin.targetSourceSha256}`; declared in `${configName(project, mixin.owner)}`" +
             (mixin.owner?.let { " of the `${it.modId}` mod (src/${it.sourceSet})" }
                 ?: if (isLibrary(project)) ", which this library ships with its manifest `${LibraryMixins.manifest(requireNotNull(Neo2612ModMetadata.supportOwner(project)))}` " +

@@ -123,6 +123,11 @@
       "writes": "DeferredHolder#get offset 1 -> value() offset 2 -> bind(true): DeferredHolder.holder at bind offset 35, guarded by getfield holder; ifnull 8; return (offsets 1-7): write-once lazy init from BaseMappedRegistry#resolve (reads; ResourceKey.create on the alias path interns once) and Holder.Reference#value (reads). bind is final; DeferredItem overrides only asItem and toStack, and DeferredRegister$Items#createHolder returns a plain DeferredItem.",
       "resets": "none: holder is written only in the constructor (offset 6, null) and at bind offset 35."
     },
+    "net.minecraft.core.Holder#value()": {
+      "jars": ["neoforge-26.1.2"],
+      "writes": "Holder.Direct#value and Holder.Reference#value read this.value without writing any field (Holder.java:53, 149-154); DeferredHolder#value calls bind(true), which performs write-once lazy init of DeferredHolder.holder guarded by if (this.holder != null) return (same bytecode proof as DeferredHolder#get).",
+      "resets": "none: DeferredHolder.holder is written only in the constructor and at bind once; Direct and Reference never write on value()."
+    },
     "net.minecraft.world.level.material.FluidState#getHeight(net.minecraft.world.level.BlockGetter, net.minecraft.core.BlockPos)": {
       "jars": ["neoforge-26.1.2"],
       "writes": "FluidState#getHeight delegates to FluidType/FlowingFluid#getHeight, reading block fluid state and neighbor heights without mutating world or fluid state outside lazy holder resolution.",

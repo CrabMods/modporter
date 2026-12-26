@@ -28,6 +28,16 @@ public final class LegacyEntityItemRenderer {
     }
 
     /**
+     * 1.21.1 BakedModel#isGui3d was false for flat generated item models and true for 3D block/entity models.
+     * 26.1.2 replaced the query with the resolved item render state's model bounding box depth (&gt; 1/16 block).
+     */
+    public static boolean isGui3d(ItemStack stack) {
+        ItemStackRenderState state = new ItemStackRenderState();
+        Minecraft.getInstance().getItemModelResolver().updateForTopItem(state, stack, ItemDisplayContext.NONE, null, null, 0);
+        return state.getModelBoundingBox().getZsize() > 0.0625F;
+    }
+
+    /**
      * 1.21.1 ItemRenderer.getArmorFoilBuffer (ItemRenderer.java:167): with foil, the armor entity glint buffer and the given
      * render type's buffer together, else the given render type's buffer (26.1.2 RenderTypes.armorEntityGlint is the 1.21.1
      * RenderType.armorEntityGlint).

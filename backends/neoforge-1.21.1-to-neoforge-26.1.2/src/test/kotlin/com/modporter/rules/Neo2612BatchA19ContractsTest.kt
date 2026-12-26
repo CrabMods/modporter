@@ -206,4 +206,237 @@ class Neo2612BatchA19ContractsTest {
         assertEquals("example:modporter_legacy/sky", plan.json["default_clock"]?.toString()?.trim('"'))
         assertEquals(6, plan.json["timelines"]?.let { (it as kotlinx.serialization.json.JsonArray).size })
     }
+
+    @Test fun `recipe codecs unwrap xmap and flatXmap around Ingredient LIST_CODEC_NONEMPTY and stack STRICT_CODEC`() {
+        val project = temp.resolve("list-codec-recipes").createDirectories()
+        val mod = "example"
+        put(project, "gradle.properties", "mod_id=$mod\n")
+        val emptyBridgeText = requireNotNull(Neo2612RecipeJsonFields::class.java.getResourceAsStream("/rules/neoforge1211to2612/LegacyEmptyIngredient.java.template"))
+            .bufferedReader().use { it.readText() }
+            .replace("@PACKAGE@", "com.modporter.generated.$mod.v2612.recipes")
+            .replace("@MODID@", mod)
+        put(project, "src/main/java/com/modporter/generated/$mod/v2612/recipes/LegacyEmptyIngredient.java", "")
+            .writeText(emptyBridgeText)
+        put(project, "src/main/java/com/modporter/generated/$mod/v2612/recipes/LegacyRecipeStacks.java", "")
+            .writeText(com.modporter.rules.neoforge1211to2612.Neo2612RecipeStacks.supportSource(project))
+
+        put(project, "src/main/java/example/CookingSerializer.java", """
+            package example;
+            import com.mojang.serialization.MapCodec;
+            import com.mojang.serialization.codecs.RecordCodecBuilder;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.crafting.Ingredient;
+            import net.minecraft.world.item.crafting.RecipeSerializer;
+            public class CookingSerializer implements RecipeSerializer<Object> {
+                public static final MapCodec<Object> CODEC = RecordCodecBuilder.mapCodec(inst -> inst.group(
+                    Ingredient.LIST_CODEC_NONEMPTY.fieldOf("ingredients").xmap(list -> list, list -> list).forGetter(r -> null),
+                    com.modporter.generated.example.v2612.recipes.LegacyRecipeStacks.STRICT_CODEC.fieldOf("result").forGetter(r -> null)
+                ).apply(inst, null));
+            }
+        """)
+        put(project, "src/main/java/example/CuttingSerializer.java", """
+            package example;
+            import com.mojang.serialization.MapCodec;
+            import com.mojang.serialization.codecs.RecordCodecBuilder;
+            import net.minecraft.world.item.crafting.RecipeSerializer;
+            public class CuttingSerializer implements RecipeSerializer<Object> {
+                public static final MapCodec<Object> CODEC = RecordCodecBuilder.mapCodec(inst -> inst.group(
+                    com.modporter.generated.example.v2612.recipes.LegacyEmptyIngredient.LIST_CODEC_NONEMPTY.fieldOf("ingredients").flatXmap(list -> null, ing -> null).forGetter(r -> null),
+                    com.modporter.generated.example.v2612.recipes.LegacyEmptyIngredient.CODEC.fieldOf("tool").forGetter(r -> null)
+                ).apply(inst, null));
+            }
+        """)
+        put(project, "src/main/java/example/ModSerializers.java", """
+            package example;
+            import net.minecraft.core.registries.Registries;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            public class ModSerializers {
+                public static final DeferredRegister<Object> REG = DeferredRegister.create(Registries.RECIPE_SERIALIZER, "example");
+                static {
+                    REG.register("cooking", CookingSerializer::new);
+                    REG.register("cutting", CuttingSerializer::new);
+                }
+            }
+        """)
+
+        val fields = Neo2612RecipeJsonFields(project)
+        assertTrue(fields.unbound.isEmpty(), fields.unbound.toString())
+        val cooking = fields.contracts.getValue("example:cooking")
+        assertEquals(listOf("ingredients"), cooking.list)
+        assertEquals(listOf("result"), cooking.stacks)
+        assertEquals(emptySet(), cooking.legacyIngredientFields)
+
+        val cutting = fields.contracts.getValue("example:cutting")
+        assertEquals(listOf("ingredients"), cutting.list)
+        assertEquals(listOf("tool"), cutting.single)
+        assertEquals(setOf("ingredients", "tool"), cutting.legacyIngredientFields)
+
+        val cookJson = Json.parseToJsonElement("""{"type":"example:cooking","ingredients":[{"item":"minecraft:apple"}],"result":{"item":"minecraft:bread"}}""").jsonObject
+        val migratedCook = assertNotNull(Neo2612RecipeData.migrate(cookJson, "cook.json", fields))
+        assertEquals(Json.parseToJsonElement("""["minecraft:apple"]"""), migratedCook["ingredients"])
+        assertEquals(Json.parseToJsonElement("""{"id":"minecraft:bread","count":1}"""), migratedCook["result"])
+
+        val cutJson = Json.parseToJsonElement("""{"type":"example:cutting","ingredients":[{"item":"minecraft:oak_log"}],"tool":{"type":"example:tool_action","action":"axe_strip"}}""").jsonObject
+        val migratedCut = assertNotNull(Neo2612RecipeData.migrate(cutJson, "cut.json", fields))
+        assertEquals(cutJson["ingredients"], migratedCut["ingredients"])
+        assertEquals(cutJson["tool"], migratedCut["tool"])
+    }
+
+    @Test fun `hop-1 LegacyRecipeCodecs fromJson serializers bind direct and inherited array keys and fail closed on dynamic input`() {
+        val project = temp.resolve("legacy-json-reader").createDirectories()
+        val mod = "example"
+        put(project, "gradle.properties", "mod_id=$mod\n")
+        val emptyBridgeText = requireNotNull(Neo2612RecipeJsonFields::class.java.getResourceAsStream("/rules/neoforge1211to2612/LegacyEmptyIngredient.java.template"))
+            .bufferedReader().use { it.readText() }
+            .replace("@PACKAGE@", "com.modporter.generated.$mod.v2612.recipes")
+            .replace("@MODID@", mod)
+        put(project, "src/main/java/com/modporter/generated/$mod/v2612/recipes/LegacyEmptyIngredient.java", "")
+            .writeText(emptyBridgeText)
+        val opsBridgeText = requireNotNull(Neo2612RecipeJsonFields::class.java.getResourceAsStream("/rules/neoforge1211to2612/LegacyRecipeOps.java.template"))
+            .bufferedReader().use { it.readText() }
+            .replace("@PACKAGE@", "com.modporter.generated.$mod.v2612.recipes")
+        put(project, "src/main/java/com/modporter/generated/$mod/v2612/recipes/LegacyRecipeOps.java", "")
+            .writeText(opsBridgeText)
+        put(project, "src/main/java/com/modporter/generated/$mod/compat/LegacyRecipeCodecs.java", """
+            package com.modporter.generated.$mod.compat;
+            import com.google.gson.JsonObject;
+            import com.mojang.serialization.DataResult;
+            import com.mojang.serialization.DynamicOps;
+            import com.mojang.serialization.MapCodec;
+            import com.mojang.serialization.MapLike;
+            import net.minecraft.resources.Identifier;
+            public final class LegacyRecipeCodecs {
+                public interface JsonReader<T> { T read(Identifier id, JsonObject json); }
+                public static <T> MapCodec<T> codec(JsonReader<T> reader, Object writer) {
+                    try (var scope = com.modporter.generated.$mod.v2612.recipes.LegacyRecipeOps.push(ops)) {
+                        return reader.read(null, null);
+                    }
+                }
+            }
+        """)
+        put(project, "src/main/java/example/BaseRecipe.java", """
+            package example;
+            import com.google.gson.JsonArray;
+            import com.mojang.serialization.JsonOps;
+            import net.minecraft.core.NonNullList;
+            import net.minecraft.world.item.crafting.Ingredient;
+            public abstract class BaseRecipe {
+                public static NonNullList<Ingredient> itemsFromJson(JsonArray arr) {
+                    NonNullList<Ingredient> out = NonNullList.create();
+                    for (int i = 0; i < arr.size(); ++i) {
+                        Ingredient ing = com.modporter.generated.$mod.v2612.recipes.LegacyEmptyIngredient.CODEC.parse(
+                            com.modporter.generated.$mod.v2612.recipes.LegacyRecipeOps.context(JsonOps.INSTANCE), arr.get(i)).getOrThrow();
+                        out.add(ing);
+                    }
+                    return out;
+                }
+            }
+        """)
+        put(project, "src/main/java/example/DirectRecipe.java", """
+            package example;
+            import com.google.gson.JsonArray;
+            import com.google.gson.JsonObject;
+            import com.mojang.serialization.JsonOps;
+            import com.mojang.serialization.MapCodec;
+            import com.modporter.generated.$mod.compat.LegacyRecipeCodecs;
+            import net.minecraft.resources.Identifier;
+            import net.minecraft.util.GsonHelper;
+            import net.minecraft.world.item.crafting.RecipeSerializer;
+            public class DirectRecipe {
+                public static class DirectSerializer<T extends DirectRecipe> {
+                    public MapCodec<DirectRecipe> codec() {
+                        return LegacyRecipeCodecs.codec(this::fromJson, null);
+                    }
+                    public DirectRecipe fromJson(Identifier location, JsonObject json) {
+                        JsonArray ingredient = GsonHelper.getAsJsonArray(json, "ingredients");
+                        com.modporter.generated.$mod.v2612.recipes.LegacyEmptyIngredient.CODEC_NONEMPTY.parse(
+                            com.modporter.generated.$mod.v2612.recipes.LegacyRecipeOps.context(JsonOps.INSTANCE), ingredient.get(0)).getOrThrow();
+                        return new DirectRecipe();
+                    }
+                    public RecipeSerializer<DirectRecipe> modporterNativeSerializer() { return null; }
+                }
+            }
+        """)
+        put(project, "src/main/java/example/InheritedRecipe.java", """
+            package example;
+            import com.google.gson.JsonObject;
+            import com.mojang.serialization.MapCodec;
+            import com.modporter.generated.$mod.compat.LegacyRecipeCodecs;
+            import net.minecraft.resources.Identifier;
+            import net.minecraft.util.GsonHelper;
+            import net.minecraft.world.item.crafting.RecipeSerializer;
+            public class InheritedRecipe extends BaseRecipe {
+                public static class InheritedSerializer<T extends InheritedRecipe> {
+                    public MapCodec<InheritedRecipe> codec() {
+                        return LegacyRecipeCodecs.codec(this::fromJson, null);
+                    }
+                    public InheritedRecipe fromJson(Identifier location, JsonObject json) {
+                        itemsFromJson(GsonHelper.getAsJsonArray(json, "ingredients"));
+                        return new InheritedRecipe();
+                    }
+                    public RecipeSerializer<InheritedRecipe> modporterNativeSerializer() { return null; }
+                }
+            }
+        """)
+        put(project, "src/main/java/example/UnboundRecipe.java", """
+            package example;
+            import com.google.gson.JsonObject;
+            import com.mojang.serialization.JsonOps;
+            import com.mojang.serialization.MapCodec;
+            import com.modporter.generated.$mod.compat.LegacyRecipeCodecs;
+            import net.minecraft.resources.Identifier;
+            import net.minecraft.world.item.crafting.RecipeSerializer;
+            public class UnboundRecipe {
+                public static class UnboundSerializer<T extends UnboundRecipe> {
+                    public MapCodec<UnboundRecipe> codec() {
+                        return LegacyRecipeCodecs.codec(this::fromJson, null);
+                    }
+                    public UnboundRecipe fromJson(Identifier location, JsonObject json) {
+                        com.modporter.generated.$mod.v2612.recipes.LegacyEmptyIngredient.CODEC_NONEMPTY.parse(
+                            com.modporter.generated.$mod.v2612.recipes.LegacyRecipeOps.context(JsonOps.INSTANCE), dynamicExpr(json)).getOrThrow();
+                        return new UnboundRecipe();
+                    }
+                    private com.google.gson.JsonElement dynamicExpr(JsonObject json) { return json; }
+                    public RecipeSerializer<UnboundRecipe> modporterNativeSerializer() { return null; }
+                }
+            }
+        """)
+        put(project, "src/main/java/example/ModSerializers.java", """
+            package example;
+            import net.minecraft.core.registries.Registries;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            public class ModSerializers {
+                public static final DeferredRegister<Object> REG = DeferredRegister.create(Registries.RECIPE_SERIALIZER, "example");
+                static {
+                    REG.register("direct", () -> new DirectRecipe.DirectSerializer<DirectRecipe>().modporterNativeSerializer());
+                    REG.register("inherited", () -> new InheritedRecipe.InheritedSerializer<InheritedRecipe>().modporterNativeSerializer());
+                    REG.register("unbound", () -> new UnboundRecipe.UnboundSerializer<UnboundRecipe>().modporterNativeSerializer());
+                }
+            }
+        """)
+
+        val fields = Neo2612RecipeJsonFields(project)
+        assertEquals(
+            Neo2612RecipeJsonFields.Contract(emptyList(), listOf("ingredients"), legacyIngredientFields = setOf("ingredients")),
+            fields.contracts["example:direct"],
+            fields.unbound.toString()
+        )
+        assertEquals(
+            Neo2612RecipeJsonFields.Contract(emptyList(), listOf("ingredients"), legacyIngredientFields = setOf("ingredients")),
+            fields.contracts["example:inherited"],
+            fields.unbound.toString()
+        )
+        assertTrue("example:unbound" in fields.unbound, fields.unbound.toString())
+
+        val directJson = Json.parseToJsonElement("""{"type":"example:direct","ingredients":[{"tag":"c:flour"}],"result":{"item":"example:bread"}}""").jsonObject
+        val migrated = assertNotNull(Neo2612RecipeData.migrate(directJson, "direct.json", fields))
+        assertEquals(directJson["ingredients"], migrated["ingredients"])
+        val tags = Neo2612RecipeData.referencedTags(migrated, fields, includeExternalStandard = false)
+        assertEquals(listOf(kotlinx.serialization.json.JsonPrimitive("#c:flour")), tags)
+
+        val unboundJson = Json.parseToJsonElement("""{"type":"example:unbound","ingredients":[{"tag":"c:flour"}],"result":{"item":"example:bread"}}""").jsonObject
+        assertFailsWith<IllegalArgumentException> {
+            Neo2612RecipeData.migrate(unboundJson, "unbound.json", fields)
+        }
+    }
 }

@@ -650,4 +650,106 @@ class Neo2612WorldAndUiContractsTest {
         val rerun = apply(source, api)
         assertEquals(0, rerun.changeCount, "Expected idempotent second pass, got changes: ${rerun.changes}")
     }
+
+    @Test
+    fun `converts ClientTooltipComponent renderText and guards opaque Font alpha`() {
+        val source = temp.resolve("tooltip-text-source")
+        val api = temp.resolve("tooltip-text-api")
+        put(source, "gradle.properties", "mod_id=example\n")
+        put(api, "net/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipComponent.java", """
+            package net.minecraft.client.gui.screens.inventory.tooltip;
+            import net.minecraft.client.gui.Font;
+            import net.minecraft.client.renderer.MultiBufferSource;
+            import org.joml.Matrix4f;
+            public interface ClientTooltipComponent {
+                default void renderText(Font font, int mouseX, int mouseY, Matrix4f matrix, MultiBufferSource.BufferSource bufferSource) {}
+            }
+        """.trimIndent())
+        put(api, "net/minecraft/client/gui/Font.java", """
+            package net.minecraft.client.gui;
+            import net.minecraft.client.renderer.MultiBufferSource;
+            import org.joml.Matrix4f;
+            public class Font {
+                public enum DisplayMode { NORMAL }
+                public int drawInBatch(String text, float x, float y, int color, boolean dropShadow, Matrix4f matrix, MultiBufferSource buffer, DisplayMode mode, int bg, int light) { return 0; }
+            }
+        """.trimIndent())
+        put(api, "org/joml/Matrix4f.java", "package org.joml; public class Matrix4f {}")
+        put(api, "net/minecraft/client/renderer/MultiBufferSource.java",
+            "package net.minecraft.client.renderer; public interface MultiBufferSource { interface BufferSource extends MultiBufferSource {} }")
+        put(api, "net/minecraft/ChatFormatting.java",
+            "package net.minecraft; public enum ChatFormatting { GRAY; public Integer getColor() { return 0xAAAAAA; } }")
+
+        val testFile = put(source, "src/main/java/example/SampleTooltip.java", """
+            package example;
+            import net.minecraft.ChatFormatting;
+            import net.minecraft.client.gui.Font;
+            import net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipComponent;
+            import net.minecraft.client.renderer.MultiBufferSource;
+            import org.joml.Matrix4f;
+            public class SampleTooltip implements ClientTooltipComponent {
+                @Override
+                public void renderText(Font font, int mouseX, int mouseY, Matrix4f matrix, MultiBufferSource.BufferSource buffer) {
+                    font.drawInBatch("x2", mouseX + 10, mouseY + 8, ChatFormatting.GRAY.getColor(), true, matrix, buffer, Font.DisplayMode.NORMAL, 0, 15728880);
+                    font.drawInBatch("ok", mouseX + 1.5f, mouseY, -1, false, matrix, buffer, Font.DisplayMode.NORMAL, 0, 15728880);
+                }
+            }
+        """.trimIndent())
+
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        val updated = testFile.readText()
+        assertTrue(updated.contains("import net.minecraft.client.gui.GuiGraphicsExtractor;"), updated)
+        assertTrue(updated.contains("public void extractText(GuiGraphicsExtractor guiGraphics, Font font, int mouseX, int mouseY)"), updated)
+        assertTrue(updated.contains("final int modporterColor = ChatFormatting.GRAY.getColor();"), updated)
+        assertTrue(updated.contains("guiGraphics.text(font, \"x2\", mouseX + 10, mouseY + 8, ((modporterColor & 0xFC000000) == 0 ? (modporterColor | 0xFF000000) : modporterColor), true);"), updated)
+        assertTrue(updated.contains("guiGraphics.text(font, \"ok\", (int) (mouseX + 1.5f), mouseY, ((-1 & 0xFC000000) == 0 ? (-1 | 0xFF000000) : -1), false);"), updated)
+        assertFalse(updated.contains("org.joml.Matrix4f"), updated)
+        assertFalse(updated.contains("MultiBufferSource"), updated)
+
+        val rerun = apply(source, api)
+        assertEquals(0, rerun.changeCount, "Expected idempotent rerun, got changes: ${rerun.changes}")
+    }
+
+    @Test fun `BucketItem subclass overriding emptyContents is widened once without duplicate DispensibleContainerItem bridge`() {
+        val (source, api) = fixture()
+        put(api, "net/minecraft/world/entity/LivingEntity.java", "package net.minecraft.world.entity; public class LivingEntity {}")
+        put(api, "net/minecraft/world/item/DispensibleContainerItem.java", "package net.minecraft.world.item; public interface DispensibleContainerItem {}")
+        put(api, "net/minecraft/world/item/BucketItem.java", """
+            package net.minecraft.world.item;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.entity.player.Player;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.level.LevelAccessor;
+            import net.minecraft.world.phys.BlockHitResult;
+            public class BucketItem extends Item implements DispensibleContainerItem {
+                public boolean emptyContents(Player player, Level level, BlockPos pos, BlockHitResult hit) { return false; }
+                protected void playEmptySound(Player player, LevelAccessor level, BlockPos pos) {}
+            }
+        """.trimIndent())
+        put(api, "org/jetbrains/annotations/Nullable.java", "package org.jetbrains.annotations; public @interface Nullable {}")
+
+        val bucket = put(source, "src/main/java/example/CustomBucket.java", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.entity.player.Player;
+            import net.minecraft.world.item.BucketItem;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.phys.BlockHitResult;
+            import org.jetbrains.annotations.Nullable;
+            public class CustomBucket extends BucketItem {
+                @Override
+                public boolean emptyContents(@Nullable Player player, Level level, BlockPos pos, @Nullable BlockHitResult hit) {
+                    return player != null;
+                }
+            }
+        """.trimIndent())
+
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        val updated = bucket.readText()
+        assertEquals(1, Regex("""\bemptyContents\s*\(""").findAll(updated).count(), updated)
+        assertTrue(updated.contains("LivingEntity modporterUser"), updated)
+        assertFalse(updated.contains("modporterEntity"), updated)
+    }
 }

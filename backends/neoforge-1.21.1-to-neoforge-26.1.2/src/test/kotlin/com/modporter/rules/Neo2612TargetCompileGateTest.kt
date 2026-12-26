@@ -320,6 +320,12 @@ class Neo2612TargetCompileGateTest {
         assertTrue(assertFailsWith<IllegalArgumentException> { Neo2612TargetCompileInputs.parse(record(module, "stale"), module, "n1") }.message!!.contains("not this run's"))
         val script = requireNotNull(Neo2612TargetCompileGate::class.java.getResourceAsStream("/rules/neoforge1211to2612/target-compile-inputs.init.gradle")).use { it.readBytes().decodeToString() }
         assertTrue(script.contains("if (project.projectDir.canonicalFile != targetProject) return") && script.contains("dependsOn(compile.classpath)") &&
-            script.contains("compile.javaCompiler.orNull"), script)
+            script.contains("compile.javaCompiler.orNull") && script.contains("p.evaluationDependsOn(child.path)") &&
+            script.contains("p != p.rootProject && !p.subprojects.isEmpty()") &&
+            script.contains("p.subprojects.sort { it.path.count(':') }"), script)
+        val runtimeScript = requireNotNull(Neo2612TargetCompileGate::class.java.getResourceAsStream("/rules/neoforge1211to2612/target-runtime-classpath.init.gradle")).use { it.readBytes().decodeToString() }
+        assertTrue(runtimeScript.contains("p.evaluationDependsOn(child.path)") &&
+            runtimeScript.contains("p != p.rootProject && !p.subprojects.isEmpty()") &&
+            runtimeScript.contains("p.subprojects.sort { it.path.count(':') }"), runtimeScript)
     }
 }

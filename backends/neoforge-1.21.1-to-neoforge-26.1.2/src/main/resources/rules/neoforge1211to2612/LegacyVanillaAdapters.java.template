@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.serialization.JsonOps;
+import com.mojang.serialization.MapCodec;
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+import java.util.function.Function;
+import java.util.stream.Stream;
+import net.minecraft.advancements.criterion.BlockPredicate;
+import net.minecraft.advancements.criterion.EntityEquipmentPredicate;
+import net.minecraft.advancements.criterion.EntityPredicate;
+import net.minecraft.advancements.criterion.EntitySubPredicate;
+import net.minecraft.commands.arguments.selector.EntitySelector;
+import net.minecraft.core.Holder;
+import net.minecraft.core.HolderGetter;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.HolderSet;
+import net.minecraft.core.Registry;
+import net.minecraft.core.component.DataComponentType;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.FontDescription;
+import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.network.chat.Style;
+import net.minecraft.network.chat.contents.ScoreContents;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.TagKey;
+import net.minecraft.util.CompilableString;
+import net.minecraft.util.Mth;
+import net.minecraft.util.context.ContextKey;
+import net.minecraft.world.attribute.EnvironmentAttributes;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+import net.minecraft.world.entity.npc.villager.VillagerProfession;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.item.Instrument;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.ItemStackTemplate;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.alchemy.Potion;
+import net.minecraft.world.item.component.ItemAttributeModifiers;
+import net.minecraft.world.item.component.Tool;
+import net.minecraft.world.item.crafting.Recipe;
+import net.minecraft.world.item.equipment.trim.TrimPattern;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.entity.BannerPattern;
+import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
+import net.minecraft.world.phys.Vec3;
+import org.joml.Matrix3f;
+import org.jspecify.annotations.Nullable;
+
+/** NeoForge 1.21.1 vanilla value, predicate, context, and inventory adapters onto 26.1.2 APIs. */
+public final class LegacyVanillaAdapters {
+    private LegacyVanillaAdapters() {
+    }
+
+    @SuppressWarnings("unchecked")
+    public static ContextKey<ItemStack> toolContextKey() {
+        return (ContextKey<ItemStack>) (ContextKey<?>) LootContextParams.TOOL;
+    }
+
+    public static String scoreContentsName(ScoreContents score) {
+        return score.name().map(CompilableString::source, Function.identity());
+    }
+
+    public static MutableComponent selectorComponent(String pattern, Optional<Component> separator) {
+        CompilableString<EntitySelector> compiled = EntitySelector.COMPILABLE_CODEC
+            .parse(JsonOps.INSTANCE, JsonOps.INSTANCE.createString(pattern))
+            .getOrThrow(IllegalArgumentException::new);
+        return Component.selector(compiled, separator);
+    }
+
+    public static int maxLightLevel(BlockGetter getter) {
+        return 15;
+    }
+
+    /** 1.21.1 LightEngine#getLightBlockInto(BlockGetter, BlockState, BlockPos, BlockState, BlockPos, Direction, int). */
+    public static int getLightBlockInto(
+        BlockGetter level,
+        net.minecraft.world.level.block.state.BlockState fromState,
+        net.minecraft.core.BlockPos fromPos,
+        net.minecraft.world.level.block.state.BlockState toState,
+        net.minecraft.core.BlockPos toPos,
+        net.minecraft.core.Direction direction,
+        int simpleOpacity
+    ) {
+        return net.minecraft.world.level.lighting.LightEngine.getLightBlockInto(fromState, toState, direction, simpleOpacity);
+    }
+
+    /** 1.21.1 AttributeMap#save() encoded via 26.1.2 AttributeInstance.Packed.LIST_CODEC. */
+    public static net.minecraft.nbt.ListTag saveAttributes(net.minecraft.world.entity.ai.attributes.AttributeMap attributes) {
+        return (net.minecraft.nbt.ListTag) net.minecraft.world.entity.ai.attributes.AttributeInstance.Packed.LIST_CODEC
+            .encodeStart(NbtOps.INSTANCE, attributes.pack())
+            .getOrThrow();
+    }
+
+    public static Matrix3f transformationMatrix(com.mojang.math.OctahedralGroup group) {
+        return new Matrix3f(group.transformation());
+    }
+
+    public static int instrumentUseDurationTicks(Instrument instrument) {
+        return Mth.floor(instrument.useDuration() * 20.0F);
+    }
+
+    public static String villagerProfessionName(VillagerProfession profession) {
+        Identifier key = BuiltInRegistries.VILLAGER_PROFESSION.getKey(profession);
+        return key != null ? key.getPath() : profession.name().getString();
+    }
+
+    public static Identifier styleFontId(Style style) {
+        FontDescription font = style.getFont();
+        return font instanceof FontDescription.Resource resource ? resource.id() : FontDescription.DEFAULT.id();
+    }
+
+    public static List<Identifier> recipeKeysToIds(List<ResourceKey<Recipe<?>>> keys) {
+        return keys.stream().map(ResourceKey::identifier).toList();
+    }
+
+    public static <V> EntitySubPredicate variantSubPredicate(
+        DataComponentType<Holder<V>> component,
+        HolderSet<V> variants
+    ) {
+        return new EntitySubPredicate() {
+            @Override
+            public MapCodec<? extends EntitySubPredicate> codec() {
+                throw new UnsupportedOperationException(
+                    "Legacy variant EntitySubPredicate wrapper has no standalone MapCodec in 26.1.2"
+                );
+            }
+
+            @Override
+            public boolean matches(Entity entity, ServerLevel level, @Nullable Vec3 position) {
+                Holder<V> actual = entity.get(component);
+                return actual != null && variants.contains(actual);
+            }
+        };
+    }
+
+    public static @Nullable Item getCraftingRemainingItem(Item item) {
+        ItemStackTemplate remainder = item.getCraftingRemainder();
+        return remainder == null ? null : remainder.item().value();
+    }
+
+    public static ItemAttributeModifiers defaultAttributeModifiers(Item item) {
+        return item.getDefaultAttributeModifiers(item.getDefaultInstance());
+    }
+
+    public static ItemStack getArmor(Inventory inventory, int armorIndex) {
+        if (armorIndex < 0 || armorIndex >= 4) {
+            throw new IndexOutOfBoundsException(armorIndex);
+        }
+        return inventory.getItem(36 + armorIndex);
+    }
+
+    public static void setPickedItem(Inventory inventory, ItemStack stack) {
+        int slot = inventory.findSlotMatchingItem(stack);
+        if (Inventory.isHotbarSlot(slot)) {
+            inventory.setSelectedSlot(slot);
+        } else if (slot == -1) {
+            int selected = inventory.getSuitableHotbarSlot();
+            inventory.setSelectedSlot(selected);
+            if (!inventory.getNonEquipmentItems().get(selected).isEmpty()) {
+                int freeSlot = inventory.getFreeSlot();
+                if (freeSlot != -1) {
+                    inventory.getNonEquipmentItems().set(freeSlot, inventory.getNonEquipmentItems().get(selected));
+                }
+            }
+            inventory.getNonEquipmentItems().set(selected, stack);
+        } else {
+            inventory.pickSlot(slot);
+        }
+    }
+
+    public static int findSlotMatchingUnusedItem(Inventory inventory, ItemStack stack) {
+        List<ItemStack> items = inventory.getNonEquipmentItems();
+        for (int i = 0; i < items.size(); i++) {
+            ItemStack candidate = items.get(i);
+            if (!candidate.isEmpty()
+                && ItemStack.isSameItemSameComponents(stack, candidate)
+                && Inventory.isUsableForCrafting(candidate)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    public static CompoundTag saveAttributeModifier(AttributeModifier modifier) {
+        return (CompoundTag) AttributeModifier.CODEC.encode(modifier, NbtOps.INSTANCE, new CompoundTag()).getOrThrow();
+    }
+
+    public static String potionName(Optional<Holder<Potion>> potion, String prefix) {
+        if (potion.isPresent()) {
+            String baseName = potion.get().value().name();
+            if (baseName != null) {
+                return prefix + baseName;
+            }
+        }
+        String suffix = potion.flatMap(Holder::unwrapKey)
+            .map(key -> key.identifier().getPath())
+            .orElse("empty");
+        return prefix + suffix;
+    }
+
+    public static Holder<Item> trimPatternTemplateItem(TrimPattern pattern) {
+        return BuiltInRegistries.ITEM.get(pattern.assetId().withSuffix("_armor_trim_smithing_template"))
+            .<Holder<Item>>map(holder -> holder)
+            .orElseGet(() -> BuiltInRegistries.ITEM.wrapAsHolder(Items.AIR));
+    }
+
+    public static int waterFogColor(Biome biome) {
+        return biome.getAttributes().applyModifier(
+            EnvironmentAttributes.WATER_FOG_COLOR,
+            EnvironmentAttributes.WATER_FOG_COLOR.defaultValue()
+        );
+    }
+
+    public static <T> HolderLookup.RegistryLookup<T> asTagAddingLookup(Registry<T> registry) {
+        return new HolderLookup.RegistryLookup.Delegate<>() {
+            @Override
+            public HolderLookup.RegistryLookup<T> parent() {
+                return registry;
+            }
+
+            @Override
+            public Optional<HolderSet.Named<T>> get(TagKey<T> id) {
+                return Optional.of(this.getOrThrow(id));
+            }
+
+            @Override
+            public HolderSet.Named<T> getOrThrow(TagKey<T> id) {
+                return registry.get(id).orElseGet(() -> HolderSet.emptyNamed(registry, id));
+            }
+        };
+    }
+
+    public static <T> Stream<com.mojang.datafixers.util.Pair<TagKey<T>, HolderSet.Named<T>>> getTagsAsPairs(Registry<T> registry) {
+        return registry.getTags().map(named -> com.mojang.datafixers.util.Pair.of(named.key(), named));
+    }
+
+    @SuppressWarnings("unchecked")
+    public static <T> Holder.Reference<T> getHolderOrThrow(Registry<T> registry, ResourceKey<?> key) {
+        return registry.getOrThrow((ResourceKey<T>) key);
+    }
+
+    public static BlockPredicate.Builder blockPredicateOf(BlockPredicate.Builder builder, Block... blocks) {
+        return builder.of(BuiltInRegistries.BLOCK, blocks);
+    }
+
+    public static BlockPredicate.Builder blockPredicateOf(BlockPredicate.Builder builder, Collection<Block> blocks) {
+        return builder.of(BuiltInRegistries.BLOCK, blocks);
+    }
+
+    public static BlockPredicate.Builder blockPredicateOf(BlockPredicate.Builder builder, TagKey<Block> tag) {
+        return builder.of(asTagAddingLookup(BuiltInRegistries.BLOCK), tag);
+    }
+
+    public static Tool.Rule toolRuleOverrideSpeed(List<Block> blocks, float speed) {
+        return Tool.Rule.overrideSpeed(HolderSet.direct(blocks.stream().map(Block::builtInRegistryHolder).toList()), speed);
+    }
+
+    public static Tool.Rule toolRuleOverrideSpeed(TagKey<Block> tag, float speed) {
+        return Tool.Rule.overrideSpeed(asTagAddingLookup(BuiltInRegistries.BLOCK).getOrThrow(tag), speed);
+    }
+
+    public static Tool.Rule toolRuleDeniesDrops(TagKey<Block> tag) {
+        return Tool.Rule.deniesDrops(asTagAddingLookup(BuiltInRegistries.BLOCK).getOrThrow(tag));
+    }
+
+    public static Tool.Rule toolRuleMinesAndDrops(List<Block> blocks, float speed) {
+        return Tool.Rule.minesAndDrops(HolderSet.direct(blocks.stream().map(Block::builtInRegistryHolder).toList()), speed);
+    }
+
+    public static Tool.Rule toolRuleMinesAndDrops(TagKey<Block> tag, float speed) {
+        return Tool.Rule.minesAndDrops(asTagAddingLookup(BuiltInRegistries.BLOCK).getOrThrow(tag), speed);
+    }
+
+    public static EntityPredicate.Builder entityPredicateOf(EntityPredicate.Builder builder, EntityType<?> entityType) {
+        return builder.of(BuiltInRegistries.ENTITY_TYPE, entityType);
+    }
+
+    public static EntityPredicate.Builder entityPredicateOf(EntityPredicate.Builder builder, TagKey<EntityType<?>> tag) {
+        return builder.of(asTagAddingLookup(BuiltInRegistries.ENTITY_TYPE), tag);
+    }
+
+    public static EntityEquipmentPredicate captainPredicate(HolderGetter<BannerPattern> patternGetter) {
+        return EntityEquipmentPredicate.captainPredicate(BuiltInRegistries.ITEM, patternGetter);
+    }
+}

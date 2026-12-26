@@ -63,7 +63,8 @@ import java.util.IdentityHashMap
  */
 internal class Neo2612LegacyVanillaLayers(units: List<CompilationUnit>, private val types: TypeSolver, private val pkg: () -> String,
                                           /** CuriosLayer subclasses rebased onto LegacyRenderLayer, and the curio renderers they forward their parent to. */
-                                          private val curios: Neo2612CuriosClientContracts? = null) {
+                                          private val curios: Neo2612CuriosClientContracts? = null,
+                                          private val modelBasePkg: () -> String = pkg) {
     companion object {
         const val ADD_LAYERS = "net.neoforged.neoforge.client.event.EntityRenderersEvent.AddLayers"
         const val PLAYER_RENDERER = "net.minecraft.client.renderer.entity.player.PlayerRenderer"
@@ -320,10 +321,13 @@ internal class Neo2612LegacyVanillaLayers(units: List<CompilationUnit>, private 
             }
             is NameExpr -> {
                 val loop = localDeclaration(argument)?.parentNode?.orElse(null)?.parentNode?.orElse(null) as? ForEachStmt
-                if (loop == null || qualified(loop.variable.elementType) != ENTITY_TYPE) return
-                val constants = vanillaTypeList(loop)
-                require(constants != null) { "AddLayers#getRenderer of a loop over entity types needs a layer target per type: $call" }
-                bindLocalSite(unit, call, constants)
+                if (loop != null && qualified(loop.variable.elementType) == ENTITY_TYPE) {
+                    val constants = vanillaTypeList(loop)
+                    require(constants != null) { "AddLayers#getRenderer of a loop over entity types needs a layer target per type: $call" }
+                    bindLocalSite(unit, call, constants)
+                } else {
+                    bindDynamicTypeSite(unit, call, argument)
+                }
             }
             else -> {}
         }
@@ -354,6 +358,60 @@ internal class Neo2612LegacyVanillaLayers(units: List<CompilationUnit>, private 
             val field = runCatching { Neo2612Resolution.field(access, types).let { if (it.isField) it.asField().declaringType().qualifiedName else null } }.getOrNull()
             if (field != ENTITY_TYPE || access.nameAsString !in VANILLA_LIVING_TYPES) return null
             access
+        }
+    }
+
+    /**
+     * Dynamic `EntityType<?>` lookup inside an AddLayers helper (e.g. `renderer = (LivingEntityRenderer) event.getRenderer(entityType);`
+     * followed only by null checks and `renderer.addLayer(new SourceLayer(renderer))`): routes through
+     * `LegacyVanillaLayers.livingTarget(event, entityType)` so every vanilla, project and cross-mod living renderer gets the layer.
+     */
+    private fun bindDynamicTypeSite(unit: CompilationUnit, call: MethodCallExpr, argument: NameExpr) {
+        val param = parameterOf(argument) ?: return
+        if (qualified(param.type) != ENTITY_TYPE) return
+        val event = call.scope.orElse(null) as? NameExpr ?: return
+        val method = call.findAncestor(com.github.javaparser.ast.body.CallableDeclaration::class.java).orElse(null) ?: return
+        val cast = (call.parentNode.orElse(null) as? CastExpr)?.takeIf { it.expression === call && qualified(it.type) == LIVING_RENDERER }
+        val rhs: Expression = cast ?: call
+        val assign = (rhs.parentNode.orElse(null) as? AssignExpr)?.takeIf { it.value === rhs && it.operator == AssignExpr.Operator.ASSIGN && it.target is NameExpr }
+        val declarator = when {
+            assign != null -> localDeclaration(assign.target.asNameExpr())
+            rhs.parentNode.orElse(null) is VariableDeclarator -> (rhs.parentNode.get() as VariableDeclarator).takeIf { it.initializer.orElse(null) === rhs }
+            else -> null
+        } ?: return
+        if (qualified(declarator.type) != LIVING_RENDERER) return
+        if (assign != null && declarator.initializer.map { it !is NullLiteralExpr }.orElse(false)) return
+        val uses = method.findAll(NameExpr::class.java).filter { it.nameAsString == declarator.nameAsString && localDeclaration(it) === declarator }
+        val layers = mutableListOf<Pair<MethodCallExpr, ObjectCreationExpr>>()
+        val parents = java.util.Collections.newSetFromMap(IdentityHashMap<NameExpr, Boolean>())
+        for (use in uses) {
+            val parent = use.parentNode.orElse(null)
+            if (assign != null && parent === assign && assign.target === use) continue
+            if (parent is BinaryExpr && (parent.operator == BinaryExpr.Operator.EQUALS || parent.operator == BinaryExpr.Operator.NOT_EQUALS) &&
+                (parent.left is NullLiteralExpr || parent.right is NullLiteralExpr)) continue
+            if (parent is MethodCallExpr && parent.scope.orElse(null) === use && parent.nameAsString == "addLayer" && parent.arguments.size == 1) {
+                val creation = layerCreation(parent, declarator.nameAsString) { arg -> localDeclaration(arg) === declarator }
+                val index = creation.arguments.indexOfFirst { it is NameExpr && it.nameAsString == declarator.nameAsString && localDeclaration(it) === declarator }
+                parents += creation.getArgument(index) as NameExpr
+                layers += parent to creation
+                adapted += Adapted(qualified(creation.type)!!, index, creation.arguments.size, unit,
+                    ":${line(parent)}: `${creation.type.nameAsString}` is added to every living renderer via dynamic AddLayers lookup", View.OPAQUE, all = true)
+                continue
+            }
+            if (use in parents) continue
+            return
+        }
+        if (layers.isEmpty()) return
+        used = true
+        claims += call
+        claims += declarator.type
+        cast?.let { claims += it.type }
+        actions.getOrPut(unit) { mutableListOf() } += {
+            val replacement = MethodCallExpr(StaticJavaParser.parseExpression("${pkg()}.LegacyVanillaLayers"), "livingTarget")
+                .addArgument(event.clone())
+                .addArgument(argument.clone())
+            rhs.replace(replacement)
+            Neo2612EntityRendering.retypeLocal(declarator, StaticJavaParser.parseClassOrInterfaceType("${pkg()}.LegacyRenderLayerParent.Target"))
         }
     }
 
@@ -675,22 +733,53 @@ internal class Neo2612LegacyVanillaLayers(units: List<CompilationUnit>, private 
         val stuck = base == STUCK_IN_BODY_LAYER && sites.all { it.view == View.PLAYER }
         // A Curios 9.2.3 CuriosLayer subclass replacing its render is the plain 1.21.1 layer it declares (Neo2612CuriosClientContracts).
         val curiosLayer = curios?.rebased(declaration) == true
-        require(superclass != null && (base == Neo2612EntityRendering.RENDER_LAYER || stuck || curiosLayer) && superclass.typeArguments.map { it.size == 2 }.orElse(false)) {
+        val rawRenderLayer = superclass != null && base == Neo2612EntityRendering.RENDER_LAYER && superclass.typeArguments.isEmpty
+        require(superclass != null && (base == Neo2612EntityRendering.RENDER_LAYER || stuck || curiosLayer) &&
+            (rawRenderLayer || superclass.typeArguments.map { it.size == 2 }.orElse(false))) {
             "A layer added to a 26.1.2 vanilla renderer must extend the 1.21.1 RenderLayer (or, on the player renderer, StuckInBodyLayer) with its " +
                 "entity and model arguments: ${declaration.nameAsString}"
         }
+        val unitActions = actions.getOrPut(unit) { mutableListOf() }
+        if (rawRenderLayer) {
+            claims += superclass!!
+            val rawRender = declaration.methods.singleOrNull { it.nameAsString == "render" && it.parameters.size == 10 && !it.isStatic }
+            val entityParam = rawRender?.getParameter(3)?.takeIf { qualified(it.type) == Neo2612EntityRendering.ENTITY }
+            unitActions += {
+                declaration.extendedTypes.single().setTypeArguments(
+                    StaticJavaParser.parseClassOrInterfaceType("net.minecraft.world.entity.LivingEntity"),
+                    StaticJavaParser.parseClassOrInterfaceType("${modelBasePkg()}.LegacyEntityModel<net.minecraft.world.entity.LivingEntity>")
+                )
+                entityParam?.setType(StaticJavaParser.parseClassOrInterfaceType("net.minecraft.world.entity.LivingEntity"))
+            }
+            for (field in declaration.fields) {
+                for (v in field.variables) {
+                    val fType = v.type as? ClassOrInterfaceType ?: continue
+                    if (qualified(fType) == Neo2612EntityRendering.RENDER_LAYER_PARENT && fType.typeArguments.isEmpty) {
+                        claims += fType
+                    }
+                }
+            }
+        }
         // A layer of a vanilla mob renderer reaches its parent only through RenderLayer (getParentModel, getTextureLocation).
         val mob = sites.any { it.view != View.PLAYER }
-        // Parent fields handing the layer's parent to curio renderers: those renderers use it as the layer itself would.
-        val forwarding = curios?.forwardingFields(declaration).orEmpty()
-        if (forwarding.isNotEmpty()) {
+        // Parent fields handing the layer's parent to curio renderers, or dead write-only parent fields never read.
+        val unusedParentFields = declaration.fields.filter { it.isPrivate }.flatMap { it.variables }.filter { v ->
+            qualified(v.type) == Neo2612EntityRendering.RENDER_LAYER_PARENT &&
+                declaration.findAll(FieldAccessExpr::class.java).filter { it.nameAsString == v.nameAsString }.all { fa ->
+                    fa.scope is ThisExpr && (fa.parentNode.orElse(null) as? AssignExpr)?.let { it.target === fa } == true
+                } &&
+                declaration.findAll(NameExpr::class.java).none { ne ->
+                    ne.nameAsString == v.nameAsString && localDeclaration(ne) == null && parameterOf(ne) == null
+                }
+        }.map { it.nameAsString }.toSet()
+        val forwarding = curios?.forwardingFields(declaration).orEmpty() + unusedParentFields
+        if (curios?.forwardingFields(declaration).orEmpty().isNotEmpty()) {
             require(sites.none { it.view == View.OPAQUE || it.all }) {
                 "${declaration.nameAsString} hands its parent to curio renderers and is added to renderers without a 1.21.1 model view, " +
                     "where their use of the parent model is not proven"
             }
             if (mob) curios!!.requireParentModelOnly(declaration.nameAsString)
         }
-        val unitActions = actions.getOrPut(unit) { mutableListOf() }
         val retyped = java.util.Collections.newSetFromMap(IdentityHashMap<Parameter, Boolean>())
         for ((index, arity) in sites.map { it.index to it.arity }.distinct()) {
             val constructors = declaration.constructors.filter { it.parameters.size == arity }
@@ -700,12 +789,19 @@ internal class Neo2612LegacyVanillaLayers(units: List<CompilationUnit>, private 
                 val type = qualified(parameter.type)
                 // The adapter checks that the layer holds the parent it was made with: RenderLayer's constructor must receive it.
                 requirePassedToSuper(constructor, parameter, only = mob || type != Neo2612EntityRendering.RENDER_LAYER_PARENT, forwarding)
-                if (type == Neo2612EntityRendering.RENDER_LAYER_PARENT) continue
+                if (type == Neo2612EntityRendering.RENDER_LAYER_PARENT) {
+                    val pType = parameter.type as? ClassOrInterfaceType
+                    if (rawRenderLayer && pType != null && pType.typeArguments.isEmpty) {
+                        claims += pType
+                    }
+                    continue
+                }
                 val renderer = type != null && (type == PLAYER_RENDERER || runCatching { (parameter.type.resolve().asReferenceType()).allAncestors
                     .any { it.qualifiedName == LIVING_RENDERER } }.getOrDefault(false) || type == LIVING_RENDERER)
                 require(renderer) { "The parent parameter of ${declaration.nameAsString} is neither a layer parent nor a renderer: $parameter" }
                 if (retyped.add(parameter)) unitActions += {
-                    val arguments = declaration.extendedTypes.single().typeArguments.get().joinToString { it.toString() }
+                    val arguments = if (rawRenderLayer) "net.minecraft.world.entity.LivingEntity, ${modelBasePkg()}.LegacyEntityModel<net.minecraft.world.entity.LivingEntity>"
+                        else declaration.extendedTypes.single().typeArguments.get().joinToString { it.toString() }
                     parameter.setType(StaticJavaParser.parseClassOrInterfaceType("${pkg()}.LegacyRenderLayerParent<$arguments>"))
                 }
             }
@@ -786,7 +882,13 @@ internal class Neo2612LegacyVanillaLayers(units: List<CompilationUnit>, private 
     private fun requireTypeTestsOnly(declaration: ClassOrInterfaceDeclaration) {
         for (call in declaration.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString != "getParentModel" || call.arguments.isNonEmpty) continue
-            val test = call.parentNode.orElse(null) as? InstanceOfExpr
+            val parent = call.parentNode.orElse(null)
+            // Direct overlay pass (`this.getParentModel().renderToBuffer(...)`) draws through the posed 26.1.2 model.
+            val overlayDraw = parent is MethodCallExpr && parent.scope.orElse(null) === call &&
+                parent.nameAsString == "renderToBuffer" && parent.arguments.size in setOf(4, 5) &&
+                call.scope.map { scope -> scope is ThisExpr || scope is SuperExpr }.orElse(true)
+            if (overlayDraw) continue
+            val test = parent as? InstanceOfExpr
             val target = test?.takeIf { it.expression === call && call.scope.map { scope -> scope is ThisExpr || scope is SuperExpr }.orElse(true) }
                 ?.let { qualified(it.type) }?.let { declarations[it]?.second }
             require(target != null && !target.isInterface) {

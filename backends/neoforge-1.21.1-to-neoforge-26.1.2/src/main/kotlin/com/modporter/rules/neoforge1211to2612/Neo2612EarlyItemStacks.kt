@@ -33,14 +33,21 @@ import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NullLiteralExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
+import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.TypeExpr
+import com.github.javaparser.ast.expr.TypePatternExpr
 import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
+import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.BreakStmt
+import com.github.javaparser.ast.stmt.CatchClause
+import com.github.javaparser.ast.stmt.ContinueStmt
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
+import com.github.javaparser.ast.stmt.ThrowStmt
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import com.github.javaparser.resolution.TypeSolver
 import com.github.javaparser.resolution.declarations.ResolvedConstructorDeclaration
@@ -51,6 +58,7 @@ import com.github.javaparser.resolution.types.ResolvedType
 import com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserConstructorDeclaration
 import com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserFieldDeclaration
 import com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserMethodDeclaration
+import com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserVariableDeclaration
 import com.modporter.core.pipeline.ReportNote
 import java.util.IdentityHashMap
 
@@ -92,13 +100,32 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
     /** Field declarators that become memoized suppliers, and their reads, by position. */
     private val lazyFields = LinkedHashMap<String, String>()
     private val lazyReads = HashSet<String>()
-    /** Enum instance fields that become memoized suppliers ([enumInstanceTransport]), and the assigned values they wrap, by position. */
+    /** Enum/class instance fields that become memoized suppliers ([enumInstanceTransport]), and the assigned values they wrap, by position. */
     private val lazyInstanceFields = LinkedHashMap<String, String>()
     private val lazyValues = HashSet<String>()
+    /** Contiguous constructor slices that initialize a single `private final` instance field via `Suppliers.memoize`. */
+    private val lazySlices = mutableListOf<SliceTransport>()
+    private val lazySliceStmts = HashSet<String>()
+    /** Local variables constructed before binding and read solely inside deferred closures, rewritten to `Suppliers.memoize`. */
+    private val lazyLocals = LinkedHashMap<String, String>()
+    /** `Codec.unit(expr)` arguments in static initializers deferred to DFU's `Codec.unit(() -> expr)`. */
+    private val deferredCodecUnits = HashSet<String>()
+
+    private class SliceTransport(
+        val variable: VariableDeclarator,
+        val constructor: ConstructorDeclaration,
+        val fieldKey: String,
+        val ctorKey: String,
+        val lo: Int,
+        val hi: Int,
+        val reads: List<Expression>,
+        val fieldName: String,
+        val ownerName: String
+    )
 
     fun errors(): List<String> = failures.toList()
     fun notes(): List<ReportNote> = proofs.map { ReportNote("ItemStacks before component binding", it) }
-    val transports: Int get() = lazyFields.size + lazyInstanceFields.size
+    val transports: Int get() = lazyFields.size + lazyInstanceFields.size + lazySlices.size + lazyLocals.size + deferredCodecUnits.size
 
     // ---- Keys and indexes ---------------------------------------------------------------------------------------------
 
@@ -141,6 +168,11 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
             type.extendedTypes.mapNotNull { extended -> runCatching { extended.resolve().asReferenceType().qualifiedName }.getOrNull()?.let { it to type } }
         }.groupBy({ it.first }, { it.second })
     }
+    private val implementations: Map<String, List<TypeDeclaration<*>>> by lazy {
+        typeIndex.values.filterIsInstance<ClassOrInterfaceDeclaration>().flatMap { type ->
+            type.implementedTypes.mapNotNull { impl -> runCatching { impl.resolve().asReferenceType().qualifiedName }.getOrNull()?.let { it to type } }
+        }.groupBy({ it.first }, { it.second })
+    }
 
     private val none = Any()
     private val resolvedCalls = IdentityHashMap<MethodCallExpr, Any>()
@@ -151,8 +183,54 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
         val cached = resolvedCalls[call]
         if (cached != null) return if (cached === none) null else cached as ResolvedMethodDeclaration
         val value = runCatching { Neo2612Resolution.method(call, types) }.getOrNull()
+            ?: if (call.scope.isEmpty) resolveUniqueUnscoped(call) else null
         resolvedCalls[call] = value ?: none
         return value
+    }
+
+    /**
+     * Resolve an unscoped call that JavaParser failed to infer (e.g. a multi-statement lambda argument)
+     * ONLY when the innermost enclosing type declaring a method of that name has a single exact-arity,
+     * non-variadic match (static-only in static contexts). Fails closed (returns null) on ambiguity.
+     */
+    private fun resolveUniqueUnscoped(call: MethodCallExpr): ResolvedMethodDeclaration? {
+        val staticContext = generateSequence(call.parentNode.orElse(null)) { it.parentNode.orElse(null) }.firstOrNull { node ->
+            when (node) {
+                is MethodDeclaration -> true
+                is ConstructorDeclaration -> true
+                is InitializerDeclaration -> true
+                is FieldDeclaration -> true
+                else -> false
+            }
+        }?.let { node ->
+            when (node) {
+                is MethodDeclaration -> node.isStatic
+                is InitializerDeclaration -> node.isStatic
+                is FieldDeclaration -> node.isStatic
+                else -> false
+            }
+        } ?: false
+        val arity = call.arguments.size
+        var cursor: Node? = call.parentNode.orElse(null)
+        while (cursor != null) {
+            if (cursor is TypeDeclaration<*>) {
+                val typeNode = cursor
+                val resolvedType = runCatching { typeNode.resolve() }.getOrNull()
+                if (resolvedType != null) {
+                    val named = runCatching { resolvedType.allMethods.filter { it.name == call.nameAsString } }.getOrNull().orEmpty()
+                    if (named.isNotEmpty()) {
+                        val matches = named.filter {
+                            !it.declaration.hasVariadicParameter() &&
+                                it.declaration.numberOfParams == arity &&
+                                (!staticContext || it.declaration.isStatic)
+                        }.distinctBy { runCatching { it.declaration.qualifiedSignature }.getOrDefault(it.name) }
+                        return matches.singleOrNull()?.declaration
+                    }
+                }
+            }
+            cursor = cursor.parentNode.orElse(null)
+        }
+        return null
     }
 
     private fun resolveConstructor(node: Node): ResolvedConstructorDeclaration? {
@@ -266,9 +344,10 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
 
     // ---- Constructions while a class initializes ------------------------------------------------------------------------
 
-    private class Construction(val node: Node, val field: VariableDeclarator?, val via: String)
+    private class Construction(val node: Node, val field: VariableDeclarator?, val via: String, val constructor: ConstructorDeclaration? = null)
 
-    private inner class Scanner(private val field: VariableDeclarator?) {
+    private inner class Scanner(private val field: VariableDeclarator?, private val descendProjectTypes: Boolean = true,
+                                private val constructor: ConstructorDeclaration? = null) {
         val found = mutableListOf<Construction>()
         private val entered = HashSet<String>()
 
@@ -278,10 +357,13 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
                 is MethodReferenceExpr -> { if (runsWhereWritten(node)) referencedBodies(node).forEach { enter(it, "$via -> ${node}") }; return }
                 is TypeDeclaration<*> -> return
                 is ObjectCreationExpr -> { creation(node, via); return }
-                is ExplicitConstructorInvocationStmt -> resolveConstructor(node)?.let { constructor ->
+                is ExplicitConstructorInvocationStmt -> if (descendProjectTypes) resolveConstructor(node)?.let { constructor ->
                     mine(constructor)?.let { instanceInitialization(ownerOf(it), it, via) }
                 }
-                is MethodCallExpr -> call(node, via)
+                is MethodCallExpr -> {
+                    if (tryDeferCodecUnit(node, via)) return
+                    call(node, via)
+                }
             }
             for (child in node.childNodes) walk(child, via)
         }
@@ -291,8 +373,8 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
             node.arguments.forEach { walk(it, via) }
             val created = createdType(node)
             if (created == ITEM_STACK || created == null && node.type.nameAsString == "ItemStack") {
-                if (!exempt(node)) found += Construction(node, field, via)
-            } else if (created != null && created in typeIndex) {
+                if (!exempt(node) && !isDeferredSite(node)) found += Construction(node, field, via, constructor)
+            } else if (descendProjectTypes && created != null && created in typeIndex) {
                 val constructor = resolveConstructor(node)?.let { mine(it) }
                 instanceInitialization(typeIndex.getValue(created), constructor, "$via -> new ${node.type.nameAsString}")
             }
@@ -324,6 +406,23 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
             }
         }
 
+        private fun tryDeferCodecUnit(node: MethodCallExpr, via: String): Boolean {
+            if (field == null || node.nameAsString != "unit" || node.arguments.size != 1) return false
+            val arg = node.getArgument(0)
+            if (arg is LambdaExpr || arg is MethodReferenceExpr) return false
+            val method = resolve(node) ?: return false
+            if (!method.isStatic || runCatching { method.declaringType().qualifiedName }.getOrNull() != "com.mojang.serialization.Codec") return false
+            val paramType = runCatching { method.getParam(0).type.erasure().describe() }.getOrNull()
+            if (paramType == "java.util.function.Supplier") return false
+            val sub = Scanner(field, descendProjectTypes, constructor)
+            sub.walk(arg, via)
+            if (sub.found.isEmpty()) return false
+            if (timingDependence(arg) != null) return false
+            deferredCodecUnits += key(arg)
+            proofs += "Codec.unit(${arg.toString().take(60)}) at ${where(node)} is deferred via DFU Codec.unit(() -> ...) so the ItemStack is constructed at decode time after component binding"
+            return true
+        }
+
         private fun call(node: MethodCallExpr, via: String) {
             // A converted leaf (or an inlined call) builds no stack and runs no project body any more; its operands are still walked.
             if (exempt(node)) return
@@ -335,7 +434,75 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
                 return
             }
             if (projectDeclared(method)) return
-            if (isStack(runCatching { method.returnType }.getOrNull())) found += Construction(node, field, via)
+            if (isProvenReadOnlyStackGetter(node, method)) return
+            if (isVerifiedInterfaceStackGetter(node, method)) {
+                val scopeExpr = node.scope.orElse(null)
+                val receiverFqn = if (scopeExpr != null) {
+                    runCatching { Neo2612Resolution.type(scopeExpr, types).asReferenceType().qualifiedName }.getOrNull()
+                } else {
+                    ownerOf(node)?.let { resolvedType(it)?.qualifiedName }
+                } ?: I_ITEM_HANDLER
+                projectImplementors(receiverFqn, method.name, method.numberOfParams).forEach { impl ->
+                    enter(impl, "$via -> ${impl.nameAsString}")
+                }
+                return
+            }
+            if (!isDeferredSite(node) && isStack(runCatching { method.returnType }.getOrNull())) found += Construction(node, field, via, constructor)
+        }
+
+        private fun isVerifiedInterfaceStackGetter(node: MethodCallExpr, method: ResolvedMethodDeclaration): Boolean {
+            if (method.isStatic || method.numberOfParams != 1 || method.name != "getStackInSlot") return false
+            val declaring = runCatching { method.declaringType().qualifiedName }.getOrNull() ?: return false
+            return declaring == I_ITEM_HANDLER || declaring == "net.neoforged.neoforge.items.ItemStackHandler"
+        }
+
+        private fun projectImplementors(baseFqn: String, methodName: String, arity: Int): List<MethodDeclaration> {
+            val out = mutableListOf<MethodDeclaration>()
+            val queue = ArrayDeque<TypeDeclaration<*>>()
+            val seen = HashSet<String>()
+            fun enqueue(t: TypeDeclaration<*>) {
+                val qn = t.fullyQualifiedName.orElse(null) ?: return
+                if (seen.add(qn)) queue += t
+            }
+            typeIndex[baseFqn]?.let(::enqueue)
+            implementations[baseFqn].orEmpty().forEach(::enqueue)
+            subclasses[baseFqn].orEmpty().forEach(::enqueue)
+            while (queue.isNotEmpty()) {
+                val current = queue.removeFirst()
+                val qn = current.fullyQualifiedName.orElse(null) ?: continue
+                current.methods.filter { !it.isStatic && it.nameAsString == methodName && it.parameters.size == arity }
+                    .forEach { out += it }
+                subclasses[qn].orEmpty().forEach(::enqueue)
+                implementations[qn].orEmpty().forEach(::enqueue)
+            }
+            return out
+        }
+
+        private fun isProvenReadOnlyStackGetter(node: MethodCallExpr, method: ResolvedMethodDeclaration): Boolean {
+            if (method.isStatic) return false
+            val declaring = runCatching { method.declaringType().qualifiedName }.getOrNull() ?: return false
+            if (declaring in typeIndex) return false
+            val matchedOwner = when {
+                declaring in READ_ONLY_STACK_GETTERS && method.name in READ_ONLY_STACK_GETTERS.getValue(declaring) -> declaring
+                declaring in VANILLA_PLAYER_TYPES && method.name in READ_ONLY_STACK_GETTERS.getValue(LIVING_ENTITY) -> LIVING_ENTITY
+                else -> return false
+            }
+            val scopeExpr = node.scope.orElse(null)
+            val receiverFqn = if (scopeExpr != null) {
+                runCatching { Neo2612Resolution.type(scopeExpr, types).asReferenceType().qualifiedName }.getOrNull()
+            } else {
+                ownerOf(node)?.let { resolvedType(it)?.qualifiedName }
+            } ?: declaring
+            val checkedNames = if (matchedOwner == LIVING_ENTITY && method.name in setOf("getItemInHand", "getMainHandItem", "getOffhandItem")) {
+                setOf(method.name, "getItemBySlot")
+            } else {
+                setOf(method.name)
+            }
+            for (type in typeIndex.values) {
+                if (!subtypeOf(resolvedType(type), receiverFqn)) continue
+                if (type.methods.any { !it.isStatic && it.nameAsString in checkedNames }) return false
+            }
+            return true
         }
 
         fun enter(callable: CallableDeclaration<*>, via: String) {
@@ -390,6 +557,25 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
     private fun discarded(held: Expression): Boolean =
         held is MethodCallExpr && identityPassThrough(held) && held.parentNode.orElse(null) is ExpressionStmt
 
+    /**
+     * True only when [function] is invoked immediately by its own scope (`f.run()`) or by a classified immediate library sink
+     * (`Optional#ifPresent`, `Iterable#forEach`, `Util.make`, etc.) without passing through a project method or local variable
+     * that could also store or escape it (or be overridden by a subtype that does).
+     */
+    private fun runsOnlyDirectlyInLibraryOrScope(function: Expression): Boolean {
+        val held = use(function)
+        val parent = held.parentNode.orElse(null)
+        return when {
+            parent is MethodCallExpr && parent.scope.orElse(null) === held -> true
+            parent is MethodCallExpr && parent.arguments.any { it === held } -> {
+                val index = parent.arguments.indexOfFirst { it === held }
+                val method = resolve(parent) ?: return false
+                mine(method) == null && !projectDeclared(method) && librarySink(method, index) == Sink.Immediate
+            }
+            else -> false
+        }
+    }
+
     /** True when the function [function] denotes runs where it is written, while the surrounding code runs. */
     private fun runsWhereWritten(function: Expression): Boolean {
         val held = use(function)
@@ -399,7 +585,7 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
                 val index = parent.arguments.indexOfFirst { it === held }
                 val method = resolve(parent) ?: return false
                 val declaration = mine(method)
-                if (declaration != null) invokes(declaration, index) else librarySink(method, index) == Sink.Immediate
+                if (declaration != null) projectCallableTargets(declaration).any { invokes(it, index) } else librarySink(method, index) == Sink.Immediate
             }
             parent is ObjectCreationExpr && parent.arguments.any { it === held } -> {
                 val constructor = resolveConstructor(parent)?.let { mine(it) } ?: return false
@@ -415,21 +601,24 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
     }
 
     /**
-     * True when [callable] invokes its parameter [index] in its own body, or passes it on to a project method or constructor
-     * that does, or to a library sink that runs it during the call.
+     * True when [callable] invokes its parameter [index] synchronously in its own body, or passes it on to a project method
+     * or constructor that does, or to a library sink that runs it during the call. Deferred lambdas, nested/anonymous types,
+     * and shadowed bindings are skipped so factory methods storing a lambda (such as recipe builders) are not treated as
+     * running the lambda at registration time.
      */
     private fun invokes(callable: CallableDeclaration<*>, index: Int, seen: MutableSet<String> = HashSet()): Boolean {
         if (!seen.add(key(callable) + "#" + index)) return false
         val parameter = callable.parameters.getOrNull(index) ?: return true
         if (parameter.isVarArgs) return true
+        val targetName = parameter.nameAsString
         val body: Node = when (callable) {
             is MethodDeclaration -> callable.body.orElse(null) ?: return false
             is ConstructorDeclaration -> callable.body
             else -> return true
         }
-        return body.findAll(NameExpr::class.java).filter { it.nameAsString == parameter.nameAsString }.any { reference ->
+        fun invokesUse(reference: NameExpr): Boolean {
             val held = use(reference)
-            when (val parent = held.parentNode.orElse(null)) {
+            return when (val parent = held.parentNode.orElse(null)) {
                 is MethodCallExpr -> parent.scope.orElse(null) === held || parent.arguments.any { it === held } && resolve(parent)?.let { method ->
                     val position = parent.arguments.indexOfFirst { it === held }
                     mine(method)?.let { invokes(it, position, seen) } ?: (librarySink(method, position) == Sink.Immediate)
@@ -441,6 +630,47 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
                 else -> false
             }
         }
+        fun scan(node: Node): Boolean {
+            when (node) {
+                is TypeDeclaration<*> -> return false
+                is ObjectCreationExpr -> {
+                    if (node.scope.isPresent && scan(node.scope.get())) return true
+                    return node.arguments.any { scan(it) }
+                }
+                is LambdaExpr -> {
+                    if (node.parameters.any { it.nameAsString == targetName }) return false
+                    return runsWhereWritten(node) && scan(node.body)
+                }
+                is CatchClause -> {
+                    if (node.parameter.nameAsString == targetName) return false
+                    return scan(node.body)
+                }
+                is MethodDeclaration -> {
+                    if (node.parameters.any { it.nameAsString == targetName }) return false
+                }
+                is ConstructorDeclaration -> {
+                    if (node.parameters.any { it.nameAsString == targetName }) return false
+                }
+                is BlockStmt -> {
+                    for (stmt in node.statements) {
+                        if (scan(stmt)) return true
+                        val vde = (stmt as? ExpressionStmt)?.expression as? VariableDeclarationExpr
+                        if (vde != null && vde.variables.any { it.nameAsString == targetName }) return false
+                    }
+                    return false
+                }
+                is NameExpr -> {
+                    if (node.nameAsString == targetName) return invokesUse(node)
+                    return false
+                }
+            }
+            for (child in node.childNodes) {
+                if (child is TypePatternExpr && child.nameAsString == targetName) return false
+                if (scan(child)) return true
+            }
+            return false
+        }
+        return scan(body)
     }
 
     // ---- Library functional sinks ---------------------------------------------------------------------------------------
@@ -450,7 +680,7 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
         object Immediate : Sink
         /** Returns a function that runs this one when it is invoked. */
         object Wrapper : Sink
-        class Leaf(val post: Boolean, val reason: String, val unclassified: Boolean = false) : Sink
+        class Leaf(val post: Boolean, val reason: String, val unclassified: Boolean = false, val preBinding: Boolean = false) : Sink
     }
 
     private fun librarySink(method: ResolvedMethodDeclaration, index: Int): Sink {
@@ -459,12 +689,13 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
         val qualified = "$owner.$name"
         return when {
             qualified in IMMEDIATE || owner.startsWith("java.util.stream.") || owner == "java.util.Optional" ||
+                owner == "java.lang.Iterable" && name == "forEach" ||
                 owner.startsWith("java.util.") && name in JDK_IMMEDIATE -> Sink.Immediate
             qualified in WRAPPERS -> Sink.Wrapper
             owner.startsWith("net.neoforged.neoforge.registries.DeferredRegister") ->
-                Sink.Leaf(false, "a supplier given to $qualified, which RegisterEvent runs while mods load")
+                Sink.Leaf(false, "a supplier given to $qualified, which RegisterEvent runs while mods load", preBinding = true)
             qualified in RENDERER_PROVIDERS || owner == "net.neoforged.neoforge.client.event.EntityRenderersEvent.RegisterRenderers" ->
-                Sink.Leaf(false, "a renderer provider given to $qualified, which client resource reloads run (the first one at startup)")
+                Sink.Leaf(false, "a renderer provider given to $qualified, which client resource reloads run (the first one at startup)", preBinding = true)
             qualified == "net.minecraft.world.entity.EntityType.Builder.of" && index == 0 ->
                 Sink.Leaf(true, "an entity factory (EntityType#create builds the entity for a level)")
             owner == "net.neoforged.neoforge.network.registration.PayloadRegistrar" && name in setOf("playToClient", "playToServer", "playBidirectional") ->
@@ -476,8 +707,234 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
             qualified == ITEM_COLOR_REGISTRATION && index == 0 ->
                 Sink.Leaf(true, "an item colour (1.21.1 ItemColor#getColor) given to $qualified, which runs only for a non-empty stack: " +
                     "$ITEM_COLOR_EVIDENCE; $NON_EMPTY_STACK_PREMISE")
+            qualified == REGISTRATE_MENU && isRegistrateMenuFactoryParam(method, index) ->
+                Sink.Leaf(true, "a Registrate menu factory given to $qualified (MenuBuilder#createEntry wraps it in IMenuTypeExtension#create, opened only for a player in a level)")
+            qualified == "$SIMPLE_ENTITY_VISUALIZER_BUILDER.factory" && index == 0 && paramErasure(method, index) == SIMPLE_ENTITY_VISUALIZER_FACTORY ->
+                Sink.Leaf(true, "a Flywheel entity visualizer factory given to $qualified: $SIMPLE_ENTITY_VISUALIZER_EVIDENCE")
+            qualified in PONDER_STORYBOARD_SINKS && paramErasure(method, index) == PONDER_STORYBOARD ->
+                Sink.Leaf(true, "a Ponder storyboard given to $qualified: $PONDER_LEVEL_EVIDENCE")
+            qualified == PONDER_ADD_INSTRUCTION && paramErasure(method, index) in setOf("java.util.function.Consumer", PONDER_INSTRUCTION) ->
+                Sink.Leaf(true, "a Ponder scene instruction given to $qualified: $PONDER_LEVEL_EVIDENCE")
             else -> Sink.Leaf(false, "a function given to $qualified, whose run time is not classified", unclassified = true)
         }
+    }
+
+    private fun paramErasure(method: ResolvedMethodDeclaration, index: Int): String? =
+        if (index in 0 until method.numberOfParams) {
+            runCatching { method.getParam(index).type.erasure().describe() }.getOrNull()?.replace('$', '.')
+        } else null
+
+    private fun isRegistrateMenuFactoryParam(method: ResolvedMethodDeclaration, index: Int): Boolean =
+        paramErasure(method, index) in REGISTRATE_MENU_FACTORIES
+
+    private fun isRegistrateScreenFactorySupplierParam(ownerFqn: String, methodName: String, method: ResolvedMethodDeclaration, index: Int): Boolean {
+        if (ownerFqn != REGISTRATE_CLASS || methodName != "menu") return false
+        val raw = if (index in 0 until method.numberOfParams) runCatching { method.getParam(index).type }.getOrNull() else null
+        if (raw == null || !raw.isReferenceType) return false
+        val ref = raw.asReferenceType()
+        if (ref.qualifiedName != REGISTRATE_NON_NULL_SUPPLIER) return false
+        val inner = ref.typeParametersValues().singleOrNull() ?: return false
+        return runCatching { inner.erasure().describe().replace('$', '.') }.getOrNull() == REGISTRATE_SCREEN_FACTORY
+    }
+
+    private fun isRegistrateScreenFactorySupplierCtorParam(creation: ObjectCreationExpr, index: Int): Boolean {
+        if (createdType(creation) != REGISTRATE_MENU_BUILDER) return false
+        val ctor = resolveConstructor(creation) ?: return false
+        if (index !in 0 until ctor.numberOfParams) return false
+        val raw = runCatching { ctor.getParam(index).type }.getOrNull() ?: return false
+        if (!raw.isReferenceType) return false
+        val ref = raw.asReferenceType()
+        if (ref.qualifiedName != REGISTRATE_NON_NULL_SUPPLIER) return false
+        val inner = ref.typeParametersValues().singleOrNull() ?: return false
+        return runCatching { inner.erasure().describe().replace('$', '.') }.getOrNull() == REGISTRATE_SCREEN_FACTORY
+    }
+
+    /**
+     * True when [returnedExpr] is the `ScreenFactory` produced by a `NonNullSupplier<ScreenFactory>` passed to
+     * `AbstractRegistrate#menu` or `new MenuBuilder(...)` (possibly forwarded through a project helper).
+     * The outer `NonNullSupplier` itself stays pre-binding (RegisterMenuScreensEvent calls `.get()` during startup);
+     * only the returned `ScreenFactory` is proven post-binding.
+     */
+    private fun flowsToRegistrateScreenFactory(returnedExpr: Expression, depth: Int = 0, seen: MutableSet<String> = HashSet()): Boolean {
+        if (depth > 8) return false
+        val parent = returnedExpr.parentNode.orElse(null) ?: return false
+        val outerLambda: LambdaExpr? = when {
+            parent is ExpressionStmt && parent.expression === returnedExpr ->
+                parent.parentNode.orElse(null) as? LambdaExpr
+            parent is ReturnStmt && parent.expression.orElse(null) === returnedExpr -> {
+                var cur: Node? = parent.parentNode.orElse(null)
+                while (cur != null && cur !is CallableDeclaration<*> && cur !is TypeDeclaration<*> && cur !is LambdaExpr) {
+                    cur = cur.parentNode.orElse(null)
+                }
+                cur as? LambdaExpr
+            }
+            else -> null
+        }
+        val carrier: Expression = outerLambda ?: return false
+        return expressionFlowsToScreenFactorySupplier(carrier, depth, seen)
+    }
+
+    private fun expressionFlowsToScreenFactorySupplier(expr: Expression, depth: Int, seen: MutableSet<String>): Boolean {
+        if (depth > 8 || !seen.add(key(expr))) return false
+        val held = use(expr)
+        val parent = held.parentNode.orElse(null) ?: return false
+        return when {
+            parent is MethodCallExpr && parent.arguments.any { it === held } -> {
+                val idx = parent.arguments.indexOfFirst { it === held }
+                val method = resolve(parent) ?: return false
+                val owner = runCatching { method.declaringType().qualifiedName }.getOrDefault("")
+                if (isRegistrateScreenFactorySupplierParam(owner, method.name, method, idx)) return true
+                val decl = mine(method) ?: return false
+                val paramName = decl.parameters.getOrNull(idx)?.nameAsString ?: return false
+                val body = decl.body.orElse(null) ?: return false
+                body.findAll(NameExpr::class.java).filter { it.nameAsString == paramName }
+                    .any { expressionFlowsToScreenFactorySupplier(it, depth + 1, seen) }
+            }
+            parent is ObjectCreationExpr && parent.arguments.any { it === held } -> {
+                val idx = parent.arguments.indexOfFirst { it === held }
+                if (isRegistrateScreenFactorySupplierCtorParam(parent, idx)) return true
+                val ctor = resolveConstructor(parent)?.let { mine(it) } ?: return false
+                val paramName = ctor.parameters.getOrNull(idx)?.nameAsString ?: return false
+                ctor.body.findAll(NameExpr::class.java).filter { it.nameAsString == paramName }
+                    .any { expressionFlowsToScreenFactorySupplier(it, depth + 1, seen) }
+            }
+            else -> false
+        }
+    }
+
+    private fun isVisualizerFactoryTarget(getCall: MethodCallExpr): Boolean {
+        val parent = getCall.parentNode.orElse(null) ?: return false
+        return when {
+            parent is MethodCallExpr && parent.arguments.indexOfFirst { it === getCall } == 0 -> {
+                val resolved = resolve(parent) ?: return false
+                val owner = runCatching { resolved.declaringType().qualifiedName }.getOrNull()
+                owner == SIMPLE_ENTITY_VISUALIZER_BUILDER && resolved.name == "factory" &&
+                    paramErasure(resolved, 0) == SIMPLE_ENTITY_VISUALIZER_FACTORY
+            }
+            parent is ObjectCreationExpr && parent.arguments.indexOfFirst { it === getCall } == 0 -> {
+                createdType(parent) == SIMPLE_ENTITY_VISUALIZER &&
+                    resolveConstructor(parent)?.let { c ->
+                        c.numberOfParams == 2 &&
+                            runCatching { c.getParam(0).type.erasure().describe().replace('$', '.') }.getOrNull() == SIMPLE_ENTITY_VISUALIZER_FACTORY
+                    } == true
+            }
+            else -> false
+        }
+    }
+
+    private fun isNullComparison(expr: Expression): Boolean {
+        val bin = expr.parentNode.orElse(null) as? BinaryExpr ?: return false
+        return bin.operator in setOf(BinaryExpr.Operator.EQUALS, BinaryExpr.Operator.NOT_EQUALS) &&
+            ((bin.left === expr && bin.right is NullLiteralExpr) || (bin.right === expr && bin.left is NullLiteralExpr))
+    }
+
+    private fun allReadsFlowToVisualizerFactory(
+        refs: List<Expression>,
+        depth: Int,
+        seen: MutableSet<String>
+    ): Boolean {
+        var foundSink = false
+        for (ref in refs) {
+            val held = use(ref)
+            if (isNullComparison(held)) continue
+            val parent = held.parentNode.orElse(null) ?: return false
+            when {
+                parent is MethodCallExpr && parent.scope.orElse(null) === held && parent.nameAsString == "get" && parent.arguments.isEmpty() -> {
+                    if (!isVisualizerFactoryTarget(parent)) return false
+                    foundSink = true
+                }
+                parent is VariableDeclarator && parent.initializer.orElse(null) === held -> {
+                    val block = parent.findAncestor(BlockStmt::class.java).orElse(null) ?: return false
+                    val localRefs = block.findAll(NameExpr::class.java).filter { it.nameAsString == parent.nameAsString }
+                    if (!allReadsFlowToVisualizerFactory(localRefs, depth + 1, seen)) return false
+                    foundSink = true
+                }
+                else -> return false
+            }
+        }
+        return foundSink
+    }
+
+    private fun flowsToEntityVisualizerFactory(returnedExpr: Expression, depth: Int = 0, seen: MutableSet<String> = HashSet()): Boolean {
+        if (depth > 8) return false
+        val parent = returnedExpr.parentNode.orElse(null) ?: return false
+        val outerLambda: LambdaExpr? = when {
+            parent is LambdaExpr && parent.body === returnedExpr -> parent
+            parent is ExpressionStmt && parent.expression === returnedExpr ->
+                parent.parentNode.orElse(null) as? LambdaExpr
+            parent is ReturnStmt && parent.expression.orElse(null) === returnedExpr -> {
+                var cur: Node? = parent.parentNode.orElse(null)
+                while (cur != null && cur !is CallableDeclaration<*> && cur !is TypeDeclaration<*> && cur !is LambdaExpr) {
+                    cur = cur.parentNode.orElse(null)
+                }
+                cur as? LambdaExpr
+            }
+            else -> null
+        }
+        val carrier: Expression = outerLambda ?: return false
+        return expressionFlowsToVisualizerFactorySupplier(carrier, depth, seen)
+    }
+
+    private fun expressionFlowsToVisualizerFactorySupplier(expr: Expression, depth: Int, seen: MutableSet<String>): Boolean {
+        if (depth > 8 || !seen.add(key(expr))) return false
+        val held = use(expr)
+        val parent = held.parentNode.orElse(null) ?: return false
+        return when {
+            parent is MethodCallExpr && parent.scope.orElse(null) === held && parent.nameAsString == "get" && parent.arguments.isEmpty() ->
+                isVisualizerFactoryTarget(parent)
+            parent is MethodCallExpr && parent.arguments.any { it === held } -> {
+                val idx = parent.arguments.indexOfFirst { it === held }
+                val method = resolve(parent) ?: return false
+                val decl = mine(method) ?: return false
+                val paramName = decl.parameters.getOrNull(idx)?.nameAsString ?: return false
+                val body = decl.body.orElse(null) ?: return false
+                val uses = body.findAll(NameExpr::class.java).filter { it.nameAsString == paramName }
+                uses.isNotEmpty() && uses.all { expressionFlowsToVisualizerFactorySupplier(it, depth + 1, seen) }
+            }
+            parent is ObjectCreationExpr && parent.arguments.any { it === held } -> {
+                val idx = parent.arguments.indexOfFirst { it === held }
+                val ctor = resolveConstructor(parent)?.let { mine(it) } ?: return false
+                val paramName = ctor.parameters.getOrNull(idx)?.nameAsString ?: return false
+                val uses = ctor.body.findAll(NameExpr::class.java).filter { it.nameAsString == paramName }
+                uses.isNotEmpty() && uses.all { expressionFlowsToVisualizerFactorySupplier(it, depth + 1, seen) }
+            }
+            parent is AssignExpr && parent.value === held -> {
+                val field = resolveField(parent.target)?.let { mine(it) } ?: return false
+                val fieldDecl = field.parentNode.orElse(null) as? FieldDeclaration ?: return false
+                if (!fieldDecl.isPrivate && !fieldDecl.isProtected) return false
+                val owner = ownerOf(fieldDecl)?.fullyQualifiedName?.orElse(null) ?: return false
+                val reads = nameIndex[field.nameAsString].orEmpty().filter { ref ->
+                    if (ref === parent.target) return@filter false
+                    val refParent = ref.parentNode.orElse(null)
+                    if (refParent is AssignExpr && refParent.target === ref && refParent.value !== ref) {
+                        val f = resolveField(ref)?.let { mine(it) }
+                        if (f === field) return@filter false
+                    }
+                    val resolved = resolveField(ref) ?: return@filter false
+                    runCatching { resolved.declaringType().qualifiedName }.getOrNull() == owner && resolved.name == field.nameAsString
+                }
+                val alsoFieldAccess = referenceFieldsMatching(field, owner, parent.target)
+                val allRefs = (reads + alsoFieldAccess).distinctBy { System.identityHashCode(it) }
+                allReadsFlowToVisualizerFactory(allRefs, depth + 1, seen)
+            }
+            else -> false
+        }
+    }
+
+    private fun referenceFieldsMatching(field: VariableDeclarator, owner: String, skipTarget: Expression): List<Expression> {
+        val out = mutableListOf<Expression>()
+        for (unit in units) {
+            for (access in unit.findAll(FieldAccessExpr::class.java)) {
+                if (access.nameAsString != field.nameAsString || access === skipTarget) continue
+                val accessParent = access.parentNode.orElse(null)
+                if (accessParent is AssignExpr && accessParent.target === access) continue
+                val resolved = resolveField(access) ?: continue
+                if (runCatching { resolved.declaringType().qualifiedName }.getOrNull() == owner && resolved.name == field.nameAsString) {
+                    out += access
+                }
+            }
+        }
+        return out
     }
 
     // ---- Execution contexts ---------------------------------------------------------------------------------------------
@@ -508,7 +965,7 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
         var node: Node? = start.parentNode.orElse(null)
         while (node != null) {
             when (node) {
-                is LambdaExpr -> if (!runsWhereWritten(node)) return InFunction(node)
+                is LambdaExpr -> if (!runsOnlyDirectlyInLibraryOrScope(node)) return InFunction(node)
                 is MethodReferenceExpr -> {}
                 is MethodDeclaration -> return InMethod(node)
                 is ConstructorDeclaration -> return construction(node, node)
@@ -540,7 +997,7 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
     private sealed interface Pred
     private class Site(val node: Node, val what: String) : Pred
     private class Then(val exec: Exec, val what: String) : Pred
-    private class Leaf(val post: Boolean, val reason: String) : Pred
+    private class Leaf(val post: Boolean, val reason: String, val preBinding: Boolean = false) : Pred
 
     private fun predecessors(exec: Exec, allowUncalled: Boolean = true): List<Pred> = when (exec) {
         is InMethod -> methodPredecessors(exec.method, allowUncalled)
@@ -564,7 +1021,10 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
             } else if (target in signatures) out += Site(call, "called at ${where(call)}")
         }
         for (reference in referenceIndex[method.nameAsString].orEmpty()) {
-            if (referencedBodies(reference).any { it === method } || runCatching { referencedBodies(reference).isEmpty() && mayName(reference, signatures) }.getOrDefault(true)) {
+            val bodies = referencedBodies(reference)
+            if (bodies.any { it === method || (it is MethodDeclaration && signature(it) in signatures) } ||
+                runCatching { bodies.isEmpty() && mayName(reference, signatures) }.getOrDefault(true)
+            ) {
                 out += Then(InFunction(reference), "referenced at ${where(reference)}")
             }
         }
@@ -702,7 +1162,7 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
         val type = exec.type ?: return listOf(Leaf(false, "construction of a local type"))
         val name = type.fullyQualifiedName.orElse(null) ?: return listOf(Leaf(false, "construction of local type ${type.nameAsString}"))
         val out = mutableListOf<Pred>()
-        if (type.isAnnotationPresent("Mod")) out += Leaf(false, "FML constructs the @Mod class ${type.nameAsString} while mods load")
+        if (type.isAnnotationPresent("Mod")) out += Leaf(false, "FML constructs the @Mod class ${type.nameAsString} while mods load", preBinding = true)
         val wanted = exec.constructor as? ConstructorDeclaration
         for (creation in creationIndex[type.nameAsString].orEmpty()) {
             if (createdType(creation) != name) continue
@@ -733,8 +1193,9 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
         val name = type.fullyQualifiedName.orElse(null) ?: return listOf(Leaf(false, "local type ${type.nameAsString}"))
         val out = mutableListOf<Pred>()
         if (type.isAnnotationPresent("EventBusSubscriber")) out += Leaf(false,
-            "FML initializes @EventBusSubscriber class ${type.nameAsString} while mods load (AutomaticEventSubscriber: Class.forName(name, true, loader))")
-        if (type.isAnnotationPresent("Mod")) out += Leaf(false, "FML loads the @Mod class ${type.nameAsString} while mods load")
+            "FML initializes @EventBusSubscriber class ${type.nameAsString} while mods load (AutomaticEventSubscriber: Class.forName(name, true, loader))",
+            preBinding = true)
+        if (type.isAnnotationPresent("Mod")) out += Leaf(false, "FML loads the @Mod class ${type.nameAsString} while mods load", preBinding = true)
         fun outside(node: Node): Boolean {
             var parent = node.parentNode.orElse(null)
             while (parent != null) {
@@ -821,15 +1282,18 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
                 val index = parent.arguments.indexOfFirst { it === held }
                 val method = resolve(parent) ?: return listOf(Leaf(false, "unresolved call `$parent` (${where(parent)}) receives the function"))
                 val declaration = mine(method)
-                if (declaration != null) (listOf(declaration) + projectOverrides(declaration)).flatMap { callee ->
+                if (declaration != null) projectCallableTargets(declaration).flatMap { callee ->
                     parameterPredecessors(callee, index).map { during(it, callee, parent) }
                 }
-                else when (val sink = librarySink(method, index)) {
-                    Sink.Immediate -> listOf(Site(parent, "run by `${method.name}` at ${where(parent)}"))
-                    Sink.Wrapper -> listOf(Then(InFunction(parent), "wrapped at ${where(parent)}"))
-                    // A library cannot run a function before it receives it: an unclassified sink runs it no earlier than this call.
-                    is Sink.Leaf -> if (sink.unclassified) listOf(Site(parent, "${sink.reason}, which runs it no earlier than this call (${where(parent)})"))
-                        else listOf(Leaf(sink.post, "${sink.reason} (${where(parent)})"))
+                else {
+                    blockEntityFactorySink(parent, method, index)?.let { return it }
+                    when (val sink = librarySink(method, index)) {
+                        Sink.Immediate -> listOf(Site(parent, "run by `${method.name}` at ${where(parent)}"))
+                        Sink.Wrapper -> listOf(Then(InFunction(parent), "wrapped at ${where(parent)}"))
+                        // A library cannot run a function before it receives it: an unclassified sink runs it no earlier than this call.
+                        is Sink.Leaf -> if (sink.unclassified) listOf(Site(parent, "${sink.reason}, which runs it no earlier than this call (${where(parent)})"))
+                            else listOf(Leaf(sink.post, "${sink.reason} (${where(parent)})", sink.preBinding))
+                    }
                 }
             }
             parent is ObjectCreationExpr && parent.arguments.any { it === held } -> {
@@ -852,8 +1316,26 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
                 fieldFunctionPredecessors(target)
             }
             // A lambda or method reference cannot run before it is evaluated: where its flow is not followed further, it runs no
-            // earlier than the context that creates it.
-            parent is ReturnStmt -> listOf(created(function) ?: Leaf(false, "function returned at ${where(parent)}"))
+            // earlier than the context that creates it. A ScreenFactory returned by a Registrate NonNullSupplier<ScreenFactory>
+            // is registered with RegisterMenuScreensEvent#register (post-binding), while the outer supplier stays pre-binding.
+            parent is ReturnStmt -> {
+                if (flowsToRegistrateScreenFactory(held)) {
+                    listOf(Leaf(true, "a Registrate ScreenFactory returned to AbstractRegistrate#menu (MenuBuilder#createEntry passes only the returned ScreenFactory to RegisterMenuScreensEvent#register, opened only for a player in a level)"))
+                } else if (flowsToEntityVisualizerFactory(held)) {
+                    listOf(Leaf(true, "a Flywheel entity visualizer factory returned to SimpleEntityVisualizer: $SIMPLE_ENTITY_VISUALIZER_EVIDENCE"))
+                } else {
+                    listOf(created(function) ?: Leaf(false, "function returned at ${where(parent)}"))
+                }
+            }
+            parent is ExpressionStmt && parent.parentNode.orElse(null) is LambdaExpr -> {
+                if (flowsToRegistrateScreenFactory(held)) {
+                    listOf(Leaf(true, "a Registrate ScreenFactory returned to AbstractRegistrate#menu (MenuBuilder#createEntry passes only the returned ScreenFactory to RegisterMenuScreensEvent#register, opened only for a player in a level)"))
+                } else if (flowsToEntityVisualizerFactory(held)) {
+                    listOf(Leaf(true, "a Flywheel entity visualizer factory returned to SimpleEntityVisualizer: $SIMPLE_ENTITY_VISUALIZER_EVIDENCE"))
+                } else {
+                    listOf(created(function) ?: Leaf(false, "function used as ${parent.javaClass.simpleName} at ${where(held)}"))
+                }
+            }
             else -> listOf(created(function) ?: Leaf(false, "function used as ${parent?.javaClass?.simpleName} at ${where(held)}"))
         }
     }
@@ -883,6 +1365,23 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
      * call that may dispatch to a library MenuProvider's createMenu (or that does not resolve) is a predecessor of its own.
      */
     private fun libraryConstructorSink(creation: ObjectCreationExpr, index: Int): List<Pred>? {
+        if (createdType(creation) == REGISTRATE_MENU_BUILDER &&
+            !isRegistrateScreenFactorySupplierCtorParam(creation, index) &&
+            resolveConstructor(creation)?.let { c ->
+                index in 0 until c.numberOfParams &&
+                    runCatching { c.getParam(index).type.erasure().describe().replace('$', '.') }.getOrNull() in REGISTRATE_MENU_FACTORIES
+            } == true
+        ) {
+            return listOf(Leaf(true, "a Registrate menu factory given to MenuBuilder (${where(creation)}) (wrapped in IMenuTypeExtension#create, opened only for a player in a level)"))
+        }
+        if (createdType(creation) == SIMPLE_ENTITY_VISUALIZER && index == 0 &&
+            resolveConstructor(creation)?.let { c ->
+                c.numberOfParams == 2 &&
+                    runCatching { c.getParam(0).type.erasure().describe().replace('$', '.') }.getOrNull() == SIMPLE_ENTITY_VISUALIZER_FACTORY
+            } == true
+        ) {
+            return listOf(Leaf(true, "a Flywheel entity visualizer factory given to new SimpleEntityVisualizer (${where(creation)}): $SIMPLE_ENTITY_VISUALIZER_EVIDENCE"))
+        }
         if (createdType(creation) != SIMPLE_MENU_PROVIDER || index != 0 || creation.arguments.size != 2) return null
         if (entryNotes.add(SIMPLE_MENU_PROVIDER)) proofs += "A menu constructor given to SimpleMenuProvider runs only from its createMenu: $SIMPLE_MENU_PROVIDER_EVIDENCE"
         val out = mutableListOf<Pred>(Leaf(true, "a menu constructor given to `new SimpleMenuProvider` (${where(creation)}): $SIMPLE_MENU_PROVIDER_EVIDENCE"))
@@ -902,6 +1401,58 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
             }.getOrNull()
             if (receiver != null && receiver in typeIndex) continue
             out += Then(InFunction(reference), "project method reference ${reference} at ${where(reference)}, which may run a SimpleMenuProvider's menu constructor")
+        }
+        return out
+    }
+
+    /**
+     * Predecessors of a block entity factory given to `BlockEntityType.Builder.of(factory, blocks...)` at parameter 0, or null.
+     * `BlockEntityType` stores `factory` in a private final field invoked only by `BlockEntityType#create(BlockPos, BlockState)`,
+     * whose only platform callers in 26.1.2 run while a level loads/ticks. Any project call or method reference to
+     * `BlockEntityType#create` with a compatible (or unresolved) block entity type argument is checked independently.
+     */
+    private fun blockEntityFactorySink(call: MethodCallExpr, method: ResolvedMethodDeclaration, index: Int): List<Pred>? {
+        val qualified = runCatching { method.declaringType().qualifiedName + "." + method.name }.getOrNull() ?: return null
+        if (qualified != BLOCK_ENTITY_BUILDER_OF || index != 0) return null
+        val factoryType = runCatching {
+            Neo2612Resolution.type(call, types).asReferenceType().typeParametersValues()
+                .firstOrNull()?.takeIf { it.isReferenceType }?.asReferenceType()?.typeDeclaration?.orElse(null)
+        }.getOrNull()
+        val out = mutableListOf<Pred>(Leaf(true, "a block entity factory given to BlockEntityType.Builder.of (${where(call)}): $BLOCK_ENTITY_FACTORY_EVIDENCE"))
+        for (createCall in callIndex["create"].orEmpty()) {
+            if (createCall.arguments.size != 2) continue
+            val resolved = resolve(createCall)
+            if (resolved != null) {
+                if (resolved.isStatic || runCatching { resolved.declaringType().qualifiedName }.getOrNull() != BLOCK_ENTITY_TYPE) continue
+            } else {
+                val scope = createCall.scope.orElse(null)
+                if (scope != null && typeName(scope)) continue
+                val scopeOwner = scope?.let { runCatching { Neo2612Resolution.type(it, types).asReferenceType().qualifiedName }.getOrNull() }
+                if (scopeOwner != null && scopeOwner != BLOCK_ENTITY_TYPE) continue
+            }
+            val receiverBeType = createCall.scope.orElse(null)?.let { scope ->
+                runCatching {
+                    Neo2612Resolution.type(scope, types).asReferenceType().typeParametersValues()
+                        .firstOrNull()?.takeIf { it.isReferenceType }?.asReferenceType()?.typeDeclaration?.orElse(null)
+                }.getOrNull()
+            }
+            if (factoryType != null && receiverBeType != null &&
+                !subtypeOf(receiverBeType, factoryType.qualifiedName) && !subtypeOf(factoryType, receiverBeType.qualifiedName)
+            ) {
+                continue
+            }
+            out += Site(createCall, "project call of BlockEntityType#create at ${where(createCall)}, which may run a block entity factory")
+        }
+        for (reference in referenceIndex["create"].orEmpty()) {
+            val scope = reference.scope
+            if (scope is TypeExpr) {
+                val scopeOwner = runCatching { scope.type.resolve().asReferenceType().qualifiedName }.getOrNull()
+                if (scopeOwner != null && scopeOwner != BLOCK_ENTITY_TYPE) continue
+            } else {
+                val scopeOwner = runCatching { Neo2612Resolution.type(scope, types).asReferenceType().qualifiedName }.getOrNull()
+                if (scopeOwner != null && scopeOwner != BLOCK_ENTITY_TYPE) continue
+            }
+            out += Then(InFunction(reference), "project method reference ${reference} at ${where(reference)}, which may run a block entity factory")
         }
         return out
     }
@@ -931,6 +1482,15 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
             // `Objects.requireNonNull(f);` returns f to a statement that drops it: this use runs nothing.
             discarded(held) -> emptyList()
             parent is MethodCallExpr && parent.scope.orElse(null) === held -> listOf(Site(parent, "invoked at ${where(parent)}"))
+            parent is MethodCallExpr && parent.arguments.any { it === held } -> {
+                val index = parent.arguments.indexOfFirst { it === held }
+                val method = resolve(parent)
+                if (method != null && mine(method) == null && !projectDeclared(method) && librarySink(method, index) == Sink.Immediate) {
+                    listOf(Site(parent, "run by `${method.name}` at ${where(parent)}"))
+                } else {
+                    listOf(Then(InFunction(held), "passed on at ${where(held)}"))
+                }
+            }
             parent is MethodCallExpr || parent is ObjectCreationExpr || parent is ExplicitConstructorInvocationStmt ||
                 parent is AssignExpr || parent is VariableDeclarator || parent is ReturnStmt -> listOf(Then(InFunction(held), "passed on at ${where(held)}"))
             parent is BinaryExpr && (parent.operator == BinaryExpr.Operator.EQUALS || parent.operator == BinaryExpr.Operator.NOT_EQUALS) -> emptyList()
@@ -961,6 +1521,7 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
     private fun root(method: MethodDeclaration): Pred? {
         if (method.isAnnotationPresent("SubscribeEvent")) return eventRoot(method)
         if (annotated(method, LUA_FUNCTION)) return Leaf(true, "CC:Tweaked Lua function ${method.nameAsString} ($LUA_FUNCTION_EVIDENCE)")
+        mixinRoot(method)?.let { return it }
         val owner = when (val parent = method.parentNode.orElse(null)) {
             is TypeDeclaration<*> -> resolvedType(parent)
             else -> null
@@ -985,9 +1546,12 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
             val type = method.parentNode.orElse(null) as? TypeDeclaration<*>
             type?.let { attachmentValue(it) }?.let { return Leaf(true, "$ATTACHMENT_READ of ${type.nameAsString}: $it") }
         }
-        val levelParameter = method.parameters.any { parameter -> runCatching { parameter.type.resolve().asReferenceType().qualifiedName }.getOrNull() in LEVELS }
+        val levelParameter = method.parameters.any { parameter ->
+            val decl = runCatching { parameter.type.resolve().asReferenceType().typeDeclaration.orElse(null) }.getOrNull()
+            LEVEL_CONTEXT_TYPES.any { subtypeOf(decl, it) }
+        }
         if (levelParameter && names.none { it in NULLABLE_LEVEL_CALLBACKS }) {
-            return Leaf(true, "platform callback ${names.first()} receives a Level (none exists before binding)")
+            return Leaf(true, "platform callback ${names.first()} receives a loaded-level context parameter (none exists before binding)")
         }
         // Any other platform callback runs on an existing instance: binding never reverts, so it runs after binding when
         // every construction of the instance (of this class or a subclass, or this anonymous object) does.
@@ -1055,9 +1619,75 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
     private fun eventRoot(method: MethodDeclaration): Pred {
         val event = method.parameters.firstOrNull()?.let { parameter -> runCatching { parameter.type.resolve().asReferenceType().typeDeclaration.orElse(null) }.getOrNull() }
             ?: return Leaf(false, "event handler ${method.nameAsString} (${where(method)}) has an unresolved event type")
-        if (subtypeOf(event, "net.neoforged.fml.event.IModBusEvent")) return Leaf(false, "mod-bus event ${event.name} (${where(method)}), dispatched while mods load")
+        if (subtypeOf(event, "net.neoforged.fml.event.IModBusEvent")) return Leaf(false, "mod-bus event ${event.name} (${where(method)}), dispatched while mods load", preBinding = true)
         POST_EVENTS.entries.firstOrNull { subtypeOf(event, it.key) }?.let { return Leaf(true, "game-bus event ${event.name}: ${it.value}") }
         return Leaf(false, "game-bus event ${event.name} (${where(method)}) is not a classified binding context")
+    }
+
+    /**
+     * Non-static Mixin/MixinExtras hook methods targeting non-initializer methods of proven in-world instance types
+     * (Entity, Goal, AbstractContainerMenu, AbstractContainerScreen, Level) execute only on a live instance after binding.
+     */
+    private fun mixinRoot(method: MethodDeclaration): Pred? {
+        if (method.isStatic) return null
+        val handlerAnnotation = method.annotations.firstOrNull { annotation ->
+            val resolved = runCatching { annotation.resolve().qualifiedName }.getOrNull()
+            if (resolved != null) resolved in MIXIN_HANDLER_ANNOTATIONS
+            else MIXIN_HANDLER_ANNOTATIONS.any { q ->
+                annotation.nameAsString == q || annotation.nameAsString == q.substringAfterLast('.') &&
+                    annotation.findCompilationUnit().map { cu -> cu.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == q } }.orElse(false)
+            }
+        } ?: return null
+        val enclosing = method.parentNode.orElse(null) as? TypeDeclaration<*> ?: return null
+        val mixinAnnotation = enclosing.annotations.firstOrNull { annotation ->
+            val resolved = runCatching { annotation.resolve().qualifiedName }.getOrNull()
+            resolved == MIXIN_ANNOTATION || annotation.nameAsString == MIXIN_ANNOTATION ||
+                annotation.nameAsString == "Mixin" && annotation.findCompilationUnit().map { cu ->
+                    cu.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == MIXIN_ANNOTATION }
+                }.orElse(false)
+        } ?: return null
+        // Extract target method names; fail closed on <clinit>, <init>, or unresolved/dynamic targets.
+        val isOverwrite = runCatching { handlerAnnotation.resolve().qualifiedName }.getOrNull() == MIXIN_OVERWRITE ||
+            handlerAnnotation.name.identifier == "Overwrite"
+        if (!isOverwrite) {
+            val methodExpr = when (handlerAnnotation) {
+                is com.github.javaparser.ast.expr.NormalAnnotationExpr ->
+                    handlerAnnotation.pairs.singleOrNull { it.nameAsString == "method" }?.value
+                else -> null
+            } ?: return null
+            val targetMethods = when (methodExpr) {
+                is StringLiteralExpr -> listOf(methodExpr.asString())
+                is com.github.javaparser.ast.expr.ArrayInitializerExpr ->
+                    methodExpr.values.map { (it as? StringLiteralExpr)?.asString() ?: return null }
+                else -> return null
+            }
+            if (targetMethods.isEmpty() || targetMethods.any { it.contains("<clinit>") || it.contains("<init>") }) return null
+        } else if (method.nameAsString == "<clinit>" || method.nameAsString == "<init>") {
+            return null
+        }
+        // Extract every @Mixin class target; fail closed if any string `targets` attribute or unresolved class exists.
+        val targetExprs = when (mixinAnnotation) {
+            is com.github.javaparser.ast.expr.SingleMemberAnnotationExpr -> listOf(mixinAnnotation.memberValue)
+            is com.github.javaparser.ast.expr.NormalAnnotationExpr -> {
+                if (mixinAnnotation.pairs.any { it.nameAsString == "targets" }) return null
+                mixinAnnotation.pairs.singleOrNull { it.nameAsString == "value" }?.value?.let { listOf(it) } ?: return null
+            }
+            else -> return null
+        }.flatMap { expr ->
+            if (expr is com.github.javaparser.ast.expr.ArrayInitializerExpr) expr.values.toList() else listOf(expr)
+        }
+        if (targetExprs.isEmpty()) return null
+        val targetNames = mutableListOf<String>()
+        for (expr in targetExprs) {
+            val classExpr = expr as? ClassExpr ?: return null
+            val resolved = runCatching { classExpr.type.resolve().asReferenceType().typeDeclaration.orElse(null) }.getOrNull() ?: return null
+            val inWorld = subtypeOf(resolved, ENTITY) || subtypeOf(resolved, GOAL) ||
+                subtypeOf(resolved, MENU) || subtypeOf(resolved, CONTAINER_SCREEN) ||
+                LEVELS.any { subtypeOf(resolved, it) }
+            if (!inWorld) return null
+            targetNames += resolved.qualifiedName
+        }
+        return Leaf(true, "mixin instance hook ${method.nameAsString} on ${targetNames.joinToString()} (instances exist only in a level after binding)")
     }
 
     // ---- Proof search ---------------------------------------------------------------------------------------------------
@@ -1099,9 +1729,47 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
         return failure?.let { chain -> chain.split(" <- ").let { if (it.size > 14) (it.take(5) + "..." + it.takeLast(8)).joinToString(" <- ") else chain } }
     }
 
+    /** First definitively pre-binding trigger path reaching [start], skipping sites already wrapped by an earlier lazy field transport, or null. */
+    private fun preBindingTrigger(start: Exec): String? {
+        val visited = HashSet<String>()
+        var steps = 0
+        fun search(exec: Exec, path: List<String>): String? {
+            val id = execKey(exec)
+            if (id in provenAfterBinding || !visited.add(id)) return null
+            if (++steps > STEP_BUDGET) return null
+            val here = path + describe(exec)
+            for (pred in predecessors(exec, allowUncalled = true)) {
+                when (pred) {
+                    is Leaf -> if (!pred.post && pred.preBinding) return (here + pred.reason).joinToString(" <- ")
+                    is Site -> if (!isDeferredSite(pred.node)) contextOf(pred.node)?.let { search(it, here + pred.what) }?.let { return it }
+                    is Then -> if (pred.exec !is InFunction || !isDeferredSite(pred.exec.function)) search(pred.exec, here + pred.what)?.let { return it }
+                }
+            }
+            return null
+        }
+        return search(start, emptyList())
+    }
+
+    private fun isDeferredSite(node: Node): Boolean {
+        var cur: Node? = node
+        while (cur != null) {
+            if (cur is VariableDeclarator && cur.initializer.map { it === node || it.isAncestorOf(node) }.orElse(false) &&
+                (key(cur) in lazyFields || key(cur) in lazyLocals)
+            ) return true
+            if (cur is Expression && (key(cur) in lazyValues || key(cur) in deferredCodecUnits)) return true
+            if (cur is com.github.javaparser.ast.stmt.Statement && key(cur) in lazySliceStmts) return true
+            cur = cur.parentNode.orElse(null)
+        }
+        return false
+    }
+
     // ---- Analysis -------------------------------------------------------------------------------------------------------
 
-    fun analyze() = Neo2612Resolution.memoized { analyzeTypes() }
+    fun analyze() = Neo2612Resolution.memoized {
+        analyzeDeferredLocalStacks()
+        analyzeTypes()
+        analyzeInstanceConstructions()
+    }
 
     /** Null when every path to [node] provably runs after item components are bound, else the first path that may not. */
     fun afterBindingOf(node: Node): String? = Neo2612Resolution.memoized { afterBinding(node, allowUncalled = true) }
@@ -1254,13 +1922,423 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
      */
     private fun enumInstanceTransport(type: TypeDeclaration<*>, outside: List<Construction>, reasons: MutableList<String>): List<InstanceTransport>? {
         if (type !is EnumDeclaration) { reasons += "a construction is outside a static field initializer"; return null }
-        fun refuse(why: String): List<InstanceTransport>? { reasons += "a construction is outside a static field initializer, and $why"; return null }
+        return constructorInstanceTransport(type, outside, reasons, "a construction is outside a static field initializer, and ")
+    }
+
+    /**
+     * Instance ItemStack constructions inside concrete/abstract project classes reachable from a definitively pre-binding trigger
+     * (such as renderer providers, DeferredRegister suppliers, `@Mod`, or mod-bus setup events). Mirrors static initializer & enum
+     * transport cleanly without reflection: eligible `private final` inline fields or constructor-assigned fields become Guava
+     * `Suppliers.memoize` suppliers, and proven post-binding reads gain `.get()`.
+     */
+    private fun analyzeInstanceConstructions() {
+        for (type in typeIndex.values) {
+            if (type !is ClassOrInterfaceDeclaration || type.isInterface) continue
+            val constructions = try { instanceClassConstructions(type) } catch (failure: RuntimeException) {
+                failures += "${type.nameAsString} (${where(type)}): cannot scan its instance initialization: ${failure.message}"
+                continue
+            }
+            if (constructions.isEmpty()) continue
+            try { instanceSite(type, constructions) } catch (failure: RuntimeException) {
+                failures += "${type.nameAsString} (${where(type)}) constructs an ItemStack when instantiated, and the analysis failed: ${failure.javaClass.simpleName}: ${failure.message}"
+            }
+        }
+    }
+
+    private fun instanceClassConstructions(type: ClassOrInterfaceDeclaration): List<Construction> {
+        val found = mutableListOf<Construction>()
+        val initScanner = Scanner(null, descendProjectTypes = false)
+        for (member in type.members) when (member) {
+            is FieldDeclaration -> if (!member.isStatic) for (variable in member.variables) {
+                val initializer = variable.initializer.orElse(null) ?: continue
+                found += Scanner(variable, descendProjectTypes = false).also { it.walk(initializer, "${type.nameAsString}.${variable.nameAsString}") }.found
+            }
+            is InitializerDeclaration -> if (!member.isStatic) initScanner.walk(member.body, "${type.nameAsString} instance initializer")
+            else -> {}
+        }
+        found += initScanner.found
+        for (constructor in type.constructors) {
+            val ctorScanner = Scanner(null, descendProjectTypes = false, constructor = constructor)
+            ctorScanner.enter(constructor, "${type.nameAsString} constructor")
+            found += ctorScanner.found
+        }
+        return found
+    }
+
+    private fun instanceSite(type: ClassOrInterfaceDeclaration, constructions: List<Construction>) {
+        val first = constructions.first()
+        val shown = "`${first.node.toString().take(80)}` (${where(first.node)}${if (first.via.contains("->")) ", via ${first.via}" else ""})"
+        currentSite = "${type.nameAsString} (${where(type)}, $shown)"
+        val hasUnscoped = constructions.any { it.constructor == null }
+        val contexts: List<Exec> = if (hasUnscoped) {
+            listOf(InConstruction(type, null, null))
+        } else {
+            constructions.mapNotNull { it.constructor }.distinctBy { key(it) }.map { InConstruction(type, it, null) }
+        }
+        val failing = contexts.filter { afterBinding(it) != null }
+        if (failing.isEmpty()) {
+            proofs += "${type.nameAsString} (${where(type)}) constructs ItemStacks when instantiated ($shown); every construction runs after item components are bound, so the construction needs no transport"
+            return
+        }
+        val trigger = failing.firstNotNullOfOrNull { preBindingTrigger(it) } ?: return
+        val earlyConstructions = if (hasUnscoped) {
+            constructions
+        } else {
+            val failingCtors = failing.mapNotNull { (it as InConstruction).constructor }.map { key(it) }.toSet()
+            constructions.filter { c ->
+                val ctor = c.constructor ?: return@filter false
+                key(ctor) in failingCtors && preBindingTrigger(InConstruction(type, ctor, null)) != null
+            }
+        }
+        val firstEarly = earlyConstructions.first()
+        val shownEarly = "`${firstEarly.node.toString().take(80)}` (${where(firstEarly.node)}${if (firstEarly.via.contains("->")) ", via ${firstEarly.via}" else ""})"
+        val reasons = mutableListOf<String>()
+        val inlineFields = earlyConstructions.mapNotNull { it.field }.distinctBy { key(it) }
+        val outside = earlyConstructions.filter { it.field == null }
+        val ctorTransports = if (outside.isEmpty()) emptyList() else constructorInstanceTransport(type, outside, reasons, "").orEmpty()
+        val sliceTransport = if (outside.isNotEmpty() && ctorTransports.isEmpty()) {
+            constructorSliceTransport(type, outside)?.also { reasons.clear() }
+        } else null
+        val inlineReads = LinkedHashMap<String, List<Expression>>()
+        if (inlineFields.isNotEmpty()) {
+            deferredItemStackEffectBlocker()?.let { reasons += it }
+        }
+        for (variable in inlineFields) {
+            val field = variable.parentNode.orElse(null) as? FieldDeclaration
+            if (field == null || field.isStatic || !field.isFinal || !field.isPrivate || field.variables.size != 1) {
+                reasons += "${variable.nameAsString} is not a private final instance field declared alone"
+                continue
+            }
+            val initializer = variable.initializer.get()
+            if (initializer is ThisExpr || initializer.findAll(ThisExpr::class.java).isNotEmpty()) {
+                reasons += "the initializer of ${variable.nameAsString} names `this`"
+                continue
+            }
+            val dependence = timingDependence(initializer)
+            if (dependence != null) {
+                reasons += "the initializer of ${variable.nameAsString} is not timing-pure: $dependence"
+                continue
+            }
+            val uses = fieldReads(type, variable)
+            for (read in uses) {
+                afterBinding(read)?.let { reasons += "${variable.nameAsString} is read before binding may have happened: $it" }
+            }
+            inlineReads[key(variable)] = uses
+        }
+        if (reasons.isEmpty()) {
+            for (variable in inlineFields) {
+                lazyFields[key(variable)] = "${type.nameAsString}.${variable.nameAsString}"
+                inlineReads.getValue(key(variable)).forEach { lazyReads += key(it) }
+                proofs += "${type.nameAsString}.${variable.nameAsString} (${where(variable)}) becomes a memoized instance supplier: " +
+                    "instantiation is reachable before item components are bound ($trigger), and each of its " +
+                    "${inlineReads.getValue(key(variable)).size} reads runs after binding; $ITEM_STACK_CONSTRUCTION_EVIDENCE"
+            }
+            for (transport in ctorTransports) {
+                lazyInstanceFields[key(transport.variable)] = "${type.nameAsString}.${transport.variable.nameAsString}"
+                transport.values.forEach { lazyValues += key(it) }
+                transport.reads.forEach { lazyReads += key(it) }
+                proofs += "${type.nameAsString}.${transport.variable.nameAsString} (${where(transport.variable)}) becomes a memoized instance supplier: " +
+                    "instantiation is reachable before item components are bound ($trigger); constructor assignments wrap their " +
+                    "timing-pure values in Suppliers.memoize, built on the first of ${transport.reads.size} post-binding reads; $ITEM_STACK_CONSTRUCTION_EVIDENCE"
+            }
+            if (sliceTransport != null) {
+                lazySlices += sliceTransport
+                sliceTransport.reads.forEach { lazyReads += key(it) }
+                val stmts = sliceTransport.constructor.body.statements
+                for (si in sliceTransport.lo..sliceTransport.hi) lazySliceStmts += key(stmts[si])
+                proofs += "${type.nameAsString}.${sliceTransport.fieldName} (${where(sliceTransport.variable)}) becomes a memoized instance supplier: " +
+                    "instantiation is reachable before item components are bound ($trigger); constructor statements ${sliceTransport.lo + 1}..${sliceTransport.hi + 1} " +
+                    "are side-effect-contained and populate only this private final field, wrapped in Suppliers.memoize and built on the first of " +
+                    "${sliceTransport.reads.size} post-binding reads; $ITEM_STACK_CONSTRUCTION_EVIDENCE"
+            }
+            return
+        }
+        failures += "${type.nameAsString} (${where(type)}) constructs an ItemStack when instantiated on a pre-binding path ($shownEarly): " +
+            "$trigger; no exact transport: ${reasons.distinct().take(3).joinToString("; ")}"
+    }
+
+    /**
+     * Local variables in pre-binding callables whose initializer directly constructs an `ItemStack` (or calls `Item#getDefaultInstance()`),
+     * has no observable side effects or checked throws, is never reassigned, and is read solely inside deferred closures (`LambdaExpr` or
+     * anonymous class methods that do not run synchronously where written). Rewrites the declaration to `Supplier<T> = Suppliers.memoize(() -> init)`
+     * and each deferred read to `.get()`.
+     */
+    private fun analyzeDeferredLocalStacks() {
+        if (deferredItemStackEffectBlocker() != null) return
+        for (unit in units) {
+            for (callable in unit.findAll(CallableDeclaration::class.java)) {
+                val callableBody: BlockStmt? = when (callable) {
+                    is MethodDeclaration -> callable.body.orElse(null)
+                    is ConstructorDeclaration -> callable.body
+                    else -> null
+                }
+                if (callableBody == null) continue
+                val mutatedNames = hashSetOf<String>()
+                callableBody.findAll(AssignExpr::class.java).forEach { (it.target as? NameExpr)?.let { n -> mutatedNames += n.nameAsString } }
+                callableBody.findAll(UnaryExpr::class.java).forEach { u ->
+                    if (isIncDec(u)) (u.expression as? NameExpr)?.let { n -> mutatedNames += n.nameAsString }
+                }
+                val ownerName = callable.findAncestor(TypeDeclaration::class.java).map { it.nameAsString }.orElse("?")
+                for (block in callableBody.findAll(BlockStmt::class.java)) {
+                    for (declIndex in block.statements.indices) {
+                        val stmt = block.statements[declIndex] as? ExpressionStmt ?: continue
+                        val vde = stmt.expression as? VariableDeclarationExpr ?: continue
+                        if (vde.variables.size != 1) continue
+                        val variable = vde.getVariable(0)
+                        val init = variable.initializer.orElse(null) ?: continue
+                        if (isDeferredSite(variable)) continue
+                        if (variable.type.isPrimitiveType || variable.type.isVarType) continue
+                        if (!isDirectItemStackConstruction(init)) continue
+                        val trigger = afterBinding(variable) ?: continue
+                        if (!safeDeferredLocalInitializer(init, mutatedNames)) continue
+                        val reads = localReferencesInBlock(variable, block, declIndex) ?: continue
+                        if (reads.isEmpty()) continue
+                        if (reads.any { enclosingDeferredClosure(it, block) == null }) continue
+                        lazyLocals[key(variable)] = "$ownerName.${variable.nameAsString}"
+                        reads.forEach { lazyReads += key(it) }
+                        proofs += "$ownerName.${variable.nameAsString} (${where(variable)}) becomes a memoized local supplier: " +
+                            "its declaration runs on a pre-binding path ($trigger) while all ${reads.size} reads happen inside " +
+                            "deferred closures; $ITEM_STACK_CONSTRUCTION_EVIDENCE"
+                    }
+                }
+            }
+        }
+    }
+
+    private fun isIncDec(unary: UnaryExpr): Boolean =
+        unary.operator == UnaryExpr.Operator.PREFIX_INCREMENT ||
+            unary.operator == UnaryExpr.Operator.POSTFIX_INCREMENT ||
+            unary.operator == UnaryExpr.Operator.PREFIX_DECREMENT ||
+            unary.operator == UnaryExpr.Operator.POSTFIX_DECREMENT
+
+    private fun isDirectItemStackConstruction(expr: Expression): Boolean {
+        var found = false
+        fun walkSync(node: Node) {
+            if (found) return
+            when (node) {
+                is LambdaExpr, is MethodReferenceExpr, is TypeDeclaration<*> -> return
+                is ObjectCreationExpr -> {
+                    val created = createdType(node)
+                    if (!exempt(node) && (created == ITEM_STACK || (created == null && node.type.nameAsString == "ItemStack"))) {
+                        found = true
+                        return
+                    }
+                    node.scope.ifPresent(::walkSync)
+                    node.arguments.forEach(::walkSync)
+                    return
+                }
+                is MethodCallExpr -> {
+                    if (!exempt(node) && node.nameAsString == "getDefaultInstance" && node.arguments.isEmpty()) {
+                        val owner = runCatching { resolve(node)?.declaringType()?.qualifiedName }.getOrNull()
+                        if (owner == "net.minecraft.world.item.Item") {
+                            found = true
+                            return
+                        }
+                    }
+                }
+            }
+            for (child in node.childNodes) walkSync(child)
+        }
+        walkSync(expr)
+        return found
+    }
+
+    private fun isUncheckedException(type: ResolvedType): Boolean {
+        val decl = runCatching { type.asReferenceType().typeDeclaration.orElse(null) }.getOrNull() ?: return false
+        return subtypeOf(decl, "java.lang.RuntimeException") || subtypeOf(decl, "java.lang.Error")
+    }
+
+    private fun safeDeferredLocalInitializer(init: Expression, mutatedNames: Set<String>): Boolean {
+        for (node in init.findAll(Node::class.java)) {
+            when (node) {
+                is AssignExpr, is ThisExpr, is SuperExpr, is ThrowStmt, is ReturnStmt, is BreakStmt, is ContinueStmt, is LambdaExpr -> return false
+                is UnaryExpr -> if (isIncDec(node)) return false
+                is ObjectCreationExpr -> {
+                    if (node.anonymousClassBody.isPresent) return false
+                    val ctor = resolveConstructor(node)
+                    if (ctor != null && ctor.specifiedExceptions.any { !isUncheckedException(it) }) return false
+                }
+                is MethodCallExpr -> {
+                    val name = node.nameAsString
+                    if (name in MUTATING_CALL_NAMES || name.startsWith("register")) return false
+                    val method = resolve(node)
+                    if (method != null) {
+                        if (method.returnType.isVoid) return false
+                        if (method.specifiedExceptions.any { !isUncheckedException(it) }) return false
+                    }
+                }
+                is NameExpr -> {
+                    if (node.nameAsString in mutatedNames) return false
+                    if (qualifier(node) || typeName(node)) continue
+                    val sym = runCatching { node.resolve() }.getOrNull() ?: return false
+                    if (sym.isEnumConstant) continue
+                    val field = resolveField(node)
+                    if (field != null) {
+                        if (!(field.isStatic && finalField(field))) return false
+                    } else if (sym.isVariable || sym.isParameter) {
+                        val symType = runCatching { sym.type }.getOrNull() ?: return false
+                        if (!symType.isPrimitive) {
+                            val qn = runCatching { symType.asReferenceType().qualifiedName }.getOrNull() ?: return false
+                            if (qn !in IMMUTABLE_LOCAL_PARAM_TYPES) return false
+                        }
+                    } else {
+                        return false
+                    }
+                }
+                is FieldAccessExpr -> {
+                    if (qualifier(node) || typeName(node)) continue
+                    val sym = runCatching { Neo2612Resolution.field(node, types) }.getOrNull()
+                    if (sym != null && sym.isEnumConstant) continue
+                    val field = resolveField(node) ?: return false
+                    if (!(field.isStatic && finalField(field))) return false
+                }
+            }
+        }
+        return true
+    }
+
+    private fun localReferencesInBlock(variable: VariableDeclarator, block: BlockStmt, declIndex: Int): List<Expression>? {
+        val varName = variable.nameAsString
+        val refs = mutableListOf<Expression>()
+        var aborted = false
+
+        fun walk(node: Node) {
+            if (aborted) return
+            when (node) {
+                is TypePatternExpr -> if (node.nameAsString == varName) { aborted = true; return }
+                is VariableDeclarator -> if (node !== variable && node.nameAsString == varName) { aborted = true; return }
+                is CatchClause -> if (node.parameter.nameAsString == varName) return
+                is LambdaExpr -> {
+                    if (node.parameters.any { it.nameAsString == varName }) return
+                    walk(node.body)
+                    return
+                }
+                is ObjectCreationExpr -> {
+                    node.scope.ifPresent(::walk)
+                    node.arguments.forEach(::walk)
+                    node.anonymousClassBody.ifPresent { members ->
+                        val shadowsField = members.filterIsInstance<FieldDeclaration>().any { f -> f.variables.any { it.nameAsString == varName } }
+                        if (shadowsField) return@ifPresent
+                        members.forEach { walk(it) }
+                    }
+                    return
+                }
+                is TypeDeclaration<*> -> {
+                    val shadowsField = node.fields.any { f -> f.variables.any { it.nameAsString == varName } }
+                    if (shadowsField) return
+                }
+                is MethodDeclaration -> {
+                    if (node.parameters.any { it.nameAsString == varName }) return
+                }
+                is ConstructorDeclaration -> {
+                    if (node.parameters.any { it.nameAsString == varName }) return
+                }
+                is NameExpr -> if (node.nameAsString == varName) {
+                    val p = node.parentNode.orElse(null)
+                    if ((p is AssignExpr && p.target === node) || (p is UnaryExpr && isIncDec(p))) {
+                        aborted = true
+                        return
+                    }
+                    val sym = runCatching { node.resolve() }.getOrNull()
+                    if (sym != null) {
+                        if (sym.isType || sym.isField || sym.isParameter) return
+                        if (sym is JavaParserVariableDeclaration && sym.variableDeclarator !== variable) {
+                            aborted = true
+                            return
+                        }
+                    }
+                    refs += node
+                    return
+                }
+            }
+            for (child in node.childNodes) walk(child)
+        }
+
+        for (i in (declIndex + 1) until block.statements.size) {
+            walk(block.statements[i])
+            if (aborted) return null
+        }
+        return refs
+    }
+
+    private fun enclosingDeferredClosure(read: Expression, block: BlockStmt): Expression? {
+        var cur: Node? = read.parentNode.orElse(null)
+        while (cur != null && cur !== block) {
+            when (cur) {
+                is LambdaExpr -> if (!closureRunsWhereWritten(cur)) return cur
+                is MethodDeclaration -> {
+                    val parent = cur.parentNode.orElse(null)
+                    if (parent is ObjectCreationExpr && parent.anonymousClassBody.isPresent && !closureRunsWhereWritten(parent)) {
+                        return parent
+                    }
+                }
+            }
+            cur = cur.parentNode.orElse(null)
+        }
+        return null
+    }
+
+    private fun projectCallableTargets(method: MethodDeclaration): List<MethodDeclaration> {
+        val out = linkedSetOf<MethodDeclaration>()
+        out += method
+        out += projectOverrides(method)
+        if (!method.isStatic && !method.isPrivate && !method.isFinal) {
+            val owner = (method.parentNode.orElse(null) as? TypeDeclaration<*>)?.fullyQualifiedName?.orElse(null)
+            if (owner != null) {
+                val queue = ArrayDeque<TypeDeclaration<*>>(subclasses[owner].orEmpty() + implementations[owner].orEmpty())
+                val seen = HashSet<String>()
+                while (queue.isNotEmpty()) {
+                    val type = queue.removeFirst()
+                    val name = type.fullyQualifiedName.orElse(null) ?: continue
+                    if (!seen.add(name)) continue
+                    out += type.methods.filter { it.nameAsString == method.nameAsString && it.parameters.size == method.parameters.size }
+                    queue += subclasses[name].orEmpty()
+                    queue += implementations[name].orEmpty()
+                }
+            }
+        }
+        return out.toList()
+    }
+
+    private fun closureRunsWhereWritten(closure: Expression): Boolean {
+        if (runsWhereWritten(closure)) return true
+        val held = use(closure)
+        val parent = held.parentNode.orElse(null)
+        if (parent is MethodCallExpr && parent.arguments.any { it === held }) {
+            val index = parent.arguments.indexOfFirst { it === held }
+            val method = resolve(parent)
+            if (method == null) {
+                return parent.nameAsString in IMMEDIATE_UNRESOLVED_CALL_NAMES
+            }
+            val declaration = mine(method)
+            if (declaration != null) {
+                return projectCallableTargets(declaration).any { invokes(it, index) }
+            }
+        }
+        return false
+    }
+
+    private fun deferredItemStackEffectBlocker(): String? {
+        // The deferred construction's own effects: its virtual calls and the default components it copies.
+        for (unit in units) {
+            unit.findAll(MethodDeclaration::class.java).firstOrNull { it.parameters.isEmpty() && it.nameAsString in setOf("asItem", "builtInRegistryHolder") }?.let {
+                return "${it.nameAsString}() (${where(it)}) is declared in the project, and the deferred ItemStack constructor calls it"
+            }
+            unit.findAll(com.github.javaparser.ast.body.Parameter::class.java).firstOrNull { it.type.asString().substringAfterLast('.') == "ModifyDefaultComponentsEvent" }
+                ?.let { return "the project modifies item default components (${where(it)}), which 1.21.1 copied at the construction" }
+        }
+        return null
+    }
+
+    private fun constructorInstanceTransport(type: TypeDeclaration<*>, outside: List<Construction>,
+                                             reasons: MutableList<String>, reasonPrefix: String): List<InstanceTransport>? {
+        fun refuse(why: String): List<InstanceTransport>? { reasons += "$reasonPrefix$why"; return null }
         val owner = type.fullyQualifiedName.orElse(null) ?: return refuse("${type.nameAsString} has no qualified name")
         val fields = LinkedHashMap<String, VariableDeclarator>()
         for (construction in outside) {
             val node = construction.node
             val constructor = node.findAncestor(ConstructorDeclaration::class.java).orElse(null)?.takeIf { it.parentNode.orElse(null) === type }
-                ?: return refuse("`$node` (${where(node)}) is not in a constructor of the enum ${type.nameAsString}")
+                ?: return refuse("`$node` (${where(node)}) is not in a constructor of ${type.nameAsString}")
             val statement = node.findAncestor(ExpressionStmt::class.java).orElse(null)?.takeIf { it.parentNode.orElse(null) === constructor.body }
                 ?: return refuse("`$node` (${where(node)}) is not in a top-level statement of its constructor")
             val assignment = statement.expression as? AssignExpr
@@ -1276,23 +2354,17 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
             }
             fields[key(variable)] = variable
         }
-        // The deferred construction's own effects: its virtual calls and the default components it copies.
-        for (unit in units) {
-            unit.findAll(MethodDeclaration::class.java).firstOrNull { it.parameters.isEmpty() && it.nameAsString in setOf("asItem", "builtInRegistryHolder") }?.let {
-                return refuse("${it.nameAsString}() (${where(it)}) is declared in the project, and the deferred ItemStack constructor calls it")
-            }
-            unit.findAll(com.github.javaparser.ast.body.Parameter::class.java).firstOrNull { it.type.asString().substringAfterLast('.') == "ModifyDefaultComponentsEvent" }
-                ?.let { return refuse("the project modifies item default components (${where(it)}), which 1.21.1 copied at the construction") }
-        }
+        deferredItemStackEffectBlocker()?.let { return refuse(it) }
         val transports = mutableListOf<InstanceTransport>()
         for (variable in fields.values) {
             val values = mutableListOf<Expression>()
             for (assignment in units.flatMap { it.findAll(AssignExpr::class.java) }) {
-                val target = instanceField(assignment.target, owner) ?: continue
-                if (key(target) != key(variable)) continue
+                val resolvedTarget = resolveField(assignment.target)?.let { mine(it) } ?: continue
+                if (key(resolvedTarget) != key(variable)) continue
+                val target = instanceField(assignment.target, owner)
                 val statement = assignment.parentNode.orElse(null) as? ExpressionStmt
                 val constructor = statement?.parentNode?.orElse(null)?.parentNode?.orElse(null) as? ConstructorDeclaration
-                if (assignment.operator != AssignExpr.Operator.ASSIGN || constructor == null || constructor.parentNode.orElse(null) !== type ||
+                if (target == null || assignment.operator != AssignExpr.Operator.ASSIGN || constructor == null || constructor.parentNode.orElse(null) !== type ||
                     statement.parentNode.orElse(null) !== constructor.body) {
                     return refuse("${variable.nameAsString} is assigned at ${where(assignment)} outside a top-level constructor statement")
                 }
@@ -1314,6 +2386,300 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
             transports += InstanceTransport(variable, values, reads)
         }
         return transports
+    }
+
+    /**
+     * Generic constructor-slice lazy supplier transport: when every pre-binding ItemStack construction in a constructor
+     * lies inside a single contiguous top-level statement slice (indices `lo` to `hi`) that initializes one `private final`
+     * instance field `f` (declared alone without initializer, assigned nowhere else), with no observable side effects,
+     * no escaping locals, only read-only inputs, and all external reads proven post-binding, wrap the slice in
+     * `this.f = Suppliers.memoize(() -> { ... })` and rewrite external reads to `.get()`.
+     */
+    private fun constructorSliceTransport(type: ClassOrInterfaceDeclaration, outside: List<Construction>): SliceTransport? {
+        if (deferredItemStackEffectBlocker() != null) return null
+        val owner = type.fullyQualifiedName.orElse(null) ?: return null
+        val ctors = outside.mapNotNull { it.node.findAncestor(ConstructorDeclaration::class.java).orElse(null) }
+            .distinctBy { key(it) }
+        val ctor = ctors.singleOrNull()?.takeIf { it.parentNode.orElse(null) === type } ?: return null
+        val stmts = ctor.body.statements
+        val topIndices = outside.map { c ->
+            stmts.indexOfFirst { s -> s === c.node || s.isAncestorOf(c.node) }
+        }
+        if (topIndices.any { it < 0 }) return null
+        var lo = topIndices.min()
+        var hi = topIndices.max()
+
+        val topLevelLocals = mutableMapOf<String, Int>()
+        for (i in stmts.indices) {
+            val vde = (stmts[i] as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: continue
+            for (v in vde.variables) topLevelLocals[v.nameAsString] = i
+        }
+        fun expandLo() {
+            var changed = true
+            while (changed) {
+                changed = false
+                val sliceLocals = stmts.subList(lo, hi + 1).flatMap { it.findAll(VariableDeclarator::class.java) }
+                    .map { it.nameAsString }.toSet()
+                for (i in lo..hi) {
+                    for (n in stmts[i].findAll(NameExpr::class.java)) {
+                        if (n.nameAsString in sliceLocals) continue
+                        val declIdx = topLevelLocals[n.nameAsString]
+                        if (declIdx != null && declIdx < lo) {
+                            lo = declIdx
+                            changed = true
+                        }
+                    }
+                }
+            }
+        }
+        expandLo()
+
+        fun targetFieldOfAssign(assign: AssignExpr): VariableDeclarator? {
+            val rawTarget = when (val t = assign.target) {
+                is com.github.javaparser.ast.expr.ArrayAccessExpr -> t.name
+                else -> t
+            }
+            return instanceField(rawTarget, owner)
+        }
+        val assignedInInitial = stmts.subList(lo, hi + 1).flatMap { it.findAll(AssignExpr::class.java) }
+            .mapNotNull(::targetFieldOfAssign).distinctBy { key(it) }
+        val fieldVar = if (assignedInInitial.size == 1) {
+            assignedInInitial.single()
+        } else if (assignedInInitial.isEmpty()) {
+            val localNames = stmts.subList(lo, hi + 1).flatMap { it.findAll(VariableDeclarator::class.java) }
+                .map { it.nameAsString }.toSet()
+            var candidate: VariableDeclarator? = null
+            var cur = hi + 1
+            while (cur < stmts.size) {
+                val stmtFields = stmts[cur].findAll(AssignExpr::class.java).mapNotNull(::targetFieldOfAssign).distinctBy { key(it) }
+                val usesLocal = stmts[cur].findAll(NameExpr::class.java).any { it.nameAsString in localNames }
+                if (stmtFields.size == 1 && (candidate == null || key(candidate) == key(stmtFields.single())) &&
+                    (usesLocal || (candidate != null && stmts[cur].findAll(NameExpr::class.java).any { it.nameAsString == candidate!!.nameAsString }))
+                ) {
+                    candidate = stmtFields.single()
+                    hi = cur
+                    cur++
+                } else break
+            }
+            candidate ?: return null
+        } else return null
+
+        val fieldDecl = fieldVar.parentNode.orElse(null) as? FieldDeclaration ?: return null
+        if (fieldDecl.parentNode.orElse(null) !== type || fieldDecl.isStatic || !fieldDecl.isFinal || !fieldDecl.isPrivate ||
+            fieldDecl.variables.size != 1 || fieldVar.initializer.isPresent
+        ) return null
+        val fieldName = fieldVar.nameAsString
+        expandLo()
+
+        val declaredInSlice = mutableSetOf<String>()
+        for (i in lo..hi) {
+            val vde = (stmts[i] as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: continue
+            vde.variables.forEach { declaredInSlice += it.nameAsString }
+        }
+        for (i in (hi + 1) until stmts.size) {
+            if (stmts[i].findAll(NameExpr::class.java).any { it.nameAsString in declaredInSlice }) return null
+        }
+
+        val allSliceLocals = stmts.subList(lo, hi + 1).flatMap { it.findAll(VariableDeclarator::class.java) }
+            .map { it.nameAsString }.toSet()
+        val sliceLambdaParams = stmts.subList(lo, hi + 1).flatMap { it.findAll(LambdaExpr::class.java) }
+            .flatMap { it.parameters.map { p -> p.nameAsString } }.toSet()
+        if (fieldName in allSliceLocals || fieldName in sliceLambdaParams) return null
+        val ctorAssigned = ctor.body.findAll(AssignExpr::class.java).mapNotNull { (it.target as? NameExpr)?.nameAsString }.toSet() +
+            ctor.body.findAll(UnaryExpr::class.java).mapNotNull { (it.expression as? NameExpr)?.nameAsString }
+        val immutableCtorParams = ctor.parameters.map { it.nameAsString }.filter { it !in ctorAssigned }.toSet()
+
+        val sliceNodes = stmts.subList(lo, hi + 1).toList()
+        fun inSlice(node: Node): Boolean = sliceNodes.any { it === node || it.isAncestorOf(node) }
+        for (assign in units.flatMap { it.findAll(AssignExpr::class.java) }) {
+            val rawTarget = if (assign.target is com.github.javaparser.ast.expr.ArrayAccessExpr) {
+                (assign.target as com.github.javaparser.ast.expr.ArrayAccessExpr).name
+            } else assign.target
+            val resolvedTarget = resolveField(rawTarget)?.let { mine(it) } ?: continue
+            if (key(resolvedTarget) != key(fieldVar)) continue
+            if (!inSlice(assign) || assign.operator != AssignExpr.Operator.ASSIGN) return null
+        }
+
+        val allRefs = nameIndex[fieldName].orEmpty().filter { reference ->
+            val field = resolveField(reference) ?: return@filter false
+            !field.isStatic && runCatching { field.declaringType().qualifiedName }.getOrNull() == owner && field.name == fieldName
+        }
+        val externalReads = mutableListOf<Expression>()
+        for (ref in allRefs) {
+            if (inSlice(ref)) continue
+            if (ref.findAncestor(ConstructorDeclaration::class.java).orElse(null) === ctor) return null
+            if (ref.parentNode.orElse(null).let { it is AssignExpr && it.target === ref }) continue
+            if (afterBinding(ref) != null) return null
+            externalReads += ref
+        }
+
+        fun isReadOnlyOwnField(fName: String): Boolean {
+            val fDecl = type.fields.firstOrNull { !it.isStatic && it.isFinal && it.isPrivate && it.variables.size == 1 && it.getVariable(0).nameAsString == fName }
+                ?: return false
+            val fVar = fDecl.getVariable(0)
+            val initBeforeLo = fVar.initializer.isPresent || (0 until lo).any { idx ->
+                stmts[idx].findAll(AssignExpr::class.java).any { a -> instanceField(a.target, owner)?.let { key(it) == key(fVar) } == true }
+            }
+            if (!initBeforeLo) return false
+            for (assign in units.flatMap { it.findAll(AssignExpr::class.java) }) {
+                val isElemWrite = assign.target is com.github.javaparser.ast.expr.ArrayAccessExpr
+                val rawT = if (isElemWrite) (assign.target as com.github.javaparser.ast.expr.ArrayAccessExpr).name else assign.target
+                val resolved = resolveField(rawT)?.let { mine(it) } ?: continue
+                if (key(resolved) != key(fVar)) continue
+                if (isElemWrite) return false
+                if (assign.findAncestor(ConstructorDeclaration::class.java).orElse(null) !== ctor) return false
+                if (inSlice(assign)) return false
+            }
+            if (fVar.type.isArrayType) {
+                val returned = type.findAll(ReturnStmt::class.java).any { ret ->
+                    ret.findAll(NameExpr::class.java).any { it.nameAsString == fName } ||
+                        ret.findAll(FieldAccessExpr::class.java).any { it.nameAsString == fName && it.scope is ThisExpr }
+                }
+                if (returned) return false
+            }
+            return true
+        }
+
+        val allowedLocalTypes = setOf(
+            ITEM_STACK,
+            "java.util.ArrayList",
+            "java.util.LinkedList",
+            "java.util.HashSet",
+            "java.util.LinkedHashSet",
+            "java.util.HashMap",
+            "java.util.LinkedHashMap",
+            "net.minecraft.nbt.CompoundTag"
+        ) + PURE_CONSTRUCTIONS
+        val allowedLocalMutators = setOf(
+            "add", "get", "size", "isEmpty", "put", "putInt", "putString", "putBoolean", "putFloat", "putDouble", "putLong",
+            "setDamageValue", "setCount"
+        )
+        val allowedSliceCalls = PURE_CALLS + setOf(
+            "java.lang.String.split",
+            "java.lang.Integer.parseInt",
+            "java.lang.Long.parseLong",
+            "java.lang.Double.parseDouble",
+            "java.lang.Float.parseFloat",
+            "java.lang.Boolean.parseBoolean",
+            "net.minecraft.resources.ResourceLocation.parse",
+            "net.minecraft.resources.Identifier.parse",
+            "net.minecraft.core.Registry.getHolder",
+            "net.minecraft.core.Registry.get",
+            "net.minecraft.core.Registry.getOptional",
+            "net.minecraft.core.DefaultedRegistry.get",
+            "net.minecraft.core.Holder.value",
+            "java.util.Optional.ifPresent",
+            "java.util.Optional.map",
+            "java.util.Optional.orElse",
+            "java.util.Arrays.asList",
+            "java.util.Arrays.copyOf",
+            "net.minecraft.Util.make"
+        )
+        val localCreatedVars = mutableSetOf<String>()
+        for (stmt in sliceNodes) {
+            for (v in stmt.findAll(VariableDeclarator::class.java)) {
+                val init = v.initializer.orElse(null)
+                if (init is ObjectCreationExpr && createdType(init) in allowedLocalTypes) {
+                    localCreatedVars += v.nameAsString
+                }
+            }
+        }
+        val sliceLocalAndParamNames = allSliceLocals + sliceLambdaParams + immutableCtorParams
+
+        for (stmt in sliceNodes) {
+            if (stmt.findAll(ReturnStmt::class.java).isNotEmpty()) return null
+            if (stmt.findAll(ThrowStmt::class.java).isNotEmpty()) return null
+            for (brk in stmt.findAll(BreakStmt::class.java)) {
+                if (brk.label.isPresent || brk.findAncestor(com.github.javaparser.ast.stmt.ForStmt::class.java).orElse(null)?.let(::inSlice) != true &&
+                    brk.findAncestor(com.github.javaparser.ast.stmt.ForEachStmt::class.java).orElse(null)?.let(::inSlice) != true &&
+                    brk.findAncestor(com.github.javaparser.ast.stmt.WhileStmt::class.java).orElse(null)?.let(::inSlice) != true &&
+                    brk.findAncestor(com.github.javaparser.ast.stmt.SwitchStmt::class.java).orElse(null)?.let(::inSlice) != true
+                ) return null
+            }
+            for (cont in stmt.findAll(ContinueStmt::class.java)) {
+                if (cont.label.isPresent || cont.findAncestor(com.github.javaparser.ast.stmt.ForStmt::class.java).orElse(null)?.let(::inSlice) != true &&
+                    cont.findAncestor(com.github.javaparser.ast.stmt.ForEachStmt::class.java).orElse(null)?.let(::inSlice) != true &&
+                    cont.findAncestor(com.github.javaparser.ast.stmt.WhileStmt::class.java).orElse(null)?.let(::inSlice) != true
+                ) return null
+            }
+            for (assign in stmt.findAll(AssignExpr::class.java)) {
+                if (assign.operator != AssignExpr.Operator.ASSIGN) return null
+                val rawT = if (assign.target is com.github.javaparser.ast.expr.ArrayAccessExpr) {
+                    (assign.target as com.github.javaparser.ast.expr.ArrayAccessExpr).name
+                } else assign.target
+                val isTargetField = instanceField(rawT, owner)?.let { key(it) == key(fieldVar) } == true
+                val isLocal = rawT is NameExpr && rawT.nameAsString in allSliceLocals
+                if (!isTargetField && !isLocal) return null
+            }
+            for (u in stmt.findAll(UnaryExpr::class.java)) {
+                if (isIncDec(u)) {
+                    val n = u.expression as? NameExpr ?: return null
+                    if (n.nameAsString !in allSliceLocals) return null
+                }
+            }
+            for (creation in stmt.findAll(ObjectCreationExpr::class.java)) {
+                if (creation.anonymousClassBody.isPresent) return null
+                val created = createdType(creation) ?: return null
+                if (created !in allowedLocalTypes) return null
+            }
+            for (lambda in stmt.findAll(LambdaExpr::class.java)) {
+                val pCall = lambda.parentNode.orElse(null) as? MethodCallExpr ?: return null
+                val pm = resolve(pCall) ?: return null
+                val idx = pCall.arguments.indexOfFirst { it === lambda }
+                if (idx < 0 || librarySink(pm, idx) != Sink.Immediate) return null
+            }
+            for (call in stmt.findAll(MethodCallExpr::class.java)) {
+                val method = resolve(call) ?: return null
+                val mOwner = runCatching { method.declaringType().qualifiedName }.getOrDefault("?")
+                val qn = "$mOwner.${method.name}"
+                if (qn in allowedSliceCalls) continue
+                val scope = call.scope.orElse(null)
+                val isLocalReceiver = when {
+                    scope is NameExpr && scope.nameAsString in localCreatedVars -> true
+                    scope is NameExpr && scope.nameAsString in sliceLambdaParams -> true
+                    scope is ObjectCreationExpr && createdType(scope) in allowedLocalTypes -> true
+                    else -> false
+                }
+                val isAllowedMutator = method.name in allowedLocalMutators && isLocalReceiver
+                val isRegistryHolderRead = method.name == "getHolder" &&
+                    subtypeOf(runCatching { method.declaringType() }.getOrNull(), "net.minecraft.core.Registry")
+                val isHolderValueRead = method.name == "value" && method.numberOfParams == 0 &&
+                    subtypeOf(runCatching { method.declaringType() }.getOrNull(), "net.minecraft.core.Holder")
+                if (!isAllowedMutator && !isRegistryHolderRead && !isHolderValueRead) return null
+            }
+            for (expr in stmt.findAll(Expression::class.java)) {
+                when (expr) {
+                    is NameExpr -> {
+                        if (expr.nameAsString in sliceLocalAndParamNames) continue
+                        if (expr.nameAsString == fieldName && instanceField(expr, owner)?.let { key(it) == key(fieldVar) } == true) continue
+                        if (runCatching { expr.resolve().isEnumConstant }.getOrDefault(false)) continue
+                        val f = resolveField(expr)
+                        if (f == null && (qualifier(expr) || typeName(expr))) continue
+                        if (f != null && f.isStatic && finalField(f)) continue
+                        if (f != null && !f.isStatic && runCatching { f.declaringType().qualifiedName }.getOrNull() == owner && isReadOnlyOwnField(f.name)) continue
+                        return null
+                    }
+                    is FieldAccessExpr -> {
+                        if (expr.nameAsString == "length") {
+                            val sc = expr.scope
+                            val isArrayScope = (sc is NameExpr && sc.nameAsString in sliceLocalAndParamNames) ||
+                                (sc is NameExpr && isReadOnlyOwnField(sc.nameAsString)) ||
+                                (sc is FieldAccessExpr && sc.scope is ThisExpr && isReadOnlyOwnField(sc.nameAsString)) ||
+                                runCatching { Neo2612Resolution.type(sc, types).isArray }.getOrDefault(false)
+                            if (isArrayScope) continue
+                        }
+                        if (expr.scope is ThisExpr && expr.nameAsString == fieldName) continue
+                        if (expr.scope is ThisExpr && isReadOnlyOwnField(expr.nameAsString)) continue
+                        if (runCatching { Neo2612Resolution.field(expr, types).isEnumConstant }.getOrDefault(false)) continue
+                        val f = resolveField(expr)
+                        if (f == null && (qualifier(expr) || typeName(expr))) continue
+                        if (f != null && f.isStatic && finalField(f)) continue
+                        return null
+                    }
+                }
+            }
+        }
+        return SliceTransport(fieldVar, ctor, key(fieldVar), key(ctor), lo, hi, externalReads, fieldName, type.nameAsString)
     }
 
     /** The instance field of [owner] that `this.f` or `f` names, as declared in the project. */
@@ -1589,11 +2955,46 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
 
     /** Rewrites of one printer unit: each lazy field becomes `Supplier<T> = Suppliers.memoize(() -> init)`, each read `.get()`. */
     fun plan(unit: CompilationUnit, reprints: MutableList<Expression>): List<() -> Unit> {
-        if (lazyFields.isEmpty() && lazyInstanceFields.isEmpty()) return emptyList()
+        if (lazyFields.isEmpty() && lazyInstanceFields.isEmpty() && lazySlices.isEmpty() && lazyLocals.isEmpty() && deferredCodecUnits.isEmpty()) return emptyList()
         val actions = mutableListOf<() -> Unit>()
+        for (arg in unit.findAll(Expression::class.java).filter { key(it) in deferredCodecUnits }) {
+            val lambda = StaticJavaParser.parseExpression<LambdaExpr>("() -> null")
+            reprints += lambda
+            actions += {
+                check(arg.replace(lambda)) { "cannot defer Codec.unit argument `$arg`" }
+                (lambda.body as ExpressionStmt).setExpression(arg)
+            }
+        }
         // The new expressions wrap nodes other rules may still rewrite; they are reprinted once every rewrite ran (the lexical
         // printer does not observe edits inside a node created by a rule).
         for (variable in unit.findAll(VariableDeclarator::class.java)) {
+            if (key(variable) in lazyLocals) {
+                val memoized = StaticJavaParser.parseExpression<MethodCallExpr>("$GUAVA_SUPPLIERS.memoize(() -> null)")
+                reprints += memoized
+                actions += {
+                    val initializer = variable.initializer.orElseThrow()
+                    val declared = variable.type.toString()
+                    val supplierType = StaticJavaParser.parseClassOrInterfaceType("java.util.function.Supplier<$declared>")
+                    val decl = variable.parentNode.orElse(null) as? VariableDeclarationExpr
+                    val stmt = decl?.parentNode?.orElse(null) as? ExpressionStmt
+                    if (decl != null && decl.variables.size == 1 && stmt != null) {
+                        val skeleton = decl.clone()
+                        skeleton.getVariable(0).setType(supplierType)
+                        skeleton.getVariable(0).setInitializer(NullLiteralExpr())
+                        val freshStmt = LexicalPreservingPrinter.setup(
+                            StaticJavaParser.parseStatement("$skeleton;").asExpressionStmt()
+                        )
+                        check(stmt.replace(freshStmt)) { "cannot replace local declaration of ${variable.nameAsString}" }
+                        val freshInit = freshStmt.expression.asVariableDeclarationExpr().getVariable(0).initializer.orElseThrow()
+                        check(freshInit.replace(memoized)) { "cannot replace local initializer of ${variable.nameAsString}" }
+                    } else {
+                        variable.setType(supplierType)
+                        check(initializer.replace(memoized)) { "cannot replace local initializer of ${variable.nameAsString}" }
+                    }
+                    ((memoized.getArgument(0) as LambdaExpr).body as ExpressionStmt).setExpression(initializer)
+                }
+                continue
+            }
             if (key(variable) in lazyInstanceFields) {
                 actions += {
                     val supplierType = StaticJavaParser.parseClassOrInterfaceType("java.util.function.Supplier<${variable.type}>")
@@ -1646,6 +3047,53 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
                 ((memoized.getArgument(0) as LambdaExpr).body as ExpressionStmt).setExpression(value)
             }
         }
+        // Constructor-slice lazy supplier transports (constructorSliceTransport).
+        // Match by structural `key(...)` because `plan` receives a fresh printer CompilationUnit.
+        for (slice in lazySlices) {
+            val ctorInUnit = unit.findAll(ConstructorDeclaration::class.java).firstOrNull { key(it) == slice.ctorKey } ?: continue
+            val fieldVarInUnit = unit.findAll(VariableDeclarator::class.java).firstOrNull { key(it) == slice.fieldKey } ?: continue
+            val memoized = StaticJavaParser.parseExpression<MethodCallExpr>("$GUAVA_SUPPLIERS.memoize(() -> { return null; })")
+            reprints += memoized
+            actions += {
+                val declared = fieldVarInUnit.type.toString()
+                val supplierType = StaticJavaParser.parseClassOrInterfaceType("java.util.function.Supplier<$declared>")
+                val field = fieldVarInUnit.parentNode.orElse(null) as? FieldDeclaration
+                if (field != null && field.variables.size == 1 && fieldVarInUnit.initializer.isEmpty) {
+                    val skeleton = field.clone()
+                    skeleton.getVariable(0).setType(supplierType)
+                    val freshField = LexicalPreservingPrinter.setup(
+                        StaticJavaParser.parseBodyDeclaration(skeleton.toString()).asFieldDeclaration()
+                    )
+                    check(field.replace(freshField)) { "cannot replace slice field declaration of ${slice.fieldName}" }
+                } else {
+                    fieldVarInUnit.setType(supplierType)
+                }
+                val stmts = ctorInUnit.body.statements
+                val moved = (slice.lo..slice.hi).map { stmts[it] }
+                val resultLocal = "modporterLazyResult"
+                val lambdaBlock = (memoized.getArgument(0) as LambdaExpr).body.asBlockStmt()
+                lambdaBlock.statements.clear()
+                lambdaBlock.addStatement(StaticJavaParser.parseStatement("$declared $resultLocal = null;"))
+                val assignStmt = StaticJavaParser.parseStatement("this.${slice.fieldName} = null;").asExpressionStmt()
+                assignStmt.expression.asAssignExpr().setValue(memoized)
+                reprints += assignStmt.expression
+                check(moved.first().replace(assignStmt)) { "cannot replace slice start for ${slice.fieldName}" }
+                for (extra in moved.drop(1)) check(extra.remove()) { "cannot remove moved slice statement for ${slice.fieldName}" }
+                for (stmt in moved) {
+                    for (assign in stmt.findAll(AssignExpr::class.java)) {
+                        val target = assign.target
+                        val rawT = if (target is com.github.javaparser.ast.expr.ArrayAccessExpr) target.name else target
+                        val matchesField = (rawT is NameExpr && rawT.nameAsString == slice.fieldName) ||
+                            (rawT is FieldAccessExpr && rawT.scope is ThisExpr && rawT.nameAsString == slice.fieldName)
+                        if (matchesField) {
+                            rawT.replace(NameExpr(resultLocal))
+                        }
+                    }
+                    lambdaBlock.addStatement(stmt)
+                }
+                lambdaBlock.addStatement(StaticJavaParser.parseStatement("return $resultLocal;"))
+            }
+        }
         val reads = references(unit).filter { key(it) in lazyReads }
         for (read in reads) {
             val call = MethodCallExpr(null, "get")
@@ -1661,14 +3109,88 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
     private companion object {
         const val ITEM_STACK = "net.minecraft.world.item.ItemStack"
         const val ENTITY = "net.minecraft.world.entity.Entity"
+        const val LIVING_ENTITY = "net.minecraft.world.entity.LivingEntity"
+        /**
+         * Bytecode-verified (minecraft-patched-26.1.2.126-merged.jar) read-only EntityEquipment / NonNullList / field
+         * getters that never invoke any ItemStack(ItemLike, int) constructor or read an unbound Holder reference.
+         */
+        val READ_ONLY_STACK_GETTERS = mapOf(
+            LIVING_ENTITY to setOf("getItemInHand", "getMainHandItem", "getOffhandItem", "getItemBySlot", "getUseItem"),
+            "net.minecraft.world.entity.EntityEquipment" to setOf("get"),
+            "net.minecraft.world.entity.player.Inventory" to setOf("getSelectedItem", "getItem"),
+            // Bytecode-verified (minecraft-patched-26.1.2.126-merged.jar): ItemStack is final; copy() and copyWithCount(int)
+            // return EMPTY when empty, else copy typeHolder()/count/components.copy() without reading holder.components().
+            ITEM_STACK to setOf("copy", "copyWithCount"),
+            // Verified in neoforge-26.1.2.126-sources.jar: returns this.stacks.get(slot).
+            "net.neoforged.neoforge.items.ItemStackHandler" to setOf("getStackInSlot")
+        )
+        const val I_ITEM_HANDLER = "net.neoforged.neoforge.items.IItemHandler"
+        const val REGISTRATE_CLASS = "com.tterrag.registrate.AbstractRegistrate"
+        const val REGISTRATE_MENU = "com.tterrag.registrate.AbstractRegistrate.menu"
+        const val REGISTRATE_MENU_BUILDER = "com.tterrag.registrate.builders.MenuBuilder"
+        const val REGISTRATE_NON_NULL_SUPPLIER = "com.tterrag.registrate.util.nullness.NonNullSupplier"
+        const val REGISTRATE_SCREEN_FACTORY = "com.tterrag.registrate.builders.MenuBuilder.ScreenFactory"
+        const val SIMPLE_ENTITY_VISUALIZER = "dev.engine_room.flywheel.lib.visualization.SimpleEntityVisualizer"
+        const val SIMPLE_ENTITY_VISUALIZER_BUILDER = "dev.engine_room.flywheel.lib.visualization.SimpleEntityVisualizer.Builder"
+        const val SIMPLE_ENTITY_VISUALIZER_FACTORY = "dev.engine_room.flywheel.lib.visualization.SimpleEntityVisualizer.Factory"
+        const val SIMPLE_ENTITY_VISUALIZER_EVIDENCE =
+            "flywheel-neoforge-1.0.7-mc26.1-16.jar (sha256 577d98bf7a6be9dcba9ea70b96b26394b1f4f9e246b7e4c823c59522e5b312cc): " +
+                "SimpleEntityVisualizer.Builder#factory stores the factory in this.visualFactory, #apply constructs " +
+                "new SimpleEntityVisualizer(visualFactory, skipVanillaRender) and registers it via VisualizerRegistry.setVisualizer, " +
+                "and SimpleEntityVisualizer#createVisual is the only caller of visualFactory.create(ctx, entity, partialTick), requiring a live Entity in a loaded level"
+        val REGISTRATE_MENU_FACTORIES = setOf(
+            "com.tterrag.registrate.builders.MenuBuilder.MenuFactory",
+            "com.tterrag.registrate.builders.MenuBuilder.ForgeMenuFactory"
+        )
+        const val PONDER_STORYBOARD = "net.createmod.ponder.api.scene.PonderStoryBoard"
+        const val PONDER_INSTRUCTION = "net.createmod.ponder.foundation.instruction.PonderInstruction"
+        const val PONDER_ADD_INSTRUCTION = "net.createmod.ponder.foundation.PonderSceneBuilder.addInstruction"
+        val PONDER_STORYBOARD_SINKS = setOf(
+            "net.createmod.ponder.api.registration.MultiSceneBuilder.addStoryBoard",
+            "net.createmod.ponder.api.registration.PonderSceneRegistrationHelper.addStoryBoard"
+        )
+        const val PONDER_LEVEL_EVIDENCE = "PonderSceneRegistry#compile (ponder-neoforge-1.0.87+mc1.21.1.jar) constructs " +
+            "new PonderLevel(BlockPos.ZERO, Minecraft.getInstance().level) before compileScene runs storyboards/instructions, " +
+            "and WrappedLevel.<init> requires a non-null loaded ClientLevel (after item components are bound)"
+        val VANILLA_PLAYER_TYPES = setOf(
+            "net.minecraft.world.entity.player.Player",
+            "net.minecraft.server.level.ServerPlayer",
+            "net.minecraft.client.player.AbstractClientPlayer",
+            "net.minecraft.client.player.LocalPlayer",
+            "net.minecraft.world.entity.Avatar"
+        )
         const val GOAL = "net.minecraft.world.entity.ai.goal.Goal"
         const val MENU = "net.minecraft.world.inventory.AbstractContainerMenu"
         const val CONTAINER_SCREEN = "net.minecraft.client.gui.screens.inventory.AbstractContainerScreen"
         const val JEI_PLUGIN = "mezz.jei.api.IModPlugin"
+        const val MIXIN_ANNOTATION = "org.spongepowered.asm.mixin.Mixin"
+        const val MIXIN_OVERWRITE = "org.spongepowered.asm.mixin.Overwrite"
+        val MIXIN_HANDLER_ANNOTATIONS = setOf(
+            "org.spongepowered.asm.mixin.injection.Inject",
+            "org.spongepowered.asm.mixin.injection.Redirect",
+            "org.spongepowered.asm.mixin.injection.ModifyArg",
+            "org.spongepowered.asm.mixin.injection.ModifyArgs",
+            "org.spongepowered.asm.mixin.injection.ModifyConstant",
+            "org.spongepowered.asm.mixin.injection.ModifyVariable",
+            MIXIN_OVERWRITE,
+            "com.llamalad7.mixinextras.injector.ModifyReturnValue",
+            "com.llamalad7.mixinextras.injector.ModifyExpressionValue",
+            "com.llamalad7.mixinextras.injector.ModifyReceiver",
+            "com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation",
+            "com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod"
+        )
         const val STEP_BUDGET = 1500
         /** NeoForge interfaces whose methods only entities implement (entity extensions). */
         val ENTITY_INTERFACES = setOf("net.neoforged.neoforge.common.extensions.IEntityExtension", "net.neoforged.neoforge.common.extensions.ILivingEntityExtension")
         val LEVELS = setOf("net.minecraft.world.level.Level", "net.minecraft.server.level.ServerLevel")
+        /** Parameter supertypes whose runtime instances carry a loaded Level (verified in minecraft-patched-26.1.2.126.jar). */
+        val LEVEL_CONTEXT_TYPES = setOf(
+            "net.minecraft.world.level.Level",
+            "net.minecraft.world.level.ServerLevelAccessor",
+            "net.minecraft.core.dispenser.BlockSource",
+            "net.minecraft.world.item.context.UseOnContext",
+            "net.minecraft.world.level.storage.loot.LootContext"
+        )
         /** Platform callbacks whose Level parameter is @Nullable (1.21.1 sources). */
         val NULLABLE_LEVEL_CALLBACKS = setOf("net.minecraft.client.renderer.block.model.ItemOverrides.resolve",
             "net.minecraft.client.renderer.entity.ItemRenderer.getModel")
@@ -1677,7 +3199,10 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
                 "draws a block entity of a level, or of an item stack being rendered",
             "net.minecraft.client.renderer.BlockEntityWithoutLevelRenderer.renderByItem" to
                 "draws a non-empty item stack (1.21.1 ItemRenderer.java:112; 26.1.2 ItemModelResolver.java:45)",
-            "net.minecraft.client.renderer.entity.EntityRenderer.render" to "draws an entity of a level")
+            "net.minecraft.client.renderer.entity.EntityRenderer.render" to "draws an entity of a level",
+            "net.minecraft.client.renderer.entity.layers.RenderLayer.render" to "draws an entity layer of a level",
+            "net.minecraft.client.renderer.entity.layers.StuckInBodyLayer.renderStuckItem" to
+                "draws a stuck entity on a living entity of a level (called only from StuckInBodyLayer#render / RenderLayer#render)")
         val POST_EVENTS = linkedMapOf(
             "net.neoforged.neoforge.event.tick.ServerTickEvent" to "a running server ticks (servers start after WorldLoader bound components)",
             "net.neoforged.neoforge.event.tick.LevelTickEvent" to "a level ticks",
@@ -1692,7 +3217,13 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
             "net.neoforged.neoforge.event.level.BlockEvent" to "it concerns a block of a level",
             "net.neoforged.neoforge.event.server.ServerLifecycleEvent" to "the server exists (created after WorldLoader bound components)",
             "net.neoforged.neoforge.client.event.RenderLevelStageEvent" to "a client level renders",
-            "net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent" to "the client joined a server (after its registries were bound)")
+            "net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent" to "the client joined a server (after its registries were bound)",
+            "net.neoforged.neoforge.client.event.RenderHandEvent" to "the client renders a player's hand in a loaded level",
+            "net.neoforged.neoforge.client.event.RenderArmEvent" to "the client renders a player's arm in a loaded level",
+            "net.neoforged.neoforge.client.event.RenderLivingEvent" to "the client renders a living entity in a loaded level",
+            "net.neoforged.neoforge.client.event.RenderPlayerEvent" to "the client renders a player in a loaded level",
+            "net.neoforged.neoforge.client.event.RenderBlockScreenEffectEvent" to "the client renders a block overlay for a player in a loaded level",
+            "net.neoforged.neoforge.client.event.RenderNameTagEvent" to "the client renders an entity name tag in a loaded level")
         val JEI_START = setOf("registerItemSubtypes", "registerFluidSubtypes", "registerIngredients", "registerSlotDisplayInterpreters",
             "registerExtraIngredients", "registerIngredientAliases", "registerAdvancedSearch", "registerModInfo", "registerCategories",
             "registerVanillaCategoryExtensions", "registerRecipes", "registerRecipeTransferHandlers", "registerRecipeCatalysts", "registerGuiHandlers",
@@ -1700,6 +3231,26 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
         val IMMEDIATE = setOf("net.minecraft.Util.make", "com.mojang.serialization.codecs.RecordCodecBuilder.create",
             "com.mojang.serialization.codecs.RecordCodecBuilder.mapCodec")
         val JDK_IMMEDIATE = setOf("forEach", "computeIfAbsent", "computeIfPresent", "compute", "merge", "replaceAll", "removeIf", "forEachRemaining")
+        val IMMEDIATE_UNRESOLVED_CALL_NAMES = JDK_IMMEDIATE + setOf("map", "flatMap", "filter", "anyMatch", "allMatch", "noneMatch", "findFirst", "findAny")
+        val MUTATING_CALL_NAMES = setOf("put", "putAll", "add", "addAll", "remove", "removeAll", "clear", "set")
+        val IMMUTABLE_LOCAL_PARAM_TYPES = setOf(
+            "net.minecraft.world.item.Item",
+            "net.minecraft.world.level.block.Block",
+            "net.minecraft.world.level.ItemLike",
+            "net.minecraft.core.Holder",
+            "net.minecraft.resources.ResourceKey",
+            "net.minecraft.resources.ResourceLocation",
+            "net.minecraft.resources.Identifier",
+            "java.lang.String",
+            "java.lang.Boolean",
+            "java.lang.Byte",
+            "java.lang.Short",
+            "java.lang.Integer",
+            "java.lang.Long",
+            "java.lang.Float",
+            "java.lang.Double",
+            "java.lang.Character"
+        )
         /** 26.1.2 minecraft-patched-26.1.2.126-sources.jar: what a deferred `new ItemStack(item, count)` does besides building the stack. */
         const val ITEM_STACK_CONSTRUCTION_EVIDENCE = "26.1.2 `new ItemStack(ItemLike, int)` (ItemStack.java:244-246, sha256 15d4b428) calls " +
             "item.asItem() (Item.java:194-196 returns this; only Item and Block declare it in 26.1.2, and no project class does) and " +
@@ -1769,7 +3320,31 @@ internal class Neo2612EarlyItemStacks(private val units: List<CompilationUnit>, 
                 "a play-phase block entity packet for a block entity of the client's level (1.21.1 ClientPacketListener.java:1314, 26.1.2 " +
                 "ClientPacketListener.java:1482), received after the client's join bound item components",
             "net.neoforged.neoforge.common.extensions.IBlockEntityExtension.handleUpdateTag" to
-                "chunk data received for the client's level (1.21.1 LevelChunk.java:509, 26.1.2 LevelChunk.java:549), after the client's join bound item components")
+                "chunk data received for the client's level (1.21.1 LevelChunk.java:509, 26.1.2 LevelChunk.java:549), after the client's join bound item components",
+            "net.minecraft.world.level.block.EntityBlock.newBlockEntity" to
+                "an EntityBlock creates a block entity only for a level/chunk: 26.1.2 minecraft_26.1.2_client.jar invokes EntityBlock#newBlockEntity only from LevelChunk and WorldGenRegion (zero callers in neoforge-26.1.2.126); levels load after WorldLoader bound item components",
+            "net.minecraft.world.inventory.MenuConstructor.createMenu" to SIMPLE_MENU_PROVIDER_EVIDENCE,
+            "net.minecraft.world.level.block.state.BlockBehaviour.updateIndirectNeighbourShapes" to
+                "a block updates indirect neighbour shapes only for a loaded level: 26.1.2 minecraft-patched-26.1.2.126-merged.jar " +
+                "(sha256 2e9e1ca7bf90b777) invokes Block#updateIndirectNeighbourShapes only from BlockStateBase#updateIndirectNeighbourShapes, " +
+                "whose only platform callers are Level#markAndNotifyBlock and PistonBaseBlock#moveBlocks(Level, ...) " +
+                "(1.21.1 neoforge-21.1.54-minecraft.jar sha256 c0fd6f16ad4bb3d3 identical; zero callers in " +
+                "neoforge-26.1.2.126-universal.jar sha256 6d480a6b83d279b8); levels exist only after WorldLoader or client play-phase join bound item components",
+            "net.minecraft.world.level.block.state.BlockBehaviour.updateShape" to
+                "a block updates its shape only for a loaded level or worldgen chunk: 26.1.2 minecraft-patched-26.1.2.126-merged.jar " +
+                "(sha256 2e9e1ca7bf90b777) invokes Block#updateShape only from BlockStateBase#updateShape, whose only platform callers are " +
+                "Block#updateFromNeighbourShapes (PistonMovingBlockEntity#{tick,finalTick}, StructureTemplate#placeInWorld(ServerLevelAccessor, ...), " +
+                "LevelChunk#postProcessGeneration(ServerLevel), EndermanLeaveBlockGoal#tick, BlockInput#place(ServerLevel, ...)), " +
+                "StructureTemplate#updateShapeAtEdge (StructureTemplate#placeInWorld, TreeFeature(WorldGenLevel, ...)), " +
+                "UpgradeData\$BlockFixers 2/4 (UpgradeData#{upgradeSides,upgradeInside}(LevelChunk)), and NeighborUpdater#executeShapeUpdate " +
+                "(CollectingNeighborUpdater\$ShapeUpdate#runNext(Level), InstantNeighborUpdater(Level), and LevelAccessor#neighborShapeChanged <- " +
+                "BlockStateBase#updateNeighbourShapes [Level#markAndNotifyBlock, ShulkerBoxBlockEntity#doNeighborUpdates(Level, ...), " +
+                "BedBlock#setPlacedBy(Level, ...), PistonBaseBlock#{triggerEvent,moveBlocks}(..., Level, ...)] and " +
+                "RedStoneWireBlock#updateIndirectNeighbourShapes) (1.21.1 neoforge-21.1.54-minecraft.jar sha256 c0fd6f16ad4bb3d3 identical; " +
+                "zero callers in neoforge-26.1.2.126-universal.jar sha256 6d480a6b83d279b8); levels and chunks load only after WorldLoader or client play-phase join bound item components")
+        const val BLOCK_ENTITY_TYPE = "net.minecraft.world.level.block.entity.BlockEntityType"
+        const val BLOCK_ENTITY_BUILDER_OF = "net.minecraft.world.level.block.entity.BlockEntityType.Builder.of"
+        const val BLOCK_ENTITY_FACTORY_EVIDENCE = "BlockEntityType stores its BlockEntitySupplier in a private final factory field invoked only by BlockEntityType#create(BlockPos, BlockState); 26.1.2 minecraft_26.1.2_client.jar invokes BlockEntityType#create only from BlockEntity#loadStatic, LevelChunk and EntityBlock#newBlockEntity (zero callers in neoforge-26.1.2.126); levels load after WorldLoader bound item components"
         /** A platform callback whose parameter [stack] (of [arity]) every platform caller passes only after finding it non-empty. */
         class NonEmptyStackCallback(val arity: Int, val stack: Int, val evidence: String)
         /** java.lang.Object's methods by name and arity (JLS 4.3.2): every class inherits them. */

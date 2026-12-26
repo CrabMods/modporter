@@ -10,6 +10,7 @@ import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
@@ -59,7 +60,27 @@ public abstract class LegacyEntityRenderer<T extends Entity> extends EntityRende
     public void render(T entity, float entityYaw, float partialTick, PoseStack poseStack, MultiBufferSource buffers, int packedLight) {
         LegacySubmissions.Active active = LegacySubmissions.own(this.submission, entity, buffers);
         LegacySubmissions.leashAndName(active, poseStack, packedLight,
-            (state, pose, collector, camera) -> this.submitNameDisplay((State<T>) state, pose, collector, camera));
+            (state, pose, collector, camera) -> {
+                if (state.nameTag != null) {
+                    this.renderNameTag(entity, state.nameTag, pose, buffers, packedLight, partialTick);
+                }
+            });
+    }
+
+    /** 1.21.1 EntityRenderer#renderNameTag: defaults to 26.1.2 submitNameDisplay with the caller's text and light. */
+    @SuppressWarnings("unchecked")
+    protected void renderNameTag(T entity, Component text, PoseStack poseStack, MultiBufferSource buffers, int packedLight, float partialTick) {
+        LegacySubmissions.Active active = LegacySubmissions.own(this.submission, entity, buffers);
+        int extractedLight = active.state().lightCoords;
+        Component extractedName = active.state().nameTag;
+        active.state().lightCoords = packedLight;
+        active.state().nameTag = text;
+        try {
+            super.submitNameDisplay((State<T>) active.state(), poseStack, active.collector(), active.camera());
+        } finally {
+            active.state().lightCoords = extractedLight;
+            active.state().nameTag = extractedName;
+        }
     }
 
     public Vec3 getRenderOffset(T entity, float partialTick) {

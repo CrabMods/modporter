@@ -26,4 +26,9 @@ public final class LegacyArmorSlots {
             }
         };
     }
+
+    /** Client-safe overload: avoids JVM verifier loading of client-only LivingEntity subclasses on dedicated servers. */
+    public static Iterable<ItemStack> getArmorSlots(Object entity) {
+        return getArmorSlots((LivingEntity) entity);
+    }
 }

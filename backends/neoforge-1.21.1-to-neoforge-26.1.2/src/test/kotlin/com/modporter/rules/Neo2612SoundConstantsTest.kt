@@ -598,4 +598,35 @@ class Neo2612SoundConstantsTest {
         assertTrue(migration.generated().isEmpty())
         assertTrue(migration.notes().isEmpty())
     }
+
+    @Test fun `direct SoundEvents renames rewrite LEASH_KNOT constants to LEAD constants without helper`() {
+        val project = temp.resolve("leash-sound-project").createDirectories()
+        val api = temp.resolve("leash-sound-api").createDirectories()
+        oldApi(api)
+        put(api, "net/minecraft/sounds/SoundEvents.java", """
+            package net.minecraft.sounds;
+            public final class SoundEvents {
+                public static final SoundEvent LEASH_KNOT_PLACE = null;
+                public static final SoundEvent LEASH_KNOT_BREAK = null;
+            }
+        """)
+        put(project, "gradle.properties", "mod_id=leash\n")
+        val file = put(project, "src/main/java/example/LeashUser.java", """
+            package example;
+            import net.minecraft.sounds.SoundEvent;
+            import net.minecraft.sounds.SoundEvents;
+            import static net.minecraft.sounds.SoundEvents.LEASH_KNOT_BREAK;
+            class LeashUser {
+                SoundEvent place() { return SoundEvents.LEASH_KNOT_PLACE; }
+                SoundEvent breakSound() { return LEASH_KNOT_BREAK; }
+            }
+        """)
+        val fx = fixture(project, api, listOf(file))
+        val migration = migrate(fx)
+        val out = file.readText()
+        assertTrue(out.contains("SoundEvents.LEAD_TIED"), out)
+        assertTrue(out.contains("import static net.minecraft.sounds.SoundEvents.LEAD_BREAK;"), out)
+        assertTrue(out.contains("return LEAD_BREAK;"), out)
+        assertTrue(migration.generated().isEmpty())
+    }
 }

@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+
+/**
+ * 1.21.1 {@code AnvilRepairEvent} preserving configurable anvil breakChance before {@code AnvilMenu#onTake}
+ * damages the anvil block in 26.1.2.
+ */
+public class LegacyAnvilRepairEvent extends PlayerEvent {
+    private static final ThreadLocal<Float> ACTIVE_BREAK_CHANCE = new ThreadLocal<>();
+
+    private final ItemStack left;
+    private final ItemStack right;
+    private final ItemStack output;
+    private float breakChance;
+
+    public LegacyAnvilRepairEvent(Player player, ItemStack left, ItemStack right, ItemStack output) {
+        super(player);
+        this.left = left;
+        this.right = right;
+        this.output = output;
+        this.breakChance = 0.12F;
+    }
+
+    public ItemStack getLeft() {
+        return this.left;
+    }
+
+    public ItemStack getRight() {
+        return this.right;
+    }
+
+    public ItemStack getOutput() {
+        return this.output;
+    }
+
+    public float getBreakChance() {
+        return this.breakChance;
+    }
+
+    public void setBreakChance(float breakChance) {
+        this.breakChance = breakChance;
+    }
+
+    public static void beginBreakChance(float breakChance) {
+        ACTIVE_BREAK_CHANCE.set(breakChance);
+    }
+
+    public static float currentBreakChance() {
+        Float value = ACTIVE_BREAK_CHANCE.get();
+        return value != null ? value : 0.12F;
+    }
+
+    public static void clearBreakChance() {
+        ACTIVE_BREAK_CHANCE.remove();
+    }
+}

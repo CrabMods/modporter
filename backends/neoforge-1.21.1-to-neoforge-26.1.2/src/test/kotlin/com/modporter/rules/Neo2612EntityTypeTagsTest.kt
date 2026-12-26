@@ -161,7 +161,70 @@ class Neo2612EntityTypeTagsTest {
         assertEquals("Untransported runtime EntityType subclass", execute("guard", api(true) + generated + ("probe/Guard.java" to guard), "probe.Guard"))
     }
 
-    @Test fun `source overrides references and support collisions refuse before source mutation`() {
+    @Test fun `bound and unbound EntityType tag method references preserve single creation-time capture and eager NPE`() {
+        val refSource = """
+            package probe;
+            import java.util.function.BiPredicate;
+            import java.util.function.Predicate;
+            import net.minecraft.core.Holder;
+            import net.minecraft.core.HolderSet;
+            import net.minecraft.tags.TagKey;
+            import net.minecraft.world.entity.EntityType;
+            public final class Driver {
+                static final Holder.Reference<EntityType<?>> HOLDER = new Holder.Reference<>();
+                static final TagKey<EntityType<?>> TAG = new TagKey<>();
+                static final EntityType<?> TYPE = new EntityType<Object>(HOLDER);
+                static final HolderSet<EntityType<?>> SET = holder -> holder == HOLDER;
+                static int evals = 0;
+                static EntityType<?> nextType() { evals++; return TYPE; }
+                static EntityType<?> nilType() { evals++; return null; }
+                public static String run() {
+                    HOLDER.tags.add(TAG); evals = 0;
+                    EntityType<?> localType = TYPE;
+                    Predicate<TagKey<EntityType<?>>> tagPred = nextType()::is;
+                    Predicate<HolderSet<EntityType<?>>> setPred = TYPE::is;
+                    Predicate<TagKey<EntityType<?>>> localPred = localType::is;
+                    Predicate<TagKey<EntityType<?>>> qualifiedFieldPred = Driver.TYPE::is;
+                    BiPredicate<EntityType<?>, TagKey<EntityType<?>>> unbound = EntityType::is;
+                    BiPredicate<EntityType<?>, HolderSet<EntityType<?>>> unboundSet = EntityType::is;
+                    boolean r1 = tagPred.test(TAG);
+                    boolean r2 = tagPred.test(TAG);
+                    boolean r3 = setPred.test(SET);
+                    boolean r4 = localPred.test(TAG);
+                    boolean r5 = qualifiedFieldPred.test(TAG);
+                    boolean r6 = unbound.test(TYPE, TAG);
+                    boolean r7 = unboundSet.test(TYPE, SET);
+                    boolean eagerNpe = false;
+                    try {
+                        Predicate<TagKey<EntityType<?>>> bad = nilType()::is;
+                        if (bad != null) eagerNpe = false;
+                    } catch (NullPointerException expected) {
+                        eagerNpe = true;
+                    }
+                    return r1 + ":" + r2 + ":" + r3 + ":" + r4 + ":" + r5 + ":" + r6 + ":" + r7 + ":" + evals + ":" + eagerNpe;
+                }
+            }
+        """.trimIndent()
+        val fixture = fixture("method-refs", refSource)
+        val unit = fixture.units.single()
+        val mixins = Neo2612GeneratedMixins()
+        val rule = Neo2612EntityTypeTags(fixture.root, fixture.units, fixture.solver, mixins)
+        assertEquals(7, rule.plan(unit).size)
+        rule.plan(unit).forEach { it() }
+        val printed = LexicalPreservingPrinter.print(unit)
+        assertContains(printed, "$pkg.LegacyEntityTypeTags.bound(nextType())::is")
+        assertContains(printed, "$pkg.LegacyEntityTypeTags.bound(TYPE)::is")
+        assertContains(printed, "$pkg.LegacyEntityTypeTags.bound(localType)::is")
+        assertContains(printed, "$pkg.LegacyEntityTypeTags.bound(Driver.TYPE)::is")
+        assertContains(printed, "$pkg.LegacyEntityTypeTags::is")
+        val generated = rule.generated().mapKeys { fixture.root.resolve("src/main/java").relativize(it.key).toString().replace('\\', '/') }
+        val old = execute("ref-old", api(false) + ("probe/Driver.java" to refSource))
+        val target = execute("ref-target", api(true) + generated + ("probe/Driver.java" to printed))
+        assertEquals(old, target)
+        assertEquals("true:true:true:true:true:true:true:2:true", target)
+    }
+
+    @Test fun `source overrides super references and support collisions refuse before source mutation`() {
         val variants = listOf(
             fixture("override", extra = mapOf("probe/CustomType.java" to """
                 package probe;
@@ -170,7 +233,13 @@ class Neo2612EntityTypeTagsTest {
                     @Override public boolean is(net.minecraft.tags.TagKey<net.minecraft.world.entity.EntityType<?>> tag) { return false; }
                 }
             """)) to "override",
-            fixture("reference", source.replace("HOLDER.tags.add(TAG);", "java.util.function.Predicate<TagKey<EntityType<?>>> check = TYPE::is; HOLDER.tags.add(TAG);")) to "method reference",
+            fixture("super-ref", extra = mapOf("probe/SubType.java" to """
+                package probe;
+                class SubType extends net.minecraft.world.entity.EntityType<Object> {
+                    SubType() { super(null); }
+                    java.util.function.Predicate<net.minecraft.tags.TagKey<net.minecraft.world.entity.EntityType<?>>> bad() { return super::is; }
+                }
+            """)) to "Super EntityType tag method reference",
             fixture("collision").also { put(it.root, "src/main/java/${pkg.replace('.', '/')}/LegacyEntityTypeTags.java", "// retained user source") } to "collides"
         )
         for ((fixture, fragment) in variants) {

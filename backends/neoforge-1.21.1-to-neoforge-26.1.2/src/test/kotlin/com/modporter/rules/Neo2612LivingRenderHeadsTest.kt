@@ -315,6 +315,119 @@ class Neo2612LivingRenderHeadsTest {
     }
 
     @Test
+    fun `pre-model render injector with generic entity parameter and legacy renderer shell maps to submitModel BEFORE`() {
+        val beforeModelTarget =
+            "Lnet/minecraft/client/model/EntityModel;renderToBuffer(Lcom/mojang/blaze3d/vertex/PoseStack;Lcom/mojang/blaze3d/vertex/VertexConsumer;III)V"
+        val source = """
+            package example;
+
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import net.minecraft.client.model.EntityModel;
+            import net.minecraft.client.renderer.MultiBufferSource;
+            import net.minecraft.client.renderer.entity.EntityRenderer;
+            import net.minecraft.client.renderer.entity.EntityRendererProvider;
+            import net.minecraft.client.renderer.entity.LivingEntityRenderer;
+            import net.minecraft.client.renderer.entity.RenderLayerParent;
+            import net.minecraft.world.entity.LivingEntity;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+            @Mixin(LivingEntityRenderer.class)
+            public abstract class LivingHeadMixin<T extends LivingEntity, M extends EntityModel<T>> extends EntityRenderer<T> implements RenderLayerParent<T, M> {
+                protected LivingHeadMixin(EntityRendererProvider.Context context) {
+                    super(context);
+                }
+
+                @Inject(method = "$legacySelector", at = @At(value = "INVOKE", target = "$beforeModelTarget", shift = At.Shift.BEFORE))
+                public void pushDown(T entity, float yaw, float partialTick, PoseStack poseStack, MultiBufferSource buffers, int packedLight, CallbackInfo ci) {
+                    CallbackProbe.record(entity, partialTick, poseStack);
+                }
+            }
+        """.trimIndent()
+        val parsed = parsed("before-model", source)
+        val heads = parsed.heads()
+        val unit = parsed.unit("example.LivingHeadMixin")
+        val actions = parsed.rendering.plan(unit) + heads.plan(unit)
+        assertTrue(actions.isNotEmpty())
+        actions.forEach { it() }
+
+        val printed = heads.printed(unit, LexicalPreservingPrinter.print(unit))
+        assertPrintMatches(unit, printed)
+        assertContains(printed, "public abstract class LivingHeadMixin implements $callbackInterface")
+        assertFalse(printed.contains("extends EntityRenderer"), printed)
+        assertFalse(printed.contains("RenderLayerParent"), printed)
+        assertFalse(printed.contains("super(context)"), printed)
+        assertContains(printed, "public void $callbackMethod(net.minecraft.world.entity.LivingEntity entity, float partialTick, PoseStack poseStack)")
+
+        val native = parsed.mixins.registered(parsed.root).single { it.name == "LegacyLivingRenderHeadMixin" }
+        val nativeSource = native.source.replace("@PACKAGE@", parsed.mixins.packageName(parsed.root))
+        assertJavaParses(nativeSource)
+        assertContains(
+            nativeSource,
+            "target = \"Lnet/minecraft/client/renderer/SubmitNodeCollector;submitModel(" +
+                "Lnet/minecraft/client/model/Model;Ljava/lang/Object;Lcom/mojang/blaze3d/vertex/PoseStack;" +
+                "Lnet/minecraft/client/renderer/rendertype/RenderType;IIILnet/minecraft/client/renderer/texture/TextureAtlasSprite;" +
+                "ILnet/minecraft/client/renderer/feature/ModelFeatureRenderer\$CrumblingOverlay;)V\", shift = At.Shift.BEFORE"
+        )
+
+        val legacySource = parsed.rendering.generated().entries
+            .single { it.key.fileName.toString() == "LegacyLivingEntityRenderer.java" }.value
+        val legacyBody = parseJava(legacySource).findAll(MethodDeclaration::class.java)
+            .single { it.nameAsString == "render" && it.parameters.size == 6 }
+            .body.orElseThrow().toString()
+        assertContains(legacyBody, "modporterRootBeforeModel.$callbackMethod(entity, partialTick, poseStack);")
+        assertTrue(legacyBody.indexOf("RenderLivingEvent.Pre") < legacyBody.indexOf("modporterRootBeforeModel.$callbackMethod"))
+        assertTrue(legacyBody.indexOf("modporterRootBeforeModel.$callbackMethod") < legacyBody.indexOf("this.model.renderToBuffer"))
+    }
+
+    @Test
+    fun `pre-model render injector refuses shift AFTER wrong target and direct type parameter usage in body`() {
+        val beforeModelTarget =
+            "Lnet/minecraft/client/model/EntityModel;renderToBuffer(Lcom/mojang/blaze3d/vertex/PoseStack;Lcom/mojang/blaze3d/vertex/VertexConsumer;III)V"
+        assertRefusal(
+            Refusal(
+                "before-model-after",
+                mixinSource(inject = "@Inject(method = \"$legacySelector\", at = @At(value = \"INVOKE\", target = \"$beforeModelTarget\", shift = At.Shift.AFTER))"),
+                "needs an unshifted plain @At(\"HEAD\")"
+            )
+        )
+        assertRefusal(
+            Refusal(
+                "before-model-wrong-target",
+                mixinSource(inject = "@Inject(method = \"$legacySelector\", at = @At(value = \"INVOKE\", target = \"Lnet/minecraft/client/model/EntityModel;other()V\", shift = At.Shift.BEFORE))"),
+                "needs an unshifted plain @At(\"HEAD\")"
+            )
+        )
+        assertRefusal(
+            Refusal(
+                "generic-body-type-param",
+                """
+                    package example;
+                    import com.mojang.blaze3d.vertex.PoseStack;
+                    import net.minecraft.client.renderer.MultiBufferSource;
+                    import net.minecraft.client.renderer.entity.LivingEntityRenderer;
+                    import net.minecraft.world.entity.LivingEntity;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(LivingEntityRenderer.class)
+                    public abstract class LivingHeadMixin<T extends LivingEntity> {
+                        @Inject(method = "$legacySelector", at = @At(value = "INVOKE", target = "$beforeModelTarget", shift = At.Shift.BEFORE))
+                        private void onRender(T entity, float yaw, float partialTick, PoseStack poseStack, MultiBufferSource buffers, int packedLight, CallbackInfo ci) {
+                            T copy = entity;
+                            CallbackProbe.record(copy, partialTick, poseStack);
+                        }
+                    }
+                """.trimIndent(),
+                "references mixin type parameter directly"
+            )
+        )
+    }
+
+    @Test
     fun `emitted native and legacy hooks execute source callback with exact identity and virtual order`() {
         val parsed = parsed(
             "execution",
@@ -353,6 +466,68 @@ class Neo2612LivingRenderHeadsTest {
         assertEquals(
             "native|missing|plain|cancel|legacy-plain|no-super|one-super|double-super",
             compileAndInvoke(sourceRoot)
+        )
+    }
+
+    @Test
+    fun `multi-point setupAnim RETURN and setupRotations hooks with remap migrate to native submit and setupRotations while refusing CallbackInfo reads`() {
+        val setupAnimTarget =
+            "Lnet/minecraft/client/model/EntityModel;setupAnim(Lnet/minecraft/world/entity/Entity;FFFFF)V"
+        val source = """
+            package example;
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import net.minecraft.client.renderer.MultiBufferSource;
+            import net.minecraft.client.renderer.entity.LivingEntityRenderer;
+            import net.minecraft.world.entity.LivingEntity;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+            @Mixin(LivingEntityRenderer.class)
+            public class LivingHeadMixin<T extends LivingEntity> {
+                @Inject(method = "setupRotations", remap = true, at = @At(value = "RETURN"))
+                protected void onRotations(T entity, PoseStack poseStack, float bob, float yBodyRot, float partialTick, float scale, CallbackInfo ci) {
+                    CallbackProbe.record(entity, partialTick, poseStack);
+                }
+                @Inject(method = "$legacySelector", remap = false, at = @At(value = "INVOKE", target = "$setupAnimTarget", shift = At.Shift.BEFORE))
+                protected void onBeforeAnim(LivingEntity entity, float yaw, float partialTick, PoseStack poseStack, MultiBufferSource buffers, int packedLight, CallbackInfo ci) {
+                    CallbackProbe.record(entity, yaw + partialTick + packedLight, poseStack);
+                    buffers.toString();
+                }
+                @Inject(method = "$legacySelector", remap = true, at = @At(value = "INVOKE", target = "$setupAnimTarget", shift = At.Shift.AFTER))
+                protected void onAfterAnim(LivingEntity entity, float yaw, float partialTick, PoseStack poseStack, MultiBufferSource buffers, int packedLight, CallbackInfo ci) {
+                    CallbackProbe.record(entity, partialTick, poseStack);
+                }
+                @Inject(method = {"Lnet/minecraft/client/renderer/entity/LivingEntityRenderer;$legacySelector"}, remap = false, at = @At(value = "RETURN"))
+                protected void onReturn(LivingEntity entity, float yaw, float partialTick, PoseStack poseStack, MultiBufferSource buffers, int packedLight, CallbackInfo ci) {
+                    CallbackProbe.record(entity, partialTick, poseStack);
+                }
+            }
+        """.trimIndent()
+        val parsed = parsed("multi-point-living", source)
+        val heads = parsed.heads()
+        assertTrue(heads.used)
+        val unit = parsed.unit("example.LivingHeadMixin")
+        heads.plan(unit).forEach { it() }
+        val printed = heads.printed(unit, LexicalPreservingPrinter.print(unit))
+        assertContains(printed, "implements $callbackInterface")
+        assertContains(printed, "public void modporter\$example\$livingSetupRotationsReturn(net.minecraft.world.entity.LivingEntity entity, PoseStack poseStack, float bob, float yBodyRot, float partialTick, float scale)")
+        assertContains(printed, "public void modporter\$example\$livingRenderBeforeSetupAnim(LivingEntity entity, float yaw, float partialTick, PoseStack poseStack, MultiBufferSource buffers, int packedLight)")
+        assertContains(printed, "public void modporter\$example\$livingRenderAfterSetupAnim(LivingEntity entity, float yaw, float partialTick, PoseStack poseStack, MultiBufferSource buffers, int packedLight)")
+        assertContains(printed, "public void modporter\$example\$livingRenderReturn(LivingEntity entity, float yaw, float partialTick, PoseStack poseStack, MultiBufferSource buffers, int packedLight)")
+        val nativeMixin = parsed.mixins.registered(parsed.root).single { it.name == "LegacyLivingRenderHeadMixin" }.source
+        assertContains(nativeMixin, "Lnet/minecraft/client/model/EntityModel;setupAnim(Ljava/lang/Object;)V")
+        assertContains(nativeMixin, "setupRotations(Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;FF)V")
+        assertContains(nativeMixin, "state.bodyRot, state.partialTick, poseStack, buffers, state.lightCoords")
+        assertContains(nativeMixin, "state.ageInTicks, bodyRot, state.partialTick, scale")
+
+        // Negative guard: reading CallbackInfo on RETURN hook must still fail closed.
+        assertRefusal(
+            Refusal(
+                "multi-point-reads-ci",
+                source.replace("CallbackProbe.record(entity, partialTick, poseStack);\n    }\n}", "ci.toString();\n    }\n}"),
+                "reads legacy-only parameter ci"
+            )
         )
     }
 
@@ -808,6 +983,22 @@ class Neo2612LivingRenderHeadsTest {
                 package net.minecraft.client.model;
                 public abstract class EntityModel<T extends net.minecraft.world.entity.Entity> {}
             """,
+            "net/minecraft/client/renderer/entity/EntityRendererProvider.java" to """
+                package net.minecraft.client.renderer.entity;
+                public interface EntityRendererProvider<T extends net.minecraft.world.entity.Entity> {
+                    class Context {}
+                }
+            """,
+            "net/minecraft/client/renderer/entity/EntityRenderer.java" to """
+                package net.minecraft.client.renderer.entity;
+                public abstract class EntityRenderer<T extends net.minecraft.world.entity.Entity> {
+                    protected EntityRenderer(EntityRendererProvider.Context context) {}
+                }
+            """,
+            "net/minecraft/client/renderer/entity/RenderLayerParent.java" to """
+                package net.minecraft.client.renderer.entity;
+                public interface RenderLayerParent<T extends net.minecraft.world.entity.Entity, M extends net.minecraft.client.model.EntityModel<T>> {}
+            """,
             "net/minecraft/client/renderer/entity/LivingEntityRenderer.java" to """
                 package net.minecraft.client.renderer.entity;
                 public abstract class LivingEntityRenderer<
@@ -851,6 +1042,7 @@ class Neo2612LivingRenderHeadsTest {
                     String[] method();
                     At at();
                     boolean cancellable() default false;
+                    boolean remap() default true;
                     Slice slice() default @Slice;
                     org.spongepowered.asm.mixin.injection.callback.LocalCapture locals()
                         default org.spongepowered.asm.mixin.injection.callback.LocalCapture.NO_CAPTURE;

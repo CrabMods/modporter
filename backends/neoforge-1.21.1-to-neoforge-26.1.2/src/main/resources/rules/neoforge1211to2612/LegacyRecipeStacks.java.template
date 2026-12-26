@@ -24,6 +24,7 @@ import net.minecraft.core.component.TypedDataComponent;
 import net.minecraft.util.ExtraCodecs;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.ItemLike;
 import net.minecraft.resources.RegistryOps;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.DefaultDataComponentsBoundEvent;
@@ -46,6 +47,40 @@ public final class LegacyRecipeStacks {
     private static synchronized boolean loading(DynamicOps<?> ops) {
         return ops instanceof RegistryOps<?> registry && registry.lookupProvider instanceof RegistryOps.HolderLookupAdapter adapter
             && LOADING.containsKey(adapter.lookupProvider);
+    }
+
+    public static ItemStack create(ItemLike item, int count) {
+        boolean isLoading;
+        synchronized (LegacyRecipeStacks.class) {
+            isLoading = !LOADING.isEmpty();
+        }
+        return new Raw(item.asItem().builtInRegistryHolder(), count, DataComponentPatch.EMPTY).create(isLoading);
+    }
+
+    @SuppressWarnings("unchecked")
+    public static <T> T set(ItemStack stack, DataComponentType<T> type, T value) {
+        if (stack.getComponents() instanceof PatchedDataComponentMap map
+                && ((@MAP_ACCESS@) (Object) map).modporter$recipePrototype() instanceof DeferredPrototype) {
+            DataComponentPatch current = map.asPatch();
+            DataComponentPatch.Builder builder = DataComponentPatch.builder();
+            T previous = null;
+            for (var entry : current.entrySet()) {
+                if (entry.getKey().equals(type)) {
+                    if (entry.getValue().isPresent()) previous = (T) entry.getValue().get();
+                    continue;
+                }
+                if (entry.getValue().isPresent()) {
+                    builder.set((DataComponentType<Object>) entry.getKey(), entry.getValue().get());
+                } else {
+                    builder.remove(entry.getKey());
+                }
+            }
+            if (value != null) builder.set(type, value);
+            else builder.remove(type);
+            map.restorePatch(builder.build());
+            return previous;
+        }
+        return stack.set(type, value);
     }
 
     // Keep ItemStack.MAP_CODEC's count/error/patch grammar; ItemStackTemplate's count fallback differs.
@@ -78,6 +113,7 @@ public final class LegacyRecipeStacks {
             return ItemStack.CODEC.encode(value, ops, prefix);
         }
     };
+    public static final Codec<ItemStack> STRICT_CODEC = CODEC;
 
     private static synchronized void bound(DefaultDataComponentsBoundEvent event) {
         if (!event.shouldUpdateStaticData()) return;

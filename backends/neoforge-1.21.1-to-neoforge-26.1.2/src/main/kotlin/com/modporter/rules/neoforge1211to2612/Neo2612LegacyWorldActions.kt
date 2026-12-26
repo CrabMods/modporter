@@ -62,9 +62,20 @@ internal object Neo2612LegacyWorldActions {
     }
 
     private fun playerLootPredicate(unit: CompilationUnit): List<() -> Unit> =
-        unit.findAll(MethodCallExpr::class.java).filter {
-            it.nameAsString == "of" && it.scope.orElse(null)?.toString() == "EntityTypePredicate" &&
-                it.arguments.map(Any::toString) == listOf("EntityType.PLAYER")
+        unit.findAll(MethodCallExpr::class.java).filter { call ->
+            if (call.nameAsString != "of" || call.arguments.size != 1) return@filter false
+            val scopeStr = call.scope.orElse(null)?.toString() ?: return@filter false
+            if (scopeStr !in setOf(
+                    "EntityTypePredicate",
+                    "net.minecraft.advancements.critereon.EntityTypePredicate",
+                    "net.minecraft.advancements.criterion.EntityTypePredicate"
+                )
+            ) return@filter false
+            val owner = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull()
+            owner == null || owner in setOf(
+                "net.minecraft.advancements.critereon.EntityTypePredicate",
+                "net.minecraft.advancements.criterion.EntityTypePredicate"
+            )
         }.map { predicate ->
             { if (predicate.arguments.size == 1) predicate.arguments.addFirst(StaticJavaParser.parseExpression("net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE")) }
         }

@@ -48,9 +48,11 @@ internal class Neo2612RecipeResults(private val project: Path, private val units
     private var recipeValue = false
     private var blueprintIngredients = false
     private var legacyIngredientLists = false
+    private var lenientNullCheck = false
 
     fun requireLevelResult() { levelResult = true }
     fun requireRecipeValue() { recipeValue = true; use() }
+    fun requireLenientNullCheck() { lenientNullCheck = true; use() }
     fun requireBlueprintIngredients() {
         requireShapelessIngredients()
         blueprintIngredients = true
@@ -216,10 +218,20 @@ internal class Neo2612RecipeResults(private val project: Path, private val units
         for (vanilla in VANILLA_CLASSES + COOKING_CLASSES.filter { it !in COOKING_OWNERS } + listOf(DYE, IMBUE)) {
             body.append("        if (type == $vanilla.class) {\n            return ${value(vanilla)};\n        }\n")
         }
-        body.append("        if (type == $TRANSMUTE.class) {\n")
-        body.append("            if (id == null) {\n                throw new IllegalStateException(\"26.1.2 TransmuteRecipe needs its recipe id for a 1.21.1 result\");\n            }\n")
-        body.append("            return SPECIAL_1211.contains(id.identifier()) ? ItemStack.EMPTY\n")
-        body.append("                : ((${mixins.packageName(project)}.${accessor(TRANSMUTE)}) (Object) recipe).modporter${'$'}result().create();\n        }\n")
+        val transmuteStrict = buildString {
+            append("        if (type == $TRANSMUTE.class) {\n")
+            append("            if (id == null) {\n                throw new IllegalStateException(\"26.1.2 TransmuteRecipe needs its recipe id for a 1.21.1 result\");\n            }\n")
+            append("            return SPECIAL_1211.contains(id.identifier()) ? ItemStack.EMPTY\n")
+            append("                : ((${mixins.packageName(project)}.${accessor(TRANSMUTE)}) (Object) recipe).modporter${'$'}result().create();\n        }\n")
+        }
+        val transmuteLenient = buildString {
+            append("        if (type == $TRANSMUTE.class) {\n")
+            append("            if (id == null) {\n                return ItemStack.EMPTY;\n            }\n")
+            append("            return SPECIAL_1211.contains(id.identifier()) ? ItemStack.EMPTY\n")
+            append("                : ((${mixins.packageName(project)}.${accessor(TRANSMUTE)}) (Object) recipe).modporter${'$'}result().create();\n        }\n")
+        }
+        val commonBody = body.toString()
+        body.append(transmuteStrict)
         val resultInLevel = if (levelResult) """
             |    /** Recovers the current holder for a transmute result, even when a legacy machine kept only its value. */
             |    public static ItemStack getResultItemInLevel(Recipe<?> recipe, Level level) {
@@ -301,6 +313,21 @@ internal class Neo2612RecipeResults(private val project: Path, private val units
             |    }
             |
         """.trimMargin() + "\n" else ""
+        val lenient = if (lenientNullCheck) """
+            |    /** Null-only sanity check over arbitrary loaded recipes: known classes use the 1.21.1 result table; foreign 26.1.2 recipes without getResultItem answer ItemStack.EMPTY. */
+            |    public static ItemStack getResultItemOrEmpty(RecipeHolder<?> holder, HolderLookup.Provider registries) {
+            |        return resultOrEmpty(holder.value(), holder.id(), registries);
+            |    }
+            |
+            |    public static ItemStack getResultItemOrEmpty(Recipe<?> recipe, HolderLookup.Provider registries) {
+            |        return resultOrEmpty(recipe, null, registries);
+            |    }
+            |
+            |    private static ItemStack resultOrEmpty(Recipe<?> recipe, @Nullable ResourceKey<Recipe<?>> id, HolderLookup.Provider registries) {
+            |${commonBody}${transmuteLenient}        return ItemStack.EMPTY;
+            |    }
+            |
+        """.trimMargin() + "\n" else ""
         val source = """
             |// SPDX-License-Identifier: Apache-2.0
             |package $helperPackage;
@@ -341,7 +368,7 @@ internal class Neo2612RecipeResults(private val project: Path, private val units
             |        return result(recipe, null, registries);
             |    }
             |
-            |${resultInLevel}${blueprintIngredients}${generalIngredients}${ingredientList}${unwrap}    private static ItemStack smithingTrimPreview(HolderLookup.Provider registries) {
+            |${resultInLevel}${blueprintIngredients}${generalIngredients}${ingredientList}${unwrap}${lenient}    private static ItemStack smithingTrimPreview(HolderLookup.Provider registries) {
             |        var preview = new ItemStack(Items.IRON_CHESTPLATE);
             |        var pattern = registries.lookupOrThrow(Registries.TRIM_PATTERN).listElements().findFirst();
             |        var material = registries.lookupOrThrow(Registries.TRIM_MATERIAL).get(TrimMaterials.REDSTONE);

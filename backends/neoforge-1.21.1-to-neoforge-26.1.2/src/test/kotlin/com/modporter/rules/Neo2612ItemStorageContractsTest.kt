@@ -220,6 +220,42 @@ class Neo2612ItemStorageContractsTest {
         assertEquals(accepted.replace("limit = 1;", "changed = 1;"), refusedRoot.resolve("src/main/java/example/Storage.java").readText())
     }
 
+    @Test fun `forwarding super getSlots override is accepted while custom getSlots still refuses`() {
+        val api = temp.resolve("api")
+        put(api, "net/minecraft/nbt/CompoundTag.java", "package net.minecraft.nbt; public class CompoundTag { " +
+            "public CompoundTag getCompound(String key) { return this; } public CompoundTag put(String key, CompoundTag value) { return value; } }")
+        put(api, "net/minecraft/core/HolderLookup.java", "package net.minecraft.core; public interface HolderLookup { interface Provider {} }")
+        put(api, "net/neoforged/neoforge/items/ItemStackHandler.java", """
+            package net.neoforged.neoforge.items;
+            import net.minecraft.nbt.CompoundTag;
+            import net.minecraft.core.HolderLookup;
+            public class ItemStackHandler {
+                protected Object stacks;
+                public ItemStackHandler() {} public ItemStackHandler(int size) {} public ItemStackHandler(java.util.List<Object> stacks) {}
+                public int getSlots() { return 0; }
+                public int getSlotLimit(int slot) { return 64; }
+                protected void onContentsChanged(int slot) {}
+                public CompoundTag serializeNBT(HolderLookup.Provider provider) { return null; }
+                public void deserializeNBT(HolderLookup.Provider provider, CompoundTag tag) {}
+            }
+        """)
+        val forwarding = source.replace(
+            "@Override public int getSlotLimit(int slot) { return 1; }",
+            "public int getSlots() { return super.getSlots(); }"
+        )
+        val (ok, okRoot) = runWithApi("forwarding-getslots", forwarding)
+        assertTrue(ok.errors.isEmpty(), ok.errors.joinToString())
+        assertContains(okRoot.resolve("src/main/java/example/Storage.java").readText(), "LegacyItemStackHandler")
+
+        val custom = source.replace(
+            "@Override public int getSlotLimit(int slot) { return 1; }",
+            "public int getSlots() { return 4; }"
+        )
+        val (bad, badRoot) = runWithApi("custom-getslots", custom)
+        assertTrue(bad.errors.any { "Item storage override needs explicit journal transport" in it }, bad.errors.joinToString())
+        assertEquals(custom, badRoot.resolve("src/main/java/example/Storage.java").readText())
+    }
+
     /** [run] without rewriting the shared API stubs this test replaced. */
     private fun runWithApi(label: String, text: String): Pair<com.modporter.core.pipeline.PassResult, Path> {
         val root = temp.resolve(label).createDirectories()

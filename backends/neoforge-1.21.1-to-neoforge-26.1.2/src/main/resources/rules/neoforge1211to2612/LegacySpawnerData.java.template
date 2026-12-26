@@ -4,10 +4,13 @@ package @PACKAGE@;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
+import java.util.AbstractList;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.util.ExtraCodecs;
+import net.minecraft.util.random.Weighted;
 import net.minecraft.util.random.WeightedList;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.level.biome.MobSpawnSettings;
@@ -52,6 +55,10 @@ public final class LegacySpawnerData extends LegacyWeightedEntry.IntrusiveBase {
         return new MobSpawnSettings.SpawnerData(this.type, this.minCount, this.maxCount);
     }
 
+    public Weighted<MobSpawnSettings.SpawnerData> toWeighted() {
+        return new Weighted<>(this.toVanilla(), this.getWeight().asInt());
+    }
+
     public static WeightedList<MobSpawnSettings.SpawnerData> toVanillaWeightedList(List<? extends LegacySpawnerData> entries) {
         WeightedList.Builder<MobSpawnSettings.SpawnerData> builder = WeightedList.builder();
         for (LegacySpawnerData entry : entries) {
@@ -66,6 +73,89 @@ public final class LegacySpawnerData extends LegacyWeightedEntry.IntrusiveBase {
             builder.add(entry.toVanilla(), entry.getWeight().asInt());
         }
         return builder.build();
+    }
+
+    private static final java.util.Map<WeightedList<MobSpawnSettings.SpawnerData>, LegacyWeightedRandomList<LegacySpawnerData>> VANILLA_CACHE =
+        java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
+    public static LegacyWeightedRandomList<LegacySpawnerData> fromVanillaWeightedList(WeightedList<MobSpawnSettings.SpawnerData> list) {
+        if (list == null) {
+            return LegacyWeightedRandomList.create();
+        }
+        return VANILLA_CACHE.computeIfAbsent(list, key -> {
+            java.util.List<LegacySpawnerData> entries = new java.util.ArrayList<>();
+            for (Weighted<MobSpawnSettings.SpawnerData> weighted : key.unwrap()) {
+                entries.add(fromVanilla(weighted));
+            }
+            return LegacyWeightedRandomList.create(entries);
+        });
+    }
+
+    public static LegacySpawnerData fromVanilla(Weighted<MobSpawnSettings.SpawnerData> weighted) {
+        MobSpawnSettings.SpawnerData data = weighted.value();
+        return new LegacySpawnerData(data.type(), weighted.weight(), data.minCount(), data.maxCount());
+    }
+
+    /**
+     * Live mutable 1.21.1 {@code List<SpawnerData>} view over 26.1.2 {@code MobSpawnSettingsBuilder#getSpawner(MobCategory)}.
+     * Delegates reads to {@code WeightedList.Builder#getList()} and mutations to its public mutators
+     * ({@code add}, {@code removeIf}, {@code addAll}) without reflection, because {@code getList()} returns an unmodifiable view.
+     */
+    public static List<LegacySpawnerData> spawnerList(WeightedList.Builder<MobSpawnSettings.SpawnerData> builder) {
+        Objects.requireNonNull(builder, "builder");
+        return new AbstractList<>() {
+            @Override
+            public LegacySpawnerData get(int index) {
+                return fromVanilla(builder.getList().get(index));
+            }
+
+            @Override
+            public int size() {
+                return builder.getList().size();
+            }
+
+            @Override
+            public LegacySpawnerData set(int index, LegacySpawnerData element) {
+                Objects.requireNonNull(element, "element");
+                List<Weighted<MobSpawnSettings.SpawnerData>> updated = new ArrayList<>(builder.getList());
+                Weighted<MobSpawnSettings.SpawnerData> prev = updated.set(index, element.toWeighted());
+                builder.removeIf(ignored -> true);
+                builder.addAll(updated);
+                return fromVanilla(prev);
+            }
+
+            @Override
+            public void add(int index, LegacySpawnerData element) {
+                Objects.requireNonNull(element, "element");
+                List<Weighted<MobSpawnSettings.SpawnerData>> current = builder.getList();
+                if (index == current.size()) {
+                    builder.add(element.toWeighted());
+                    this.modCount++;
+                    return;
+                }
+                List<Weighted<MobSpawnSettings.SpawnerData>> updated = new ArrayList<>(current);
+                updated.add(index, element.toWeighted());
+                builder.removeIf(ignored -> true);
+                builder.addAll(updated);
+                this.modCount++;
+            }
+
+            @Override
+            public LegacySpawnerData remove(int index) {
+                List<Weighted<MobSpawnSettings.SpawnerData>> updated = new ArrayList<>(builder.getList());
+                Weighted<MobSpawnSettings.SpawnerData> removed = updated.remove(index);
+                builder.removeIf(ignored -> true);
+                builder.addAll(updated);
+                this.modCount++;
+                return fromVanilla(removed);
+            }
+
+            @Override
+            public void clear() {
+                builder.removeIf(ignored -> true);
+                this.modCount++;
+            }
+        };
     }
 
     @Override

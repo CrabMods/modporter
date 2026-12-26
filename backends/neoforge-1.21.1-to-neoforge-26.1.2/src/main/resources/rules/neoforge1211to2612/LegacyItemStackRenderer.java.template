@@ -31,6 +31,18 @@ public abstract class LegacyItemStackRenderer implements ResourceManagerReloadLi
 
     public abstract void renderByItem(ItemStack stack, ItemDisplayContext displayContext, PoseStack poseStack, MultiBufferSource buffers, int light, int overlay);
 
+    private static final LegacyItemStackRenderer VANILLA_DEFAULT = new LegacyItemStackRenderer(null, null) {
+        @Override
+        public void renderByItem(ItemStack stack, ItemDisplayContext displayContext, PoseStack poseStack, MultiBufferSource buffers, int light, int overlay) {
+            // 26.1.2 renders vanilla special items natively via SpecialModelRenderer definitions.
+        }
+    };
+
+    /** Default 1.21.1 ItemRenderer#getBlockEntityRenderer fallback. */
+    public static LegacyItemStackRenderer vanillaDefault() {
+        return VANILLA_DEFAULT;
+    }
+
     /** 1.21.1 BlockEntityRenderDispatcher.renderItem: the block entity's renderer at partial tick 0, without level checks. */
     public static <E extends BlockEntity> boolean renderBlockEntity(E blockEntity, PoseStack poseStack, MultiBufferSource buffers, int light, int overlay) {
         if (!(buffers instanceof LegacyBlockEntityRenderer.Buffers submission)) {

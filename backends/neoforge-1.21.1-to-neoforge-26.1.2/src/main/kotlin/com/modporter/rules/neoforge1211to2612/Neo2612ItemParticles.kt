@@ -2,7 +2,6 @@ package com.modporter.rules.neoforge1211to2612
 
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
-import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.IntegerLiteralExpr
@@ -47,8 +46,17 @@ internal class Neo2612ItemParticles(private val helperPackage: String) {
             notes += ReportNote("Platform semantics", "$owner:${creation.range.map { it.begin.line }.orElse(0)} `$creation`: the item particle " +
                 "keeps the stack's item, count and components as an ItemStackTemplate; its persistent codec writes the count, which the " +
                 "1.21.1 codec dropped (network and drawing carry item, count and components in both)")
-            val replacement = stackCreation(argument) ?: MethodCallExpr(StaticJavaParser.parseExpression(helper), "template", NodeList(argument.clone()))
-            actions += { argument.replace(replacement) }
+            val stackArgs = stackCreationArgs(argument)
+            actions += {
+                val wrapped = MethodCallExpr(StaticJavaParser.parseExpression(helper), "template")
+                argument.replace(wrapped)
+                if (stackArgs != null) {
+                    wrapped.addArgument(stackArgs.first)
+                    wrapped.addArgument(stackArgs.second ?: IntegerLiteralExpr("1"))
+                } else {
+                    wrapped.addArgument(argument)
+                }
+            }
         }
         for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
             require(type.extendedTypes.none { runCatching { it.resolve().asReferenceType().qualifiedName }.getOrNull() == OPTION }) {
@@ -57,16 +65,15 @@ internal class Neo2612ItemParticles(private val helperPackage: String) {
         }
     }
 
-    /** `new ItemStack(itemLike[, count])` as the template of that item and count, built without a stack. */
-    private fun stackCreation(argument: Expression): Expression? {
+    /** `new ItemStack(itemLike[, count])` argument nodes moved directly so later contracts keep reaching their descendants. */
+    private fun stackCreationArgs(argument: Expression): Pair<Expression, Expression?>? {
         val creation = argument as? ObjectCreationExpr ?: return null
         if (creation.anonymousClassBody.isPresent || creation.arguments.size !in 1..2) return null
         val constructor = runCatching { creation.resolve() }.getOrNull() ?: return null
         if (constructor.declaringType().qualifiedName != ITEM_STACK) return null
         val parameters = (0 until constructor.numberOfParams).map { constructor.getParam(it).type.describe() }
         if (parameters != listOf(ITEM_LIKE) && parameters != listOf(ITEM_LIKE, "int")) return null
-        val count = creation.arguments.getOrNull(1)?.clone() ?: IntegerLiteralExpr("1")
-        return MethodCallExpr(StaticJavaParser.parseExpression(helper), "template", NodeList(creation.getArgument(0).clone(), count))
+        return creation.getArgument(0) to creation.arguments.getOrNull(1)
     }
 
     fun generated(project: Path): Map<Path, String> {

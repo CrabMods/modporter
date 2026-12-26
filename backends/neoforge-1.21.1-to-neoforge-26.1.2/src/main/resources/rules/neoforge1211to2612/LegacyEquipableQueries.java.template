@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ShieldItem;
+import net.minecraft.world.item.equipment.Equippable;
+import org.jspecify.annotations.Nullable;
+
+/** Zero-reflection 26.1.2 runtime queries for removed 1.21.1 {@code Equipable} item checks and slot casts. */
+public final class LegacyEquipableQueries {
+    private static final Equippable SHIELD_EQUIPPABLE = Equippable.builder(EquipmentSlot.OFFHAND)
+        .setDispensable(false)
+        .setSwappable(false)
+        .setDamageOnHurt(false)
+        .build();
+
+    private LegacyEquipableQueries() {}
+
+    /** Returns the 26.1.2 {@link Equippable} component of a 1.21.1 {@code Equipable} item, or {@code null}. */
+    public static @Nullable Equippable equipableOf(@Nullable Item item) {
+        if (item == null) {
+            return null;
+        }
+        Equippable eq = item.components().get(DataComponents.EQUIPPABLE);
+        if (eq != null) {
+            return eq;
+        }
+        if (item instanceof ShieldItem) {
+            return SHIELD_EQUIPPABLE;
+        }
+        return null;
+    }
+
+    /** 1.21.1 {@code item instanceof Equipable} check on 26.1.2. */
+    public static boolean isEquipable(@Nullable Item item) {
+        return equipableOf(item) != null;
+    }
+
+    /** 1.21.1 {@code ((Equipable) item).getEquipmentSlot()} on 26.1.2. */
+    public static EquipmentSlot equipmentSlotOrThrow(@Nullable Item item) {
+        Equippable eq = equipableOf(item);
+        if (eq == null) {
+            throw new ClassCastException((item == null ? "null" : item.getClass().getName()) + " cannot be cast to Equipable");
+        }
+        return eq.slot();
+    }
+}

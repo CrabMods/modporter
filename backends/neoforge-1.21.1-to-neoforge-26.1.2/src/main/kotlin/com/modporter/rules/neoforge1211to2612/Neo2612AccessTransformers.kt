@@ -139,7 +139,15 @@ internal object Neo2612AccessTransformers {
         }
         private val namingStrings: List<String> = units.flatMap { unit ->
             unit.findAll(com.github.javaparser.ast.expr.StringLiteralExpr::class.java).filter { literal ->
-                literal.findAncestor(com.github.javaparser.ast.expr.AnnotationExpr::class.java).isPresent ||
+                val ann = literal.findAncestor(com.github.javaparser.ast.expr.AnnotationExpr::class.java).orElse(null)
+                val isMixinOrJvmSelector = ann != null && (
+                    ann.name.identifier in mixinSelectorAnnotations ||
+                        literal.value.contains("net/minecraft/") ||
+                        literal.value.contains("net.minecraft.") ||
+                        literal.value.contains("net/neoforged/") ||
+                        literal.value.contains("net.neoforged.")
+                )
+                isMixinOrJvmSelector ||
                     literal.findAncestor(com.github.javaparser.ast.expr.MethodCallExpr::class.java).map { reflective.containsMatchIn(it.nameAsString) }.orElse(false)
             }.map { it.value }
         }
@@ -193,6 +201,54 @@ internal object Neo2612AccessTransformers {
                     } || unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java).any { type ->
                         type.nameAsString == "TrimModelData" && !(legacyTrim && type.scope.isEmpty ||
                             type.scope.orElse(null)?.nameAsString == "LegacyItemModelGenerators")
+                    }
+                }
+            }
+            if (owner in setOf(
+                    "net.minecraft.world.item.crafting.Ingredient\$Value",
+                    "net.minecraft.world.item.crafting.Ingredient\$TagValue",
+                    "net.minecraft.world.item.crafting.Ingredient\$ItemValue"
+                )) {
+                val nested = owner.substringAfter('$')
+                return plainNames(nested) || stringNames(nested) || units.any { unit ->
+                    val legacy = unit.imports.any {
+                        it.nameAsString.endsWith(".LegacyIngredientValues") ||
+                            it.nameAsString.endsWith(".LegacyIngredientValues.$nested")
+                    }
+                    unit.imports.any {
+                        it.nameAsString == "net.minecraft.world.item.crafting.Ingredient.$nested"
+                    } || unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java).any { type ->
+                        type.nameAsString == nested && !(legacy && type.scope.isEmpty ||
+                            type.scope.orElse(null)?.nameAsString == "LegacyIngredientValues")
+                    } || unit.findAll(com.github.javaparser.ast.expr.FieldAccessExpr::class.java).any { access ->
+                        access.nameAsString == nested && access.scope.toString().substringAfterLast('.') != "LegacyIngredientValues"
+                    }
+                }
+            }
+            if (owner.startsWith("net.minecraft.world.entity.npc.VillagerTrades\$") ||
+                owner.startsWith("net.minecraft.world.entity.npc.villager.VillagerTrades\$")) {
+                val nested = owner.substringAfter('$')
+                if (nested in setOf(
+                        "ItemListing", "EmeraldForItems", "ItemsForEmeralds", "ItemsAndEmeraldsToItems",
+                        "TippedArrowForItemsAndEmeralds", "DyedArmorForEmeralds", "TreasureMapForEmeralds",
+                        "EnchantBookForEmeralds", "EnchantedItemForEmeralds", "SuspiciousStewForEmerald",
+                        "EmeraldsForVillagerTypeItem"
+                    )
+                ) {
+                    return plainNames(nested) || stringNames(nested) || units.any { unit ->
+                        val legacy = unit.imports.any {
+                            it.nameAsString.endsWith(".LegacyVillagerTrades") ||
+                                it.nameAsString.endsWith(".LegacyVillagerTrades.$nested")
+                        }
+                        unit.imports.any {
+                            it.nameAsString == "net.minecraft.world.entity.npc.VillagerTrades.$nested" ||
+                                it.nameAsString == "net.minecraft.world.entity.npc.villager.VillagerTrades.$nested"
+                        } || unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java).any { type ->
+                            type.nameAsString == nested && !(legacy && type.scope.isEmpty ||
+                                type.scope.orElse(null)?.nameAsString == "LegacyVillagerTrades")
+                        } || unit.findAll(com.github.javaparser.ast.expr.FieldAccessExpr::class.java).any { access ->
+                            access.nameAsString == nested && access.scope.toString().substringAfterLast('.') != "LegacyVillagerTrades"
+                        }
                     }
                 }
             }
@@ -325,14 +381,24 @@ internal object Neo2612AccessTransformers {
         companion object {
             private val generatedSupport = Regex("""(?m)^\s*package\s+com\.modporter\.generated\.""")
             private val reflective = Regex("""(?i)field|method|getter|setter|virtual|static|special|constructor|accessor|invoker|declared""")
+            private val mixinSelectorAnnotations = setOf(
+                "Mixin", "Inject", "Redirect", "ModifyArg", "ModifyArgs", "ModifyConstant",
+                "ModifyExpressionValue", "ModifyReceiver", "ModifyReturnValue", "ModifyVariable",
+                "WrapOperation", "WrapWithCondition", "WrapMethod", "Accessor", "Invoker",
+                "Shadow", "Overwrite", "At", "Desc", "Slice", "Constant", "Target", "Dynamic"
+            )
             private val outputs = setOf("build", ".gradle", ".modporter", "run", "runs", "out")
-            fun scan(root: Path): ProjectReferences {
-                val files = java.nio.file.Files.walk(root).use { paths ->
-                    paths.filter { path ->
-                        path.isRegularFile() && path.toString().let { it.endsWith(".java") || it.endsWith(".kt") } &&
-                            root.relativize(path).none { it.toString() in outputs }
-                    }.toList()
-                }
+            fun scan(root: Path): ProjectReferences = scan(listOf(root))
+            fun scan(roots: List<Path>): ProjectReferences {
+                val files = roots.distinct().flatMap { root ->
+                    if (!root.exists()) emptyList()
+                    else java.nio.file.Files.walk(root).use { paths ->
+                        paths.filter { path ->
+                            path.isRegularFile() && path.toString().let { it.endsWith(".java") || it.endsWith(".kt") } &&
+                                root.relativize(path).none { it.toString() in outputs }
+                        }.toList()
+                    }
+                }.distinct()
                 return ProjectReferences(files.filter { it.toString().endsWith(".java") }.map { it.readText() },
                     files.filter { it.toString().endsWith(".kt") }.map { it.readText() })
             }

@@ -108,6 +108,68 @@ class Neo2612EntityQueriesTest {
         assertTrue(mixins.registered(bound.root).isEmpty())
     }
 
+    @Test fun `client-only entity receiver widens to Object to avoid dedicated-server verifier classloading`() {
+        val clientCalls = """
+            package example;
+            import net.minecraft.client.player.LocalPlayer;
+            import net.minecraft.world.entity.player.Player;
+            import net.minecraft.world.item.ItemStack;
+            public class Calls {
+                public static String water(LocalPlayer cp, Player p, boolean flag) {
+                    boolean a = cp.isInWaterOrBubble();
+                    boolean b = cp.isInWaterRainOrBubble();
+                    boolean c = (flag ? cp : cp).isInWaterOrBubble();
+                    boolean d = p.isInWaterOrBubble();
+                    String slots = "";
+                    for (ItemStack item : cp.getArmorSlots()) slots += item.id;
+                    return a + ":" + b + ":" + c + ":" + d + ":" + slots;
+                }
+            }
+        """.trimIndent()
+        val bound = bind("client-receiver", mapOf("example/Calls.java" to clientCalls))
+        val unit = bound.units.single()
+        val mixins = Neo2612GeneratedMixins(); val rule = Neo2612EntityQueries(bound.root, bound.units, bound.solver, mixins)
+        rule.plan(unit).forEach { it() }
+        val printed = Neo2612PrintedSource.restoreLostComments(unit, LexicalPreservingPrinter.print(unit), bound.parser).first
+        Neo2612PrintedSource.verify(unit, printed, bound.parser)
+        assertTrue(printed.contains("LegacyWaterQueries.isInWaterOrBubble((Object) cp)"), printed)
+        assertTrue(printed.contains("LegacyWaterQueries.isInWaterRainOrBubble((Object) cp)"), printed)
+        assertTrue(printed.contains("LegacyWaterQueries.isInWaterOrBubble((Object) (flag ? cp : cp))"), printed)
+        assertTrue(printed.contains("LegacyWaterQueries.isInWaterOrBubble(p)"), printed)
+        assertFalse(printed.contains("LegacyWaterQueries.isInWaterOrBubble((Object) p)"), printed)
+        assertTrue(printed.contains("LegacyArmorSlots.getArmorSlots((Object) cp)"), printed)
+        val generated = rule.generated() + mixins.javaSources(bound.root)
+        val root = temp.resolve("run-client-receiver").createDirectories()
+        val files = api(true).toMutableMap()
+        files["example/Calls.java"] = printed
+        for ((path, text) in generated) files[path.toString().replace('\\', '/').substringAfter("src/main/java/")] = text
+        files["probe/ClientDriver.java"] = """
+            package probe;
+            import net.minecraft.client.player.LocalPlayer;
+            import net.minecraft.world.entity.EquipmentSlot;
+            import net.minecraft.world.entity.player.Player;
+            import net.minecraft.world.item.ItemStack;
+            public class ClientDriver {
+                public static String run() {
+                    LocalPlayer cp = new LocalPlayer();
+                    cp.water = true;
+                    cp.put(EquipmentSlot.FEET, new ItemStack("boots"));
+                    Player p = new Player();
+                    p.state.bubble = true;
+                    return example.Calls.water(cp, p, true);
+                }
+            }
+        """.trimIndent()
+        val paths = files.map { (p, text) -> put(root, p, text).toString() }; val classes = root.resolve("classes").createDirectories()
+        val diagnostics = java.io.ByteArrayOutputStream()
+        assertEquals(0, assertNotNull(ToolProvider.getSystemJavaCompiler()).run(null, diagnostics, diagnostics,
+            *(listOf("-proc:none", "-d", classes.toString()) + paths).toTypedArray()), diagnostics.toString())
+        val result = URLClassLoader(arrayOf(classes.toUri().toURL()), null).use {
+            it.loadClass("probe.ClientDriver").getMethod("run").invoke(null) as String
+        }
+        assertEquals("true:true:true:true:bootsemptyemptyempty", result)
+    }
+
     @Test fun `source method in the native package refuses the new package private rain override relation`() {
         val bound = bind("rain-package", mapOf("example/Calls.java" to calls, "net/minecraft/world/entity/NativeRain.java" to """
             package net.minecraft.world.entity;
@@ -172,6 +234,7 @@ class Neo2612EntityQueriesTest {
         val armorGetter = if (target) "" else "public Iterable<net.minecraft.world.item.ItemStack> getArmorSlots(){return armor;}"
         put("net/minecraft/world/entity/Mob.java", "package net.minecraft.world.entity; public class Mob extends LivingEntity {$armorGetter}")
         put("net/minecraft/world/entity/player/Player.java", "package net.minecraft.world.entity.player; public class Player extends net.minecraft.world.entity.Mob {}")
+        put("net/minecraft/client/player/LocalPlayer.java", "package net.minecraft.client.player; public class LocalPlayer extends net.minecraft.world.entity.player.Player {}")
         put("net/minecraft/world/entity/decoration/ArmorStand.java", "package net.minecraft.world.entity.decoration; public class ArmorStand extends net.minecraft.world.entity.Mob {}")
         if (target) {
             put("org/spongepowered/asm/mixin/Mixin.java", "package org.spongepowered.asm.mixin; public @interface Mixin {Class<?> value();}")

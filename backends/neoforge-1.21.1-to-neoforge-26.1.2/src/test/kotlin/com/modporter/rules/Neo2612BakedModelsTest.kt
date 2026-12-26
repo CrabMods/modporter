@@ -227,20 +227,18 @@ class Neo2612BakedModelsTest {
                 import net.minecraft.client.resources.model.*;
                 import net.minecraft.resources.ResourceLocation;
                 public interface IModelBakerExtension {
+                    UnbakedModel getTopLevelModel(ModelResourceLocation location);
                     BakedModel bake(ResourceLocation location, ModelState state, Function<Material, TextureAtlasSprite> sprites);
+                    BakedModel bakeUncached(UnbakedModel model, ModelState state, Function<Material, TextureAtlasSprite> sprites);
+                    Function<Material, TextureAtlasSprite> getModelTextureGetter();
                 }
             """,
             "net/minecraft/client/resources/model/ModelBaker.java" to """
                 package net.minecraft.client.resources.model;
-                import java.util.function.Function;
-                import net.minecraft.client.renderer.texture.TextureAtlasSprite;
                 import net.minecraft.resources.ResourceLocation;
                 public interface ModelBaker extends net.neoforged.neoforge.client.extensions.IModelBakerExtension {
                     UnbakedModel getModel(ResourceLocation location);
                     BakedModel bake(ResourceLocation location, ModelState state);
-                    UnbakedModel getTopLevelModel(ModelResourceLocation location);
-                    BakedModel bakeUncached(UnbakedModel model, ModelState state, Function<Material, TextureAtlasSprite> sprites);
-                    Function<Material, TextureAtlasSprite> getModelTextureGetter();
                 }
             """,
             "net/minecraft/client/resources/model/BakedModel.java" to """
@@ -400,6 +398,10 @@ class Neo2612BakedModelsTest {
                     public void renderSingleBlock(BlockState state, PoseStack pose, MultiBufferSource buffers, int light, int overlay) {}
                     public void renderSingleBlock(BlockState state, PoseStack pose, MultiBufferSource buffers, int light, int overlay,
                         net.neoforged.neoforge.client.model.data.ModelData data, net.minecraft.client.renderer.RenderType type) {}
+                    public void renderBreakingTexture(BlockState state, net.minecraft.core.BlockPos pos, net.minecraft.world.level.BlockAndTintGetter level,
+                        PoseStack pose, com.mojang.blaze3d.vertex.VertexConsumer consumer) {}
+                    public void renderBreakingTexture(BlockState state, net.minecraft.core.BlockPos pos, net.minecraft.world.level.BlockAndTintGetter level,
+                        PoseStack pose, com.mojang.blaze3d.vertex.VertexConsumer consumer, net.neoforged.neoforge.client.model.data.ModelData data) {}
                 }
             """,
             "net/minecraft/client/renderer/block/ModelBlockRenderer.java" to """
@@ -1391,6 +1393,24 @@ class Neo2612BakedModelsTest {
         assertTrue(result.errors.any { it.contains("linked contract") }, result.errors.joinToString())
     }
 
+    @Test fun `untransported IModelBakerExtension members fail closed`() {
+        val source = """
+            package example;
+            import net.minecraft.client.resources.model.ModelBaker;
+            import net.minecraft.client.resources.model.ModelResourceLocation;
+            public class UnsupportedBakerCall {
+                public Object fetch(ModelBaker baker, ModelResourceLocation location) {
+                    return baker.getTopLevelModel(location);
+                }
+            }
+        """
+        val root = project("unsupported-baker-ext", source, "UnsupportedBakerCall.java", mod = false)
+        val result = run(root)
+        assertTrue(result.errors.any {
+            it.contains("net.neoforged.neoforge.client.extensions.IModelBakerExtension#getTopLevelModel has no legacy geometry transport")
+        }, result.errors.joinToString())
+    }
+
     @Test fun `a project without Java geometry loaders still gets legacy composite runtime and bridge mixins for mixed composites`() {
         val root = project("loaderless-composite", "package example; import net.minecraft.resources.ResourceLocation; class Plain { ResourceLocation id; }", "Plain.java", blocks = false)
         put(root, "gradle.properties", "mod_id=example\n")
@@ -1575,5 +1595,217 @@ class Neo2612BakedModelsTest {
         val secondResources = Neo2612ResourcesPass(context, cutoutAtlas = Neo2612CutoutAtlas(), legacyGeometry = geometry).apply(weightedComposite)
         assertTrue(secondResources.errors.isEmpty(), secondResources.errors.joinToString())
         assertEquals(blockstateText, blockstateFile.readText())
+    }
+
+    @Test fun `pure RegisterGeometryLoaders forwarding wrapper transports onto LegacyGeometries and fails closed on non-constant callers`() {
+        val wrapperSrc = """
+            package example;
+            import net.minecraft.resources.ResourceLocation;
+            import net.neoforged.neoforge.client.event.ModelEvent;
+            import net.neoforged.neoforge.client.model.geometry.IGeometryLoader;
+            public class LoaderEventWrapper {
+                private final ModelEvent.RegisterGeometryLoaders e;
+                public LoaderEventWrapper(ModelEvent.RegisterGeometryLoaders e) { this.e = e; }
+                public void register(ResourceLocation id, IGeometryLoader<?> loader) {
+                    e.register(id, loader);
+                }
+            }
+        """
+        val clean = project("geometry-forwarding-wrapper", wrapperSrc, "LoaderEventWrapper.java")
+        val cleanRes = run(clean)
+        assertTrue(cleanRes.errors.isEmpty(), cleanRes.errors.joinToString())
+        val out = clean.resolve("src/main/java/example/LoaderEventWrapper.java").readText()
+        assertTrue(out.contains("ModelEvent.RegisterLoaders e"), out)
+        assertTrue(out.contains("com.modporter.generated.example.v2612.client.model.LegacyGeometries.register(e, id, loader)"), out)
+        assertTrue(clean.resolve("src/main/java/com/modporter/generated/example/v2612/client/model/LegacyGeometries.java").exists())
+
+        val badCaller = project("geometry-forwarding-wrapper-dynamic-caller", wrapperSrc, "LoaderEventWrapper.java")
+        put(badCaller, "src/main/java/example/Caller.java", """
+            package example;
+            import net.minecraft.resources.ResourceLocation;
+            public class Caller {
+                static void bind(LoaderEventWrapper w, ResourceLocation dynamicId) {
+                    w.register(dynamicId, null);
+                }
+            }
+        """)
+        val badRes = run(badCaller)
+        assertTrue(badRes.errors.any { it.contains("not a compile-time identifier") }, badRes.errors.joinToString())
+    }
+
+    @Test fun `BlockRenderDispatcher renderBreakingTexture transports onto LegacyBlockRenderer while non-Minecraft receiver fails closed`() {
+        val breakingSrc = """
+            package example;
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import com.mojang.blaze3d.vertex.VertexConsumer;
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.BlockAndTintGetter;
+            import net.minecraft.world.level.block.state.BlockState;
+            import net.neoforged.neoforge.client.model.data.ModelData;
+            public class Breaker {
+                public static void draw(BlockState state, BlockPos pos, BlockAndTintGetter level, PoseStack pose, VertexConsumer vc) {
+                    Minecraft.getInstance().getBlockRenderer().renderBreakingTexture(state, pos, level, pose, vc, ModelData.EMPTY);
+                }
+            }
+        """
+        val root = project("breaking-ok", breakingSrc, "Breaker.java")
+        put(root, "src/main/resources/assets/example/blockstates/stone.json", """{"variants": {"": {"model": "example:block/stone"}}}""")
+        put(root, "src/main/resources/assets/example/models/block/stone.json", """{"parent": "minecraft:block/cube_all"}""")
+        val res = run(root)
+        assertTrue(res.errors.isEmpty(), res.errors.joinToString())
+        val out = root.resolve("src/main/java/example/Breaker.java").readText()
+        assertTrue(out.contains("LegacyBlockRenderer.renderBreakingTexture(state, pos, level, pose, vc, ModelData.EMPTY)"), out)
+        val gen = root.resolve("src/main/java/com/modporter/generated/example/v2612/client/model/LegacyBlockRenderer.java").readText()
+        assertTrue(gen.contains("public static void renderBreakingTexture("), gen)
+
+        val badRoot = project("breaking-bad", """
+            package example;
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import com.mojang.blaze3d.vertex.VertexConsumer;
+            import net.minecraft.client.renderer.block.BlockRenderDispatcher;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.BlockAndTintGetter;
+            import net.minecraft.world.level.block.state.BlockState;
+            public class BadBreaker {
+                public static void draw(BlockRenderDispatcher custom, BlockState state, BlockPos pos, BlockAndTintGetter level, PoseStack pose, VertexConsumer vc) {
+                    custom.renderBreakingTexture(state, pos, level, pose, vc);
+                }
+            }
+        """, "BadBreaker.java")
+        val badRes = run(badRoot)
+        assertTrue(badRes.errors.any { "renderBreakingTexture" in it }, badRes.errors.joinToString())
+    }
+
+    @Test fun `entity renderer holding BlockRenderDispatcher from context binds renderSingleBlock and refuses escape`() {
+        val sdk = api()
+        put(sdk, "com/mojang/blaze3d/vertex/PoseStack.java", "package com.mojang.blaze3d.vertex; public class PoseStack {}")
+        put(sdk, "net/minecraft/client/renderer/entity/EntityRenderer.java", """
+            package net.minecraft.client.renderer.entity;
+            public abstract class EntityRenderer<T> {
+                public EntityRenderer(EntityRendererProvider.Context context) {}
+            }
+        """.trimIndent())
+        put(sdk, "net/minecraft/client/renderer/entity/EntityRendererProvider.java", """
+            package net.minecraft.client.renderer.entity;
+            public interface EntityRendererProvider<T> {
+                EntityRenderer<T> create(Context context);
+                class Context {
+                    public net.minecraft.client.renderer.block.BlockRenderDispatcher getBlockRenderDispatcher() { return null; }
+                }
+            }
+        """.trimIndent())
+        put(sdk, "net/neoforged/neoforge/client/event/EntityRenderersEvent.java", """
+            package net.neoforged.neoforge.client.event;
+            public class EntityRenderersEvent {
+                public static class RegisterRenderers {
+                    public void registerEntityRenderer(Object type, net.minecraft.client.renderer.entity.EntityRendererProvider<Object> factory) {}
+                }
+            }
+        """.trimIndent())
+        val okSrc = """
+            package example;
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import net.minecraft.client.renderer.MultiBufferSource;
+            import net.minecraft.client.renderer.block.BlockRenderDispatcher;
+            import net.minecraft.client.renderer.entity.EntityRenderer;
+            import net.minecraft.client.renderer.entity.EntityRendererProvider;
+            import net.minecraft.world.level.block.state.BlockState;
+            import net.neoforged.neoforge.client.event.EntityRenderersEvent;
+            import net.neoforged.neoforge.client.model.data.ModelData;
+            public class FallingBlockLikeRenderer extends EntityRenderer<Object> {
+                private final BlockRenderDispatcher blockRenderDispatcher;
+                public FallingBlockLikeRenderer(EntityRendererProvider.Context context) {
+                    super(context);
+                    blockRenderDispatcher = context.getBlockRenderDispatcher();
+                }
+                void draw(BlockState state, PoseStack pose, MultiBufferSource buffers, int light) {
+                    blockRenderDispatcher.renderSingleBlock(state, pose, buffers, light, 0, ModelData.EMPTY, null);
+                }
+                static void register(EntityRenderersEvent.RegisterRenderers event) {
+                    event.registerEntityRenderer(null, FallingBlockLikeRenderer::new);
+                }
+            }
+        """.trimIndent()
+        val okRoot = project("entity-disp-ok", okSrc, "FallingBlockLikeRenderer.java")
+        put(okRoot, "src/main/resources/assets/example/blockstates/stone.json", """{"variants": {"": {"model": "example:block/stone"}}}""")
+        put(okRoot, "src/main/resources/assets/example/models/block/stone.json", """{"parent": "minecraft:block/cube_all"}""")
+        val okRes = run(okRoot)
+        assertTrue(okRes.errors.isEmpty(), okRes.errors.joinToString())
+        val okOut = okRoot.resolve("src/main/java/example/FallingBlockLikeRenderer.java").readText()
+        assertFalse(okOut.contains("private final BlockRenderDispatcher"), okOut)
+        assertTrue(okOut.contains("LegacyBlockRenderer.renderSingleBlock("), okOut)
+
+        val badSrc = okSrc.replace(
+            "blockRenderDispatcher.renderSingleBlock(state, pose, buffers, light, 0, ModelData.EMPTY, null);",
+            "blockRenderDispatcher.hashCode(); blockRenderDispatcher.renderSingleBlock(state, pose, buffers, light, 0, ModelData.EMPTY, null);"
+        )
+        val badRoot = project("entity-disp-escape", badSrc, "FallingBlockLikeRenderer.java")
+        val badRes = run(badRoot)
+        assertTrue(badRes.errors.any { "renderSingleBlock" in it && "held renderer" in it }, badRes.errors.joinToString())
+    }
+
+    @Test fun `unreferenced entity renderer holding BlockRenderDispatcher binds var-typed getBlockModel and tesselateBlock and refuses escape`() {
+        val sdk = api()
+        put(sdk, "com/mojang/blaze3d/vertex/PoseStack.java", "package com.mojang.blaze3d.vertex; public class PoseStack {}")
+        put(sdk, "net/minecraft/client/renderer/entity/EntityRenderer.java", """
+            package net.minecraft.client.renderer.entity;
+            public abstract class EntityRenderer<T> {
+                public EntityRenderer(EntityRendererProvider.Context context) {}
+            }
+        """.trimIndent())
+        put(sdk, "net/minecraft/client/renderer/entity/EntityRendererProvider.java", """
+            package net.minecraft.client.renderer.entity;
+            public interface EntityRendererProvider<T> {
+                EntityRenderer<T> create(Context context);
+                class Context {
+                    public net.minecraft.client.renderer.block.BlockRenderDispatcher getBlockRenderDispatcher() { return null; }
+                }
+            }
+        """.trimIndent())
+        val okSrc = """
+            package example;
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import net.minecraft.client.renderer.MultiBufferSource;
+            import net.minecraft.client.renderer.block.BlockRenderDispatcher;
+            import net.minecraft.client.renderer.entity.EntityRenderer;
+            import net.minecraft.client.renderer.entity.EntityRendererProvider;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.util.RandomSource;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.level.block.state.BlockState;
+            import net.neoforged.neoforge.client.model.data.ModelData;
+            public class UnusedModelEntityRenderer extends EntityRenderer<Object> {
+                private final BlockRenderDispatcher dispatcher;
+                public UnusedModelEntityRenderer(EntityRendererProvider.Context context) {
+                    super(context);
+                    this.dispatcher = context.getBlockRenderDispatcher();
+                }
+                void draw(Level level, BlockState state, BlockPos pos, PoseStack pose, MultiBufferSource buffers) {
+                    var model = this.dispatcher.getBlockModel(state);
+                    for (var renderType : model.getRenderTypes(state, RandomSource.create(42L), ModelData.EMPTY))
+                        this.dispatcher.getModelRenderer().tesselateBlock(level, model, state, pos, pose, buffers.getBuffer(renderType), false, RandomSource.create(42L), 42L, 0, ModelData.EMPTY, renderType);
+                }
+            }
+        """.trimIndent()
+        val okRoot = project("entity-disp-var-ok", okSrc, "UnusedModelEntityRenderer.java")
+        put(okRoot, "src/main/resources/assets/example/blockstates/stone.json", """{"variants": {"": {"model": "example:block/stone"}}}""")
+        put(okRoot, "src/main/resources/assets/example/models/block/stone.json", """{"parent": "minecraft:block/cube_all"}""")
+        val okRes = run(okRoot)
+        assertTrue(okRes.errors.isEmpty(), okRes.errors.joinToString())
+        val okOut = okRoot.resolve("src/main/java/example/UnusedModelEntityRenderer.java").readText()
+        assertFalse(okOut.contains("private final BlockRenderDispatcher"), okOut)
+        assertFalse(okOut.contains("getBlockRenderDispatcher"), okOut)
+        assertTrue(okOut.contains("LegacyBakedModels.block(state)"), okOut)
+        assertTrue(okOut.contains("LegacyBlockRenderer.tesselateBlock("), okOut)
+        assertTrue(okOut.contains("LegacyBlockRenderer.target(buffers, renderType)"), okOut)
+
+        val badSrc = okSrc.replace(
+            "var model = this.dispatcher.getBlockModel(state);",
+            "this.dispatcher.hashCode();\n        var model = this.dispatcher.getBlockModel(state);"
+        )
+        val badRoot = project("entity-disp-var-escape", badSrc, "UnusedModelEntityRenderer.java")
+        val badRes = run(badRoot)
+        assertTrue(badRes.errors.any { "getBlockModel" in it && "held renderer" in it }, badRes.errors.joinToString())
     }
 }

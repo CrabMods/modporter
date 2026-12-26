@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Optional;
+import java.util.stream.Stream;
+import net.minecraft.core.Holder;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.HolderSet;
+import net.minecraft.core.Registry;
+import net.minecraft.core.component.DataComponentMap;
+import net.minecraft.core.component.PatchedDataComponentMap;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.tags.TagKey;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.level.material.Fluid;
+import net.neoforged.neoforge.common.crafting.SizedIngredient;
+import net.neoforged.neoforge.fluids.FluidStack;
+import net.neoforged.neoforge.fluids.FluidType;
+import net.neoforged.neoforge.fluids.crafting.CompoundFluidIngredient;
+import net.neoforged.neoforge.fluids.crafting.FluidIngredient;
+import net.neoforged.neoforge.fluids.crafting.SizedFluidIngredient;
+
+/**
+ * Compatibility helpers for NeoForge 1.21.1 FluidIngredient / SizedFluidIngredient /
+ * CompoundFluidIngredient contracts whose direct signatures changed in 26.1.2.
+ */
+public final class LegacyFluidIngredientAdapters {
+    private LegacyFluidIngredientAdapters() {}
+
+    private static HolderLookup.RegistryLookup<Fluid> tagAddingFluids() {
+        Registry<Fluid> registry = BuiltInRegistries.FLUID;
+        return new HolderLookup.RegistryLookup.Delegate<>() {
+            @Override
+            public HolderLookup.RegistryLookup<Fluid> parent() {
+                return registry;
+            }
+
+            @Override
+            public Optional<HolderSet.Named<Fluid>> get(TagKey<Fluid> id) {
+                return Optional.of(this.getOrThrow(id));
+            }
+
+            @Override
+            public HolderSet.Named<Fluid> getOrThrow(TagKey<Fluid> id) {
+                return registry.get(id).orElseGet(() -> HolderSet.emptyNamed(registry, id));
+            }
+        };
+    }
+
+    public static FluidIngredient empty() {
+        return FluidIngredient.of(HolderSet.empty());
+    }
+
+    public static FluidIngredient single(FluidStack stack) {
+        return FluidIngredient.of(stack);
+    }
+
+    public static FluidIngredient single(Fluid fluid) {
+        return FluidIngredient.of(fluid);
+    }
+
+    public static FluidIngredient single(Holder<Fluid> holder) {
+        return FluidIngredient.of(HolderSet.direct(holder));
+    }
+
+    public static FluidIngredient tag(TagKey<Fluid> tag) {
+        return FluidIngredient.of(tagAddingFluids().getOrThrow(tag));
+    }
+
+    public static boolean isEmpty(FluidIngredient ingredient) {
+        return ingredient.fluids().isEmpty();
+    }
+
+    public static boolean hasNoFluids(FluidIngredient ingredient) {
+        return ingredient.fluids().isEmpty();
+    }
+
+    public static FluidStack[] getStacks(FluidIngredient ingredient) {
+        return ingredient.fluids().stream()
+            .map(holder -> new FluidStack(holder, FluidType.BUCKET_VOLUME))
+            .toArray(FluidStack[]::new);
+    }
+
+    public static FluidIngredient compoundOf(Stream<FluidIngredient> stream) {
+        return CompoundFluidIngredient.of(stream.toList());
+    }
+
+    public static SizedFluidIngredient sizedOf(FluidStack stack) {
+        return new SizedFluidIngredient(FluidIngredient.of(stack), stack.getAmount());
+    }
+
+    public static SizedFluidIngredient sizedOfTag(TagKey<Fluid> tag, int amount) {
+        return new SizedFluidIngredient(tag(tag), amount);
+    }
+
+    public static FluidStack[] getFluids(SizedFluidIngredient ingredient) {
+        int amount = ingredient.amount();
+        return ingredient.ingredient().fluids().stream()
+            .map(holder -> new FluidStack(holder, amount))
+            .toArray(FluidStack[]::new);
+    }
+
+    private static HolderLookup.RegistryLookup<Item> tagAddingItems() {
+        Registry<Item> registry = BuiltInRegistries.ITEM;
+        return new HolderLookup.RegistryLookup.Delegate<>() {
+            @Override
+            public HolderLookup.RegistryLookup<Item> parent() {
+                return registry;
+            }
+
+            @Override
+            public Optional<HolderSet.Named<Item>> get(TagKey<Item> id) {
+                return Optional.of(this.getOrThrow(id));
+            }
+
+            @Override
+            public HolderSet.Named<Item> getOrThrow(TagKey<Item> id) {
+                return registry.get(id).orElseGet(() -> HolderSet.emptyNamed(registry, id));
+            }
+        };
+    }
+
+    public static SizedIngredient sizedItemOfTag(TagKey<Item> tag, int count) {
+        return new SizedIngredient(Ingredient.of(tagAddingItems().getOrThrow(tag)), count);
+    }
+
+    public static ItemStack[] getSizedItems(SizedIngredient ingredient) {
+        int count = ingredient.count();
+        return ingredient.ingredient().items()
+            .map(holder -> new ItemStack(holder, count))
+            .toArray(ItemStack[]::new);
+    }
+
+    public static PatchedDataComponentMap getPatchedComponents(FluidStack stack) {
+        DataComponentMap map = stack.getComponents();
+        if (map instanceof PatchedDataComponentMap patched) {
+            return patched;
+        }
+        return PatchedDataComponentMap.fromPatch(stack.getPrototype(), stack.getComponentsPatch());
+    }
+}

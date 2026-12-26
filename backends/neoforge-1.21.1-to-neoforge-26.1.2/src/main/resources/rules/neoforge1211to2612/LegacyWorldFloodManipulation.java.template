@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 private record SearchState(BoundingBox area, BlockPos root, boolean infinite, boolean counterpartActed,
                            List<BlockPosEntry> frontier, Set<BlockPos> visited, int revalidateIn) {}
 

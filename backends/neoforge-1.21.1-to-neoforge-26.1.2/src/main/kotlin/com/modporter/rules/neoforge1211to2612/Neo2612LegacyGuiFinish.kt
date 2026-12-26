@@ -142,6 +142,9 @@ internal class Neo2612LegacyGuiFinish(
 
     private fun isDepthRestoreDraw(owner: ClassOrInterfaceDeclaration, methodName: String): Boolean {
         val method = owner.getMethodsByName(methodName).singleOrNull() ?: return false
+        if (method.parameters.none { it.typeAsString.substringAfterLast('.') in setOf("GuiGraphics", "GuiGraphicsExtractor") }) {
+            return false
+        }
         return method.findAll(MethodCallExpr::class.java).any {
             it.nameAsString == "enableDepthTest" && it.scope.orElse(null)?.toString() == "RenderSystem" &&
                 it.arguments.isEmpty() && it.parentNode.orElse(null) is ExpressionStmt
@@ -334,13 +337,14 @@ internal class Neo2612LegacyGuiFinish(
     }
 
     private fun depthRestore(unit: CompilationUnit, owner: ClassOrInterfaceDeclaration, method: String): () -> Unit {
-        val depth = owner.getMethodsByName(method).single().findAll(MethodCallExpr::class.java).single {
-            it.nameAsString == "enableDepthTest" && it.scope.orElse(null)?.toString() == "RenderSystem" && it.arguments.isEmpty()
-        }
-        val statement = depth.parentNode.orElseThrow() as ExpressionStmt
+        val statements = owner.getMethodsByName(method).single().findAll(MethodCallExpr::class.java).filter {
+            it.nameAsString == "enableDepthTest" && it.scope.orElse(null)?.toString() == "RenderSystem" &&
+                it.arguments.isEmpty() && it.parentNode.orElse(null) is ExpressionStmt
+        }.map { it.parentNode.orElseThrow() as ExpressionStmt }
+        require(statements.isNotEmpty())
         return {
             // GUI extraction applies depth state on each draw's native pipeline.
-            statement.remove()
+            statements.forEach { it.remove() }
             if (unit.findAll(NameExpr::class.java).none { it.nameAsString == "RenderSystem" })
                 unit.imports.removeIf { it.nameAsString == "com.mojang.blaze3d.systems.RenderSystem" }
         }

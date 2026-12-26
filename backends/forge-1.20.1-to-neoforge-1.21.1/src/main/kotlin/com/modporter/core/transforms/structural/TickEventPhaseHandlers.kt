@@ -6,7 +6,9 @@ import com.github.javaparser.ast.body.BodyDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.BinaryExpr
+import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.IfStmt
@@ -56,38 +58,116 @@ internal fun StructuralRefactorPass.migrateUnsplitTickEventHandlers(source: Stri
         val parameter = method.parameters.singleOrNull() ?: continue
         if (!method.type.isVoidType) continue
         val event = nativeTickEventFamilies.singleOrNull {
-            typing.isTypeName(parameter.typeAsString, it.canonical)
+            typing.isTypeName(parameter.typeAsString, it.canonical) ||
+                typing.isTypeName(parameter.typeAsString, "${it.canonical}.Post")
         } ?: continue
         val body = method.body.orElse(null) ?: continue
-        val guard = body.statements.firstOrNull() as? IfStmt ?: continue
-        if (guard.elseStmt.isPresent) continue
-        val returned = when (val then = guard.thenStmt) {
-            is ReturnStmt -> then
-            is BlockStmt -> then.statements.singleOrNull() as? ReturnStmt
-            else -> null
-        } ?: continue
-        if (returned.expression.isPresent) continue
-        val comparison = guard.condition as? BinaryExpr ?: continue
-        val sides = listOf(comparison.left, comparison.right)
-        val field = sides.filterIsInstance<FieldAccessExpr>().singleOrNull {
-            it.nameAsString == "phase" && it.scope.toString() == parameter.nameAsString
-        } ?: continue
-        val phase = sides.single { it !== field }.toString()
-        val provenPhase = legacyPhaseToken(phase, source, this) ?: continue
-        val phaseUses = body.findAll(FieldAccessExpr::class.java).filter {
-            it.nameAsString == "phase" && it.scope.toString() == parameter.nameAsString
-        }
-        if (phaseUses.size != 1) continue
-        val selected = when (comparison.operator) {
-            BinaryExpr.Operator.EQUALS -> if (provenPhase == "START") "Post" else "Pre"
-            BinaryExpr.Operator.NOT_EQUALS -> if (provenPhase == "START") "Pre" else "Post"
-            else -> continue
-        }
+        val selected = rewriteTickPhaseBody(body, parameter.nameAsString, source, this) ?: continue
         parameter.setType("${event.canonical}.$selected")
-        guard.remove()
+        changed = true
+    }
+    for (lambda in unit.findAll(LambdaExpr::class.java).toList()) {
+        val parameter = lambda.parameters.singleOrNull() ?: continue
+        if (parameter.type.isUnknownType) continue
+        val event = nativeTickEventFamilies.singleOrNull {
+            typing.isTypeName(parameter.typeAsString, it.canonical) ||
+                typing.isTypeName(parameter.typeAsString, "${it.canonical}.Post")
+        } ?: continue
+        val body = lambda.body as? BlockStmt ?: continue
+        val selected = rewriteTickPhaseBody(body, parameter.nameAsString, source, this) ?: continue
+        parameter.setType("${event.canonical}.$selected")
         changed = true
     }
     return if (changed) LexicalPreservingPrinter.print(unit) else source
+}
+
+private fun rewriteTickPhaseBody(
+    body: BlockStmt,
+    paramName: String,
+    source: String,
+    pass: StructuralRefactorPass
+): String? {
+    val phaseUses = body.findAll(FieldAccessExpr::class.java).filter {
+        it.nameAsString == "phase" && it.scope.toString() == paramName
+    }
+    if (phaseUses.size != 1) return null
+    val phaseUse = phaseUses.single()
+    val guard = body.statements.firstOrNull() as? IfStmt ?: return null
+    if (guard.elseStmt.isPresent) return null
+
+    // Case 1 & 2: early-return guard `if (e.phase != P) return;` or `if (e.phase != P || rest) return;`
+    val returned = when (val then = guard.thenStmt) {
+        is ReturnStmt -> then
+        is BlockStmt -> then.statements.singleOrNull() as? ReturnStmt
+        else -> null
+    }
+    if (returned != null && returned.expression.isEmpty) {
+        extractPhaseGuardCondition(guard.condition, phaseUse, BinaryExpr.Operator.EQUALS, BinaryExpr.Operator.NOT_EQUALS, BinaryExpr.Operator.OR, source, pass)
+            ?.let { (selected, remaining) ->
+                if (remaining == null) guard.remove() else guard.setCondition(remaining.clone())
+                return selected
+            }
+        return null
+    }
+
+    // Case 3 & 4: sole wrapping `if (e.phase == P) { ... }` or `if (e.phase == P && rest) { ... }`
+    if (body.statements.size == 1) {
+        val (selected, remaining) = extractPhaseGuardCondition(
+            guard.condition,
+            phaseUse,
+            BinaryExpr.Operator.NOT_EQUALS,
+            BinaryExpr.Operator.EQUALS,
+            BinaryExpr.Operator.AND,
+            source,
+            pass
+        ) ?: return null
+        if (remaining != null) {
+            guard.setCondition(remaining.clone())
+            return selected
+        }
+        val unwrapped = when (val then = guard.thenStmt) {
+            is BlockStmt -> then.statements.map { it.clone() }
+            else -> listOf(then.clone())
+        }
+        body.statements.clear()
+        unwrapped.forEach { body.addStatement(it) }
+        return selected
+    }
+    return null
+}
+
+private fun extractPhaseGuardCondition(
+    condition: Expression,
+    phaseUse: FieldAccessExpr,
+    startMeansPostOp: BinaryExpr.Operator,
+    startMeansPreOp: BinaryExpr.Operator,
+    compoundOp: BinaryExpr.Operator,
+    source: String,
+    pass: StructuralRefactorPass
+): Pair<String, Expression?>? {
+    val expr = condition as? BinaryExpr ?: return null
+    val sides = listOf(expr.left, expr.right)
+    if (sides.any { it === phaseUse }) {
+        val token = sides.single { it !== phaseUse }.toString()
+        val provenPhase = legacyPhaseToken(token, source, pass, hasProvenTickEventParam = true) ?: return null
+        val selected = when (expr.operator) {
+            startMeansPostOp -> if (provenPhase == "START") "Post" else "Pre"
+            startMeansPreOp -> if (provenPhase == "START") "Pre" else "Post"
+            else -> return null
+        }
+        return selected to null
+    }
+    if (expr.operator == compoundOp) {
+        extractPhaseGuardCondition(expr.left, phaseUse, startMeansPostOp, startMeansPreOp, compoundOp, source, pass)
+            ?.let { (selected, rem) ->
+                return selected to (if (rem == null) expr.right else BinaryExpr(rem.clone(), expr.right.clone(), compoundOp))
+            }
+        extractPhaseGuardCondition(expr.right, phaseUse, startMeansPostOp, startMeansPreOp, compoundOp, source, pass)
+            ?.let { (selected, rem) ->
+                return selected to (if (rem == null) expr.left else BinaryExpr(expr.left.clone(), rem.clone(), compoundOp))
+            }
+    }
+    return null
 }
 
 private fun splitMixedTickEventHandler(
@@ -157,10 +237,18 @@ private fun splitMixedTickEventHandler(
 private fun legacyPhaseToken(
     token: String,
     source: String,
-    pass: StructuralRefactorPass
+    pass: StructuralRefactorPass,
+    hasProvenTickEventParam: Boolean = false
 ): String? {
+    when (token) {
+        "net.minecraftforge.event.TickEvent.Phase.START",
+        "net.neoforged.neoforge.event.TickEvent.Phase.START" -> return "START"
+        "net.minecraftforge.event.TickEvent.Phase.END",
+        "net.neoforged.neoforge.event.TickEvent.Phase.END" -> return "END"
+    }
     val executableSource = with(pass) { maskJavaCommentsAndLiterals(source) }
     if (token == "TickEvent.Phase.START" || token == "TickEvent.Phase.END") {
+        if (hasProvenTickEventParam) return token.substringAfterLast('.')
         val importsLegacyTickEvent = Regex(
             """(?m)^\s*import\s+net\.(?:minecraftforge|neoforged\.neoforge)\.event\.(?:tick\.)?TickEvent\s*;"""
         ).containsMatchIn(executableSource)

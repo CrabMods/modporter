@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Objects;
+import net.minecraft.core.component.DataComponentMap;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.ItemStack;
+
+/**
+ * 1.21.1 ItemStack#applyComponents(DataComponentMap) semantics on 26.1.2:
+ * Minecraft 26.1.2 Item.Properties#finalizeInitializer unconditionally attaches DataComponents.ITEM_MODEL
+ * and the default DataComponents.ITEM_NAME to every item's prototype DataComponentMap. Neither was part
+ * of 1.21.1 default item components, so copying another item's component map onto a target stack in
+ * 26.1.2 would overwrite the target stack's item model and default name. Filtering out ITEM_MODEL (and
+ * unpatched default ITEM_NAME when copying directly from another ItemStack) preserves 1.21.1 behavior.
+ */
+public final class LegacyItemComponents {
+    private LegacyItemComponents() {
+    }
+
+    public static void applyComponents(ItemStack target, DataComponentMap components) {
+        Objects.requireNonNull(components);
+        target.applyComponents(components.filter(type -> type != DataComponents.ITEM_MODEL));
+    }
+
+    public static void applyComponentsFromStack(ItemStack target, ItemStack source) {
+        DataComponentMap components = source.getComponents();
+        boolean skipDefaultName = !source.isEmpty()
+            && source.getComponentsPatch().getPatch(DataComponents.ITEM_NAME) == null
+            && Objects.equals(components.get(DataComponents.ITEM_NAME),
+                Component.translatable(source.getItem().getDescriptionId()));
+        target.applyComponents(components.filter(type ->
+            type != DataComponents.ITEM_MODEL && (!skipDefaultName || type != DataComponents.ITEM_NAME)));
+    }
+}

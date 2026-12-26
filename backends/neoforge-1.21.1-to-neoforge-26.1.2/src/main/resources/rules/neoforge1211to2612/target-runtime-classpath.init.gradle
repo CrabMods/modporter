@@ -7,6 +7,23 @@ import groovy.json.JsonOutput
 // artifact tasks it depends on, such as the ModDevGradle game artifacts); the module's own sources are never compiled.
 // Resolution is strict: any failure fails.
 def targetProject = new File(System.getProperty('modporter.targetRuntimeProject')).canonicalFile
+// Under --configure-on-demand, an intermediate aggregator subproject whose build script wires
+// `subprojects` tasks via `tasks.named(...)` requires its descendants to be evaluated (parents
+// before children) before Gradle realizes the aggregator task through the target dependency graph.
+allprojects { p ->
+    if (p != p.rootProject && !p.subprojects.isEmpty() && p.buildFile.isFile()) {
+        def text = p.buildFile.text
+        if (text.contains('subprojects') && text.contains('tasks.named(')) {
+            p.afterEvaluate {
+                p.subprojects.sort { it.path.count(':') }.each { child ->
+                    if (!child.state.executed) {
+                        p.evaluationDependsOn(child.path)
+                    }
+                }
+            }
+        }
+    }
+}
 allprojects { project ->
     if (project.projectDir.canonicalFile != targetProject) return
     plugins.withId('java') {

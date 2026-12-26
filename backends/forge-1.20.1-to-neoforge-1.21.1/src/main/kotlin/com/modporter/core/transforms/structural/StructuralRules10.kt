@@ -1,6 +1,7 @@
 package com.modporter.core.transforms.structural
 
 import com.modporter.core.pipeline.*
+import com.modporter.mapping.TargetMembers
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
@@ -649,7 +650,7 @@ internal fun StructuralRefactorPass.migrateMmlibRecipeIdTracking(projectDir: Pat
     val javaFiles = Files.walk(projectDir)
         .filter { it.extension == "java" }
         .filter { !projectDir.relativize(it).toString().replace('\\', '/').let { rel ->
-            rel.startsWith("build/") || rel.contains("/build/")
+            com.modporter.core.transforms.util.JavaSourceText.isInBuildOutputDirectory(rel)
         }}
         .toList()
 
@@ -682,7 +683,7 @@ internal fun StructuralRefactorPass.migrateDeferredHolderPresenceChecks(projectD
     val javaFiles = Files.walk(projectDir)
         .filter { it.extension == "java" }
         .filter { !projectDir.relativize(it).toString().replace('\\', '/').let { rel ->
-            rel.startsWith("build/") || rel.contains("/build/")
+            com.modporter.core.transforms.util.JavaSourceText.isInBuildOutputDirectory(rel)
         }}
         .toList()
     val declarationPattern = Regex("""DeferredHolder\s*<[^;\r\n]+>\s+([A-Za-z_$][\w$]*)""")
@@ -776,7 +777,7 @@ private class SourceBackedNamedMatchGroupCollection(
         sourceBacked(maskedNamedGroups[name])
 }
 
-private class SourceBackedMatchResult(
+internal class SourceBackedMatchResult(
     private val source: String,
     private val maskedMatch: MatchResult
 ) : MatchResult {
@@ -848,7 +849,7 @@ internal fun StructuralRefactorPass.migrateMenuScreensRegistration(projectDir: P
     val javaFiles = Files.walk(projectDir)
         .filter { it.extension == "java" }
         .filter { !projectDir.relativize(it).toString().replace('\\', '/').let { rel ->
-            rel.startsWith("build/") || rel.contains("/build/")
+            com.modporter.core.transforms.util.JavaSourceText.isInBuildOutputDirectory(rel)
         }}
         .toList()
 
@@ -1051,7 +1052,7 @@ internal fun StructuralRefactorPass.migrateUseItemOnInteractionResultReturns(pro
     val javaFiles = Files.walk(projectDir)
         .filter { it.extension == "java" }
         .filter { !projectDir.relativize(it).toString().replace('\\', '/').let { rel ->
-            rel.startsWith("build/") || rel.contains("/build/")
+            com.modporter.core.transforms.util.JavaSourceText.isInBuildOutputDirectory(rel)
         }}
         .toList()
     val interactionResultHelpers = javaFiles
@@ -1192,7 +1193,7 @@ internal fun StructuralRefactorPass.extractClientOnlyEventMethods(projectDir: Pa
             val content = file.readText()
             val executableContent = maskJavaCommentsAndLiterals(content)
             if (!Regex("""@\s*Mod\s*\(""").containsMatchIn(executableContent)) return@forEach
-            if (!Regex("""@\s*SubscribeEvent\b""").containsMatchIn(executableContent)) return@forEach
+            if (!Regex("""@\s*(?:net\.neoforged\.bus\.api\.)?SubscribeEvent\b""").containsMatchIn(executableContent)) return@forEach
             val code = executableContent
             val imports = javaNonStaticImports(code)
             // Parse only files that could already declare an exact registration owner.
@@ -1215,7 +1216,7 @@ internal fun StructuralRefactorPass.extractClientOnlyEventMethods(projectDir: Pa
 
             var i = 0
             while (i < lines.size) {
-                if (executableLines.getOrNull(i)?.trimStart()?.startsWith("@SubscribeEvent") == true) {
+                if (Regex("""^@(?:net\.neoforged\.bus\.api\.)?SubscribeEvent\b""").containsMatchIn(executableLines.getOrNull(i)?.trimStart().orEmpty())) {
                     val annotLine = i
                     // Use the AST annotation's exact line, not a class/name prefix or nearest comment.
                     if (annotLine + 1 in existingStaticRegistrations) {
@@ -1229,6 +1230,13 @@ internal fun StructuralRefactorPass.extractClientOnlyEventMethods(projectDir: Pa
                     if (methodLine >= executableLines.size) { i++; continue }
 
                     val methodDecl = executableLines[methodLine]
+                    val methodName = javaMethodNameFromHeader(methodDecl.substringBefore('{'))
+                    if (methodName != null &&
+                        Regex("""\baddListener\s*\(\s*this::${Regex.escape(methodName)}\s*\)""").containsMatchIn(executableContent)
+                    ) {
+                        i++
+                        continue
+                    }
 
                     // Determine if this is a mod-bus event
                     val eventType = Regex("""\(\s*(?:final\s+)?([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\b""")
@@ -1369,7 +1377,9 @@ internal fun StructuralRefactorPass.extractClientOnlyEventMethods(projectDir: Pa
             ))
 
             if (!dryRun) {
-                file.writeText(lines.joinToString(separator))
+                var finalText = lines.joinToString(separator)
+                finalText = addImportIfMissing(finalText, "net.neoforged.fml.common.EventBusSubscriber")
+                file.writeText(finalText)
             }
         }
 
@@ -1393,13 +1403,125 @@ private fun existingNativeStaticSubscriberLines(unit: CompilationUnit): Set<Int>
     }.toSet()
 }
 
+// A mod constructor can explicitly register a handler and register the whole
+// instance on the game bus. Only the latter scans @SubscribeEvent annotations.
+internal fun StructuralRefactorPass.removeExplicitModListenerAnnotations(source: String): String {
+    if (!source.contains("SubscribeEvent") || !source.contains("EVENT_BUS") || !source.contains("addListener")) return source
+    val parsed = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE)).parse(source)
+    if (!parsed.isSuccessful) return source
+    val unit = parsed.result.orElse(null) ?: return source
+    val exact = ExactJavaSemantics(unit)
+    val imports = javaNonStaticImports(maskJavaCommentsAndLiterals(source))
+    val remove = mutableListOf<AnnotationExpr>()
+    for (owner in unit.types.filterIsInstance<ClassOrInterfaceDeclaration>()) {
+        if (owner.annotations.none { exact.exactTypeReference(it.nameAsString, "Mod", "net.neoforged.fml.common.Mod") }) continue
+        val constructor = owner.constructors.singleOrNull() ?: continue
+        val bus = constructor.parameters.singleOrNull {
+            exact.exactTypeReference(it.typeAsString, "IEventBus", "net.neoforged.bus.api.IEventBus")
+        }?.nameAsString ?: continue
+        val calls = constructor.body.statements.mapNotNull { statement ->
+            if (!statement.isExpressionStmt) null else statement.asExpressionStmt().expression as? MethodCallExpr
+        }
+        if (calls.none { call ->
+                val field = call.scope.orElse(null) as? FieldAccessExpr
+                call.nameAsString == "register" && call.arguments.singleOrNull()?.toString() == "this" &&
+                    field?.nameAsString == "EVENT_BUS" &&
+                    exact.exactStaticScope(field.scope, "NeoForge", "net.neoforged.neoforge.common.NeoForge")
+            }) continue
+        for (call in calls) {
+            if (call.nameAsString != "addListener" || call.scope.orElse(null)?.toString() != bus) continue
+            val reference = call.arguments.singleOrNull() as? MethodReferenceExpr ?: continue
+            if (reference.scope.toString() != "this") continue
+            val method = owner.getMethodsByName(reference.identifier).singleOrNull() ?: continue
+            if (method.isStatic || !method.type.isVoidType) continue
+            val event = method.parameters.singleOrNull()?.typeAsString ?: continue
+            val resolved = resolveJavaTypeReferenceFromImportsOrFqn(event, imports) ?: continue
+            if (!exact.exactTypeReference(event, resolved.substringAfterLast('.'), resolved) ||
+                !isKnownModBusEventParameterType(event, imports)) continue
+            val annotation = method.annotations.singleOrNull {
+                it.isMarkerAnnotationExpr && exact.exactTypeReference(it.nameAsString, "SubscribeEvent", NEO_SUBSCRIBE_EVENT)
+            } ?: continue
+            remove += annotation
+        }
+    }
+    if (remove.isEmpty()) return source
+    val starts = buildList { add(0); source.forEachIndexed { i, c -> if (c == '\n') add(i + 1) } }
+    val edits = remove.distinctBy { it.range }.map { annotation ->
+        val range = annotation.range.orElse(null) ?: return source
+        val start = starts[range.begin.line - 1] + range.begin.column - 1
+        val end = starts[range.end.line - 1] + range.end.column
+        if (source.substring(start, end) != annotation.toString()) return source
+        start until end
+    }
+    return edits.sortedByDescending { it.first }.fold(source) { text, range -> text.removeRange(range) }
+}
+
+// Forge used to dispatch through the base subscription. NeoForge 21.1 rejects
+// abstract event classes at registration. Preserve the handler as one callable
+// method, including its instanceof tests, and forward each concrete event once.
+private val concreteEventFamilies = mapOf(
+    "net.neoforged.neoforge.event.entity.player.PlayerInteractEvent" to listOf(
+        "EntityInteractSpecific", "EntityInteract", "RightClickBlock", "RightClickItem",
+        "RightClickEmpty", "LeftClickBlock", "LeftClickEmpty"
+    ),
+    "net.neoforged.neoforge.client.event.RenderGuiLayerEvent" to listOf("Pre", "Post")
+)
+
+internal fun StructuralRefactorPass.migrateAbstractEventSubscriptions(source: String): String {
+    if ("SubscribeEvent" !in source || concreteEventFamilies.keys.none { it.substringAfterLast('.') in source }) return source
+    val parsed = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE)).parse(source)
+    if (!parsed.isSuccessful) return source
+    val unit = parsed.result.orElse(null) ?: return source
+    val exact = ExactJavaSemantics(unit)
+    val pkg = unit.packageDeclaration.map { it.nameAsString }.orElse("")
+    val starts = buildList { add(0); source.forEachIndexed { i, c -> if (c == '\n') add(i + 1) } }
+    fun offset(p: com.github.javaparser.Position) = starts[p.line - 1] + p.column - 1
+    val edits = mutableListOf<Pair<IntRange, String>>()
+    for (method in unit.findAll(MethodDeclaration::class.java)) {
+        val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: continue
+        if (owner.isInterface || !method.isPublic || !method.type.isVoidType || method.body.isEmpty ||
+            method.thrownExceptions.isNotEmpty() || method.typeParameters.isNotEmpty()) continue
+        val annotation = method.annotations.singleOrNull() ?: continue
+        if (!annotation.isMarkerAnnotationExpr ||
+            !exact.exactTypeReference(annotation.nameAsString, "SubscribeEvent", NEO_SUBSCRIBE_EVENT)) continue
+        val param = method.parameters.singleOrNull() ?: continue
+        if (param.isVarArgs || param.annotations.isNotEmpty()) continue
+        val name = param.typeAsString
+        val base = if ('.' in name) name else {
+            if (exact.hasDeclaredType(name) || "$pkg.$name" in projectValueFacts.types ||
+                unit.findAll(com.github.javaparser.ast.type.TypeParameter::class.java).any { it.nameAsString == name }) continue
+            val imports = unit.imports.filter { !it.isAsterisk && it.name.identifier == name }
+            if (imports.isNotEmpty()) imports.singleOrNull()?.nameAsString ?: continue
+            else unit.imports.filter { it.isAsterisk && !it.isStatic }.map { it.nameAsString + "." + name }
+                .filter { TargetMembers.hasClass(it) || it in projectValueFacts.types }.distinct().singleOrNull() ?: continue
+        }
+        val events = concreteEventFamilies[base] ?: continue
+        if (base in projectValueFacts.types || events.any { base !in TargetMembers.supertypesOf("$base\$$it") }) continue
+        val names = events.associateWith { "modporter\$${method.nameAsString}\$$it" }
+        if (names.values.any { owner.getMethodsByName(it).isNotEmpty() }) continue
+        val range = annotation.range.orElse(null) ?: continue
+        val span = offset(range.begin)..offset(range.end)
+        if (source.substring(span) != annotation.toString()) continue
+        val end = offset(method.end.orElse(null) ?: continue) + 1
+        val indent = source.substring(starts[range.begin.line - 1], span.first).takeWhile { it == ' ' || it == '\t' }
+        val newline = if ("\r\n" in source) "\r\n" else "\n"
+        val modifiers = if (method.isStatic) "public static" else "public"
+        val wrappers = names.entries.joinToString("") { (event, handler) ->
+            "$newline$indent$annotation$newline$indent$modifiers void $handler($base.$event event) {" +
+                "$newline$indent    ${method.nameAsString}(($base) event);$newline$indent}"
+        }
+        edits += span to ""
+        edits += (end until end) to wrappers
+    }
+    return edits.sortedByDescending { it.first.first }.fold(source) { text, (range, value) -> text.replaceRange(range, value) }
+}
+
 internal fun StructuralRefactorPass.migrateCommonBusModEventListeners(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
     if (!srcDir.exists()) return changes
 
     val modBusListenerRefs = collectModBusListenerRefs(srcDir)
-    if (modBusListenerRefs.isEmpty()) return changes
     val refPattern = modBusListenerRefs.joinToString("|") { Regex.escape(it) }
     val badListenerPattern = Regex(
         """(?m)^[ \t]*NeoForge\.EVENT_BUS\.addListener\(\s*($refPattern)\s*\);\s*\r?\n?"""
@@ -1409,9 +1531,23 @@ internal fun StructuralRefactorPass.migrateCommonBusModEventListeners(projectDir
         .filter { it.extension == "java" }
         .toList()
         .forEach { file ->
-            val original = file.readText()
-            if (!original.contains("@Mod(") && !original.contains("@Mod\n")) return@forEach
-            if (!original.contains("NeoForge.EVENT_BUS.addListener")) return@forEach
+            val before = file.readText()
+            val input = migrateAbstractEventSubscriptions(before)
+            if (before != input) {
+                changes += Change(file, 1, "Forward concrete NeoForge events to the original base handler",
+                    "abstract event registration", "concrete event registrations",
+                    Confidence.HIGH, "struct-concrete-event-subscriptions")
+                if (!dryRun) file.writeText(input)
+            }
+            if (!input.contains("@Mod(") && !input.contains("@Mod\n")) return@forEach
+            val original = removeExplicitModListenerAnnotations(input)
+            if (input != original) {
+                changes += Change(file, 1, "Keep explicit mod-bus handlers out of game-bus annotation scanning",
+                    "@SubscribeEvent and explicit registration", "explicit mod-bus registration",
+                    Confidence.HIGH, "struct-explicit-mod-listener")
+                if (!dryRun) file.writeText(original)
+            }
+            if (modBusListenerRefs.isEmpty() || !original.contains("NeoForge.EVENT_BUS.addListener")) return@forEach
 
             val matches = badListenerPattern.findAll(original).toList()
             if (matches.isEmpty()) return@forEach

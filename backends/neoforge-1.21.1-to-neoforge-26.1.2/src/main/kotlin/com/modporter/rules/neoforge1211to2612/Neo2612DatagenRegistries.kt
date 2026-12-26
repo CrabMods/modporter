@@ -23,8 +23,9 @@ import kotlin.io.path.*
  * 00249fcec8455ff24a4972336a32b3ec08667590b28b32acdc19f4406806a050.
  */
 internal class Neo2612DatagenRegistries(private val project: Path, units: List<CompilationUnit>) {
+    private val hasDatagen = hasDatagenEntryPoint(units)
     private val staticRegistries = Neo2612StaticDatapackRegistriesDatagen(project, units)
-    private val bootstraps = (listOfNotNull(
+    private val bootstraps = if (!hasDatagen) emptyList() else (listOfNotNull(
         Neo2612JukeboxDatagen(project, units).bootstrap(),
         Neo2612TrimPatternDatagen(project, units).bootstrap()
     ) + staticRegistries.bootstraps()).sortedBy { it.registry }
@@ -152,6 +153,22 @@ internal class Neo2612DatagenRegistries(private val project: Path, units: List<C
         require(handlers > 0) { "Canonical source registry entries have no GatherData handler with a bound getLookupProvider call" }
     }
 
+    private fun hasDatagenEntryPoint(units: List<CompilationUnit>): Boolean = units.any { unit ->
+        unit.findAll(MethodDeclaration::class.java).any { method ->
+            method.parameters.any(::gatherDataParameter)
+        } || unit.findAll(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java).any { type ->
+            runCatching {
+                val resolved = type.resolve()
+                resolved.qualifiedName == DATA_PROVIDER || resolved.allAncestors.any { it.qualifiedName == DATA_PROVIDER }
+            }.getOrDefault(false)
+        } || unit.findAll(MethodCallExpr::class.java).any { call ->
+            (call.nameAsString == "smithingTrim" && call.arguments.size == 4 &&
+                methodOwner(call) == SMITHING_TRIM_BUILDER) ||
+                (call.nameAsString == "add" && call.arguments.size == 2 &&
+                    methodOwner(call) == REGISTRY_SET_BUILDER)
+        }
+    }
+
     private fun gatherDataParameter(parameter: Parameter): Boolean =
         runCatching { parameter.type.resolve().describe() }.getOrNull() in GATHER_EVENTS
 
@@ -190,6 +207,9 @@ internal class Neo2612DatagenRegistries(private val project: Path, units: List<C
 
     private companion object {
         const val GATHER_DATA = "net.neoforged.neoforge.data.event.GatherDataEvent"
+        const val DATA_PROVIDER = "net.minecraft.data.DataProvider"
+        const val SMITHING_TRIM_BUILDER = "net.minecraft.data.recipes.SmithingTrimRecipeBuilder"
+        const val REGISTRY_SET_BUILDER = "net.minecraft.core.RegistrySetBuilder"
         const val LOOKUP_FUTURE = "java.util.concurrent.CompletableFuture<net.minecraft.core.HolderLookup.Provider>"
         val GATHER_EVENTS = setOf(GATHER_DATA, "$GATHER_DATA.Client", "$GATHER_DATA.Server")
     }

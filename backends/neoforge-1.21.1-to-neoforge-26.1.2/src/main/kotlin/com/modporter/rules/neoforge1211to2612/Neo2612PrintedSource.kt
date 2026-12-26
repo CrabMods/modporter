@@ -27,32 +27,43 @@ internal object Neo2612PrintedSource {
 
     data class VerifiedPrint(val source: String, val movedComments: List<String>, val canonicalFormatting: Boolean)
 
-    private fun canonicalSource(unit: CompilationUnit, visitComment: (Comment) -> Unit = {}): String {
+    private fun canonicalSource(unit: CompilationUnit, visitComment: (Comment) -> Unit = {}): String =
+        canonicalPrint(unit, null, visitComment)
+
+    private fun canonicalPrint(node: com.github.javaparser.ast.Node, skipComment: Comment? = null, visitComment: (Comment) -> Unit = {}): String {
+        val seen = Collections.newSetFromMap(IdentityHashMap<Comment, Boolean>())
+        val ranges = mutableSetOf<String>()
+        fun first(comment: Comment): Boolean =
+            comment !== skipComment &&
+                seen.add(comment) && (comment.range.isEmpty || ranges.add("${comment.range.orElseThrow()}|${comment.javaClass.simpleName}|${comment.content}"))
         val printer = DefaultPrettyPrinter({ configuration ->
             object : DefaultPrettyPrinterVisitor(configuration) {
                 override fun visit(comment: TraditionalJavadocComment, argument: Void?) {
+                    if (!first(comment)) return
                     visitComment(comment)
                     printer.println("/**${comment.content}*/")
                 }
 
                 override fun visit(comment: BlockComment, argument: Void?) {
+                    if (!first(comment)) return
                     visitComment(comment)
                     printer.println("/*${comment.content}*/")
                 }
 
                 override fun visit(comment: LineComment, argument: Void?) {
+                    if (!first(comment)) return
                     visitComment(comment)
                     printer.println("//${comment.content}")
                 }
             }
         }, DefaultPrinterConfiguration())
-        return printer.print(unit)
+        return printer.print(node)
     }
 
     /** Prefer the lexical layout. The canonical printer must pass the same AST and comment checks. */
     fun printVerified(unit: CompilationUnit, parser: JavaParser, preferCanonical: Boolean = false, lexical: () -> String): VerifiedPrint {
         fun checked(source: String, canonical: Boolean): VerifiedPrint {
-            val (restored, moved) = restoreLostComments(unit, source, parser)
+            val (restored, moved) = restoreLostComments(unit, source, parser, canonical)
             verify(unit, restored, parser)
             return VerifiedPrint(restored, moved, canonical)
         }
@@ -73,7 +84,7 @@ internal object Neo2612PrintedSource {
         val lexical = com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter.print(type)
         val at = printed.indexOf(lexical)
         require(at >= 0 && printed.indexOf(lexical, at + 1) < 0) { "Cannot identify a unique lexical class header for ${type.nameAsString}" }
-        val keyword = Regex("\\bclass\\s+${Regex.escape(type.nameAsString)}\\b")
+        val keyword = Regex("\\b(?:class|interface)\\s+${Regex.escape(type.nameAsString)}\\b")
         fun start(text: String) = keyword.find(SourceMask.mask(text))?.range?.first
             ?: throw IllegalArgumentException("Cannot identify class keyword for ${type.nameAsString}")
         fun body(text: String, from: Int): Int {
@@ -123,7 +134,9 @@ internal object Neo2612PrintedSource {
     fun anonymousCreation(expression: com.github.javaparser.ast.expr.Expression): com.github.javaparser.ast.expr.Expression? {
         val creation = expression as? com.github.javaparser.ast.expr.ObjectCreationExpr ?: return null
         if (!creation.anonymousClassBody.isPresent || creation.scope.isPresent || creation.typeArguments.isPresent) return null
-        val text = com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter.print(creation)
+        val text = runCatching {
+            com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter.print(creation)
+        }.getOrNull() ?: return null
         val open = text.indexOf('(')
         if (open < 0 || !anonymousHeader.matches(text.substring(0, open))) return null
         val planned = "new " + creation.type.toString() + text.substring(open)
@@ -148,7 +161,7 @@ internal object Neo2612PrintedSource {
      * once in the output; otherwise the comment cannot be placed and the caller's verification fails closed. Returns
      * the printed text and one description per moved comment for the migration report.
      */
-    fun restoreLostComments(unit: CompilationUnit, printed: String, parser: JavaParser): Pair<String, List<String>> {
+    fun restoreLostComments(unit: CompilationUnit, printed: String, parser: JavaParser, canonical: Boolean = false): Pair<String, List<String>> {
         val reparsed = parser.parse(printed).result.orElse(null) ?: return printed to emptyList()
         val remaining = commentKeys(reparsed).groupingBy { it.first }.eachCount().toMutableMap()
         val lost = commentKeys(unit).filter { (key, _) ->
@@ -168,17 +181,51 @@ internal object Neo2612PrintedSource {
                 (it is com.github.javaparser.ast.stmt.Statement && it !is com.github.javaparser.ast.stmt.BlockStmt) ||
                     it is com.github.javaparser.ast.body.BodyDeclaration<*>
             }
-            var placed: Pair<com.github.javaparser.ast.Node, Int>? = null
-            for (candidate in candidates) {
-                val candidateText = com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter.print(candidate)
-                val found = text.indexOf(candidateText)
-                if (candidateText.isBlank() || found < 0) continue
-                if (text.indexOf(candidateText, found + 1) >= 0) unplaceable("the printed ${candidate.javaClass.simpleName} occurs more than once")
-                placed = candidate to found
-                break
+            var placed: Triple<com.github.javaparser.ast.Node, Int, String>? = null
+            if (!canonical) {
+                for (candidate in candidates) {
+                    val candidateText = com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter.print(candidate)
+                    val found = text.indexOf(candidateText)
+                    if (candidateText.isBlank() || found < 0) continue
+                    if (text.indexOf(candidateText, found + 1) >= 0) unplaceable("the printed ${candidate.javaClass.simpleName} occurs more than once")
+                    placed = Triple(candidate, found, candidateText)
+                    break
+                }
+            } else {
+                val textLines = mutableListOf<Triple<Int, String, String>>()
+                var pos = 0
+                while (pos <= text.length) {
+                    val nl = text.indexOf('\n', pos)
+                    val lineEnd = if (nl < 0) text.length else nl
+                    val raw = text.substring(pos, lineEnd).trimEnd('\r')
+                    val lineIndent = raw.takeWhile { it == ' ' || it == '\t' }
+                    textLines += Triple(pos, lineIndent, raw.substring(lineIndent.length).trimEnd())
+                    if (nl < 0) break
+                    pos = nl + 1
+                }
+                for (candidate in candidates) {
+                    val candidateText = canonicalPrint(candidate, skipComment = comment).trimEnd('\r', '\n')
+                    if (candidateText.isBlank()) continue
+                    val candLines = candidateText.lines().map { it.trimEnd('\r').trimEnd() }
+                    val matches = mutableListOf<Int>()
+                    for (i in 0..(textLines.size - candLines.size)) {
+                        val baseIndent = textLines[i].second
+                        val ok = candLines.indices.all { k ->
+                            val expectedLine = candLines[k]
+                            val (_, actualIndent, actualContent) = textLines[i + k]
+                            if (expectedLine.isEmpty()) actualContent.isEmpty()
+                            else actualIndent + actualContent == baseIndent + expectedLine
+                        }
+                        if (ok) matches += i
+                    }
+                    if (matches.isEmpty()) continue
+                    if (matches.size > 1) unplaceable("the printed ${candidate.javaClass.simpleName} occurs more than once")
+                    val idx = matches.single()
+                    placed = Triple(candidate, textLines[idx].first + textLines[idx].second.length, candidateText)
+                    break
+                }
             }
-            val (holder, at) = placed ?: unplaceable("no enclosing statement or member declaration is found in the output")
-            val holderText = com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter.print(holder)
+            val (_, at, holderText) = placed ?: unplaceable("no enclosing statement or member declaration is found in the output")
             val lineStart = text.lastIndexOf('\n', at - 1) + 1
             val indent = text.substring(lineStart, at).takeWhile { it == ' ' || it == '\t' }
             val rendered = when (comment) {

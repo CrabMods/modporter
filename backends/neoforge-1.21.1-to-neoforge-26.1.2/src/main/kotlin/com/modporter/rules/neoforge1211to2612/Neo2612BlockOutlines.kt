@@ -35,6 +35,7 @@ private data class OutlineContracts(val from: String, val to: String, val source
  */
 class Neo2612BlockOutlines {
     private var used = false
+    private var eventUsed = false
     private val data = Json.decodeFromString<OutlineContracts>(requireNotNull(javaClass.getResourceAsStream(
         "/rules/neoforge1211to2612/outline-contracts.json")).bufferedReader().use { it.readText() }).also {
         require(it.from == "neoforge@1.21.1" && it.to == "neoforge@26.1.2" && it.sourceSha256.matches(Regex("[0-9a-f]{64}")) &&
@@ -201,7 +202,26 @@ class Neo2612BlockOutlines {
             method.parameters.size == 1 && method.getParameter(0).type.let { it.isClassOrInterfaceType && it.asClassOrInterfaceType().nameAsString == "Block" } &&
                 typeOf(method.getParameter(0)) == EVENT
         }
-        if (handlers.isEmpty()) return actions
+        if (handlers.isEmpty()) {
+            // Non-listener wrapper classes / records holding RenderHighlightEvent.Block bridge through LegacyBlockOutlineEvent.
+            val wrapperTypes = unit.findAll(ClassOrInterfaceType::class.java).filter { type ->
+                type.nameAsString == "Block" && runCatching { type.resolve().describe() }.getOrNull() == EVENT
+            }
+            if (wrapperTypes.isNotEmpty()) {
+                val eventType = "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.render.LegacyBlockOutlineEvent"
+                eventUsed = true
+                actions += {
+                    for (type in wrapperTypes) {
+                        type.replace(StaticJavaParser.parseClassOrInterfaceType(eventType))
+                    }
+                    unit.imports.removeIf { !it.isStatic && !it.isAsterisk && it.nameAsString in setOf(
+                        "net.neoforged.neoforge.client.event.RenderHighlightEvent",
+                        EVENT
+                    ) }
+                }
+            }
+            return actions
+        }
         val collectorType = "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.render.LegacyBlockOutline"
         val helpers = IdentityHashMap<MethodDeclaration, Helper>()
         val visiting = Collections.newSetFromMap(IdentityHashMap<MethodDeclaration, Boolean>())
@@ -276,7 +296,19 @@ class Neo2612BlockOutlines {
             val body = method.body.orElseThrow()
             fun fromEvent(call: MethodCallExpr) = call.scope.orElse(null)?.let { it.isNameExpr && it.asNameExpr().nameAsString == event } == true
             val eventCalls = method.findAll(MethodCallExpr::class.java).filter(::fromEvent)
-            require(eventCalls.all { it.nameAsString in setOf("getTarget", "getCamera", "getDeltaTracker", "getPoseStack", "getMultiBufferSource", "setCanceled") }) {
+            val deadLevelRendererVars = method.findAll(VariableDeclarator::class.java).filter { v ->
+                val init = v.initializer.orElse(null) as? MethodCallExpr ?: return@filter false
+                val declExpr = v.parentNode.orElse(null) as? VariableDeclarationExpr ?: return@filter false
+                val stmt = declExpr.parentNode.orElse(null) as? ExpressionStmt ?: return@filter false
+                declExpr.variables.size == 1 && stmt.parentNode.orElse(null) is BlockStmt &&
+                    init.nameAsString == "getLevelRenderer" && init.arguments.isEmpty() && fromEvent(init) &&
+                    method.findAll(NameExpr::class.java).none { it.nameAsString == v.nameAsString }
+            }
+            val deadLevelRendererCalls = deadLevelRendererVars.mapNotNull { it.initializer.orElse(null) as? MethodCallExpr }.toSet()
+            require(eventCalls.all {
+                it.nameAsString in setOf("getTarget", "getCamera", "getDeltaTracker", "getPoseStack", "getMultiBufferSource", "setCanceled") ||
+                    it in deadLevelRendererCalls
+            }) {
                 "Block outline event escapes its extraction contract: $method"
             }
             require(method.findAll(NameExpr::class.java).filter { it.nameAsString == event }.all { use -> eventCalls.any { it.scope.orElse(null) === use } }) {
@@ -346,7 +378,7 @@ class Neo2612BlockOutlines {
             used = true
             rewrites += {
                 parameter.setType(StaticJavaParser.parseClassOrInterfaceType("net.neoforged.neoforge.client.event.ExtractBlockOutlineRenderStateEvent"))
-                for (statement in listOfNotNull(poseLocal, bufferLocal, vertex).map { it.findAncestor(ExpressionStmt::class.java).orElseThrow() }) statement.remove()
+                for (statement in (listOfNotNull(poseLocal, bufferLocal, vertex) + deadLevelRendererVars).map { it.findAncestor(ExpressionStmt::class.java).orElseThrow() }) statement.remove()
                 for (cancel in cancels) { cancel.setScope(NameExpr(collector)); cancel.setName("cancel") }
                 // Seal the snapshot on every exit path, as 1.21.1 had drawn everything up to that point.
                 for (exit in returns) {
@@ -437,12 +469,24 @@ class Neo2612BlockOutlines {
     }
 
     fun generated(project: Path, lineHelper: String? = null): Map<Path, String> {
-        if (!used) return emptyMap()
-        val pkg = "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.render"
-        val template = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyBlockOutline.java.template"))
-            .bufferedReader().use { it.readText() }.replace("@PACKAGE@", pkg)
-            .replace("@SHAPE_TARGET@", lineHelper?.let { "$it.nativeSegments(vertices)" } ?: "vertices")
-        return mapOf(project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyBlockOutline.java") to template)
+        if (!used && !eventUsed) return emptyMap()
+        val modId = Neo2612Datagen().modId(project)
+        val pkg = "com.modporter.generated.$modId.v2612.render"
+        val out = linkedMapOf<Path, String>()
+        if (used) {
+            val template = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyBlockOutline.java.template"))
+                .bufferedReader().use { it.readText() }.replace("@PACKAGE@", pkg)
+                .replace("@SHAPE_TARGET@", lineHelper?.let { "$it.nativeSegments(vertices)" } ?: "vertices")
+            out[project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyBlockOutline.java")] = template
+        }
+        if (eventUsed) {
+            val eventTemplate = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyBlockOutlineEvent.java.template"))
+                .bufferedReader().use { it.readText() }
+                .replace("@PACKAGE@", pkg)
+                .replace("@MODID@", modId)
+            out[project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyBlockOutlineEvent.java")] = eventTemplate
+        }
+        return out
     }
 
     private fun planWorldStageLines(unit: CompilationUnit): (() -> Unit)? {

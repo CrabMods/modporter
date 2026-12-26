@@ -339,6 +339,8 @@ class Neo2612BatchA26ContractsTest {
         val bridge = project.resolve("src/main/java/com/modporter/generated/examplemod/v2612/client/LegacyRenderStateShard.java").readText()
         assertTrue(bridge.contains(".setOutline(state.outline)") && bridge.contains("builder.setOutputTarget(state.output)"), bridge)
         assertTrue(bridge.contains("RenderSetup.OutlineProperty.AFFECTS_OUTLINE : RenderSetup.OutlineProperty.NONE"), bridge)
+        assertTrue(bridge.contains("samplers.contains(\"Sampler1\")") && bridge.contains("samplers.contains(\"Sampler2\")"), bridge)
+        assertTrue(bridge.contains("state.depth.func == 519"), bridge)
         assertTrue(project.resolve("src/main/java/com/modporter/generated/examplemod/v2612/client/LegacyRenderStateShard.java").exists())
     }
 
@@ -1287,6 +1289,153 @@ class Neo2612BatchA26ContractsTest {
     }
 
     @Test
+    fun `rewrites composite withAlternative ItemStack codecs including non-air xmap and Codec unit fallback to ItemStackTemplate`() {
+        val (project, api) = setupProject("composite-itemstack-codec")
+        put(api, "net/minecraft/core/Holder.java", "package net.minecraft.core; public interface Holder<T> {}")
+        put(api, "net/minecraft/world/item/Item.java", """
+            package net.minecraft.world.item;
+            public class Item { public static final Object CODEC = new Object(); }
+        """)
+        put(api, "net/minecraft/world/item/Items.java", """
+            package net.minecraft.world.item;
+            public class Items {
+                public static final Item BARRIER = new Item();
+                public static final Item AIR = new Item();
+            }
+        """)
+        put(api, "net/minecraft/world/item/ItemStack.java", """
+            package net.minecraft.world.item;
+            import net.minecraft.core.Holder;
+            public class ItemStack {
+                public static final ItemStack EMPTY = new ItemStack(Items.AIR);
+                public static final Object CODEC = new Object();
+                public static final Object ITEM_NON_AIR_CODEC = new Object();
+                public ItemStack(Item item) {}
+                public ItemStack(Holder<Item> holder) {}
+                public Holder<Item> getItemHolder() { return null; }
+                public Holder<Item> typeHolder() { return null; }
+                public boolean isEmpty() { return false; }
+            }
+        """)
+        put(api, "net/minecraft/world/item/ItemStackTemplate.java", """
+            package net.minecraft.world.item;
+            import net.minecraft.core.Holder;
+            public final class ItemStackTemplate {
+                public static final Object CODEC = new Object();
+                public ItemStackTemplate(Item item) {}
+                public ItemStackTemplate(Holder<Item> holder) {}
+                public Holder<Item> item() { return null; }
+                public static ItemStackTemplate fromNonEmptyStack(ItemStack stack) { return new ItemStackTemplate(Items.BARRIER); }
+                public ItemStack create() { return ItemStack.EMPTY; }
+            }
+        """)
+        put(api, "com/mojang/serialization/Codec.java", """
+            package com.mojang.serialization;
+            import java.util.function.Function;
+            import java.util.function.Supplier;
+            public interface Codec<A> {
+                <B> Codec<B> xmap(Function<A, B> to, Function<B, A> from);
+                static <T> Codec<T> withAlternative(Codec<T> first, Codec<T> second) { return first; }
+                static <T> Codec<T> unit(T value) { return null; }
+                static <T> Codec<T> unit(Supplier<T> supplier) { return null; }
+            }
+        """)
+        put(api, "com/mojang/serialization/MapCodec.java", "package com.mojang.serialization; public interface MapCodec<T> {}")
+        put(api, "com/mojang/serialization/codecs/RecordCodecBuilder.java", """
+            package com.mojang.serialization.codecs;
+            import java.util.function.Function;
+            public final class RecordCodecBuilder<T> {
+                public static <T> com.mojang.serialization.Codec<T> create(Function<Object, Object> fn) { return null; }
+            }
+        """)
+        put(project, "src/main/java/com/example/DisplayRec.java", """
+            package com.example;
+            import com.mojang.serialization.Codec;
+            import com.mojang.serialization.codecs.RecordCodecBuilder;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.Items;
+            public record DisplayRec(ItemStack item, boolean bob) {
+                public static final DisplayRec DEFAULT = new DisplayRec(new ItemStack(Items.BARRIER), false);
+                public static final Codec<DisplayRec> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+                    Codec.withAlternative(ItemStack.CODEC,
+                        Codec.withAlternative(
+                            ItemStack.ITEM_NON_AIR_CODEC.xmap(ItemStack::new, ItemStack::getItemHolder),
+                            Codec.unit(new ItemStack(Items.BARRIER))
+                        )
+                    ).fieldOf("item").forGetter(DisplayRec::item),
+                    null
+                ).apply(instance, DisplayRec::new));
+            }
+        """)
+        put(project, "src/main/java/com/example/DeferredUnitRec.java", """
+            package com.example;
+            import com.mojang.serialization.Codec;
+            import com.mojang.serialization.codecs.RecordCodecBuilder;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.Items;
+            public record DeferredUnitRec(ItemStack item) {
+                public static final Codec<DeferredUnitRec> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+                    Codec.withAlternative(ItemStack.CODEC,
+                        Codec.unit(() -> new ItemStack(Items.BARRIER))
+                    ).fieldOf("item").forGetter(DeferredUnitRec::item)
+                ).apply(instance, DeferredUnitRec::new));
+            }
+        """)
+        put(project, "src/main/java/com/example/EmptyFallbackRec.java", """
+            package com.example;
+            import com.mojang.serialization.Codec;
+            import com.mojang.serialization.codecs.RecordCodecBuilder;
+            import net.minecraft.world.item.ItemStack;
+            public record EmptyFallbackRec(ItemStack item) {
+                public static final Codec<EmptyFallbackRec> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+                    Codec.withAlternative(ItemStack.CODEC, Codec.unit(ItemStack.EMPTY)).fieldOf("item").forGetter(EmptyFallbackRec::item)
+                ).apply(instance, EmptyFallbackRec::new));
+            }
+        """)
+        put(project, "src/main/java/com/example/AirFallbackRec.java", """
+            package com.example;
+            import com.mojang.serialization.Codec;
+            import com.mojang.serialization.codecs.RecordCodecBuilder;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.Items;
+            public record AirFallbackRec(ItemStack item) {
+                public static final Codec<AirFallbackRec> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+                    Codec.withAlternative(ItemStack.CODEC, Codec.unit(new ItemStack(Items.AIR))).fieldOf("item").forGetter(AirFallbackRec::item)
+                ).apply(instance, AirFallbackRec::new));
+            }
+        """)
+
+        val result = run(project, api)
+        assertTrue(result.errors.isEmpty(), "Unexpected errors: ${result.errors}")
+
+        val displayText = project.resolve("src/main/java/com/example/DisplayRec.java").readText()
+        assertTrue(displayText.contains("record DisplayRec(net.minecraft.world.item.ItemStackTemplate itemTemplate, boolean bob)"), displayText)
+        assertTrue(displayText.contains("net.minecraft.world.item.ItemStackTemplate.CODEC"), displayText)
+        assertTrue(displayText.contains("net.minecraft.world.item.Item.CODEC.xmap(net.minecraft.world.item.ItemStackTemplate::new, net.minecraft.world.item.ItemStackTemplate::item)"), displayText)
+        assertTrue(displayText.contains("LegacyUnitCodec.unit(() -> new net.minecraft.world.item.ItemStackTemplate(Items.BARRIER))"), displayText)
+        assertTrue(displayText.contains(".forGetter(DisplayRec::itemTemplate)"), displayText)
+        assertTrue(displayText.contains("public DisplayRec(ItemStack item, boolean bob)"), displayText)
+        assertTrue(displayText.contains("public net.minecraft.world.item.ItemStack item()"), displayText)
+
+        val deferredText = project.resolve("src/main/java/com/example/DeferredUnitRec.java").readText()
+        assertTrue(deferredText.contains("record DeferredUnitRec(net.minecraft.world.item.ItemStackTemplate itemTemplate)"), deferredText)
+        assertTrue(deferredText.contains("Codec.unit(() -> new net.minecraft.world.item.ItemStackTemplate(Items.BARRIER))"), deferredText)
+
+        val emptyText = project.resolve("src/main/java/com/example/EmptyFallbackRec.java").readText()
+        assertTrue(emptyText.contains("record EmptyFallbackRec(ItemStack item)"), emptyText)
+        val airText = project.resolve("src/main/java/com/example/AirFallbackRec.java").readText()
+        assertTrue(airText.contains("record AirFallbackRec(ItemStack item)"), airText)
+
+        val parser = com.github.javaparser.JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21))
+        val parsedDisplay = parser.parse(displayText).result.orElseThrow()
+        val parsedDeferred = parser.parse(deferredText).result.orElseThrow()
+        assertTrue(com.modporter.rules.neoforge1211to2612.Neo2612BatchA26ClientAndCompatContracts
+            .planLateDatapackRecordItemStackCodecs(parsedDisplay, listOf(parsedDisplay)).isEmpty())
+        assertTrue(com.modporter.rules.neoforge1211to2612.Neo2612BatchA26ClientAndCompatContracts
+            .planLateDatapackRecordItemStackCodecs(parsedDeferred, listOf(parsedDeferred)).isEmpty())
+    }
+
+    @Test
     fun `rewrites BiomeDefaultFeatures addDefaultSeagrass through LegacyBiomeCompat and emits deduplicating helpers`() {
         val (project, api) = setupProject("biome-default-seagrass")
         put(api, "net/minecraft/world/level/biome/BiomeGenerationSettings.java", """
@@ -1445,5 +1594,294 @@ class Neo2612BatchA26ContractsTest {
         assertTrue(provider.contains("hasLegacyItemRenderer("), provider)
         assertTrue(provider.contains("value.addProperty(\"custom_renderer_required\", true);"), provider)
         assertTrue(provider.contains("!parent.getLocation().equals(Identifier.withDefaultNamespace(\"builtin/entity\"))"), provider)
+    }
+
+    @Test
+    fun `migrates general 26_1_2 APIs cleanly and preserves negative cases without reflection`() {
+        val (project, api) = setupProject("general-2612-apis")
+        put(api, "net/minecraft/resources/ResourceLocation.java", "package net.minecraft.resources; public class ResourceLocation {}")
+        put(api, "net/minecraft/core/BlockPos.java", "package net.minecraft.core; public class BlockPos {}")
+        put(api, "net/minecraft/tags/TagKey.java", "package net.minecraft.tags; public class TagKey<T> {}")
+        put(api, "net/minecraft/core/Holder.java", "package net.minecraft.core; public interface Holder<T> { java.util.stream.Stream<net.minecraft.tags.TagKey<T>> tags(); }")
+        put(api, "net/minecraft/world/level/block/Block.java", "package net.minecraft.world.level.block; public class Block {}")
+        put(api, "net/minecraft/world/level/block/state/BlockBehaviour.java", """
+            package net.minecraft.world.level.block.state;
+            import java.util.stream.Stream;
+            import net.minecraft.core.Holder;
+            import net.minecraft.tags.TagKey;
+            import net.minecraft.world.level.block.Block;
+            public class BlockBehaviour {
+                public static class BlockStateBase {
+                    public Stream<TagKey<Block>> getTags() { return Stream.empty(); }
+                    public Holder<Block> typeHolder() { return null; }
+                }
+            }
+        """)
+        put(api, "net/minecraft/world/level/block/state/BlockState.java", """
+            package net.minecraft.world.level.block.state;
+            public class BlockState extends BlockBehaviour.BlockStateBase {}
+        """)
+        put(api, "net/minecraft/client/player/Input.java", """
+            package net.minecraft.client.player;
+            public class Input {
+                public float leftImpulse;
+                public float forwardImpulse;
+            }
+        """)
+        put(api, "net/neoforged/neoforge/common/NeoForgeConfig.java", """
+            package net.neoforged.neoforge.common;
+            public class NeoForgeConfig {
+                public static final Server SERVER = new Server();
+                public static final Object CLIENT = new Object();
+                public static class Server { public final Flag flag = new Flag(); }
+                public static class Flag { public boolean get() { return true; } }
+            }
+        """)
+        put(api, "com/mojang/blaze3d/systems/RenderSystem.java", """
+            package com.mojang.blaze3d.systems;
+            import net.minecraft.resources.ResourceLocation;
+            public class RenderSystem {
+                public static void setShaderTexture(int unit, ResourceLocation loc) {}
+            }
+        """)
+        put(api, "net/minecraft/client/gui/GuiGraphics.java", """
+            package net.minecraft.client.gui;
+            import net.minecraft.resources.ResourceLocation;
+            public class GuiGraphics {
+                public void blit(ResourceLocation tex, int x, int y, int u, int v, int w, int h) {}
+                public void innerBlit(ResourceLocation tex, int x1, int x2, int y1, int y2, int z, float u1, float u2, float v1, float v2) {}
+            }
+        """)
+        put(api, "net/minecraft/client/particle/ParticleEngine.java", """
+            package net.minecraft.client.particle;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.block.state.BlockState;
+            public class ParticleEngine {
+                public void destroy(BlockPos pos, BlockState state) {}
+            }
+        """)
+        put(api, "net/minecraft/client/Minecraft.java", """
+            package net.minecraft.client;
+            import net.minecraft.client.particle.ParticleEngine;
+            public class Minecraft {
+                public final ParticleEngine particleEngine = new ParticleEngine();
+                public static Minecraft getInstance() { return new Minecraft(); }
+            }
+        """)
+        put(api, "net/minecraft/core/particles/ParticleType.java", "package net.minecraft.core.particles; public class ParticleType<T> {}")
+        put(api, "net/minecraft/core/particles/BlockParticleOption.java", """
+            package net.minecraft.core.particles;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.block.state.BlockState;
+            public class BlockParticleOption {
+                public BlockParticleOption(ParticleType<BlockParticleOption> t, BlockState s) {}
+                public BlockParticleOption setPos(BlockPos pos) { return this; }
+            }
+        """)
+        put(api, "net/minecraft/world/effect/MobEffectInstance.java", "package net.minecraft.world.effect; public class MobEffectInstance {}")
+        put(api, "net/minecraft/world/item/alchemy/Potion.java", """
+            package net.minecraft.world.item.alchemy;
+            import net.minecraft.world.effect.MobEffectInstance;
+            public class Potion {
+                public Potion(MobEffectInstance... effects) {}
+                public Potion(String name, MobEffectInstance... effects) {}
+            }
+        """)
+        put(api, "net/neoforged/neoforge/registries/DeferredRegister.java", """
+            package net.neoforged.neoforge.registries;
+            import java.util.function.Supplier;
+            public class DeferredRegister<T> {
+                public <I extends T> Object register(String name, Supplier<? extends I> sup) { return null; }
+            }
+        """)
+        put(api, "com/github/exopandora/shouldersurfing/api/plugin/IShoulderSurfingRegistrar.java",
+            "package com.github.exopandora.shouldersurfing.api.plugin; public interface IShoulderSurfingRegistrar {}")
+        put(api, "com/github/exopandora/shouldersurfing/api/plugin/IShoulderSurfingPlugin.java",
+            "package com.github.exopandora.shouldersurfing.api.plugin; public interface IShoulderSurfingPlugin { void register(IShoulderSurfingRegistrar registrar); }")
+        put(api, "net/neoforged/neoforge/network/handling/IPayloadHandler.java",
+            "package net.neoforged.neoforge.network.handling; public interface IPayloadHandler<T> {}")
+        put(api, "net/neoforged/neoforge/network/handling/DirectionalPayloadHandler.java", """
+            package net.neoforged.neoforge.network.handling;
+            public class DirectionalPayloadHandler<T> implements IPayloadHandler<T> {
+                public DirectionalPayloadHandler(IPayloadHandler<T> c, IPayloadHandler<T> s) {}
+            }
+        """)
+        put(api, "net/neoforged/neoforge/network/registration/PayloadRegistrar.java", """
+            package net.neoforged.neoforge.network.registration;
+            import net.neoforged.neoforge.network.handling.IPayloadHandler;
+            public class PayloadRegistrar {
+                public <T> PayloadRegistrar playBidirectional(Object t, Object c, IPayloadHandler<T> h) { return this; }
+            }
+        """)
+        put(api, "com/mojang/serialization/Codec.java", """
+            package com.mojang.serialization;
+            public interface Codec<A> {
+                Codec<Integer> INT = null;
+            }
+        """)
+        put(api, "com/mojang/serialization/MapCodec.java", """
+            package com.mojang.serialization;
+            public interface MapCodec<A> {
+                Codec<A> codec();
+            }
+        """)
+        put(api, "com/mojang/serialization/codecs/RecordCodecBuilder.java", """
+            package com.mojang.serialization.codecs;
+            import com.mojang.serialization.Codec;
+            import java.util.function.Function;
+            public class RecordCodecBuilder<T> {
+                public static <T> Codec<T> create(Function<Object, Object> fn) { return null; }
+            }
+        """)
+        put(api, "net/neoforged/neoforge/attachment/AttachmentType.java", """
+            package net.neoforged.neoforge.attachment;
+            import com.mojang.serialization.Codec;
+            import java.util.function.Supplier;
+            public class AttachmentType<T> {
+                public static <T> Builder<T> builder(Supplier<T> def) { return new Builder<>(); }
+                public static class Builder<T> {
+                    public Builder<T> serialize(Codec<T> codec) { return this; }
+                    public AttachmentType<T> build() { return null; }
+                }
+            }
+        """)
+
+        put(project, "src/main/java/com/example/SampleGeneral.java", """
+            package com.example;
+            import com.mojang.blaze3d.systems.RenderSystem;
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.client.gui.GuiGraphics;
+            import net.minecraft.client.player.Input;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.core.particles.BlockParticleOption;
+            import net.minecraft.core.particles.ParticleType;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.world.effect.MobEffectInstance;
+            import net.minecraft.world.item.alchemy.Potion;
+            import net.minecraft.world.level.block.state.BlockState;
+            import net.neoforged.neoforge.common.NeoForgeConfig;
+            import net.neoforged.neoforge.network.handling.DirectionalPayloadHandler;
+            import net.neoforged.neoforge.network.handling.IPayloadHandler;
+            import net.neoforged.neoforge.network.registration.PayloadRegistrar;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+
+            public class SampleGeneral {
+                private static final ResourceLocation TEX = new ResourceLocation();
+                public static final DeferredRegister<Potion> POTIONS = new DeferredRegister<>();
+                public static final Object P1 = POTIONS.register("energy", () -> new Potion(new MobEffectInstance()));
+                public static final Object P2 = POTIONS.register("named", () -> new Potion("named", new MobEffectInstance()));
+                public static Potion standalone() { return new Potion(new MobEffectInstance()); }
+
+                public float readImpulses(Input in) {
+                    in.forwardImpulse = 1.0f;
+                    in.leftImpulse++;
+                    return in.leftImpulse + in.forwardImpulse;
+                }
+                public boolean cfg() { return NeoForgeConfig.SERVER.flag.get(); }
+                public void drawHud(GuiGraphics g) {
+                    RenderSystem.setShaderTexture(0, TEX);
+                    g.blit(TEX, 0, 0, 0, 0, 16, 16);
+                }
+                public void drawRaw(GuiGraphics g) {
+                    RenderSystem.setShaderTexture(0, TEX);
+                    g.innerBlit(TEX, 0, 16, 0, 16, 0, 0f, 1f, 0f, 1f);
+                }
+                public void particles(BlockPos pos, BlockState state, ParticleType<BlockParticleOption> t, boolean flag) {
+                    if (flag) Minecraft.getInstance().particleEngine.destroy(pos, state);
+                    BlockParticleOption opt = new BlockParticleOption(t, state).setPos(pos);
+                    BlockParticleOption opt2 = new BlockParticleOption(t, state).setPos(new BlockPos());
+                    state.getTags().count();
+                }
+                public void net(PayloadRegistrar reg, IPayloadHandler<Object> c, IPayloadHandler<Object> s) {
+                    reg.playBidirectional(null, null, new DirectionalPayloadHandler<>(c, s));
+                }
+            }
+        """)
+        put(project, "src/main/java/com/example/SampleShoulder.java", """
+            package com.example;
+            import com.github.exopandora.shouldersurfing.api.plugin.IShoulderSurfingPlugin;
+            import com.github.exopandora.shouldersurfing.api.plugin.IShoulderSurfingRegistrar;
+            public class SampleShoulder implements IShoulderSurfingPlugin {
+                @Override
+                public void register(IShoulderSurfingRegistrar registrar) {}
+            }
+        """)
+        put(project, "src/main/java/com/example/SampleData.java", """
+            package com.example;
+            import com.mojang.serialization.Codec;
+            import com.mojang.serialization.codecs.RecordCodecBuilder;
+            public class SampleData {
+                public static final Codec<SampleData> CODEC = RecordCodecBuilder.create(i -> null);
+            }
+        """)
+        put(project, "src/main/java/com/example/SampleAttachments.java", """
+            package com.example;
+            import net.neoforged.neoforge.attachment.AttachmentType;
+            public class SampleAttachments {
+                public static final AttachmentType<SampleData> DATA = AttachmentType.builder(SampleData::new).serialize(SampleData.CODEC).build();
+            }
+        """)
+
+        val result = run(project, api)
+        assertTrue(result.errors.isEmpty(), "Unexpected errors: ${result.errors}")
+
+        val general = project.resolve("src/main/java/com/example/SampleGeneral.java").readText()
+        assertTrue(general.contains("in.getMoveVector().x + in.getMoveVector().y"), general)
+        assertTrue(general.contains("in.forwardImpulse = 1.0f;"), general)
+        assertTrue(general.contains("in.leftImpulse++;"), general)
+        assertTrue(general.contains("net.neoforged.neoforge.common.config.NeoForgeServerConfig.INSTANCE.flag.get()"), general)
+        assertFalse(general.contains("import net.neoforged.neoforge.common.NeoForgeConfig;"), general)
+        // Blit-only method removes setShaderTexture(0, TEX), raw innerBlit method preserves it and its import
+        assertTrue(general.contains("public void drawHud(") && !general.substringAfter("public void drawHud(").substringBefore("public void drawRaw(").contains("setShaderTexture"), general)
+        assertTrue(general.substringAfter("public void drawRaw(").contains("RenderSystem.setShaderTexture(0, TEX);"), general)
+        assertTrue(general.contains("addDestroyBlockEffect(pos, state);"), general)
+        assertTrue(general.contains("new BlockParticleOption(t, state, pos)"), general)
+        assertTrue(general.contains("new BlockParticleOption(t, state, new BlockPos())"), general)
+        assertTrue(general.contains("state.typeHolder().tags().count()"), general)
+        assertTrue(general.contains("POTIONS.register(\"energy\", () -> new Potion(\"energy\", new MobEffectInstance()))"), general)
+        assertTrue(general.contains("POTIONS.register(\"named\", () -> new Potion(\"named\", new MobEffectInstance()))"), general)
+        assertTrue(general.contains("return new Potion(new MobEffectInstance());"), general)
+        assertFalse(general.contains("import net.neoforged.neoforge.network.handling.DirectionalPayloadHandler;"), general)
+
+        val shoulder = project.resolve("src/main/java/com/example/SampleShoulder.java").readText()
+        assertFalse(shoulder.contains("@Override\n    public void register(IShoulderSurfingRegistrar"), shoulder)
+        assertTrue(shoulder.contains("ShoulderSurfingRegistrarAdapter(modporterEventBus)"), shoulder)
+        assertFalse(shoulder.contains("java.lang.reflect"), shoulder)
+
+        val attach = project.resolve("src/main/java/com/example/SampleAttachments.java").readText()
+        assertTrue(attach.contains("com.mojang.serialization.MapCodec.assumeMapUnsafe(SampleData.CODEC)"), attach)
+
+        val shardTemplate = javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyRenderStateShard.java.template")!!
+            .bufferedReader().use { it.readText() }
+        assertTrue(shardTemplate.contains("RENDERTYPE_LEASH_SHADER"), shardTemplate)
+        assertTrue(shardTemplate.contains("NO_TEXTURE = new TextureStateShard(null, false, false);"), shardTemplate)
+        assertTrue(shardTemplate.contains("state.texture.texture != null"), shardTemplate)
+        assertTrue(shardTemplate.contains("pipeline.toBuilder()"), shardTemplate)
+
+        // Negative: non-map Codec.INT attachment serializer must still fail closed
+        val (badProject, badApi) = setupProject("bad-attachment-codec")
+        put(badApi, "com/mojang/serialization/Codec.java", "package com.mojang.serialization; public interface Codec<A> { Codec<Integer> INT = null; }")
+        put(badApi, "net/neoforged/neoforge/attachment/AttachmentType.java", """
+            package net.neoforged.neoforge.attachment;
+            import com.mojang.serialization.Codec;
+            import java.util.function.Supplier;
+            public class AttachmentType<T> {
+                public static <T> Builder<T> builder(Supplier<T> def) { return new Builder<>(); }
+                public static class Builder<T> {
+                    public Builder<T> serialize(Codec<T> codec) { return this; }
+                    public AttachmentType<T> build() { return null; }
+                }
+            }
+        """)
+        put(badProject, "src/main/java/com/example/BadAttach.java", """
+            package com.example;
+            import com.mojang.serialization.Codec;
+            import net.neoforged.neoforge.attachment.AttachmentType;
+            public class BadAttach {
+                public static final AttachmentType<Integer> BAD = AttachmentType.builder(() -> 0).serialize(Codec.INT).build();
+            }
+        """)
+        val badResult = run(badProject, badApi)
+        assertTrue(badResult.errors.isNotEmpty(), "Expected fail-closed refusal for non-map Codec.INT serializer")
     }
 }

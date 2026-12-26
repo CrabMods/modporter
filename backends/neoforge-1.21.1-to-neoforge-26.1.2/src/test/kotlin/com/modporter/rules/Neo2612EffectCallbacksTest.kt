@@ -68,6 +68,29 @@ class Neo2612EffectCallbacksTest {
         assertEquals(before,bound.units.single().toString())
     }
 
+    @Test fun `self-entity dimension refresh onMobRemoved bridges native server entry and client leave hook`() {
+        val dimSource = """
+            package example;
+            import net.minecraft.world.effect.MobEffect;
+            import net.minecraft.world.entity.*;
+            public class Removal extends MobEffect {
+                @Override public void onMobRemoved(LivingEntity entity, int amplifier, Entity.RemovalReason reason) {
+                    super.onMobRemoved(entity, amplifier, reason);
+                    entity.refreshDimensions();
+                }
+            }
+        """.trimIndent()
+        val bound = bind("dim-refresh", dimSource)
+        val rule = Neo2612EffectCallbacks(bound.root, bound.units, bound.solver)
+        bound.units.forEach { u -> rule.plan(u).forEach { it() } }
+        val unit = bound.units.single()
+        val printed = Neo2612PrintedSource.restoreLostComments(unit, LexicalPreservingPrinter.print(unit), bound.parser).first
+        Neo2612PrintedSource.verify(unit, printed, bound.parser)
+        assertTrue(printed.contains("LegacyClientEffectRemovalHook.Callback"), printed)
+        assertTrue(printed.contains("onMobRemoved(net.minecraft.server.level.ServerLevel"), printed)
+        assertTrue(rule.generated().keys.any { it.fileName.toString() == "LegacyClientEffectRemovalHook.java" })
+    }
+
     private fun execute(target:Boolean,source:String,generated:Map<Path,String>):String {
         val root=temp.resolve(if(target)"target-run" else "source-run").createDirectories();val all=files(target).toMutableMap();all["example/Removal.java"]=source
         for((path,text)in generated)all["com/modporter/generated/example/v2612/effects/${path.fileName}"]=text
@@ -79,7 +102,7 @@ class Neo2612EffectCallbacksTest {
     private fun files(target:Boolean):Map<String,String> = buildMap {
         put("net/minecraft/world/level/Level.java","package net.minecraft.world.level; public class Level {public final boolean isClientSide;public Level(boolean c){isClientSide=c;}public boolean isClientSide(){return isClientSide;}}")
         put("net/minecraft/server/level/ServerLevel.java","package net.minecraft.server.level; public class ServerLevel extends net.minecraft.world.level.Level {public ServerLevel(){super(false);}}")
-        put("net/minecraft/world/entity/Entity.java","package net.minecraft.world.entity; public class Entity {public enum RemovalReason {KILLED} protected final net.minecraft.world.level.Level level;public Entity(net.minecraft.world.level.Level l){level=l;}public net.minecraft.world.level.Level level(){return level;}}")
+        put("net/minecraft/world/entity/Entity.java","package net.minecraft.world.entity; public class Entity {public enum RemovalReason {KILLED} protected final net.minecraft.world.level.Level level;public Entity(net.minecraft.world.level.Level l){level=l;}public net.minecraft.world.level.Level level(){return level;}public void refreshDimensions(){}}")
         put("net/minecraft/world/entity/LivingEntity.java","package net.minecraft.world.entity; public class LivingEntity extends Entity {public LivingEntity(net.minecraft.world.level.Level l){super(l);}}")
         val parameter=if(target)"net.minecraft.server.level.ServerLevel level," else ""
         put("net/minecraft/world/effect/MobEffect.java","package net.minecraft.world.effect; public class MobEffect {public void onMobRemoved(${parameter}net.minecraft.world.entity.LivingEntity e,int a,net.minecraft.world.entity.Entity.RemovalReason r){}}")

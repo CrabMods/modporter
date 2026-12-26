@@ -12,15 +12,17 @@ import com.github.javaparser.ast.expr.ClassExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
+import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
+import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import java.nio.file.Path
 import java.util.IdentityHashMap
 
 /** Reflective `@GameTestGenerator` holders keep their reflection, dispatch, and per-test settings. */
-internal class Neo2612ReflectiveGameTests(project: Path, units: List<Pair<CompilationUnit, Path>>, mixins: Neo2612GeneratedMixins) {
+internal class Neo2612ReflectiveGameTests(private val project: Path, units: List<Pair<CompilationUnit, Path>>, mixins: Neo2612GeneratedMixins) {
     private val actions = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
     private val handled = IdentityHashMap<Node, Boolean>()
     private val replacements = IdentityHashMap<CompilationUnit, String>()
@@ -29,6 +31,8 @@ internal class Neo2612ReflectiveGameTests(project: Path, units: List<Pair<Compil
     private val modId = Neo2612ModMetadata.modIdOrNull(project)
     private val pkg = modId?.let { "com.modporter.generated.$it.v2612.gametest" }
     private var active = false
+    private var usesLegacyAnnotation = false
+    private val definitionRoots = linkedSetOf<Path>()
 
     private var registrarFqn: String? = null
     private var registrarSimple: String? = null
@@ -47,10 +51,12 @@ internal class Neo2612ReflectiveGameTests(project: Path, units: List<Pair<Compil
         }.toMap()
         val match = modId?.let { findReflectiveGenerator(units) }
         if (match != null) {
-            val (importer, owner, generateMethod, holdersField) = match
+            val (importer, importerRoot, owner, generateMethod, holdersField) = match
             registrarFqn = owner.fullyQualifiedName.orElseThrow()
             registrarSimple = owner.nameAsString
             generateMethodName = generateMethod.nameAsString
+            usesLegacyAnnotation = true
+            definitionRoots.add(importerRoot.toAbsolutePath().normalize())
 
             val registrarPkg = importer.packageDeclaration.map { it.nameAsString }.orElse("")
             val holderNames = holdersField.initializer.orElseThrow().asArrayInitializerExpr().values
@@ -62,7 +68,8 @@ internal class Neo2612ReflectiveGameTests(project: Path, units: List<Pair<Compil
 
             val factory = findTestFunctionFactory(units)
             if (factory != null) {
-                val (factoryUnit, factoryClass) = factory
+                val (factoryUnit, factoryRoot, factoryClass) = factory
+                definitionRoots.add(factoryRoot.toAbsolutePath().normalize())
                 factoryFqn = factoryClass.fullyQualifiedName.orElseThrow()
                 factorySimple = factoryClass.nameAsString
                 namesMapField = factoryClass.fields.firstOrNull { field ->
@@ -120,18 +127,43 @@ internal class Neo2612ReflectiveGameTests(project: Path, units: List<Pair<Compil
                 family = "legacy reflective GameTest structure placement"
             ))
             active = true
+        } else {
+            val eventMatch = modId?.let { findEventRegisteredGenerator(units) }
+            if (eventMatch != null) {
+                registrarFqn = eventMatch.owner.fullyQualifiedName.orElseThrow()
+                registrarSimple = eventMatch.owner.nameAsString
+                generateMethodName = eventMatch.generateMethod.nameAsString
+                planEventRegisteredGenerator(eventMatch, units)
+                active = true
+            }
         }
     }
 
     private data class GeneratorMatch(
         val unit: CompilationUnit,
+        val root: Path,
         val owner: ClassOrInterfaceDeclaration,
         val generateMethod: MethodDeclaration,
         val holdersField: VariableDeclarator
     )
 
+    private data class EventRegisteredGeneratorMatch(
+        val ownerUnit: CompilationUnit,
+        val ownerRoot: Path,
+        val owner: ClassOrInterfaceDeclaration,
+        val generateMethod: MethodDeclaration,
+        val registrations: List<EventRegistration>
+    )
+
+    private data class EventRegistration(
+        val eventUnit: CompilationUnit,
+        val eventMethod: MethodDeclaration,
+        val registerStmt: ExpressionStmt,
+        val registerCall: MethodCallExpr
+    )
+
     private fun findReflectiveGenerator(units: List<Pair<CompilationUnit, Path>>): GeneratorMatch? {
-        for ((unit, _) in units) {
+        for ((unit, root) in units) {
             for (owner in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
                 val generateMethod = owner.methods.firstOrNull { method ->
                     method.parameters.isEmpty() && method.annotations.any {
@@ -147,14 +179,168 @@ internal class Neo2612ReflectiveGameTests(project: Path, units: List<Pair<Compil
                         init.asArrayInitializerExpr().values.isNotEmpty() &&
                         init.asArrayInitializerExpr().values.all { it is ClassExpr }
                 } ?: continue
-                return GeneratorMatch(unit, owner, generateMethod, holdersField)
+                return GeneratorMatch(unit, root, owner, generateMethod, holdersField)
             }
         }
         return null
     }
 
-    private fun findTestFunctionFactory(units: List<Pair<CompilationUnit, Path>>): Pair<CompilationUnit, ClassOrInterfaceDeclaration>? {
+    private fun findEventRegisteredGenerator(units: List<Pair<CompilationUnit, Path>>): EventRegisteredGeneratorMatch? {
+        val ownersByFqn = linkedMapOf<String, Triple<CompilationUnit, Path, ClassOrInterfaceDeclaration>>()
+        for ((unit, root) in units) {
+            for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                val fqn = type.fullyQualifiedName.orElse(null) ?: continue
+                ownersByFqn[fqn] = Triple(unit, root, type)
+            }
+        }
+        val registrationsByTarget = linkedMapOf<String, MutableList<EventRegistration>>()
         for ((unit, _) in units) {
+            for (call in unit.findAll(MethodCallExpr::class.java)) {
+                if (call.nameAsString != "register" || call.arguments.size != 1) continue
+                val arg = call.getArgument(0) as? ClassExpr ?: continue
+                val resolvedCall = runCatching { call.resolve() }.getOrNull() ?: continue
+                if (resolvedCall.declaringType().qualifiedName != REGISTER_EVENT) continue
+                val stmt = call.parentNode.orElse(null) as? ExpressionStmt ?: continue
+                val method = stmt.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
+                val hasEventParam = method.parameters.size == 1 && runCatching {
+                    method.getParameter(0).type.resolve().describe() == REGISTER_EVENT
+                }.getOrDefault(false)
+                if (!hasEventParam) continue
+                val targetFqn = runCatching { arg.type.resolve().asReferenceType().qualifiedName }.getOrNull() ?: continue
+                registrationsByTarget.getOrPut(targetFqn) { mutableListOf() } += EventRegistration(unit, method, stmt, call)
+            }
+        }
+        val candidates = mutableListOf<EventRegisteredGeneratorMatch>()
+        for ((targetFqn, regs) in registrationsByTarget) {
+            val (ownerUnit, ownerRoot, owner) = ownersByFqn[targetFqn] ?: continue
+            if (!owner.isPublic || owner.isInterface || owner.isAbstract) continue
+            val hasHolderAnnotation = owner.annotations.any {
+                it.nameAsString.substringAfterLast('.') == "GameTestHolder" &&
+                    runCatching { it.resolve().qualifiedName == GAME_TEST_HOLDER }.getOrDefault(false)
+            }
+            val hasGameTestMethods = owner.methods.any { m ->
+                m.annotations.any {
+                    it.nameAsString.substringAfterLast('.') == "GameTest" &&
+                        runCatching { it.resolve().qualifiedName == GAME_TEST }.getOrDefault(false)
+                }
+            }
+            if (hasHolderAnnotation || hasGameTestMethods) continue
+            val generators = owner.methods.filter { method ->
+                method.isPublic && method.isStatic && method.parameters.isEmpty() && method.annotations.any {
+                    it.nameAsString.substringAfterLast('.') == "GameTestGenerator" &&
+                        runCatching { it.resolve().qualifiedName == "$FRAMEWORK.GameTestGenerator" }.getOrDefault(false)
+                }
+            }
+            val generateMethod = generators.singleOrNull() ?: continue
+            if (!returnsTestFunctionIterable(generateMethod)) continue
+            candidates += EventRegisteredGeneratorMatch(ownerUnit, ownerRoot, owner, generateMethod, regs)
+        }
+        return candidates.singleOrNull()
+    }
+
+    private fun returnsTestFunctionIterable(method: MethodDeclaration): Boolean {
+        val resolved = runCatching { method.type.resolve() }.getOrNull() ?: return false
+        if (!resolved.isReferenceType) return false
+        val ref = resolved.asReferenceType()
+        val iterableOrSelf = ref.qualifiedName in ITERABLE_TYPES || ref.allAncestors.any { it.qualifiedName == "java.lang.Iterable" }
+        if (!iterableOrSelf) return false
+        val arg = ref.typeParametersValues().singleOrNull() ?: return false
+        return arg.isReferenceType && arg.asReferenceType().qualifiedName == TEST_FUNCTION
+    }
+
+    private fun planEventRegisteredGenerator(match: EventRegisteredGeneratorMatch, units: List<Pair<CompilationUnit, Path>>) {
+        val targetPkg = requireNotNull(pkg)
+        val ownerFqn = match.owner.fullyQualifiedName.orElseThrow()
+        val ownerSimple = match.owner.nameAsString
+        val generatorAnnotation = match.generateMethod.annotations.single {
+            it.nameAsString.substringAfterLast('.') == "GameTestGenerator"
+        }
+        mark(generatorAnnotation)
+        add(match.ownerUnit) { generatorAnnotation.remove() }
+        removeImports(match.ownerUnit, setOf("$FRAMEWORK.GameTestGenerator"))
+
+        val removedNodesByUnit = IdentityHashMap<CompilationUnit, MutableSet<Node>>()
+        for (reg in match.registrations) {
+            val bodyStatements = reg.eventMethod.body.map { it.statements.size }.orElse(0)
+            val removeWholeMethod = bodyStatements == 1
+            val removedNode: Node = if (removeWholeMethod) reg.eventMethod else reg.registerStmt
+            removedNodesByUnit.getOrPut(reg.eventUnit) { java.util.Collections.newSetFromMap(IdentityHashMap()) } += removedNode
+            mark(removedNode)
+            add(reg.eventUnit) {
+                if (removeWholeMethod) reg.eventMethod.remove() else reg.registerStmt.remove()
+            }
+        }
+        for ((eventUnit, removedNodes) in removedNodesByUnit) {
+            fun insideRemoved(node: Node): Boolean = generateSequence(node) { it.parentNode.orElse(null) }.any { it in removedNodes }
+            val stillUsesRegisterEvent = eventUnit.findAll(ClassOrInterfaceType::class.java).any {
+                it.nameAsString == "RegisterGameTestsEvent" && !insideRemoved(it)
+            }
+            if (!stillUsesRegisterEvent) removeImports(eventUnit, setOf(REGISTER_EVENT))
+            val stillUsesOwner = eventUnit.findAll(ClassOrInterfaceType::class.java).any {
+                it.nameAsString == ownerSimple && !insideRemoved(it)
+            } || eventUnit.findAll(NameExpr::class.java).any {
+                it.nameAsString == ownerSimple && !insideRemoved(it)
+            }
+            if (!stillUsesOwner) removeImports(eventUnit, setOf(ownerFqn))
+            val stillUsesSubscribe = eventUnit.findAll(AnnotationExpr::class.java).any {
+                it.nameAsString.substringAfterLast('.') == "SubscribeEvent" && !insideRemoved(it)
+            }
+            if (!stillUsesSubscribe) removeImports(eventUnit, setOf("net.neoforged.bus.api.SubscribeEvent"))
+        }
+
+        for ((unit, root) in units) {
+            if (isGameTestServerMixin(unit)) continue
+            val hasTestFunction = unit === match.ownerUnit ||
+                unit.imports.any { !it.isStatic && it.nameAsString == TEST_FUNCTION } ||
+                unit.findAll(ClassOrInterfaceType::class.java).any {
+                    it.nameAsString == "TestFunction" &&
+                        runCatching { it.resolve().asReferenceType().qualifiedName == TEST_FUNCTION }.getOrDefault(false)
+                }
+            if (!hasTestFunction) continue
+            definitionRoots.add(root.toAbsolutePath().normalize())
+            aliasTypes(unit, TEST_FUNCTION, "$targetPkg.LegacyTestDefinition")
+            removeImports(unit, setOf(TEST_FUNCTION))
+            // Only mark constructors/members that exist identically on LegacyTestDefinition; any other TestFunction
+            // constructor overload or method remains unmarked so Neo2612GameTests fails closed.
+            for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
+                if (creation.type.nameAsString != "TestFunction") continue
+                val resolved = runCatching { creation.resolve() }.getOrNull() ?: continue
+                if (resolved.declaringType().qualifiedName == TEST_FUNCTION && resolved.numberOfParams == 12) {
+                    mark(creation)
+                    expressions.getOrPut(unit) { mutableListOf() } += creation
+                }
+            }
+            for (call in unit.findAll(MethodCallExpr::class.java)) {
+                if (call.nameAsString !in LEGACY_TEST_DEFINITION_ACCESSORS) continue
+                val resolved = runCatching { call.resolve() }.getOrNull() ?: continue
+                if (resolved.declaringType().qualifiedName == TEST_FUNCTION &&
+                    (call.arguments.isEmpty() || (call.nameAsString == "equals" && call.arguments.size == 1))) {
+                    mark(call)
+                }
+            }
+            for (ref in unit.findAll(MethodReferenceExpr::class.java)) {
+                if (ref.identifier !in LEGACY_TEST_DEFINITION_ACCESSORS) continue
+                val resolved = runCatching { ref.resolve() }.getOrNull() ?: continue
+                if (resolved.declaringType().qualifiedName == TEST_FUNCTION) {
+                    mark(ref)
+                }
+            }
+        }
+    }
+
+    private fun isGameTestServerMixin(unit: CompilationUnit): Boolean {
+        val type = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        val mixin = type.annotations.singleOrNull {
+            it.nameAsString.substringAfterLast('.') == "Mixin" &&
+                runCatching { it.resolve().qualifiedName == "org.spongepowered.asm.mixin.Mixin" }.getOrDefault(false)
+        } ?: return false
+        return mixin.findAll(ClassExpr::class.java).any {
+            runCatching { it.type.resolve().describe() }.getOrNull() == "$FRAMEWORK.GameTestServer"
+        }
+    }
+
+    private fun findTestFunctionFactory(units: List<Pair<CompilationUnit, Path>>): Triple<CompilationUnit, Path, ClassOrInterfaceDeclaration>? {
+        for ((unit, root) in units) {
             for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
                 val extendsTestFn = runCatching {
                     type.resolve().allAncestors.any { it.qualifiedName == TEST_FUNCTION }
@@ -172,7 +358,7 @@ internal class Neo2612ReflectiveGameTests(project: Path, units: List<Pair<Compil
                     }
                 }
                 if ((extendsTestFn || constructsTestFn) && hasStructureBlockRun) {
-                    return unit to type
+                    return Triple(unit, root, type)
                 }
             }
         }
@@ -333,16 +519,26 @@ internal class Neo2612ReflectiveGameTests(project: Path, units: List<Pair<Compil
                 }
             """.trimIndent().prependIndent("    ") + "\n"
         }
-        return listOf("LegacyReflectiveGameTest", "LegacyTestDefinition", "LegacyReflectiveGameTests").associate { name ->
-            val rendered = template(name)
-                .replace("@MODID@", targetMod)
-                .replace("@REGISTRAR_FQN@", requireNotNull(registrarFqn))
-                .replace("@REGISTRAR_SIMPLE@", requireNotNull(registrarSimple))
-                .replace("@GENERATE_METHOD@", requireNotNull(generateMethodName))
-                .replace("@FACTORY_IMPORT@", factoryImport)
-                .replace("@KEY_FOR_LEGACY_NAME@", keyForLegacyName)
-            sourceRoot.resolve("${targetPkg.replace('.', '/')}/$name.java") to rendered
+        val normalizedProject = project.toAbsolutePath().normalize()
+        val externalRoots = definitionRoots.filter { !it.startsWith(normalizedProject) }.distinct()
+        val vanillaRoots = if (externalRoots.isNotEmpty()) externalRoots else listOf(sourceRoot)
+        fun render(name: String): String = template(name)
+            .replace("@MODID@", targetMod)
+            .replace("@REGISTRAR_FQN@", requireNotNull(registrarFqn))
+            .replace("@REGISTRAR_SIMPLE@", requireNotNull(registrarSimple))
+            .replace("@GENERATE_METHOD@", requireNotNull(generateMethodName))
+            .replace("@FACTORY_IMPORT@", factoryImport)
+            .replace("@KEY_FOR_LEGACY_NAME@", keyForLegacyName)
+        val pkgDir = targetPkg.replace('.', '/')
+        val files = linkedMapOf<Path, String>()
+        if (usesLegacyAnnotation) {
+            files[sourceRoot.resolve("$pkgDir/LegacyReflectiveGameTest.java")] = render("LegacyReflectiveGameTest")
         }
+        for (root in vanillaRoots) {
+            files[root.resolve("$pkgDir/LegacyTestDefinition.java")] = render("LegacyTestDefinition")
+        }
+        files[sourceRoot.resolve("$pkgDir/LegacyReflectiveGameTests.java")] = render("LegacyReflectiveGameTests")
+        return files
     }
 
     private fun template(name: String): String = readTemplate(name).replace("@PACKAGE@", requireNotNull(pkg))
@@ -355,10 +551,18 @@ internal class Neo2612ReflectiveGameTests(project: Path, units: List<Pair<Compil
         const val GAME_TEST = "$FRAMEWORK.GameTest"
         const val TEST_FUNCTION = "$FRAMEWORK.TestFunction"
         const val GAME_TEST_HELPER = "$FRAMEWORK.GameTestHelper"
+        const val GAME_TEST_HOLDER = "net.neoforged.neoforge.gametest.GameTestHolder"
+        const val REGISTER_EVENT = "net.neoforged.neoforge.event.RegisterGameTestsEvent"
         const val STRUCTURE_BLOCK_ENTITY = "net.minecraft.world.level.block.entity.StructureBlockEntity"
         const val CALLBACK = "com/modporter/generated/gametest/LegacyGameTestCallback.java"
         const val ORIGIN = "com/modporter/generated/gametest/mixin/LegacyGameTestOriginMixin.java"
         const val WARMUP = "com/modporter/generated/gametest/mixin/LegacyGameTestWarmupMixin.java"
         val TEST_ATTRIBUTES = setOf("template", "timeoutTicks", "batch", "rotationSteps", "required", "setupTicks", "attempts", "requiredSuccesses")
+        val ITERABLE_TYPES = setOf("java.lang.Iterable", "java.util.Collection", "java.util.List", "java.util.Set")
+        val LEGACY_TEST_DEFINITION_ACCESSORS = setOf(
+            "batchName", "testName", "structureName", "rotation", "maxTicks", "setupTicks",
+            "required", "manualOnly", "maxAttempts", "requiredSuccesses", "skyAccess", "function",
+            "toString", "equals", "hashCode"
+        )
     }
 }

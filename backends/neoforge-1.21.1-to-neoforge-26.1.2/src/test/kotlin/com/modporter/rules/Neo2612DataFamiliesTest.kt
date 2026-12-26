@@ -981,4 +981,80 @@ class Neo2612DataFamiliesTest {
         assertTrue(backupMixin.contains("private static final Set<String> BACKUP_IDS = Set.of(\"backupData\");"), backupMixin)
         assertTrue(backupMixin.contains("if (name == null || !BACKUP_IDS.contains(name)) {"), backupMixin)
     }
+
+    @Test fun `entity save overrides non-base reads cast receivers and deferred entity builder helper convert while invalid forms fail closed`() {
+        val (source, api) = fixture()
+        put(api, "net/minecraft/world/entity/Entity.java", api.resolve("net/minecraft/world/entity/Entity.java").readText().replace(
+            "public boolean save(net.minecraft.nbt.CompoundTag tag) { return true; }",
+            """
+            public boolean save(net.minecraft.nbt.CompoundTag tag) { return true; }
+            public boolean saveAsPassenger(net.minecraft.nbt.CompoundTag tag) { return true; }
+            public net.minecraft.nbt.CompoundTag saveWithoutId(net.minecraft.nbt.CompoundTag tag) { return tag; }
+            """.trimIndent()
+        ))
+        val eagle = put(source, "src/main/java/example/Bird.java", """
+            package example;
+            import net.minecraft.nbt.CompoundTag;
+            import net.minecraft.world.entity.Entity;
+            public class Bird extends Entity {
+                @Override public boolean save(CompoundTag compound) {
+                    compound.putString("id", "bird");
+                    super.save(compound);
+                    return true;
+                }
+                @Override public boolean saveAsPassenger(CompoundTag compound) {
+                    return super.saveAsPassenger(compound);
+                }
+                @Override protected void readAdditionalSaveData(CompoundTag compound) {}
+                @Override protected void addAdditionalSaveData(CompoundTag compound) {
+                    if (compound.contains("CustomOnlyKey")) {
+                        compound.putInt("Seen", 1);
+                    }
+                }
+                static void loadInto(Entity entity, CompoundTag tag) {
+                    ((Bird) entity).readAdditionalSaveData(tag);
+                }
+            }
+        """.trimIndent())
+        val reg = put(source, "src/main/java/example/Entities.java", """
+            package example;
+            import net.minecraft.world.entity.EntityType;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            public class Entities {
+                static final DeferredRegister<EntityType<?>> REG = null;
+                static final Object BIRD = REG.register("bird", () -> make(EntityType.Builder.of(), "bird"));
+                private static EntityType make(EntityType.Builder builder, String name) {
+                    return builder.build(name);
+                }
+            }
+        """.trimIndent())
+        val accepted = pass(source, api)
+        assertTrue(accepted.errors.isEmpty(), accepted.errors.joinToString())
+        val birdText = eagle.readText()
+        assertTrue(birdText.contains("public boolean save(net.minecraft.world.level.storage.ValueOutput output)"), birdText)
+        assertTrue(birdText.contains("writeParentReturn(compound, output, super::save)"), birdText)
+        assertTrue(birdText.contains("writeParentReturn(compound, output, super::saveAsPassenger)"), birdText)
+        assertTrue(birdText.contains("final var modporterEntity"), birdText)
+        val regText = reg.readText()
+        assertTrue(regText.contains("make(EntityType.Builder builder, net.minecraft.resources.Identifier name)"), regText)
+        assertTrue(regText.contains("Registries.ENTITY_TYPE, name"), regText)
+        assertTrue(regText.contains("modporterEntityTypeId -> make("), regText)
+
+        // Negative: reading caller compound inside save(CompoundTag) override fails closed.
+        eagle.deleteExisting()
+        reg.deleteExisting()
+        put(source, "src/main/java/example/BadSave.java", """
+            package example;
+            import net.minecraft.nbt.CompoundTag;
+            import net.minecraft.world.entity.Entity;
+            public class BadSave extends Entity {
+                @Override public boolean save(CompoundTag compound) {
+                    if (compound.contains("Pos")) return false;
+                    return super.save(compound);
+                }
+            }
+        """.trimIndent())
+        val refused = pass(source, api)
+        assertTrue(refused.errors.any { "reads its caller compound" in it }, refused.errors.joinToString())
+    }
 }

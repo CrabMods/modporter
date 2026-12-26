@@ -34,6 +34,9 @@ public abstract class LegacyCustomDimensionEffects implements CustomSkyboxRender
     }
 
     private static final Map<Identifier, LegacyCustomDimensionEffects> REGISTRY = new ConcurrentHashMap<>();
+    private static final LegacyCustomDimensionEffects DEFAULT_OVERWORLD = new OverworldEffects();
+    private static final LegacyCustomDimensionEffects DEFAULT_NETHER = new NetherEffects();
+    private static final LegacyCustomDimensionEffects DEFAULT_END = new EndEffects();
     private final float cloudLevel;
     private final boolean hasGround;
     private final SkyType skyType;
@@ -123,7 +126,7 @@ public abstract class LegacyCustomDimensionEffects implements CustomSkyboxRender
         return REGISTRY.get(id);
     }
 
-    public static @Nullable LegacyCustomDimensionEffects forLevel(ClientLevel level) {
+    public static LegacyCustomDimensionEffects forLevel(ClientLevel level) {
         Identifier sky = level.environmentAttributes().getValue(NeoForgeEnvironmentAttributes.CUSTOM_SKYBOX, BlockPos.ZERO);
         LegacyCustomDimensionEffects found = sky == null ? null : REGISTRY.get(sky);
         if (found != null) {
@@ -135,7 +138,15 @@ public abstract class LegacyCustomDimensionEffects implements CustomSkyboxRender
             return found;
         }
         Identifier clouds = level.environmentAttributes().getValue(NeoForgeEnvironmentAttributes.CUSTOM_CLOUDS, BlockPos.ZERO);
-        return clouds == null ? null : REGISTRY.get(clouds);
+        found = clouds == null ? null : REGISTRY.get(clouds);
+        if (found != null) {
+            return found;
+        }
+        return switch (level.dimensionType().skybox()) {
+            case NONE -> DEFAULT_NETHER;
+            case END -> DEFAULT_END;
+            case OVERWORLD -> DEFAULT_OVERWORLD;
+        };
     }
 
     public static Vec3 skyColor(ClientLevel level, Vec3 pos, float partialTick) {

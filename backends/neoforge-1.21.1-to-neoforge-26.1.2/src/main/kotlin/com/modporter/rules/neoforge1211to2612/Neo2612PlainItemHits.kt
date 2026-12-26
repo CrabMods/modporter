@@ -213,14 +213,29 @@ internal class Neo2612PlainItemHits(
         }
     }
 
-    /** True when every ancestor up to vanilla Item is a source-owned class that does not declare its own hit callback. */
+    /** True when every ancestor up to vanilla Item (source-owned or non-tool platform/library) does not declare its own hit callback. */
     private fun isPlainItemHierarchy(owner: ClassOrInterfaceDeclaration): Boolean {
         var current = owner
         val seen = java.util.Collections.newSetFromMap(IdentityHashMap<ClassOrInterfaceDeclaration, Boolean>())
         while (seen.add(current)) {
             val parent = directParent(current) ?: return false
             if (parent == ITEM) return true
-            val parentDecl = sourceTypes.singleOrNull { it.fullyQualifiedName.orElse(null) == parent } ?: return false
+            val parentDecl = sourceTypes.singleOrNull { it.fullyQualifiedName.orElse(null) == parent }
+            if (parentDecl == null) {
+                var external = current.extendedTypes.single().resolve().asReferenceType().typeDeclaration.orElse(null)
+                    as? com.github.javaparser.resolution.declarations.ResolvedClassDeclaration
+                while (external != null) {
+                    val qn = external.qualifiedName
+                    if (qn == ITEM) return true
+                    if (qn in TOOL_ITEM_ANCESTORS) return false
+                    if (external.declaredMethods.any { (it.name == "hurtEnemy" || it.name == "postHurtEnemy") && it.numberOfParams == 3 && !it.isStatic }) {
+                        return false
+                    }
+                    external = external.superClass.orElse(null)?.typeDeclaration?.orElse(null)
+                        as? com.github.javaparser.resolution.declarations.ResolvedClassDeclaration
+                }
+                return false
+            }
             if (parentDecl.methods.any { (it.nameAsString == "hurtEnemy" || it.nameAsString == "postHurtEnemy") && it.parameters.size == 3 && !it.isStatic }) {
                 return false
             }
@@ -281,5 +296,14 @@ internal class Neo2612PlainItemHits(
         const val ITEM_STACK = "net.minecraft.world.item.ItemStack"
         const val LIVING_ENTITY = "net.minecraft.world.entity.LivingEntity"
         val HIT_PARAMETERS = listOf(ITEM_STACK, LIVING_ENTITY, LIVING_ENTITY)
+        val TOOL_ITEM_ANCESTORS = setOf(
+            "net.minecraft.world.item.TieredItem",
+            "net.minecraft.world.item.SwordItem",
+            "net.minecraft.world.item.DiggerItem",
+            "net.minecraft.world.item.AxeItem",
+            "net.minecraft.world.item.PickaxeItem",
+            "net.minecraft.world.item.ShovelItem",
+            "net.minecraft.world.item.HoeItem"
+        )
     }
 }

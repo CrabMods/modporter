@@ -188,6 +188,34 @@ class Neo2612MixinRefmapsTest {
         assertEquals("{\"injectors\":{\"refmap\":\"x\"}}", Neo2612MixinRefmaps.withoutRefmap("{\"injectors\":{\"refmap\":\"x\"},\"refmap\":\"r.json\"}"))
         assertEquals(listOf("a.mixins.json", "b.mixins.json"), Neo2612MixinRefmaps.declared(
             "[[mods]]\nconfig=\"not-a-mixin.json\"\n[[mixins]]\nconfig=\"a.mixins.json\"\n# config=\"c.json\"\n[[mixins]]\n    config = 'b.mixins.json'\n"))
+        assertEquals(listOf("demo.mixins.json", "demo_forge.mixins.json"), Neo2612MixinRefmaps.declared(
+            "[[mixins]]\nconfig = \"\${mod_id}.mixins.json\"\n[[mixins]]\nconfig = \"\${mod_id}_forge.mixins.json\"\n",
+            mapOf("mod_id" to "demo")))
+    }
+
+    @Test fun `template mods toml mixin entries expand gradle properties and drop unemitted refmaps`() {
+        val root = temp.resolve("template-root")
+        root.resolve("settings.gradle.kts").also { it.parent.createDirectories() }.writeText("include(\"demo\")\n")
+        val module = root.resolve("demo")
+        module.resolve("src/main/templates/META-INF").createDirectories()
+        module.resolve("src/main/resources").createDirectories()
+        module.resolve("gradle.properties").writeText("mod_id=demo\n")
+        module.resolve("src/main/templates/META-INF/neoforge.mods.toml").writeText("""
+            modLoader="javafml"
+            loaderVersion="[4,)"
+            license="MIT"
+            [[mods]]
+            modId="${'$'}{mod_id}"
+            version="1.0"
+            [[mixins]]
+            config="${'$'}{mod_id}.mixins.json"
+        """.trimIndent() + "\n")
+        module.resolve("src/main/resources/demo.mixins.json").writeText(config)
+        val templateBuild = Neo2612MixinRefmaps.Build(root, listOf(Neo2612MixinRefmaps.Project(":demo", module, listOf("java", "neoForge"), listOf(
+            Neo2612MixinRefmaps.SourceSet("main", listOf(module.resolve("src/main/resources")), ":demo:compileJava", emptyList(), emptyList())))))
+        val result = run(module, templateBuild)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertEquals(Neo2612MixinRefmaps.withoutRefmap(config), module.resolve("src/main/resources/demo.mixins.json").readText())
     }
 
     @Test fun `the build facts written by the init script parse with explicit and absent processor paths`() {
@@ -202,5 +230,68 @@ class Neo2612MixinRefmapsTest {
         // The init script registers the resolving task on the root project only.
         val script = requireNotNull(Neo2612MixinRefmaps::class.java.getResourceAsStream("/rules/neoforge1211to2612/mixin-refmap-build.init.gradle")).use { it.readBytes().decodeToString() }
         assertTrue(script.contains("rootProject {") && script.contains("tasks.register('modporterMixinRefmapBuild')") && script.contains("modporter.mixin-refmap-build.v1"))
+    }
+
+    @Test fun `processed-mod json supplies expanded mixin configs when neoforge mods toml uses buildSrc placeholders`() {
+        val root = temp.resolve("processed-mod-root")
+        root.resolve("settings.gradle.kts").also { it.parent.createDirectories() }.writeText("include(\"common\", \"neoforge\", \"fabric\")\n")
+        val neoforge = root.resolve("neoforge")
+        neoforge.resolve("src/main/resources/META-INF").createDirectories()
+        val templateToml = "modLoader=\"javafml\"\nloaderVersion=\"[4,)\"\n[[mods]]\nmodId=\"\${MOD_ID}\"\nversion=\"1.0\"\n[[mixins]]\nconfig=\"\${MOD_ID}.mixins.json\"\n[[mixins]]\nconfig=\"\${MOD_ID}.neoforge.mixins.json\"\n"
+        val resultToml = templateToml.replace("\${MOD_ID}", "craft")
+        neoforge.resolve("src/main/resources/META-INF/neoforge.mods.toml").writeText(templateToml)
+        root.resolve(".modporter/source-sdk").createDirectories()
+        root.resolve(".modporter/source-sdk/processed-mod.json").writeText(
+            """{"module":${kotlinx.serialization.json.JsonPrimitive(neoforge.toString())},"template":${kotlinx.serialization.json.JsonPrimitive(templateToml)},"result":${kotlinx.serialization.json.JsonPrimitive(resultToml)}}"""
+        )
+        val commonRes = root.resolve("common/src/main/resources").also { it.createDirectories() }
+        commonRes.resolve("craft.mixins.json").writeText(config.replace("example", "craft"))
+        neoforge.resolve("src/main/resources/craft.neoforge.mixins.json").writeText(config.replace("example", "craft.neoforge"))
+
+        val resolvedBuild = Neo2612MixinRefmaps.Build(root, listOf(
+            Neo2612MixinRefmaps.Project(":neoforge", neoforge, listOf("java", "neoForge"), listOf(
+                Neo2612MixinRefmaps.SourceSet("main", listOf(neoforge.resolve("src/main/resources"), commonRes), ":neoforge:compileJava", emptyList(), emptyList()))),
+            Neo2612MixinRefmaps.Project(":common", root.resolve("common"), listOf("java"), listOf(
+                Neo2612MixinRefmaps.SourceSet("main", listOf(commonRes), ":common:compileJava", emptyList(), emptyList())))
+        ))
+        val pass = Neo2612ResourcesPass(
+            context(),
+            refmapBuild = { resolvedBuild },
+            sharedResources = { listOf(commonRes) }
+        )
+        val result = pass.apply(neoforge)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertFalse("\"refmap\"" in commonRes.resolve("craft.mixins.json").readText())
+        assertFalse("\"refmap\"" in neoforge.resolve("src/main/resources/craft.neoforge.mixins.json").readText())
+    }
+
+    @Test fun `scopedTask selects subproject configure-on-demand task when classpath-current json binds a multi-loader module`() {
+        val root = temp.resolve("scoped-refmap-root")
+        root.resolve("settings.gradle.kts").also { it.parent.createDirectories() }.writeText("include(\"neoforge\", \"fabric\")\n")
+        val neoforge = root.resolve("neoforge").also { it.createDirectories() }
+        assertEquals(listOf(":modporterMixinRefmapBuild"), Neo2612MixinRefmaps.scopedTask(root, neoforge))
+
+        root.resolve(".modporter/source-sdk").createDirectories()
+        val srcDir = neoforge.resolve("src/main/java").also { it.createDirectories() }
+        root.resolve(".modporter/source-sdk/classpath-current.json").writeText(
+            """{"project":":neoforge","sourceRoots":[${kotlinx.serialization.json.JsonPrimitive(srcDir.toString())}]}"""
+        )
+        assertEquals(
+            listOf("--configure-on-demand", "--no-configuration-cache", ":neoforge:modporterMixinRefmapBuild"),
+            Neo2612MixinRefmaps.scopedTask(root, neoforge)
+        )
+        assertEquals(listOf(":modporterMixinRefmapBuild"), Neo2612MixinRefmaps.scopedTask(root, root))
+    }
+
+    @Test fun `init script evaluates intermediate ancestor projects before binding cross-project dependsOn`() {
+        val script = requireNotNull(Neo2612MixinRefmaps::class.java.getResourceAsStream("/rules/neoforge1211to2612/mixin-refmap-build.init.gradle")).use { it.readBytes().decodeToString() }
+        val evalIdx = script.indexOf("project.evaluationDependsOn(ancestor.path)")
+        val configureIdx = script.indexOf("factsTask.configure {")
+        val depIdx = script.indexOf("dependsOn(depPaths.collect")
+        assertTrue(evalIdx > 0, "Expected ancestor evaluationDependsOn guard in mixin-refmap-build.init.gradle")
+        assertTrue(configureIdx > evalIdx, "Ancestor evaluation must run eagerly in afterEvaluate before factsTask.configure")
+        assertTrue(depIdx > configureIdx, "Cross-project dependsOn must remain inside factsTask.configure after ancestor evaluation")
+        assertTrue(script.contains("!ancestor.state.executed && ancestor != project"), "Guard must skip already-executed ancestors and self")
+        assertTrue(script.contains("while (cursor != null && cursor != project.rootProject)"), "Guard must walk all intermediate ancestors below rootProject")
     }
 }

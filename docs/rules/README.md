@@ -19,6 +19,24 @@ invalid input. The commands run from a source checkout using Python's standard
 library. They do not execute mod builds, require credentials or modify the
 migration runtime.
 
+## Explicit biome music choices
+
+On the Forge 1.20.1 to NeoForge 1.21.1 route, the older optional music
+decoder can ignore a sound that the newer registry rejects. The converter
+does not infer a replacement track. When a project owner chooses a sound,
+set `MODPORTER_BIOME_MUSIC_CHOICES` for that conversion to the absolute path
+of a UTF-8 TSV with the columns `file`, `sha256Lf`, `from` and `to`, in that order.
+Keep the header and separate fields with a single tab.
+
+Use a forward-slash path relative to the mod module under
+`src/main/resources/data/<namespace>/worldgen/biome/` or its generated
+resource counterpart. Hash the original UTF-8 JSON with CRLF normalized
+to LF using SHA-256 and lowercase hex. Both sound IDs must be namespaced.
+The pass checks all rows before writing and edits only the matching
+`effects.music.sound` literal. A missing input, duplicate path, stale hash
+or ambiguous sound fails the selection. Native validation still needs to
+load the referenced sound. Leave the variable unset for ordinary runs.
+
 ## Where to make a change
 
 | Source | Responsibility |

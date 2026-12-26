@@ -138,6 +138,84 @@ class Neo2612LineStripUsesTest {
         }
     }
 
+    @Test fun `independent segments accept vanilla LevelRenderer renderLineBox and reject strip wrong arity and shadows`() {
+        fun checkLineBox(id: String, code: String, segments: Boolean = true, extraApi: Map<String, String> = emptyMap()) {
+            val bound = bind(id, code)
+            val api = temp.resolve("$id/api")
+            put(api, "net/minecraft/client/renderer/LevelRenderer.java", """
+                package net.minecraft.client.renderer;
+                import com.mojang.blaze3d.vertex.VertexConsumer;
+                public class LevelRenderer {
+                    public static void renderLineBox(Object pose, VertexConsumer vc, double x0, double y0, double z0, double x1, double y1, double z1, float r, float g, float b, float a, float r2, float g2, float b2) {}
+                    public static void renderLineBox(Object pose, VertexConsumer vc, Object box, float r, float g, float b, float a) {}
+                    public static void renderLineBox(Object pose, VertexConsumer vc, double x0, double y0, double z0, double x1, double y1, double z1, float r) {}
+                    public static void renderLineBox(VertexConsumer vc, Object pose, Object box, float r, float g, float b, float a) {}
+                }
+            """)
+            extraApi.forEach { (rel, src) -> put(api, rel, src) }
+            val types = CombinedTypeSolver()
+            val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+                .setSymbolResolver(JavaSymbolSolver(types))
+            types.add(JavaParserTypeSolver(api, config))
+            types.add(JavaParserTypeSolver(temp.resolve("$id/src/main/java"), config))
+            types.add(ReflectionTypeSolver())
+            val unit = JavaParser(config).parse(temp.resolve("$id/src/main/java/example/Hook.java")).result.orElseThrow()
+            val buffer = unit.findAll(MethodCallExpr::class.java).single { it.nameAsString == "getBuffer" }
+            Neo2612LineStripUses.requireSupported(unit, buffer, types, segments = segments)
+        }
+        val vc = "com.mojang.blaze3d.vertex.VertexConsumer"
+        assertDoesNotThrow {
+            checkLineBox("lb15", """
+                void draw(net.minecraft.client.renderer.MultiBufferSource src, Object pose) {
+                    $vc line = src.getBuffer(net.minecraft.client.renderer.RenderType.lines());
+                    net.minecraft.client.renderer.LevelRenderer.renderLineBox(pose, line, 0,0,0,1,1,1,1,0,0,1,1,0,0);
+                }
+            """)
+        }
+        assertDoesNotThrow {
+            checkLineBox("lb7", """
+                void draw(net.minecraft.client.renderer.MultiBufferSource src, Object pose, Object box) {
+                    $vc line = src.getBuffer(net.minecraft.client.renderer.RenderType.lines());
+                    net.minecraft.client.renderer.LevelRenderer.renderLineBox(pose, line, box, 1,0,0,1);
+                }
+            """)
+        }
+        assertThrows<IllegalArgumentException> {
+            checkLineBox("lb_strip", """
+                void draw(net.minecraft.client.renderer.MultiBufferSource src, Object pose, Object box) {
+                    $vc line = src.getBuffer(net.minecraft.client.renderer.RenderType.lineStrip());
+                    net.minecraft.client.renderer.LevelRenderer.renderLineBox(pose, line, box, 1,0,0,1);
+                }
+            """, segments = false)
+        }
+        assertThrows<IllegalArgumentException> {
+            checkLineBox("lb_arity9", """
+                void draw(net.minecraft.client.renderer.MultiBufferSource src, Object pose) {
+                    $vc line = src.getBuffer(net.minecraft.client.renderer.RenderType.lines());
+                    net.minecraft.client.renderer.LevelRenderer.renderLineBox(pose, line, 0,0,0,1,1,1,1);
+                }
+            """)
+        }
+        assertThrows<IllegalArgumentException> {
+            checkLineBox("lb_arg0", """
+                void draw(net.minecraft.client.renderer.MultiBufferSource src, Object pose, Object box) {
+                    $vc line = src.getBuffer(net.minecraft.client.renderer.RenderType.lines());
+                    net.minecraft.client.renderer.LevelRenderer.renderLineBox(line, pose, box, 1,0,0,1);
+                }
+            """)
+        }
+        assertThrows<IllegalArgumentException> {
+            checkLineBox("lb_shadow", """
+                void draw(net.minecraft.client.renderer.MultiBufferSource src, Object pose, Object box) {
+                    $vc line = src.getBuffer(net.minecraft.client.renderer.RenderType.lines());
+                    custom.LevelRenderer.renderLineBox(pose, line, box, 1,0,0,1);
+                }
+            """, extraApi = mapOf(
+                "custom/LevelRenderer.java" to "package custom; import com.mojang.blaze3d.vertex.VertexConsumer; public class LevelRenderer { public static void renderLineBox(Object pose, VertexConsumer vc, Object box, float r, float g, float b, float a) {} }"
+            ))
+        }
+    }
+
     @Test fun `accepts a direct complete vertex chain`() {
         val bound = bind("direct", """
             void draw(net.minecraft.client.renderer.MultiBufferSource buffers) {

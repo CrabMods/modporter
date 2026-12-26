@@ -294,6 +294,74 @@ class Neo2612StaticFoodsTest {
         assertContains(values, "dynamic.getFoodProperties(stack, entity)")
     }
 
+    @Test fun `full effects loops and locals rewrite FoodProperties PossibleEffect to LegacyFoodProperties`() {
+        val api = temp.resolve("possible-effects-api")
+        val source = temp.resolve("possible-effects-src")
+        put(source, "src/main/java/example/EffectsUser.java", """
+            package example;
+            import java.util.List;
+            import net.minecraft.world.entity.LivingEntity;
+            import net.minecraft.world.food.FoodProperties;
+            import net.minecraft.world.item.ItemStack;
+            class EffectsUser {
+                void consume(ItemStack stack, LivingEntity user) {
+                    for (FoodProperties.PossibleEffect direct : stack.getFoodProperties(user).effects()) {
+                        direct.probability();
+                    }
+                    FoodProperties food = stack.getFoodProperties(null);
+                    List<FoodProperties.PossibleEffect> list = food.effects();
+                    for (FoodProperties.PossibleEffect effect : list) {
+                        effect.probability();
+                    }
+                }
+            }
+        """.trimIndent())
+        val effectsProj = temp.resolve("possible-effects-e2e")
+        put(effectsProj, "gradle.properties", "mod_id=example\n")
+        put(effectsProj, "src/main/resources/META-INF/neoforge.mods.toml", "modLoader=\"javafml\"\n[[mods]]\nmodId=\"example\"\n")
+        put(effectsProj, "src/main/java/example/EffectsUser.java", source.resolve("src/main/java/example/EffectsUser.java").readText())
+        put(api, "net/minecraft/world/food/FoodProperties.java", """
+            package net.minecraft.world.food;
+            public class FoodProperties {
+                public java.util.List<PossibleEffect> effects() { return java.util.List.of(); }
+                public record PossibleEffect(Object effect, float probability) {}
+            }
+        """.trimIndent())
+        put(api, "net/minecraft/world/entity/LivingEntity.java", "package net.minecraft.world.entity; public class LivingEntity {}")
+        put(api, "net/minecraft/world/item/Item.java", "package net.minecraft.world.item; public class Item {}")
+        put(api, "net/minecraft/world/item/ItemStack.java", """
+            package net.minecraft.world.item;
+            import net.neoforged.neoforge.common.extensions.IItemStackExtension;
+            public class ItemStack implements IItemStackExtension {}
+        """.trimIndent())
+        put(api, "net/neoforged/neoforge/common/extensions/IItemStackExtension.java", """
+            package net.neoforged.neoforge.common.extensions;
+            import net.minecraft.world.entity.LivingEntity;
+            import net.minecraft.world.food.FoodProperties;
+            public interface IItemStackExtension { default FoodProperties getFoodProperties(LivingEntity e) { return null; } }
+        """.trimIndent())
+        val e2eSolver = com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver()
+        val e2eConfig = com.github.javaparser.ParserConfiguration()
+            .setLanguageLevel(com.github.javaparser.ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(com.github.javaparser.symbolsolver.JavaSymbolSolver(e2eSolver))
+        e2eSolver.add(com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver(api, e2eConfig))
+        e2eSolver.add(com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver(effectsProj.resolve("src/main/java"), e2eConfig))
+        e2eSolver.add(com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver())
+        val context = com.modporter.routes.MigrationEngine.context(
+            com.modporter.routes.MigrationRoutes.planner.plan(com.modporter.platforms.PlatformCoordinate("neoforge", "1.21.1"), com.modporter.platforms.PlatformCoordinate("neoforge", "26.1.2")),
+            allowExperimental = true
+        )
+        val result = com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass(
+            context = context, configuration = { e2eConfig }, types = { e2eSolver }
+        ).apply(effectsProj)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val out = effectsProj.resolve("src/main/java/example/EffectsUser.java").readText()
+        assertFalse(Regex("(?<![A-Za-z0-9_])FoodProperties\\.PossibleEffect").containsMatchIn(out), out)
+        assertContains(out, "for ($pkg.LegacyFoodProperties.PossibleEffect direct : $pkg.LegacyFoodValues.full(stack, user).effects())")
+        assertContains(out, "List<$pkg.LegacyFoodProperties.PossibleEffect> list = food.effects();")
+        assertContains(out, "for ($pkg.LegacyFoodProperties.PossibleEffect effect : list)")
+    }
+
     @Test fun `generated source order eater executes player server client creative copy and rng contracts`() {
         val plan = plan("runtime", dynamicHook = true); apply(plan)
         val sources = temp.resolve("runtime-sources").createDirectories()

@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.List;
+import net.minecraft.core.Registry;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.tags.TagLoader;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.event.server.ServerAboutToStartEvent;
+
+/**
+ * Minecraft 26.1.2's {@code WorldDimensions.bake} constructs a fresh {@code Registries.LEVEL_STEM}
+ * registry after {@code RegistryDataLoader} runs, leaving {@code data/<ns>/tags/dimension/*.json}
+ * unbound until a manual {@code /reload}. Bind them against the baked dimensions registry before
+ * levels load, preserving Minecraft 1.21.1 {@code TagManager} startup semantics.
+ */
+@EventBusSubscriber(modid = "@MODID@")
+public final class LegacyDimensionTags {
+    private LegacyDimensionTags() {}
+
+    @SubscribeEvent
+    public static void onServerAboutToStart(ServerAboutToStartEvent event) {
+        var server = event.getServer();
+        var dimensions = server.registryAccess().lookup(Registries.LEVEL_STEM);
+        if (dimensions.isEmpty()) {
+            return;
+        }
+        var layer = new RegistryAccess.ImmutableRegistryAccess(List.of(dimensions.get()));
+        TagLoader.loadTagsForExistingRegistries(server.getResourceManager(), layer)
+                .forEach(Registry.PendingTags::apply);
+    }
+}

@@ -35,7 +35,8 @@ internal class Neo2612EntityHurtDefaults(
     )
 
     private val actions = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
-    private var primedTntBridge = false
+    private val bridgedOwners = linkedMapOf<FinalNoOpHurtOwner, MutableList<String>>()
+    private var equivalentFinalCount = 0
 
     init {
         val candidates = mutableListOf<Candidate>()
@@ -61,7 +62,6 @@ internal class Neo2612EntityHurtDefaults(
         }
 
         val candidateOwners = candidates.map { it.resolved.qualifiedName }.toSet()
-        val primedGuards = mutableListOf<String>()
         for (candidate in candidates) {
             val inheritedFromProject = runCatching { candidate.resolved.allAncestors.any { it.qualifiedName in candidateOwners } }.getOrElse {
                 throw IllegalArgumentException("Cannot prove project damage ancestors for ${candidate.resolved.qualifiedName}: ${it.message}", it)
@@ -75,14 +75,16 @@ internal class Neo2612EntityHurtDefaults(
                 "${candidate.resolved.qualifiedName} reaches multiple 26.1.2 final hurtServer owners: ${finalOwners.joinToString()}"
             }
             val finalOwner = finalOwners.singleOrNull()
-            require(finalOwner == null || finalOwner == PRIMED_TNT) {
+            val equivalentFinal = finalOwner != null && finalOwner in TARGET_EQUIVALENT_FINAL_HURT_SERVER
+            val noOpBridge = finalOwner?.let { FINAL_NOOP_HURT_SERVER_OWNERS[it] }
+            require(finalOwner == null || equivalentFinal || noOpBridge != null) {
                 "${candidate.resolved.qualifiedName} inherits Entity#hurt in 1.21.1 but 26.1.2 $finalOwner has final hurtServer; " +
                     "no source-equivalent native bridge is defined, so an illegal override is refused"
             }
-            if (finalOwner == PRIMED_TNT) {
+            if (noOpBridge != null) {
                 val explicitDescendants = explicitLegacyHurtDescendants(candidate.resolved)
                 require(explicitDescendants.isEmpty()) {
-                    "The guarded PrimedTnt bridge for ${candidate.resolved.qualifiedName} would also intercept project descendants " +
+                    "The guarded ${noOpBridge.simpleName} bridge for ${candidate.resolved.qualifiedName} would also intercept project descendants " +
                         "with explicit 1.21.1 hurt overrides: ${explicitDescendants.joinToString()}"
                 }
             }
@@ -91,38 +93,49 @@ internal class Neo2612EntityHurtDefaults(
                 if (finalOwner == null) candidate.declaration.addMember(StaticJavaParser.parseBodyDeclaration(SERVER))
                 candidate.declaration.addMember(StaticJavaParser.parseBodyDeclaration(CLIENT))
             }
-            if (finalOwner == PRIMED_TNT) primedGuards += binaryName(candidate.declaration)
+            if (equivalentFinal) equivalentFinalCount++
+            if (noOpBridge != null) bridgedOwners.getOrPut(noOpBridge) { mutableListOf() } += binaryName(candidate.declaration)
         }
 
-        if (primedGuards.isNotEmpty()) {
-            val root = requireNotNull(project) { "PrimedTnt default damage transport needs the project root for its generated mixin" }
-            val registry = requireNotNull(mixins) { "PrimedTnt default damage transport needs the generated-mixin registry" }
+        if (bridgedOwners.isNotEmpty()) {
+            val root = requireNotNull(project) { "Final hurtServer default damage transport needs the project root for its generated mixin" }
+            val registry = requireNotNull(mixins) { "Final hurtServer default damage transport needs the generated-mixin registry" }
             require(!ClientContracts.isLibrary(root)) {
-                "Library PrimedTnt subtypes need an exported single-owner runtime damage contract"
+                "Library final-hurtServer entity subtypes need an exported single-owner runtime damage contract"
             }
             val namespace = Neo2612Datagen().modId(root).replace(Regex("[^A-Za-z0-9_]"), "_")
-            registry.register(root, Neo2612GeneratedMixins.Mixin(
-                name = "LegacyEntityDefaultPrimedTntMixin",
-                source = primedTntMixin(namespace, primedGuards.distinct().sorted()),
-                target = PRIMED_TNT,
-                targetSource = PRIMED_TNT_SOURCE,
-                targetSourceSha256 = PRIMED_TNT_SHA256,
-                family = "1.21.1 inherited Entity damage default for final PrimedTnt"
-            ))
-            primedTntBridge = true
+            for ((ownerSpec, guards) in bridgedOwners) {
+                registry.register(root, Neo2612GeneratedMixins.Mixin(
+                    name = "LegacyEntityDefault${ownerSpec.simpleName}Mixin",
+                    source = finalNoOpHurtMixin(namespace, ownerSpec, guards.distinct().sorted()),
+                    target = ownerSpec.qualified,
+                    targetSource = ownerSpec.sourcePath,
+                    targetSourceSha256 = ownerSpec.sha256,
+                    family = "1.21.1 inherited Entity damage default for final ${ownerSpec.simpleName}"
+                ))
+            }
         }
     }
 
     fun plan(unit: CompilationUnit): List<() -> Unit> = actions[unit].orEmpty()
 
-    fun notes(): List<ReportNote> = if (!primedTntBridge) emptyList() else listOf(
-        ReportNote(
-            "Inherited entity damage defaults",
-            "Eligible project PrimedTnt subtypes keep the 1.21.1 Entity invulnerability check and markHurt server side through " +
-                "a generated 26.1.2 PrimedTnt mixin, while their source class carries the matching client hook. The mixin is " +
-                "guarded by the exact source subtype names and PrimedTnt source sha256 $PRIMED_TNT_SHA256."
-        )
-    )
+    fun notes(): List<ReportNote> = buildList {
+        if (bridgedOwners.isNotEmpty()) {
+            val summary = bridgedOwners.keys.joinToString(", ") { "${it.simpleName} (${it.sha256})" }
+            add(ReportNote(
+                "Inherited entity damage defaults",
+                "Eligible project subtypes of 26.1.2 final no-op hurtServer owners ($summary) keep the 1.21.1 Entity invulnerability " +
+                    "check and markHurt server side through generated target-sha-pinned mixins, while their source class carries the matching client hook."
+            ))
+        }
+        if (equivalentFinalCount > 0) {
+            add(ReportNote(
+                "Inherited entity damage defaults",
+                "Eligible project FallingBlockEntity subtypes inherit 26.1.2 FallingBlockEntity#hurtServer (sha256 $FALLING_BLOCK_SHA256), " +
+                    "which already performs the exact 1.21.1 Entity invulnerability check and markHurt server side, and receive the matching hurtClient hook."
+            ))
+        }
+    }
 
     private fun explicitLegacyHurtDescendants(owner: ResolvedReferenceTypeDeclaration): List<String> {
         val matches = mutableListOf<String>()
@@ -186,8 +199,9 @@ internal class Neo2612EntityHurtDefaults(
         return true
     }
 
-    private fun primedTntMixin(namespace: String, guards: List<String>): String {
+    private fun finalNoOpHurtMixin(namespace: String, owner: FinalNoOpHurtOwner, guards: List<String>): String {
         val guard = guards.joinToString(" ||\n            ") { "name.equals(\"$it\")" }
+        val simple = owner.simpleName
         return """
             // SPDX-License-Identifier: Apache-2.0
             package @PACKAGE@;
@@ -196,7 +210,7 @@ internal class Neo2612EntityHurtDefaults(
             import net.minecraft.world.damagesource.DamageSource;
             import net.minecraft.world.entity.Entity;
             import net.minecraft.world.entity.EntityType;
-            import net.minecraft.world.entity.item.PrimedTnt;
+            import ${owner.qualified};
             import net.minecraft.world.level.Level;
             import org.spongepowered.asm.mixin.Mixin;
             import org.spongepowered.asm.mixin.Unique;
@@ -204,17 +218,17 @@ internal class Neo2612EntityHurtDefaults(
             import org.spongepowered.asm.mixin.injection.Inject;
             import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-            /** Restores the inherited 1.21.1 Entity damage default only for source-proven project PrimedTnt subtypes. */
-            @Mixin(PrimedTnt.class)
-            abstract class LegacyEntityDefaultPrimedTntMixin extends Entity {
-                protected LegacyEntityDefaultPrimedTntMixin(EntityType<?> type, Level level) {
+            /** Restores the inherited 1.21.1 Entity damage default only for source-proven project $simple subtypes. */
+            @Mixin($simple.class)
+            abstract class LegacyEntityDefault${simple}Mixin extends Entity {
+                protected LegacyEntityDefault${simple}Mixin(EntityType<?> type, Level level) {
                     super(type, level);
                 }
 
                 @Unique
                 private static boolean modporter${'$'}$namespace${'$'}legacyEntityDefault(Entity entity) {
                     Class<?> type = entity.getClass();
-                    while (type != null && type != PrimedTnt.class) {
+                    while (type != null && type != $simple.class) {
                         String name = type.getName();
                         if ($guard) return true;
                         type = type.getSuperclass();
@@ -245,13 +259,29 @@ internal class Neo2612EntityHurtDefaults(
     private fun isA(type: ResolvedReferenceTypeDeclaration, qualified: String): Boolean =
         type.qualifiedName == qualified || runCatching { type.allAncestors.any { it.qualifiedName == qualified } }.getOrDefault(false)
 
+    private data class FinalNoOpHurtOwner(val qualified: String, val simpleName: String, val sourcePath: String, val sha256: String)
+
     companion object {
         private const val ENTITY = "net.minecraft.world.entity.Entity"
         private const val DAMAGE_SOURCE = "net.minecraft.world.damagesource.DamageSource"
         private const val PRIMED_TNT = "net.minecraft.world.entity.item.PrimedTnt"
-        private const val PRIMED_TNT_SOURCE = "net/minecraft/world/entity/item/PrimedTnt.java"
-        private const val PRIMED_TNT_SHA256 = "60d1d1bf3bb5e4628c814567be0bf40e4a3d088ac81b2157f79e215ef5a976eb"
+        private const val FALLING_BLOCK_ENTITY = "net.minecraft.world.entity.item.FallingBlockEntity"
+        private const val FALLING_BLOCK_SHA256 = "99b584b0897ce126d4e23d83d37408e39830f7c9cb12b0ddc368cb59d25fc866"
         private val HOOK_NAMES = setOf("hurtServer", "hurtClient")
+
+        /** 26.1.2.126 final hurtServer owners whose body already executes `if (!isInvulnerableToBase(source)) markHurt(); return false;`. */
+        private val TARGET_EQUIVALENT_FINAL_HURT_SERVER = setOf(FALLING_BLOCK_ENTITY)
+
+        /** 26.1.2.126 final hurtServer owners whose body is strictly `return false;` (verified against minecraft-patched-26.1.2.126-sources.jar). */
+        private val FINAL_NOOP_HURT_SERVER_OWNERS = listOf(
+            FinalNoOpHurtOwner(PRIMED_TNT, "PrimedTnt", "net/minecraft/world/entity/item/PrimedTnt.java", "60d1d1bf3bb5e4628c814567be0bf40e4a3d088ac81b2157f79e215ef5a976eb"),
+            FinalNoOpHurtOwner("net.minecraft.world.entity.AreaEffectCloud", "AreaEffectCloud", "net/minecraft/world/entity/AreaEffectCloud.java", "791b313b8b0c356c2f2771ed599f55d204b6dedbd4ece982a06634618ed5209e"),
+            FinalNoOpHurtOwner("net.minecraft.world.entity.Display", "Display", "net/minecraft/world/entity/Display.java", "fa5eeec2511637f037068a4168538bd296cd440d06d48df463a4b99597c85c60"),
+            FinalNoOpHurtOwner("net.minecraft.world.entity.Interaction", "Interaction", "net/minecraft/world/entity/Interaction.java", "9a1b537335c09dfeb3e40eea6bb7dcf29dba497b65c409d87b1df91acccdb7e4"),
+            FinalNoOpHurtOwner("net.minecraft.world.entity.Marker", "Marker", "net/minecraft/world/entity/Marker.java", "3588fa1c6a784ee1c032250affc9766d4e630241464836ec1bc392dd139119b7"),
+            FinalNoOpHurtOwner("net.minecraft.world.entity.OminousItemSpawner", "OminousItemSpawner", "net/minecraft/world/entity/OminousItemSpawner.java", "20c5a89b204035d0600e397d2a06f5387ac4b22a815650db73c50a6167693829"),
+            FinalNoOpHurtOwner("net.minecraft.world.entity.LightningBolt", "LightningBolt", "net/minecraft/world/entity/LightningBolt.java", "95c56a948e686fb1a6e2c04dfdac982aaeeb23b89d37981b28311fde8714a096")
+        ).associateBy { it.qualified }
 
         /** Complete 26.1.2.126 source scan of declarations containing `final boolean hurtServer(...)`. */
         private val TARGET_FINAL_HURT_SERVER = setOf(
@@ -264,7 +294,7 @@ internal class Neo2612EntityHurtDefaults(
             "net.minecraft.world.entity.LightningBolt",
             "net.minecraft.world.entity.boss.enderdragon.EndCrystal",
             "net.minecraft.world.entity.boss.enderdragon.EnderDragonPart",
-            "net.minecraft.world.entity.item.FallingBlockEntity",
+            FALLING_BLOCK_ENTITY,
             "net.minecraft.world.entity.item.ItemEntity",
             PRIMED_TNT
         )

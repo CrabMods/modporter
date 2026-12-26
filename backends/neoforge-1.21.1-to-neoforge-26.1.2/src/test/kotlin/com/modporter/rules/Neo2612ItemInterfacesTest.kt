@@ -69,6 +69,222 @@ class Neo2612ItemInterfacesTest {
         assertEquals(before, conflict.units.map { it.toString() })
     }
 
+    @Test fun `non-mixin annotation Equipable class literals map to Equippable while mixins and executable literals fail closed`() {
+        val okSource = """
+            package example;
+            import net.minecraft.world.item.Equipable;
+            @interface TypeRegistration { Class<?> value(); }
+            @TypeRegistration(value = Equipable.class)
+            public class ExpandEquipable {}
+        """.trimIndent()
+        val bound = bind("equipable-annotation", mapOf("example/ExpandEquipable.java" to okSource))
+        val rule = Neo2612ItemInterfaces(bound.project, bound.units)
+        val unit = bound.units.single()
+        rule.plan(unit).forEach { it() }
+        val printed = LexicalPreservingPrinter.print(unit)
+        assertContains(printed, "net.minecraft.world.item.equipment.Equippable.class")
+        assertFalse(printed.contains("import net.minecraft.world.item.Equipable;"), printed)
+
+        val mixinSource = """
+            package example;
+            import net.minecraft.world.item.Equipable;
+            import org.spongepowered.asm.mixin.Mixin;
+            @Mixin(Equipable.class)
+            public class EquipableMixin {}
+        """.trimIndent()
+        val mixinBound = bind("equipable-mixin", mapOf("example/EquipableMixin.java" to mixinSource))
+        assertFailsWith<IllegalArgumentException> { Neo2612ItemInterfaces(mixinBound.project, mixinBound.units) }
+
+        val runtimeLiteral = """
+            package example;
+            import net.minecraft.world.item.Equipable;
+            public class Probe { Class<?> type() { return Equipable.class; } }
+        """.trimIndent()
+        val literalBound = bind("equipable-literal", mapOf("example/Probe.java" to runtimeLiteral))
+        assertFailsWith<IllegalArgumentException> { Neo2612ItemInterfaces(literalBound.project, literalBound.units) }
+    }
+
+    @Test fun `Equipable constant equip sound and matching stack slot override transport cleanly while custom swap dynamic sound or conflicting slot refuse`() {
+        val okSource = mapOf(
+            "example/SoundHat.java" to """
+                package example;
+                import net.minecraft.core.Holder;
+                import net.minecraft.sounds.SoundEvent;
+                import net.minecraft.sounds.SoundEvents;
+                import net.minecraft.world.entity.EquipmentSlot;
+                import net.minecraft.world.item.Equipable;
+                import net.minecraft.world.item.Item;
+                import net.minecraft.world.item.ItemStack;
+                import net.neoforged.neoforge.common.extensions.IItemExtension;
+                public class SoundHat extends Item implements Equipable, IItemExtension {
+                    public SoundHat(Properties properties) { super(properties); }
+                    @Override public EquipmentSlot getEquipmentSlot() { return EquipmentSlot.HEAD; }
+                    @Override public Holder<SoundEvent> getEquipSound() { return SoundEvents.ARMOR_EQUIP_LEATHER; }
+                    @Override public EquipmentSlot getEquipmentSlot(ItemStack stack) { return EquipmentSlot.HEAD; }
+                }
+            """
+        )
+        val bound = bind("equipable-sound-slot", okSource)
+        val rule = Neo2612ItemInterfaces(bound.project, bound.units)
+        val unit = bound.units.single()
+        rule.plan(unit).forEach { it() }
+        val printed = LexicalPreservingPrinter.print(unit)
+        assertFalse(printed.contains("world.item.Equipable"), printed)
+        assertFalse(printed.contains("implements Equipable"), printed)
+        assertTrue(printed.contains("implements IItemExtension"), printed)
+        assertTrue(printed.contains("LegacyItemInterfaces.equipable(properties, net.minecraft.world.entity.EquipmentSlot.HEAD, net.minecraft.sounds.SoundEvents.ARMOR_EQUIP_LEATHER)"), printed)
+        assertFalse(printed.contains("public EquipmentSlot getEquipmentSlot()"), printed)
+        assertTrue(printed.contains("public EquipmentSlot getEquipmentSlot(ItemStack stack) { return EquipmentSlot.HEAD; }"), printed)
+        assertFalse(Regex("""@Override\s+public Holder<SoundEvent> getEquipSound\(\)""").containsMatchIn(printed), printed)
+        assertTrue(printed.contains("public Holder<SoundEvent> getEquipSound() { return SoundEvents.ARMOR_EQUIP_LEATHER; }"), printed)
+        val generated = rule.generated()
+        assertEquals(setOf("LegacyItemInterfaces.java"), generated.keys.map { it.fileName.toString() }.toSet())
+
+        val evalSources = mapOf(
+            "example/SoundHat.java" to printed,
+            "probe/SoundProbe.java" to """
+                package probe;
+                import com.modporter.generated.example.v2612.items.LegacyItemInterfaces;
+                import net.minecraft.core.component.DataComponents;
+                import net.minecraft.sounds.SoundEvents;
+                import net.minecraft.world.entity.EquipmentSlot;
+                import net.minecraft.world.item.Item;
+                import net.minecraft.world.item.equipment.Equippable;
+                public final class SoundProbe {
+                    public static String run() {
+                        Item.Properties props = LegacyItemInterfaces.equipable(new Item.Properties(), EquipmentSlot.HEAD, SoundEvents.ARMOR_EQUIP_LEATHER);
+                        Equippable eq = (Equippable) props.components.get(DataComponents.EQUIPPABLE);
+                        if (eq.slot != EquipmentSlot.HEAD || eq.equipSound != SoundEvents.ARMOR_EQUIP_LEATHER) throw new AssertionError();
+                        if (eq.dispensable || eq.swappable || eq.damageOnHurt) throw new AssertionError();
+                        new example.SoundHat(new Item.Properties());
+                        return "ok";
+                    }
+                }
+            """
+        )
+        val root = temp.resolve("sound-runtime").createDirectories()
+        val src = root.resolve("src").createDirectories()
+        val classes = root.resolve("classes").createDirectories()
+        val allSources = runtimeApi().toMutableMap()
+        allSources.remove("probe/Wing.java")
+        allSources.remove("probe/Probe.java")
+        allSources["net/neoforged/neoforge/common/extensions/IItemExtension.java"] =
+            "package net.neoforged.neoforge.common.extensions; public interface IItemExtension {}"
+        for ((name, text) in generated) allSources["com/modporter/generated/example/v2612/items/${name.fileName}"] = text
+        allSources.putAll(evalSources)
+        allSources["example/SoundHat.java"] = printed.replace("public Holder<SoundEvent> getEquipSound()", "public net.minecraft.core.Holder<SoundEvent> getEquipSound()")
+        val paths = allSources.map { (name, text) -> put(src, name, text) }
+        val compiler = requireNotNull(ToolProvider.getSystemJavaCompiler())
+        val diagnostics = javax.tools.DiagnosticCollector<javax.tools.JavaFileObject>()
+        compiler.getStandardFileManager(diagnostics, null, null).use { manager ->
+            val task = compiler.getTask(null, manager, diagnostics, listOf("--release", "17", "-d", classes.toString()), null,
+                manager.getJavaFileObjectsFromPaths(paths))
+            assertTrue(task.call(), diagnostics.diagnostics.joinToString("\n"))
+        }
+        URLClassLoader(arrayOf(classes.toUri().toURL()), null).use { loader ->
+            assertEquals("ok", loader.loadClass("probe.SoundProbe").getMethod("run").invoke(null))
+        }
+
+        val negatives = mapOf(
+            "custom-swap" to okSource.getValue("example/SoundHat.java").replace(
+                "public EquipmentSlot getEquipmentSlot(ItemStack stack)",
+                "public void swapWithEquipmentSlot() {} @Override public EquipmentSlot getEquipmentSlot(ItemStack stack)"
+            ),
+            "dynamic-sound" to okSource.getValue("example/SoundHat.java").replace(
+                "return SoundEvents.ARMOR_EQUIP_LEATHER;",
+                "return pickSound();"
+            ).replace(
+                "public EquipmentSlot getEquipmentSlot(ItemStack stack)",
+                "private Holder<SoundEvent> pickSound() { return SoundEvents.ARMOR_EQUIP_LEATHER; } public EquipmentSlot getEquipmentSlot(ItemStack stack)"
+            ),
+            "non-vanilla-sound" to okSource.getValue("example/SoundHat.java").replace(
+                "return SoundEvents.ARMOR_EQUIP_LEATHER;",
+                "return CUSTOM_SOUND;"
+            ).replace(
+                "public SoundHat(Properties properties)",
+                "private static final Holder<SoundEvent> CUSTOM_SOUND = SoundEvents.ARMOR_EQUIP_LEATHER; public SoundHat(Properties properties)"
+            ),
+            "conflicting-slot" to okSource.getValue("example/SoundHat.java").replace(
+                "getEquipmentSlot(ItemStack stack) { return EquipmentSlot.HEAD; }",
+                "getEquipmentSlot(ItemStack stack) { return EquipmentSlot.CHEST; }"
+            ),
+            "dynamic-slot" to okSource.getValue("example/SoundHat.java").replace(
+                "getEquipmentSlot(ItemStack stack) { return EquipmentSlot.HEAD; }",
+                "getEquipmentSlot(ItemStack stack) { return stack == null ? EquipmentSlot.HEAD : EquipmentSlot.CHEST; }"
+            )
+        )
+        for ((name, badCode) in negatives) {
+            val badBound = bind("equipable-neg-$name", mapOf("example/SoundHat.java" to badCode))
+            val before = badBound.units.map { it.toString() }
+            assertFailsWith<IllegalArgumentException>(name) { Neo2612ItemInterfaces(badBound.project, badBound.units) }
+            assertEquals(before, badBound.units.map { it.toString() }, name)
+        }
+    }
+
+    @Test fun `Equipable instanceof, pattern slot query, slot cast, and if-null Equipable get transport cleanly while invalid uses refuse`() {
+        val okSource = """
+            package example;
+            import net.minecraft.world.entity.EquipmentSlot;
+            import net.minecraft.world.item.Equipable;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.ItemStack;
+            public class Queries {
+                public static boolean checkPlain(ItemStack stack) {
+                    return stack.getItem() instanceof Equipable;
+                }
+                public static boolean checkPattern(ItemStack stack) {
+                    return stack.getItem() instanceof Equipable eq && eq.getEquipmentSlot() == EquipmentSlot.HEAD;
+                }
+                public static EquipmentSlot castSlot(Item item) {
+                    return ((Equipable) item).getEquipmentSlot();
+                }
+                public static EquipmentSlot lookupIf(ItemStack stack) {
+                    Equipable eq = Equipable.get(stack);
+                    if (eq != null) {
+                        return eq.getEquipmentSlot();
+                    }
+                    return EquipmentSlot.MAINHAND;
+                }
+            }
+        """.trimIndent()
+        val bound = bind("equipable-queries", mapOf("example/Queries.java" to okSource))
+        val rule = Neo2612ItemInterfaces(bound.project, bound.units)
+        val unit = bound.units.single()
+        rule.plan(unit).forEach { it() }
+        val printed = LexicalPreservingPrinter.print(unit)
+        assertContains(printed, "LegacyEquipableQueries.isEquipable(stack.getItem())")
+        assertContains(printed, "LegacyEquipableQueries.equipableOf(stack.getItem()) instanceof net.minecraft.world.item.equipment.Equippable eq && eq.slot() == EquipmentSlot.HEAD")
+        assertContains(printed, "LegacyEquipableQueries.equipmentSlotOrThrow(item)")
+        assertContains(printed, "net.minecraft.world.item.equipment.Equippable eq = stack.get(net.minecraft.core.component.DataComponents.EQUIPPABLE);")
+        assertContains(printed, "return eq.slot();")
+        assertFalse(printed.contains("import net.minecraft.world.item.Equipable;"), printed)
+        val generated = rule.generated()
+        assertTrue(generated.keys.any { it.fileName.toString() == "LegacyEquipableQueries.java" })
+        val helperText = generated.entries.single { it.key.fileName.toString() == "LegacyEquipableQueries.java" }.value
+        assertFalse(helperText.contains("java.lang.reflect"), helperText)
+
+        // Negative: non-Item instanceof Equipable, pattern calling non-slot method, bare cast
+        val badNonItem = """
+            package example;
+            import net.minecraft.world.item.Equipable;
+            public class Bad { boolean f(Object o) { return o instanceof Equipable; } }
+        """.trimIndent()
+        assertFailsWith<IllegalArgumentException> {
+            val b = bind("equipable-bad-nonitem", mapOf("example/Bad.java" to badNonItem))
+            Neo2612ItemInterfaces(b.project, b.units)
+        }
+        val badBareCast = """
+            package example;
+            import net.minecraft.world.item.Equipable;
+            import net.minecraft.world.item.Item;
+            public class Bad { Object f(Item i) { return (Equipable) i; } }
+        """.trimIndent()
+        assertFailsWith<IllegalArgumentException> {
+            val b = bind("equipable-bad-cast", mapOf("example/Bad.java" to badBareCast))
+            Neo2612ItemInterfaces(b.project, b.units)
+        }
+    }
+
     @Test fun `a class name containing Diving cannot claim an unrelated enchantment overload`() {
         val source = """
             package example;
@@ -177,6 +393,66 @@ class Neo2612ItemInterfacesTest {
         URLClassLoader(arrayOf(root.toUri().toURL()), ClassLoader.getPlatformClassLoader()).use {
             it.loadClass("example.Run").getMethod("test").invoke(null)
         }
+    }
+
+    @Test fun `armor elytra using ElytraItem isFlyEnabled transports durability check and removes ElytraItem import`() {
+        val sources = mapOf(
+            "example/ArmoredWing.java" to """
+                package example;
+                import net.minecraft.world.entity.LivingEntity;
+                import net.minecraft.world.item.ArmorItem;
+                import net.minecraft.world.item.ElytraItem;
+                import net.minecraft.world.item.Item;
+                import net.minecraft.world.item.ItemStack;
+                public class ArmoredWing extends ArmorItem {
+                    public ArmoredWing(Item.Properties properties) { super(properties); }
+                    @Override public boolean canElytraFly(ItemStack stack, LivingEntity entity) {
+                        return ElytraItem.isFlyEnabled(stack);
+                    }
+                    @Override public boolean elytraFlightTick(ItemStack stack, LivingEntity entity, int flightTicks) {
+                        return true;
+                    }
+                }
+            """
+        )
+        val bound = bind("elytra-is-fly-enabled", sources)
+        val mixins = Neo2612GeneratedMixins()
+        val rule = Neo2612ItemInterfaces(bound.project, bound.units, mixins)
+        for (unit in bound.units) rule.plan(unit).forEach { it() }
+        for (unit in bound.units) rule.lateActions(unit).forEach { it() }
+        val printed = LexicalPreservingPrinter.print(bound.units.single())
+        assertTrue(printed.contains("LegacyItemInterfaces.glider(properties)"), printed)
+        assertTrue(printed.contains("LegacyElytraItem"), printed)
+        assertTrue(printed.contains("stack.getDamageValue() < stack.getMaxDamage() - 1"), printed)
+        assertFalse(printed.contains("world.item.ElytraItem"), printed)
+        assertFalse(printed.contains("ElytraItem.isFlyEnabled"), printed)
+
+        val badSources = mapOf(
+            "example/CustomWing.java" to """
+                package example;
+                import net.minecraft.world.entity.LivingEntity;
+                import net.minecraft.world.item.ArmorItem;
+                import net.minecraft.world.item.Item;
+                import net.minecraft.world.item.ItemStack;
+                public class CustomWing extends ArmorItem {
+                    public CustomWing(Item.Properties properties) { super(properties); }
+                    @Override public boolean canElytraFly(ItemStack stack, LivingEntity entity) {
+                        return !entity.level().isClientSide();
+                    }
+                    @Override public boolean elytraFlightTick(ItemStack stack, LivingEntity entity, int flightTicks) {
+                        return true;
+                    }
+                }
+            """
+        )
+        val badBound = bind("elytra-custom-neg", badSources)
+        val badBefore = LexicalPreservingPrinter.print(badBound.units.single())
+        val badMixins = Neo2612GeneratedMixins()
+        assertFailsWith<IllegalArgumentException> {
+            Neo2612ItemInterfaces(badBound.project, badBound.units, badMixins)
+        }
+        assertEquals(badBefore, LexicalPreservingPrinter.print(badBound.units.single()))
+        assertTrue(badMixins.registered(badBound.project).isEmpty())
     }
 
     @Test fun `item interfaces keep source callbacks exact and generated flight avoids native durability`() {
@@ -432,6 +708,15 @@ class Neo2612ItemInterfacesTest {
     )
 
     private fun oldApi() = mapOf(
+        "net/minecraft/core/Holder.java" to "package net.minecraft.core; public interface Holder<T> {}",
+        "net/minecraft/sounds/SoundEvent.java" to "package net.minecraft.sounds; public class SoundEvent {}",
+        "net/minecraft/sounds/SoundEvents.java" to """
+            package net.minecraft.sounds;
+            import net.minecraft.core.Holder;
+            public final class SoundEvents {
+                public static final Holder<SoundEvent> ARMOR_EQUIP_LEATHER = new Holder<>() {};
+            }
+        """,
         "net/minecraft/world/entity/EquipmentSlot.java" to "package net.minecraft.world.entity; public enum EquipmentSlot { HEAD, CHEST, MAINHAND }",
         "net/minecraft/world/level/Level.java" to "package net.minecraft.world.level; public class Level { public boolean isClientSide() { return false; } }",
         "net/minecraft/world/entity/LivingEntity.java" to """
@@ -470,6 +755,7 @@ class Neo2612ItemInterfacesTest {
         "net/minecraft/world/item/ItemStack.java" to """
             package net.minecraft.world.item;
             public class ItemStack implements net.neoforged.neoforge.common.extensions.IItemStackExtension {
+                public Item getItem() { return null; }
                 public boolean is(Item item) { return false; }
                 public net.minecraft.world.entity.EquipmentSlot getEquipmentSlot() { return null; }
             }
@@ -492,6 +778,13 @@ class Neo2612ItemInterfacesTest {
                 default boolean canPerformAction(net.minecraft.world.item.ItemStack stack, net.neoforged.neoforge.common.ItemAbility ability) { return false; }
                 default boolean canElytraFly(net.minecraft.world.item.ItemStack stack, net.minecraft.world.entity.LivingEntity entity) { return false; }
                 default boolean elytraFlightTick(net.minecraft.world.item.ItemStack stack, net.minecraft.world.entity.LivingEntity entity, int ticks) { return false; }
+            }
+        """,
+        "net/minecraft/world/item/ElytraItem.java" to """
+            package net.minecraft.world.item;
+            public class ElytraItem extends Item {
+                public ElytraItem(Properties properties) { super(properties); }
+                public static boolean isFlyEnabled(ItemStack stack) { return true; }
             }
         """,
         "net/neoforged/neoforge/common/extensions/IItemStackExtension.java" to """
@@ -534,6 +827,15 @@ class Neo2612ItemInterfacesTest {
     }
 
     private fun runtimeApi() = mapOf(
+        "net/minecraft/core/Holder.java" to "package net.minecraft.core; public interface Holder<T> {}",
+        "net/minecraft/sounds/SoundEvent.java" to "package net.minecraft.sounds; public class SoundEvent {}",
+        "net/minecraft/sounds/SoundEvents.java" to """
+            package net.minecraft.sounds;
+            import net.minecraft.core.Holder;
+            public final class SoundEvents {
+                public static final Holder<SoundEvent> ARMOR_EQUIP_LEATHER = new Holder<>() {};
+            }
+        """,
         "net/minecraft/core/component/DataComponents.java" to """
             package net.minecraft.core.component; public final class DataComponents {
                 public static final Object EQUIPPABLE = new Object(); public static final Object GLIDER = new Object();
@@ -584,12 +886,13 @@ class Neo2612ItemInterfacesTest {
         "net/minecraft/world/item/equipment/Equippable.java" to """
             package net.minecraft.world.item.equipment;
             public final class Equippable {
-                public final net.minecraft.world.entity.EquipmentSlot slot; public final boolean dispensable, swappable, damageOnHurt;
-                private Equippable(Builder b) { slot=b.slot; dispensable=b.dispensable; swappable=b.swappable; damageOnHurt=b.damageOnHurt; }
+                public final net.minecraft.world.entity.EquipmentSlot slot; public final net.minecraft.core.Holder<net.minecraft.sounds.SoundEvent> equipSound; public final boolean dispensable, swappable, damageOnHurt;
+                private Equippable(Builder b) { slot=b.slot; equipSound=b.equipSound; dispensable=b.dispensable; swappable=b.swappable; damageOnHurt=b.damageOnHurt; }
                 public static Builder builder(net.minecraft.world.entity.EquipmentSlot slot) { return new Builder(slot); }
                 public static final class Builder {
-                    final net.minecraft.world.entity.EquipmentSlot slot; boolean dispensable=true, swappable=true, damageOnHurt=true;
+                    final net.minecraft.world.entity.EquipmentSlot slot; net.minecraft.core.Holder<net.minecraft.sounds.SoundEvent> equipSound; boolean dispensable=true, swappable=true, damageOnHurt=true;
                     Builder(net.minecraft.world.entity.EquipmentSlot slot) { this.slot=slot; }
+                    public Builder setEquipSound(net.minecraft.core.Holder<net.minecraft.sounds.SoundEvent> value) { equipSound=value; return this; }
                     public Builder setDispensable(boolean value) { dispensable=value; return this; }
                     public Builder setSwappable(boolean value) { swappable=value; return this; }
                     public Builder setDamageOnHurt(boolean value) { damageOnHurt=value; return this; }

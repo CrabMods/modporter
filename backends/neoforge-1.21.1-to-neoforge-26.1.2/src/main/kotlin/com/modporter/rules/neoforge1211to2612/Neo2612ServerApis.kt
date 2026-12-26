@@ -3,6 +3,7 @@ package com.modporter.rules.neoforge1211to2612
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
@@ -77,6 +78,7 @@ internal class Neo2612ServerApis(
     /** Nodes the project level data contracts transport as a whole, which the game rule gates skip ([Neo2612LegacyLevelData.transported]). */
     fun gameRulesTransported(node: Node): Boolean = levels.legacyData.transported(node) || levels.legacyClock.transported(node)
     internal val legacyLevelData: Neo2612LegacyLevelData get() = levels.legacyData
+    internal val legacyClock: Neo2612LegacyClock get() = levels.legacyClock
 
     /**
      * The helper class replacing a server level data `getGameRules()` call proven to read the world rules
@@ -144,6 +146,36 @@ internal class Neo2612ServerApis(
             removed(owner)?.let { throw IllegalArgumentException("$it: $expression") }
         }
         for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
+            if (creation.type.nameAsString == "CommandSourceStack" && creation.arguments.size in setOf(9, 14)) {
+                val constructor = runCatching { creation.resolve() }.getOrNull()
+                val isCommandSourceStack = constructor?.declaringType()?.qualifiedName == COMMAND_SOURCE_STACK ||
+                    (constructor == null && unit.imports.any { !it.isStatic && it.nameAsString == COMMAND_SOURCE_STACK })
+                val param4IsInt = constructor?.let { it.numberOfParams == creation.arguments.size && it.getParam(4).type.describe() == "int" } ?: false
+                if (isCommandSourceStack && param4IsInt) {
+                    val permExpr = creation.getArgument(4)
+                    val permLevel = constant(permExpr)
+                    val arg0 = creation.getArgument(0)
+                    val arg0IsEntity = runCatching {
+                        val t = Neo2612Resolution.type(arg0, types)
+                        t.isReferenceType && isA(t.asReferenceType().typeDeclaration.orElseThrow(), ENTITY)
+                    }.getOrDefault(false)
+                    if (permLevel == null || arg0IsEntity) use()
+                    actions += creation to {
+                        val newPerm = if (permLevel != null && permLevel in 0..4) {
+                            StaticJavaParser.parseExpression<Expression>(
+                                "net.minecraft.server.permissions.LevelBasedPermissionSet.forLevel(net.minecraft.server.permissions.PermissionLevel.${LEVELS[permLevel]})"
+                            )
+                        } else {
+                            MethodCallExpr(StaticJavaParser.parseExpression(helper()), "permissionSet", NodeList(permExpr.clone()))
+                        }
+                        creation.setArgument(4, newPerm)
+                        if (arg0IsEntity) {
+                            creation.setArgument(0, MethodCallExpr(StaticJavaParser.parseExpression(helper()), "commandSource", NodeList(arg0.clone())))
+                        }
+                    }
+                    continue
+                }
+            }
             if (creation.type.nameAsString !in TYPE_NAMES || levels.transported(creation)) continue
             val constructor = runCatching { creation.resolve() }.getOrNull() ?: continue
             val owner = constructor.declaringType().qualifiedName

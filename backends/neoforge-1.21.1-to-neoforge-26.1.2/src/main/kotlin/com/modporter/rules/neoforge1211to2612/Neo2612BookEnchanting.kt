@@ -29,7 +29,7 @@ internal class Neo2612BookEnchanting(private val project: Path, units: List<Comp
     private val stackExtension = "net.neoforged.neoforge.common.extensions.IItemStackExtension"
     private val name = "isBookEnchantable"
     private fun itemOwner(type: ResolvedReferenceTypeDeclaration) = type.qualifiedName in setOf(item, itemExtension) ||
-        type.allAncestors.any { it.qualifiedName == item }
+        type.allAncestors.any { it.qualifiedName == item || it.qualifiedName == itemExtension }
     private fun resource(file: String) = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$file")).bufferedReader().use { it.readText() }
     private fun add(unit: CompilationUnit, action: () -> Unit) { actions.getOrPut(unit) { mutableListOf() } += action }
 
@@ -42,7 +42,7 @@ internal class Neo2612BookEnchanting(private val project: Path, units: List<Comp
             if ((0 until resolved.numberOfParams).map { resolved.getParam(it).type.erasure().describe() } != listOf(stack, stack) || !itemOwner(resolved.declaringType())) continue
             val type = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration
                 ?: throw IllegalArgumentException("Book enchantment callback needs a named item owner: $method")
-            require(method.isPublic && method.type.asString() == "boolean" && method.body.isPresent && !method.isAbstract) {
+            require((method.isPublic || type.isInterface) && method.type.asString() == "boolean" && method.body.isPresent && !method.isAbstract) {
                 "Book enchantment callback must be public and concrete: $method"
             }
             hooks += resolved.qualifiedSignature
@@ -56,7 +56,10 @@ internal class Neo2612BookEnchanting(private val project: Path, units: List<Comp
             for (type in classes) {
                 val unit = type.findCompilationUnit().orElseThrow()
                 headers.getOrPut(unit) { mutableListOf() } += type
-                late.getOrPut(unit) { mutableListOf() } += { type.addImplementedType(StaticJavaParser.parseClassOrInterfaceType("$pkg.LegacyBookEnchantable")) }
+                late.getOrPut(unit) { mutableListOf() } += {
+                    val iface = StaticJavaParser.parseClassOrInterfaceType("$pkg.LegacyBookEnchantable")
+                    if (type.isInterface) type.addExtendedType(iface) else type.addImplementedType(iface)
+                }
             }
         }
         for (unit in units) for (call in unit.findAll(MethodCallExpr::class.java)) {

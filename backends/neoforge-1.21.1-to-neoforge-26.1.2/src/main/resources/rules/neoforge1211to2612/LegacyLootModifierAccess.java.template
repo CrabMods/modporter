@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.common.collect.BiMap;
+import java.util.AbstractList;
+import java.util.AbstractMap;
+import java.util.AbstractSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import net.minecraft.resources.Identifier;
+import net.neoforged.neoforge.common.loot.IGlobalLootModifier;
+import net.neoforged.neoforge.common.loot.LootModifierManager;
+
+/**
+ * Legacy 1.21.1 {@code Map<Identifier, IGlobalLootModifier>} bridge over 26.1.2's {@link BiMap}-typed
+ * {@link LootModifierManager} without reflection, keeping {@code sortedModifiers} live-synced.
+ */
+public final class LegacyLootModifierAccess {
+    private LegacyLootModifierAccess() {}
+
+    public interface LootModifierManagerBridge {
+        BiMap<Identifier, IGlobalLootModifier> modporter$getRegisteredLootModifiers();
+
+        void modporter$setRegisteredLootModifiers(BiMap<Identifier, IGlobalLootModifier> map);
+
+        void modporter$setSortedModifiers(List<IGlobalLootModifier> sorted);
+    }
+
+    public static Map<Identifier, IGlobalLootModifier> getModifiers(LootModifierManager manager) {
+        BiMap<Identifier, IGlobalLootModifier> cur = ((LootModifierManagerBridge) (Object) manager).modporter$getRegisteredLootModifiers();
+        if (cur instanceof MapBackedBiMap mb) {
+            return mb.delegate;
+        }
+        return cur;
+    }
+
+    @SuppressWarnings("unchecked")
+    public static void setModifiers(LootModifierManager manager, Map<Identifier, IGlobalLootModifier> map) {
+        Objects.requireNonNull(map);
+        LootModifierManagerBridge bridge = (LootModifierManagerBridge) (Object) manager;
+        BiMap<Identifier, IGlobalLootModifier> bi = (map instanceof BiMap<?, ?>)
+            ? (BiMap<Identifier, IGlobalLootModifier>) map
+            : new MapBackedBiMap(map);
+        bridge.modporter$setRegisteredLootModifiers(bi);
+        bridge.modporter$setSortedModifiers(new AbstractList<>() {
+            @Override
+            public IGlobalLootModifier get(int index) {
+                if (index < 0 || index >= map.size()) {
+                    throw new IndexOutOfBoundsException(index);
+                }
+                Iterator<IGlobalLootModifier> it = map.values().iterator();
+                for (int i = 0; i < index; i++) {
+                    it.next();
+                }
+                return it.next();
+            }
+
+            @Override
+            public int size() {
+                return map.size();
+            }
+
+            @Override
+            public Iterator<IGlobalLootModifier> iterator() {
+                return map.values().iterator();
+            }
+        });
+    }
+
+    private static final class MapBackedBiMap extends AbstractMap<Identifier, IGlobalLootModifier>
+        implements BiMap<Identifier, IGlobalLootModifier> {
+        private final Map<Identifier, IGlobalLootModifier> delegate;
+
+        private MapBackedBiMap(Map<Identifier, IGlobalLootModifier> delegate) {
+            this.delegate = Objects.requireNonNull(delegate);
+        }
+
+        @Override
+        public IGlobalLootModifier get(Object key) {
+            return delegate.get(key);
+        }
+
+        @Override
+        public boolean containsKey(Object key) {
+            return delegate.containsKey(key);
+        }
+
+        @Override
+        public boolean containsValue(Object value) {
+            return delegate.containsValue(value);
+        }
+
+        @Override
+        public IGlobalLootModifier put(Identifier key, IGlobalLootModifier value) {
+            return delegate.put(key, value);
+        }
+
+        @Override
+        public IGlobalLootModifier forcePut(Identifier key, IGlobalLootModifier value) {
+            return delegate.put(key, value);
+        }
+
+        @Override
+        public IGlobalLootModifier remove(Object key) {
+            return delegate.remove(key);
+        }
+
+        @Override
+        public void clear() {
+            delegate.clear();
+        }
+
+        @Override
+        public int size() {
+            return delegate.size();
+        }
+
+        @Override
+        public Set<Entry<Identifier, IGlobalLootModifier>> entrySet() {
+            return delegate.entrySet();
+        }
+
+        @Override
+        public Set<IGlobalLootModifier> values() {
+            return new AbstractSet<>() {
+                @Override
+                public Iterator<IGlobalLootModifier> iterator() {
+                    return delegate.values().iterator();
+                }
+
+                @Override
+                public int size() {
+                    return delegate.size();
+                }
+
+                @Override
+                public boolean contains(Object o) {
+                    return delegate.containsValue(o);
+                }
+
+                @Override
+                public boolean remove(Object o) {
+                    return delegate.values().remove(o);
+                }
+            };
+        }
+
+        @Override
+        public BiMap<IGlobalLootModifier, Identifier> inverse() {
+            return new InverseBiMap(this);
+        }
+    }
+
+    private static final class InverseBiMap extends AbstractMap<IGlobalLootModifier, Identifier>
+        implements BiMap<IGlobalLootModifier, Identifier> {
+        private final MapBackedBiMap forward;
+
+        private InverseBiMap(MapBackedBiMap forward) {
+            this.forward = forward;
+        }
+
+        @Override
+        public Identifier get(Object key) {
+            for (Entry<Identifier, IGlobalLootModifier> entry : forward.delegate.entrySet()) {
+                if (Objects.equals(entry.getValue(), key)) {
+                    return entry.getKey();
+                }
+            }
+            return null;
+        }
+
+        @Override
+        public boolean containsKey(Object key) {
+            return forward.delegate.containsValue(key);
+        }
+
+        @Override
+        public boolean containsValue(Object value) {
+            return forward.delegate.containsKey(value);
+        }
+
+        @Override
+        public Identifier put(IGlobalLootModifier key, Identifier value) {
+            Identifier prev = get(key);
+            forward.delegate.put(value, key);
+            return prev;
+        }
+
+        @Override
+        public Identifier forcePut(IGlobalLootModifier key, Identifier value) {
+            return put(key, value);
+        }
+
+        @Override
+        public int size() {
+            return forward.delegate.size();
+        }
+
+        @Override
+        public Set<Entry<IGlobalLootModifier, Identifier>> entrySet() {
+            return new AbstractSet<>() {
+                @Override
+                public Iterator<Entry<IGlobalLootModifier, Identifier>> iterator() {
+                    Iterator<Entry<Identifier, IGlobalLootModifier>> it = forward.delegate.entrySet().iterator();
+                    return new Iterator<>() {
+                        @Override
+                        public boolean hasNext() {
+                            return it.hasNext();
+                        }
+
+                        @Override
+                        public Entry<IGlobalLootModifier, Identifier> next() {
+                            Entry<Identifier, IGlobalLootModifier> entry = it.next();
+                            return new SimpleEntry<>(entry.getValue(), entry.getKey());
+                        }
+
+                        @Override
+                        public void remove() {
+                            it.remove();
+                        }
+                    };
+                }
+
+                @Override
+                public int size() {
+                    return forward.delegate.size();
+                }
+            };
+        }
+
+        @Override
+        public Set<Identifier> values() {
+            return forward.delegate.keySet();
+        }
+
+        @Override
+        public BiMap<Identifier, IGlobalLootModifier> inverse() {
+            return forward;
+        }
+    }
+}

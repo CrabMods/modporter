@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
     /** SimpleContainer saves non-empty stacks in insertion order. Only its
      * ender chest subtype persists slot numbers. */
     public static ListTag saveContainer(net.minecraft.world.SimpleContainer container, HolderLookup.Provider registries) {

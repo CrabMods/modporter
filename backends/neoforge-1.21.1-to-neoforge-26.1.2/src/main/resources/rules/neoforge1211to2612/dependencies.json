@@ -126,6 +126,9 @@
     },
     {
       "module": "curse.maven:jade-324717",
+      "sourceAliases": [
+        "maven.modrinth:jade"
+      ],
       "coordinate": "curse.maven:jade-324717:9156414",
       "repository": "https://www.cursemaven.com",
       "evidence": "https://www.curseforge.com/minecraft/mc-mods/jade/files/9156414",
@@ -161,6 +164,9 @@
     },
     {
       "module": "curse.maven:lootr-361276",
+      "sourceAliases": [
+        "noobanidus.mods.lootr:lootr-neoforge"
+      ],
       "coordinate": "curse.maven:lootr-361276:8977039",
       "repository": "https://www.cursemaven.com",
       "evidence": "https://www.curseforge.com/minecraft/mc-mods/lootr/files/8977039",
@@ -351,6 +357,7 @@
     },
     {
       "module": "net.createmod.ponder:ponder-neoforge",
+      "sourceAliases": ["net.createmod.ponder:Ponder-NeoForge-1.21.1"],
       "coordinate": "net.createmod.ponder:ponder-neoforge:1.0.52+mc26.1.2",
       "repository": "https://maven.createmod.net",
       "evidence": "https://maven.createmod.net/net/createmod/ponder/ponder-neoforge/1.0.52%2Bmc26.1.2/ponder-neoforge-1.0.52%2Bmc26.1.2.module",
@@ -397,6 +404,213 @@
       "repository": "https://www.cursemaven.com",
       "evidence": "https://www.curseforge.com/minecraft/mc-mods/geckolib/files/9770647",
       "note": "CurseForge file of the same build as Modrinth 1MNDO4Vd (geckolib-neoforge-26.1.2-5.5.3.jar, 663162 bytes); game versions NeoForge 26.1.2."
+    },
+    {
+      "module": "curse.maven:curios-309927",
+      "coordinate": "curse.maven:curios-309927:8463519",
+      "repository": "https://www.cursemaven.com",
+      "evidence": "https://www.curseforge.com/minecraft/mc-mods/curios/files/8463519",
+      "note": "curios-neoforge-15.0.0+26.1.2.jar (release); CurseForge file of the same build as top.theillusivec4.curios:curios-neoforge:15.0.0+26.1.2."
+    },
+    {
+      "module": "curse.maven:terrablender-neoforge-940057",
+      "coordinate": "curse.maven:terrablender-neoforge-940057:8384529",
+      "repository": "https://www.cursemaven.com",
+      "evidence": "https://www.curseforge.com/minecraft/mc-mods/terrablender-neoforge/files/8384529",
+      "stability": "beta",
+      "note": "TerraBlender-neoforge-26.1.2-26.1.2.0.3.jar; CurseForge file of the same build as com.github.glitchfiend:TerraBlender-neoforge:26.1.2-26.1.2.0.3."
+    },
+    {
+      "module": "curse.maven:spoiled-364918",
+      "coordinate": "curse.maven:spoiled-364918:8228737",
+      "repository": "https://www.cursemaven.com",
+      "evidence": "https://www.curseforge.com/minecraft/mc-mods/spoiled/files/8228737",
+      "note": "Spoiled-neoforge-26.1.2-12.1.0.jar (release); game versions NeoForge 26.1.2. Chosen over 12.1.1 beta (9632034) because 12.1.0 is a release."
+    },
+    {
+      "module": "curse.maven:iceberg-520110",
+      "coordinate": "curse.maven:iceberg-520110:8954869",
+      "repository": "https://www.cursemaven.com",
+      "evidence": "https://www.curseforge.com/minecraft/mc-mods/iceberg/files/8954869",
+      "note": "Iceberg-26.1.2-neoforge-1.4.1.2.jar (release, same build as Modrinth cG60lq2b); game versions NeoForge 26.1, 26.1.1, 26.1.2."
+    },
+    {
+      "module": "curse.maven:spark-361579",
+      "sourceAliases": [
+        "maven.modrinth:spark"
+      ],
+      "coordinate": "curse.maven:spark-361579:10143618",
+      "repository": "https://www.cursemaven.com",
+      "evidence": "https://www.curseforge.com/minecraft/mc-mods/spark/files/10143618",
+      "note": "spark-1.10.199-neoforge.jar (release, same build as Modrinth u4Ha0T7H); game versions NeoForge 26.1.2."
+    },
+    {
+      "module": "curse.maven:biomes-o-plenty-220318",
+      "coordinate": "maven.modrinth:biomes-o-plenty:mqkuMsI9",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/mqkuMsI9",
+      "note": "BiomesOPlenty-neoforge-26.1.2-26.1.2.0.22.jar (release); chosen over CurseForge 8239932 (26.1.2.0.21 beta) because 26.1.2.0.22 is a release."
+    },
+    {
+      "module": "dev.latvian.mods:kubejs-neoforge",
+      "coordinate": "dev.latvian.mods:kubejs-neoforge:26.1.2-8.0.9",
+      "repository": "https://maven.latvian.dev/releases",
+      "evidence": "https://api.modrinth.com/v2/version/ti729rEI",
+      "stability": "beta",
+      "note": "kubejs-neoforge-26.1.2-8.0.9.jar (beta on Latvian Maven and Modrinth ti729rEI); game versions NeoForge 26.1.2."
+    },
+    {
+      "module": "com.terraformersmc:biolith-neoforge",
+      "coordinate": "com.terraformersmc:biolith-neoforge:3.6.0",
+      "repository": "https://maven.terraformersmc.com/releases",
+      "evidence": "https://api.modrinth.com/v2/version/whieXuL5",
+      "note": "biolith-neoforge-3.6.0.jar (release on Terraformers Maven and Modrinth whieXuL5); game versions NeoForge 26.1, 26.1.1, 26.1.2."
+    },
+    {
+      "module": "curse.maven:flan-forge-493246",
+      "coordinate": "curse.maven:flan-forge-493246:8699287",
+      "repository": "https://www.cursemaven.com",
+      "evidence": "https://www.curseforge.com/minecraft/mc-mods/flan-forge/files/8699287",
+      "note": "flan-26.1.2-1.12.8-neoforge.jar (release, same build as Modrinth McqGkNc0); game versions NeoForge 26.1.2."
+    },
+    {
+      "module": "maven.modrinth:obe",
+      "coordinate": "maven.modrinth:obe:nEe9Mz58",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/nEe9Mz58",
+      "note": "obe+26.1.2-neoforge-1.2.16.jar (release); game versions NeoForge 26.1, 26.1.1, 26.1.2."
+    },
+    {
+      "module": "curse.maven:just-enough-resources-jer-240630",
+      "coordinate": "curse.maven:just-enough-resources-jer-240630:9300858",
+      "repository": "https://www.cursemaven.com",
+      "evidence": "https://www.curseforge.com/minecraft/mc-mods/just-enough-resources-jer/files/9300858",
+      "stability": "beta",
+      "note": "JustEnoughResources-NeoForge-26.1.2-1.10.1.47.jar (beta on CurseForge; Modrinth has alpha builds only); game versions NeoForge 26.1.2."
+    },
+    {
+      "module": "maven.modrinth:azurelib",
+      "sourceAliases": [
+        "mod.azure.azurelib:azurelib-neo-1.21.1"
+      ],
+      "coordinate": "maven.modrinth:azurelib:ToJ2RVKj",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/ToJ2RVKj",
+      "note": "azurelib-neo-26.1.2-4.1.2.jar (release); game versions NeoForge 26.1.2."
+    },
+    {
+      "module": "maven.modrinth:werewolves",
+      "coordinate": "maven.modrinth:werewolves:C9HT8ytD",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/C9HT8ytD",
+      "stability": "alpha",
+      "note": "Werewolves-26.1.2-2.0.2.3-alpha+202604031900.jar (alpha; only 26.1.2 build on Modrinth); game versions NeoForge 26.1.2."
+    },
+    {
+      "module": "maven.modrinth:vampirism",
+      "coordinate": "maven.modrinth:vampirism:lLIQu285",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/lLIQu285",
+      "stability": "beta",
+      "note": "Vampirism-26.1.2-1.11.0-beta.2.jar (beta); game versions NeoForge 26.1.2."
+    },
+    {
+      "module": "maven.modrinth:rhino",
+      "coordinate": "maven.modrinth:rhino:SqkDvOLG",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/SqkDvOLG",
+      "stability": "beta",
+      "note": "rhino-neoforge-26.1.2-2601.1.0-build.1.jar (beta); game versions NeoForge 26.1.2."
+    },
+    {
+      "module": "maven.modrinth:3dskinlayers",
+      "coordinate": "maven.modrinth:3dskinlayers:yeIo8OIY",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/yeIo8OIY",
+      "note": "skinlayers3d-neoforge-1.12.0-mc26.1.2.jar (release); game versions NeoForge 26.1.2."
+    },
+    {
+      "module": "maven.modrinth:first-person-model",
+      "coordinate": "maven.modrinth:first-person-model:ygRQEPKH",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/ygRQEPKH",
+      "note": "firstperson-neoforge-2.8.0-mc26.1.2.jar (release); game versions NeoForge 26.1.2."
+    },
+    {
+      "module": "maven.modrinth:controlify",
+      "coordinate": "maven.modrinth:controlify:SCWZM65N",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/SCWZM65N",
+      "note": "controlify-4.1.0+mc26.1.2-neoforge.jar (release); game versions NeoForge 26.1.2."
+    },
+    {
+      "module": "maven.modrinth:effortless-building",
+      "sourceAliases": [
+        "curse.maven:effortless-building-302113"
+      ],
+      "coordinate": "maven.modrinth:effortless-building:YJVsBCh6",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/YJVsBCh6",
+      "note": "effortlessbuilding-26.1.2-4.3.jar (release); game versions NeoForge 26.1.2."
+    },
+    {
+      "module": "maven.modrinth:bagus-lib",
+      "coordinate": "maven.modrinth:bagus-lib:eOOdpCgK",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/eOOdpCgK",
+      "note": "bagus_lib-26.1.2-26.5.0.jar (release); game versions NeoForge 26.1.2; requires neoforge [26.1.2.21-beta,) and minecraft [26.1.2,)."
+    },
+    {
+      "module": "maven.modrinth:tofucraftreload",
+      "coordinate": "maven.modrinth:tofucraftreload:ZlnwW0IC",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/ZlnwW0IC",
+      "runtimeDependencies": ["maven.modrinth:bagus-lib"],
+      "note": "tofucraft-26.1.2-26.12.3.0.jar (release); game versions NeoForge 26.1.2; requires neoforge [26.1.2.95,), minecraft [26.1.2,), and bagus_lib [26.1.2-26.2.0,)."
+    },
+    {
+      "module": "maven.modrinth:mouse-tweaks",
+      "coordinate": "maven.modrinth:mouse-tweaks:Vd1fgVcT",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/Vd1fgVcT",
+      "note": "MouseTweaks-neoforge-mc26.1-2.31.jar (release); game versions NeoForge 26.1, 26.1.1, 26.1.2."
+    },
+    {
+      "module": "maven.modrinth:bookshelf-lib",
+      "coordinate": "maven.modrinth:bookshelf-lib:YuP6ZYfM",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/YuP6ZYfM",
+      "note": "Bookshelf-neoforge-MC26.1.2-26.1.2.15.jar (release); game versions NeoForge 26.1, 26.1.1, 26.1.2."
+    },
+    {
+      "module": "maven.modrinth:prickle",
+      "coordinate": "maven.modrinth:prickle:FzfKD3xX",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/FzfKD3xX",
+      "note": "PrickleMC-neoforge-MC26.1.2-26.1.2.6.jar (release); game versions NeoForge 26.1, 26.1.1, 26.1.2."
+    },
+    {
+      "module": "maven.modrinth:architectury-api",
+      "coordinate": "maven.modrinth:architectury-api:5Bae8CM6",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/5Bae8CM6",
+      "note": "architectury-neoforge-20.1.18.jar (release, same build as dev.architectury:architectury-neoforge:20.1.18); game versions NeoForge 26.1.2."
+    },
+    {
+      "module": "maven.modrinth:better-advanced-tooltips",
+      "coordinate": "maven.modrinth:better-advanced-tooltips:DKhR2dA5",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/DKhR2dA5",
+      "note": "better-advanced-tooltips-2601.1.0-build.11.jar (release); game versions NeoForge 26.1.2; required by KubeJS 26.1.2-8.0.9 (Modrinth ti729rEI)."
+    },
+    {
+      "module": "maven.modrinth:kubejs",
+      "coordinate": "maven.modrinth:kubejs:ti729rEI",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/ti729rEI",
+      "stability": "beta",
+      "runtimeDependencies": ["maven.modrinth:rhino", "maven.modrinth:better-advanced-tooltips"],
+      "note": "kubejs-neoforge-26.1.2-8.0.9.jar (beta, same build as dev.latvian.mods:kubejs-neoforge:26.1.2-8.0.9); game versions NeoForge 26.1.2; requires neoforge [26.1.2.110,), rhino [2101.2.8-build.91,), and better-advanced-tooltips [2601.1.0-build.9,)."
     }
   ],
   "stagedRuntime": [
@@ -555,6 +769,113 @@
         "https://www.curseforge.com/minecraft/mc-mods/the-twilight-forest/files/9556075"
       ],
       "note": "Upstream 26.1.2 build removed 1.21.1/4.8.x API classes (such as twilightforest.item.BrittleFlaskItem). Dependents need a generated port candidate (--port-catalog)."
+    },
+    {
+      "module": "curse.maven:thirst-was-taken-679270",
+      "checked": "2026-12-13",
+      "evidence": [
+        "https://www.curseforge.com/minecraft/mc-mods/thirst-was-taken/files/all?version=26.1.2",
+        "https://api.modrinth.com/v2/project/thirst-was-taken/version?loaders=%5B%22neoforge%22%5D&game_versions=%5B%2226.1.2%22%5D"
+      ],
+      "note": "Newest build is 1.21.1-2.1.5 (CurseForge file 7017923); no 26.1.2 build exists."
+    },
+    {
+      "module": "curse.maven:primal-winter-393321",
+      "checked": "2026-12-13",
+      "evidence": [
+        "https://www.curseforge.com/minecraft/mc-mods/primal-winter/files/all?version=26.1.2",
+        "https://api.modrinth.com/v2/project/primal-winter/version?loaders=%5B%22neoforge%22%5D&game_versions=%5B%2226.1.2%22%5D"
+      ],
+      "note": "Newest NeoForge build is 1.21.1-6.0.2 (CurseForge file 5811975); no 26.1.2 build exists."
+    },
+    {
+      "module": "curse.maven:weather-storms-tornadoes-237746",
+      "checked": "2026-12-13",
+      "evidence": [
+        "https://www.curseforge.com/minecraft/mc-mods/weather-storms-tornadoes/files/all?version=26.1.2",
+        "https://api.modrinth.com/v2/project/weather-storms-tornadoes/version?loaders=%5B%22neoforge%22%5D&game_versions=%5B%2226.1.2%22%5D"
+      ],
+      "note": "Newest NeoForge build is 1.21.0-2.8.7 (CurseForge file 8140264); no 26.1.2 build exists."
+    },
+    {
+      "module": "curse.maven:coroutil-237749",
+      "checked": "2026-12-13",
+      "evidence": [
+        "https://www.curseforge.com/minecraft/mc-mods/coroutil/files/all?version=26.1.2",
+        "https://api.modrinth.com/v2/project/coroutil/version?loaders=%5B%22neoforge%22%5D&game_versions=%5B%2226.1.2%22%5D"
+      ],
+      "note": "Only 26.2 (file 9413563) and 1.21.8 (file 8232108) exist on NeoForge; no 26.1.2 build exists."
+    },
+    {
+      "module": "curse.maven:BetterThirdPerson-435044",
+      "checked": "2026-12-13",
+      "evidence": [
+        "https://www.curseforge.com/minecraft/mc-mods/better-third-person/files/all?version=26.1.2",
+        "https://api.modrinth.com/v2/project/better-third-person/version?loaders=%5B%22neoforge%22%5D&game_versions=%5B%2226.1.2%22%5D"
+      ],
+      "note": "Newest NeoForge build is 1.21.5-1.9.0 (CurseForge file 6455836, up to 1.21.8); no 26.1.2 build exists."
+    },
+    {
+      "module": "curse.maven:EpicFight-405076",
+      "checked": "2026-12-13",
+      "evidence": [
+        "https://www.curseforge.com/minecraft/mc-mods/epic-fight-mod/files/all?version=26.1.2",
+        "https://api.modrinth.com/v2/project/epic-fight/version?loaders=%5B%22neoforge%22%5D&game_versions=%5B%2226.1.2%22%5D"
+      ],
+      "note": "CurseMaven casing alias of curse.maven:epic-fight-mod-405076. Newest NeoForge build targets 1.21.1; dependents need a generated port candidate (--port-catalog)."
+    },
+    {
+      "module": "curse.maven:nofog-296468",
+      "checked": "2026-12-13",
+      "evidence": [
+        "https://www.curseforge.com/minecraft/mc-mods/nofog/files/all?version=26.1.2",
+        "https://api.modrinth.com/v2/project/nofog/version?loaders=%5B%22neoforge%22%5D&game_versions=%5B%2226.1.2%22%5D"
+      ],
+      "note": "Newest NeoForge build is 1.21 (CurseForge file 5438578); no 26.1.2 build exists."
+    },
+    {
+      "module": "maven.modrinth:blueprint",
+      "checked": "2026-12-13",
+      "evidence": [
+        "https://api.modrinth.com/v2/project/blueprint/version?loaders=%5B%22neoforge%22%5D&game_versions=%5B%2226.1.2%22%5D",
+        "https://www.curseforge.com/minecraft/mc-mods/blueprint/files/all?version=26.1.2"
+      ],
+      "note": "Newest NeoForge build is 1.21.1-8.2.2 (Modrinth 4uSapKaS / CurseForge file 10148149); no 26.1.2 build exists."
+    },
+    {
+      "module": "maven.modrinth:woodworks",
+      "checked": "2026-12-13",
+      "evidence": [
+        "https://api.modrinth.com/v2/project/woodworks/version?loaders=%5B%22neoforge%22%5D&game_versions=%5B%2226.1.2%22%5D",
+        "https://www.curseforge.com/minecraft/mc-mods/woodworks/files/all?version=26.1.2"
+      ],
+      "note": "Newest NeoForge build is 1.21.1-4.0.2 (Modrinth aJd8UVN0 / CurseForge file 7118286); no 26.1.2 build exists."
+    },
+    {
+      "module": "blusunrize.immersiveengineering:ImmersiveEngineering",
+      "checked": "2026-12-13",
+      "evidence": [
+        "https://maven.blamejared.com/blusunrize/immersiveengineering/ImmersiveEngineering/maven-metadata.xml",
+        "https://api.modrinth.com/v2/project/immersiveengineering/version?loaders=%5B%22neoforge%22%5D&game_versions=%5B%2226.1.2%22%5D"
+      ],
+      "note": "Newest NeoForge build on BlameJared Maven (1.21.1-12.4.3-pre.15), CurseForge (file 6733669), and Modrinth (uNRARSH2) targets 1.21.1; no 26.1.2 build exists."
+    },
+    {
+      "module": "maven.modrinth:azurelib-armor",
+      "checked": "2026-12-13",
+      "evidence": [
+        "https://api.modrinth.com/v2/project/azurelib-armor/version?loaders=%5B%22neoforge%22%5D&game_versions=%5B%2226.1.2%22%5D"
+      ],
+      "note": "Newest NeoForge build targets 1.21.1; no 26.1.2 build exists."
+    },
+    {
+      "module": "maven.modrinth:botany-pots",
+      "checked": "2026-12-21",
+      "evidence": [
+        "https://api.modrinth.com/v2/project/botany-pots/version?loaders=%5B%22neoforge%22%5D&game_versions=%5B%2226.1.2%22%5D",
+        "https://maven.blamejared.com/net/darkhax/botanypots/"
+      ],
+      "note": "Newest NeoForge build is 21.1.44 (Modrinth RjHfHgSn) and BlameJared Maven ends at botanypots-neoforge-1.21.1; no 26.1.2 build exists."
     }
   ]
 }

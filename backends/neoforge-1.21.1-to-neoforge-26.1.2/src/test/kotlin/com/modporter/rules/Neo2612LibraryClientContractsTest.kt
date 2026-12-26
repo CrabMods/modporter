@@ -556,4 +556,133 @@ class Neo2612LibraryClientContractsTest {
         val mixin = root.resolve("src/main/java/com/modporter/generated/example/v2612/mixin/LegacyFluidLayersMixin.java")
         assertTrue(mixin.exists())
     }
+
+    private fun bytecodeClass(nameFqn: String, isInterface: Boolean, methods: List<Pair<String, String>>): ByteArray {
+        val cf = javassist.bytecode.ClassFile(isInterface, nameFqn, null)
+        for ((name, desc) in methods) {
+            cf.addMethod(javassist.bytecode.MethodInfo(cf.constPool, name, desc))
+        }
+        val bytes = java.io.ByteArrayOutputStream()
+        cf.write(java.io.DataOutputStream(bytes))
+        return bytes.toByteArray()
+    }
+
+    @Test fun `linked port package relocation and bytecode-proven Mixin client setup inject rewrite fail cleanly`() {
+        fun sha(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val oldColorFqn = "example.lib.client.event.ColorHandler"
+        val newColorFqn = "example.lib.client.ColorHandler"
+        val oldDisjointFqn = "example.lib.client.event.DisjointHandler"
+        val newDisjointFqn = "example.lib.client.DisjointHandler"
+        val oldAmbiguousFqn = "example.lib.client.event.DupName"
+        val setupDesc = "(Lnet/neoforged/fml/event/lifecycle/FMLClientSetupEvent;)V"
+
+        val srcJar = temp.resolve("reloc-src.jar").also { jar ->
+            ZipOutputStream(jar.outputStream()).use { zip ->
+                for ((fqn, isIface, methods) in listOf(
+                    Triple(oldColorFqn, false, listOf("registerItemColors" to "(Lnet/neoforged/neoforge/client/event/RegisterColorHandlersEvent\$Item;)V")),
+                    Triple(oldDisjointFqn, false, listOf("onlyOldMethod" to "()V")),
+                    Triple(oldAmbiguousFqn, false, listOf("ping" to "()V"))
+                )) {
+                    zip.putNextEntry(ZipEntry(fqn.replace('.', '/') + ".class"))
+                    zip.write(bytecodeClass(fqn, isIface, methods))
+                    zip.closeEntry()
+                }
+            }
+        }
+        val relocMeta = temp.resolve("reloc-meta").createDirectories()
+        val dstJar = relocMeta.resolve("maven/org/example/reloc-port/1.0/reloc-port-1.0.jar").also { jar ->
+            jar.parent.createDirectories()
+            ZipOutputStream(jar.outputStream()).use { zip ->
+                zip.putNextEntry(ZipEntry("com/modporter/generated/reloclib/v2612/client/LegacyItemVisuals.class"))
+                zip.write(bytecodeClass(
+                    "com.modporter.generated.reloclib.v2612.client.LegacyItemVisuals",
+                    false,
+                    listOf("registerColor" to "(Lcom/modporter/generated/reloclib/v2612/client/LegacyItemVisuals\$ColorFunction;[Lnet/minecraft/world/level/ItemLike;)V")
+                ))
+                zip.closeEntry()
+                for ((fqn, isIface, methods) in listOf(
+                    Triple(newColorFqn, false, listOf("registerItemColors" to setupDesc)),
+                    Triple(newDisjointFqn, false, listOf("completelyDifferentMethod" to "()V")),
+                    Triple("example.lib.a.DupName", false, listOf("ping" to "()V")),
+                    Triple("example.lib.b.DupName", false, listOf("ping" to "()V"))
+                )) {
+                    zip.putNextEntry(ZipEntry(fqn.replace('.', '/') + ".class"))
+                    zip.write(bytecodeClass(fqn, isIface, methods))
+                    zip.closeEntry()
+                }
+            }
+        }
+        val surface = Neo2612OptionalIntegrations.classSurface(
+            bytecodeClass(newColorFqn, false, listOf("registerItemColors" to setupDesc))
+        )
+        assertFalse(surface.isInterface)
+        assertEquals(listOf("registerItemColors" to setupDesc), surface.methods)
+
+        val receipt = put(relocMeta, "receipt.json", "{}")
+        val catalogFile = put(relocMeta, "ports.json", """
+            {"schemaVersion":1,"candidates":[{"sourceModule":"example:reloclib","targetPlatform":"neoforge@26.1.2","coordinate":"org.example:reloc-port:1.0",
+             "repository":"maven","sha256":"${sha(dstJar.readBytes())}","upstreamUrl":"https://example.invalid/reloc","sourceRevision":"${"b".repeat(40)}",
+             "license":"MIT","packagePrefixes":["example.lib."],"validationReceipt":"receipt.json","validationReceiptSha256":"${sha(receipt.readBytes())}"}]}
+        """)
+        val catalog = PortCandidateCatalog.load(catalogFile)
+        val linked = Neo2612LinkedClientContracts(catalog, PlatformCoordinate("neoforge", "26.1.2")) {
+            listOf(ResolvedSourceModule("example", "reloclib", "1.0", srcJar, "compileClasspath"))
+        }
+
+        val relocs = linked.relocatedTypes()
+        assertEquals(1, relocs.size, "Only unique shared-surface relocation should pass: $relocs")
+        assertEquals(oldColorFqn, relocs.single().from)
+        assertEquals(newColorFqn, relocs.single().to)
+        assertEquals(listOf(setupDesc), linked.methodDescriptors(newColorFqn, "registerItemColors"))
+
+        val apiDir = temp.resolve("reloc-api").createDirectories()
+        val copy = api()
+        put(copy, "org/spongepowered/asm/mixin/Mixin.java", "package org.spongepowered.asm.mixin; public @interface Mixin { Class<?>[] value(); }")
+        put(copy, "org/spongepowered/asm/mixin/injection/At.java", "package org.spongepowered.asm.mixin.injection; public @interface At { String value(); }")
+        put(copy, "org/spongepowered/asm/mixin/injection/Inject.java", "package org.spongepowered.asm.mixin.injection; public @interface Inject { String[] method(); At at(); boolean remap() default true; }")
+        put(copy, "org/spongepowered/asm/mixin/injection/callback/CallbackInfo.java", "package org.spongepowered.asm.mixin.injection.callback; public class CallbackInfo {}")
+        put(copy, "net/neoforged/neoforge/registries/DeferredItem.java", "package net.neoforged.neoforge.registries; public class DeferredItem<T extends net.minecraft.world.item.Item> { public T get() { return null; } }")
+        put(apiDir, "example/lib/client/event/ColorHandler.java", """
+            package example.lib.client.event;
+            public class ColorHandler {
+                public static void registerItemColors(net.neoforged.neoforge.client.event.RegisterColorHandlersEvent.Item event) {}
+            }
+        """)
+        put(apiDir, "example/lib/ModItems.java", "package example.lib; public class ModItems { public static final net.neoforged.neoforge.registries.DeferredItem<net.minecraft.world.item.Item> FLASK = null; }")
+
+        val mod = temp.resolve("reloc-consumer").createDirectories()
+        put(mod, "gradle.properties", "mod_id=consumer\n")
+        val mixinFile = put(mod, "src/main/java/consumer/ColorMixin.java", """
+            package consumer;
+            import example.lib.ModItems;
+            import example.lib.client.event.ColorHandler;
+            import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+            @Mixin(ColorHandler.class)
+            public class ColorMixin {
+                @Inject(method = "registerItemColors", at = @At("TAIL"), remap = false)
+                private static void fix(RegisterColorHandlersEvent.Item event, CallbackInfo ci) {
+                    event.register((stack, tint) -> 0x112233, ModItems.FLASK.get());
+                }
+            }
+        """)
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(copy, config))
+        solver.add(JavaParserTypeSolver(apiDir, config))
+        solver.add(JavaParserTypeSolver(mod.resolve("src/main/java"), config))
+        solver.add(ReflectionTypeSolver())
+
+        val result = Neo2612ApiTypesPass(context, { config }, { solver }, Neo2612ItemVisuals(), linked = linked).apply(mod)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val migrated = mixinFile.readText()
+        assertTrue(migrated.contains("import example.lib.client.ColorHandler;"), migrated)
+        assertFalse(migrated.contains("example.lib.client.event.ColorHandler"), migrated)
+        assertTrue(migrated.contains("net.neoforged.fml.event.lifecycle.FMLClientSetupEvent event"), migrated)
+        assertTrue(migrated.contains("com.modporter.generated.reloclib.v2612.client.LegacyItemVisuals.registerColor"), migrated)
+        assertFalse(mod.resolve("src/main/java/com/modporter/generated/consumer/v2612/client/LegacyItemVisuals.java").exists())
+    }
 }

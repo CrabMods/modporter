@@ -40,6 +40,18 @@
         "https://repo.maven.apache.org/maven2/org/jfrog/buildinfo/build-info-extractor-gradle/6.0.5/ (ArtifactoryPluginConvention#setContextUrl/getClientConfig and ArtifactoryTask#setSkip/publications kept)",
         "4.32.0 reads Project#convention, which Gradle 9 removed (ModPorter probe on WorldEdit buildSrc)"
       ]
+    },
+    {
+      "fromModule": "com.blamejared:gradle-mod-utils",
+      "toModule": "com.blamejared:gradle-mod-utils",
+      "version": "1.0.6",
+      "fromIds": ["com.blamejared.gradle-mod-utils"],
+      "toId": "com.blamejared.gradle-mod-utils",
+      "packageRenames": {},
+      "evidence": [
+        "https://maven.blamejared.com/com/blamejared/gradle-mod-utils/1.0.6/ (replaces GMUtils#smallChangelog(Project, String) calling removed Project#exec with ValueSource com.blamejared.gradle.mod.utils.values.GitChangelogValue backed by injected ExecOperations; keeps GMUtils#updatingVersion, GMUtils#locateProperty, and VersionTrackerExtension)",
+        "com.blamejared:gradle-mod-utils 1.0.3 throws NoSuchMethodError for Project#exec(Action) on Gradle 9.2.1"
+      ]
     }
   ]
 }

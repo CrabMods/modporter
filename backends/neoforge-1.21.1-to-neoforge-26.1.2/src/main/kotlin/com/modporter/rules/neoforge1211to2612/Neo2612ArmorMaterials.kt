@@ -68,12 +68,13 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
         const val LAYER = "net.minecraft.world.item.ArmorMaterial.Layer"
         const val ARMOR_MATERIALS = "net.minecraft.world.item.ArmorMaterials"
         const val ANIMAL_ARMOR_ITEM = "net.minecraft.world.item.AnimalArmorItem"
+        const val ANIMAL_BODY_TYPE = "net.minecraft.world.item.AnimalArmorItem.BodyType"
         const val TARGET_TYPE = "net.minecraft.world.item.equipment.ArmorType"
         const val TARGET_MATERIAL = "net.minecraft.world.item.equipment.ArmorMaterial"
         const val SLOT = "net.minecraft.world.entity.EquipmentSlot"
         const val CLIENT_ITEM_EXTENSIONS = "net.neoforged.neoforge.client.extensions.common.IClientItemExtensions"
         private val HOLDERS = setOf("net.minecraft.core.Holder", "net.minecraft.core.Holder.Reference", "net.neoforged.neoforge.registries.DeferredHolder")
-        private val API = setOf(ARMOR_ITEM, ARMOR_TYPE, ARMOR_MATERIAL, LAYER, ARMOR_MATERIALS, ANIMAL_ARMOR_ITEM)
+        private val API = setOf(ARMOR_ITEM, ARMOR_TYPE, ARMOR_MATERIAL, LAYER, ARMOR_MATERIALS, ANIMAL_ARMOR_ITEM, ANIMAL_BODY_TYPE)
         /** ArmorItem.Type == ArmorType: constant order, slot and 1.21.1/26.1.2 unit durability (ArmorItem.java Type, ArmorType.java). */
         private val PIECES = listOf("HELMET" to "HEAD", "CHESTPLATE" to "CHEST", "LEGGINGS" to "LEGS", "BOOTS" to "FEET", "BODY" to "BODY")
         private val UNIT_DURABILITY = mapOf("HELMET" to 11, "CHESTPLATE" to 16, "LEGGINGS" to 15, "BOOTS" to 13, "BODY" to 16)
@@ -94,11 +95,18 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
         val VANILLA_MATERIALS = linkedMapOf("LEATHER" to "leather", "CHAIN" to "chainmail", "IRON" to "iron", "GOLD" to "gold",
             "DIAMOND" to "diamond", "TURTLE" to "turtle", "NETHERITE" to "netherite", "ARMADILLO" to "armadillo")
         const val TRIM = "net.minecraft.world.item.armortrim.ArmorTrim"
+        const val TRIM_MATERIAL = "net.minecraft.world.item.armortrim.TrimMaterial"
         const val ITEM = "net.minecraft.world.item.Item"
         /** sha256 of net/minecraft/client/renderer/entity/layers/HumanoidArmorLayer.java in minecraft-patched-26.1.2.126-sources.jar. */
         const val HUMANOID_ARMOR_LAYER_SHA256 = "460c2adf354dc13425362acb51135a0c3b76c5cd381bb714885668111674e0f5"
+        /** sha256 of net/minecraft/client/renderer/entity/layers/EquipmentLayerRenderer.java in minecraft-patched-26.1.2.126-sources.jar. */
+        const val EQUIPMENT_LAYER_RENDERER_SHA256 = "11bfb5f8466895608c3f504e04649c6f535493615870ab347b26a16fa65a83de"
         /** sha256 of net/minecraft/world/item/equipment/trim/ArmorTrim.java in minecraft-patched-26.1.2.126-sources.jar. */
         const val ARMOR_TRIM_SHA256 = "0898bdadcd0b11c414261334a8fd48ee4e4668dd3c22d425188595beba52036f"
+        private const val RENDER_LAYERS_2612 = "renderLayers(Lnet/minecraft/client/resources/model/EquipmentClientInfo\$LayerType;Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/client/model/Model;Ljava/lang/Object;Lnet/minecraft/world/item/ItemStack;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;ILnet/minecraft/resources/Identifier;II)V"
+        private const val ARMOR_GLINT_1211 = "Lnet/minecraft/client/renderer/RenderType;armorEntityGlint()Lnet/minecraft/client/renderer/RenderType;"
+        private const val ARMOR_GLINT_2612 = "Lnet/minecraft/client/renderer/rendertype/RenderTypes;armorEntityGlint()Lnet/minecraft/client/renderer/rendertype/RenderType;"
+        private val KEPT_TRIM_ACCESSOR_FIELDS = setOf("UPGRADE_TITLE", "material", "pattern", "CODEC", "STREAM_CODEC")
         const val TARGET_TRIM = "net.minecraft.world.item.equipment.trim.ArmorTrim"
         /**
          * Vanilla trim palettes `minecraft:trims/color_palettes/<name>` whose pixels are equal in the 1.21.1 (sha256 499f6897...) and
@@ -125,6 +133,8 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
         const val HUMANOID_ARMOR_LAYER_1211_SHA256 = "f28596339187d7bf2afdba6160c63bc6e5a894fcaf670c23804ee2410b0f8fc1"
         private const val RENDER_ARMOR_PIECE_1211 = "renderArmorPiece(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;" +
             "Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/entity/EquipmentSlot;ILnet/minecraft/client/model/HumanoidModel;FFFFFF)V"
+        private const val RENDER_ARMOR_PIECE_6ARG_1211 = "renderArmorPiece(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;" +
+            "Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/entity/EquipmentSlot;ILnet/minecraft/client/model/HumanoidModel;)V"
         private const val ITEM_STACK_GET_ITEM = "Lnet/minecraft/world/item/ItemStack;getItem()Lnet/minecraft/world/item/Item;"
         /** The generated accessor of the 26.1.2 HumanoidArmorLayer model sets (LegacyArmorLayerModels.java.template). */
         const val LAYER_MODELS_MIXIN = "LegacyArmorLayerModels"
@@ -145,6 +155,9 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
 
     private val modId by lazy { Neo2612Datagen().modId(project) }
     val helperPackage by lazy { "com.modporter.generated.$modId.v2612.items" }
+    private val projectTypes by lazy {
+        units.flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java) }.associateBy { it.fullyQualifiedName.orElse(null) }
+    }
     private val actions = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
     private val reprints = IdentityHashMap<CompilationUnit, MutableList<Expression>>()
     private val notes = mutableListOf<ReportNote>()
@@ -168,7 +181,7 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
     }
     class Material(val qualified: String, val id: Id, val durability: Int, val defense: List<Int>, val enchantment: Int,
         val sound: String, val toughness: Float, val knockback: Float, val repair: String, val layers: List<Layer>, val bodyFailure: String?,
-        val vanilla: Boolean = false)
+        val vanilla: Boolean = false, val holderExpression: String = qualified)
     /** The 1.21.1 vanilla materials as generated LegacyArmorMaterials constants (their values live in the template). */
     private val vanillaMaterials by lazy {
         VANILLA_MATERIALS.mapValues { (field, path) ->
@@ -178,18 +191,23 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
         }
     }
     private val materials = linkedMapOf<String, Material>()
-    val used: Boolean get() = materials.isNotEmpty() || itemTypes.isNotEmpty() || vanillaUsed
+    /** Static final fields of instance-wrapper material classes (`OwnerFqn.FIELD` -> holder getter method name). */
+    private val wrapperFields = linkedMapOf<String, String>()
+    val used: Boolean get() = materials.isNotEmpty() || itemTypes.isNotEmpty() || vanillaUsed || bridgeUsed
     /** Materials that project armour items wear (qualified material) and the equipment asset file planned for each. */
     val wornMaterials = linkedSetOf<String>()
     val equipmentAssetFiles = linkedMapOf<String, Path>()
     private val itemTypes = linkedMapOf<String, ClassOrInterfaceDeclaration>()
     /** The generated LegacyArmorMaterials (vanilla entries, name codec) and LegacyArmorItems (ArmorItem views) are needed. */
     private var vanillaUsed = false
+    private var bridgeUsed = false
     private var viewsUsed = false
     /** Item classes whose 1.21.1 getArmorTexture stays a stack-dependent override answered by LegacyArmorTextures. */
     private val dynamicTextures = linkedSetOf<String>()
     /** Equipment assets generated for this mod's materials (no humanoid_baby layer). */
     private val generatedAssets = linkedSetOf<Id>()
+    /** Generated equipment assets that declare at least one 1.21.1 dyeable layer (need #minecraft:dyeable guard). */
+    private val dyeableAssets = linkedSetOf<Id>()
     /** Client extension bodies that already answer getArmorTexture through LegacyArmorTextures. */
     private val extensionMerges = java.util.Collections.newSetFromMap(IdentityHashMap<Node, Boolean>())
     /** Items of vanilla materials whose static texture override needs a per-item equipment asset ([itemAsset]). */
@@ -222,8 +240,8 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
     }
 
     init {
-        val relevant = units.any { unit -> unit.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString in setOf("ArmorItem", "ArmorMaterial", "ArmorMaterials", "AnimalArmorItem", "Type", "Layer") } ||
-            unit.findAll(NameExpr::class.java).any { it.nameAsString in setOf("ArmorItem", "ArmorMaterial", "ArmorMaterials", "AnimalArmorItem") } }
+        val relevant = units.any { unit -> unit.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString in setOf("ArmorItem", "ArmorMaterial", "ArmorMaterials", "AnimalArmorItem", "Type", "Layer", "ArmorTrim", "TrimMaterial") } ||
+            unit.findAll(NameExpr::class.java).any { it.nameAsString in setOf("ArmorItem", "ArmorMaterial", "ArmorMaterials", "AnimalArmorItem", "ArmorTrim", "TrimMaterial") } }
         if (relevant) {
             materialClasses()
             val materialFailures = failures.size
@@ -273,6 +291,8 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
                 if (members.isEmpty()) continue
                 val skip = try { armourPieceSkip(unit, type) } catch (failure: IllegalArgumentException) { failure.message }
                 if (skip == null) continue
+                val equip = try { armourEquipmentLayerMixin(unit, type) } catch (failure: IllegalArgumentException) { failure.message }
+                if (equip == null) continue
                 failures += "Mixin ${type.fullyQualifiedName.orElse(type.nameAsString)} injects into the 1.21.1 HumanoidArmorLayer ($members; $skip): 26.1.2 " +
                     "HumanoidArmorLayer draws renderArmorPiece(PoseStack, SubmitNodeCollector, ItemStack, EquipmentSlot, int, S) through " +
                     "EquipmentLayerRenderer with per-slot armour model sets and has no inner/outer models, armour texture cache, setPartVisibility, " +
@@ -302,12 +322,13 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
             (if (layeredUsed) listOf("LegacyLayeredArmor") else emptyList())
         val layerModels = mixins?.let { "${it.packageName(project)}.$LAYER_MODELS_MIXIN" } ?: ""
         val projectMaterials = materials.values.joinToString("\n") { material ->
-            "        BY_ID.put(Identifier.fromNamespaceAndPath(\"${material.id.namespace}\", \"${material.id.path}\"), ${material.qualified});"
+            "        BY_ID.put(Identifier.fromNamespaceAndPath(\"${material.id.namespace}\", \"${material.id.path}\"), ${material.holderExpression});"
         }
         val babyAssets = generatedAssets.joinToString(",\n") { "        LegacyArmorMaterial.asset(\"${it.namespace}\", \"${it.path}\")" }
+        val dyeAssets = dyeableAssets.joinToString(",\n") { "        LegacyArmorMaterial.asset(\"${it.namespace}\", \"${it.path}\")" }
         return names.associate { name ->
             root.resolve("$name.java") to template(name).replace("@PACKAGE@", helperPackage).replace("@MODID@", modId)
-                .replace("@PROJECT_MATERIALS@", projectMaterials).replace("@ASSETS@", babyAssets).replace("@MIXIN@", layerModels)
+                .replace("@PROJECT_MATERIALS@", projectMaterials).replace("@ASSETS@", babyAssets).replace("@DYEABLE_ASSETS@", dyeAssets).replace("@MIXIN@", layerModels)
         }
     }
 
@@ -332,6 +353,7 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
     private data class EnumConst(val type: String, val name: String)
     private data class LambdaValue(val lambda: LambdaExpr, val env: Env)
     private data class MaterialRef(val material: Material)
+    private data class WrapperRef(val qualifiedField: String, val material: Material, val holderGetter: String)
     private data class KeyRef(val id: Id)
     private data class OptionalRef(val value: Any?)
     private data class LayerRef(val layer: Layer)
@@ -399,9 +421,9 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
                 else -> throw Unevaluable("$expression")
             }
             // `x == null` is exact for any value; two non-null strings would compare references, which has no source value.
-            BinaryExpr.Operator.EQUALS -> if (left is EnumConst || right is EnumConst || left is Boolean || left is Int) left == right
+            BinaryExpr.Operator.EQUALS -> if (left is EnumConst || right is EnumConst || left is Boolean || left is Int || (left is WrapperRef && right is WrapperRef)) left == right
                 else if (expression.right is NullLiteralExpr) left == null else if (expression.left is NullLiteralExpr) right == null else throw Unevaluable("$expression")
-            BinaryExpr.Operator.NOT_EQUALS -> if (left is EnumConst || right is EnumConst || left is Boolean || left is Int) left != right
+            BinaryExpr.Operator.NOT_EQUALS -> if (left is EnumConst || right is EnumConst || left is Boolean || left is Int || (left is WrapperRef && right is WrapperRef)) left != right
                 else if (expression.right is NullLiteralExpr) left != null else if (expression.left is NullLiteralExpr) right != null else throw Unevaluable("$expression")
             BinaryExpr.Operator.AND -> (left as? Boolean ?: throw Unevaluable("$expression")) && (right as? Boolean ?: throw Unevaluable("$expression"))
             BinaryExpr.Operator.OR -> (left as? Boolean ?: throw Unevaluable("$expression")) || (right as? Boolean ?: throw Unevaluable("$expression"))
@@ -420,16 +442,22 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
         if (!resolved.isField) throw Unevaluable("not a constant: $expression")
         val field = resolved.asField()
         val qualified = "${field.declaringType().qualifiedName}.${field.name}"
-        materials[qualified]?.let { return MaterialRef(it) }
+        materials[qualified]?.let { mat ->
+            val getter = wrapperFields[qualified]
+            return if (getter != null) WrapperRef(qualified, mat, getter) else MaterialRef(mat)
+        }
         if (field.declaringType().qualifiedName == ARMOR_MATERIALS) {
             vanillaUsed = true
             return MaterialRef(vanillaMaterials[field.name] ?: throw Unevaluable("unknown vanilla 1.21.1 material holder $qualified"))
         }
-        val declarator = when (val node = field.toAst().orElse(null)) {
-            is VariableDeclarator -> node
-            is FieldDeclaration -> node.variables.singleOrNull { it.nameAsString == field.name }
-            else -> null
-        } ?: throw Unevaluable("no source for $qualified")
+        val declarator = projectTypes[field.declaringType().qualifiedName]?.fields
+            ?.flatMap { it.variables }
+            ?.singleOrNull { it.nameAsString == field.name }
+            ?: when (val node = field.toAst().orElse(null)) {
+                is VariableDeclarator -> node
+                is FieldDeclaration -> node.variables.singleOrNull { it.nameAsString == field.name }
+                else -> null
+            } ?: throw Unevaluable("no source for $qualified")
         val declaration = declarator.parentNode.orElse(null) as? FieldDeclaration
         if (declaration == null || !declaration.isStatic || !declaration.isFinal) throw Unevaluable("not a static final constant: $qualified")
         return eval(declarator.initializer.orElseThrow { Unevaluable("uninitialized $qualified") }, Env(), depth + 1)
@@ -461,10 +489,28 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
                     require(namespace is String && path is String && NAMESPACE.matches(namespace) && PATH.matches(path)) { "1.21.1 ResourceLocation rejects $call" }
                     return Id(namespace, path) }
                 "net.minecraft.resources.ResourceLocation#withDefaultNamespace" -> return Id.parse("minecraft:" + (arguments().single() as? String ?: throw Unevaluable("$call")), call)
+                "net.minecraft.core.Holder#direct" -> {
+                    val value = arguments().single()
+                    if (value is MaterialRef) return value
+                    throw Unevaluable("$call")
+                }
                 "java.lang.String#format" -> return format(call, arguments())
                 "net.minecraft.Util#make" -> return enumMap(call, env, depth)
+                "java.util.Map#of" -> {
+                    val values = arguments()
+                    if (values.size % 2 != 0) throw Unevaluable("$call")
+                    val map = linkedMapOf<String, Any?>()
+                    for (i in values.indices step 2) {
+                        val key = values[i] as? EnumConst ?: throw Unevaluable("$call")
+                        map[key.name] = values[i + 1]
+                    }
+                    return map
+                }
             }
-            val declaration = resolved.toAst().orElse(null) as? MethodDeclaration ?: throw Unevaluable("static call $call")
+            val declaration = projectTypes[owner]?.methods?.singleOrNull {
+                it.isStatic && it.nameAsString == name && it.parameters.size == call.arguments.size
+            } ?: (resolved.toAst().orElse(null) as? MethodDeclaration)
+                ?: throw Unevaluable("static call $call")
             val returned = (declaration.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt)?.expression?.orElse(null)
                 ?: throw Unevaluable("static call without a single return: $call")
             val values = call.arguments.map { argument -> lazy { eval(argument, env, depth + 1) } }
@@ -488,10 +534,11 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
             receiver is Id && name == "getPath" && call.arguments.isEmpty() -> receiver.path
             receiver is Id && name == "getNamespace" && call.arguments.isEmpty() -> receiver.namespace
             receiver is String && name == "toString" && call.arguments.isEmpty() -> receiver
-            receiver is String && name in setOf("endsWith", "startsWith", "equals") && call.arguments.size == 1 -> {
+            receiver is String && name in setOf("endsWith", "startsWith", "equals", "contains") && call.arguments.size == 1 -> {
                 val argument = eval(call.getArgument(0), env, depth + 1) as? String ?: throw Unevaluable("$call")
-                when (name) { "endsWith" -> receiver.endsWith(argument); "startsWith" -> receiver.startsWith(argument); else -> receiver == argument }
+                when (name) { "endsWith" -> receiver.endsWith(argument); "startsWith" -> receiver.startsWith(argument); "contains" -> receiver.contains(argument); else -> receiver == argument }
             }
+            receiver is WrapperRef && name == receiver.holderGetter && call.arguments.isEmpty() -> MaterialRef(receiver.material)
             receiver is MaterialRef && name == "unwrapKey" && call.arguments.isEmpty() -> OptionalRef(KeyRef(registryId(receiver.material)))
             receiver is MaterialRef && name == "getKey" && call.arguments.isEmpty() -> KeyRef(registryId(receiver.material))
             receiver is OptionalRef && name in setOf("orElseThrow", "get") && call.arguments.isEmpty() -> receiver.value
@@ -623,6 +670,135 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
                 materialClass(unit, type, registers.single())
             }
         }
+        standaloneMaterialFields()
+    }
+
+    /**
+     * Standalone `static final ArmorMaterial FIELD = new ArmorMaterial(...)` constants (registered either dynamically via
+     * `Registries.ARMOR_MATERIAL` or passed through `Holder.direct(FIELD)`).
+     */
+    private fun standaloneMaterialFields() {
+        val materialType = "$helperPackage.LegacyArmorMaterial"
+        for (unit in units) {
+            if (Neo2612EntityRendering.isMixinUnit(unit)) continue
+            for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                if (type.isInterface || exempt(type)) continue
+                val ownerFqn = type.fullyQualifiedName.orElse(null) ?: continue
+                for (field in type.fields) {
+                    if (exempt(field) || !field.isStatic || !field.isFinal || field.variables.size != 1) continue
+                    val variable = field.variables[0]
+                    if (qualifiedOf(variable.type) != ARMOR_MATERIAL) continue
+                    val creation = variable.initializer.orElse(null) as? ObjectCreationExpr ?: continue
+                    if (qualified(creation.type) != ARMOR_MATERIAL || creation.arguments.size != 7) continue
+                    val fieldName = variable.nameAsString
+                    val qualifiedField = "$ownerFqn.$fieldName"
+                    if (qualifiedField in materials) continue
+                    attempt {
+                        val layers = evalNativeLayers(creation.getArgument(4), qualifiedField)
+                        if (layers.isEmpty()) throw IllegalArgumentException("Armour material $qualifiedField declares no armour layers")
+                        // Look for an optional dynamic registration statement passing both this field and Registries.ARMOR_MATERIAL.
+                        val dynamicRegistrations = mutableListOf<Triple<CompilationUnit, ExpressionStmt, MethodCallExpr>>()
+                        for (other in units) {
+                            if (Neo2612EntityRendering.isMixinUnit(other)) continue
+                            for (stmt in other.findAll(ExpressionStmt::class.java)) {
+                                if (exempt(stmt)) continue
+                                val regCall = stmt.expression as? MethodCallExpr ?: continue
+                                val hasRegistryArg = regCall.arguments.any { arg ->
+                                    val resolved = runCatching { (arg as? FieldAccessExpr)?.resolve() ?: (arg as? NameExpr)?.resolve() }.getOrNull()
+                                    resolved != null && resolved.isField &&
+                                        resolved.asField().declaringType().qualifiedName in setOf("net.minecraft.core.registries.Registries", "net.minecraft.core.registries.BuiltInRegistries") &&
+                                        resolved.asField().name == "ARMOR_MATERIAL"
+                                }
+                                if (!hasRegistryArg) continue
+                                val hasFieldArg = regCall.arguments.any { arg ->
+                                    val resolved = runCatching { (arg as? FieldAccessExpr)?.resolve() ?: (arg as? NameExpr)?.resolve() }.getOrNull()
+                                    resolved != null && resolved.isField &&
+                                        "${resolved.asField().declaringType().qualifiedName}.${resolved.asField().name}" == qualifiedField
+                                }
+                                if (hasFieldArg) dynamicRegistrations += Triple(other, stmt, regCall)
+                            }
+                        }
+                        require(dynamicRegistrations.size <= 1) {
+                            "Armour material $qualifiedField has multiple dynamic Registries.ARMOR_MATERIAL registrations"
+                        }
+                        val registryId = dynamicRegistrations.singleOrNull()?.let { (_, _, regCall) ->
+                            val idArg = regCall.arguments.firstNotNullOfOrNull { runCatching { eval(it, Env()) as? Id }.getOrNull() }
+                            if (idArg != null) idArg else {
+                                val pathArg = regCall.arguments.firstNotNullOfOrNull {
+                                    (runCatching { eval(it, Env()) as? String }.getOrNull())?.takeIf { s -> PATH.matches(s) }
+                                } ?: throw IllegalArgumentException("Armour material $qualifiedField dynamic registration path is not a source constant: $regCall")
+                                val ns = layers.first().asset.namespace.takeIf { NAMESPACE.matches(it) } ?: modId
+                                Id(ns, pathArg)
+                            }
+                        } ?: layers.first().asset
+                        require(materials.values.none { it.id == registryId }) {
+                            "Armour material $qualifiedField registry id $registryId collides with another project armour material"
+                        }
+                        val (material, bodyDefense) = evaluateNativeArmorMaterial(creation, ownerFqn, fieldName, registryId, layers)
+                        materials[qualifiedField] = material
+                        replaced += field
+                        for ((other, stmt, _) in dynamicRegistrations) {
+                            replaced += stmt
+                            add(other) { stmt.remove() }
+                            notes += ReportNote("Armour materials", "${where(stmt)}: dropped 1.21.1 dynamic Registries.ARMOR_MATERIAL registration of $qualifiedField (26.1.2 ArmorMaterial is a plain record)")
+                        }
+                        val defenseArgs = if (bodyDefense != null) (material.defense + bodyDefense).joinToString(", ") else material.defense.joinToString(", ")
+                        val initText = "new $materialType(\"${material.id.namespace}\", \"${material.id.path}\", () -> new $TARGET_MATERIAL(0, " +
+                            "$materialType.defense($defenseArgs), ${material.enchantment}, ${material.sound}, ${material.toughness}F, " +
+                            "${material.knockback}F, ${material.repair}, $materialType.asset(\"${material.id.namespace}\", \"${material.id.path}\")), " +
+                            "java.util.List.of(${material.layers.joinToString(", ") { layer -> "new $materialType.Layer(net.minecraft.resources.Identifier.fromNamespaceAndPath(" +
+                                "\"${layer.asset.namespace}\", \"${layer.asset.path}\"), \"${layer.suffix}\", ${layer.dyeable})" }}))"
+                        add(unit) {
+                            variable.setType(StaticJavaParser.parseType(materialType))
+                            variable.setInitializer(StaticJavaParser.parseExpression<Expression>(initText))
+                        }
+                        removeImports(unit)
+                        notes += ReportNote("Armour materials",
+                            "$ownerFqn: $fieldName = 26.1.2 ArmorMaterial(standalone static material, defense " +
+                                "${PIECES.take(4).zip(material.defense).joinToString { "${it.first.first} ${it.second}" }}, enchantment ${material.enchantment}, sound ${material.sound}, " +
+                                "toughness ${material.toughness}, knockback ${material.knockback}, repair ${material.repair}, asset ${material.id}; ${material.layers.size} layer(s))")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun evaluateNativeArmorMaterial(
+        creation: ObjectCreationExpr,
+        ownerFqn: String,
+        fieldName: String,
+        registry: Id,
+        preEvaluatedLayers: List<Layer>? = null
+    ): Pair<Material, Int?> {
+        fun fail(reason: String): Nothing = throw IllegalArgumentException("Armour material $ownerFqn.$fieldName: $reason")
+        val defenseRaw = runCatching { eval(creation.getArgument(0), Env()) as? Map<*, *> }.getOrNull()
+            ?: fail("defense map is not a source constant: ${creation.getArgument(0)}")
+        val knownPieces = PIECES.map { it.first }.toSet()
+        for ((k, v) in defenseRaw) {
+            if (k !is String || k !in knownPieces || v !is Int) {
+                fail("defense entry ($k -> $v) is not an ArmorItem.Type -> int")
+            }
+        }
+        val defense = PIECES.take(4).map { (piece, _) -> (defenseRaw[piece] as? Int) ?: 0 }
+        val bodyDefense = defenseRaw["BODY"] as? Int
+        val enchantment = runCatching { eval(creation.getArgument(1), Env()) as? Int }.getOrNull()
+            ?: fail("enchantment value is not an int constant")
+        val sound = creation.getArgument(2)
+        require(sound.findAll(LambdaExpr::class.java).isEmpty() && sound.findAll(ObjectCreationExpr::class.java).isEmpty()) {
+            "Armour material $ownerFqn.$fieldName: equip sound needs a holder reference: $sound"
+        }
+        val repairSupplier = creation.getArgument(3) as? LambdaExpr
+            ?: fail("repair ingredient is not a supplier lambda")
+        if (repairSupplier.parameters.isNotEmpty()) fail("repair supplier takes parameters")
+        val ingredient = lambdaBody(repairSupplier) ?: fail("repair supplier is not a single expression")
+        val layers = preEvaluatedLayers ?: evalNativeLayers(creation.getArgument(4), "$ownerFqn.$fieldName")
+        if (layers.isEmpty()) fail("declares no armour layers")
+        val toughness = runCatching { (eval(creation.getArgument(5), Env()) as? Number)?.toFloat() }.getOrNull()
+            ?: fail("toughness is not a numeric constant")
+        val knockback = runCatching { (eval(creation.getArgument(6), Env()) as? Number)?.toFloat() }.getOrNull()
+            ?: fail("knockback resistance is not a numeric constant")
+        val repair = repairTag(ingredient, "armor/${ownerFqn.substringAfterLast('.').lowercase()}/${fieldName.lowercase()}", "$ownerFqn.$fieldName")
+        return Material("$ownerFqn.$fieldName", registry, 0, defense, enchantment, sound.toString(), toughness, knockback, repair, layers, null) to bodyDefense
     }
 
     /** An armor_material registry read outside a recognised material class has no 26.1.2 registry. */
@@ -632,17 +808,35 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
             val field = runCatching { access.resolve() }.getOrNull() ?: continue
             if (!field.isField) continue
             val owner = field.asField().declaringType().qualifiedName
-            val codec = access.parentNode.orElse(null) as? MethodCallExpr
-            if (owner == "net.minecraft.core.registries.BuiltInRegistries" && codec != null && codec.scope.orElse(null) === access &&
-                codec.nameAsString == "holderByNameCodec" && codec.arguments.isEmpty()) {
+            val parentCall = access.parentNode.orElse(null) as? MethodCallExpr
+            if (owner == "net.minecraft.core.registries.BuiltInRegistries" && parentCall != null && parentCall.scope.orElse(null) === access &&
+                parentCall.nameAsString == "holderByNameCodec" && parentCall.arguments.isEmpty()) {
                 // 1.21.1 decoded registered ids only (Registry#referenceHolderWithLifecycle); the vanilla entries and this mod's
                 // are every id a 1.21.1 game without other armour mods could decode.
                 vanillaUsed = true
-                replaced += codec
-                add(access.findCompilationUnit().orElseThrow()) { codec.replace(StaticJavaParser.parseExpression("$helperPackage.LegacyArmorMaterials.CODEC")) }
+                replaced += parentCall
+                add(access.findCompilationUnit().orElseThrow()) { parentCall.replace(StaticJavaParser.parseExpression("$helperPackage.LegacyArmorMaterials.CODEC")) }
                 notes += ReportNote("Armour platform changes", "${where(access)}: BuiltInRegistries.ARMOR_MATERIAL.holderByNameCodec() -> " +
                     "LegacyArmorMaterials.CODEC over the 8 vanilla 1.21.1 entries and this mod's ${materials.size}; ids of other mods' 1.21.1 " +
                     "materials, which 26.1.2 cannot name, now fail to decode as unknown ids did in 1.21.1")
+                continue
+            }
+            if (owner == "net.minecraft.core.registries.BuiltInRegistries" && parentCall != null && parentCall.scope.orElse(null) === access &&
+                parentCall.nameAsString == "getKey" && parentCall.arguments.size == 1 &&
+                runCatching { parentCall.getArgument(0).calculateResolvedType().describe() }.getOrNull() == ARMOR_MATERIAL) {
+                vanillaUsed = true
+                replaced += parentCall
+                add(access.findCompilationUnit().orElseThrow()) {
+                    val arg = parentCall.getArgument(0)
+                    parentCall.replace(MethodCallExpr(StaticJavaParser.parseExpression("$helperPackage.LegacyArmorMaterials"), "getKey",
+                        com.github.javaparser.ast.NodeList(arg)))
+                }
+                notes += ReportNote("Armour platform changes", "${where(access)}: BuiltInRegistries.ARMOR_MATERIAL.getKey(material) -> LegacyArmorMaterials.getKey(material)")
+                continue
+            }
+            if (owner == "net.minecraft.core.registries.Registries" && parentCall != null && parentCall.arguments.size == 2 &&
+                parentCall.getArgument(0) === access && isTrimTextureMaterialLookup(parentCall)) {
+                // Handled and validated by trimTexture() when rewriting ArmorTrim#innerTexture/outerTexture.
                 continue
             }
             attempt {
@@ -660,7 +854,12 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
         val registerName = registerVariable.nameAsString
         val namespace = runCatching { eval(armorMaterialRegister(registerVariable)!!.getArgument(1), Env()) as? String }.getOrNull()
             ?: fail("the armor_material register namespace is not a source constant")
+        if (isInstanceWrapperMaterialClass(type, registerField, registerName)) {
+            wrapperMaterialClass(unit, type, registerField, registerName, namespace)
+            return
+        }
         val holders = linkedMapOf<FieldDeclaration, MethodCallExpr>()
+        val directHolders = linkedMapOf<FieldDeclaration, MethodCallExpr>()
         var helper: MethodDeclaration? = null
         var lookup: MethodDeclaration? = null
         var durability: MethodDeclaration? = null
@@ -669,6 +868,11 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
             when {
                 member === registerField -> Unit
                 member is FieldDeclaration && member.isStatic && member.isFinal && member.variables.size == 1 &&
+                    (member.variables[0].initializer.orElse(null) as? MethodCallExpr)?.let {
+                        (it.scope.orElse(null) as? NameExpr)?.nameAsString == registerName && it.nameAsString == "register" && it.arguments.size == 2
+                    } == true ->
+                    directHolders[member] = member.variables[0].initializer.get() as MethodCallExpr
+                member is FieldDeclaration && member.isStatic && member.isFinal && member.variables.size == 1 &&
                     (member.variables[0].initializer.orElse(null) as? MethodCallExpr)?.let { it.scope.isEmpty && it.arguments.size == 3 } == true ->
                     holders[member] = member.variables[0].initializer.get() as MethodCallExpr
                 member is MethodDeclaration && member.isPrivate && member.isStatic && member.parameters.size == 3 && helper == null &&
@@ -676,12 +880,16 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
                 member is MethodDeclaration && member.isPrivate && member.isStatic && member.parameters.size == 1 && lookup == null &&
                     member.type.asString().startsWith("Optional<") -> lookup = member
                 member is MethodDeclaration && member.isPublic && member.isStatic && member.nameAsString == "withDurability" && member.parameters.size == 3 -> durability = member
-                member is ConstructorDeclaration && member.isPrivate && member.parameters.isEmpty() && member.body.isEmpty -> Unit
+                member is ConstructorDeclaration && member.parameters.isEmpty() && member.body.isEmpty -> Unit
                 member is EnumDeclaration && legacy == null -> legacy = member
                 else -> fail("member outside the 1.21.1 armour registration shape: ${member.toString().lineSequence().first().take(120)}")
             }
         }
-        if (helper == null || lookup == null || durability == null || legacy == null || holders.isEmpty()) fail("incomplete 1.21.1 armour registration shape")
+        if (directHolders.isNotEmpty() && holders.isEmpty() && helper == null && lookup == null && durability == null && legacy == null) {
+            nativeMaterialClass(unit, type, registerField, registerName, namespace, directHolders)
+            return
+        }
+        if (directHolders.isNotEmpty() || helper == null || lookup == null || durability == null || legacy == null || holders.isEmpty()) fail("incomplete 1.21.1 armour registration shape")
         // Registration helper: the exact generated body, resolved against the 1.21.1 types it names.
         val helperParameters = helper.parameters.map { it.nameAsString }
         if (helper.parameters[0].type.asString() != legacy.nameAsString || helper.parameters[2].type.asString() != "boolean" ||
@@ -792,6 +1000,575 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
                 "toughness ${material.toughness}, knockback ${material.knockback}, repair ${material.repair}, asset ${material.id}); 1.21.1 registry id ${material.id}")
     }
 
+    /** Native 1.21.1 `DeferredRegister<ArmorMaterial>` registration class (`REG.register("id", () -> new ArmorMaterial(...))`). */
+    private fun nativeMaterialClass(
+        unit: CompilationUnit,
+        type: ClassOrInterfaceDeclaration,
+        registerField: FieldDeclaration,
+        registerName: String,
+        namespace: String,
+        directHolders: Map<FieldDeclaration, MethodCallExpr>
+    ) {
+        val name = type.fullyQualifiedName.orElseThrow()
+        fun fail(reason: String): Nothing = throw IllegalArgumentException("Armour material class $name: $reason")
+        require(NAMESPACE.matches(namespace)) { "Armour material class $name: register namespace $namespace" }
+        val evaluated = mutableListOf<Pair<FieldDeclaration, Pair<Material, Int?>>>()
+        for ((field, call) in directHolders) {
+            val variable = field.variables.single()
+            val fieldName = variable.nameAsString
+            val entryPath = runCatching { eval(call.getArgument(0), Env()) as? String }.getOrNull()
+                ?: fail("holder $fieldName registration path is not a source constant")
+            require(PATH.matches(entryPath)) { "Armour material class $name: invalid registry path $entryPath for $fieldName" }
+            val supplier = call.getArgument(1) as? LambdaExpr
+                ?: fail("holder $fieldName does not pass a supplier lambda to $registerName.register")
+            if (supplier.parameters.isNotEmpty()) fail("holder $fieldName supplier lambda takes parameters")
+            val creation = lambdaBody(supplier) as? ObjectCreationExpr
+                ?: fail("holder $fieldName supplier does not return a direct new ArmorMaterial(...)")
+            if (qualified(creation.type) != ARMOR_MATERIAL || creation.arguments.size != 7) {
+                fail("holder $fieldName does not build 1.21.1 $ARMOR_MATERIAL with 7 arguments: $creation")
+            }
+            val registry = Id(namespace, entryPath)
+            val pair = evaluateNativeArmorMaterial(creation, name, fieldName, registry)
+            evaluated += field to pair
+            materials["$name.$fieldName"] = pair.first
+        }
+        replaced += type
+        for (other in units) for (statement in other.findAll(ExpressionStmt::class.java)) {
+            val registration = statement.expression as? MethodCallExpr ?: continue
+            if (registration.nameAsString != "register" || registration.arguments.size != 1) continue
+            val scope = registration.scope.orElse(null) as? FieldAccessExpr ?: registration.scope.orElse(null) as? NameExpr ?: continue
+            val target = runCatching { if (scope is FieldAccessExpr) scope.resolve() else (scope as NameExpr).resolve() }.getOrNull() ?: continue
+            if (!target.isField || target.asField().declaringType().qualifiedName != name || target.name != registerName) continue
+            replaced += statement
+            add(other) { statement.remove() }
+        }
+        for (other in units) for (reference in other.findAll(NameExpr::class.java).filter { it.nameAsString == registerName } +
+                other.findAll(FieldAccessExpr::class.java).filter { it.nameAsString == registerName }) {
+            if (exempt(reference)) continue
+            val target = runCatching { if (reference is FieldAccessExpr) reference.resolve() else (reference as NameExpr).resolve() }.getOrNull() ?: continue
+            if (target.isField && target.asField().declaringType().qualifiedName == name && target.name == registerName) {
+                fail("the armor_material register is used beyond its event-bus registration: ${reference.parentNode.orElse(reference)} (${where(reference)})")
+            }
+        }
+        val materialType = "$helperPackage.LegacyArmorMaterial"
+        val initializers = evaluated.map { (field, pair) ->
+            val (material, bodyDefense) = pair
+            val defenseArgs = if (bodyDefense != null) (material.defense + bodyDefense).joinToString(", ") else material.defense.joinToString(", ")
+            field.variables.single() to
+                "new $materialType(\"${material.id.namespace}\", \"${material.id.path}\", () -> new $TARGET_MATERIAL(0, " +
+                    "$materialType.defense($defenseArgs), ${material.enchantment}, ${material.sound}, ${material.toughness}F, " +
+                    "${material.knockback}F, ${material.repair}, $materialType.asset(\"${material.id.namespace}\", \"${material.id.path}\")), " +
+                    "java.util.List.of(${material.layers.joinToString(", ") { layer -> "new $materialType.Layer(net.minecraft.resources.Identifier.fromNamespaceAndPath(" +
+                        "\"${layer.asset.namespace}\", \"${layer.asset.path}\"), \"${layer.suffix}\", ${layer.dyeable})" }}))"
+        }
+        add(unit) {
+            registerField.remove()
+            for ((variable, text) in initializers) {
+                variable.setType(StaticJavaParser.parseType(materialType))
+                variable.setInitializer(StaticJavaParser.parseExpression<Expression>(text))
+            }
+        }
+        removeImports(unit)
+        for ((_, pair) in evaluated) {
+            val material = pair.first
+            notes += ReportNote("Armour materials",
+                "$name: ${material.qualified.substringAfterLast('.')} = 26.1.2 ArmorMaterial(native 1.21.1 durability on item properties, defense " +
+                    "${PIECES.take(4).zip(material.defense).joinToString { "${it.first.first} ${it.second}" }}, enchantment ${material.enchantment}, sound ${material.sound}, " +
+                    "toughness ${material.toughness}, knockback ${material.knockback}, repair ${material.repair}, asset ${material.id}); 1.21.1 registry id ${material.id}")
+        }
+    }
+
+    private fun isHolderArmorMaterialType(type: Type): Boolean {
+        val ref = type as? ClassOrInterfaceType ?: return false
+        if (qualified(ref) !in HOLDERS) return false
+        val args = ref.typeArguments.orElse(null) ?: return false
+        return args.isNotEmpty() && args.all { qualifiedOf(it) == ARMOR_MATERIAL }
+    }
+
+    private fun isInstanceWrapperMaterialClass(type: ClassOrInterfaceDeclaration, registerField: FieldDeclaration, registerName: String): Boolean {
+        if (type.isInterface || type.isAbstract) return false
+        val hasStaticHolders = type.fields.any { field ->
+            field !== registerField && field.isStatic && field.isFinal && field.variables.size == 1 &&
+                (field.variables[0].initializer.orElse(null) as? MethodCallExpr)?.let {
+                    ((it.scope.orElse(null) as? NameExpr)?.nameAsString == registerName && it.nameAsString == "register" && it.arguments.size == 2) ||
+                        (it.scope.isEmpty && it.arguments.size == 3)
+                } == true
+        }
+        if (hasStaticHolders) return false
+        val hasInstanceHolder = type.fields.any { !it.isStatic && it.variables.size == 1 && isHolderArmorMaterialType(it.variables[0].type) }
+        val hasRegisterCall = type.findAll(MethodCallExpr::class.java).any { call ->
+            call.nameAsString == "register" && call.arguments.size == 2 &&
+                ((call.scope.orElse(null) as? NameExpr)?.nameAsString == registerName ||
+                    (call.scope.orElse(null) as? FieldAccessExpr)?.nameAsString == registerName)
+        }
+        return hasInstanceHolder && hasRegisterCall
+    }
+
+    /**
+     * Instance-wrapper 1.21.1 `DeferredRegister<ArmorMaterial>` class: holds a static `DeferredRegister<ArmorMaterial>`,
+     * registers each statically-constructed instance in its constructor (directly or through a private void helper) into
+     * an instance `Holder<ArmorMaterial>` field exposed by a getter, with optional one-shot static repair-material setters.
+     */
+    private fun wrapperMaterialClass(
+        unit: CompilationUnit,
+        type: ClassOrInterfaceDeclaration,
+        registerField: FieldDeclaration,
+        registerName: String,
+        namespace: String
+    ) {
+        val name = type.fullyQualifiedName.orElseThrow()
+        fun fail(reason: String): Nothing = throw IllegalArgumentException("Armour material wrapper class $name: $reason")
+        require(NAMESPACE.matches(namespace)) { "Armour material wrapper class $name: register namespace $namespace" }
+        val hasSubclass = units.any { u ->
+            u.findAll(ClassOrInterfaceDeclaration::class.java).any { c ->
+                c !== type && c.extendedTypes.any { qualified(it) == name }
+            }
+        }
+        if (hasSubclass) fail("has a project subclass")
+
+        val instanceFields = type.fields.filter { !it.isStatic && it.variables.size == 1 }
+            .associate { it.variables[0].nameAsString to it.variables[0] }
+        val holderDecl = instanceFields.values.singleOrNull { isHolderArmorMaterialType(it.type) }
+            ?: fail("must declare exactly one instance Holder<ArmorMaterial> field")
+        val holderFieldName = holderDecl.nameAsString
+
+        fun fieldNameOf(expr: Expression): String? = when (expr) {
+            is NameExpr -> expr.nameAsString.takeIf { it in instanceFields }
+            is FieldAccessExpr -> if (expr.scope is ThisExpr) expr.nameAsString.takeIf { it in instanceFields } else null
+            else -> null
+        }
+
+        val holderGetter = type.methods.singleOrNull { m ->
+            !m.isStatic && m.parameters.isEmpty() && isHolderArmorMaterialType(m.type) &&
+                ((m.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt)?.expression?.orElse(null)?.let(::fieldNameOf) == holderFieldName)
+        } ?: fail("must declare a unique zero-arg getter returning $holderFieldName")
+        val holderGetterName = holderGetter.nameAsString
+
+        fun isRegisterCall(call: MethodCallExpr): Boolean {
+            if (call.nameAsString != "register" || call.arguments.size != 2) return false
+            val scope = call.scope.orElse(null) ?: return false
+            val target = runCatching { (scope as? FieldAccessExpr)?.resolve() ?: (scope as? NameExpr)?.resolve() }.getOrNull() ?: return false
+            return target.isField && target.asField().declaringType().qualifiedName == name && target.name == registerName
+        }
+
+        fun extractHolderRegisterStmt(stmt: Statement): MethodCallExpr? {
+            val assign = (stmt as? ExpressionStmt)?.expression as? AssignExpr ?: return null
+            if (assign.operator != AssignExpr.Operator.ASSIGN || fieldNameOf(assign.target) != holderFieldName) return null
+            val call = assign.value as? MethodCallExpr ?: return null
+            return call.takeIf(::isRegisterCall)
+        }
+
+        // Locate registration site: either a single private void helper called last by every constructor, or directly last in each constructor.
+        val registerMethods = type.methods.filter { m -> !m.isStatic && m.findAll(MethodCallExpr::class.java).any(::isRegisterCall) }
+        val ctorRegisterCalls = IdentityHashMap<ConstructorDeclaration, Pair<ExpressionStmt, MethodCallExpr>>()
+        var registerMethod: MethodDeclaration? = null
+        val removedCtorStmts = mutableListOf<ExpressionStmt>()
+        if (type.constructors.isEmpty()) fail("declares no constructors")
+        if (registerMethods.size == 1) {
+            val helper = registerMethods.single()
+            if (!helper.isPrivate || helper.parameters.isNotEmpty() || !helper.type.isVoidType) {
+                fail("registration helper ${helper.nameAsString} must be a private zero-arg void method")
+            }
+            val singleStmt = helper.body.orElse(null)?.statements?.singleOrNull()
+                ?: fail("registration helper ${helper.nameAsString} must contain a single assignment statement")
+            val regCall = extractHolderRegisterStmt(singleStmt)
+                ?: fail("registration helper ${helper.nameAsString} does not assign $holderFieldName = $registerName.register(...)")
+            registerMethod = helper
+            for (ctor in type.constructors) {
+                val stmts = ctor.body.statements
+                val first = stmts.firstOrNull() as? ExplicitConstructorInvocationStmt
+                if (first != null && first.isThis) continue
+                val last = stmts.lastOrNull() as? ExpressionStmt
+                val lastCall = last?.expression as? MethodCallExpr
+                if (last == null || lastCall == null || lastCall.nameAsString != helper.nameAsString ||
+                    lastCall.arguments.isNotEmpty() || (lastCall.scope.isPresent && lastCall.scope.get() !is ThisExpr)) {
+                    fail("constructor ${ctor.declarationAsString} does not end with ${helper.nameAsString}()")
+                }
+                ctorRegisterCalls[ctor] = last to regCall
+                removedCtorStmts += last
+            }
+            // Helper must not be invoked anywhere else.
+            for (u in units) for (mc in u.findAll(MethodCallExpr::class.java).filter { it.nameAsString == helper.nameAsString }) {
+                val stmt = mc.parentNode.orElse(null) as? ExpressionStmt
+                if (stmt != null && removedCtorStmts.any { it === stmt }) continue
+                val resolved = runCatching { mc.resolve() }.getOrNull()
+                if (resolved != null && resolved.declaringType().qualifiedName == name) {
+                    fail("registration helper ${helper.nameAsString} is called outside constructors: ${where(mc)}")
+                }
+            }
+        } else if (registerMethods.isEmpty()) {
+            for (ctor in type.constructors) {
+                val stmts = ctor.body.statements
+                val first = stmts.firstOrNull() as? ExplicitConstructorInvocationStmt
+                if (first != null && first.isThis) continue
+                val last = stmts.lastOrNull() as? ExpressionStmt
+                val regCall = last?.let(::extractHolderRegisterStmt)
+                    ?: fail("constructor ${ctor.declarationAsString} does not end with $holderFieldName = $registerName.register(...)")
+                ctorRegisterCalls[ctor] = last to regCall
+                removedCtorStmts += last
+            }
+        } else {
+            fail("multiple methods reference $registerName.register(...)")
+        }
+
+        // Parse each registration call's supplier lambda: 0+ effectively-final local decls + `return new ArmorMaterial(7 args)`.
+        data class ParsedRegistration(
+            val call: MethodCallExpr,
+            val locals: List<VariableDeclarator>,
+            val creation: ObjectCreationExpr
+        )
+        fun parseRegistration(call: MethodCallExpr): ParsedRegistration {
+            val supplier = call.getArgument(1) as? LambdaExpr
+                ?: fail("registration supplier is not a lambda: $call")
+            if (supplier.parameters.isNotEmpty()) fail("registration supplier lambda takes parameters: $call")
+            val body = supplier.body
+            val locals = mutableListOf<VariableDeclarator>()
+            val creation: ObjectCreationExpr = when (body) {
+                is ExpressionStmt -> body.expression as? ObjectCreationExpr
+                    ?: fail("registration supplier does not return new ArmorMaterial(...): $call")
+                is BlockStmt -> {
+                    val stmts = body.statements
+                    if (stmts.isEmpty()) fail("registration supplier body is empty: $call")
+                    for (stmt in stmts.dropLast(1)) {
+                        val decl = (stmt as? ExpressionStmt)?.expression as? VariableDeclarationExpr
+                            ?: fail("registration supplier contains unsupported statement: $stmt")
+                        val v = decl.variables.singleOrNull()
+                            ?: fail("registration supplier contains multi-variable declaration: $stmt")
+                        if (v.initializer.isEmpty) fail("registration supplier has uninitialized local: $stmt")
+                        if (body.findAll(AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == v.nameAsString }) {
+                            fail("registration supplier reassigns local ${v.nameAsString}")
+                        }
+                        locals += v
+                    }
+                    (stmts.last() as? ReturnStmt)?.expression?.orElse(null) as? ObjectCreationExpr
+                        ?: fail("registration supplier does not end in return new ArmorMaterial(...): $call")
+                }
+                else -> fail("unsupported registration supplier body: $call")
+            }
+            if (qualified(creation.type) != ARMOR_MATERIAL || creation.arguments.size != 7) {
+                fail("registration supplier does not build 1.21.1 $ARMOR_MATERIAL with 7 arguments: $creation")
+            }
+            return ParsedRegistration(call, locals, creation)
+        }
+        val parsedRegistrations = ctorRegisterCalls.mapValues { (_, pair) -> parseRegistration(pair.second) }
+
+        // Detect optional repair-ingredient field & one-shot setter (e.g. `setRepairMaterial(Ingredient)`).
+        val repairFieldNames = parsedRegistrations.values.mapNotNull { fieldNameOf(it.creation.getArgument(3)) }.toSet()
+        var repairSetter: MethodDeclaration? = null
+        var repairSetterWrapsLambda = false
+        val repairOverrides = linkedMapOf<String, Expression>()
+        if (repairFieldNames.size == 1) {
+            val rfName = repairFieldNames.single()
+            val setterCandidates = type.methods.filter { m ->
+                !m.isStatic && m.parameters.size == 1 && m.type.isVoidType &&
+                    m.findAll(AssignExpr::class.java).any { fieldNameOf(it.target) == rfName }
+            }
+            if (setterCandidates.size > 1) fail("multiple methods mutate repair field $rfName")
+            if (setterCandidates.size == 1) {
+                val setter = setterCandidates.single()
+                val assign = ((setter.body.orElse(null)?.statements?.singleOrNull() as? ExpressionStmt)?.expression as? AssignExpr)
+                    ?.takeIf { it.operator == AssignExpr.Operator.ASSIGN && fieldNameOf(it.target) == rfName }
+                    ?: fail("repair setter ${setter.nameAsString} is not a single assignment to $rfName")
+                val paramName = setter.getParameter(0).nameAsString
+                val paramType = qualifiedOf(setter.getParameter(0).type)
+                val value = assign.value
+                when {
+                    value is LambdaExpr && value.parameters.isEmpty() && (lambdaBody(value) as? NameExpr)?.nameAsString == paramName &&
+                        paramType == "net.minecraft.world.item.crafting.Ingredient" -> {
+                        repairSetter = setter
+                        repairSetterWrapsLambda = true
+                    }
+                    value is NameExpr && value.nameAsString == paramName -> {
+                        repairSetter = setter
+                        repairSetterWrapsLambda = false
+                    }
+                    else -> fail("repair setter ${setter.nameAsString} assigns an unsupported expression: $assign")
+                }
+                for (u in units) for (mc in u.findAll(MethodCallExpr::class.java).filter { it.nameAsString == setter.nameAsString && it.arguments.size == 1 }) {
+                    val resolved = runCatching { mc.resolve() }.getOrNull() ?: continue
+                    if (resolved.declaringType().qualifiedName != name) continue
+                    val scope = mc.scope.orElse(null)
+                    val scopeField = runCatching { (scope as? FieldAccessExpr)?.resolve() ?: (scope as? NameExpr)?.resolve() }
+                        .getOrNull()?.takeIf { it.isField }?.asField()
+                        ?.takeIf { it.isStatic && Neo2612SerializerContracts.isFinal(it) }
+                        ?: fail("repair setter ${setter.nameAsString} called on non-static-final target: $mc (${where(mc)})")
+                    val targetKey = "${scopeField.declaringType().qualifiedName}.${scopeField.name}"
+                    val arg = mc.getArgument(0)
+                    val ingExpr = if (repairSetterWrapsLambda) arg else {
+                        val lam = arg as? LambdaExpr ?: fail("repair setter argument is not a lambda: $mc (${where(mc)})")
+                        if (lam.parameters.isNotEmpty()) fail("repair setter lambda takes parameters: $mc (${where(mc)})")
+                        lambdaBody(lam) ?: fail("repair setter lambda is not a single expression: $mc (${where(mc)})")
+                    }
+                    if (repairOverrides.put(targetKey, ingExpr) != null) {
+                        fail("repair setter ${setter.nameAsString} called multiple times on $targetKey (${where(mc)})")
+                    }
+                }
+            }
+        } else if (repairFieldNames.size > 1) {
+            fail("constructors disagree on repair ingredient field")
+        }
+
+        // Verify no code outside constructors, registerMethod, or repairSetter mutates any instance field of `type`.
+        for (u in units) for (assign in u.findAll(AssignExpr::class.java)) {
+            val target = assign.target
+            val targetField = runCatching {
+                (target as? FieldAccessExpr)?.resolve() ?: (target as? NameExpr)?.resolve()
+            }.getOrNull()?.takeIf { it.isField }?.asField() ?: continue
+            if (targetField.isStatic || targetField.declaringType().qualifiedName != name) continue
+            val enclosingMethod = assign.findAncestor(MethodDeclaration::class.java).orElse(null)
+            val enclosingCtor = assign.findAncestor(ConstructorDeclaration::class.java).orElse(null)
+            val allowed = (enclosingCtor != null && enclosingCtor.parentNode.orElse(null) === type) ||
+                (enclosingMethod != null && (enclosingMethod === registerMethod || enclosingMethod === repairSetter))
+            if (!allowed) fail("instance field ${targetField.name} is mutated outside constructors/repair setter: $assign (${where(assign)})")
+        }
+
+        // Find EVERY `new WrapperType(...)` across the project; every one must be a `static final` field initializer.
+        val creations = mutableListOf<Triple<CompilationUnit, VariableDeclarator, ObjectCreationExpr>>()
+        for (u in units) for (creation in u.findAll(ObjectCreationExpr::class.java)) {
+            if (exempt(creation)) continue
+            if (qualified(creation.type) != name) continue
+            if (creation.anonymousClassBody.isPresent) fail("anonymous subclass at ${where(creation)}")
+            val variable = creation.parentNode.orElse(null) as? VariableDeclarator
+            val fieldDecl = variable?.parentNode?.orElse(null) as? FieldDeclaration
+            if (variable == null || fieldDecl == null || !fieldDecl.isStatic || !fieldDecl.isFinal || fieldDecl.variables.size != 1 ||
+                variable.initializer.orElse(null) !== creation) {
+                fail("instance constructed outside a static final field initializer: $creation (${where(creation)})")
+            }
+            creations += Triple(u, variable, creation)
+        }
+        if (creations.isEmpty()) fail("has no static final material instances")
+
+        val materialType = "$helperPackage.LegacyArmorMaterial"
+        val evaluated = mutableListOf<Triple<CompilationUnit, VariableDeclarator, Pair<Material, Int?>>>()
+
+        fun bindWrapperCtor(
+            ctor: ConstructorDeclaration,
+            args: List<Expression>,
+            fieldVals: MutableMap<String, Lazy<Any?>>,
+            fieldExprs: MutableMap<String, Expression>,
+            depth: Int = 0
+        ): ConstructorDeclaration {
+            if (depth > 8) fail("cyclic constructor delegation")
+            val paramVals = ctor.parameters.mapIndexed { idx, p -> p.nameAsString to lazy { eval(args[idx], Env()) } }.toMap()
+            val paramExprs = ctor.parameters.mapIndexed { idx, p -> p.nameAsString to args[idx] }.toMap()
+            val ctorEnv = Env(paramVals)
+            val stmts = ctor.body.statements
+            var startIdx = 0
+            var regCtor = ctor
+            val first = stmts.firstOrNull() as? ExplicitConstructorInvocationStmt
+            if (first != null) {
+                startIdx = 1
+                if (first.isThis) {
+                    val targetCtor = type.constructors.singleOrNull { it.parameters.size == first.arguments.size && it.parameters.none { p -> p.isVarArgs } }
+                        ?: fail("no unique ${first.arguments.size}-arg constructor for $first")
+                    val resolvedArgs = first.arguments.map { a -> (a as? NameExpr)?.let { paramExprs[it.nameAsString] } ?: a }
+                    regCtor = bindWrapperCtor(targetCtor, resolvedArgs, fieldVals, fieldExprs, depth + 1)
+                } else if (first.arguments.isNotEmpty()) {
+                    fail("constructor super call has arguments: $first")
+                }
+            }
+            val removedLast = ctorRegisterCalls[ctor]?.first
+            for (stmt in stmts.drop(startIdx)) {
+                if (stmt === removedLast) continue
+                val assign = (stmt as? ExpressionStmt)?.expression as? AssignExpr
+                    ?: fail("constructor statement is not a field assignment: $stmt")
+                val targetName = (assign.target as? FieldAccessExpr)?.takeIf { it.scope is ThisExpr }?.nameAsString?.takeIf { it in instanceFields }
+                    ?: (assign.target as? NameExpr)?.nameAsString?.takeIf { it in instanceFields && it !in paramVals }
+                    ?: fail("constructor assignment target is not an instance field: $stmt")
+                if (assign.operator != AssignExpr.Operator.ASSIGN) fail("compound assignment in constructor: $stmt")
+                fieldVals["this.$targetName"] = lazy { eval(assign.value, ctorEnv) }
+                fieldExprs[targetName] = (assign.value as? NameExpr)?.let { paramExprs[it.nameAsString] } ?: assign.value
+            }
+            return regCtor
+        }
+
+        fun qualifyStaticField(expr: Expression): String {
+            val resolved = runCatching { (expr as? FieldAccessExpr)?.resolve() ?: (expr as? NameExpr)?.resolve() }.getOrNull()
+            if (resolved != null && resolved.isField && resolved.asField().isStatic) {
+                return "${resolved.asField().declaringType().qualifiedName}.${resolved.asField().name}"
+            }
+            return expr.toString()
+        }
+
+        for ((creationUnit, variable, creation) in creations) {
+            val ownerFqn = variable.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow().fullyQualifiedName.orElseThrow()
+            val fieldName = variable.nameAsString
+            val qualifiedField = "$ownerFqn.$fieldName"
+            val ctor = type.constructors.singleOrNull { it.parameters.size == creation.arguments.size && it.parameters.none { p -> p.isVarArgs } }
+                ?: fail("no unique ${creation.arguments.size}-arg constructor for $qualifiedField")
+            val fieldVals = linkedMapOf<String, Lazy<Any?>>()
+            val fieldExprs = linkedMapOf<String, Expression>()
+            for ((fname, fvar) in instanceFields) {
+                val init = fvar.initializer.orElse(null) ?: continue
+                fieldVals["this.$fname"] = lazy { eval(init, Env()) }
+                fieldExprs[fname] = init
+            }
+            val regCtor = bindWrapperCtor(ctor, creation.arguments.toList(), fieldVals, fieldExprs)
+            val parsed = parsedRegistrations[regCtor]
+                ?: fail("constructor ${regCtor.declarationAsString} has no registration call")
+            var lambdaEnv = Env(fieldVals)
+            for (local in parsed.locals) {
+                val localVal = eval(local.initializer.orElseThrow(), lambdaEnv)
+                lambdaEnv = Env(mapOf(local.nameAsString to lazyOf(localVal)), lambdaEnv)
+            }
+            val entryPath = runCatching { eval(parsed.call.getArgument(0), lambdaEnv) as? String }.getOrNull()
+                ?: fail("registration path of $qualifiedField is not a source constant")
+            require(PATH.matches(entryPath)) { "Armour material wrapper class $name: invalid registry path $entryPath for $qualifiedField" }
+            val registry = Id(namespace, entryPath)
+            require(materials.values.none { it.id == registry }) {
+                "Armour material $qualifiedField registry id $registry collides with another project armour material"
+            }
+
+            val matCreation = parsed.creation
+            val defenseRaw = runCatching { eval(matCreation.getArgument(0), lambdaEnv) as? Map<*, *> }.getOrNull()
+                ?: fail("$qualifiedField: defense map is not a source constant: ${matCreation.getArgument(0)}")
+            val knownPieces = PIECES.map { it.first }.toSet()
+            for ((k, v) in defenseRaw) {
+                if (k !is String || k !in knownPieces || v !is Int) {
+                    fail("$qualifiedField: defense entry ($k -> $v) is not an ArmorItem.Type -> int")
+                }
+            }
+            val defense = PIECES.take(4).map { (piece, _) -> (defenseRaw[piece] as? Int) ?: 0 }
+            val bodyDefense = defenseRaw["BODY"] as? Int
+            val enchantment = runCatching { eval(matCreation.getArgument(1), lambdaEnv) as? Int }.getOrNull()
+                ?: fail("$qualifiedField: enchantment value is not an int constant")
+            val rawSound = matCreation.getArgument(2)
+            val soundExpr = fieldNameOf(rawSound)?.let { fieldExprs[it] } ?: rawSound
+            require(soundExpr.findAll(LambdaExpr::class.java).isEmpty() && soundExpr.findAll(ObjectCreationExpr::class.java).isEmpty()) {
+                "Armour material $qualifiedField: equip sound needs a holder reference: $soundExpr"
+            }
+            val soundText = qualifyStaticField(soundExpr)
+            val rawRepair = matCreation.getArgument(3)
+            val ingredientExpr = when {
+                rawRepair is LambdaExpr -> {
+                    if (rawRepair.parameters.isNotEmpty()) fail("$qualifiedField: repair supplier takes parameters")
+                    lambdaBody(rawRepair) ?: fail("$qualifiedField: repair supplier is not a single expression")
+                }
+                fieldNameOf(rawRepair) != null -> {
+                    val rf = fieldNameOf(rawRepair)!!
+                    repairOverrides[qualifiedField] ?: run {
+                        val defaultSupplier = fieldExprs[rf] as? LambdaExpr
+                            ?: fail("$qualifiedField: repair field $rf has no default supplier lambda")
+                        if (defaultSupplier.parameters.isNotEmpty()) fail("$qualifiedField: repair supplier takes parameters")
+                        lambdaBody(defaultSupplier) ?: fail("$qualifiedField: repair supplier is not a single expression")
+                    }
+                }
+                else -> fail("$qualifiedField: repair ingredient is neither a supplier lambda nor an instance field: $rawRepair")
+            }
+            var repair = repairTag(ingredientExpr, "armor/${ownerFqn.substringAfterLast('.').lowercase()}/${fieldName.lowercase()}", qualifiedField)
+            val ingCall = (if (ingredientExpr is EnclosedExpr) ingredientExpr.inner else ingredientExpr) as? MethodCallExpr
+            val ingTagArg = ingCall?.takeIf { it.nameAsString == "of" && it.arguments.size == 1 }?.getArgument(0)
+            if (ingTagArg != null && !repair.startsWith("net.minecraft.tags.TagKey.create(")) {
+                repair = qualifyStaticField(ingTagArg)
+            }
+            val layers = evalNativeLayers(matCreation.getArgument(4), qualifiedField, lambdaEnv)
+            if (layers.isEmpty()) fail("$qualifiedField: declares no armour layers")
+            val toughness = runCatching { (eval(matCreation.getArgument(5), lambdaEnv) as? Number)?.toFloat() }.getOrNull()
+                ?: fail("$qualifiedField: toughness is not a numeric constant")
+            val knockback = runCatching { (eval(matCreation.getArgument(6), lambdaEnv) as? Number)?.toFloat() }.getOrNull()
+                ?: fail("$qualifiedField: knockback resistance is not a numeric constant")
+
+            val material = Material(
+                qualifiedField, registry, 0, defense, enchantment, soundText, toughness, knockback, repair, layers, null,
+                holderExpression = "$qualifiedField.$holderGetterName()"
+            )
+            materials[qualifiedField] = material
+            wrapperFields[qualifiedField] = holderGetterName
+            evaluated += Triple(creationUnit, variable, material to bodyDefense)
+        }
+
+        // Remove registerField, registerMethod (or ctor registration statements), and event-bus registrations.
+        replaced += registerField
+        registerMethod?.let { replaced += it }
+        removedCtorStmts.forEach { replaced += it }
+        for (other in units) for (statement in other.findAll(ExpressionStmt::class.java)) {
+            val registration = statement.expression as? MethodCallExpr ?: continue
+            if (registration.nameAsString != "register" || registration.arguments.size != 1) continue
+            val scope = registration.scope.orElse(null) as? FieldAccessExpr ?: registration.scope.orElse(null) as? NameExpr ?: continue
+            val target = runCatching { if (scope is FieldAccessExpr) scope.resolve() else (scope as NameExpr).resolve() }.getOrNull() ?: continue
+            if (!target.isField || target.asField().declaringType().qualifiedName != name || target.name != registerName) continue
+            replaced += statement
+            add(other) { statement.remove() }
+        }
+        for (other in units) for (reference in other.findAll(NameExpr::class.java).filter { it.nameAsString == registerName } +
+                other.findAll(FieldAccessExpr::class.java).filter { it.nameAsString == registerName }) {
+            if (exempt(reference)) continue
+            val target = runCatching { if (reference is FieldAccessExpr) reference.resolve() else (reference as NameExpr).resolve() }.getOrNull() ?: continue
+            if (target.isField && target.asField().declaringType().qualifiedName == name && target.name == registerName) {
+                fail("the armor_material register is used beyond its event-bus registration: ${reference.parentNode.orElse(reference)} (${where(reference)})")
+            }
+        }
+
+        bridgeUsed = true
+        val helperDecl = """
+            public ${type.nameAsString} modporter${'$'}withLegacyHolder($materialType modporterHolder) {
+                this.$holderFieldName = modporterHolder;
+                return this;
+            }
+        """.trimIndent()
+        add(unit) {
+            registerField.remove()
+            registerMethod?.remove()
+            removedCtorStmts.forEach { it.remove() }
+            type.addMember(StaticJavaParser.parseBodyDeclaration(helperDecl))
+        }
+        for ((creationUnit, variable, pair) in evaluated) {
+            val (material, bodyDefense) = pair
+            val defenseArgs = if (bodyDefense != null) (material.defense + bodyDefense).joinToString(", ") else material.defense.joinToString(", ")
+            val initText = "new $materialType(\"${material.id.namespace}\", \"${material.id.path}\", () -> new $TARGET_MATERIAL(0, " +
+                "$materialType.defense($defenseArgs), ${material.enchantment}, ${material.sound}, ${material.toughness}F, " +
+                "${material.knockback}F, ${material.repair}, $materialType.asset(\"${material.id.namespace}\", \"${material.id.path}\")), " +
+                "java.util.List.of(${material.layers.joinToString(", ") { layer -> "new $materialType.Layer(net.minecraft.resources.Identifier.fromNamespaceAndPath(" +
+                    "\"${layer.asset.namespace}\", \"${layer.asset.path}\"), \"${layer.suffix}\", ${layer.dyeable})" }}))"
+            val creation = variable.initializer.orElseThrow()
+            add(creationUnit) {
+                val wrapped = MethodCallExpr(null, "modporter\$withLegacyHolder")
+                variable.setInitializer(wrapped)
+                wrapped.setScope(creation)
+                wrapped.addArgument(StaticJavaParser.parseExpression<Expression>(initText))
+            }
+            notes += ReportNote("Armour materials",
+                "$name: ${material.qualified} = 26.1.2 ArmorMaterial(wrapper material, defense " +
+                    "${PIECES.take(4).zip(material.defense).joinToString { "${it.first.first} ${it.second}" }}, enchantment ${material.enchantment}, sound ${material.sound}, " +
+                    "toughness ${material.toughness}, knockback ${material.knockback}, repair ${material.repair}, asset ${material.id}); 1.21.1 registry id ${material.id}")
+        }
+    }
+
+    private fun evalNativeLayers(expression: Expression, where: String, env: Env = Env()): List<Layer> {
+        val call = expression as? MethodCallExpr
+            ?: throw IllegalArgumentException("Armour material $where layers is not List.of(...): $expression")
+        val owner = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull()
+        val elements = when {
+            owner == "java.util.List" && call.nameAsString == "of" -> call.arguments
+            owner == "java.util.Collections" && call.nameAsString == "singletonList" && call.arguments.size == 1 -> call.arguments
+            else -> throw IllegalArgumentException("Armour material $where layers is not a constant List.of/singletonList: $expression")
+        }
+        return elements.map { element ->
+            val creation = element as? ObjectCreationExpr
+                ?: throw IllegalArgumentException("Armour material $where layer entry is not new ArmorMaterial.Layer(...): $element")
+            if (qualified(creation.type) != LAYER) {
+                throw IllegalArgumentException("Armour material $where layer entry is not $LAYER: $creation")
+            }
+            when (creation.arguments.size) {
+                1 -> {
+                    val asset = runCatching { eval(creation.getArgument(0), env) as? Id }.getOrNull()
+                        ?: throw IllegalArgumentException("Armour material $where layer asset is not a constant ResourceLocation: $creation")
+                    Layer(asset, "", false)
+                }
+                3 -> {
+                    val asset = runCatching { eval(creation.getArgument(0), env) as? Id }.getOrNull()
+                        ?: throw IllegalArgumentException("Armour material $where layer asset is not a constant ResourceLocation: $creation")
+                    val suffix = runCatching { eval(creation.getArgument(1), env) as? String }.getOrNull()
+                        ?: throw IllegalArgumentException("Armour material $where layer suffix is not a string constant: $creation")
+                    val dyeable = runCatching { eval(creation.getArgument(2), env) as? Boolean }.getOrNull()
+                        ?: throw IllegalArgumentException("Armour material $where layer dyeable flag is not a boolean constant: $creation")
+                    Layer(asset, suffix, dyeable)
+                }
+                else -> throw IllegalArgumentException("Armour material $where layer constructor arity: $creation")
+            }
+        }
+    }
+
     /** Values of one Legacy constant: getName/getDurabilityForType/getDefenseForType/getEnchantmentValue/getToughness/getKnockbackResistance/getRepairIngredient. */
     private fun evaluate(owner: String, field: String, namespace: String, legacy: EnumDeclaration, constant: EnumConstantDeclaration, sound: String, dyeable: Boolean): Material {
         require(constant.classBody.isEmpty()) { "${legacy.nameAsString}.${constant.nameAsString} has a constant body" }
@@ -851,14 +1628,11 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
         val ingredient = lambdaBody(supplier.lambda) ?: throw IllegalArgumentException("repair supplier is not a single expression")
         val registry = Id(namespace, asset.path)
         require(NAMESPACE.matches(namespace)) { "register namespace $namespace" }
-        require(!dyeable) {
-            "dyeable layers: 1.21.1 tinted a dyeable layer with the stack's dye only for items in #minecraft:dyeable (white otherwise), which the " +
-                "26.1.2 layer `dyeable` field cannot express per item; no dyeable armour transport exists yet"
-        }
         val repair = repairTag(ingredient, "armor/${owner.substringAfterLast('.').lowercase()}/${field.lowercase()}", "$owner.$field")
         val toughnessText = toughness; val knockbackText = knockback
+        val layers = if (dyeable) listOf(Layer(asset, "", true), Layer(asset, "_overlay", false)) else listOf(Layer(asset, "", false))
         return Material("$owner.$field", registry, multiplier, defense, enchantment, sound, toughnessText, knockbackText, repair,
-            listOf(Layer(asset, "", false)), bodyFailure)
+            layers, bodyFailure)
     }
 
     private fun removeImports(unit: CompilationUnit) {
@@ -892,9 +1666,17 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
         for (type in itemTypes.values) {
             for (method in type.methods) {
                 val parameters = COMPONENT_MEMBERS[method.nameAsString] ?: continue
-                if (method.parameters.size == parameters && !method.isStatic) failures +=
-                    "Armour item ${type.nameAsString} overrides 1.21.1 ArmorItem#${method.nameAsString}, which 26.1.2 replaced by the " +
-                        "EQUIPPABLE/REPAIRABLE/ENCHANTABLE components the material fixes per item; the override would stop affecting the game"
+                if (method.parameters.size == parameters && !method.isStatic) {
+                    // Public concrete `isValidRepairItem(ItemStack, ItemStack)` overrides are dispatched by Neo2612RepairContracts
+                    // (LegacyRepairPredicates + LegacyAnvilRepairMixin), preserving exact 1.21.1 anvil semantics.
+                    if (method.nameAsString == "isValidRepairItem" && method.isPublic && method.body.isPresent &&
+                        method.parameters.all { qualifiedOf(it.type) == "net.minecraft.world.item.ItemStack" }) {
+                        continue
+                    }
+                    failures +=
+                        "Armour item ${type.nameAsString} overrides 1.21.1 ArmorItem#${method.nameAsString}, which 26.1.2 replaced by the " +
+                            "EQUIPPABLE/REPAIRABLE/ENCHANTABLE components the material fixes per item; the override would stop affecting the game"
+                }
             }
         }
         clientArmourHooks()
@@ -993,45 +1775,211 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
             if (forward != null && read === forward.first.getArgument(3)) continue
             require((read.parentNode.orElse(null) as? ReturnStmt)?.expression?.orElse(null) === read) { "$hook reads the default model beyond returning it: ${read.parentNode.orElse(read)}" }
         }
-        /** A static field of this project assigned only `new X(...)` never holds the 1.21.1 default armour model. */
-        fun legacyStatics(expression: Expression): Boolean {
-            val field = runCatching { (expression as? NameExpr)?.resolve() ?: (expression as? FieldAccessExpr)?.resolve() }.getOrNull()
-                ?.takeIf { it.isField }?.asField() ?: return false
-            val node = field.toAst().orElse(null)
-            val declarator = (node as? VariableDeclarator) ?: (node as? FieldDeclaration)?.variables?.singleOrNull { it.nameAsString == field.name } ?: return false
-            val declaration = declarator.parentNode.orElse(null) as? FieldDeclaration ?: return false
-            if (!declaration.isStatic || declarator.initializer.map { it !is ObjectCreationExpr }.orElse(false)) return false
-            return units.flatMap { it.findAll(AssignExpr::class.java) }.filter { assign ->
-                val target = assign.target
-                (target is NameExpr || target is FieldAccessExpr) && (target as com.github.javaparser.ast.nodeTypes.NodeWithSimpleName<*>).nameAsString == field.name &&
-                    runCatching { (if (target is NameExpr) target.resolve() else (target as FieldAccessExpr).resolve()).let {
-                        it.isField && it.asField().declaringType().qualifiedName == field.declaringType().qualifiedName } }.getOrDefault(false)
-            }.all { it.value is ObjectCreationExpr }
-        }
-        /** The project model classes [value] can be: its `new X(...)`, or the `new X(...)` values of a legacy static field. */
-        fun created(value: Expression): List<ClassOrInterfaceType> = when (value) {
-            is ObjectCreationExpr -> listOf(value.type)
-            else -> {
-                val field = runCatching { (value as? NameExpr)?.resolve() ?: (value as FieldAccessExpr).resolve() }.getOrNull()!!.asField()
-                units.flatMap { it.findAll(AssignExpr::class.java) }.filter { assign ->
-                    val target = assign.target
-                    (target is NameExpr || target is FieldAccessExpr) && (target as com.github.javaparser.ast.nodeTypes.NodeWithSimpleName<*>).nameAsString == field.name
-                }.mapNotNull { (it.value as? ObjectCreationExpr)?.type } + listOfNotNull(
-                    (field.toAst().orElse(null) as? VariableDeclarator)?.initializer?.orElse(null)?.let { (it as? ObjectCreationExpr)?.type })
-            }
-        }
         val projectTypes = units.flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java) }.associateBy { it.fullyQualifiedName.orElse(null) }
+
+        /**
+         * A static field of this project initialized optionally to `null` or `new X(...)` and assigned only `new X(...)`
+         * never holds the 1.21.1 default armour model. Returns (types, mayBeNull) or null when unproven.
+         */
+        fun legacyStaticProvenance(expression: Expression): Pair<List<ClassOrInterfaceType>, Boolean>? {
+            val resolved = runCatching { (expression as? NameExpr)?.resolve() ?: (expression as? FieldAccessExpr)?.resolve() }.getOrNull()
+            val field = resolved?.takeIf { it.isField }?.asField()
+            val (ownerFqn, fieldName) = when {
+                field != null -> field.declaringType().qualifiedName to field.name
+                expression is NameExpr && resolved?.isEnumConstant == true -> {
+                    // JavaParser leaks switch selector enum constants into case bodies; prefer a matching static field on the enclosing class.
+                    val ownerDecl = expression.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                    val ownerFqn = ownerDecl?.fullyQualifiedName?.orElse(null)
+                    if (ownerFqn != null && ownerDecl.fields.any { it.isStatic && it.variables.any { v -> v.nameAsString == expression.nameAsString } }) {
+                        ownerFqn to expression.nameAsString
+                    } else null
+                }
+                else -> null
+            } ?: return null
+            val declarator = projectTypes[ownerFqn]?.fields?.asSequence()
+                ?.flatMap { it.variables.asSequence() }
+                ?.firstOrNull { it.nameAsString == fieldName }
+                ?: field?.let {
+                    val node = it.toAst().orElse(null)
+                    (node as? VariableDeclarator) ?: (node as? FieldDeclaration)?.variables?.singleOrNull { v -> v.nameAsString == fieldName }
+                } ?: return null
+            val declaration = declarator.parentNode.orElse(null) as? FieldDeclaration ?: return null
+            if (!declaration.isStatic) return null
+            val init = declarator.initializer.orElse(null)
+            if (init != null && init !is ObjectCreationExpr && init !is NullLiteralExpr) return null
+            val assigns = units.flatMap { it.findAll(AssignExpr::class.java) }.filter { assign ->
+                val target = assign.target
+                (target is NameExpr || target is FieldAccessExpr) && (target as com.github.javaparser.ast.nodeTypes.NodeWithSimpleName<*>).nameAsString == fieldName &&
+                    runCatching { (if (target is NameExpr) target.resolve() else (target as FieldAccessExpr).resolve()).let {
+                        it.isField && it.asField().declaringType().qualifiedName == ownerFqn } }.getOrDefault(false)
+            }
+            if (!assigns.all { it.value is ObjectCreationExpr }) return null
+            val typesList = assigns.mapNotNull { (it.value as? ObjectCreationExpr)?.type } + listOfNotNull((init as? ObjectCreationExpr)?.type)
+            if (typesList.isEmpty()) return null
+            val mayBeNull = init is NullLiteralExpr
+            return typesList to mayBeNull
+        }
+
+        /**
+         * Recursively proves that [expression] can only evaluate to project-created legacy armour models (or `null`),
+         * never the 1.21.1 default armour model. Returns `(createdModelTypes, mayBeNull)` or `null` if unproven.
+         */
+        fun proveLegacyModel(
+            expression: Expression,
+            enclosing: MethodDeclaration,
+            visited: Set<MethodDeclaration>,
+            receiverProven: Pair<List<ClassOrInterfaceType>, Boolean>? = null
+        ): Pair<List<ClassOrInterfaceType>, Boolean>? =
+            when (expression) {
+                is ObjectCreationExpr -> listOf(expression.type) to false
+                is NullLiteralExpr -> emptyList<ClassOrInterfaceType>() to true
+                is ThisExpr -> receiverProven
+                is EnclosedExpr -> proveLegacyModel(expression.inner, enclosing, visited, receiverProven)
+                is CastExpr -> proveLegacyModel(expression.expression, enclosing, visited, receiverProven)
+                is ConditionalExpr -> {
+                    val left = proveLegacyModel(expression.thenExpr, enclosing, visited, receiverProven)
+                    val right = proveLegacyModel(expression.elseExpr, enclosing, visited, receiverProven)
+                    if (left != null && right != null) (left.first + right.first) to (left.second || right.second) else null
+                }
+                is SwitchExpr -> {
+                    val allTypes = mutableListOf<ClassOrInterfaceType>()
+                    var nullable = false
+                    var ok = expression.entries.isNotEmpty()
+                    for (entry in expression.entries) {
+                        if (!ok) break
+                        val stmts = entry.statements
+                        when {
+                            stmts.size == 1 && stmts[0] is ExpressionStmt -> {
+                                val res = proveLegacyModel((stmts[0] as ExpressionStmt).expression, enclosing, visited, receiverProven)
+                                if (res == null) ok = false else { allTypes += res.first; nullable = nullable || res.second }
+                            }
+                            stmts.size == 1 && stmts[0] is ThrowStmt -> Unit
+                            stmts.size == 1 && stmts[0] is BlockStmt -> {
+                                val block = stmts[0] as BlockStmt
+                                val yields = block.findAll(YieldStmt::class.java).filter { y ->
+                                    generateSequence(y.parentNode.orElse(null)) { it.parentNode.orElse(null) }
+                                        .firstOrNull { it is SwitchExpr } === expression
+                                }
+                                if (yields.isEmpty() && block.findAll(ThrowStmt::class.java).isEmpty()) ok = false
+                                for (y in yields) {
+                                    val res = proveLegacyModel(y.expression, enclosing, visited, receiverProven)
+                                    if (res == null) { ok = false; break }
+                                    allTypes += res.first; nullable = nullable || res.second
+                                }
+                            }
+                            else -> ok = false
+                        }
+                    }
+                    if (ok) allTypes to nullable else null
+                }
+                is NameExpr, is FieldAccessExpr -> {
+                    legacyStaticProvenance(expression) ?: (expression as? NameExpr)?.let { nameExpr ->
+                        val bodyScope = enclosing.body.orElse(null)
+                        val decl = bodyScope?.findAll(VariableDeclarator::class.java)
+                            ?.singleOrNull { it.nameAsString == nameExpr.nameAsString }
+                        val init = decl?.initializer?.orElse(null)
+                        val reassigned = decl != null && bodyScope != null &&
+                            bodyScope.findAll(AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == decl.nameAsString }
+                        if (!reassigned && init != null) proveLegacyModel(init, enclosing, visited, receiverProven) else null
+                    }
+                }
+                is MethodCallExpr -> {
+                    if (expression.arguments.any { arg -> arg.findAll(NameExpr::class.java).any { it.nameAsString == default } }) {
+                        null
+                    } else {
+                        val resolvedCallee = runCatching { expression.resolve() }.getOrNull()
+                        val calleeOwner = resolvedCallee?.declaringType()?.qualifiedName
+                        fun proveCalleeMethod(callee: MethodDeclaration, nextReceiver: Pair<List<ClassOrInterfaceType>, Boolean>?): Pair<List<ClassOrInterfaceType>, Boolean>? {
+                            val calleeBody = callee.body.orElse(null)
+                            if (callee in visited || calleeBody == null ||
+                                calleeBody.findAll(LambdaExpr::class.java).isNotEmpty() ||
+                                calleeBody.findAll(ClassOrInterfaceDeclaration::class.java).isNotEmpty() ||
+                                calleeBody.findAll(ObjectCreationExpr::class.java).any { it.anonymousClassBody.isPresent }) {
+                                return null
+                            }
+                            val calleeReturns = calleeBody.findAll(ReturnStmt::class.java)
+                            if (calleeReturns.isEmpty()) return null
+                            val allTypes = mutableListOf<ClassOrInterfaceType>()
+                            var nullable = false
+                            for (ret in calleeReturns) {
+                                val retExpr = ret.expression.orElse(null) ?: return null
+                                val res = proveLegacyModel(retExpr, callee, visited + callee, nextReceiver) ?: return null
+                                allTypes += res.first
+                                nullable = nullable || res.second
+                            }
+                            return allTypes to nullable
+                        }
+                        if (resolvedCallee != null && resolvedCallee.isStatic) {
+                            val callee = if (calleeOwner != null) {
+                                projectTypes[calleeOwner]?.methods?.singleOrNull { m ->
+                                    m.isStatic && m.nameAsString == resolvedCallee.name && m.parameters.size == resolvedCallee.numberOfParams
+                                }
+                            } else null
+                            callee?.let { proveCalleeMethod(it, null) }
+                        } else if (resolvedCallee != null && !resolvedCallee.isStatic && expression.scope.isPresent) {
+                            // Fluent/instance method on a proven legacy model (e.g. `MODEL.withAnimations(entity)` returning `this`).
+                            val recProven = proveLegacyModel(expression.scope.get(), enclosing, visited, receiverProven)
+                            if (recProven == null || recProven.first.isEmpty()) {
+                                null
+                            } else {
+                                fun findVirtualImpl(startFqn: String): MethodDeclaration? {
+                                    var cur = projectTypes[startFqn]
+                                    while (cur != null) {
+                                        cur.methods.singleOrNull { m ->
+                                            !m.isStatic && m.nameAsString == resolvedCallee.name && m.parameters.size == resolvedCallee.numberOfParams
+                                        }?.let { return it }
+                                        cur = cur.extendedTypes.singleOrNull()?.let(::qualified)?.let { projectTypes[it] }
+                                    }
+                                    return null
+                                }
+                                val targetFqns = linkedSetOf<String>()
+                                var allResolved = true
+                                for (t in recProven.first) {
+                                    val q = qualified(t)
+                                    if (q == null || q !in projectTypes) { allResolved = false; break }
+                                    targetFqns += q
+                                    // Also include any project subclasses that could override the instance method.
+                                    for ((subFqn, subDecl) in projectTypes) {
+                                        if (subFqn == null || subFqn in targetFqns) continue
+                                        var p = subDecl.extendedTypes.singleOrNull()?.let(::qualified)
+                                        while (p != null) {
+                                            if (p == q) { targetFqns += subFqn; break }
+                                            p = projectTypes[p]?.extendedTypes?.singleOrNull()?.let(::qualified)
+                                        }
+                                    }
+                                }
+                                if (!allResolved || targetFqns.isEmpty()) null else {
+                                    val allTypes = mutableListOf<ClassOrInterfaceType>()
+                                    var nullable = false
+                                    var ok = true
+                                    for (fqn in targetFqns) {
+                                        val impl = findVirtualImpl(fqn)
+                                        val res = impl?.let { proveCalleeMethod(it, recProven) }
+                                        if (res == null) { ok = false; break }
+                                        allTypes += res.first
+                                        nullable = nullable || res.second
+                                    }
+                                    if (ok) allTypes to nullable else null
+                                }
+                            }
+                        } else null
+                    }
+                }
+                else -> null
+            }
+
         val ownDraws = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<ReturnStmt, Boolean>())
+        val nullableReturns = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<ReturnStmt, Boolean>())
         for (statement in returns) {
             val value = statement.expression.orElseThrow()
             if (value === forward?.first) continue
             if ((value as? NameExpr)?.nameAsString == default) continue
-            require(value is ObjectCreationExpr || legacyStatics(value)) {
-                "$hook returns `$value`, which may be the 1.21.1 default model; its 26.1.2 counterpart cannot be proven"
-            }
+            val proven = proveLegacyModel(value, method, setOf(method))
+                ?: throw IllegalArgumentException("$hook returns `$value`, which may be the 1.21.1 default model; its 26.1.2 counterpart cannot be proven")
+            if (proven.second) nullableReturns += statement
             // A model drawing itself in renderToBuffer (own geometry, light or colour) is drawn by that method at draw time
             // (LegacyArmorModelAdapter.drawing); for a model inheriting the 1.21.1 AgeableListModel draw both forms draw the same.
-            for (type in created(value)) {
+            for (type in proven.first) {
                 var current = projectTypes[qualified(type)]
                 while (current != null) {
                     val declaration: ClassOrInterfaceDeclaration = current
@@ -1055,10 +2003,18 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
                 val value = statement.expression.get()
                 if ((value as? NameExpr)?.nameAsString == default) statement.setExpression(NameExpr("modporterOriginal"))
                 else if (forward != null && value === forward.first) forward.first.setArgument(3, NameExpr("modporterOriginal"))
-                else statement.setExpression(StaticJavaParser.parseExpression<Expression>(
-                    "$adapter.${if (statement in ownDraws) "drawing" else "of"}(VALUE, modporterOriginal, $slot)").also { call ->
-                    (call as MethodCallExpr).setArgument(0, value)
-                })
+                else {
+                    val adapterMethod = when {
+                        statement in ownDraws && statement in nullableReturns -> "drawingOrOriginal"
+                        statement in ownDraws -> "drawing"
+                        statement in nullableReturns -> "ofOrOriginal"
+                        else -> "of"
+                    }
+                    statement.setExpression(StaticJavaParser.parseExpression<Expression>(
+                        "$adapter.$adapterMethod(VALUE, modporterOriginal, $slot)").also { call ->
+                        (call as MethodCallExpr).setArgument(0, value)
+                    })
+                }
             }
             body.addStatement(0, StaticJavaParser.parseStatement("net.minecraft.world.entity.EquipmentSlot $slot = " +
                 "$stack.get(net.minecraft.core.component.DataComponents.EQUIPPABLE).slot();"))
@@ -1191,12 +2147,15 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
             require(piece != "BODY") { "Armour item ${binding.creation.type} (${where(binding.creation)}) is a BODY piece; 26.1.2 body armour needs wolf/horse equipment layers" }
             val layerType = if (slot == "LEGS") "humanoid_leggings" else "humanoid"
             val method = override(binding.type)
-            require(material.layers.size == 1 || method == null && material.vanilla) {
-                "Armour material ${material.qualified} has ${material.layers.size} layers; only single-layer materials have an equipment transport"
+            require(material.layers.isNotEmpty()) {
+                "Armour material ${material.qualified} declares no layers"
             }
             for ((index, layer) in material.layers.withIndex()) {
                 val static = if (method == null || method in dynamic) null else try { staticTexture(method, binding, material, layer, slot) }
                     catch (failure: IllegalArgumentException) {
+                        require(material.layers.size == 1) {
+                            "Armour material ${material.qualified} has ${material.layers.size} layers and stack-dependent getArmorTexture; multi-layer stack-dependent overrides need per-layer texture transport"
+                        }
                         dynamic[method] = dynamicOverride(method, binding, failure)
                         null
                     }
@@ -1427,21 +2386,41 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
         }
     }
 
+    private data class PlannedLayer(val textureId: Id, val source: Id?, val dyeable: Boolean)
+
     private fun assets(drawn: Map<Material, Map<String, Map<Int, Set<Id>>>>) {
         wornMaterials += drawn.keys.map { it.qualified }
         for ((material, layerTypes) in drawn) attempt {
-            val layers = linkedMapOf<String, Id?>()
-            for ((layerType, indexed) in layerTypes) {
-                require(indexed.size == 1) { "Armour material ${material.qualified} has ${indexed.size} layers; only single-layer materials have an equipment transport" }
-                val textures = indexed.values.single()
-                require(textures.size <= 1) {
-                    "Items of armour material ${material.qualified} draw different 1.21.1 $layerType textures ($textures); one 26.1.2 equipment asset holds one texture per layer"
+            val layerTextureIds = mutableListOf<Id>()
+            val usedTexIds = mutableSetOf<Id>()
+            for ((index, layerDef) in material.layers.withIndex()) {
+                var candidate = if (index == 0 && layerDef.suffix.isEmpty()) material.id
+                else Id(material.id.namespace, material.id.path + layerDef.suffix.ifEmpty { "_layer_$index" })
+                if (!usedTexIds.add(candidate)) {
+                    candidate = Id(material.id.namespace, "${material.id.path}_layer_$index")
+                    usedTexIds.add(candidate)
                 }
-                layers[layerType] = textures.singleOrNull()
+                layerTextureIds += candidate
             }
-            equipmentAssetFiles[material.qualified] = writeAsset(material.id, layers, "1.21.1 armour material ${material.qualified}") { layerType ->
+            val layersByType = linkedMapOf<String, List<PlannedLayer>>()
+            for ((layerType, indexed) in layerTypes) {
+                require(indexed.size == material.layers.size) {
+                    "Armour material ${material.qualified} resolved ${indexed.size} layers for $layerType, expected ${material.layers.size}"
+                }
+                val planned = mutableListOf<PlannedLayer>()
+                for ((index, layerDef) in material.layers.withIndex()) {
+                    val textures = indexed[index].orEmpty()
+                    require(textures.size <= 1) {
+                        "Items of armour material ${material.qualified} draw different 1.21.1 $layerType textures ($textures) for layer $index; one 26.1.2 equipment asset holds one texture per layer"
+                    }
+                    planned += PlannedLayer(layerTextureIds[index], textures.singleOrNull(), layerDef.dyeable)
+                }
+                layersByType[layerType] = planned
+            }
+            if (material.layers.any { it.dyeable }) dyeableAssets += material.id
+            equipmentAssetFiles[material.qualified] = writeAssetLayers(material.id, layersByType, "1.21.1 armour material ${material.qualified}") { layerType ->
                 "every item of the material draws its stack-dependent getArmorTexture result, never the layer's own texture " +
-                    "(1.21.1 ${material.layers.single().texture(layerType == "humanoid_leggings")}, absent in 1.21.1 as well)"
+                    "(1.21.1 ${material.layers.first().texture(layerType == "humanoid_leggings")}, absent in 1.21.1 as well)"
             }
         }
         if (drawn.isNotEmpty()) notes += ReportNote("Armour platform changes",
@@ -1455,36 +2434,58 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
      * pixel-identical copies of the 1.21.1 textures as `textures/entity/equipment/<layer type>/<path>.png`; [absent] explains a
      * layer type with no texture of its own. The asset has no humanoid_baby layer: the generated young-wearer mixin draws it.
      */
-    private fun writeAsset(id: Id, layers: Map<String, Id?>, owner: String, absent: (String) -> String = { "no texture" }): Path {
+    private fun writeAsset(id: Id, layers: Map<String, Id?>, owner: String, absent: (String) -> String = { "no texture" }): Path =
+        writeAssetLayers(id, layers.mapValues { listOf(PlannedLayer(id, it.value, false)) }, owner, absent)
+
+    private fun writeAssetLayers(id: Id, layers: Map<String, List<PlannedLayer>>, owner: String, absent: (String) -> String = { "no texture" }): Path {
         val roots = listOf(project.resolve("src/main/resources"), project.resolve("src/generated/resources"))
         val assetFile = project.resolve("src/main/resources/assets/${id.namespace}/equipment/${id.path}.json")
         val json = Json { prettyPrint = true }.encodeToString(JsonObject.serializer(), buildJsonObject {
             putJsonObject("layers") {
-                for (layerType in layers.keys.sorted()) putJsonArray(layerType) { add(buildJsonObject { put("texture", id.toString()) }) }
+                for (layerType in layers.keys.sorted()) putJsonArray(layerType) {
+                    for (layer in layers.getValue(layerType)) {
+                        add(buildJsonObject {
+                            if (layer.dyeable) {
+                                putJsonObject("dyeable") {
+                                    put("color_when_undyed", -6265536)
+                                }
+                            }
+                            put("texture", layer.textureId.toString())
+                        })
+                    }
+                }
             }
         }) + "\n"
-        val files = layers.mapValues { (layerType, source) -> source?.let { roots.map { root -> root.resolve("assets/${source.namespace}/${source.path}") }.firstOrNull { it.isRegularFile() }
-            ?: throw IllegalArgumentException("Equipment asset $id of $owner: 1.21.1 $layerType texture $source is not a project resource") } }
+        val resolvedFiles = layers.mapValues { (layerType, plannedList) ->
+            plannedList.map { layer ->
+                layer to layer.source?.let { source ->
+                    roots.map { root -> root.resolve("assets/${source.namespace}/${source.path}") }.firstOrNull { it.isRegularFile() }
+                        ?: throw IllegalArgumentException("Equipment asset $id of $owner: 1.21.1 $layerType texture $source is not a project resource")
+                }
+            }
+        }
         assets?.outputs?.add(Neo2612EquipmentAssets.Output(assetFile, json.toByteArray(), "26.1.2 equipment asset $id of $owner"))
         generatedAssets += id
-        for ((layerType, file) in files) {
-            if (file == null) {
-                notes += ReportNote("Equipment assets", "$id $layerType: ${absent(layerType)}")
-                continue
+        for ((layerType, entries) in resolvedFiles) {
+            for ((layer, file) in entries) {
+                if (file == null) {
+                    notes += ReportNote("Equipment assets", "$id $layerType: ${absent(layerType)}")
+                    continue
+                }
+                val bytes = file.readBytes()
+                val target = project.resolve("src/main/resources/assets/${layer.textureId.namespace}/textures/entity/equipment/$layerType/${layer.textureId.path}.png")
+                val digest = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+                assets?.outputs?.add(Neo2612EquipmentAssets.Output(target, bytes,
+                    "pixel-identical copy of 1.21.1 ${project.relativize(file).toString().replace('\\', '/')} (sha256 $digest) as the $layerType layer ${layer.textureId} of $id"))
+                notes += ReportNote("Equipment assets", "$id $layerType (${layer.textureId}${if (layer.dyeable) ", dyeable" else ""}) <- ${project.relativize(file).toString().replace('\\', '/')} sha256 $digest (original kept)")
             }
-            val bytes = file.readBytes()
-            val target = project.resolve("src/main/resources/assets/${id.namespace}/textures/entity/equipment/$layerType/${id.path}.png")
-            val digest = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-            assets?.outputs?.add(Neo2612EquipmentAssets.Output(target, bytes,
-                "pixel-identical copy of 1.21.1 ${project.relativize(file).toString().replace('\\', '/')} (sha256 $digest) as the $layerType layer of $id"))
-            notes += ReportNote("Equipment assets", "$id $layerType <- ${project.relativize(file).toString().replace('\\', '/')} sha256 $digest (original kept)")
         }
         notes += ReportNote("Equipment assets", "$id: no humanoid_baby layer; young humanoids (not armour stands) draw it as 1.21.1 did, with the " +
             "renderer's adult armour model, the 1.21.1 young transform and the humanoid layers (generated HumanoidArmorLayer mixin)")
         return assetFile
     }
 
-    /** The generated client mixins of this family's assets: young wearers, and the trim palette of per-item assets. */
+    /** The generated client mixins of this family's assets: young wearers, dyeable item-tag guard, and the trim palette of per-item assets. */
     private fun assetMixins() {
         if (generatedAssets.isNotEmpty() && mixins != null) {
             val mixinName = "LegacyBabyArmorMixin"
@@ -1492,6 +2493,13 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
                 template(mixinName).replace("@CLASS@", mixinName).replace("@HELPER@", helperPackage),
                 "net.minecraft.client.renderer.entity.layers.HumanoidArmorLayer", "net/minecraft/client/renderer/entity/layers/HumanoidArmorLayer.java",
                 HUMANOID_ARMOR_LAYER_SHA256, Neo2612GeneratedMixins.Side.CLIENT, family = "armour (young wearers)"))
+        }
+        if (dyeableAssets.isNotEmpty() && mixins != null) {
+            val mixinName = "LegacyDyeableArmorMixin"
+            mixins.register(project, Neo2612GeneratedMixins.Mixin(mixinName,
+                template(mixinName).replace("@CLASS@", mixinName).replace("@HELPER@", helperPackage),
+                "net.minecraft.client.renderer.entity.layers.EquipmentLayerRenderer", "net/minecraft/client/renderer/entity/layers/EquipmentLayerRenderer.java",
+                EQUIPMENT_LAYER_RENDERER_SHA256, Neo2612GeneratedMixins.Side.CLIENT, family = "armour (dyeable #minecraft:dyeable guard)"))
         }
         if (plannedItemAssets.isNotEmpty() && mixins != null) {
             // 1.21.1 chose a trim's palette by the item's material (TrimMaterial#overrideArmorMaterials), 26.1.2 by the drawn
@@ -1945,10 +2953,12 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
         val itemTarget = "$helperPackage.LegacyArmorItem"
         val materialTarget = "$helperPackage.LegacyArmorMaterial"
         val handledTests = java.util.Collections.newSetFromMap(IdentityHashMap<InstanceOfExpr, Boolean>())
+        val handledCasts = java.util.Collections.newSetFromMap(IdentityHashMap<CastExpr, Boolean>())
+        val handledAnimalTests = java.util.Collections.newSetFromMap(IdentityHashMap<InstanceOfExpr, Boolean>())
         // A unit can only reach the armour API through these names: the API types, ArmorItem#getMaterial, armour item
         // classes and the material classes holding the 1.21.1 holders.
         val armourNames = itemTypes.values.map { it.nameAsString }.toSet() + materials.keys.map { it.substringBeforeLast('.').substringAfterLast('.') } +
-            setOf("ArmorItem", "ArmorMaterial", "AnimalArmorItem", "getMaterial")
+            setOf("ArmorItem", "ArmorMaterial", "AnimalArmorItem", "getMaterial", "ArmorTrim", "TrimMaterial", "BodyType")
         for (unit in units) {
             // A project ArmorTrim mixin is rewritten as a whole by trimMixins (or refused there).
             if (unit in trimMixinUnits) continue
@@ -1965,6 +2975,38 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
                 }
             }
             var touched = unit.findAll(MethodDeclaration::class.java).any { it in replaced }
+            // Unwrap Holder.direct(armorMaterial) -> armorMaterial (both 1.21.1 ArmorMaterial and Holder<ArmorMaterial> port to LegacyArmorMaterial).
+            for (directCall in unit.findAll(MethodCallExpr::class.java)) {
+                if (exempt(directCall) || directCall.nameAsString != "direct" || directCall.arguments.size != 1) continue
+                val resolved = runCatching { directCall.resolve() }.getOrNull() ?: continue
+                if (!resolved.isStatic || resolved.declaringType().qualifiedName != "net.minecraft.core.Holder") continue
+                val argType = runCatching { directCall.getArgument(0).calculateResolvedType().describe() }.getOrNull()
+                if (argType == ARMOR_MATERIAL) {
+                    touched = true
+                    bridgeUsed = true
+                    val arg = directCall.getArgument(0)
+                    add(unit) { directCall.replace(arg) }
+                }
+            }
+            // Pre-match `ArmorItem local = (ArmorItem) itemExpr;` so both the VariableDeclarator and CastExpr resolve together.
+            val armorCastLocals = IdentityHashMap<VariableDeclarator, CastExpr>()
+            for (decl in unit.findAll(VariableDeclarator::class.java)) {
+                if (exempt(decl) || qualifiedOf(decl.type) != ARMOR_ITEM) continue
+                val cast = decl.initializer.orElse(null)?.let(::unwrap) as? CastExpr ?: continue
+                if (qualifiedOf(cast.type) != ARMOR_ITEM) continue
+                val operandType = runCatching { cast.expression.calculateResolvedType() }.getOrNull() ?: continue
+                if (!operandType.isReferenceType || (operandType.asReferenceType().qualifiedName != ITEM &&
+                        operandType.asReferenceType().getAllAncestors().none { it.qualifiedName == ITEM })) continue
+                armorCastLocals[decl] = cast
+            }
+            // Handle `ArmorItem local = (ArmorItem) itemExpr;` before general type owners so CastExpr is never visited first.
+            val handledCastDecls = java.util.Collections.newSetFromMap(IdentityHashMap<VariableDeclarator, Boolean>())
+            for ((decl, cast) in armorCastLocals) attempt {
+                armorCastView(unit, decl, cast)
+                handledCastDecls += decl
+                handledCasts += cast
+                touched = true
+            }
             // Types: grouped by the declaration that owns the outermost type.
             val owners = IdentityHashMap<Node, Type>()
             for (reference in unit.findAll(ClassOrInterfaceType::class.java)) {
@@ -1977,6 +3019,37 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
             }
             for (top in owners.keys.map { owners.getValue(it) }) attempt {
                 val owner = top.parentNode.orElseThrow()
+                if (owner is CastExpr && owner in handledCasts) return@attempt
+                if (owner is VariableDeclarator && owner in handledCastDecls) return@attempt
+                if (owner is ClassExpr && qualifiedOf(top) == ARMOR_ITEM && armorClassPredicateRewrite(unit, owner)) {
+                    touched = true
+                    return@attempt
+                }
+                if (qualifiedOf(top) == ANIMAL_ARMOR_ITEM && instanceTest(owner) != null) {
+                    val test = instanceTest(owner)!!
+                    if (handledAnimalTests.add(test)) animalViewTest(unit, test)
+                    touched = true
+                    return@attempt
+                }
+                if (owner is com.github.javaparser.ast.body.Parameter && qualifiedOf(top) == ANIMAL_ARMOR_ITEM) {
+                    animalViewParameter(unit, owner)
+                    touched = true
+                    return@attempt
+                }
+                if (qualifiedOf(top) == ANIMAL_BODY_TYPE) {
+                    viewsUsed = true
+                    vanillaUsed = true
+                    touched = true
+                    val bodyTarget = "$helperPackage.LegacyArmorItems.BodyType"
+                    when {
+                        owner is com.github.javaparser.ast.body.Parameter -> add(unit) { owner.setType(StaticJavaParser.parseType(bodyTarget)) }
+                        owner is VariableDeclarator -> add(unit) { owner.setType(StaticJavaParser.parseType(bodyTarget)) }
+                        owner is MethodDeclaration && owner.type === top -> add(unit) { owner.setType(StaticJavaParser.parseType(bodyTarget)) }
+                        owner is ClassExpr -> add(unit) { owner.replace(StaticJavaParser.parseExpression("$bodyTarget.class")) }
+                        else -> throw IllegalArgumentException("1.21.1 $ANIMAL_BODY_TYPE in `$owner` (${where(owner)}) has no exact 26.1.2 transport")
+                    }
+                    return@attempt
+                }
                 val text = render(top, 0, materialTarget, itemTarget, owner)
                 touched = true
                 when {
@@ -1992,6 +3065,10 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
                     owner is VariableDeclarator -> add(unit) { owner.setType(StaticJavaParser.parseType(text)) }
                     owner is MethodDeclaration && owner.type === top -> add(unit) { owner.setType(StaticJavaParser.parseType(text)) }
                     owner is ClassExpr && qualifiedOf(top) == ARMOR_TYPE -> add(unit) { owner.replace(StaticJavaParser.parseExpression("$TARGET_TYPE.class")) }
+                    owner is ClassExpr && insideNonMixinAnnotation(owner) && qualifiedOf(top) in setOf(ARMOR_ITEM, ARMOR_MATERIAL, ARMOR_MATERIALS) -> {
+                        if (qualifiedOf(top) == ARMOR_MATERIALS) vanillaUsed = true else bridgeUsed = true
+                        add(unit) { owner.replace(StaticJavaParser.parseExpression("$text.class")) }
+                    }
                     qualifiedOf(top) == ARMOR_ITEM && instanceTest(owner)?.let { registeredOnly(it.expression) } == true -> {
                         // Every tested value is one of this project's item registrations, so `instanceof ArmorItem` held exactly for
                         // the registrations built as ArmorItem or a project subclass: those are LegacyArmorItem in 26.1.2.
@@ -2026,17 +3103,29 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
                         "ArmorItem also matched vanilla and third-party armour, which 26.1.2 builds as plain Items with an EQUIPPABLE component")
                 }
             }
-            // Type names used as expressions: ArmorItem.Type.X, Type.X, ArmorMaterials.X, ArmorItem.dispenseArmor(...).
-            val simpleNames = setOf("ArmorItem", "ArmorMaterial", "ArmorMaterials", "AnimalArmorItem", "Type", "Layer")
+            // Type names used as expressions: ArmorItem.Type.X, Type.X, ArmorMaterials.X, ArmorItem.dispenseArmor(...), AnimalArmorItem.BodyType.X.
+            val simpleNames = setOf("ArmorItem", "ArmorMaterial", "ArmorMaterials", "AnimalArmorItem", "BodyType", "Type", "Layer")
             val denoting = (unit.findAll(NameExpr::class.java).filter { it.nameAsString in simpleNames } +
                 unit.findAll(FieldAccessExpr::class.java).filter { it.nameAsString in simpleNames }).filter { !exempt(it) }
             for (expression in denoting) {
                 val name = typeDenoted(expression) ?: continue
                 if (name !in API) continue
-                // Only the outermost type-denoting expression decides (ArmorItem inside ArmorItem.Type).
+                // Only the outermost type-denoting expression decides (ArmorItem inside ArmorItem.Type or AnimalArmorItem.BodyType).
                 val parent = expression.parentNode.orElse(null)
                 if (parent is FieldAccessExpr && parent.scope === expression && typeDenoted(parent) != null) continue
                 touched = true
+                if (name == ANIMAL_ARMOR_ITEM && parent is FieldAccessExpr && parent.scope === expression && parent.nameAsString == "BodyType") {
+                    viewsUsed = true
+                    vanillaUsed = true
+                    add(unit) { parent.replace(StaticJavaParser.parseExpression("$helperPackage.LegacyArmorItems.BodyType")) }
+                    continue
+                }
+                if (name == ANIMAL_BODY_TYPE) {
+                    viewsUsed = true
+                    vanillaUsed = true
+                    add(unit) { expression.replace(StaticJavaParser.parseExpression("$helperPackage.LegacyArmorItems.BodyType")) }
+                    continue
+                }
                 if (name == ARMOR_MATERIALS && parent is FieldAccessExpr && parent.scope === expression) {
                     attempt {
                         require(parent.nameAsString in VANILLA_MATERIALS) { "1.21.1 ArmorMaterials.${parent.nameAsString} (${where(parent)}) is no 1.21.1 vanilla material" }
@@ -2070,10 +3159,21 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
                     add(unit) { expression.replace(StaticJavaParser.parseExpression(TARGET_TYPE)) }
                 }
             }
-            // Holder<ArmorMaterial> / ArmorMaterial members and ArmorItem.Type#hasTrims, by name first: resolving every receiver is costly.
+            // Holder<ArmorMaterial> / ArmorMaterial members, TrimMaterial / ArmorTrim 1.21.1 members, and ArmorItem.Type#hasTrims, by name first.
             val memberNames = setOf("value", "is", "unwrapKey", "unwrap", "getKey", "getRegisteredName", "equals", "hashCode", "kind", "isBound",
                 "tags", "getDelegate", "canSerializeIn", "get", "getId", "asOptional", "defense", "enchantmentValue", "equipSound",
-                "repairIngredient", "layers", "toughness", "knockbackResistance", "getDefense", "hasTrims", "toString", "outerTexture", "innerTexture")
+                "repairIngredient", "layers", "toughness", "knockbackResistance", "getDefense", "hasTrims", "toString", "outerTexture", "innerTexture",
+                "overrideArmorMaterials", "assetName", "ingredient", "itemModelIndex", "hasPatternAndMaterial", "withTooltip")
+            for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
+                if (exempt(creation) || creation.arguments.size != 3) continue
+                if (qualified(creation.type) != TRIM) continue
+                val showArg = creation.getArgument(2)
+                if (showArg is NameExpr || showArg is BooleanLiteralExpr) {
+                    touched = true
+                    add(unit) { creation.arguments.removeAt(2) }
+                    notes += ReportNote("Armour platform changes", "${where(creation)}: 1.21.1 new ArmorTrim(material, pattern, showInTooltip) -> 26.1.2 new ArmorTrim(material, pattern)")
+                }
+            }
             for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString in memberNames }) {
                 if (exempt(call)) continue
                 val scope = call.scope.orElse(null) ?: continue
@@ -2087,6 +3187,65 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
                     touched = true
                     attempt { trimTexture(unit, call) }
                     continue
+                }
+                if (reference.qualifiedName == TRIM && call.nameAsString == "hasPatternAndMaterial" && call.arguments.size == 2) {
+                    touched = true
+                    vanillaUsed = true
+                    val pat = call.getArgument(0)
+                    val mat = call.getArgument(1)
+                    add(unit) {
+                        call.replace(MethodCallExpr(
+                            StaticJavaParser.parseExpression("$helperPackage.LegacyArmorMaterials"),
+                            "hasPatternAndMaterial",
+                            com.github.javaparser.ast.NodeList(scope, pat, mat)
+                        ))
+                    }
+                    continue
+                }
+                if (reference.qualifiedName == TRIM && call.nameAsString == "withTooltip" && call.arguments.size == 1 &&
+                    (call.getArgument(0) is NameExpr || call.getArgument(0) is BooleanLiteralExpr)) {
+                    touched = true
+                    add(unit) { call.replace(scope) }
+                    continue
+                }
+                if (reference.qualifiedName == TRIM_MATERIAL && call.arguments.isEmpty()) {
+                    when (call.nameAsString) {
+                        "overrideArmorMaterials" -> {
+                            touched = true
+                            vanillaUsed = true
+                            attempt { trimOverrideArmorMaterials(unit, call, scope) }
+                            continue
+                        }
+                        "assetName" -> {
+                            touched = true
+                            add(unit) { call.replace(MethodCallExpr(MethodCallExpr(MethodCallExpr(scope, "assets"), "base"), "suffix")) }
+                            continue
+                        }
+                        "ingredient" -> {
+                            touched = true
+                            vanillaUsed = true
+                            add(unit) {
+                                call.replace(MethodCallExpr(
+                                    StaticJavaParser.parseExpression("$helperPackage.LegacyArmorMaterials"),
+                                    "trimIngredient",
+                                    com.github.javaparser.ast.NodeList(scope)
+                                ))
+                            }
+                            continue
+                        }
+                        "itemModelIndex" -> {
+                            touched = true
+                            vanillaUsed = true
+                            add(unit) {
+                                call.replace(MethodCallExpr(
+                                    StaticJavaParser.parseExpression("$helperPackage.LegacyArmorMaterials"),
+                                    "trimItemModelIndex",
+                                    com.github.javaparser.ast.NodeList(scope)
+                                ))
+                            }
+                            continue
+                        }
+                    }
                 }
                 val holder = reference.qualifiedName in HOLDERS && reference.typeParametersValues().firstOrNull()?.describe() == ARMOR_MATERIAL
                 if (holder || reference.qualifiedName == ARMOR_MATERIAL) {
@@ -2145,14 +3304,184 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
     }
 
     /**
+     * `ArmorItem local = (ArmorItem) itemExpr;` -> `LegacyArmorItems.View local = LegacyArmorItems.requireView(itemExpr);`
+     * when [decl] is never reassigned and every read is exact through `LegacyArmorItems.View`.
+     */
+    private fun armorCastView(unit: CompilationUnit, decl: VariableDeclarator, cast: CastExpr) {
+        val binding = decl.nameAsString
+        val methodScope: Node = decl.findAncestor(MethodDeclaration::class.java).orElse(null)
+            ?: decl.findAncestor(BodyDeclaration::class.java).orElseThrow()
+        val lexicalScope: Node = decl.findAncestor(BlockStmt::class.java).orElse(null) ?: methodScope
+        require(lexicalScope.findAll(AssignExpr::class.java).none { (it.target as? NameExpr)?.nameAsString == binding }) {
+            "1.21.1 armour cast `$decl` (${where(decl)}) is reassigned"
+        }
+        val forwarded = proveViewUses(decl, binding, allowVariableDeclarator = decl)
+        if (forwarded.isNotEmpty()) {
+            add(unit) { forwarded.forEach { use -> use.replace(MethodCallExpr(NameExpr(binding), "item")) } }
+        }
+        viewsUsed = true
+        vanillaUsed = true
+        val view = "$helperPackage.LegacyArmorItems"
+        add(unit) {
+            decl.setType(StaticJavaParser.parseType("$view.View"))
+            cast.replace(MethodCallExpr(StaticJavaParser.parseExpression(view), "requireView",
+                com.github.javaparser.ast.NodeList(cast.expression.clone())))
+        }
+        notes += ReportNote("Armour platform changes", "${where(decl)}: 1.21.1 `$decl` -> LegacyArmorItems.requireView (preserves ClassCastException on non-armour items; attribute-backed defense/toughness for foreign armour)")
+    }
+
+    /**
+     * `classPredicate(ArmorItem.class)` where the helper returns a `Predicate<ItemStack>` testing
+     * `[!s.isEmpty() &&] clazz.isInstance(s.getItem())` (or `Predicate<Item>` testing `clazz.isInstance(i)`).
+     */
+    private fun armorClassPredicateRewrite(unit: CompilationUnit, classExpr: ClassExpr): Boolean {
+        val call = classExpr.parentNode.orElse(null) as? MethodCallExpr ?: return false
+        if (call.arguments.size != 1 || call.getArgument(0) !== classExpr) return false
+        val resolved = runCatching { call.resolve() }.getOrNull() ?: return false
+        val decl = projectTypes[resolved.declaringType().qualifiedName]?.methods?.singleOrNull {
+            it.nameAsString == call.nameAsString && it.parameters.size == 1
+        } ?: (resolved.toAst().orElse(null) as? MethodDeclaration) ?: return false
+        val paramName = decl.getParameter(0).nameAsString
+        val returned = (decl.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt)?.expression?.orElse(null) as? LambdaExpr ?: return false
+        if (returned.parameters.size != 1) return false
+        val lambdaParam = returned.parameters[0].nameAsString
+        val bodyExpr = lambdaBody(returned)?.let(::unwrap) ?: return false
+
+        fun isInstanceCall(expr: Expression): Expression? {
+            val mc = unwrap(expr) as? MethodCallExpr ?: return null
+            if (mc.nameAsString != "isInstance" || mc.arguments.size != 1) return null
+            if ((mc.scope.orElse(null) as? NameExpr)?.nameAsString != paramName) return null
+            return unwrap(mc.getArgument(0))
+        }
+        fun isNotEmptyCheck(expr: Expression): Boolean {
+            val u = unwrap(expr) as? UnaryExpr ?: return false
+            if (u.operator != UnaryExpr.Operator.LOGICAL_COMPLEMENT) return false
+            val mc = unwrap(u.expression) as? MethodCallExpr ?: return false
+            return mc.nameAsString == "isEmpty" && mc.arguments.isEmpty() && (mc.scope.orElse(null) as? NameExpr)?.nameAsString == lambdaParam
+        }
+        fun isGetItem(expr: Expression): Boolean {
+            val mc = unwrap(expr) as? MethodCallExpr ?: return false
+            return mc.nameAsString == "getItem" && mc.arguments.isEmpty() && (mc.scope.orElse(null) as? NameExpr)?.nameAsString == lambdaParam
+        }
+
+        val view = "$helperPackage.LegacyArmorItems"
+        val replacement = when {
+            bodyExpr is BinaryExpr && bodyExpr.operator == BinaryExpr.Operator.AND &&
+                isNotEmptyCheck(bodyExpr.left) && isInstanceCall(bodyExpr.right)?.let(::isGetItem) == true ->
+                "(net.minecraft.world.item.ItemStack modporterStack) -> !modporterStack.isEmpty() && $view.view(modporterStack.getItem()) != null"
+            isInstanceCall(bodyExpr)?.let(::isGetItem) == true ->
+                "(net.minecraft.world.item.ItemStack modporterStack) -> $view.view(modporterStack.getItem()) != null"
+            isInstanceCall(bodyExpr)?.let { (it as? NameExpr)?.nameAsString == lambdaParam } == true ->
+                "(net.minecraft.world.item.Item modporterItem) -> $view.view(modporterItem) != null"
+            else -> return false
+        }
+        viewsUsed = true
+        vanillaUsed = true
+        replaced += call
+        add(unit) { call.replace(StaticJavaParser.parseExpression(replacement)) }
+        notes += ReportNote("Armour platform changes", "${where(call)}: 1.21.1 `$call` -> inline LegacyArmorItems.view(...) != null predicate")
+        return true
+    }
+
+    /** `item instanceof AnimalArmorItem [b]` -> `LegacyArmorItems.animalView(item) instanceof LegacyArmorItems.AnimalView [b]`. */
+    private fun animalViewTest(unit: CompilationUnit, test: InstanceOfExpr) {
+        val operand = runCatching { test.expression.calculateResolvedType() }.getOrNull()
+        require(operand != null && operand.isReferenceType && (operand.asReferenceType().qualifiedName == ITEM ||
+            operand.asReferenceType().getAllAncestors().any { it.qualifiedName == ITEM })) {
+            "1.21.1 `$test` (${where(test)}) tests a value that is not an Item; only Item operands have an AnimalArmorItem view"
+        }
+        val pattern = test.pattern.orElse(null)
+        require(pattern == null || pattern is TypePatternExpr) { "Record pattern on an animal armour test has no 26.1.2 contract: $test (${where(test)})" }
+        val binding = (pattern as? TypePatternExpr)?.nameAsString
+        val forwarded = if (binding != null) proveAnimalViewUses(test, binding) else emptyList()
+        if (forwarded.isNotEmpty()) {
+            add(unit) { forwarded.forEach { use -> use.replace(MethodCallExpr(NameExpr(binding!!), "item")) } }
+        }
+        viewsUsed = true
+        vanillaUsed = true
+        val view = "$helperPackage.LegacyArmorItems"
+        add(unit) {
+            val operandText = com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter.print(test.expression)
+            val text = if (binding == null) "$view.animalView($operandText) != null" else "$view.animalView($operandText) instanceof $view.AnimalView $binding"
+            val parsed = com.github.javaparser.JavaParser(com.github.javaparser.ParserConfiguration()
+                .setLanguageLevel(com.github.javaparser.ParserConfiguration.LanguageLevel.JAVA_21))
+                .parse("class ModporterAnimalArmourView { Object view() { return $text; } }")
+            check(parsed.isSuccessful) { "Cannot parse the AnimalArmorItem view `$text`: ${parsed.problems}" }
+            val snippet = parsed.result.orElseThrow()
+            com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter.setup(snippet)
+            test.replace(snippet.findFirst(ReturnStmt::class.java).orElseThrow().expression.orElseThrow())
+        }
+        notes += ReportNote("Armour platform changes", "${where(test)}: 1.21.1 `$test` -> LegacyArmorItems.animalView")
+    }
+
+    /** Private helper parameter `AnimalArmorItem p` -> `LegacyArmorItems.AnimalView p` when all uses and callers are view-safe. */
+    private fun animalViewParameter(unit: CompilationUnit, parameter: com.github.javaparser.ast.body.Parameter) {
+        val method = parameter.parentNode.orElse(null) as? MethodDeclaration
+            ?: throw IllegalArgumentException("1.21.1 $ANIMAL_ARMOR_ITEM in `$parameter` (${where(parameter)}) has no exact 26.1.2 transport")
+        require(method.isPrivate) {
+            "1.21.1 $ANIMAL_ARMOR_ITEM parameter `$parameter` in non-private ${ownerName(method)}#${method.nameAsString} (${where(parameter)}) has no exact 26.1.2 transport"
+        }
+        val binding = parameter.nameAsString
+        require(method.findAll(AssignExpr::class.java).none { (it.target as? NameExpr)?.nameAsString == binding }) {
+            "1.21.1 $ANIMAL_ARMOR_ITEM parameter `$parameter` (${where(parameter)}) is reassigned"
+        }
+        val forwarded = proveAnimalViewUses(parameter, binding, allowParameter = parameter)
+        if (forwarded.isNotEmpty()) {
+            add(unit) { forwarded.forEach { use -> use.replace(MethodCallExpr(NameExpr(binding), "item")) } }
+        }
+        viewsUsed = true
+        vanillaUsed = true
+        add(unit) { parameter.setType(StaticJavaParser.parseType("$helperPackage.LegacyArmorItems.AnimalView")) }
+        notes += ReportNote("Armour platform changes", "${where(parameter)}: 1.21.1 private helper parameter `$parameter` -> LegacyArmorItems.AnimalView")
+    }
+
+    private fun proveAnimalViewUses(anchor: Node, binding: String, allowParameter: com.github.javaparser.ast.body.Parameter? = null): List<NameExpr> {
+        val scope: Node = anchor.findAncestor(MethodDeclaration::class.java).orElse(null) ?: anchor.findAncestor(BodyDeclaration::class.java).orElseThrow()
+        require(scope.findAll(TypePatternExpr::class.java).count { it.nameAsString == binding } <= (if (allowParameter == null) 1 else 0) &&
+            scope.findAll(VariableDeclarator::class.java).none { it.nameAsString == binding } &&
+            scope.findAll(com.github.javaparser.ast.body.Parameter::class.java).all { it === allowParameter || it.nameAsString != binding }) {
+            "Animal armour binding name `$binding` is reused in its method (${where(anchor)})"
+        }
+        val forwarded = mutableListOf<NameExpr>()
+        val allowedMethods = setOf("getBodyType", "getTexture", "getOverlayTexture", "getBreakingSound", "getEquipmentSlot", "getType")
+        for (use in scope.findAll(NameExpr::class.java).filter { it.nameAsString == binding }) {
+            if (exempt(use)) continue
+            val parent = use.parentNode.orElse(null)
+            if (parent is MethodCallExpr && parent.scope.orElse(null) === use) {
+                if (itemMember(parent)) {
+                    forwarded += use
+                    continue
+                }
+                if (parent.arguments.isEmpty() && parent.nameAsString in allowedMethods) continue
+            }
+            if (parent is MethodCallExpr && parent.arguments.any { it === use }) {
+                val resolved = runCatching { parent.resolve() }.getOrNull()
+                val idx = parent.arguments.indexOfFirst { it === use }
+                val targetDecl = resolved?.let { r ->
+                    projectTypes[r.declaringType().qualifiedName]?.methods?.singleOrNull {
+                        it.isPrivate && it.nameAsString == parent.nameAsString && it.parameters.size == parent.arguments.size
+                    }
+                }
+                if (targetDecl != null && qualifiedOf(targetDecl.getParameter(idx).type) == ANIMAL_ARMOR_ITEM) continue
+            }
+            throw IllegalArgumentException("1.21.1 AnimalArmorItem binding `$binding` (${where(use)}) is used beyond its view members: ${parent ?: use}")
+        }
+        return forwarded
+    }
+
+    /**
      * Every use of the view binding [binding] is exact for vanilla, project and foreign armour alike; returns the uses whose
      * call is an Item method, which read the view's item.
      */
-    private fun proveViewUses(test: InstanceOfExpr, binding: String): List<NameExpr> {
-        val scope: Node = test.findAncestor(MethodDeclaration::class.java).orElse(null) ?: test.findAncestor(BodyDeclaration::class.java).orElseThrow()
-        require(scope.findAll(TypePatternExpr::class.java).count { it.nameAsString == binding } == 1 &&
-            scope.findAll(VariableDeclarator::class.java).none { it.nameAsString == binding } &&
-            scope.findAll(com.github.javaparser.ast.body.Parameter::class.java).none { it.nameAsString == binding }) {
+    private fun proveViewUses(test: Node, binding: String, allowVariableDeclarator: VariableDeclarator? = null): List<NameExpr> {
+        val methodScope: Node = test.findAncestor(MethodDeclaration::class.java).orElse(null) ?: test.findAncestor(BodyDeclaration::class.java).orElseThrow()
+        val scope: Node = if (allowVariableDeclarator != null) {
+            allowVariableDeclarator.findAncestor(BlockStmt::class.java).orElse(null) ?: methodScope
+        } else methodScope
+        require(scope.findAll(TypePatternExpr::class.java).count { it.nameAsString == binding } <= (if (allowVariableDeclarator == null) 1 else 0) &&
+            scope.findAll(VariableDeclarator::class.java).all { it === allowVariableDeclarator || it.nameAsString != binding } &&
+            scope.findAll(com.github.javaparser.ast.body.Parameter::class.java).none { it.nameAsString == binding } &&
+            methodScope.findAll(com.github.javaparser.ast.body.Parameter::class.java).none { it.nameAsString == binding }) {
             "Armour test binding name is reused in its method: $test (${where(test)})"
         }
         fun fail(use: Node, why: String): Nothing = throw IllegalArgumentException(
@@ -2163,6 +3492,22 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
             return call.scope.orElse(null) === receiver && call.nameAsString in setOf("is", "equals") && call.arguments.size == 1 &&
                 call.getArgument(0).findAll(MethodCallExpr::class.java).none { it.nameAsString == "getMaterial" }
         }
+        /**
+         * Reads backed by 26.1.2 `DataComponents.EQUIPPABLE` / `ATTRIBUTE_MODIFIERS` on foreign armour items too
+         * (`getKey()`, `unwrapKey()`, `getRegisteredName()`, `value().equipSound()`, `value().getDefense(type)`, `value().toughness()`, `value().knockbackResistance()`).
+         */
+        fun componentSafeRead(receiver: Expression): Boolean {
+            val parent = receiver.parentNode.orElse(null) as? MethodCallExpr ?: return false
+            if (parent.scope.orElse(null) !== receiver || parent.arguments.isNotEmpty()) return false
+            if (parent.nameAsString in setOf("getKey", "unwrapKey", "getRegisteredName")) return true
+            if (parent.nameAsString == "value") {
+                val member = parent.parentNode.orElse(null) as? MethodCallExpr ?: return false
+                if (member.scope.orElse(null) !== parent) return false
+                if (member.arguments.isEmpty() && member.nameAsString in setOf("equipSound", "toughness", "knockbackResistance")) return true
+                if (member.arguments.size == 1 && member.nameAsString == "getDefense") return true
+            }
+            return false
+        }
         fun known(expression: Expression): Boolean {
             val field = runCatching { (expression as? FieldAccessExpr)?.resolve() ?: (expression as? NameExpr)?.resolve() }.getOrNull()
                 ?.takeIf { it.isField }?.asField() ?: return false
@@ -2170,7 +3515,15 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
             return owner == ARMOR_MATERIALS && field.name in VANILLA_MATERIALS || "$owner.${field.name}" in materials
         }
         val forwarded = mutableListOf<NameExpr>()
-        for (use in scope.findAll(NameExpr::class.java).filter { it.nameAsString == binding }) {
+        val candidateUses = if (allowVariableDeclarator != null && scope is BlockStmt) {
+            val declStmt = allowVariableDeclarator.parentNode.orElse(null)?.parentNode?.orElse(null) as? Statement
+            val idx = if (declStmt != null) scope.statements.indexOfFirst { it === declStmt } else -1
+            if (idx >= 0) scope.statements.drop(idx + 1).flatMap { it.findAll(NameExpr::class.java) }.filter { it.nameAsString == binding }
+            else scope.findAll(NameExpr::class.java).filter { it.nameAsString == binding }
+        } else {
+            scope.findAll(NameExpr::class.java).filter { it.nameAsString == binding }
+        }
+        for (use in candidateUses) {
             // A use inside code this family replaces as a whole (a layered armour drawing) has no 26.1.2 counterpart to bind.
             if (exempt(use)) continue
             val call = use.parentNode.orElse(null) as? MethodCallExpr
@@ -2183,15 +3536,15 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
             }
             if (call.arguments.isNotEmpty()) fail(use, "the ArmorItem is used beyond its members")
             when (call.nameAsString) {
-                "getEquipmentSlot", "getType" -> Unit
+                "getEquipmentSlot", "getType", "getDefense", "getToughness" -> Unit
                 "getMaterial" -> {
-                    if (comparison(call)) continue
+                    if (comparison(call) || componentSafeRead(call)) continue
                     val local = call.parentNode.orElse(null) as? VariableDeclarator
                     if (local == null || local.initializer.orElse(null) !== call) fail(use, "its material is used beyond a comparison")
                     val name = local.nameAsString
                     if (scope.findAll(AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == name }) fail(use, "its material variable is reassigned")
                     for (read in scope.findAll(NameExpr::class.java).filter { it.nameAsString == name }) {
-                        if (comparison(read)) continue
+                        if (comparison(read) || componentSafeRead(read)) continue
                         // Inside `if (m.is(K1) || m.equals(K2) ...)` with known materials, m is one of them.
                         val guarded = generateSequence(read as Node) { it.parentNode.orElse(null) }.zipWithNext().any { (child, parent) ->
                             parent is IfStmt && parent.thenStmt === child && orChain(parent.condition).all { term ->
@@ -2246,9 +3599,20 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
                 "equals" -> if (call.arguments.size != 1) fail()
                 "getKey", "unwrapKey", "getRegisteredName", "hashCode" -> if (call.arguments.isNotEmpty()) fail()
                 "value" -> {
+                    if (call.arguments.isNotEmpty()) fail()
                     val member = call.parentNode.orElse(null) as? MethodCallExpr
-                    if (call.arguments.isNotEmpty() || member == null || member.scope.orElse(null) !== call || member.arguments.isNotEmpty() ||
-                        member.nameAsString !in SAME_VALUE_MEMBERS + "repairIngredient") fail()
+                    val chainedValid = member != null && member.scope.orElse(null) === call && (
+                        (member.arguments.isEmpty() && member.nameAsString in SAME_VALUE_MEMBERS + "repairIngredient" + "layers" + "defense") ||
+                        (member.arguments.size == 1 && member.nameAsString == "getDefense"))
+                    if (!chainedValid) {
+                        if (expectsArmorMaterial(call)) {
+                            bridgeUsed = true
+                            val receiver = call.scope.orElseThrow()
+                            add(unit) { call.replace(receiver) }
+                        } else {
+                            fail()
+                        }
+                    }
                 }
                 else -> fail()
             }
@@ -2256,16 +3620,112 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
         }
         val value = call.scope.orElse(null) as? MethodCallExpr
         val holderType = value?.scope?.orElse(null)?.let { runCatching { it.calculateResolvedType() }.getOrNull() }
-        if (value == null || value.nameAsString != "value" || value.arguments.isNotEmpty() || call.arguments.isNotEmpty() || holderType == null ||
-            !holderType.isReferenceType || holderType.asReferenceType().qualifiedName !in HOLDERS) fail()
-        when (call.nameAsString) {
-            in SAME_VALUE_MEMBERS -> Unit
-            "repairIngredient" -> {
-                val material = value.scope.get()
-                add(unit) { call.replace(MethodCallExpr(material, "repairIngredient")) }
+        val fromHolderValue = value != null && value.nameAsString == "value" && value.arguments.isEmpty() && holderType != null &&
+            holderType.isReferenceType && holderType.asReferenceType().qualifiedName in HOLDERS
+        if (fromHolderValue) {
+            val material = value!!.scope.get()
+            when {
+                call.arguments.isEmpty() && call.nameAsString in setOf("equipSound", "toughness", "knockbackResistance") -> {
+                    // Use LegacyArmorMaterial directly so foreign armour items resolve EQUIPPABLE / ATTRIBUTE_MODIFIERS without failing known().
+                    add(unit) { call.replace(MethodCallExpr(material, call.nameAsString)) }
+                }
+                call.arguments.isEmpty() && call.nameAsString in SAME_VALUE_MEMBERS -> Unit
+                call.arguments.isEmpty() && call.nameAsString in setOf("repairIngredient", "layers", "defense") -> {
+                    add(unit) { call.replace(MethodCallExpr(material, call.nameAsString)) }
+                }
+                call.arguments.size == 1 && call.nameAsString == "getDefense" -> {
+                    val arg = call.getArgument(0)
+                    add(unit) { call.replace(MethodCallExpr(material, "getDefense", com.github.javaparser.ast.NodeList(arg))) }
+                }
+                else -> fail()
             }
-            else -> fail()
+            return
         }
+        // Bare 1.21.1 ArmorMaterial receiver (rewritten to LegacyArmorMaterial): allow members implemented directly on LegacyArmorMaterial.
+        val directAllowed = (call.arguments.isEmpty() && call.nameAsString in SAME_VALUE_MEMBERS + "repairIngredient" + "layers" + "defense") ||
+            (call.arguments.size == 1 && call.nameAsString == "getDefense")
+        if (!directAllowed) fail()
+        bridgeUsed = true
+    }
+
+    /** True when [expression] flows directly into a position whose 1.21.1 type is `ArmorMaterial` (rewritten to `LegacyArmorMaterial`). */
+    private fun expectsArmorMaterial(expression: Expression): Boolean {
+        val parent = expression.parentNode.orElse(null) ?: return false
+        return when (parent) {
+            is ReturnStmt -> {
+                val enclosing = parent.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+                qualifiedOf(enclosing.type) == ARMOR_MATERIAL
+            }
+            is VariableDeclarator -> parent.initializer.orElse(null) === expression && qualifiedOf(parent.type) == ARMOR_MATERIAL
+            is AssignExpr -> parent.value === expression && runCatching { parent.target.calculateResolvedType().describe() }.getOrNull() == ARMOR_MATERIAL
+            is MethodCallExpr -> {
+                val idx = parent.arguments.indexOfFirst { it === expression }
+                if (idx < 0) return false
+                val direct = runCatching { parent.resolve().getParam(idx).type.describe() }.getOrNull()
+                if (direct == ARMOR_MATERIAL) return true
+                // Generic container calls such as `Map<ArmorMaterial, String>.put(k, v)` where `getParam(0)` may return type variable `K`.
+                val scopeType = parent.scope.orElse(null)?.let { runCatching { it.calculateResolvedType() }.getOrNull() }
+                if (scopeType != null && scopeType.isReferenceType) {
+                    val ref = scopeType.asReferenceType()
+                    val paramType = runCatching { parent.resolve().getParam(idx).type }.getOrNull()
+                    if (paramType != null && paramType.isTypeVariable) {
+                        val substituted = runCatching { ref.useThisTypeParametersOnTheGivenType(paramType) }.getOrNull()
+                        if (substituted != null && substituted.describe() == ARMOR_MATERIAL) return true
+                    }
+                    if (parent.nameAsString == "put" && idx == 0 && ref.typeParametersValues().firstOrNull()?.describe() == ARMOR_MATERIAL) {
+                        return true
+                    }
+                }
+                false
+            }
+            else -> false
+        }
+    }
+
+    private fun insideNonMixinAnnotation(node: Node): Boolean {
+        val ann = node.findAncestor(AnnotationExpr::class.java).orElse(null) ?: return false
+        return ann.nameAsString.substringAfterLast('.') != "Mixin"
+    }
+
+    private fun isTrimTextureMaterialLookup(lookup: MethodCallExpr): Boolean {
+        val trimCall = lookup.parentNode.orElse(null) as? MethodCallExpr ?: return false
+        if (trimCall.arguments.size != 1 || trimCall.getArgument(0) !== lookup ||
+            trimCall.nameAsString !in setOf("innerTexture", "outerTexture")) return false
+        val trimScope = trimCall.scope.orElse(null) ?: return false
+        val trimType = runCatching { trimScope.calculateResolvedType() }.getOrNull()
+        if (trimType == null || !trimType.isReferenceType || trimType.asReferenceType().qualifiedName != TRIM) return false
+        val arg1Type = runCatching { lookup.getArgument(1).calculateResolvedType().describe() }.getOrNull()
+        return arg1Type == ARMOR_MATERIAL
+    }
+
+    private fun trimOverrideArmorMaterials(unit: CompilationUnit, call: MethodCallExpr, scope: Expression) {
+        val parentCall = call.parentNode.orElse(null) as? MethodCallExpr
+        val lambdaKeyUnwraps = mutableListOf<MethodCallExpr>()
+        if (parentCall != null && parentCall.scope.orElse(null) === call && parentCall.nameAsString == "forEach" && parentCall.arguments.size == 1) {
+            val lambda = parentCall.getArgument(0) as? LambdaExpr
+            val keyParam = lambda?.parameters?.firstOrNull()?.nameAsString
+            if (lambda != null && keyParam != null) {
+                for (inner in lambda.body.findAll(MethodCallExpr::class.java)) {
+                    if (inner.nameAsString == "value" && inner.arguments.isEmpty() &&
+                        (inner.scope.orElse(null) as? NameExpr)?.nameAsString == keyParam &&
+                        expectsArmorMaterial(inner)) {
+                        replaced += inner
+                        lambdaKeyUnwraps += inner
+                    }
+                }
+            }
+        }
+        add(unit) {
+            for (unwrap in lambdaKeyUnwraps) {
+                unwrap.replace(unwrap.scope.orElseThrow())
+            }
+            call.replace(MethodCallExpr(
+                StaticJavaParser.parseExpression("$helperPackage.LegacyArmorMaterials"),
+                "overrideArmorMaterials",
+                com.github.javaparser.ast.NodeList(scope)
+            ))
+        }
+        notes += ReportNote("Armour platform changes", "${where(call)}: 1.21.1 TrimMaterial#overrideArmorMaterials() -> LegacyArmorMaterials.overrideArmorMaterials(trim)")
     }
 
     /**
@@ -2273,12 +3733,38 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
      * material asset)`: 1.21.1 chose the palette override by material, 26.1.2 by the material's equipment asset.
      */
     private fun trimTexture(unit: CompilationUnit, call: MethodCallExpr) {
-        val argument = runCatching { call.getArgument(0).calculateResolvedType() }.getOrNull()
+        val arg0 = call.getArgument(0)
+        val layer = if (call.nameAsString == "innerTexture") "HUMANOID_LEGGINGS" else "HUMANOID"
+        val lookupCall = arg0 as? MethodCallExpr
+        if (lookupCall != null && lookupCall.arguments.size == 2 &&
+            runCatching {
+                val f = (lookupCall.getArgument(0) as? FieldAccessExpr)?.resolve() ?: (lookupCall.getArgument(0) as? NameExpr)?.resolve()
+                f != null && f.isField && "${f.asField().declaringType().qualifiedName}.${f.name}" == "net.minecraft.core.registries.Registries.ARMOR_MATERIAL"
+            }.getOrDefault(false) &&
+            runCatching { lookupCall.getArgument(1).calculateResolvedType().describe() }.getOrNull() == ARMOR_MATERIAL) {
+            bridgeUsed = true
+            replaced += lookupCall.getArgument(0)
+            val bareMaterial = lookupCall.getArgument(1)
+            add(unit) {
+                call.setName("layerAssetId")
+                val nonNull = MethodCallExpr(
+                    StaticJavaParser.parseExpression("java.util.Objects"),
+                    "requireNonNull",
+                    com.github.javaparser.ast.NodeList(bareMaterial)
+                )
+                call.setArguments(com.github.javaparser.ast.NodeList(
+                    StaticJavaParser.parseExpression("net.minecraft.client.resources.model.EquipmentClientInfo.LayerType.$layer.trimAssetPrefix()"),
+                    MethodCallExpr(MethodCallExpr(nonNull, "value"), "assetId")))
+            }
+            notes += ReportNote("Armour platform changes", "${where(call)}: 1.21.1 ArmorTrim#${call.nameAsString}(lookup(Registries.ARMOR_MATERIAL, material)) -> " +
+                "layerAssetId(${layer.lowercase()} trim prefix, Objects.requireNonNull(material).value().assetId())")
+            return
+        }
+        val argument = runCatching { arg0.calculateResolvedType() }.getOrNull()
         require(argument != null && argument.isReferenceType && argument.asReferenceType().qualifiedName in HOLDERS &&
             argument.asReferenceType().typeParametersValues().firstOrNull()?.describe() == ARMOR_MATERIAL) {
             "1.21.1 ArmorTrim#${call.nameAsString} (${where(call)}: $call) takes no armour material holder"
         }
-        val layer = if (call.nameAsString == "innerTexture") "HUMANOID_LEGGINGS" else "HUMANOID"
         add(unit) {
             val material = call.getArgument(0)
             call.setName("layerAssetId")
@@ -2309,7 +3795,7 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
             val inject = method.getAnnotationByName("Inject").orElse(null) as? NormalAnnotationExpr ?: return "method ${method.nameAsString} is no @Inject handler"
             val pairs = inject.pairs.associate { it.nameAsString to it.value }
             val at = (pairs["at"] as? SingleMemberAnnotationExpr)?.memberValue as? StringLiteralExpr
-            if ((pairs["method"] as? StringLiteralExpr)?.asString() != "renderArmorPiece" || at?.asString() != "HEAD" ||
+            if ((pairs["method"] as? StringLiteralExpr)?.asString() !in setOf("renderArmorPiece", RENDER_ARMOR_PIECE_6ARG_1211) || at?.asString() != "HEAD" ||
                 !(pairs.keys - setOf("method", "at", "cancellable")).isEmpty() || method.annotations.size != 1) {
                 return "${method.nameAsString} is not @Inject(method = \"renderArmorPiece\", at = @At(\"HEAD\"))"
             }
@@ -2328,6 +3814,8 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
         wearerUsed = true
         add(unit) {
             for (method in handlers) {
+                val inject = method.getAnnotationByName("Inject").orElse(null) as? NormalAnnotationExpr
+                inject?.pairs?.firstOrNull { it.nameAsString == "method" }?.setValue(StringLiteralExpr("renderArmorPiece"))
                 val parameters = method.parameters
                 val entity = parameters[2].nameAsString
                 parameters[1].setType(StaticJavaParser.parseType("net.minecraft.client.renderer.SubmitNodeCollector"))
@@ -2347,6 +3835,134 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
         return null
     }
 
+    /**
+     * Retargets a `HumanoidArmorLayer` mixin whose only members are:
+     *  - `@Inject(method = "getArmorModelHook", at = @At("HEAD"), ...)` reading only its `ItemStack` parameter (no wearer/slot/model/cir), and/or
+     *  - `@ModifyExpressionValue(method = "renderGlint...", at = @At(value = "INVOKE", target = "...RenderType;armorEntityGlint()..."))`
+     *    (deduplicating identical `@Group` overloads),
+     * onto 26.1.2 `EquipmentLayerRenderer#renderLayers(...)` where `ItemStack` is passed at HEAD and `RenderTypes.armorEntityGlint()` is invoked.
+     */
+    private fun armourEquipmentLayerMixin(unit: CompilationUnit, type: TypeDeclaration<*>): String? {
+        if (type !is ClassOrInterfaceDeclaration || type.isInterface) return "not a class mixin"
+        val stackHooks = mutableListOf<Pair<MethodDeclaration, String>>()
+        val glintHooks = mutableListOf<Pair<MethodDeclaration, String?>>() // method -> optional @Group name
+        for (member in type.members) {
+            val method = member as? MethodDeclaration ?: return "member ${member.javaClass.simpleName}"
+            val inject = method.getAnnotationByName("Inject").orElse(null) as? NormalAnnotationExpr
+            val modify = method.getAnnotationByName("ModifyExpressionValue").orElse(null) as? NormalAnnotationExpr
+            when {
+                inject != null && modify == null -> {
+                    val pairs = inject.pairs.associate { it.nameAsString to it.value }
+                    val targetMethod = (pairs["method"] as? StringLiteralExpr)?.asString()?.substringBefore('(')
+                    val at = (pairs["at"] as? SingleMemberAnnotationExpr)?.memberValue as? StringLiteralExpr
+                    if (targetMethod != "getArmorModelHook" || at?.asString() != "HEAD" ||
+                        !(pairs.keys - setOf("method", "at", "remap")).isEmpty() || method.annotations.size != 1 ||
+                        method.isStatic || method.parameters.size != 5) {
+                        return "${method.nameAsString} is not @Inject(method = \"getArmorModelHook\", at = @At(\"HEAD\"))"
+                    }
+                    if (qualifiedOf(method.parameters[1].type) != "net.minecraft.world.item.ItemStack" ||
+                        qualifiedOf(method.parameters[2].type) != SLOT ||
+                        qualifiedOf(method.parameters[4].type) != "org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable") {
+                        return "${method.nameAsString} does not take (entity, ItemStack, EquipmentSlot, model, CallbackInfoReturnable)"
+                    }
+                    val body = method.body.orElse(null) ?: return "${method.nameAsString} has no body"
+                    val names = method.parameters.map { it.nameAsString }
+                    val read = body.findAll(NameExpr::class.java).map { it.nameAsString }.toSet()
+                    if (names[0] in read || names[2] in read || names[3] in read || names[4] in read) {
+                        return "${method.nameAsString} reads entity, slot, model, or CallbackInfoReturnable"
+                    }
+                    if (body.findAll(AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString in names }) {
+                        return "${method.nameAsString} reassigns a parameter"
+                    }
+                    stackHooks += method to names[1]
+                }
+                modify != null && inject == null -> {
+                    val allowedAnns = method.annotations.all { it.nameAsString in setOf("ModifyExpressionValue", "Group") }
+                    if (!allowedAnns || method.isStatic || method.parameters.size != 1) {
+                        return "${method.nameAsString} is not a 1-arg @ModifyExpressionValue"
+                    }
+                    val pairs = modify.pairs.associate { it.nameAsString to it.value }
+                    val targetMethod = (pairs["method"] as? StringLiteralExpr)?.asString()?.substringBefore('(')
+                    val at = pairs["at"] as? NormalAnnotationExpr
+                    val atPairs = at?.pairs?.associate { it.nameAsString to (it.value as? StringLiteralExpr)?.asString() }
+                    if (targetMethod != "renderGlint" || atPairs != mapOf("value" to "INVOKE", "target" to ARMOR_GLINT_1211) ||
+                        !(pairs.keys - setOf("method", "at", "remap")).isEmpty()) {
+                        return "${method.nameAsString} is not @ModifyExpressionValue(method = \"renderGlint\", at = @At(INVOKE armorEntityGlint))"
+                    }
+                    if (qualifiedOf(method.type) != "net.minecraft.client.renderer.RenderType" ||
+                        qualifiedOf(method.parameters[0].type) != "net.minecraft.client.renderer.RenderType") {
+                        return "${method.nameAsString} does not map RenderType -> RenderType"
+                    }
+                    val groupAnn = method.getAnnotationByName("Group").orElse(null) as? NormalAnnotationExpr
+                    val groupName = groupAnn?.pairs?.firstOrNull { it.nameAsString == "name" }?.value?.let { (it as? StringLiteralExpr)?.asString() }
+                    glintHooks += method to groupName
+                }
+                else -> return "member ${method.nameAsString} is neither getArmorModelHook @Inject nor renderGlint @ModifyExpressionValue"
+            }
+        }
+        if (stackHooks.isEmpty() && glintHooks.isEmpty()) return "no supported handler"
+        // Deduplicate @Group variants with identical bodies.
+        val keptGlint = mutableListOf<MethodDeclaration>()
+        val removedGlint = mutableListOf<MethodDeclaration>()
+        val byGroup = linkedMapOf<String, MutableList<MethodDeclaration>>()
+        for ((m, group) in glintHooks) {
+            if (group == null) keptGlint += m else byGroup.getOrPut(group) { mutableListOf() } += m
+        }
+        for ((group, list) in byGroup) {
+            val bodies = list.map { m ->
+                val body = m.body.orElseThrow().toString()
+                body.replace(Regex("\\b${Regex.escape(m.parameters[0].nameAsString)}\\b"), "P0").replace(Regex("\\s+"), "")
+            }.distinct()
+            if (bodies.size != 1) return "@Group($group) renderGlint variants have distinct bodies"
+            keptGlint += list.first()
+            removedGlint += list.drop(1)
+        }
+        // Claim the type parameters and HumanoidArmorLayer/HumanoidModel nodes so Neo2612EntityRendering does not alter them.
+        layeredClaims += type
+        val mixinAnn = type.getAnnotationByName("Mixin").orElseThrow()
+        add(unit) {
+            for (ce in mixinAnn.findAll(ClassExpr::class.java)) {
+                ce.setType(StaticJavaParser.parseClassOrInterfaceType("net.minecraft.client.renderer.entity.layers.EquipmentLayerRenderer"))
+            }
+            type.typeParameters.clear()
+            for ((method, stackName) in stackHooks) {
+                val inject = method.getAnnotationByName("Inject").orElseThrow()
+                inject.replace(StaticJavaParser.parseAnnotation("@org.spongepowered.asm.mixin.injection.Inject(method = \"$RENDER_LAYERS_2612\", at = @org.spongepowered.asm.mixin.injection.At(\"HEAD\"))"))
+                method.parameters.clear()
+                method.addParameter(StaticJavaParser.parseType("net.minecraft.client.resources.model.EquipmentClientInfo.LayerType"), "modporterLayerType")
+                method.addParameter(StaticJavaParser.parseType("net.minecraft.resources.ResourceKey<net.minecraft.world.item.equipment.EquipmentAsset>"), "modporterAsset")
+                method.addParameter(StaticJavaParser.parseType("net.minecraft.client.model.Model<?>"), "modporterModel")
+                method.addParameter(StaticJavaParser.parseType("Object"), "modporterState")
+                method.addParameter(StaticJavaParser.parseType("net.minecraft.world.item.ItemStack"), stackName)
+                method.addParameter(StaticJavaParser.parseType("com.mojang.blaze3d.vertex.PoseStack"), "modporterPoseStack")
+                method.addParameter(StaticJavaParser.parseType("net.minecraft.client.renderer.SubmitNodeCollector"), "modporterCollector")
+                method.addParameter(StaticJavaParser.parseType("int"), "modporterPackedLight")
+                method.addParameter(StaticJavaParser.parseType("net.minecraft.resources.Identifier"), "modporterPlayerTexture")
+                method.addParameter(StaticJavaParser.parseType("int"), "modporterOutlineColor")
+                method.addParameter(StaticJavaParser.parseType("int"), "modporterOrder")
+                method.addParameter(StaticJavaParser.parseType("org.spongepowered.asm.mixin.injection.callback.CallbackInfo"), "modporterCi")
+            }
+            for (dup in removedGlint) dup.remove()
+            for (method in keptGlint) {
+                method.getAnnotationByName("Group").ifPresent { it.remove() }
+                val mod = method.getAnnotationByName("ModifyExpressionValue").orElseThrow()
+                mod.replace(StaticJavaParser.parseAnnotation(
+                    "@com.llamalad7.mixinextras.injector.ModifyExpressionValue(method = \"$RENDER_LAYERS_2612\", at = @org.spongepowered.asm.mixin.injection.At(value = \"INVOKE\", target = \"$ARMOR_GLINT_2612\"))"))
+                method.setType(StaticJavaParser.parseType("net.minecraft.client.renderer.rendertype.RenderType"))
+                method.getParameter(0).setType(StaticJavaParser.parseType("net.minecraft.client.renderer.rendertype.RenderType"))
+            }
+            val dropImports = setOf(
+                HUMANOID_ARMOR_LAYER, "net.minecraft.client.model.HumanoidModel", "net.minecraft.world.entity.LivingEntity",
+                SLOT, "org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable",
+                "org.spongepowered.asm.mixin.injection.Group", "net.minecraft.client.renderer.RenderType"
+            )
+            unit.imports.filter { !it.isAsterisk && !it.isStatic && it.nameAsString in dropImports }.forEach { it.remove() }
+        }
+        notes += ReportNote("Armour client hooks", "${type.fullyQualifiedName.orElse(type.nameAsString)}: retargeted 1.21.1 HumanoidArmorLayer " +
+            "getArmorModelHook/renderGlint mixin to 26.1.2 EquipmentLayerRenderer#renderLayers (HEAD ItemStack capture + RenderTypes.armorEntityGlint() modifier)")
+        return null
+    }
+
     // ---------------------------------------------------------------------------------------------------------------
     // Project mixins into the 1.21.1 ArmorTrim texture lookups.
 
@@ -2360,6 +3976,8 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
      * own asset, `<material id>`); its palette lookup `getColorPaletteSuffix(trimMaterial, material)` becomes the 26.1.2
      * `trimMaterial.value().assets().assetId(asset).suffix()` (overrides keyed by the asset named like the material).
      */
+    private var trimTextureMixinsRewritten = false
+
     private fun trimMixins(analyse: Boolean) {
         for (unit in units) {
             if (!Neo2612EntityRendering.isMixinUnit(unit)) continue
@@ -2374,10 +3992,103 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
                 }
             }
         }
-        if (analyse && trimMixinUnits.isNotEmpty()) attempt { trimAtlases() }
+        if (analyse && trimTextureMixinsRewritten) attempt { trimAtlases() }
+    }
+
+    private fun accessorFieldTarget(method: MethodDeclaration): String {
+        val ann = method.getAnnotationByName("Accessor").orElseThrow()
+        val explicit = when (ann) {
+            is SingleMemberAnnotationExpr -> (ann.memberValue as? StringLiteralExpr)?.asString()
+            is NormalAnnotationExpr -> ann.pairs.firstOrNull { it.nameAsString == "value" }?.value?.let { (it as? StringLiteralExpr)?.asString() }
+            else -> null
+        }
+        if (!explicit.isNullOrEmpty()) return explicit
+        val name = method.nameAsString
+        val stripped = when {
+            name.startsWith("get") && name.length > 3 -> name.removePrefix("get")
+            name.startsWith("is") && name.length > 2 -> name.removePrefix("is")
+            name.startsWith("set") && name.length > 3 -> name.removePrefix("set")
+            else -> name
+        }
+        return if (stripped.all { it.isUpperCase() || it == '_' || it.isDigit() }) stripped
+        else stripped.replaceFirstChar { it.lowercaseChar() }
+    }
+
+    /**
+     * Transports an `@Mixin(ArmorTrim.class)` `@Accessor` interface:
+     *  - Keeps accessors to fields that still exist on 26.1.2 `ArmorTrim` (`UPGRADE_TITLE`, `material`, `pattern`, `CODEC`, `STREAM_CODEC`).
+     *  - Drops `@Accessor("showInTooltip")` (removed from `ArmorTrim` in 26.1.2) and rewrites its call sites to
+     *    `stack.getOrDefault(DataComponents.TOOLTIP_DISPLAY, TooltipDisplay.DEFAULT).shows(DataComponents.TRIM)` when the
+     *    receiver comes from an effectively-final local initialized by `stack.get(DataComponents.TRIM)` (or `true` otherwise).
+     */
+    private fun trimAccessorMixin(unit: CompilationUnit, type: ClassOrInterfaceDeclaration) {
+        val fqn = type.fullyQualifiedName.orElseThrow()
+        val kept = mutableListOf<MethodDeclaration>()
+        val removedShowInTooltip = mutableListOf<MethodDeclaration>()
+        for (member in type.members) {
+            val method = member as MethodDeclaration
+            val target = accessorFieldTarget(method)
+            when {
+                target in KEPT_TRIM_ACCESSOR_FIELDS -> kept += method
+                target == "showInTooltip" && !method.isStatic && method.parameters.isEmpty() && method.type.asString() == "boolean" ->
+                    removedShowInTooltip += method
+                else -> throw IllegalArgumentException("ArmorTrim accessor ${type.nameAsString}#${method.nameAsString} targets field `$target`, which has no 26.1.2 ArmorTrim counterpart")
+            }
+        }
+        require(kept.isNotEmpty()) { "ArmorTrim accessor ${type.nameAsString} has no 26.1.2 ArmorTrim fields left to access" }
+        val trimImport = unit.imports.filter { !it.isAsterisk && !it.isStatic && it.nameAsString == TRIM }
+        add(unit) {
+            removedShowInTooltip.forEach { it.remove() }
+            trimImport.forEach { it.setName(TARGET_TRIM) }
+        }
+        if (removedShowInTooltip.isNotEmpty()) {
+            val removedNames = removedShowInTooltip.map { it.nameAsString }.toSet()
+            for (other in units) {
+                if (other === unit) continue
+                for (call in other.findAll(MethodCallExpr::class.java)) {
+                    if (call.nameAsString !in removedNames || call.arguments.isNotEmpty()) continue
+                    val resolvedOwner = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull()
+                    if (resolvedOwner != fqn) continue
+                    val scope = call.scope.orElse(null)?.let(::unwrap)
+                    val inner = (scope as? CastExpr)?.expression?.let(::unwrap) ?: scope
+                    val stackExpr = findTrimStackFromLocal(inner)
+                    val replacement = if (stackExpr != null) {
+                        "($stackExpr.getOrDefault(net.minecraft.core.component.DataComponents.TOOLTIP_DISPLAY, net.minecraft.world.item.component.TooltipDisplay.DEFAULT).shows(net.minecraft.core.component.DataComponents.TRIM))"
+                    } else "true"
+                    add(other) { call.replace(StaticJavaParser.parseExpression(replacement)) }
+                    notes += ReportNote("Armour trims", "${where(call)}: 1.21.1 ArmorTrim showInTooltip accessor -> ${if (stackExpr != null) "TooltipDisplay#shows(DataComponents.TRIM) on $stackExpr" else "true (no ItemStack in scope)"}")
+                }
+            }
+        }
+        notes += ReportNote("Armour trims", "$fqn: 1.21.1 @Mixin(ArmorTrim.class) accessor interface kept ${kept.map { it.nameAsString }} on 26.1.2 ArmorTrim")
+    }
+
+    /** If [expr] is an effectively-final local initialized from `<stack>.get(DataComponents.TRIM)`, returns `<stack>`. */
+    private fun findTrimStackFromLocal(expr: Expression?): String? {
+        val name = expr as? NameExpr ?: return null
+        val enclosing = name.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return null
+        if (enclosing.findAll(AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == name.nameAsString }) return null
+        val decl = enclosing.findAll(VariableDeclarator::class.java).singleOrNull { it.nameAsString == name.nameAsString } ?: return null
+        val init = decl.initializer.orElse(null)?.let(::unwrap) as? MethodCallExpr ?: return null
+        if (init.nameAsString != "get" || init.arguments.size != 1) return null
+        val arg = init.getArgument(0) as? FieldAccessExpr ?: return null
+        if (arg.nameAsString != "TRIM") return null
+        val argField = runCatching { arg.resolve() }.getOrNull()?.takeIf { it.isField }?.asField() ?: return null
+        if (argField.declaringType().qualifiedName != "net.minecraft.core.component.DataComponents") return null
+        val stackScope = init.scope.orElse(null) ?: return null
+        val stackType = runCatching { stackScope.calculateResolvedType().describe() }.getOrNull() ?: return null
+        if (stackType != "net.minecraft.world.item.ItemStack") return null
+        val stackName = (stackScope as? NameExpr)?.nameAsString
+        if (stackName != null && enclosing.findAll(AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == stackName }) return null
+        return stackScope.toString()
     }
 
     private fun trimMixin(unit: CompilationUnit, type: ClassOrInterfaceDeclaration) {
+        if (type.isInterface && type.members.isNotEmpty() && type.members.all { it is MethodDeclaration && it.isAnnotationPresent("Accessor") }) {
+            trimAccessorMixin(unit, type)
+            return
+        }
+        trimTextureMixinsRewritten = true
         val name = "ArmorTrim mixin ${type.nameAsString}"
         fun fail(why: String): Nothing = throw IllegalArgumentException("$name has no exact 26.1.2 transport (1.21.1 ArmorTrim#innerTexture/outerTexture" +
             "(Holder<ArmorMaterial>) are gone; 26.1.2 draws ArmorTrim#layerAssetId(String, ResourceKey<EquipmentAsset>)): $why")
@@ -2619,15 +4330,21 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
             val name = qualified(type)
             val arguments = type.typeArguments.orElse(null)
             when {
-                name == ARMOR_ITEM -> item
+                name == ARMOR_ITEM -> { bridgeUsed = true; item }
                 name == ARMOR_TYPE -> TARGET_TYPE
                 // The 1.21.1 record (asset name, suffix, dyeable) with its texture(boolean), kept for getArmorTexture overrides.
                 name == LAYER -> "$material.Layer"
+                name == ARMOR_MATERIAL && !(owner is ObjectCreationExpr && owner.type === type) -> { bridgeUsed = true; material }
+                name == ARMOR_MATERIALS && owner is ClassExpr && insideNonMixinAnnotation(owner) -> {
+                    vanillaUsed = true
+                    "$helperPackage.LegacyArmorMaterials"
+                }
                 name in HOLDERS && arguments != null && arguments.isNotEmpty() && arguments.all { qualifiedOf(it) == ARMOR_MATERIAL } -> {
                     require(depth == 0) {
                         "Holder<ArmorMaterial> inside $owner (${where(owner)}) has no exact 26.1.2 transport: 26.1.2 keys trims, equipment and materials " +
                             "by equipment asset or plain record, not by armor_material registry holders"
                     }
+                    bridgeUsed = true
                     material
                 }
                 name in API -> throw IllegalArgumentException("1.21.1 $name in `$owner` (${where(owner)}) has no exact 26.1.2 transport")

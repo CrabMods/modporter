@@ -365,4 +365,89 @@ class Neo2612SpecialRecipeContractsTest {
             assertEquals(before, snapshot(root))
         }
     }
+
+    @Test fun `special recipe with non-null wildcard getSerializer return adds unchecked cast and SuppressWarnings`() {
+        val special = """
+            package example;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.crafting.Recipe;
+            import net.minecraft.world.item.crafting.RecipeSerializer;
+            import net.minecraft.world.item.crafting.RecipeType;
+            class WildcardSpecialRecipe implements Recipe<Input> {
+                static final RecipeSerializer<?> SERIALIZER = null;
+                static final RecipeType<?> TYPE = null;
+                @Override public boolean isSpecial() { return true; }
+                @Override public boolean matches(Input input, net.minecraft.world.level.Level level) { return false; }
+                @Override public ItemStack assemble(Input input, HolderLookup.Provider registries) { return ItemStack.EMPTY; }
+                @Override public ItemStack getResultItem(HolderLookup.Provider registries) { return ItemStack.EMPTY; }
+                @Override public boolean canCraftInDimensions(int width, int height) { return true; }
+                @Override public RecipeSerializer<?> getSerializer() { return SERIALIZER; }
+                @Override public RecipeType<?> getType() { return TYPE; }
+            }
+        """.trimIndent()
+        val (root, api) = fixture("wildcard-special", recipeText = special)
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = root.resolve("src/main/java/example/SampleRecipe.java").readText()
+        assertTrue(output.contains("@SuppressWarnings(\"unchecked\")"), output)
+        assertTrue(output.contains("(net.minecraft.world.item.crafting.RecipeSerializer<? extends"), output)
+        assertTrue(output.contains("(SERIALIZER)"), output)
+        assertTrue(output.contains("(net.minecraft.world.item.crafting.RecipeType<? extends"), output)
+        assertTrue(output.contains("(TYPE)"), output)
+    }
+
+    @Test fun `special recipe getSerializer widens RecipeSerializer of Recipe wildcard before narrowing`() {
+        val special = """
+            package example;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.crafting.Recipe;
+            import net.minecraft.world.item.crafting.RecipeSerializer;
+            import net.minecraft.world.item.crafting.RecipeType;
+            class InvariantSerializerRecipe implements Recipe<Input> {
+                static RecipeSerializer<Recipe<?>> registered(Object s) { return null; }
+                static final Object SERIALIZER = new Object();
+                static final RecipeType<?> TYPE = null;
+                @Override public boolean isSpecial() { return true; }
+                @Override public boolean matches(Input input, net.minecraft.world.level.Level level) { return false; }
+                @Override public ItemStack assemble(Input input, HolderLookup.Provider registries) { return ItemStack.EMPTY; }
+                @Override public ItemStack getResultItem(HolderLookup.Provider registries) { return ItemStack.EMPTY; }
+                @Override public boolean canCraftInDimensions(int width, int height) { return true; }
+                @Override public RecipeSerializer<?> getSerializer() { return registered(SERIALIZER); }
+                @Override public RecipeType<?> getType() { return TYPE; }
+            }
+        """.trimIndent()
+        val (root, api) = fixture("invariant-serializer-special", recipeText = special)
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = root.resolve("src/main/java/example/SampleRecipe.java").readText()
+        assertTrue(output.contains("(net.minecraft.world.item.crafting.RecipeSerializer<?>) (registered(SERIALIZER))"), output)
+
+        // Verify the rewritten cast compiles cleanly with real javac against invariant RecipeSerializer<T>.
+        val javac = assertNotNull(javax.tools.ToolProvider.getSystemJavaCompiler())
+        val classes = temp.resolve("invariant-serializer-classes").createDirectories()
+        val targetApi = temp.resolve("invariant-serializer-target-api").createDirectories()
+        put(targetApi, "net/minecraft/world/item/crafting/RecipeInput.java", "package net.minecraft.world.item.crafting; public interface RecipeInput {}")
+        put(targetApi, "net/minecraft/world/item/crafting/Recipe.java", "package net.minecraft.world.item.crafting; public interface Recipe<I extends RecipeInput> { RecipeSerializer<? extends Recipe<I>> getSerializer(); }")
+        put(targetApi, "net/minecraft/world/item/crafting/RecipeSerializer.java", "package net.minecraft.world.item.crafting; public interface RecipeSerializer<T extends Recipe<?>> {}")
+        val checkFile = put(targetApi, "example/CastCheck.java", """
+            package example;
+            import net.minecraft.world.item.crafting.Recipe;
+            import net.minecraft.world.item.crafting.RecipeInput;
+            import net.minecraft.world.item.crafting.RecipeSerializer;
+            public class CastCheck implements Recipe<RecipeInput> {
+                static RecipeSerializer<Recipe<?>> registered(Object s) { return null; }
+                @Override @SuppressWarnings("unchecked")
+                public RecipeSerializer<? extends Recipe<RecipeInput>> getSerializer() {
+                    return (RecipeSerializer<? extends Recipe<RecipeInput>>) (RecipeSerializer<?>) (registered(this));
+                }
+            }
+        """.trimIndent())
+        val diag = java.io.ByteArrayOutputStream()
+        val allFiles = java.nio.file.Files.walk(targetApi).use { s -> s.filter { it.extension == "java" }.map { it.toString() }.toList() }
+        assertTrue(checkFile.exists())
+        assertEquals(0, javac.run(null, diag, diag, *(listOf("-encoding", "UTF-8", "-d", classes.toString()) + allFiles).toTypedArray()),
+            diag.toString("UTF-8"))
+    }
 }

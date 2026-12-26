@@ -15,7 +15,9 @@ import com.github.javaparser.ast.type.ClassOrInterfaceType
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
+import java.util.Collections
 import java.util.HexFormat
+import java.util.IdentityHashMap
 
 /** Keep map picking traversal while submitting map sprites and FTB Chunks screen overlays in visual order. */
 internal class Neo2612FtbMapOverlay(
@@ -33,6 +35,9 @@ internal class Neo2612FtbMapOverlay(
     private var spriteImport = ""
     private var spriteType = ""
     private var signalSprite = ""
+    private val claimedBufferSources = Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
+
+    fun ownsBufferSource(call: MethodCallExpr): Boolean = call in claimedBufferSources
 
     fun plan(unit: CompilationUnit): List<() -> Unit>? {
         val primary = unit.primaryType.orElse(null)
@@ -48,7 +53,7 @@ internal class Neo2612FtbMapOverlay(
             spriteImport = "import $resolvedImport;"
             spriteType = spriteSimple
             signalSprite = renderScope
-            val action = manager(unit, primary, "$pkg.LegacyMapOverlayLayers")
+            val action = manager(unit, primary, "$pkg.LegacyMapOverlayLayers", claimedBufferSources)
             used = true
             return listOf(action)
         }
@@ -116,13 +121,15 @@ internal class Neo2612FtbMapOverlay(
             for ((offset, line) in lines.withIndex()) body.addStatement(start + offset, StaticJavaParser.parseStatement(line))
         }
 
-        private fun manager(unit: CompilationUnit, owner: ClassOrInterfaceDeclaration, helper: String): () -> Unit {
+        private fun manager(unit: CompilationUnit, owner: ClassOrInterfaceDeclaration, helper: String,
+                            claimedBufferSources: MutableSet<MethodCallExpr>): () -> Unit {
             val render = owner.getMethodsByName("renderAndPick").single()
             val points = owner.getMethodsByName("drawPoints").single()
             val trains = owner.getMethodsByName("drawTrains").single()
             val enqueue = render.findAll(MethodCallExpr::class.java).filter { it.nameAsString in setOf("drawTrains", "drawPoints") }
             require(enqueue.size == 2 && enqueue.all { it.arguments.size == 6 })
             val drain = uniqueStatement(render, "graphics.bufferSource().endBatch();")
+            claimedBufferSources.addAll(drain.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "bufferSource" && it.arguments.isEmpty() })
             val firstPick = enqueue.first().findAncestor(ExpressionStmt::class.java).orElseThrow()
             val stationDepth = uniqueStatement(points, "pose.translate(x - 2, y - 2, 5);")
             val stationBlock = parentBlock(stationDepth)

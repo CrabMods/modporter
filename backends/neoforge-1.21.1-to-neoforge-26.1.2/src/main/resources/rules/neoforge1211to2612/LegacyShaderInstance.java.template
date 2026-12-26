@@ -7,27 +7,71 @@ import com.mojang.blaze3d.vertex.VertexFormat;
 import java.io.IOException;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.packs.resources.ResourceProvider;
 import org.jspecify.annotations.Nullable;
 
 /** 1.21.1 {@code ShaderInstance} facade backed by 26.1.2 immediate render pipelines. */
-public class LegacyShaderInstance {
+public class LegacyShaderInstance implements AutoCloseable {
+    private static final AtomicInteger NEXT_ID = new AtomicInteger(1);
     private static volatile @Nullable LegacyShaderInstance currentShader;
+    private final String name;
+    private final int id;
     private final Map<String, LegacyUniform> uniforms = new ConcurrentHashMap<>();
 
     public LegacyShaderInstance(ResourceProvider provider, Identifier shaderLocation, VertexFormat vertexFormat) throws IOException {
+        this.name = shaderLocation == null ? "unnamed" : shaderLocation.toString();
+        this.id = NEXT_ID.getAndIncrement();
+    }
+
+    public LegacyShaderInstance(String name) {
+        this.name = name == null ? "unnamed" : name;
+        this.id = NEXT_ID.getAndIncrement();
+    }
+
+    public String getName() {
+        return name;
+    }
+
+    public int getId() {
+        return id;
     }
 
     public @Nullable LegacyUniform getUniform(String name) {
         return uniforms.computeIfAbsent(name, LegacyUniform::new);
     }
 
+    public LegacyUniform safeGetUniform(String name) {
+        return uniforms.computeIfAbsent(name, LegacyUniform::new);
+    }
+
     public void apply() {
     }
 
+    public void setDefaultUniforms(
+        VertexFormat.Mode mode,
+        org.joml.Matrix4fc modelViewMatrix,
+        org.joml.Matrix4fc projectionMatrix,
+        com.mojang.blaze3d.platform.Window window
+    ) {
+        if (modelViewMatrix != null) {
+            modelViewMatrix.get(0, safeGetUniform("ModelViewMat").getFloatBuffer());
+        }
+        if (projectionMatrix != null) {
+            projectionMatrix.get(0, safeGetUniform("ProjMat").getFloatBuffer());
+        }
+        if (window != null) {
+            safeGetUniform("ScreenSize").set((float) window.getWidth(), (float) window.getHeight());
+        }
+    }
+
     public void clear() {
+    }
+
+    @Override
+    public void close() {
     }
 
     public static @Nullable LegacyShaderInstance current() {

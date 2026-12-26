@@ -77,7 +77,7 @@ private data class PlainParticleBlend(val source: String, val dest: String) : Pa
  * test: a null [depthTest] is the state 1.21.1 ParticleEngine#render established, which [Neo2612ParticleContracts] proves.
  */
 private data class CustomParticleLayer(val translucent: Boolean, val texture: ParticleTexture, val depthTest: Boolean?, val depthWrite: Boolean,
-    val blend: Boolean, val function: ParticleBlend?)
+    val blend: Boolean, val function: ParticleBlend?, val noAlphaCutoff: Boolean = false)
 
 /** A project render type served by a generated 26.1.2 particle group, for project Particle subclasses with their own geometry. */
 private data class ParticleGroupSpec(val field: String, val source: String, val location: String, val layer: CustomParticleLayer, val inheritedDepthTest: Boolean)
@@ -95,19 +95,42 @@ class Neo2612ParticleContracts(private val project: Path, units: List<Compilatio
     private var providers = false
     private val spriteLayers = linkedSetOf<String>()
     private val groups = mutableListOf<ParticleGroupSpec>()
+    private var usesCustomGroup = false
     /**
      * Generated mixins of library scene renderers ([SceneRenderer]): a library on the project's resolved 1.21.1 classpath whose
      * 1.21.1 scenes drew the particles of every render type, so the generated groups drew there too.
      */
     val sceneMixins = mutableListOf<Neo2612GeneratedMixins.Mixin>()
     private val sceneNotes = mutableListOf<ReportNote>()
+    private var emitsNoAlphaCutoffShader = false
+    private val projectUnits = units
     private var classpathRenderTypesCache: List<String>? = null
-    private companion object {
-        const val PARTICLE = "net.minecraft.client.particle.Particle"
-        const val SIMPLE_ANIMATED = "net.minecraft.client.particle.SimpleAnimatedParticle"
+    internal companion object {
+        private const val PARTICLE = "net.minecraft.client.particle.Particle"
+        private const val SIMPLE_ANIMATED = "net.minecraft.client.particle.SimpleAnimatedParticle"
         /** The 26.1.2 particle group key, a record of the same name as the 1.21.1 render type interface. */
-        const val GROUP_TYPE = "net.minecraft.client.particle.ParticleRenderType"
-        fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        private const val GROUP_TYPE = "net.minecraft.client.particle.ParticleRenderType"
+        private val NO_ALPHA_CUTOFF_PARTICLE_FSH = """
+            #version 330
+
+            #moj_import <minecraft:fog.glsl>
+            #moj_import <minecraft:dynamictransforms.glsl>
+
+            uniform sampler2D Sampler0;
+
+            in float sphericalVertexDistance;
+            in float cylindricalVertexDistance;
+            in vec2 texCoord0;
+            in vec4 vertexColor;
+
+            out vec4 fragColor;
+
+            void main() {
+                vec4 color = texture(Sampler0, texCoord0) * vertexColor * ColorModulator;
+                fragColor = apply_fog(color, sphericalVertexDistance, cylindricalVertexDistance, FogEnvironmentalStart, FogEnvironmentalEnd, FogRenderDistanceStart, FogRenderDistanceEnd, FogColor);
+            }
+        """.trimIndent() + "\n"
+        private fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
         /**
          * 1.21.1 vanilla TextureSheetParticle subclasses whose 26.1.2 class (a SingleQuadParticle) takes the sprite as a last
          * constructor argument, with the arity of the 1.21.1 constructor: 1.21.1 DripParticle(ClientLevel, double, double,
@@ -222,11 +245,12 @@ class Neo2612ParticleContracts(private val project: Path, units: List<Compilatio
             val creation = variable.initializer.orElse(null) as? ObjectCreationExpr ?: continue
             if (creation.type.nameAsString != data.renderOwner.substringAfterLast('.') ||
                 creation.type.resolve().asReferenceType().qualifiedName != data.renderOwner) continue
-            require(field.isStatic && field.isFinal && field.variables.size == 1 && creation.anonymousClassBody.isPresent && creation.arguments.isEmpty()) {
+            val key = type.resolve().qualifiedName + "#" + variable.nameAsString
+            val effectivelyConstant = field.isFinal || isUnreassignedStaticField(units, key, variable.nameAsString)
+            require(field.isStatic && effectivelyConstant && field.variables.size == 1 && creation.anonymousClassBody.isPresent && creation.arguments.isEmpty()) {
                 "Particle render type needs one static final source constant with a bound state body: $field"
             }
             val layer = customLayer(creation)
-            val key = type.resolve().qualifiedName + "#" + variable.nameAsString
             customLayers[key] = variable to layer
             require(!JavaParserFactory.getContext(creation, types).solveSymbol("net").isSolved && !JavaParserFactory.getContext(creation, types).solveSymbol("com").isSolved) {
                 "Particle layer target package is shadowed by a source value: $field"
@@ -329,7 +353,9 @@ class Neo2612ParticleContracts(private val project: Path, units: List<Compilatio
             val getter = type.getMethodsByName("getRenderType").singleOrNull { it.parameters.isEmpty() } ?: continue
             val returned = (getter.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt)?.expression?.orElse(null)
             val declaration = when (returned) { is NameExpr -> runCatching { returned.resolve() }.getOrNull(); is FieldAccessExpr -> runCatching { returned.resolve() }.getOrNull(); else -> null }
-            if (customKey(declaration) == null) continue
+            val isVanillaCustom = declaration != null && declaration.isField &&
+                declaration.asField().declaringType().qualifiedName == data.renderOwner && declaration.name == "CUSTOM"
+            if (customKey(declaration) == null && !isVanillaCustom) continue
             val name = type.resolve().qualifiedName
             geometry[name] = unit to type; geometryRoots += name
         }
@@ -355,12 +381,24 @@ class Neo2612ParticleContracts(private val project: Path, units: List<Compilatio
                 }
                 val value = (method.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt)?.expression?.orElse(null)
                     ?: throw IllegalArgumentException("Particle layer getter must return a source constant without effects: $method")
-                val key = customKey(when (value) { is NameExpr -> value.resolve(); is FieldAccessExpr -> value.resolve(); else -> null })
-                    ?: throw IllegalArgumentException("Particle with its own geometry needs a project render type constant for its 26.1.2 group: $method")
+                val decl = when (value) { is NameExpr -> value.resolve(); is FieldAccessExpr -> value.resolve(); else -> null }
+                val isVanillaCustom = decl != null && decl.isField &&
+                    decl.asField().declaringType().qualifiedName == data.renderOwner && decl.name == "CUSTOM"
                 require(!JavaParserFactory.getContext(method, types).solveSymbol("net").isSolved) { "Particle layer target package is shadowed by a source value: $method" }
-                groupKeys += key
-                allowedTypes += method.type.asClassOrInterfaceType(); allowedValues += value
-                actions.getOrPut(unit) { mutableListOf() } += { method.setName("getGroup").setType(GROUP_TYPE) }
+                if (isVanillaCustom) {
+                    usesCustomGroup = true
+                    allowedTypes += method.type.asClassOrInterfaceType(); allowedValues += value
+                    actions.getOrPut(unit) { mutableListOf() } += {
+                        method.setName("getGroup").setType(GROUP_TYPE)
+                        value.replace(StaticJavaParser.parseExpression("$pkg.LegacyParticleGroups.CUSTOM"))
+                    }
+                } else {
+                    val key = customKey(decl)
+                        ?: throw IllegalArgumentException("Particle with its own geometry needs a project render type constant for its 26.1.2 group: $method")
+                    groupKeys += key
+                    allowedTypes += method.type.asClassOrInterfaceType(); allowedValues += value
+                    actions.getOrPut(unit) { mutableListOf() } += { method.setName("getGroup").setType(GROUP_TYPE) }
+                }
             }
             if (name in geometryRoots) {
                 val index = type.extendedTypes.indexOfFirst { it.nameAsString == "Particle" }
@@ -370,12 +408,16 @@ class Neo2612ParticleContracts(private val project: Path, units: List<Compilatio
         quadKeys.intersect(groupKeys).firstOrNull()?.let { key ->
             throw IllegalArgumentException("Particle render type serves both sprite quads and particles with their own geometry: $key")
         }
-        provenInheritedState(customLayers.mapValues { it.value.second })
+        val provenDefaultBlends = provenInheritedState(customLayers.mapValues { it.value.second }, quadKeys)
         val groupNames = mutableSetOf<String>()
         for ((key, site) in layerSites) {
             val (unit, creation, naming) = site
             val (variable, layer) = customLayers.getValue(key)
-            val proven = layer.copy(depthTest = layer.depthTest ?: true)
+            val proven = layer.copy(
+                depthTest = layer.depthTest ?: true,
+                function = if (key in provenDefaultBlends) DefaultParticleBlend else layer.function
+            )
+            if (proven.noAlphaCutoff) emitsNoAlphaCutoffShader = true
             if (key in groupKeys) {
                 val base = camelSnake(naming.second.substringBefore('#')).uppercase() + "__" + variable.nameAsString.uppercase()
                 var field = base
@@ -389,13 +431,19 @@ class Neo2612ParticleContracts(private val project: Path, units: List<Compilatio
                 }
             } else {
                 require(proven.texture is AtlasTexture) { "Particle sprite layer needs a source-bound target atlas: $key" }
+                val expr = if (key in provenDefaultBlends && !proven.noAlphaCutoff && proven.translucent && proven.depthTest != false && proven.depthWrite &&
+                    proven.texture == AtlasTexture("LOCATION_PARTICLES") && proven.blend && proven.function == DefaultParticleBlend) {
+                    "${data.targetQuad}.Layer.TRANSLUCENT"
+                } else {
+                    layerExpression(proven, naming.first)
+                }
                 actions.getOrPut(unit) { mutableListOf() } += {
                     variable.setType(StaticJavaParser.parseClassOrInterfaceType("${data.targetQuad}.Layer"))
-                    creation.replace(StaticJavaParser.parseExpression(layerExpression(proven, naming.first)))
+                    creation.replace(StaticJavaParser.parseExpression(expr))
                 }
             }
         }
-        if (used || customLayers.isNotEmpty()) {
+        if (used || customLayers.isNotEmpty() || usesCustomGroup) {
             for (unit in units) {
                 for (reference in unit.findAll(ClassOrInterfaceType::class.java).filter { it.nameAsString == data.renderOwner.substringAfterLast('.') }) {
                     // The legacy state body itself is replaced by its bound target layer.
@@ -521,7 +569,7 @@ class Neo2612ParticleContracts(private val project: Path, units: List<Compilatio
                 }
             }
         }
-        if (groups.isNotEmpty()) for (renderer in data.sceneRenderers) sceneMixin(renderer)?.let { sceneMixins += it }
+        if (groups.isNotEmpty() || usesCustomGroup) for (renderer in data.sceneRenderers) sceneMixin(renderer)?.let { sceneMixins += it }
     }
 
     /**
@@ -903,16 +951,32 @@ class Neo2612ParticleContracts(private val project: Path, units: List<Compilatio
         val tesselator = method.getParameter(0).nameAsString
         var depthTest: Boolean? = null; var depthWrite: Boolean? = null; var blend: Boolean? = null; var function: ParticleBlend? = null
         var texture: ParticleTexture? = null
+        var activeUnit = 0
+        var noAlphaCutoff = false
         for (statement in statements.dropLast(1)) {
             val call = ((statement as? ExpressionStmt)?.expression as? MethodCallExpr)
                 ?: throw IllegalArgumentException("Particle render state needs a straight-line source state call: $statement")
+            if (isRedundantLightLayerEnable(call)) {
+                require(activeUnit == 0) { "Particle render state executes on non-zero active texture unit GL_TEXTURE$activeUnit: $call" }
+                continue
+            }
             val library = libraryTexture(call)
-            if (library != null) { texture = UniformTexture(library); continue }
+            if (library != null) {
+                require(activeUnit == 0) { "Particle render state executes on non-zero active texture unit GL_TEXTURE$activeUnit: $call" }
+                texture = UniformTexture(library); continue
+            }
             val resolved = call.resolve()
             require(resolved.isStatic && resolved.declaringType().qualifiedName == data.stateOwner && call.scope.map { it.toString() }.orElse("") in
                 setOf(data.stateOwner, data.stateOwner.substringAfterLast('.'))) {
                 "Particle render state call is not a bound source state call: $call"
             }
+            if (call.nameAsString == "activeTexture" && call.arguments.size == 1) {
+                val unitIndex = parseGlTextureUnit(call.getArgument(0))
+                    ?: throw IllegalArgumentException("Particle render activeTexture needs a GL_TEXTUREn constant: $call")
+                activeUnit = unitIndex
+                continue
+            }
+            require(activeUnit == 0) { "Particle render state executes on non-zero active texture unit GL_TEXTURE$activeUnit: $call" }
             fun literal(index: Int) = (call.getArgument(index) as? BooleanLiteralExpr)?.value
                 ?: throw IllegalArgumentException("Particle render state argument must be a source literal: $call")
             fun factor(index: Int, owner: String): String {
@@ -948,15 +1012,21 @@ class Neo2612ParticleContracts(private val project: Path, units: List<Compilatio
                     texture = AtlasTexture(field!!.name)
                 }
                 "setShader" -> {
-                    val reference = call.arguments.singleOrNull() as? MethodReferenceExpr
-                    require(reference != null && reference.identifier == data.particleShader.substringAfterLast('#') &&
+                    val arg = call.arguments.singleOrNull()
+                    val reference = arg as? MethodReferenceExpr
+                    if (reference != null && reference.identifier == data.particleShader.substringAfterLast('#') &&
                         reference.scope.isTypeExpr && reference.scope.asTypeExpr().type.resolve().describe() == data.particleShader.substringBefore('#')) {
-                        "Particle render shader needs a source-bound target pipeline: $call"
+                        noAlphaCutoff = false
+                    } else if (arg != null && isVerifiedNoAlphaCutoffParticleShader(arg)) {
+                        noAlphaCutoff = true
+                    } else {
+                        throw IllegalArgumentException("Particle render shader needs a source-bound target pipeline: $call")
                     }
                 }
                 else -> throw IllegalArgumentException("Particle render state call needs a target pipeline contract: $call")
             }
         }
+        require(activeUnit == 0) { "Particle render type leaves active texture unit at GL_TEXTURE$activeUnit: ${method.declarationAsString}" }
         fun constant(expression: Expression): String? {
             val resolved = when (expression) { is FieldAccessExpr -> expression.resolve(); is NameExpr -> expression.resolve(); else -> return null }
             return when {
@@ -976,7 +1046,164 @@ class Neo2612ParticleContracts(private val project: Path, units: List<Compilatio
         }
         require(blend == false || function != null) { "Particle render blend function is inherited from the previous batch: ${method.declarationAsString}" }
         // A disabled GL depth test also suppresses depth writes.
-        return CustomParticleLayer(translucent, texture!!, depthTest, depthTest != false && depthWrite!!, blend!!, function)
+        return CustomParticleLayer(translucent, texture!!, depthTest, depthTest != false && depthWrite!!, blend!!, function, noAlphaCutoff)
+    }
+
+    private fun isRedundantLightLayerEnable(call: MethodCallExpr): Boolean {
+        if (call.nameAsString != "turnOnLightLayer" || call.arguments.isNotEmpty()) return false
+        return runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() == "net.minecraft.client.renderer.LightTexture"
+    }
+
+    private fun parseGlTextureUnit(expr: Expression): Int? {
+        if (expr is com.github.javaparser.ast.expr.IntegerLiteralExpr) {
+            val v = expr.asNumber().toInt()
+            return if (v in 33984..34015) v - 33984 else null
+        }
+        val name = when (expr) {
+            is FieldAccessExpr -> expr.nameAsString
+            is NameExpr -> expr.nameAsString
+            else -> return null
+        }
+        val m = Regex("^GL_TEXTURE(\\d+)$").matchEntire(name) ?: return null
+        val index = m.groupValues[1].toIntOrNull()?.takeIf { it in 0..31 } ?: return null
+        val owner = when (expr) {
+            is FieldAccessExpr -> runCatching { expr.resolve().asField().declaringType().qualifiedName }.getOrNull()
+                ?: expr.scope.toString()
+            is NameExpr -> runCatching { expr.resolve().asField().declaringType().qualifiedName }.getOrNull()
+            else -> null
+        } ?: return null
+        return if (owner in setOf("org.lwjgl.opengl.GL13", "org.lwjgl.opengl.GL11", "org.lwjgl.opengl.GL30", "GL13", "GL11", "GL30")) index else null
+    }
+
+    private fun isVerifiedNoAlphaCutoffParticleShader(arg: Expression): Boolean {
+        val fieldName = when (arg) {
+            is NameExpr -> arg.nameAsString
+            is FieldAccessExpr -> arg.nameAsString
+            else -> return false
+        }
+        val resolvedField = runCatching {
+            when (arg) {
+                is NameExpr -> arg.resolve()
+                is FieldAccessExpr -> arg.resolve()
+                else -> null
+            }
+        }.getOrNull()?.takeIf { it.isField }?.asField() ?: return false
+        val ownerFqn = resolvedField.declaringType().qualifiedName
+        val declOwner = projectUnits.asSequence()
+            .flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java).asSequence() }
+            .firstOrNull { it.fullyQualifiedName.orElse(null) == ownerFqn } ?: return false
+        val fieldDecl = declOwner.fields.firstOrNull { f -> f.isStatic && f.variables.any { it.nameAsString == fieldName } } ?: return false
+        val variable = fieldDecl.variables.singleOrNull { it.nameAsString == fieldName } ?: return false
+        val initRef = variable.initializer.orElse(null) as? MethodReferenceExpr ?: return false
+        if (initRef.identifier != data.particleShader.substringAfterLast('#') || !initRef.scope.isTypeExpr ||
+            runCatching { initRef.scope.asTypeExpr().type.resolve().describe() }.getOrNull() != data.particleShader.substringBefore('#')) return false
+        val assignments = projectUnits.flatMap { it.findAll(com.github.javaparser.ast.expr.AssignExpr::class.java) }.filter { assign ->
+            val target = assign.target
+            val tName = when (target) {
+                is NameExpr -> target.nameAsString
+                is FieldAccessExpr -> target.nameAsString
+                else -> return@filter false
+            }
+            if (tName != fieldName) return@filter false
+            val targetOwner = runCatching {
+                when (target) {
+                    is NameExpr -> target.resolve().asField().declaringType().qualifiedName
+                    is FieldAccessExpr -> target.resolve().asField().declaringType().qualifiedName
+                    else -> null
+                }
+            }.getOrNull()
+            targetOwner == ownerFqn || (targetOwner == null && target.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) === declOwner)
+        }
+        if (assignments.isEmpty()) return false
+        for (assign in assignments) {
+            val rhsLambda = assign.value as? LambdaExpr ?: return false
+            val returnedVar = (rhsLambda.expressionBody.orElse(null) as? NameExpr)?.nameAsString ?: return false
+            val outerLambda = assign.findAncestor(LambdaExpr::class.java).orElse(null)?.takeIf { it !== rhsLambda } ?: return false
+            if (outerLambda.parameters.singleOrNull()?.nameAsString != returnedVar) return false
+            val regCall = outerLambda.parentNode.orElse(null) as? MethodCallExpr ?: return false
+            if (regCall.nameAsString != "registerShader" || regCall.arguments.size != 2 || regCall.getArgument(1) !== outerLambda) return false
+            val regOwner = runCatching { regCall.resolve().declaringType().qualifiedName }.getOrNull()
+            if (regOwner != "net.neoforged.neoforge.client.event.RegisterShadersEvent") return false
+            val shaderArg = regCall.getArgument(0)
+            val creation = when (shaderArg) {
+                is ObjectCreationExpr -> shaderArg
+                is NameExpr -> {
+                    val enclosing = regCall.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+                    enclosing.findAll(VariableDeclarator::class.java).singleOrNull { it.nameAsString == shaderArg.nameAsString }
+                        ?.initializer?.orElse(null) as? ObjectCreationExpr ?: return false
+                }
+                else -> return false
+            }
+            if (creation.arguments.size != 3 ||
+                runCatching { creation.type.resolve().erasure().describe() }.getOrNull() != "net.minecraft.client.renderer.ShaderInstance") return false
+            val idPair = extractShaderId(creation.getArgument(1)) ?: return false
+            if (!verifyNoAlphaCutoffShaderFiles(idPair.first, idPair.second)) return false
+        }
+        return true
+    }
+
+    private fun extractShaderId(expr: Expression): Pair<String, String>? {
+        return when (expr) {
+            is ObjectCreationExpr -> when (expr.arguments.size) {
+                2 -> {
+                    val ns = (expr.getArgument(0) as? StringLiteralExpr)?.asString() ?: return null
+                    val path = (expr.getArgument(1) as? StringLiteralExpr)?.asString() ?: return null
+                    ns to path
+                }
+                1 -> {
+                    val raw = (expr.getArgument(0) as? StringLiteralExpr)?.asString() ?: return null
+                    if (':' in raw) raw.substringBefore(':') to raw.substringAfter(':') else "minecraft" to raw
+                }
+                else -> null
+            }
+            is MethodCallExpr -> when {
+                expr.arguments.size == 2 && expr.nameAsString in setOf("fromNamespaceAndPath", "tryBuild") -> {
+                    val ns = (expr.getArgument(0) as? StringLiteralExpr)?.asString() ?: return null
+                    val path = (expr.getArgument(1) as? StringLiteralExpr)?.asString() ?: return null
+                    ns to path
+                }
+                expr.arguments.size == 1 && expr.nameAsString in setOf("parse", "tryParse") -> {
+                    val raw = (expr.getArgument(0) as? StringLiteralExpr)?.asString() ?: return null
+                    if (':' in raw) raw.substringBefore(':') to raw.substringAfter(':') else "minecraft" to raw
+                }
+                expr.arguments.size == 1 && expr.getArgument(0) is StringLiteralExpr -> {
+                    val retType = runCatching { expr.calculateResolvedType().erasure().describe() }.getOrNull()
+                    if (retType == "net.minecraft.resources.ResourceLocation") {
+                        modId to (expr.getArgument(0) as StringLiteralExpr).asString()
+                    } else null
+                }
+                else -> null
+            }
+            else -> null
+        }
+    }
+
+    private fun verifyNoAlphaCutoffShaderFiles(ns: String, path: String): Boolean {
+        val jsonPath = project.resolve("src/main/resources/assets/$ns/shaders/core/$path.json")
+        if (!java.nio.file.Files.isRegularFile(jsonPath)) return false
+        val root = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(java.nio.file.Files.readString(jsonPath)) as? kotlinx.serialization.json.JsonObject }.getOrNull() ?: return false
+        val vertex = (root["vertex"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return false
+        if (vertex != "particle" && vertex != "minecraft:particle") return false
+        val fragment = (root["fragment"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return false
+        val fragNs = if (':' in fragment) fragment.substringBefore(':') else "minecraft"
+        val fragPath = if (':' in fragment) fragment.substringAfter(':') else fragment
+        val fshPath = project.resolve("src/main/resources/assets/$fragNs/shaders/core/$fragPath.fsh")
+        if (!java.nio.file.Files.isRegularFile(fshPath)) return false
+        val raw = java.nio.file.Files.readString(fshPath)
+            .replace(Regex("/\\*[\\s\\S]*?\\*/"), " ")
+            .replace(Regex("//[^\\r\\n]*"), " ")
+        if (raw.contains("discard")) return false
+        if (!Regex("#moj_import\\s*<(?:minecraft:)?fog\\.glsl>").containsMatchIn(raw)) return false
+        val uniforms = Regex("uniform\\s+\\w+\\s+(\\w+)\\s*;").findAll(raw).map { it.groupValues[1] }.toSet()
+        if (!uniforms.all { it in setOf("Sampler0", "ColorModulator", "FogStart", "FogEnd", "FogColor") }) return false
+        val mainBody = Regex("void\\s+main\\s*\\(\\s*\\)\\s*\\{([\\s\\S]*)\\}").find(raw)?.groupValues?.get(1)?.trim() ?: return false
+        val stmts = mainBody.split(';').map { it.replace(Regex("\\s+"), " ").trim() }.filter { it.isNotEmpty() }
+        if (stmts.size != 2) return false
+        val colorMatch = Regex("^vec4\\s+(\\w+)\\s*=\\s*texture\\s*\\(\\s*Sampler0\\s*,\\s*texCoord0\\s*\\)\\s*\\*\\s*vertexColor\\s*\\*\\s*ColorModulator$").matchEntire(stmts[0])
+            ?: return false
+        val colorVar = colorMatch.groupValues[1]
+        val fogRegex = Regex("^fragColor\\s*=\\s*linear_fog\\s*\\(\\s*${Regex.escape(colorVar)}\\s*,\\s*vertexDistance\\s*,\\s*FogStart\\s*,\\s*FogEnd\\s*,\\s*FogColor\\s*\\)$")
+        return fogRegex.matches(stmts[1])
     }
 
     /**
@@ -1020,8 +1247,75 @@ class Neo2612ParticleContracts(private val project: Path, units: List<Compilatio
      */
     private fun classpathRenderTypes(): List<String> = classpathRenderTypesCache ?: scanClasspathRenderTypes().also { classpathRenderTypesCache = it }
 
+    private fun isUnreassignedStaticField(units: List<CompilationUnit>, key: String, fieldName: String): Boolean {
+        for (unit in units) {
+            for (assign in unit.findAll(com.github.javaparser.ast.expr.AssignExpr::class.java)) {
+                val target = assign.target
+                val targetName = when (target) {
+                    is NameExpr -> target.nameAsString
+                    is FieldAccessExpr -> target.nameAsString
+                    else -> continue
+                }
+                if (targetName != fieldName) continue
+                val resolved = runCatching {
+                    when (target) {
+                        is NameExpr -> target.resolve()
+                        is FieldAccessExpr -> target.resolve()
+                        else -> null
+                    }
+                }.getOrNull() ?: return false
+                if (resolved.isField && resolved.asField().declaringType().qualifiedName + "#" + resolved.name == key) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    private fun requiredDependencyModIds(): Set<String>? {
+        val toml = listOf(
+            project.resolve("src/main/resources/META-INF/neoforge.mods.toml"),
+            project.resolve("src/main/templates/META-INF/neoforge.mods.toml")
+        ).firstOrNull { java.nio.file.Files.isRegularFile(it) } ?: return null
+        val text = runCatching { java.nio.file.Files.readString(toml).replace("\r\n", "\n") }.getOrNull() ?: return null
+        val required = linkedSetOf<String>()
+        val depHeader = Regex("""(?m)^\s*\[\[dependencies\.[^]\r\n]+]]\s*(#.*)?$""")
+        for (match in depHeader.findAll(text)) {
+            val rest = text.substring(match.range.last + 1)
+            val block = rest.substring(0, Regex("""(?m)^\s*\[""").find(rest)?.range?.first ?: rest.length)
+            val depModId = Regex("""(?m)^\s*modId\s*=\s*"([^"]*)"""").find(block)?.groupValues?.get(1) ?: return null
+            if (depModId.contains("\${")) return null
+            if (depModId in setOf("minecraft", "neoforge", "javafml")) continue
+            val type = Regex("""(?m)^\s*type\s*=\s*"([^"]*)"""").find(block)?.groupValues?.get(1)
+            val mandatory = Regex("""(?m)^\s*mandatory\s*=\s*(true|false)""").find(block)?.groupValues?.get(1)
+            val isRequired = when {
+                type != null -> type.equals("required", ignoreCase = true)
+                mandatory != null -> mandatory.equals("true", ignoreCase = true)
+                else -> true
+            }
+            if (isRequired) required += depModId
+        }
+        return required
+    }
+
+    private fun jarDeclaredModIds(jar: ZipFile): Set<String>? {
+        val entry = jar.getEntry("META-INF/neoforge.mods.toml") ?: jar.getEntry("META-INF/mods.toml") ?: return null
+        val text = runCatching { jar.getInputStream(entry).bufferedReader().use { it.readText() }.replace("\r\n", "\n") }.getOrNull() ?: return null
+        val modHeader = Regex("""(?m)^\s*\[\[mods]]\s*(#.*)?$""")
+        val ids = linkedSetOf<String>()
+        for (match in modHeader.findAll(text)) {
+            val rest = text.substring(match.range.last + 1)
+            val block = rest.substring(0, Regex("""(?m)^\s*\[""").find(rest)?.range?.first ?: rest.length)
+            val id = Regex("""(?m)^\s*modId\s*=\s*"([^"]*)"""").find(block)?.groupValues?.get(1) ?: return null
+            if (id.isEmpty() || id.contains("\${")) return null
+            ids += id
+        }
+        return ids.takeIf { it.isNotEmpty() }
+    }
+
     private fun scanClasspathRenderTypes(): List<String> {
         val needle = "net/minecraft/client/particle/ParticleRenderType".toByteArray()
+        val requiredMods = requiredDependencyModIds()
         fun contains(bytes: ByteArray): Boolean {
             outer@ for (start in 0..bytes.size - needle.size) {
                 for (i in needle.indices) if (bytes[start + i] != needle[i]) continue@outer
@@ -1031,6 +1325,13 @@ class Neo2612ParticleContracts(private val project: Path, units: List<Compilatio
         }
         return modules().map { it.file }.distinct().flatMap { file ->
             ZipFile(file.toFile()).use { jar ->
+                // Optional/dev-only mod JARs not declared as required in neoforge.mods.toml do not load in the base runtime.
+                if (requiredMods != null) {
+                    val jarMods = jarDeclaredModIds(jar)
+                    if (jarMods != null && jarMods.none { it in requiredMods || it == modId }) {
+                        return@use emptyList()
+                    }
+                }
                 jar.entries().asSequence().filter { it.name.endsWith(".class") && !it.name.startsWith("net/minecraft/client/particle/ParticleRenderType") }
                     .mapNotNull { entry ->
                         val bytes = jar.getInputStream(entry).use { it.readBytes() }
@@ -1063,8 +1364,11 @@ class Neo2612ParticleContracts(private val project: Path, units: List<Compilatio
      * GlStateManager#_blendFunc, which skips glBlendFunc when the cached colour factors already equal (src, dst), keeping the
      * previous alpha factors: the vanilla begins and tripwire's clear leave (SRC_ALPHA, ONE_MINUS_SRC_ALPHA) cached
      * (defaultBlendFunc), so a different pair sets all four factors under the same condition on other custom types.
+     * For a translucent sprite-quad layer calling blendFunc(SRC_ALPHA, ONE_MINUS_SRC_ALPHA), when no other custom type of the
+     * project or required classpath changes the cached blend factors, that call is a proven no-op preserving defaultBlendFunc().
      */
-    private fun provenInheritedState(layers: Map<String, CustomParticleLayer>) {
+    private fun provenInheritedState(layers: Map<String, CustomParticleLayer>, quadKeys: Set<String>): Set<String> {
+        val provenDefaultBlends = linkedSetOf<String>()
         for ((key, layer) in layers) {
             if (layer.depthTest == null) {
                 require(layer.translucent) { "Particle render type inherits the depth test outside the translucent particle pass, which has no proven depth state: $key" }
@@ -1073,13 +1377,22 @@ class Neo2612ParticleContracts(private val project: Path, units: List<Compilatio
                 }
             }
             val plain = layer.function as? PlainParticleBlend
-            if (layer.blend && plain != null) require(plain.source != "SRC_ALPHA" || plain.dest != "ONE_MINUS_SRC_ALPHA") {
-                "Particle render blend function $key keeps the cached alpha factors of the previous batch: RenderSystem.blendFunc(SRC_ALPHA, ONE_MINUS_SRC_ALPHA)"
+            val isDefaultPair = layer.blend && plain != null && plain.source == "SRC_ALPHA" && plain.dest == "ONE_MINUS_SRC_ALPHA"
+            if (isDefaultPair) {
+                val otherChangesBlend = layers.entries.any { (otherKey, other) ->
+                    otherKey != key && other.blend && other.function is PlainParticleBlend &&
+                        (other.function.source != "SRC_ALPHA" || other.function.dest != "ONE_MINUS_SRC_ALPHA")
+                }
+                require(key in quadKeys && layer.translucent && !otherChangesBlend) {
+                    "Particle render blend function $key keeps the cached alpha factors of the previous batch: RenderSystem.blendFunc(SRC_ALPHA, ONE_MINUS_SRC_ALPHA)"
+                }
+                provenDefaultBlends += key
             }
             if (layer.depthTest == null || (layer.blend && plain != null)) classpathRenderTypes().firstOrNull()?.let { other ->
                 throw IllegalArgumentException("Particle render type $key inherits GL state that the classpath render type $other may change before it")
             }
         }
+        return provenDefaultBlends
     }
 
     /** The 26.1.2 blend function of a blended layer: 1.21.1 glBlendFunc(src, dst) sets the same pair for colour and alpha. */
@@ -1098,8 +1411,13 @@ class Neo2612ParticleContracts(private val project: Path, units: List<Compilatio
 
     private fun pipelineExpression(layer: CustomParticleLayer, location: String): String {
         val depth = "new com.mojang.blaze3d.pipeline.DepthStencilState(com.mojang.blaze3d.platform.CompareOp.${if (layer.depthTest != false) "LESS_THAN_OR_EQUAL" else "ALWAYS_PASS"}, ${layer.depthWrite})"
+        val fragment = if (layer.noAlphaCutoff) {
+            emitsNoAlphaCutoffShader = true
+            ".withFragmentShader(net.minecraft.resources.Identifier.fromNamespaceAndPath(\"$modId\", \"core/modporter_particle_no_alpha_cutoff\"))"
+        } else ""
         return "com.mojang.blaze3d.pipeline.RenderPipeline.builder(net.minecraft.client.renderer.RenderPipelines.PARTICLE_SNIPPET)" +
             ".withLocation(net.minecraft.resources.Identifier.fromNamespaceAndPath(\"$modId\", \"pipeline/particle/$location\"))" +
+            fragment +
             ".withColorTargetState(${blendExpression(layer)}).withDepthStencilState($depth).build()"
     }
 
@@ -1113,6 +1431,10 @@ class Neo2612ParticleContracts(private val project: Path, units: List<Compilatio
     }
 
     private fun groupsSource(): String {
+        val customFieldDecl = if (!usesCustomGroup) "" else
+            "\n    /** 1.21.1 ParticleRenderType.CUSTOM: direct custom-geometry particle pass without shared quad buffer. */\n" +
+                "    public static final ParticleRenderType CUSTOM = new ParticleRenderType(\"$modId:custom\");\n"
+        val allTypeNames = groups.map { it.field } + if (usesCustomGroup) listOf("CUSTOM") else emptyList()
         val fields = groups.joinToString("") { group ->
             val texture = when (val bound = group.layer.texture) {
                 is AtlasTexture -> "${data.atlasOwner.substringAfterLast('.')}.${bound.field}"
@@ -1123,11 +1445,11 @@ class Neo2612ParticleContracts(private val project: Path, units: List<Compilatio
                 "    public static final ParticleRenderType ${group.field} = new ParticleRenderType(\"$modId:${group.location}\");\n" +
                 "    private static final Spec ${group.field}_SPEC = new Spec(${pipelineExpression(group.layer, group.location)},\n" +
                 "        ${group.layer.translucent}, ${textureExpression(group.layer.texture)});\n"
-        } + "\n    /** The groups in registration order, which the level renders them in after the vanilla groups. */\n" +
-            "    public static final List<ParticleRenderType> TYPES = List.of(${groups.joinToString(", ") { it.field }});\n"
+        } + customFieldDecl + "\n    /** The groups in registration order, which the level renders them in after the vanilla groups. */\n" +
+            "    public static final List<ParticleRenderType> TYPES = List.of(${allTypeNames.joinToString(", ")});\n"
         val registrations = groups.joinToString("") { group ->
             "        event.register(${group.field}, engine -> new Group(engine, ${group.field}, ${group.field}_SPEC));\n"
-        }
+        } + if (usesCustomGroup) "        event.register(CUSTOM, engine -> new CustomGroup(engine, CUSTOM));\n" else ""
         return requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyParticleGroups.java.template"))
             .bufferedReader().use { it.readText() }.replace("@PACKAGE@", pkg).replace("@MODID@", modId)
             .replace(Regex("@GROUPS@\\r?\\n"), fields).replace(Regex("@REGISTRATIONS@\\r?\\n"), registrations)
@@ -1135,15 +1457,19 @@ class Neo2612ParticleContracts(private val project: Path, units: List<Compilatio
 
     fun plan(unit: CompilationUnit): List<() -> Unit> = actions[unit].orEmpty()
     fun generated(): Map<Path, String> {
+        val hasGroups = groups.isNotEmpty() || usesCustomGroup
         val templates = (if (used) listOf("LegacyTextureSheetParticle") else emptyList()) + (if (providers) listOf("LegacyParticleProvider") else emptyList()) +
-            (if (groups.isNotEmpty()) listOf("LegacyParticle") else emptyList())
+            (if (hasGroups) listOf("LegacyParticle") else emptyList())
         val files = templates.associate { name ->
             val source = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template"))
                 .bufferedReader().use { it.readText() }.replace("@PACKAGE@", pkg)
                 .replace(Regex("@SPRITE_ATLAS_LAYER@\\r?\\n"), spriteLayers.joinToString("") { spriteLayerMethod(it) })
             project.resolve("src/main/java/${pkg.replace('.', '/')}/$name.java") to source
         }
-        return if (groups.isEmpty()) files else files + (project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyParticleGroups.java") to groupsSource())
+        val base = if (!hasGroups) files else files + (project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyParticleGroups.java") to groupsSource())
+        return if (!emitsNoAlphaCutoffShader) base else base + (
+            project.resolve("src/main/resources/assets/$modId/shaders/core/modporter_particle_no_alpha_cutoff.fsh") to NO_ALPHA_CUTOFF_PARTICLE_FSH
+        )
     }
 
     fun notes(): List<ReportNote> = groups.map { group ->

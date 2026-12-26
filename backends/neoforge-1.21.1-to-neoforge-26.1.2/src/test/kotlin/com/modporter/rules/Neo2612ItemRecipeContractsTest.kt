@@ -580,6 +580,33 @@ class Neo2612ItemRecipeContractsTest {
         val generated = source.resolve("src/main/java/com/modporter/generated/example/v2612/items/LegacyItemParticles.java").readText()
         assertTrue("throw new IllegalArgumentException(\"Empty stacks are not allowed\");" in generated, generated)
         assertEquals(3, result.notes.count { "keeps the stack's item, count and components as an ItemStackTemplate" in it.text })
+
+        // Preserves live receiver AST nodes inside @OnlyIn(Dist.CLIENT) methods relocated by ClientBoundaries.
+        val (clientSrc, clientApi) = fixture("particles-onlyin")
+        put(clientApi, "net/minecraft/world/item/ItemStack.java", api.resolve("net/minecraft/world/item/ItemStack.java").readText())
+        put(clientApi, "net/minecraft/core/particles/ParticleType.java", "package net.minecraft.core.particles; public class ParticleType<T> {}")
+        put(clientApi, "net/minecraft/core/particles/ItemParticleOption.java",
+            "package net.minecraft.core.particles; public class ItemParticleOption { public ItemParticleOption(ParticleType<ItemParticleOption> type, net.minecraft.world.item.ItemStack stack) {} }")
+        put(clientApi, "net/neoforged/api/distmarker/Dist.java", "package net.neoforged.api.distmarker; public enum Dist { CLIENT, DEDICATED_SERVER }")
+        put(clientApi, "net/neoforged/api/distmarker/OnlyIn.java", "package net.neoforged.api.distmarker; public @interface OnlyIn { Dist value(); }")
+        val egg = put(clientSrc, "src/main/java/example/Tossed.java", """
+            package example;
+            import net.minecraft.core.particles.*;
+            import net.minecraft.world.item.*;
+            import net.neoforged.api.distmarker.*;
+            public class Tossed {
+                static ParticleType<ItemParticleOption> ITEM;
+                public ItemStack getItem() { return ItemStack.EMPTY; }
+                @OnlyIn(Dist.CLIENT)
+                public Object spark() {
+                    return new ItemParticleOption(ITEM, this.getItem());
+                }
+            }
+        """)
+        val clientRes = apply(clientSrc, clientApi)
+        assertTrue(clientRes.errors.isEmpty(), clientRes.errors.joinToString())
+        val eggText = egg.readText()
+        assertTrue("LegacyItemParticles.template(" in eggText && "this.getItem()" !in eggText, eggText)
     }
 
     @Test fun `fire resistant marker reads become the 26_1_2 damage resistance of the fire tag and writes refuse`() {
@@ -753,6 +780,68 @@ class Neo2612ItemRecipeContractsTest {
         assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/items/LegacyToolAttributes.java").exists())
     }
 
+    @Test fun `caller supplied PickaxeItem and custom attribute SwordItem subclasses preserve attributes while bare properties refuse`() {
+        val (source, api) = fixture("tool-caller-supplied")
+        put(api, "net/minecraft/world/item/component/ItemAttributeModifiers.java", """
+            package net.minecraft.world.item.component;
+            public final class ItemAttributeModifiers { public static ItemAttributeModifiers empty() { return new ItemAttributeModifiers(); } }
+        """)
+        put(api, "net/minecraft/world/item/DiggerItem.java", """
+            package net.minecraft.world.item;
+            public class DiggerItem extends TieredItem {
+                public DiggerItem(Tier tier, net.minecraft.tags.TagKey<?> blocks, Item.Properties properties) { super(tier, properties); }
+                public static net.minecraft.world.item.component.ItemAttributeModifiers createAttributes(Tier tier, float damage, float speed) { return null; }
+            }
+        """)
+        put(api, "net/minecraft/world/item/PickaxeItem.java", """
+            package net.minecraft.world.item;
+            public class PickaxeItem extends DiggerItem {
+                public PickaxeItem(Tier tier, Item.Properties properties) { super(tier, null, properties); }
+            }
+        """)
+        put(api, "net/minecraft/world/item/SwordItem.java", """
+            package net.minecraft.world.item;
+            public class SwordItem extends TieredItem {
+                public SwordItem(Tier tier, Item.Properties properties) { super(tier, properties); }
+                public static net.minecraft.world.item.component.ItemAttributeModifiers createAttributes(Tier tier, int damage, float speed) { return null; }
+            }
+        """)
+        val pick = put(source, "src/main/java/example/GhostPick.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            public class GhostPick extends PickaxeItem {
+                public GhostPick(Item.Properties props) { super(Tiers.IRON, props); }
+            }
+        """)
+        val blade = put(source, "src/main/java/example/CustomBlade.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            import net.minecraft.world.item.component.ItemAttributeModifiers;
+            public class CustomBlade extends SwordItem {
+                public CustomBlade(Item.Properties props) { super(Tiers.IRON, props.attributes(custom())); }
+                private static ItemAttributeModifiers custom() { return ItemAttributeModifiers.empty(); }
+            }
+        """)
+        val accepted = apply(source, api)
+        assertTrue(accepted.errors.isEmpty(), accepted.errors.joinToString())
+        assertContains(pick.readText(), "super(ToolMaterial.IRON, props, com.modporter.generated.example.v2612.items.LegacyTieredItem.TieredProperties.APPLY);")
+        assertContains(blade.readText(), "LegacySwordProperties.apply(ToolMaterial.IRON, props.attributes(custom()))")
+        assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/items/LegacySwordProperties.java").exists())
+
+        val (badSrc, badApi) = fixture("tool-bare-refused")
+        put(badApi, "net/minecraft/world/item/DiggerItem.java", api.resolve("net/minecraft/world/item/DiggerItem.java").readText())
+        put(badApi, "net/minecraft/world/item/PickaxeItem.java", api.resolve("net/minecraft/world/item/PickaxeItem.java").readText())
+        put(badSrc, "src/main/java/example/BarePick.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            public class BarePick extends PickaxeItem {
+                public BarePick() { super(Tiers.IRON, new Item.Properties()); }
+            }
+        """)
+        val refused = apply(badSrc, badApi)
+        assertTrue(refused.errors.any { "createAttributes contract" in it }, refused.errors.joinToString())
+    }
+
     @Test fun `extended attributes on an unregistered 26_1_2 axe refuse atomically`() {
         val (source, api) = fixture("tool-extended-axe")
         put(api, "net/minecraft/world/item/component/ItemAttributeModifiers.java", """
@@ -844,6 +933,82 @@ class Neo2612ItemRecipeContractsTest {
         assertTrue(output.contains("super(block, properties.useItemDescriptionPrefix());"), output)
         assertTrue(output.contains("LegacyItemBaseDescriptions.description(item)"), output)
         assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/item/LegacyItemBaseDescriptions.java").exists())
+    }
+
+    @Test fun `null-block BlockItem superclass and overriding subclass preserve block vs item description prefixes`() {
+        val (source, api) = fixture("superclass-blockitem-description")
+        val itemApi = api.resolve("net/minecraft/world/item/Item.java")
+        put(api, "net/minecraft/world/item/Item.java", itemApi.readText().replace("public Item() {}", """
+            public Item() {}
+            protected String getOrCreateDescriptionId() { return "item.example"; }
+            public String getDescriptionId() { return getOrCreateDescriptionId(); }
+        """.trimIndent()))
+        val base = put(source, "src/main/java/example/DeferredBlockItem.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            import net.minecraft.world.level.block.Block;
+            import net.neoforged.neoforge.registries.DeferredHolder;
+            public class DeferredBlockItem extends BlockItem {
+                private final DeferredHolder<Block, Block> holder;
+                public DeferredBlockItem(DeferredHolder<Block, Block> holder, Item.Properties props) {
+                    super((Block) null, props);
+                    this.holder = holder;
+                }
+            }
+        """)
+        val child = put(source, "src/main/java/example/BottleBlockItem.java", """
+            package example;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.level.block.Block;
+            import net.neoforged.neoforge.registries.DeferredHolder;
+            public class BottleBlockItem extends DeferredBlockItem {
+                public BottleBlockItem(DeferredHolder<Block, Block> holder, Item.Properties props) {
+                    super(holder, props);
+                }
+                @Override public String getDescriptionId() {
+                    return this.getOrCreateDescriptionId();
+                }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val baseText = base.readText()
+        val childText = child.readText()
+        assertTrue(baseText.contains("this(holder, props, true);"), baseText)
+        assertTrue(baseText.contains("protected DeferredBlockItem(") && baseText.contains("boolean modporterApplyBlockDescription"), baseText)
+        assertTrue(baseText.contains("modporterApplyBlockDescription ? props.useBlockDescriptionPrefix() : props"), baseText)
+        assertFalse(baseText.contains("null).getDescriptionId()"), baseText)
+        assertTrue(childText.contains("super(holder, props.useItemDescriptionPrefix(), false);"), childText)
+        assertFalse(childText.contains("getDescriptionId()"), childText)
+
+        // Negative: source superclass that constructs fresh Properties without forwarding still fails closed.
+        val (badSource, badApi) = fixture("superclass-blockitem-description-neg")
+        put(badApi, "net/minecraft/world/item/Item.java", badApi.resolve("net/minecraft/world/item/Item.java").readText().replace("public Item() {}", """
+            public Item() {}
+            protected String getOrCreateDescriptionId() { return "item.example"; }
+            public String getDescriptionId() { return getOrCreateDescriptionId(); }
+        """.trimIndent()))
+        put(badSource, "src/main/java/example/OpaqueParent.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            import net.minecraft.world.level.block.Block;
+            public class OpaqueParent extends BlockItem {
+                public OpaqueParent(Block block, Item.Properties props) {
+                    super(block, new Item.Properties());
+                }
+            }
+        """)
+        put(badSource, "src/main/java/example/OpaqueChild.java", """
+            package example;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.level.block.Block;
+            public class OpaqueChild extends OpaqueParent {
+                public OpaqueChild(Block block, Item.Properties props) { super(block, props); }
+                @Override public String getDescriptionId() { return this.getOrCreateDescriptionId(); }
+            }
+        """)
+        val badResult = apply(badSource, badApi)
+        assertTrue(badResult.errors.any { "source superclass constructor" in it }, badResult.errors.joinToString())
     }
 
     @Test fun `constructor-initialized non-final item description fields transport through constructor and dynamic mixin`() {
@@ -1143,6 +1308,19 @@ class Neo2612ItemRecipeContractsTest {
         assertEquals(buildJsonArray { }, tag("modtiers/none")["values"])
         assertEquals(buildJsonArray { add("example:ruby") }, tag("minertier")["values"])
         assertEquals(buildJsonArray { add("example:heart") }, tag("modtiers/hearty")["values"])
+        val exclusions = Json.parseToJsonElement(
+            source.resolve("src/main/resources/assets/emi/tag/exclusions/modporter_repair_example.json").readText()
+        ).jsonObject
+        assertEquals(
+            buildJsonArray {
+                add("example:modporter/repair/minertier")
+                add("example:modporter/repair/modtiers/hearty")
+                add("example:modporter/repair/modtiers/none")
+                add("example:modporter/repair/modtiers/ruby_tier")
+                add("example:modporter/repair/modtiers/sweet")
+            },
+            exclusions["item"]
+        )
     }
 
     @Test fun `enum tiers expose asToolMaterial and rewrite Tier consumers`() {
@@ -1222,6 +1400,69 @@ class Neo2612ItemRecipeContractsTest {
         assertTrue(usersOut.contains("return ExampleTiers.FIRST.asToolMaterial();"), usersOut)
         val tag = Json.parseToJsonElement(source.resolve("src/main/resources/data/example/tags/item/modporter/repair/exampletiers/second.json").readText()).jsonObject
         assertEquals(buildJsonArray { add("minecraft:sugar") }, tag["values"])
+    }
+
+    @Test fun `standalone stateful Tier value class drops Tier and adds asToolMaterial while refusing Tier consumers and subclasses`() {
+        val (source, api) = fixture("standalone-stateful-tier")
+        val valueClass = """
+            package example;
+            import net.minecraft.tags.TagKey;
+            import net.minecraft.world.item.Tier;
+            import net.minecraft.world.item.crafting.Ingredient;
+            public class MutableToolSpec implements Tier {
+                private final int uses;
+                private final float speed;
+                private final float damage;
+                private final int enchantability;
+                private final TagKey<Object> incorrect;
+                private Ingredient repair = null;
+                public MutableToolSpec(int uses, float speed, float damage, int enchantability, TagKey<Object> incorrect) {
+                    this.uses = uses;
+                    this.speed = speed;
+                    this.damage = damage;
+                    this.enchantability = enchantability;
+                    this.incorrect = incorrect;
+                }
+                @Override public int getUses() { return uses; }
+                @Override public float getSpeed() { return speed; }
+                @Override public float getAttackDamageBonus() { return damage; }
+                @Override public TagKey<Object> getIncorrectBlocksForDrops() { return incorrect; }
+                @Override public int getEnchantmentValue() { return enchantability; }
+                @Override public Ingredient getRepairIngredient() { return repair == null ? Ingredient.EMPTY : repair; }
+                public void setRepair(Ingredient ingredient) { this.repair = ingredient; }
+            }
+        """
+        val file = put(source, "src/main/java/example/MutableToolSpec.java", valueClass)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val out = file.readText().replace(Regex("\\s+"), " ")
+        assertFalse(out.contains("implements Tier") || out.contains("implements ToolMaterial"), out)
+        assertFalse(out.contains("@Override public int getUses"), out)
+        assertTrue(out.contains("public net.minecraft.world.item.ToolMaterial asToolMaterial(net.minecraft.tags.TagKey<net.minecraft.world.item.Item> repairItems)"), out)
+        assertTrue(out.contains("LegacyEmptyIngredient.EMPTY"), out)
+
+        val (consumedSrc, consumedApi) = fixture("consumed-stateful-tier")
+        put(consumedSrc, "src/main/java/example/MutableToolSpec.java", valueClass)
+        put(consumedSrc, "src/main/java/example/Consumer.java", """
+            package example;
+            import net.minecraft.world.item.Tier;
+            public class Consumer {
+                Tier make() { return new MutableToolSpec(100, 4F, 2F, 10, null); }
+            }
+        """)
+        val consumedResult = apply(consumedSrc, consumedApi)
+        assertTrue(consumedResult.errors.any { it.contains("Tier implementation has state or inheritance without a ToolMaterial contract") }, consumedResult.errors.joinToString())
+
+        val (subSrc, subApi) = fixture("subclassed-stateful-tier")
+        put(subSrc, "src/main/java/example/MutableToolSpec.java", valueClass)
+        put(subSrc, "src/main/java/example/ChildToolSpec.java", """
+            package example;
+            public class ChildToolSpec extends MutableToolSpec {
+                public ChildToolSpec() { super(100, 4F, 2F, 10, null); }
+            }
+        """)
+        val subResult = apply(subSrc, subApi)
+        assertTrue(subResult.errors.any { it.contains("Tier implementation has state or inheritance without a ToolMaterial contract") }, subResult.errors.joinToString())
     }
 
     @Test fun `sword identities hit callbacks remainders and burn times keep their 1_21_1 behaviour`() {
@@ -1331,6 +1572,86 @@ class Neo2612ItemRecipeContractsTest {
         assertTrue(output.contains("public Drops(LootItemCondition[] conditions, int modporterPriority, String item) { super(conditions, modporterPriority); }"), output)
         assertTrue(output.contains("apply(inst, Drops::new)"), output)
         assertTrue(provider.readText().contains("new Drops(new net.minecraft.world.level.storage.loot.predicates.LootItemCondition[0], net.neoforged.neoforge.common.loot.IGlobalLootModifier.DEFAULT_PRIORITY, \"x\")"), provider.readText())
+    }
+
+    @Test fun `loot modifiers with inline LOOT_CONDITIONS_CODEC group rewrite to codecStart and non-conditions group refuses`() {
+        val (source, api) = fixture("loot-inline-conditions")
+        put(api, "net/neoforged/neoforge/common/loot/IGlobalLootModifier.java", """
+            package net.neoforged.neoforge.common.loot;
+            public interface IGlobalLootModifier {
+                int DEFAULT_PRIORITY = 1000;
+                FieldCodec LOOT_CONDITIONS_CODEC = new FieldCodec();
+                final class FieldCodec {
+                    public FieldCodec fieldOf(String name) { return this; }
+                    public FieldCodec forGetter(java.util.function.Function<?, ?> fn) { return this; }
+                }
+            }
+        """)
+        put(api, "com/mojang/serialization/codecs/RecordCodecBuilder.java", """
+            package com.mojang.serialization.codecs;
+            public final class RecordCodecBuilder {
+                public static final class Instance<O> {
+                    public Group group(Object... fields) { return new Group(); }
+                }
+                public static final class Group {
+                    public Object apply(Object inst, Object fn) { return null; }
+                }
+                public static final class Mu<O> {}
+            }
+        """)
+        val modifier = put(source, "src/main/java/example/InlineDrops.java", """
+            package example;
+            import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
+            import net.neoforged.neoforge.common.loot.IGlobalLootModifier;
+            import net.neoforged.neoforge.common.loot.LootModifier;
+            import com.mojang.serialization.codecs.RecordCodecBuilder;
+            public class InlineDrops extends LootModifier {
+                static Object codec(RecordCodecBuilder.Instance<InlineDrops> inst) {
+                    return inst.group(
+                        IGlobalLootModifier.LOOT_CONDITIONS_CODEC.fieldOf("conditions").forGetter(m -> m.conditions),
+                        "additions",
+                        "removals"
+                    ).apply(inst, InlineDrops::new);
+                }
+                protected InlineDrops(LootItemCondition[] conditions, String additions, String removals) { super(conditions); }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = modifier.readText()
+        assertTrue(output.contains("codecStart(inst).and(\"additions\").and(\"removals\").apply(inst, InlineDrops::new)"), output)
+        assertTrue(output.contains("protected InlineDrops(LootItemCondition[] conditions, int modporterPriority, String additions, String removals) { super(conditions, modporterPriority); }"), output)
+
+        // Negative: inline group with wrong field name must still fail closed
+        val (badSource, badApi) = fixture("loot-inline-bad")
+        put(badApi, "net/neoforged/neoforge/common/loot/IGlobalLootModifier.java", """
+            package net.neoforged.neoforge.common.loot;
+            public interface IGlobalLootModifier {
+                int DEFAULT_PRIORITY = 1000;
+                FieldCodec LOOT_CONDITIONS_CODEC = new FieldCodec();
+                final class FieldCodec {
+                    public FieldCodec fieldOf(String name) { return this; }
+                    public FieldCodec forGetter(java.util.function.Function<?, ?> fn) { return this; }
+                }
+            }
+        """)
+        put(badSource, "src/main/java/example/BadDrops.java", """
+            package example;
+            import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
+            import net.neoforged.neoforge.common.loot.IGlobalLootModifier;
+            import net.neoforged.neoforge.common.loot.LootModifier;
+            import com.mojang.serialization.codecs.RecordCodecBuilder;
+            public class BadDrops extends LootModifier {
+                static Object codec(RecordCodecBuilder.Instance<BadDrops> inst) {
+                    return inst.group(
+                        IGlobalLootModifier.LOOT_CONDITIONS_CODEC.fieldOf("other").forGetter(m -> m.conditions)
+                    ).apply(inst, BadDrops::new);
+                }
+                protected BadDrops(LootItemCondition[] conditions) { super(conditions); }
+            }
+        """)
+        val badResult = apply(badSource, badApi)
+        assertTrue(badResult.errors.any { "not bound to the base codec fields" in it }, badResult.errors.joinToString())
     }
 
     @Test fun `repair cooking constructors leave item component loading until native template materialization`() {
@@ -1470,5 +1791,59 @@ class Neo2612ItemRecipeContractsTest {
             assertTrue(result.errors.any { it.contains(expected, ignoreCase = true) }, "${file.first}: ${result.errors.joinToString()}")
             assertEquals(before, snapshot(source))
         }
+    }
+
+    @Test fun `anonymous Tier constant becomes ToolMaterial with generated repair tag`() {
+        val (source, api) = fixture("anonymous-tier")
+        val mats = put(source, "src/main/java/example/ModMaterials.java", """
+            package example;
+            import net.minecraft.tags.BlockTags;
+            import net.minecraft.tags.TagKey;
+            import net.minecraft.world.item.Items;
+            import net.minecraft.world.item.Tier;
+            import net.minecraft.world.item.crafting.Ingredient;
+            import net.minecraft.world.level.block.Block;
+            public class ModMaterials {
+                public static final Tier FLINT = new Tier() {
+                    @Override public int getUses() { return 131; }
+                    @Override public float getSpeed() { return 4.0F; }
+                    @Override public float getAttackDamageBonus() { return 1.0F; }
+                    @Override public TagKey<Block> getIncorrectBlocksForDrops() { return BlockTags.INCORRECT_FOR_STONE_TOOL; }
+                    @Override public int getEnchantmentValue() { return 5; }
+                    @Override public Ingredient getRepairIngredient() { return Ingredient.of(Items.SUGAR); }
+                };
+            }
+        """.trimIndent())
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val out = mats.readText()
+        assertFalse("new Tier()" in out, out)
+        assertFalse("new ToolMaterial()" in out, out)
+        assertTrue("new ToolMaterial(BlockTags.INCORRECT_FOR_STONE_TOOL, 131, 4.0F, 1.0F, 5," in out ||
+            "new net.minecraft.world.item.ToolMaterial(BlockTags.INCORRECT_FOR_STONE_TOOL, 131, 4.0F, 1.0F, 5," in out, out)
+        assertTrue("modporter/repair/modmaterials/flint" in out, out)
+        val exclusions = Json.parseToJsonElement(
+            source.resolve("src/main/resources/assets/emi/tag/exclusions/modporter_repair_example.json").readText()
+        ).jsonObject
+        assertEquals(buildJsonArray { add("example:modporter/repair/modmaterials/flint") }, exclusions["item"])
+    }
+
+    @Test fun `repair tags already backed by source TagKey do not emit EMI repair exclusions`() {
+        val (source, api) = fixture("tagged-tier-no-emi-exclusion")
+        put(source, "src/main/java/example/TaggedTier.java", """
+            package example;
+            import net.minecraft.tags.TagKey;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.Tier;
+            import net.minecraft.world.item.crafting.Ingredient;
+            import net.neoforged.neoforge.common.SimpleTier;
+            public class TaggedTier {
+                static final TagKey<Item> GEMS = new TagKey<>();
+                public static final Tier COPPER = new SimpleTier(null, 150, 5.0F, 1.5F, 12, () -> Ingredient.of(GEMS));
+            }
+        """.trimIndent())
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertFalse(source.resolve("src/main/resources/assets/emi/tag/exclusions/modporter_repair_example.json").toFile().exists())
     }
 }

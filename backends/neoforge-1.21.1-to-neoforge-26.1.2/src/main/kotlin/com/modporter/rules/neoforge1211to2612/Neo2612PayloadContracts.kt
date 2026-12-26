@@ -52,6 +52,7 @@ internal class Neo2612PayloadContracts {
                 actions += imported to { imported.remove() }
             }
         }
+        val replacedDirectional = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Node, Boolean>())
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString !in BIDIRECTIONAL || call.arguments.size != 3) continue
             val resolved = try { Neo2612Resolution.method(call, types) } catch (failure: RuntimeException) {
@@ -65,6 +66,7 @@ internal class Neo2612PayloadContracts {
                 creation.arguments.size == 2 && !creation.anonymousClassBody.isPresent &&
                     runCatching { creation.resolve().declaringType().qualifiedName }.getOrNull() == DIRECTIONAL
             }
+            if (directional != null) replacedDirectional.add(directional)
             users.add(project)
             actions += call to {
                 // Move the source nodes so later contracts on them still reach them.
@@ -72,6 +74,16 @@ internal class Neo2612PayloadContracts {
                 val sources = call.arguments.take(2) + (directional?.arguments?.toList() ?: listOf(handler))
                 call.setScope(StaticJavaParser.parseExpression(helper))
                 call.setArguments(NodeList(listOf(receiver) + sources))
+            }
+        }
+        if (replacedDirectional.isNotEmpty()) {
+            val remainingDirectional = unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java).any { t ->
+                t.nameAsString == "DirectionalPayloadHandler" &&
+                    replacedDirectional.none { dir -> t.findAncestor(ObjectCreationExpr::class.java).orElse(null) === dir }
+            } || unit.findAll(NameExpr::class.java).any { it.nameAsString == "DirectionalPayloadHandler" }
+            if (!remainingDirectional) {
+                unit.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString == DIRECTIONAL }
+                    .forEach { imported -> actions += imported to { imported.remove() } }
             }
         }
         return actions

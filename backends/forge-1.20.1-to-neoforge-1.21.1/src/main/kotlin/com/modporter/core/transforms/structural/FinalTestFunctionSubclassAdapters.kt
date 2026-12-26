@@ -246,8 +246,7 @@ internal object FinalTestFunctionSubclassAdapters {
             stream.filter { it.extension == "java" }
                 .filter { path ->
                     val relative = projectDir.relativize(path).toString().replace('\\', '/')
-                    !relative.startsWith("build/") &&
-                        !relative.contains("/build/") &&
+                    !com.modporter.core.transforms.util.JavaSourceText.isInBuildOutputDirectory(relative) &&
                         !relative.startsWith("src/references/") &&
                         !relative.contains("/src/references/") &&
                         !relative.startsWith("src/main/java/com/modporter/generated/")

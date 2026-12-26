@@ -16,6 +16,16 @@ public final class LegacyRenderColors {
         return new DustParticleOptions(rgb, scale);
     }
 
+    public static net.minecraft.core.particles.DustColorTransitionOptions dustTransition(Vector3f fromColor, Vector3f toColor, float scale) {
+        int fromRgb = (Mth.floor(fromColor.x() * 255.0F) & 255) << 16
+            | (Mth.floor(fromColor.y() * 255.0F) & 255) << 8
+            | Mth.floor(fromColor.z() * 255.0F) & 255;
+        int toRgb = (Mth.floor(toColor.x() * 255.0F) & 255) << 16
+            | (Mth.floor(toColor.y() * 255.0F) & 255) << 8
+            | Mth.floor(toColor.z() * 255.0F) & 255;
+        return new net.minecraft.core.particles.DustColorTransitionOptions(fromRgb, toRgb, scale);
+    }
+
     /** 1.21.1 Mth.color: alpha is zero and channel shifts retain the old unmasked integer arithmetic. */
     public static int mthColor(float red, float green, float blue) {
         return Mth.floor(red * 255.0F) << 16 | Mth.floor(green * 255.0F) << 8 | Mth.floor(blue * 255.0F);

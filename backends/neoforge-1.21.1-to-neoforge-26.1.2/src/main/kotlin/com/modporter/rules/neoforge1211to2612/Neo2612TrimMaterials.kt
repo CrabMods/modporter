@@ -704,7 +704,7 @@ internal class Neo2612TrimMaterials {
         /** `new TrimMaterial(assetName, ingredient, itemModelIndex, overrideArmorMaterials, description)` (TrimMaterial.java:22-24). */
         private val CANONICAL = Shape(0, 1, 2, 3, 4)
         const val EMPTY_OVERRIDES_TYPE ="java.util.Map<net.minecraft.resources.ResourceKey<net.minecraft.world.item.equipment.EquipmentAsset>, String>"
-        val RECORD_MEMBERS = setOf("assetName", "ingredient", "itemModelIndex", "overrideArmorMaterials")
+        val RECORD_MEMBERS = emptySet<String>()
         const val LEGACY_TRIM_SPRITES = "trims/models/armor/"
         /** Every trim pattern texture of the 1.21.1 client jar; each is RGBA-equal to its 26.1.2 trims/entity/humanoid[_leggings] counterpart. */
         val VANILLA_PATTERNS_1211 = setOf("bolt", "coast", "dune", "eye", "flow", "host", "raiser", "rib", "sentry", "shaper", "silence", "snout",

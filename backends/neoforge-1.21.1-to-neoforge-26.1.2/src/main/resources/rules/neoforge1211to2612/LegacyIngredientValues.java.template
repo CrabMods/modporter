@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.datafixers.util.Either;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
+import java.util.Optional;
+import java.util.stream.Stream;
+import net.minecraft.core.Holder;
+import net.minecraft.core.HolderSet;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.tags.TagKey;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.crafting.Ingredient;
+
+/**
+ * Pure vanilla-26.1.2 counterpart for the removed 1.21.1 `Ingredient.Value`, `Ingredient.ItemValue`, and
+ * `Ingredient.TagValue` hierarchy and accessor bridges. Uses no reflection and no loader-only imports.
+ */
+public final class LegacyIngredientValues {
+    private LegacyIngredientValues() {}
+
+    public interface Value {
+        Collection<ItemStack> getItems();
+    }
+
+    public record ItemValue(ItemStack item) implements Value {
+        @Override
+        public Collection<ItemStack> getItems() {
+            return Collections.singleton(this.item);
+        }
+    }
+
+    public record TagValue(TagKey<Item> tag) implements Value {
+        @Override
+        public Collection<ItemStack> getItems() {
+@TAG_ITEMS_HOOK@            List<ItemStack> list = new ArrayList<>();
+            for (Holder<Item> holder : BuiltInRegistries.ITEM.getTagOrEmpty(this.tag)) {
+                list.add(new ItemStack(holder));
+            }
+            if (list.isEmpty()) {
+                list.add(new ItemStack(Items.BARRIER));
+            }
+            return list;
+        }
+    }
+
+    public static Value[] valuesOf(Ingredient ingredient) {
+        if (ingredient == null || ingredient.isEmpty()) {
+            return new Value[0];
+        }
+        HolderSet<Item> values = ingredient.getValues();
+        Optional<TagKey<Item>> tagKey = values.unwrapKey();
+        if (tagKey.isPresent()) {
+            return new Value[] { new TagValue(tagKey.get()) };
+        }
+        return values.stream()
+            .map(holder -> (Value) new ItemValue(new ItemStack(holder)))
+            .toArray(Value[]::new);
+    }
+
+    public static Ingredient fromValues(Stream<? extends Value> stream) {
+        List<Value> values = stream.map(v -> (Value) v).toList();
+        if (values.isEmpty()) {
+            return Ingredient.of(EMPTY_HOLDER_SET);
+        }
+        if (values.size() == 1 && values.get(0) instanceof TagValue tagValue) {
+            return Ingredient.of(new LazyTagHolderSet(tagValue.tag()));
+        }
+        List<Item> items = values.stream()
+            .flatMap(v -> v.getItems().stream())
+            .filter(stack -> stack != null && !stack.isEmpty())
+            .map(ItemStack::getItem)
+            .distinct()
+            .toList();
+        if (items.isEmpty()) {
+            return Ingredient.of(EMPTY_HOLDER_SET);
+        }
+        return Ingredient.of(items.stream());
+    }
+
+    public static void clearCache(Ingredient ingredient) {
+        // 26.1.2 Ingredient holds a HolderSet directly and has no cached ItemStack[] array.
+    }
+
+    private static final HolderSet<Item> EMPTY_HOLDER_SET = new HolderSet.ListBacked<>() {
+        @Override public Either<TagKey<Item>, List<Holder<Item>>> unwrap() { return Either.right(List.of()); }
+        @Override public Optional<TagKey<Item>> unwrapKey() { return Optional.empty(); }
+        @Override public boolean isImmediatelyResolvable() { return false; }
+        @Override public boolean isBound() { return true; }
+        @Override public boolean contains(Holder<Item> item) { return false; }
+        @Override public List<Holder<Item>> contents() { return List.of(); }
+    };
+
+    private static final class LazyTagHolderSet extends HolderSet.ListBacked<Item> {
+        private final TagKey<Item> key;
+        private volatile List<Holder<Item>> snapshot;
+
+        private LazyTagHolderSet(TagKey<Item> key) {
+            this.key = key;
+        }
+
+        @Override public Either<TagKey<Item>, List<Holder<Item>>> unwrap() { return Either.left(this.key); }
+        @Override public Optional<TagKey<Item>> unwrapKey() { return Optional.of(this.key); }
+        @Override public boolean isImmediatelyResolvable() { return false; }
+        @Override public boolean isBound() { return this.snapshot != null || BuiltInRegistries.ITEM.get(this.key).isPresent(); }
+        @Override public boolean contains(Holder<Item> item) { return contents().contains(item); }
+
+        @Override public List<Holder<Item>> contents() {
+            List<Holder<Item>> items = this.snapshot;
+            return items != null ? items : resolve();
+        }
+
+        private synchronized List<Holder<Item>> resolve() {
+            if (this.snapshot == null) {
+                List<Holder<Item>> values = new ArrayList<>();
+                BuiltInRegistries.ITEM.getTagOrEmpty(this.key).forEach(values::add);
+                if (values.isEmpty()) {
+                    values.add(Items.BARRIER.builtInRegistryHolder());
+                }
+                this.snapshot = List.copyOf(values);
+            }
+            return this.snapshot;
+        }
+    }
+}

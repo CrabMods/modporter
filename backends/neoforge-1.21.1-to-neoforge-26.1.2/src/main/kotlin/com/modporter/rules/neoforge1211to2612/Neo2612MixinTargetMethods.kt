@@ -22,6 +22,16 @@ import com.modporter.core.pipeline.ReportNote
  */
 class Neo2612MixinTargetMethods {
     class Change(val owner: String, val name: String, val from: List<String>, val to: List<String>, val evidence: String)
+    private class ParameterWidening(val owner: String, val name: String, val from: List<String>, val to: List<String>,
+                                    val returnDescriptor: String, val evidence: String) {
+        init {
+            require(from.size == to.size) { "Parameter widening $owner#$name must preserve parameter count" }
+        }
+
+        val sourceDescriptor get() = "(${from.joinToString("") { jvmDescriptor(it) }})$returnDescriptor"
+        val targetDescriptor get() = "(${to.joinToString("") { jvmDescriptor(it) }})$returnDescriptor"
+        val changedIndices get() = from.indices.filter { from[it] != to[it] }
+    }
     private class CreativeRedirect(val owner: String, val selector: String, val descriptor: String,
                                    val originalReceiver: String, val targetReceiver: String,
                                    val originalValue: (String) -> String, val evidence: String) {
@@ -32,9 +42,12 @@ class Neo2612MixinTargetMethods {
 
     companion object {
         private const val MIXIN = "org.spongepowered.asm.mixin.Mixin"
+        private const val SHADOW = "org.spongepowered.asm.mixin.Shadow"
+        private const val INVOKER = "org.spongepowered.asm.mixin.gen.Invoker"
         private const val INJECT = "org.spongepowered.asm.mixin.injection.Inject"
         private const val REDIRECT = "org.spongepowered.asm.mixin.injection.Redirect"
         private const val AT = "org.spongepowered.asm.mixin.injection.At"
+        private const val BLOCK = "net.minecraft.world.level.block.Block"
         private const val LIVING_ENTITY = "net.minecraft.world.entity.LivingEntity"
         private const val LIVING_DESCRIPTOR = "Lnet/minecraft/world/entity/LivingEntity;"
         private const val DAMAGE_SOURCE = "Lnet/minecraft/world/damagesource/DamageSource;"
@@ -91,6 +104,44 @@ class Neo2612MixinTargetMethods {
                 "1.21.1 net/minecraft/world/level/block/SweetBerryBushBlock.java:79 entityInside(BlockState, Level, BlockPos, Entity) " +
                     "(sha256 1edd6f2c2229c3eaccb4c2d193fdbc0ce82af8006b81c44313747d50bdd1735d); 26.1.2 same source:83 adds " +
                     "InsideBlockEffectApplier and boolean after Entity (sha256 981402b0c9b1ea9a9ab224cbf2c41d951445acd89cc14eecdf516c7f89af1102)"))
+        private val PARAMETER_WIDENINGS = listOf(
+            ParameterWidening(
+                owner = BLOCK,
+                name = "getDrops",
+                from = listOf(
+                    "net.minecraft.world.level.block.state.BlockState",
+                    "net.minecraft.server.level.ServerLevel",
+                    "net.minecraft.core.BlockPos",
+                    "net.minecraft.world.level.block.entity.BlockEntity",
+                    "net.minecraft.world.entity.Entity",
+                    "net.minecraft.world.item.ItemStack"
+                ),
+                to = listOf(
+                    "net.minecraft.world.level.block.state.BlockState",
+                    "net.minecraft.server.level.ServerLevel",
+                    "net.minecraft.core.BlockPos",
+                    "net.minecraft.world.level.block.entity.BlockEntity",
+                    "net.minecraft.world.entity.Entity",
+                    "net.minecraft.world.item.ItemInstance"
+                ),
+                returnDescriptor = "Ljava/util/List;",
+                evidence = "1.21.1 net/minecraft/world/level/block/Block#getDrops(BlockState, ServerLevel, BlockPos, BlockEntity, Entity, ItemStack) " +
+                    "widened parameter 5 in 26.1.2 from ItemStack to net.minecraft.world.item.ItemInstance (ItemStack implements ItemInstance)"
+            )
+        )
+
+        private fun jvmDescriptor(type: String): String = when (type) {
+            "boolean" -> "Z"
+            "byte" -> "B"
+            "short" -> "S"
+            "char" -> "C"
+            "int" -> "I"
+            "long" -> "J"
+            "float" -> "F"
+            "double" -> "D"
+            "void" -> "V"
+            else -> "L${type.replace('.', '/')};"
+        }
         /** Source APIs this family migrates, for the per-file symbol gate. */
         val names = listOf(MIXIN)
     }
@@ -240,6 +291,141 @@ class Neo2612MixinTargetMethods {
         }
     }
 
+    private fun invokerTargetName(methodName: String): String? = when {
+        methodName.startsWith("invoke") && methodName.length > 6 && methodName[6].isUpperCase() ->
+            methodName[6].lowercaseChar() + methodName.substring(7)
+        methodName.startsWith("call") && methodName.length > 4 && methodName[4].isUpperCase() ->
+            methodName[4].lowercaseChar() + methodName.substring(5)
+        else -> null
+    }
+
+    private fun parameterWidening(
+        type: ClassOrInterfaceDeclaration,
+        method: MethodDeclaration,
+        annotation: AnnotationExpr,
+        targets: List<String>,
+        widenings: List<ParameterWidening>
+    ): (() -> Unit)? {
+        val annName = qualified(annotation)
+        val paramTypes = method.parameters.map { runCatching { it.type.resolve().describe() }.getOrNull() }
+        val where = "${type.nameAsString}#${method.nameAsString}"
+
+        if (annName == SHADOW) {
+            val prefix = (member(annotation, "prefix") as? StringLiteralExpr)?.asString() ?: "shadow$"
+            for (widening in widenings) {
+                if (method.nameAsString != widening.name && method.nameAsString != "$prefix${widening.name}") continue
+                if (paramTypes == widening.to) return null
+                if (paramTypes != widening.from) continue
+                require(targets == listOf(widening.owner)) {
+                    "@Shadow $where widens ${widening.owner}#${widening.name}; multi-target mixins are unsupported"
+                }
+                val body = method.body.orElse(null)
+                for (index in widening.changedIndices) {
+                    val param = method.parameters[index]
+                    require(param.type.annotations.isEmpty() &&
+                        (body == null || body.findAll(SimpleName::class.java).none { it.identifier == param.nameAsString })) {
+                        "@Shadow $where cannot widen annotated or body-referenced parameter `${param.nameAsString}`"
+                    }
+                }
+                notes += ReportNote(
+                    "Mixin target widened",
+                    "$where: @Shadow ${widening.owner}#${widening.name} parameter(s) ${widening.changedIndices} widened to ${widening.changedIndices.map { widening.to[it] }}. Evidence: ${widening.evidence}"
+                )
+                return {
+                    for (index in widening.changedIndices) {
+                        method.parameters[index].setType(StaticJavaParser.parseType(widening.to[index]))
+                    }
+                }
+            }
+            return null
+        }
+
+        if (annName == INVOKER) {
+            val literal = member(annotation, "value") as? StringLiteralExpr
+            val inferred = if (literal == null) invokerTargetName(method.nameAsString) else null
+            for (widening in widenings) {
+                val explicitSource = "${widening.name}${widening.sourceDescriptor}"
+                val explicitTarget = "${widening.name}${widening.targetDescriptor}"
+                val matched = (literal != null && literal.asString() in setOf(widening.name, explicitSource, explicitTarget)) ||
+                    (literal == null && inferred == widening.name)
+                if (!matched) continue
+                if (paramTypes == widening.to) {
+                    if (literal?.asString() == explicitSource) {
+                        require(targets == listOf(widening.owner)) {
+                            "@Invoker $where widens ${widening.owner}#${widening.name}; multi-target mixins are unsupported"
+                        }
+                        notes += ReportNote(
+                            "Mixin target widened",
+                            "$where: @Invoker descriptor updated to $explicitTarget. Evidence: ${widening.evidence}"
+                        )
+                        return { literal.setValue(explicitTarget) }
+                    }
+                    return null
+                }
+                if (paramTypes != widening.from) {
+                    require(literal?.asString() != explicitSource) {
+                        "@Invoker $where targets $explicitSource with mismatched parameters $paramTypes"
+                    }
+                    continue
+                }
+                require(targets == listOf(widening.owner) && widening.changedIndices.all { method.parameters[it].type.annotations.isEmpty() }) {
+                    "@Invoker $where cannot widen ${widening.owner}#${widening.name} on multi-target or type-annotated parameter"
+                }
+                notes += ReportNote(
+                    "Mixin target widened",
+                    "$where: @Invoker ${widening.owner}#${widening.name} parameter(s) ${widening.changedIndices} widened to ${widening.changedIndices.map { widening.to[it] }}. Evidence: ${widening.evidence}"
+                )
+                return {
+                    if (literal?.asString() == explicitSource) {
+                        literal.setValue(explicitTarget)
+                    }
+                    for (index in widening.changedIndices) {
+                        method.parameters[index].setType(StaticJavaParser.parseType(widening.to[index]))
+                    }
+                }
+            }
+            return null
+        }
+
+        val references = values(member(annotation, "method")) + values(member(annotation, "value"))
+        val literals = references.mapNotNull { it as? StringLiteralExpr }
+        val names = literals.map { it.asString() }
+        for (widening in widenings) {
+            val explicitSource = "${widening.name}${widening.sourceDescriptor}"
+            val explicitTarget = "${widening.name}${widening.targetDescriptor}"
+            val hasExplicitSource = names.any { it == explicitSource }
+            val hasNameOnly = names.any { it == widening.name }
+            val sourceInjectShape = paramTypes.size > widening.from.size &&
+                paramTypes.take(widening.from.size) == widening.from &&
+                paramTypes[widening.from.size]?.substringBefore('<') in CALLBACKS
+            if (!hasExplicitSource && !(hasNameOnly && sourceInjectShape)) continue
+
+            require(targets == listOf(widening.owner) && annName == INJECT && references.size == 1 && literals.size == 1 && sourceInjectShape) {
+                "@${annotation.nameAsString} $where targets widened ${widening.owner}#${widening.name}; only single-target @Inject matching the 1.21.1 descriptor is supported"
+            }
+            val body = method.body.orElse(null)
+            require(body != null && widening.changedIndices.all { index ->
+                val param = method.parameters[index]
+                param.type.annotations.isEmpty() && body.findAll(SimpleName::class.java).none { it.identifier == param.nameAsString }
+            }) {
+                "@Inject $where reads or annotates widened parameter(s) ${widening.changedIndices} of ${widening.owner}#${widening.name}"
+            }
+            notes += ReportNote(
+                "Mixin target widened",
+                "$where: @Inject ${widening.owner}#${widening.name} parameter(s) ${widening.changedIndices} widened to ${widening.changedIndices.map { widening.to[it] }}. Evidence: ${widening.evidence}"
+            )
+            return {
+                if (hasExplicitSource) {
+                    literals.single().setValue(explicitTarget)
+                }
+                for (index in widening.changedIndices) {
+                    method.parameters[index].setType(StaticJavaParser.parseType(widening.to[index]))
+                }
+            }
+        }
+        return null
+    }
+
     fun plan(unit: CompilationUnit): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
@@ -247,10 +433,11 @@ class Neo2612MixinTargetMethods {
             val targets = values(member(mixin, "value")).mapNotNull { (it as? ClassExpr)?.type?.let { t -> runCatching { t.resolve().describe() }.getOrNull() } } +
                 values(member(mixin, "targets")).mapNotNull { (it as? StringLiteralExpr)?.asString()?.replace('/', '.')?.replace('$', '.') }
             val changes = CHANGES.filter { it.owner in targets }
+            val widenings = PARAMETER_WIDENINGS.filter { it.owner in targets }
             val creative = CREATIVE_REDIRECTS.any { it.owner in targets }
             val flowingFluid = FLOWING_FLUID in targets
             val living = LIVING_ENTITY in targets
-            if (changes.isEmpty() && !creative && !flowingFluid && !living) continue
+            if (changes.isEmpty() && widenings.isEmpty() && !creative && !flowingFluid && !living) continue
             for (method in type.methods) {
                 for (annotation in method.annotations) {
                     if (living) livingEntityInvocation(method, annotation, targets)?.let(actions::add)
@@ -259,6 +446,9 @@ class Neo2612MixinTargetMethods {
                     }
                     if (flowingFluid) {
                         flowingFluidCanPassThrough(unit, type, method, annotation, targets)?.let(actions::add)
+                    }
+                    if (widenings.isNotEmpty()) {
+                        parameterWidening(type, method, annotation, targets, widenings)?.let(actions::add)
                     }
                     val references = values(member(annotation, "method")) + values(member(annotation, "value"))
                     val names = references.mapNotNull { (it as? StringLiteralExpr)?.asString() }

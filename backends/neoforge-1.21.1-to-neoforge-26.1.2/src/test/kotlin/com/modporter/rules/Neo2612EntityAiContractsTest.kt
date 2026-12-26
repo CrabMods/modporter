@@ -290,15 +290,27 @@ class Neo2612EntityAiContractsTest {
                     return Mob.createMobAttributes().add("health", 8).add("speed", 0.23);
                 }
             }
+            class SubScopedPet extends Companion {
+                static AttributeSupplier.Builder attributes() {
+                    return Companion.createMobAttributes().add("health", 10);
+                }
+                static AttributeSupplier.Builder bareAttributes() {
+                    return createMobAttributes().add("health", 4);
+                }
+            }
             class OtherMob extends Mob {
                 static AttributeSupplier.Builder attributes() { return Mob.createMobAttributes(); }
+                static AttributeSupplier.Builder subAttributes() { return OtherMob.createMobAttributes(); }
             }
         """))
         val planner = Neo2612EntityAiContracts(project.root, project.units, project.solver, Neo2612GeneratedMixins())
         project.units.flatMap(planner::plan).forEach { it() }
         val printed = print(project).getValue("sample/Pet.java")
         assertContains(printed, """return net.minecraft.world.entity.animal.Animal.createAnimalAttributes().add("health", 8).add("speed", 0.23);""")
+        assertContains(printed, """return net.minecraft.world.entity.animal.Animal.createAnimalAttributes().add("health", 10);""")
+        assertContains(printed, """return net.minecraft.world.entity.animal.Animal.createAnimalAttributes().add("health", 4);""")
         assertContains(printed, "return Mob.createMobAttributes();")
+        assertContains(printed, "return OtherMob.createMobAttributes();")
         assertTrue(planner.notes().any { it.section == "Animal attributes" })
         assertTrue(Neo2612EntityAiContracts(project.root, project.units, project.solver, Neo2612GeneratedMixins())
             .plan(project.units.single()).isEmpty())
@@ -517,6 +529,62 @@ class Neo2612EntityAiContractsTest {
         assertContains(output, "return !this.level().isClientSide();")
         assertTrue(carriage.getMethodsByName("isClientAuthoritative").isEmpty())
         assertTrue(family.generated().isEmpty())
+    }
+
+    @Test fun `constant false local control on a rideable plain entity disables both side authority hooks and bridges base calls`() {
+        val path = "fixture/Board.java"
+        val source = mapOf(path to """
+            package fixture;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.entity.LivingEntity;
+            class Board extends Entity {
+                private final LivingEntity rider;
+                Board(boolean client, LivingEntity rider) { super(client); this.rider = rider; }
+                @Override public LivingEntity getControllingPassenger() { return rider; }
+                @Override public boolean isControlledByLocalInstance() { return false; }
+                boolean checkSelf() { return this.isControlledByLocalInstance(); }
+                boolean checkViaBase(Entity other) { return other.isControlledByLocalInstance(); }
+            }
+        """)
+        val api = oldApi().toMutableMap()
+        val entity = "net/minecraft/world/entity/Entity.java"
+        api[entity] = api.getValue(entity).replace("public class Entity {", "public class Entity extends fixtureapi.AttachmentHolder {")
+        api["fixtureapi/AttachmentHolder.java"] = "package fixtureapi; public class AttachmentHolder {}"
+        val project = project("never-local-control", api, source)
+        val family = Neo2612EntityAiContracts(project.root, project.units, project.solver, Neo2612GeneratedMixins())
+        project.units.forEach { unit -> family.plan(unit).forEach { it() } }
+        val output = print(project).getValue(path)
+        val unit = project.parser.parse(output).result.orElseThrow()
+        val board = unit.getClassByName("Board").orElseThrow()
+        assertTrue(board.getMethodsByName("isControlledByLocalInstance").single().annotations.isEmpty())
+        assertContains(output, "implements com.modporter.generated.contracts.v2612.entityai.LegacyEntityAuthority.Override")
+        assertContains(output, "protected boolean isLocalClientAuthoritative()")
+        assertContains(output, "public boolean isClientAuthoritative()")
+        assertContains(output, "this.level().isClientSide() ? false : !this.isControlledByLocalInstance()")
+        assertContains(output, "public boolean isEffectiveAi()")
+        assertContains(output, "return !this.level().isClientSide();")
+        assertContains(output, "LegacyEntityAuthority.isControlledByLocalInstance(other)")
+        val generated = family.generated().values.joinToString("\n")
+        assertContains(generated, "entity instanceof Override custom")
+    }
+
+    @Test fun `constant false local control on LivingEntity still refuses before mutation`() {
+        val source = mapOf("fixture/PuppetLiving.java" to """
+            package fixture;
+            import net.minecraft.world.entity.LivingEntity;
+            class PuppetLiving extends LivingEntity {
+                @Override public boolean isControlledByLocalInstance() { return false; }
+            }
+        """)
+        val project = project("never-local-living-refusal", oldApi(), source)
+        val before = print(project)
+        val mixins = Neo2612GeneratedMixins()
+        val failure = assertFailsWith<IllegalArgumentException> {
+            Neo2612EntityAiContracts(project.root, project.units, project.solver, mixins)
+        }
+        assertContains(failure.message.orEmpty(), "needs a separate target authority bridge")
+        assertEquals(before, print(project))
+        assertTrue(mixins.registered(project.root).isEmpty())
     }
 
     @Test fun `super-guarded local control override splits client and server authority and bridges base calls`() {
@@ -1146,4 +1214,297 @@ class Neo2612EntityAiContractsTest {
         """
     )
 
+    @Test fun `Animal and TemptGoal mob Monster and Mob attribute factories supply TEMPT_RANGE cleanly and idempotently`() {
+        val api = mapOf(
+            "net/minecraft/world/entity/Entity.java" to """
+                package net.minecraft.world.entity;
+                public abstract class Entity {}
+            """,
+            "net/minecraft/world/entity/EntityType.java" to """
+                package net.minecraft.world.entity;
+                public class EntityType<T extends Entity> {}
+            """,
+            "net/minecraft/world/entity/LivingEntity.java" to """
+                package net.minecraft.world.entity;
+                import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
+                public class LivingEntity extends Entity {
+                    public static AttributeSupplier.Builder createLivingAttributes() { return new AttributeSupplier.Builder(); }
+                }
+            """,
+            "net/minecraft/world/entity/ai/attributes/Attributes.java" to """
+                package net.minecraft.world.entity.ai.attributes;
+                public class Attributes {
+                    public static final String MAX_HEALTH = "health";
+                    public static final String TEMPT_RANGE = "tempt_range";
+                }
+            """,
+            "net/minecraft/world/entity/ai/attributes/AttributeSupplier.java" to """
+                package net.minecraft.world.entity.ai.attributes;
+                public class AttributeSupplier {
+                    public static class Builder {
+                        public Builder add(String name, double value) { return this; }
+                        public AttributeSupplier build() { return new AttributeSupplier(); }
+                    }
+                }
+            """,
+            "net/minecraft/world/entity/Mob.java" to """
+                package net.minecraft.world.entity;
+                import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
+                public class Mob extends LivingEntity {
+                    public static AttributeSupplier.Builder createMobAttributes() { return new AttributeSupplier.Builder(); }
+                }
+            """,
+            "net/minecraft/world/entity/PathfinderMob.java" to """
+                package net.minecraft.world.entity;
+                public class PathfinderMob extends Mob {}
+            """,
+            "net/minecraft/world/entity/animal/Animal.java" to """
+                package net.minecraft.world.entity.animal;
+                public class Animal extends net.minecraft.world.entity.PathfinderMob {}
+            """,
+            "net/minecraft/world/entity/animal/WaterAnimal.java" to """
+                package net.minecraft.world.entity.animal;
+                public class WaterAnimal extends net.minecraft.world.entity.PathfinderMob {}
+            """,
+            "net/minecraft/world/entity/monster/Monster.java" to """
+                package net.minecraft.world.entity.monster;
+                import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
+                public class Monster extends net.minecraft.world.entity.PathfinderMob {
+                    public static AttributeSupplier.Builder createMonsterAttributes() { return new AttributeSupplier.Builder(); }
+                }
+            """,
+            "net/minecraft/world/entity/ai/goal/TemptGoal.java" to """
+                package net.minecraft.world.entity.ai.goal;
+                public class TemptGoal {
+                    public TemptGoal(net.minecraft.world.entity.PathfinderMob mob, double speed) {}
+                }
+            """,
+            "net/neoforged/neoforge/event/entity/EntityAttributeCreationEvent.java" to """
+                package net.neoforged.neoforge.event.entity;
+                public class EntityAttributeCreationEvent {
+                    public void put(net.minecraft.world.entity.EntityType<? extends net.minecraft.world.entity.LivingEntity> type,
+                                    net.minecraft.world.entity.ai.attributes.AttributeSupplier supplier) {}
+                }
+            """
+        )
+        val project = project("tempt-range-attrs", api, mapOf(
+            "sample/CustomTempt.java" to """
+                package sample;
+                import net.minecraft.world.entity.PathfinderMob;
+                import net.minecraft.world.entity.ai.goal.TemptGoal;
+                class CustomTempt extends TemptGoal {
+                    CustomTempt(PathfinderMob mob, double speed) { super(mob, speed); }
+                }
+            """,
+            "sample/Entities.java" to """
+                package sample;
+                import net.minecraft.world.entity.EntityType;
+                import net.minecraft.world.entity.Mob;
+                import net.minecraft.world.entity.animal.Animal;
+                import net.minecraft.world.entity.animal.WaterAnimal;
+                import net.minecraft.world.entity.monster.Monster;
+                import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
+                import net.minecraft.world.entity.ai.attributes.Attributes;
+                import net.minecraft.world.entity.ai.goal.TemptGoal;
+                import net.neoforged.neoforge.event.entity.EntityAttributeCreationEvent;
+
+                class SnakeAnimal extends Animal {
+                    static AttributeSupplier.Builder bakeAttributes() {
+                        return Monster.createMonsterAttributes().add(Attributes.MAX_HEALTH, 40.0D);
+                    }
+                }
+                class TemptingFish extends WaterAnimal {
+                    void registerGoals() {
+                        new TemptGoal(this, 1.0D);
+                    }
+                    static AttributeSupplier.Builder bakeAttributes() {
+                        return Monster.createMonsterAttributes().add(Attributes.MAX_HEALTH, 10.0D);
+                    }
+                }
+                class CustomTemptMob extends Mob {
+                    void registerGoals() {
+                        new CustomTempt(null, 1.0D);
+                    }
+                    static AttributeSupplier.Builder bakeAttributes() {
+                        return Mob.createMobAttributes().add(Attributes.MAX_HEALTH, 12.0D);
+                    }
+                }
+                class PlainMonster extends Monster {
+                    static AttributeSupplier.Builder bakeAttributes() {
+                        return Monster.createMonsterAttributes().add(Attributes.MAX_HEALTH, 25.0D);
+                    }
+                }
+                class ExplicitRangeAnimal extends Animal {
+                    static AttributeSupplier.Builder bakeAttributes() {
+                        return Monster.createMonsterAttributes().add(Attributes.MAX_HEALTH, 20.0D).add(Attributes.TEMPT_RANGE, 16.0D);
+                    }
+                }
+                class RegistryAttrs {
+                    static final EntityType<SnakeAnimal> SNAKE = null;
+                    static void onAttrs(EntityAttributeCreationEvent event) {
+                        event.put(SNAKE, Monster.createMonsterAttributes().add(Attributes.MAX_HEALTH, 30.0D).build());
+                    }
+                }
+            """
+        ))
+        val planner = Neo2612EntityAiContracts(project.root, project.units, project.solver, Neo2612GeneratedMixins())
+        project.units.flatMap(planner::plan).forEach { it() }
+        val printed = print(project).getValue("sample/Entities.java")
+        val temptAttr = "net.minecraft.world.entity.ai.attributes.Attributes.TEMPT_RANGE"
+        assertContains(printed, "return Monster.createMonsterAttributes().add($temptAttr, 10.0D).add(Attributes.MAX_HEALTH, 40.0D);")
+        assertContains(printed, "return Monster.createMonsterAttributes().add($temptAttr, 10.0D).add(Attributes.MAX_HEALTH, 10.0D);")
+        assertContains(printed, "return Mob.createMobAttributes().add($temptAttr, 10.0D).add(Attributes.MAX_HEALTH, 12.0D);")
+        assertContains(printed, "return Monster.createMonsterAttributes().add(Attributes.MAX_HEALTH, 25.0D);")
+        assertContains(printed, "return Monster.createMonsterAttributes().add(Attributes.MAX_HEALTH, 20.0D).add(Attributes.TEMPT_RANGE, 16.0D);")
+        assertContains(printed, "event.put(SNAKE, Monster.createMonsterAttributes().add($temptAttr, 10.0D).add(Attributes.MAX_HEALTH, 30.0D).build());")
+        assertTrue(planner.notes().any { it.section == "Animal attributes" })
+        val rerun = Neo2612EntityAiContracts(project.root, project.units, project.solver, Neo2612GeneratedMixins())
+        assertTrue(project.units.flatMap(rerun::plan).isEmpty(), "Expected idempotent re-run")
+    }
+
+    @Test fun `vanilla Rabbit Goat and Zombie subclasses receive required superclass attributes without duplicating explicit ones`() {
+        val api = mapOf(
+            "net/minecraft/world/entity/Entity.java" to """
+                package net.minecraft.world.entity;
+                public abstract class Entity {}
+            """,
+            "net/minecraft/world/entity/LivingEntity.java" to """
+                package net.minecraft.world.entity;
+                import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
+                public class LivingEntity extends Entity {
+                    public static AttributeSupplier.Builder createLivingAttributes() { return new AttributeSupplier.Builder(); }
+                }
+            """,
+            "net/minecraft/world/entity/ai/attributes/Attributes.java" to """
+                package net.minecraft.world.entity.ai.attributes;
+                public class Attributes {
+                    public static final String MAX_HEALTH = "health";
+                    public static final String MOVEMENT_SPEED = "speed";
+                    public static final String TEMPT_RANGE = "tempt_range";
+                    public static final String ATTACK_DAMAGE = "attack_damage";
+                    public static final String SPAWN_REINFORCEMENTS_CHANCE = "spawn_reinforcements";
+                }
+            """,
+            "net/minecraft/world/entity/ai/attributes/AttributeSupplier.java" to """
+                package net.minecraft.world.entity.ai.attributes;
+                public class AttributeSupplier {
+                    public static class Builder {
+                        public Builder add(String name, double value) { return this; }
+                        public AttributeSupplier build() { return new AttributeSupplier(); }
+                    }
+                }
+            """,
+            "net/minecraft/world/entity/Mob.java" to """
+                package net.minecraft.world.entity;
+                import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
+                public class Mob extends LivingEntity {
+                    public static AttributeSupplier.Builder createMobAttributes() { return new AttributeSupplier.Builder(); }
+                }
+            """,
+            "net/minecraft/world/entity/PathfinderMob.java" to """
+                package net.minecraft.world.entity;
+                public class PathfinderMob extends Mob {}
+            """,
+            "net/minecraft/world/entity/animal/Animal.java" to """
+                package net.minecraft.world.entity.animal;
+                import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
+                public class Animal extends net.minecraft.world.entity.PathfinderMob {
+                    public static AttributeSupplier.Builder createAnimalAttributes() { return new AttributeSupplier.Builder(); }
+                }
+            """,
+            "net/minecraft/world/entity/animal/Rabbit.java" to """
+                package net.minecraft.world.entity.animal;
+                public class Rabbit extends Animal {}
+            """,
+            "net/minecraft/world/entity/animal/goat/Goat.java" to """
+                package net.minecraft.world.entity.animal.goat;
+                import net.minecraft.world.entity.animal.Animal;
+                public class Goat extends Animal {}
+            """,
+            "net/minecraft/world/entity/monster/Monster.java" to """
+                package net.minecraft.world.entity.monster;
+                import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
+                public class Monster extends net.minecraft.world.entity.PathfinderMob {
+                    public static AttributeSupplier.Builder createMonsterAttributes() { return new AttributeSupplier.Builder(); }
+                }
+            """,
+            "net/minecraft/world/entity/monster/Zombie.java" to """
+                package net.minecraft.world.entity.monster;
+                public class Zombie extends Monster {}
+            """
+        )
+        val project = project("superclass-required-attrs", api, mapOf(
+            "sample/Subclasses.java" to """
+                package sample;
+                import net.minecraft.world.entity.Mob;
+                import net.minecraft.world.entity.animal.Animal;
+                import net.minecraft.world.entity.animal.Rabbit;
+                import net.minecraft.world.entity.animal.goat.Goat;
+                import net.minecraft.world.entity.monster.Monster;
+                import net.minecraft.world.entity.monster.Zombie;
+                import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
+                import net.minecraft.world.entity.ai.attributes.Attributes;
+
+                class EasterBunny extends Rabbit {
+                    static AttributeSupplier.Builder createAttributes() {
+                        return Mob.createMobAttributes().add(Attributes.MAX_HEALTH, 20.0).add(Attributes.MOVEMENT_SPEED, 0.35);
+                    }
+                }
+                class ArmedBunny extends Rabbit {
+                    static AttributeSupplier.Builder createAttributes() {
+                        return Mob.createMobAttributes().add(Attributes.MAX_HEALTH, 10.0).add(Attributes.ATTACK_DAMAGE, 4.0);
+                    }
+                }
+                class WildGoat extends Goat {
+                    static AttributeSupplier.Builder createAttributes() {
+                        return Mob.createMobAttributes().add(Attributes.MAX_HEALTH, 12.0);
+                    }
+                }
+                class FierceGoat extends Goat {
+                    static AttributeSupplier.Builder createAttributes() {
+                        return Monster.createMonsterAttributes().add(Attributes.MAX_HEALTH, 14.0);
+                    }
+                }
+                class PlainZombie extends Zombie {
+                    static AttributeSupplier.Builder createAttributes() {
+                        return Mob.createMobAttributes().add(Attributes.MAX_HEALTH, 24.0);
+                    }
+                }
+                class VarBunny extends Rabbit {
+                    static AttributeSupplier.Builder createAttributes() {
+                        AttributeSupplier.Builder b = Mob.createMobAttributes();
+                        b.add(Attributes.ATTACK_DAMAGE, 5.0);
+                        return b;
+                    }
+                }
+                class PlainAnimal extends Animal {
+                    static AttributeSupplier.Builder createAttributes() {
+                        return Mob.createMobAttributes().add(Attributes.MAX_HEALTH, 8.0);
+                    }
+                }
+                class PlainMob extends Mob {
+                    static AttributeSupplier.Builder createAttributes() {
+                        return Mob.createMobAttributes().add(Attributes.MAX_HEALTH, 6.0);
+                    }
+                }
+            """
+        ))
+        val planner = Neo2612EntityAiContracts(project.root, project.units, project.solver, Neo2612GeneratedMixins())
+        project.units.flatMap(planner::plan).forEach { it() }
+        val printed = print(project).getValue("sample/Subclasses.java")
+        val attrPrefix = "net.minecraft.world.entity.ai.attributes.Attributes"
+        val animalFactory = "net.minecraft.world.entity.animal.Animal.createAnimalAttributes()"
+        assertContains(printed, "return $animalFactory.add($attrPrefix.ATTACK_DAMAGE, 3.0D).add(Attributes.MAX_HEALTH, 20.0).add(Attributes.MOVEMENT_SPEED, 0.35);")
+        assertContains(printed, "return $animalFactory.add(Attributes.MAX_HEALTH, 10.0).add(Attributes.ATTACK_DAMAGE, 4.0);")
+        assertContains(printed, "return $animalFactory.add($attrPrefix.ATTACK_DAMAGE, 2.0D).add(Attributes.MAX_HEALTH, 12.0);")
+        assertContains(printed, "return Monster.createMonsterAttributes().add($attrPrefix.TEMPT_RANGE, 10.0D).add(Attributes.MAX_HEALTH, 14.0);")
+        assertContains(printed, "return Mob.createMobAttributes().add($attrPrefix.SPAWN_REINFORCEMENTS_CHANCE, 0.0D).add(Attributes.MAX_HEALTH, 24.0);")
+        assertFalse("ATTACK_DAMAGE, 0.0" in printed || "TEMPT_RANGE" in printed.substringAfter("PlainZombie").substringBefore("VarBunny"), printed)
+        assertContains(printed, "AttributeSupplier.Builder b = $animalFactory;\n        b.add(Attributes.ATTACK_DAMAGE, 5.0);")
+        assertContains(printed, "return $animalFactory.add(Attributes.MAX_HEALTH, 8.0);")
+        assertContains(printed, "return Mob.createMobAttributes().add(Attributes.MAX_HEALTH, 6.0);")
+        assertTrue(planner.notes().any { it.section == "Inherited entity attributes" })
+        val rerun = Neo2612EntityAiContracts(project.root, project.units, project.solver, Neo2612GeneratedMixins())
+        assertTrue(project.units.flatMap(rerun::plan).isEmpty(), "Expected idempotent re-run")
+    }
 }

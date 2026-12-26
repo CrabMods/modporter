@@ -34,6 +34,9 @@ import java.util.zip.ZipFile
 /** A ported mod's or library's 1.21.1 dimension effects entry: `table#isFoggyAt(ClientLevel, int, int)` for each of [types]. */
 @Serializable data class DimensionEffectsContract(val table: String, val types: List<String>)
 
+/** A class moved across packages between a 1.21.1 dependency JAR and its pinned 26.1.2 port artifact. */
+data class LinkedRelocatedType(val from: String, val to: String, val targetClass: String, val sha256: String)
+
 internal object ClientContracts {
     const val MANIFEST = "META-INF/modporter/client-contracts.json"
     const val ITEM_EVENT = "net.neoforged.neoforge.client.event.RegisterColorHandlersEvent.Item"
@@ -737,12 +740,13 @@ class Neo2612LinkedClientContracts(private val candidates: PortCandidateCatalog,
                                    private val modules: () -> List<ResolvedSourceModule>) {
     private var cache: Pair<Set<String>, List<ClientContractManifest>>? = null
     private var librariesCache: Pair<Set<String>, List<Pair<List<String>, java.nio.file.Path>>>? = null
+    private var relocatedCache: Pair<Set<Pair<String, Path>>, List<LinkedRelocatedType>>? = null
 
     fun manifests(): List<ClientContractManifest> {
         val keys = modules().map { it.key }.toSet()
         if (keys.isEmpty()) return emptyList()
         cache?.takeIf { it.first == keys }?.let { return it.second }
-        val result = candidates.verifyFor(target).filter { it.entry.sourceModule in keys }.mapNotNull { pin ->
+        val result = candidates.verifyFor(target).filter { it.entry.sourceModules().any(keys::contains) }.mapNotNull { pin ->
             ZipFile(pin.artifact.toFile()).use { jar ->
                 val entry = jar.getEntry(ClientContracts.MANIFEST) ?: return@mapNotNull null
                 val manifest = jar.getInputStream(entry).use { Json.decodeFromString(ClientContractManifest.serializer(), it.readBytes().decodeToString()) }
@@ -779,13 +783,149 @@ class Neo2612LinkedClientContracts(private val candidates: PortCandidateCatalog,
         val keys = modules().map { it.key }.toSet()
         if (keys.isEmpty()) return emptyList()
         librariesCache?.takeIf { it.first == keys }?.let { return it.second }
-        val result = candidates.verifyFor(target).filter { it.entry.sourceModule in keys }.map { it.entry.packagePrefixes to it.artifact }
+        val result = candidates.verifyFor(target).filter { it.entry.sourceModules().any(keys::contains) }.map { it.entry.packagePrefixes to it.artifact }
         librariesCache = keys to result
         return result
     }
 
     /** Datagen contract entries of the same linked libraries (`META-INF/modporter/datagen-contracts.json`). */
     fun datagenContracts(): List<DatagenContractEntry> = DatagenContracts.linked(candidates, target, modules()).flatMap { it.entries }
+
+    /**
+     * Class relocations between pinned 1.21.1 dependency modules on the source classpath and their ported 26.1.2
+     * artifacts, proven uniquely by simple class name, interface/class kind, and non-constructor member overlap.
+     */
+    fun relocatedTypes(): List<LinkedRelocatedType> {
+        val current = modules().map { it.key to it.file }.toSet()
+        if (current.isEmpty()) return emptyList()
+        relocatedCache?.takeIf { it.first == current }?.let { return it.second }
+
+        fun topLevelClasses(jarPath: Path, prefixes: List<String>): Map<String, String> =
+            ZipFile(jarPath.toFile()).use { zip ->
+                buildMap {
+                    val entries = zip.entries()
+                    while (entries.hasMoreElements()) {
+                        val entry = entries.nextElement()
+                        if (entry.isDirectory || !entry.name.endsWith(".class") || '$' in entry.name ||
+                            entry.name.endsWith("module-info.class") || entry.name.endsWith("package-info.class")) continue
+                        val fqn = entry.name.removeSuffix(".class").replace('/', '.')
+                        if (prefixes.any { fqn.startsWith(it) }) {
+                            put(fqn, entry.name)
+                        }
+                    }
+                }
+            }
+
+        fun surfaceMembers(surface: Neo2612OptionalIntegrations.Companion.ClassSurface): Set<String> =
+            (surface.fields.asSequence().map { it.first } + surface.methods.asSequence().map { it.first })
+                .filter { !it.startsWith('<') && '$' !in it }
+                .toSet()
+
+        val candidateRelocs = mutableListOf<LinkedRelocatedType>()
+        val modsByKey = modules().groupBy { it.key }
+        for (pin in candidates.verifyFor(target)) {
+            val matched = pin.entry.sourceModules().flatMap { modsByKey[it].orEmpty() }
+            if (matched.isEmpty()) continue
+            val prefixes = pin.entry.packagePrefixes
+            if (prefixes.isEmpty()) continue
+
+            val sourceClasses = linkedMapOf<String, Pair<Path, String>>()
+            for (srcMod in matched) {
+                for ((fqn, entryName) in topLevelClasses(srcMod.file, prefixes)) {
+                    sourceClasses.putIfAbsent(fqn, srcMod.file to entryName)
+                }
+            }
+            if (sourceClasses.isEmpty()) continue
+
+            val targetClasses = topLevelClasses(pin.artifact, prefixes)
+            if (targetClasses.isEmpty()) continue
+            val targetBySimple = targetClasses.keys.groupBy { it.substringAfterLast('.') }
+
+            val missing = sourceClasses.entries.filter { (oldFqn, _) -> oldFqn !in targetClasses }
+            if (missing.isEmpty()) continue
+
+            val sourceZips = matched.map { it.file }.distinct().associateWith { ZipFile(it.toFile()) }
+            try {
+                ZipFile(pin.artifact.toFile()).use { targetZip ->
+                    for ((oldFqn, sourceLoc) in missing) {
+                        val (srcJar, oldEntryName) = sourceLoc
+                        val newFqn = targetBySimple[oldFqn.substringAfterLast('.')]?.singleOrNull() ?: continue
+                        val newEntryName = targetClasses[newFqn] ?: continue
+                        val oldEntry = sourceZips[srcJar]?.getEntry(oldEntryName) ?: continue
+                        val newEntry = targetZip.getEntry(newEntryName) ?: continue
+                        val oldSurface = Neo2612OptionalIntegrations.classSurface(
+                            sourceZips.getValue(srcJar).getInputStream(oldEntry).readBytes()
+                        )
+                        val newSurface = Neo2612OptionalIntegrations.classSurface(
+                            targetZip.getInputStream(newEntry).readBytes()
+                        )
+                        if (oldSurface.isInterface != newSurface.isInterface) continue
+                        val shared = surfaceMembers(oldSurface) intersect surfaceMembers(newSurface)
+                        if (shared.isEmpty()) continue
+                        candidateRelocs += LinkedRelocatedType(oldFqn, newFqn, newEntryName, pin.entry.sha256)
+                    }
+                }
+            } finally {
+                sourceZips.values.forEach { runCatching { it.close() } }
+            }
+        }
+
+        val unique = candidateRelocs.groupBy { it.from }
+            .values
+            .mapNotNull { group -> group.distinctBy { it.to }.singleOrNull() }
+        relocatedCache = current to unique
+        return unique
+    }
+
+    /** JVMS method descriptors of [methodName] on [targetFqn] in the pinned linked port artifacts, if present. */
+    fun methodDescriptors(targetFqn: String, methodName: String): List<String> {
+        val entryName = targetFqn.replace('.', '/') + ".class"
+        for ((prefixes, artifact) in libraries()) {
+            if (prefixes.any { targetFqn.startsWith(it) }) {
+                val found = ZipFile(artifact.toFile()).use { zip ->
+                    zip.getEntry(entryName)?.let { entry ->
+                        val surface = Neo2612OptionalIntegrations.classSurface(zip.getInputStream(entry).readBytes())
+                        surface.methods.filter { it.first == methodName }.map { it.second }
+                    }
+                }
+                if (found != null) return found
+            }
+        }
+        return emptyList()
+    }
+
+    /**
+     * Unique `LegacyItemVisuals` helper FQN inside the pinned linked port artifact owning [targetFqn], when that class
+     * exposes the bytecode-verified static `registerColor` / `registerColorSkippingAir` method.
+     */
+    fun legacyItemVisualsHelper(targetFqn: String, skipAir: Boolean): String? {
+        val methodName = if (skipAir) "registerColorSkippingAir" else "registerColor"
+        val matches = linkedSetOf<String>()
+        for ((prefixes, artifact) in libraries()) {
+            if (prefixes.any { targetFqn.startsWith(it) }) {
+                ZipFile(artifact.toFile()).use { zip ->
+                    val entries = zip.entries()
+                    while (entries.hasMoreElements()) {
+                        val entry = entries.nextElement()
+                        if (entry.isDirectory || !entry.name.startsWith("com/modporter/generated/") ||
+                            !entry.name.endsWith("/v2612/client/LegacyItemVisuals.class")
+                        ) {
+                            continue
+                        }
+                        val internalName = entry.name.removeSuffix(".class")
+                        val surface = Neo2612OptionalIntegrations.classSurface(
+                            zip.getInputStream(entry).readBytes()
+                        )
+                        val expectedDesc = "(L${internalName}\$ColorFunction;[Lnet/minecraft/world/level/ItemLike;)V"
+                        if (surface.methods.any { (m, desc) -> m == methodName && desc == expectedDesc }) {
+                            matches += internalName.replace('/', '.')
+                        }
+                    }
+                }
+            }
+        }
+        return matches.singleOrNull()
+    }
 
     fun plan(project: Path, unit: CompilationUnit, visuals: Neo2612ItemVisuals?, layers: Neo2612BlockLayers,
              colors: Neo2612BlockColors, types: TypeSolver, units: Collection<CompilationUnit> = emptyList()): List<() -> Unit> {

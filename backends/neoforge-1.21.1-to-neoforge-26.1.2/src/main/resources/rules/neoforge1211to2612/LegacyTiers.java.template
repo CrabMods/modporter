@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.tags.TagKey;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ToolMaterial;
+import net.minecraft.world.level.block.Block;
+
+/** Distinct enum view preserving 1.21.1 {@code Tiers} constants alongside {@code ToolMaterial} when class-keyed annotations collide. */
+public enum LegacyTiers {
+    WOOD(ToolMaterial.WOOD),
+    STONE(ToolMaterial.STONE),
+    IRON(ToolMaterial.IRON),
+    DIAMOND(ToolMaterial.DIAMOND),
+    GOLD(ToolMaterial.GOLD),
+    NETHERITE(ToolMaterial.NETHERITE);
+
+    private final ToolMaterial material;
+
+    LegacyTiers(ToolMaterial material) {
+        this.material = material;
+    }
+
+    public ToolMaterial toToolMaterial() {
+        return this.material;
+    }
+
+    public int durability() {
+        return this.material.durability();
+    }
+
+    public float speed() {
+        return this.material.speed();
+    }
+
+    public float attackDamageBonus() {
+        return this.material.attackDamageBonus();
+    }
+
+    public int enchantmentValue() {
+        return this.material.enchantmentValue();
+    }
+
+    public TagKey<Block> incorrectBlocksForDrops() {
+        return this.material.incorrectBlocksForDrops();
+    }
+
+    public TagKey<Item> repairItems() {
+        return this.material.repairItems();
+    }
+}

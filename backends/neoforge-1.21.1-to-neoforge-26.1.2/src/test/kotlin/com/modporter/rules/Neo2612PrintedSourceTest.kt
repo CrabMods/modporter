@@ -110,4 +110,87 @@ class Neo2612PrintedSourceTest {
         unit.findAll(VariableDeclarator::class.java).single().type.setComment(original.clone())
         Neo2612PrintedSource.verify(unit, source, parser)
     }
+
+    @Test fun `canonical printing deduplicates shared trailing comments attached to multiple AST nodes without collapsing distinct literals`() {
+        val singleLineIf = """
+            class Branch {
+                void run(boolean skipped) {
+                    if(skipped)x(); // trailing branch note
+                    else if(y())z();
+                    else w();
+                }
+            }
+        """.trimIndent() + "\n"
+        val ifUnit = parser.parse(singleLineIf).result.orElseThrow()
+        val printedIf = Neo2612PrintedSource.printVerified(ifUnit, parser, preferCanonical = true) {
+            error("canonical path only")
+        }
+        kotlin.test.assertEquals(1, Regex("trailing branch note").findAll(printedIf.source).count(), printedIf.source)
+
+        val multiArg = """
+            class Calls {
+                Object make(Object state) {
+                    return Factory.create("a", Kind.ONE, Mode.QUADS,
+                        // buffer size note
+                        256,
+                        // sort note
+                        false,
+                        state);
+                }
+            }
+        """.trimIndent() + "\n"
+        val callUnit = parser.parse(multiArg).result.orElseThrow()
+        val call = callUnit.findAll(com.github.javaparser.ast.expr.MethodCallExpr::class.java).first { it.nameAsString == "create" }
+        call.setScope(com.github.javaparser.StaticJavaParser.parseExpression("com.example.Target"))
+        call.replace(parser.parseExpression<com.github.javaparser.ast.expr.Expression>(call.toString()).result.orElseThrow())
+        val printedCall = Neo2612PrintedSource.printVerified(callUnit, parser, preferCanonical = true) {
+            error("canonical path only")
+        }
+        kotlin.test.assertEquals(1, Regex("buffer size note").findAll(printedCall.source).count(), printedCall.source)
+        kotlin.test.assertEquals(1, Regex("sort note").findAll(printedCall.source).count(), printedCall.source)
+
+        val distinctRepeated = "class Distinct {\n    int a; // repeat\n    int b; // repeat\n}\n"
+        val repeatedUnit = parser.parse(distinctRepeated).result.orElseThrow()
+        val printedRepeated = Neo2612PrintedSource.printVerified(repeatedUnit, parser, preferCanonical = true) {
+            error("canonical path only")
+        }
+        kotlin.test.assertEquals(2, Regex("repeat").findAll(printedRepeated.source).count(), printedRepeated.source)
+    }
+
+    @Test fun `canonical fallback restores lost inline block comments uniquely and refuses ambiguous statements`() {
+        val unit = parser.parse("""
+            package example;
+            public class Sample {
+                public int run(Object src, int x) {
+                    if (src != null)
+                        x = x /* keep inline note */;
+                    if (src instanceof String s) {
+                        return s.length() + x;
+                    }
+                    return x;
+                }
+            }
+        """.trimIndent()).result.orElseThrow()
+        com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter.setup(unit)
+        val verified = Neo2612PrintedSource.printVerified(unit, parser) { "corrupted" }
+        assertTrue(verified.canonicalFormatting)
+        assertContains(verified.source, "/* keep inline note */")
+        assertContains(verified.source, "instanceof String s")
+        assertTrue(verified.movedComments.any { "keep inline note" in it }, verified.movedComments.toString())
+
+        val dup = parser.parse("""
+            package example;
+            public class Dup {
+                public int run(int x) {
+                    x = x;
+                    x = x /* ambiguous note */;
+                    return x;
+                }
+            }
+        """.trimIndent()).result.orElseThrow()
+        com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter.setup(dup)
+        assertFailsWith<IllegalArgumentException> {
+            Neo2612PrintedSource.printVerified(dup, parser, preferCanonical = true) { "" }
+        }
+    }
 }

@@ -261,4 +261,205 @@ class Neo2612DatagenContractsTest {
             loader.loadClass("example.Probe").getMethod("verify").invoke(null)
         }
     }
+
+    @Test fun `ExistingFileHelper serverData and clientResources reflection migrates without reflection, leaves unrelated targets intact, and fails closed on invalid shapes`() {
+        val source = temp.resolve("efh-reflection").createDirectories()
+        put(source, "gradle.properties", "mod_id=example\n")
+        val api = temp.resolve("efh-api")
+        mapOf(
+            "net/neoforged/neoforge/common/data/ExistingFileHelper.java" to "package net.neoforged.neoforge.common.data; public class ExistingFileHelper {}",
+            "net/minecraft/server/packs/resources/ResourceManager.java" to "package net.minecraft.server.packs.resources; public interface ResourceManager {}",
+            "net/minecraft/server/packs/resources/MultiPackResourceManager.java" to "package net.minecraft.server.packs.resources; public class MultiPackResourceManager implements ResourceManager {}",
+            "net/neoforged/fml/util/ObfuscationReflectionHelper.java" to """
+                package net.neoforged.fml.util;
+                public class ObfuscationReflectionHelper {
+                    public static <T, E> T getPrivateValue(Class<? super E> classToAccess, E instance, String fieldName) { return null; }
+                }
+            """.trimIndent()
+        ).forEach { (path, value) -> put(api, path, value) }
+
+        val updater = put(source, "src/main/java/example/StructureUpdaterSample.java", """
+            package example;
+            import java.lang.reflect.Field;
+            import net.minecraft.server.packs.resources.MultiPackResourceManager;
+            import net.neoforged.neoforge.common.data.ExistingFileHelper;
+            import net.neoforged.fml.util.ObfuscationReflectionHelper;
+            class StructureUpdaterSample {
+                private final MultiPackResourceManager resources;
+                private final MultiPackResourceManager client;
+                StructureUpdaterSample(ExistingFileHelper helper) {
+                    try {
+                        Field serverData = ExistingFileHelper.class.getDeclaredField("serverData");
+                        serverData.setAccessible(true);
+                        resources = (MultiPackResourceManager) serverData.get(helper);
+                    } catch (NoSuchFieldException | IllegalAccessException e) {
+                        throw new RuntimeException(e);
+                    }
+                    this.client = ObfuscationReflectionHelper.getPrivateValue(ExistingFileHelper.class, helper, "clientResources");
+                }
+            }
+        """.trimIndent())
+
+        put(source, "src/main/java/other/ExistingFileHelper.java", """
+            package other;
+            public class ExistingFileHelper {}
+        """.trimIndent())
+        val unrelated = put(source, "src/main/java/example/ShadowedReflection.java", """
+            package example;
+            import java.lang.reflect.Field;
+            import other.ExistingFileHelper;
+            class ShadowedReflection {
+                static Object read(ExistingFileHelper helper) throws Exception {
+                    Field serverData = ExistingFileHelper.class.getDeclaredField("serverData");
+                    return serverData.get(helper);
+                }
+            }
+        """.trimIndent())
+
+        fun runPass(proj: Path): com.modporter.core.pipeline.PassResult {
+            val solver = CombinedTypeSolver()
+            val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+            solver.add(JavaParserTypeSolver(api, config)); solver.add(JavaParserTypeSolver(proj.resolve("src/main/java"), config)); solver.add(ReflectionTypeSolver())
+            val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
+            return Neo2612ApiTypesPass(context, { config }, { solver }).apply(proj)
+        }
+
+        val ok = runPass(source)
+        assertTrue(ok.errors.isEmpty(), ok.errors.joinToString())
+        val out = updater.readText()
+        assertTrue(out.contains("resources = com.modporter.generated.example.v2612.datagen.LegacyGeneratedResources.serverData(helper);"), out)
+        assertTrue(out.contains("this.client = com.modporter.generated.example.v2612.datagen.LegacyGeneratedResources.clientResources(helper);"), out)
+        assertFalse(out.contains("getDeclaredField"), out)
+        assertFalse(out.contains("NoSuchFieldException"), out)
+        assertTrue(unrelated.readText().contains("ExistingFileHelper.class.getDeclaredField(\"serverData\")"), unrelated.readText())
+        val gen = source.resolve("src/main/java/com/modporter/generated/example/v2612/datagen/LegacyGeneratedResources.java").readText()
+        assertTrue(gen.contains("public static net.minecraft.server.packs.resources.MultiPackResourceManager serverData(ResourceManager resources)"), gen)
+        assertTrue(gen.contains("!(pack instanceof net.minecraft.server.packs.VanillaPackResources)"), gen)
+        assertTrue(gen.contains("public static net.minecraft.server.packs.resources.MultiPackResourceManager clientResources(ResourceManager resources)"), gen)
+
+        // REJECT 1: unsupported field name fails closed without mutating the source
+        val badFieldProj = temp.resolve("efh-bad-field").createDirectories()
+        put(badFieldProj, "gradle.properties", "mod_id=example\n")
+        val badFieldFile = put(badFieldProj, "src/main/java/example/BadField.java", """
+            package example;
+            import java.lang.reflect.Field;
+            import net.neoforged.neoforge.common.data.ExistingFileHelper;
+            class BadField {
+                static Object read(ExistingFileHelper helper) throws Exception {
+                    Field f = ExistingFileHelper.class.getDeclaredField("unknownField");
+                    return f.get(helper);
+                }
+            }
+        """.trimIndent())
+        val badFieldBefore = badFieldFile.readText()
+        val badFieldRes = runPass(badFieldProj)
+        assertTrue(badFieldRes.errors.any { "Unsupported ExistingFileHelper reflective field 'unknownField'" in it }, badFieldRes.errors.joinToString())
+        assertEquals(badFieldBefore, badFieldFile.readText())
+
+        // REJECT 2: non-reflective catch clause fails closed without mutating the source
+        val badCatchProj = temp.resolve("efh-bad-catch").createDirectories()
+        put(badCatchProj, "gradle.properties", "mod_id=example\n")
+        val badCatchFile = put(badCatchProj, "src/main/java/example/BadCatch.java", """
+            package example;
+            import java.io.IOException;
+            import java.lang.reflect.Field;
+            import net.minecraft.server.packs.resources.MultiPackResourceManager;
+            import net.neoforged.neoforge.common.data.ExistingFileHelper;
+            class BadCatch {
+                static MultiPackResourceManager read(ExistingFileHelper helper) {
+                    try {
+                        Field serverData = ExistingFileHelper.class.getDeclaredField("serverData");
+                        serverData.setAccessible(true);
+                        return (MultiPackResourceManager) serverData.get(helper);
+                    } catch (IOException | ReflectiveOperationException e) {
+                        throw new RuntimeException(e);
+                    }
+                }
+            }
+        """.trimIndent())
+        val badCatchBefore = badCatchFile.readText()
+        val badCatchRes = runPass(badCatchProj)
+        assertTrue(badCatchRes.errors.any { "handles non-reflective exception" in it }, badCatchRes.errors.joinToString())
+        assertEquals(badCatchBefore, badCatchFile.readText())
+    }
+
+    @Test fun `Ingredient getItems emits datagen-safe LegacyIngredientStacks wired to LegacyDatagenDefaults and leaves unrelated getItems untouched`() {
+        val source = temp.resolve("ing-stacks-match").createDirectories()
+        put(source, "gradle.properties", "mod_id=example\n")
+        val api = temp.resolve("ing-stacks-api")
+        mapOf(
+            "net/minecraft/world/item/ItemStack.java" to "package net.minecraft.world.item; public class ItemStack {}",
+            "net/minecraft/world/item/crafting/Ingredient.java" to """
+                package net.minecraft.world.item.crafting;
+                import net.minecraft.world.item.ItemStack;
+                public class Ingredient {
+                    public ItemStack[] getItems() { return new ItemStack[0]; }
+                }
+            """.trimIndent(),
+            "net/neoforged/neoforge/common/crafting/ICustomIngredient.java" to """
+                package net.neoforged.neoforge.common.crafting;
+                import java.util.stream.Stream;
+                import net.minecraft.world.item.ItemStack;
+                public interface ICustomIngredient {
+                    Stream<ItemStack> getItems();
+                }
+            """.trimIndent()
+        ).forEach { (path, value) -> put(api, path, value) }
+
+        val customIng = put(source, "src/main/java/example/CustomIng.java", """
+            package example;
+            import java.util.stream.Stream;
+            import net.minecraft.world.item.ItemStack;
+            import net.neoforged.neoforge.common.crafting.ICustomIngredient;
+            public class CustomIng implements ICustomIngredient {
+                @Override public Stream<ItemStack> getItems() { return Stream.empty(); }
+            }
+        """.trimIndent())
+        val caller = put(source, "src/main/java/example/Caller.java", """
+            package example;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.crafting.Ingredient;
+            public class Caller {
+                static ItemStack[] read(Ingredient ing) { return ing.getItems(); }
+            }
+        """.trimIndent())
+
+        fun runPass(proj: Path): com.modporter.core.pipeline.PassResult {
+            val solver = CombinedTypeSolver()
+            val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+            solver.add(JavaParserTypeSolver(api, config)); solver.add(JavaParserTypeSolver(proj.resolve("src/main/java"), config)); solver.add(ReflectionTypeSolver())
+            val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
+            return Neo2612ApiTypesPass(context, { config }, { solver }).apply(proj)
+        }
+
+        val ok = runPass(source)
+        assertTrue(ok.errors.isEmpty(), ok.errors.joinToString())
+        assertTrue(caller.readText().contains("LegacyIngredientStacks.getItems(ing)"), caller.readText())
+        assertTrue(customIng.readText().contains("public java.util.stream.Stream"), customIng.readText())
+        val stacksFile = source.resolve("src/main/java/com/modporter/generated/example/v2612/recipes/LegacyIngredientStacks.java")
+        assertTrue(stacksFile.isRegularFile())
+        val stacksText = stacksFile.readText()
+        assertTrue(stacksText.contains("com.modporter.generated.example.v2612.datagen.LegacyDatagenDefaults.stack("), stacksText)
+        assertTrue(stacksText.contains("com.modporter.generated.example.v2612.datagen.LegacyDatagenDefaults.createTemplate(stack)"), stacksText)
+        assertFalse(stacksText.contains("ItemStack::new"), stacksText)
+        assertFalse(stacksText.contains("new ItemStack("), stacksText)
+        assertFalse(stacksText.contains("@DATAGEN_PACKAGE@"), stacksText)
+        assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/datagen/LegacyDatagenDefaults.java").isRegularFile())
+
+        val unrelatedProj = temp.resolve("ing-stacks-unrelated").createDirectories()
+        put(unrelatedProj, "gradle.properties", "mod_id=example\n")
+        val unrelatedFile = put(unrelatedProj, "src/main/java/example/Other.java", """
+            package example;
+            public class Other {
+                Object[] getItems() { return new Object[0]; }
+                static Object[] read(Other o) { return o.getItems(); }
+            }
+        """.trimIndent())
+        val unrelatedBefore = unrelatedFile.readText()
+        val unrelatedRes = runPass(unrelatedProj)
+        assertTrue(unrelatedRes.errors.isEmpty(), unrelatedRes.errors.joinToString())
+        assertEquals(unrelatedBefore, unrelatedFile.readText())
+        assertFalse(unrelatedProj.resolve("src/main/java/com/modporter/generated/example/v2612/recipes/LegacyIngredientStacks.java").isRegularFile())
+        assertFalse(unrelatedProj.resolve("src/main/java/com/modporter/generated/example/v2612/datagen/LegacyDatagenDefaults.java").isRegularFile())
+    }
 }

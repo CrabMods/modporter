@@ -1,12 +1,16 @@
 package com.modporter.rules.neoforge1211to2612
 
 import com.modporter.core.pipeline.ReportNote
+import com.modporter.dependencies.PinnedPortCandidate
 import com.modporter.dependencies.PortCandidateCatalog
 import com.modporter.platforms.PlatformCoordinate
 import com.modporter.platforms.SourceMask
+import com.modporter.platforms.neoforge.ResolvedMissingJar
 import com.modporter.platforms.neoforge.ResolvedSourceModule
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
@@ -39,6 +43,7 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
     private class Unavailable(val module: String, val checked: String, val evidence: List<String>, val note: String)
 
     private val pins: Map<String, Pin>
+    private val candidatePins: List<Pair<PinnedPortCandidate, Pin>>
     private val unavailable: Map<String, Unavailable>
     private val stagedRuntime: List<StagedRuntime>
     init {
@@ -63,10 +68,26 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
                 evidence = pin.evidence, stability = pin.stability, note = pin.note, candidate = false,
                 apiInMainArtifact = pin.apiInMainArtifact)
         }
-        val explicit = candidates.verifyFor(target).associate { pin ->
-            pin.entry.sourceModule to Pin(pin.entry.sourceModule, pin.entry.coordinate, pin.repository.toUri().toASCIIString(), pin.entry.transitive,
-                evidence = pin.entry.validationReceipt, stability = "candidate", note = "ModPorter port candidate of ${pin.entry.upstreamUrl}@${pin.entry.sourceRevision}",
-                candidate = true)
+        val verifiedCandidates = candidates.verifyFor(target)
+        val explicit = linkedMapOf<String, Pin>()
+        candidatePins = verifiedCandidates.map { candidate ->
+            fun toPin(module: String) = Pin(
+                module,
+                candidate.entry.coordinate,
+                candidate.repository.toUri().toASCIIString(),
+                candidate.entry.transitive,
+                evidence = candidate.entry.validationReceipt,
+                stability = "candidate",
+                note = "ModPorter port candidate of ${candidate.entry.upstreamUrl}@${candidate.entry.sourceRevision}",
+                candidate = true,
+                apiInMainArtifact = candidate.entry.apiInMainArtifact
+            )
+            val primary = toPin(candidate.entry.sourceModule)
+            for (module in candidate.entry.sourceModules()) {
+                require(module !in explicit) { "Ambiguous port candidate pins for $module on $target" }
+                explicit[module] = if (module == candidate.entry.sourceModule) primary else toPin(module)
+            }
+            candidate to primary
         }
         pins = upstream + explicit
         fun checkClosure(module: String, path: Set<String>) {
@@ -194,16 +215,26 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
         return parts
     }
 
+    private class LocalUse(
+        val start: Int,
+        val end: Int,
+        val indent: String,
+        val configuration: String,
+        val variable: String,
+        val alreadyNonTransitive: Boolean
+    )
+
     private class Declaration(val start: Int, val end: Int, val literal: Literal, val configurations: List<String>, val parts: List<Part>,
         /** One configuration call around the literal, with nothing after it on the line. */
         val simple: Boolean,
         /** The statement occupies whole lines that can be removed. */
         val removable: Boolean,
-        val addSyntax: Boolean = false)
+        val addSyntax: Boolean = false,
+        val localUses: List<LocalUse> = emptyList())
 
-    private val configurationName = Regex("""compileOnly|runtimeOnly|implementation|api|compileOnlyApi|localRuntime|annotationProcessor|modImplementation|modCompileOnly|modRuntimeOnly|modApi|modLocalRuntime|jarJar|platform|enforcedPlatform|[a-z][A-Za-z0-9]*(?:CompileOnly|RuntimeOnly|Implementation|Api|CompileOnlyApi|LocalRuntime|AnnotationProcessor)""")
+    private val configurationName = Regex("""compileOnly|runtimeOnly|implementation|api|compileOnlyApi|localRuntime|localOnlyRuntime|annotationProcessor|modImplementation|modCompileOnly|modRuntimeOnly|modApi|modLocalRuntime|jarJar|platform|enforcedPlatform|[a-z][A-Za-z0-9]*(?:CompileOnly|RuntimeOnly|Implementation|Api|CompileOnlyApi|LocalRuntime|LocalOnlyRuntime|AnnotationProcessor)""")
     private val wrappers = setOf("platform", "enforcedPlatform")
-    private fun runtimeOnly(name: String) = name in setOf("runtimeOnly", "localRuntime", "modRuntimeOnly", "modLocalRuntime") || name.endsWith("RuntimeOnly") || name.endsWith("LocalRuntime")
+    private fun runtimeOnly(name: String) = name in setOf("runtimeOnly", "localRuntime", "localOnlyRuntime", "modRuntimeOnly", "modLocalRuntime") || name.endsWith("RuntimeOnly") || name.endsWith("LocalRuntime") || name.endsWith("LocalOnlyRuntime")
     private fun compileVisible(name: String) = name in setOf("compileOnly", "implementation", "api", "compileOnlyApi", "modImplementation", "modCompileOnly", "modApi") ||
         Regex("[a-z][A-Za-z0-9]*(?:CompileOnly|Implementation|Api|CompileOnlyApi)").matches(name)
 
@@ -239,8 +270,10 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
             .map { it.groupValues[1] }.toSet() else emptySet()
         val call = Regex("""^(?:project\.|rootProject\.)?(?:property|findProperty)\(\s*["']([A-Za-z0-9_.]+)["']\s*\)$""")
         val path = Regex("""^(?:project\.|rootProject\.)?([A-Za-z_][A-Za-z0-9_]*)$""")
+        val buildSrcConst = Regex("""^([A-Z][A-Za-z0-9_]*\.[A-Z][A-Za-z0-9_]*)$""")
         return { expression ->
             call.matchEntire(expression)?.groupValues?.get(1)
+                ?: buildSrcConst.matchEntire(expression)?.takeIf { kotlinDsl }?.let { "buildSrc:${it.groupValues[1]}" }
                 ?: path.matchEntire(expression)?.groupValues?.get(1)?.takeIf { !kotlinDsl || it in delegated || expression.startsWith("project.") || expression.startsWith("rootProject.") }
         }
     }
@@ -255,16 +288,29 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
         val name = binding.groupValues[1]
         val tail = code.indexOf('\n', literal.end).takeIf { it in block } ?: return null
         if (literal.triple || code.substring(literal.end, tail).trim().trimEnd(';').isNotEmpty()) return null
-        val uses = Regex("""(?m)^[ \t]*(compileOnly|runtimeOnly)[ \t]+$name[ \t]*;?[ \t]*\r?$""")
+        val uses = Regex("""(?m)^([ \t]*)(compileOnly|runtimeOnly)(?:[ \t]+$name|\([ \t]*$name[ \t]*\)(?:[ \t]*\{[ \t]*(?:transitive[ \t]*=[ \t]*false|setTransitive[ \t]*\([ \t]*false[ \t]*\))[ \t]*;?[ \t]*\})?)[ \t]*;?[ \t]*\r?$""")
             .findAll(code).filter { it.range.first > tail && it.range.last in block }.toList()
-        val roles = uses.map { it.groupValues[1] }
+        val roles = uses.map { it.groupValues[2] }
         if (roles.size != 2 || roles.toSet() != setOf("compileOnly", "runtimeOnly")) return null
         val references = Regex("""(?<![\w])$name(?![\w])""").findAll(SourceMask.mask(source, literals = false)).toList()
         if (references.size != 3 || code.substring(tail, uses.first().range.first).isNotBlank() ||
             code.substring(uses.first().range.last + 1, uses.last().range.first).isNotBlank()) return null
         val components = parts(source.substring(literal.contentStart, literal.contentEnd), literal.quote == '"', propertyNames(source, false))
         if (segments(components).size != 3) return null
-        return Declaration(start, literal.end, literal, roles, components, simple = false, removable = false)
+        val localUses = uses.map { match ->
+            var useEnd = match.range.last + 1
+            while (useEnd > match.range.first && source[useEnd - 1] == '\r') useEnd--
+            val useText = source.substring(match.range.first, useEnd)
+            LocalUse(
+                start = match.range.first,
+                end = useEnd,
+                indent = match.groupValues[1],
+                configuration = match.groupValues[2],
+                variable = name,
+                alreadyNonTransitive = useText.contains('{')
+            )
+        }
+        return Declaration(start, literal.end, literal, roles, components, simple = false, removable = false, localUses = localUses)
     }
 
     private fun declarations(source: String, blocks: List<IntRange>, kotlinDsl: Boolean): List<Declaration> {
@@ -338,6 +384,149 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
         return out
     }
 
+    private class FileDeclaration(
+        val start: Int,
+        val end: Int,
+        val configuration: String,
+        val path: String,
+        val quote: Char
+    )
+
+    /** Simple single-file local JAR dependency declarations: `<config> files('...jar')` or `<config>(files("...jar"))`. */
+    private fun fileDeclarations(source: String, blocks: List<IntRange>): List<FileDeclaration> {
+        val code = SourceMask.mask(source)
+        val stringLiterals = literals(source)
+        val out = mutableListOf<FileDeclaration>()
+        for (literal in stringLiterals) {
+            if (literal.triple) continue
+            val block = blocks.firstOrNull { literal.start in it } ?: continue
+            val path = source.substring(literal.contentStart, literal.contentEnd)
+            if (!path.endsWith(".jar", ignoreCase = true) || path.contains('$')) continue
+            var i = literal.start - 1
+            while (i >= 0 && code[i].isWhitespace()) i--
+            if (i < 0 || code[i] != '(') continue
+            val filesOpen = i
+            val filesClose = runCatching { matching(code, filesOpen, '(', ')') }.getOrNull() ?: continue
+            if (code.substring(literal.end, filesClose).isNotBlank()) continue
+            i = filesOpen - 1
+            while (i >= 0 && code[i].isWhitespace()) i--
+            val fnEnd = i + 1
+            while (i >= 0 && (code[i].isLetterOrDigit() || code[i] == '_')) i--
+            if (code.substring(i + 1, fnEnd) != "files") continue
+            while (i >= 0 && code[i].isWhitespace()) i--
+            val parenWrapped = i >= 0 && code[i] == '('
+            val outerOpen = if (parenWrapped) i else -1
+            if (parenWrapped) {
+                i--
+                while (i >= 0 && code[i].isWhitespace()) i--
+            }
+            val cfgEnd = i + 1
+            while (i >= 0 && (code[i].isLetterOrDigit() || code[i] == '_')) i--
+            val cfgStart = i + 1
+            val cfg = code.substring(cfgStart, cfgEnd)
+            if (!configurationName.matches(cfg) || cfg in wrappers) continue
+            var before = cfgStart - 1
+            while (before >= 0 && (code[before] == ' ' || code[before] == '\t')) before--
+            if (before >= 0 && code[before] !in "\n\r{;") continue
+            val end = if (parenWrapped) {
+                val outerClose = runCatching { matching(code, outerOpen, '(', ')') }.getOrNull() ?: continue
+                if (code.substring(filesClose + 1, outerClose).isNotBlank()) continue
+                outerClose + 1
+            } else {
+                filesClose + 1
+            }
+            if (cfgStart !in block || end - 1 !in block) continue
+            var q = end
+            while (q < code.length && (code[q] == ' ' || code[q] == '\t' || code[q] == ';')) q++
+            if (q < code.length && code[q] != '\n' && code[q] != '\r') continue
+            out += FileDeclaration(cfgStart, end, cfg, path, literal.quote)
+        }
+        return out
+    }
+
+    private fun matchLocalJarCandidate(
+        scriptFile: Path?,
+        mod: Path,
+        jarPath: String,
+        tomlDeps: Map<String, String>,
+        javaImports: Set<String>
+    ): Pair<PinnedPortCandidate?, String?> {
+        if (candidatePins.isEmpty()) return null to null
+        val resolved = scriptFile?.let { runCatching { it.parent.resolve(jarPath).normalize() }.getOrNull() }
+        val localModIds = if (resolved != null && resolved.isRegularFile()) {
+            runCatching { Neo2612OptionalIntegrations.modIds(resolved) }.getOrDefault(emptySet())
+                .filter { it !in setOf("minecraft", "neoforge") }.toSet()
+        } else emptySet()
+        val fileName = jarPath.substringAfterLast('/').substringAfterLast('\\')
+        val stem = fileName.lowercase().removeSuffix(".jar").replace(Regex("[-_]\\d.*$"), "").replace(Regex("[^a-z0-9]"), "")
+        val matches = candidatePins.filter { (candidate, _) ->
+            val candIds = runCatching { Neo2612OptionalIntegrations.modIds(candidate.artifact) }.getOrDefault(emptySet())
+                .filter { it !in setOf("minecraft", "neoforge") }.toSet()
+            if (localModIds.isNotEmpty()) {
+                localModIds.any { it in candIds }
+            } else {
+                val stemMatches = stem.isNotEmpty() && candIds.any { it.lowercase().replace(Regex("[^a-z0-9]"), "") == stem }
+                val corroborated = candIds.any { it in tomlDeps } ||
+                    candidate.entry.packagePrefixes.any { prefix -> javaImports.any { imp -> imp.startsWith(prefix) } }
+                stemMatches && corroborated
+            }
+        }
+        return when (matches.size) {
+            0 -> null to null
+            1 -> matches.single().first to null
+            else -> null to "Ambiguous port candidate match for local JAR `$jarPath`: ${matches.joinToString { it.first.entry.coordinate }}"
+        }
+    }
+
+    /**
+     * When a 1.21.1 project declares a relative local sibling JAR (for example `files('../Lib/build/libs/lib-1.21.1.jar')`)
+     * that is absent from the copied migration worktree, resolve it fail-closed against the verified port catalog.
+     * Prefer the candidate receipt's SHA-256-verified 1.21.1 input archive when present; otherwise use the verified candidate JAR.
+     */
+    fun resolveMissingSourceClasspathJar(mod: Path, missingJar: Path): ResolvedMissingJar? {
+        if (candidatePins.isEmpty()) return null
+        val toml = dependencyTypes(mod)
+        val imports = importedPrefixes(mod)
+        val (matched, err) = matchLocalJarCandidate(null, mod, missingJar.fileName.toString(), toml, imports)
+        if (err != null) throw IllegalArgumentException(err)
+        if (matched == null) return null
+        val inputArchive = verifiedReceiptInputArchive(matched.receipt)
+        val resolvedFile = inputArchive ?: matched.artifact
+        val sourceGroup = matched.entry.sourceModule.substringBefore(':')
+        val sourceArtifact = matched.entry.sourceModule.substringAfter(':')
+        val version = matched.entry.coordinate.substringAfterLast(':')
+        return ResolvedMissingJar(
+            file = resolvedFile,
+            sourceModule = ResolvedSourceModule(sourceGroup, sourceArtifact, version, resolvedFile, "compileClasspath")
+        )
+    }
+
+    private fun verifiedReceiptInputArchive(receipt: Path): Path? {
+        val root = runCatching { Json.parseToJsonElement(receipt.readText()).jsonObject }.getOrNull() ?: return null
+        val archive = (root["licenseCarryOver"] as? kotlinx.serialization.json.JsonObject)
+            ?.get("inputArchive") as? kotlinx.serialization.json.JsonObject ?: return null
+        val pathStr = archive["path"]?.jsonPrimitive?.content ?: return null
+        val expectedSha = archive["sha256"]?.jsonPrimitive?.content?.lowercase() ?: return null
+        val file = runCatching { Path.of(pathStr) }.getOrNull() ?: return null
+        if (!file.isRegularFile()) return null
+        val actualSha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(file.readBytes()))
+        return if (actualSha == expectedSha) file else null
+    }
+
+    private fun importedPrefixes(mod: Path): Set<String> {
+        val src = mod.resolve("src")
+        if (!src.isDirectory()) return emptySet()
+        val out = linkedSetOf<String>()
+        val rx = Regex("""(?m)^\s*import\s+(?:static\s+)?([A-Za-z_][A-Za-z0-9_.]*);""")
+        Files.walk(src).use { paths ->
+            paths.filter { it.isRegularFile() && it.extension == "java" }.forEach { file ->
+                val text = runCatching { file.readText() }.getOrNull() ?: return@forEach
+                rx.findAll(text).forEach { out += it.groupValues[1] }
+            }
+        }
+        return out
+    }
+
     // ---- Coordinates -------------------------------------------------------------------------
 
     private fun segments(parts: List<Part>): List<List<Part>> {
@@ -390,7 +579,7 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
             val segment = template[index]
             val wanted = targetSegments[index]
             val placeholders = segment.filter { it.text == null }
-            if (placeholders.isEmpty() || placeholders.any { it.property!!.startsWith("\u0000") || (it.property in managed && managed[it.property] == null) }) { output += wanted; continue }
+            if (placeholders.isEmpty() || placeholders.any { it.property!!.startsWith("\u0000") || it.property.startsWith("buildSrc:") || (it.property in managed && managed[it.property] == null) }) { output += wanted; continue }
             if (placeholders.none { it.property in managed && managed[it.property] != properties[it.property] } && value(segment, properties) == wanted) {
                 output += segment.joinToString("") { it.raw }
                 segment.filter { it.text == null }.forEach { assignments[it.property!!] = properties.getValue(it.property!!) }
@@ -485,7 +674,8 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
         val notes: List<ReportNote>,
         /** Accepted 1.21.1 outputs of skipped data generator statements, carried as static resources. */
         val carried: List<Neo2612CarriedOutputs.Output> = emptyList(),
-        internal val managedProperties: Map<String, String?> = emptyMap()
+        internal val managedProperties: Map<String, String?> = emptyMap(),
+        internal val filePins: Map<String, Pin> = emptyMap()
     ) {
         val finalProperties get() = sourceProperties + propertyUpdates
     }
@@ -496,6 +686,22 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
         val properties = linkedMapOf<String, String>()
         modules.map { it.resolve("gradle.properties") }.filter { it.isRegularFile() }.forEach { file ->
             Properties().apply { file.inputStream().use { load(it) } }.forEach { (key, value) -> properties[key.toString()] = value.toString().trim() }
+        }
+        modules.map { it.resolve("buildSrc/src/main/kotlin") }.filter { it.isDirectory() }.distinct().forEach { dir ->
+            Files.walk(dir).use { paths ->
+                paths.filter { it.isRegularFile() && it.extension == "kt" }.forEach { file ->
+                    val code = SourceMask.mask(file.readText(), literals = false)
+                    for (obj in Regex("""\bobject\s+([A-Z][A-Za-z0-9_]*)\s*\{""").findAll(code)) {
+                        var depth = 1
+                        var end = obj.range.last + 1
+                        while (end < code.length && depth > 0) when (code[end++]) { '{' -> depth++; '}' -> depth-- }
+                        val body = code.substring(obj.range.last + 1, (end - 1).coerceAtLeast(obj.range.last + 1))
+                        for (decl in Regex("""\bconst\s+val\s+([A-Z][A-Za-z0-9_]*)\s*(?::\s*String\s*)?=\s*"([^"\r\n]*)" """.trim()).findAll(body)) {
+                            properties["buildSrc:${obj.groupValues[1]}.${decl.groupValues[1]}"] = decl.groupValues[2]
+                        }
+                    }
+                }
+            }
         }
         return properties
     }
@@ -568,6 +774,28 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
 
         // The no-build policy.
         val toml = dependencyTypes(mod)
+        val filePins = linkedMapOf<String, Pin>()
+        if (candidatePins.isNotEmpty()) {
+            val fileDecls = scripts.flatMap { script ->
+                fileDeclarations(script.text, blocks(script.text)).map { script to it }
+            }
+            if (fileDecls.isNotEmpty()) {
+                val imports = importedPrefixes(mod)
+                for ((script, decl) in fileDecls) {
+                    val (matched, err) = matchLocalJarCandidate(script.file, mod, decl.path, toml, imports)
+                    if (err != null) {
+                        errors += "${script.file.fileName}:${lineOf(script.text, decl.start)}: $err"
+                        continue
+                    }
+                    if (matched != null) {
+                        val pin = pins.getValue(matched.entry.sourceModule)
+                        filePins[decl.path] = pin
+                        decisions.putIfAbsent(matched.entry.sourceModule, Pinned(pin))
+                        notes += ReportNote("Pinned dependencies", "local file `${decl.path}` -> `${pin.coordinate}` (port candidate; ${pin.repository}; evidence ${pin.evidence})")
+                    }
+                }
+            }
+        }
         val guardIds = linkedSetOf<String>()
         val compileModules = mutableListOf<Neo2612OptionalIntegrations.Dependency>()
         val described = linkedMapOf<String, String>()
@@ -714,7 +942,7 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
             }
         }
         updates.forEach { (property, value) -> notes += ReportNote("Pinned dependencies", "gradle property `$property`: `${properties[property]}` -> `$value` (it feeds only pinned coordinates)") }
-        return Plan(decisions, properties, updates, sourceEdits, deletions, errors.distinct(), if (errors.isEmpty()) notes else emptyList(), carried, managed)
+        return Plan(decisions, properties, updates, sourceEdits, deletions, errors.distinct(), if (errors.isEmpty()) notes else emptyList(), carried, managed, filePins)
     }
 
     private fun lineOf(text: String, offset: Int) = text.substring(0, offset).count { it == '\n' } + 1
@@ -755,6 +983,11 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
                 declaration.configurations.any { it in setOf("compileOnly", "implementation", "api", "compileOnlyApi") } &&
                 !selectsExtension(declaration, plan.sourceProperties)
         }
+    }
+
+    private fun blocksOf(source: String): List<IntRange> {
+        val code = SourceMask.mask(source)
+        return Regex("""\bdependencies\s*\{""").findAll(code).map { it.range.first..matching(code, it.range.last, '{', '}') }.toList()
     }
 
     /** Apply [plan] to one build script: pin, drop, and add the pins' repositories. */
@@ -807,6 +1040,25 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
                     val pin = decision.pin
                     val rewrite = rewrite(source, declaration, pin, plan.sourceProperties, plan.finalProperties, plan.managedProperties)
                     require(rewrite.errors.isEmpty()) { rewrite.errors.joinToString() }
+                    if (declaration.localUses.isNotEmpty()) {
+                        val allEdits = rewrite.edits.toMutableList()
+                        for (use in declaration.localUses) {
+                            val useSettings = mutableListOf<String>()
+                            if (!pin.transitive && !use.alreadyNonTransitive) useSettings += "setTransitive(false)"
+                            if (runtimeOnly(use.configuration) && pin.runtimeExclusions.isNotEmpty()) {
+                                require(!use.alreadyNonTransitive) { "Cannot append runtime exclusions to an existing closure for $module" }
+                                useSettings += pin.runtimeExclusions.map { (group, name) ->
+                                    if (kotlinDsl) "exclude(group = \"$group\", module = \"$name\")" else "exclude(group: \"$group\", module = \"$name\")"
+                                }
+                            }
+                            if (useSettings.isNotEmpty()) {
+                                allEdits += (use.start until use.end) to "${use.indent}${use.configuration}(${use.variable}) { ${useSettings.joinToString("; ")} }"
+                            }
+                        }
+                        for ((range, text) in allEdits.sortedByDescending { it.first.first }) result = result.replaceRange(range, text)
+                        if (allEdits.isNotEmpty()) repositories += pin.repository
+                        continue
+                    }
                     val settings = mutableListOf<String>()
                     // Retain an exact existing non-transitive closure, including
                     // its DSL spelling. Other settings still require independent
@@ -840,6 +1092,22 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
                     if (rewrite.edits.isNotEmpty() || settings.isNotEmpty()) repositories += pin.repository
                 }
                 null -> Unit
+            }
+        }
+        if (plan.filePins.isNotEmpty()) {
+            val fileDecls = fileDeclarations(result, blocksOf(result))
+            for (decl in fileDecls.asReversed()) {
+                val pin = plan.filePins[decl.path] ?: continue
+                val quote = if (kotlinDsl) '"' else decl.quote
+                val replacement = if (!pin.transitive) {
+                    "${decl.configuration}($quote${pin.coordinate}$quote) { setTransitive(false) }"
+                } else if (kotlinDsl) {
+                    "${decl.configuration}(\"${pin.coordinate}\")"
+                } else {
+                    "${decl.configuration} $quote${pin.coordinate}$quote"
+                }
+                result = result.replaceRange(decl.start, decl.end, replacement)
+                repositories += pin.repository
             }
         }
         if (additions.isNotEmpty()) {

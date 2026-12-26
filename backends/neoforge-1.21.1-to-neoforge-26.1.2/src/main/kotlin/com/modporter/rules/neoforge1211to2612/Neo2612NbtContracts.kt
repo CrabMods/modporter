@@ -116,7 +116,82 @@ class Neo2612NbtContracts {
                 actions += call to { call.addArgument(MethodCallExpr(StaticJavaParser.parseExpression(nbt), "blockEntityDataVersion", NodeList(stack.clone()))) }
             }
         }
+        val localBlockEntityCopies = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<MethodCallExpr, Boolean>())
+        val extraNodeActions = mutableListOf<Pair<com.github.javaparser.ast.Node, () -> Unit>>()
+        for (decl in unit.findAll(VariableDeclarator::class.java)) {
+            val init = decl.initializer.orElse(null) as? MethodCallExpr ?: continue
+            if (init.nameAsString != "getOrDefault" || init.arguments.size != 2 || init.scope.isEmpty) continue
+            if (!field(init.getArgument(0), "net.minecraft.core.component.DataComponents", "BLOCK_ENTITY_DATA")) continue
+            if (!field(init.getArgument(1), "net.minecraft.world.item.component.CustomData", "EMPTY")) continue
+            val declType = runCatching { decl.type.resolve().asReferenceType().qualifiedName }.getOrNull()
+            if (declType != "net.minecraft.world.item.component.CustomData") continue
+            val stackExpr = init.scope.orElseThrow()
+            val stackType = runCatching { stackExpr.calculateResolvedType().asReferenceType().qualifiedName }.getOrNull()
+            if (stackType != "net.minecraft.world.item.ItemStack") continue
+            val block = decl.findAncestor(com.github.javaparser.ast.stmt.BlockStmt::class.java).orElse(null) ?: continue
+            val varName = decl.nameAsString
+            val reassigned = block.findAll(AssignExpr::class.java).any { assign ->
+                (assign.target as? NameExpr)?.nameAsString == varName
+            }
+            if (reassigned) continue
+            val reads = block.findAll(NameExpr::class.java).filter { it.nameAsString == varName }
+            if (reads.isEmpty()) continue
+            val copyCalls = reads.map { read ->
+                val parent = read.parentNode.orElse(null) as? MethodCallExpr ?: return@map null
+                if (parent.scope.orElse(null) !== read || parent.nameAsString != "copyTag" || parent.arguments.isNotEmpty()) null
+                else parent
+            }
+            if (copyCalls.any { it == null }) continue
+            val mod = requireNotNull(Neo2612ModMetadata.supportOwner(project)) { "NBT adapter needs a literal owning mod_id or rootProject.name" }
+            val nbt = "com.modporter.generated.$mod.v2612.nbt.LegacyNbt"
+            helper = nbt
+            val calls = copyCalls.filterNotNull()
+            calls.forEach { localBlockEntityCopies += it }
+            extraNodeActions += decl to {
+                decl.setType(StaticJavaParser.parseClassOrInterfaceType("net.minecraft.nbt.CompoundTag"))
+                val liveStack = init.scope.orElseThrow()
+                val replacement = MethodCallExpr(StaticJavaParser.parseExpression(nbt), "blockEntityTag")
+                init.replace(replacement)
+                replacement.addArgument(liveStack)
+                for (copyCall in calls) {
+                    copyCall.setName("copy")
+                }
+            }
+        }
+        for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "onContainerDestroyed" && it.arguments.size == 2 }) {
+            val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull()
+            val isItemUtils = resolved?.declaringType()?.qualifiedName == "net.minecraft.world.item.ItemUtils" ||
+                (resolved == null && call.scope.orElse(null)?.toString() in setOf("ItemUtils", "net.minecraft.world.item.ItemUtils") &&
+                    unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == "net.minecraft.world.item.ItemUtils" })
+            if (!isItemUtils) continue
+            val itemsArg = call.getArgument(1)
+            val argType = runCatching { Neo2612Resolution.type(itemsArg, types) }.getOrNull()
+            val qn = if (argType != null && argType.isReferenceType) argType.asReferenceType().qualifiedName else null
+            if (qn == "java.util.stream.Stream") continue
+            val isCollection = qn == "java.util.Collection" ||
+                (argType != null && argType.isReferenceType &&
+                    runCatching { argType.asReferenceType().allAncestors.any { it.qualifiedName == "java.util.Collection" } }.getOrDefault(false)) ||
+                (itemsArg is MethodCallExpr && itemsArg.nameAsString == "toList" && itemsArg.arguments.isEmpty())
+            extraNodeActions += call to {
+                val liveArg = call.getArgument(1)
+                if (isCollection) {
+                    val streamCall = MethodCallExpr(null, "stream")
+                    call.setArgument(1, streamCall)
+                    streamCall.setScope(liveArg)
+                } else {
+                    val splitCall = MethodCallExpr(null, "spliterator")
+                    val streamSupport = MethodCallExpr(
+                        StaticJavaParser.parseExpression("java.util.stream.StreamSupport"),
+                        "stream",
+                        NodeList(splitCall, com.github.javaparser.ast.expr.BooleanLiteralExpr(false))
+                    )
+                    call.setArgument(1, streamSupport)
+                    splitCall.setScope(liveArg)
+                }
+            }
+        }
         for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString in setOf("contains", "getList", "loadAllItems", "saveAllItems", "parse", "parseOptional", "save", "saveOptional", "copyTag") }) {
+            if (call in localBlockEntityCopies) continue
             if (shulker?.isAncestorOf(call) == true) continue
             if (call.nameAsString in setOf("contains", "getList") && call.arguments.size != 2) continue
             // The NBT adapter owns only the direct BLOCK_ENTITY_DATA copy. For example, a fluid
@@ -205,16 +280,18 @@ class Neo2612NbtContracts {
                     !JavaParserFactory.getContext(type, types).solveSymbol(type.scope.toString().substringBefore('.')).isSolved
             } else false
             actions += call to {
+                val liveScope = call.scope.orElse(null)
+                val liveArgs = call.arguments.toList()
+                call.setScope(StaticJavaParser.parseExpression(helper))
+                call.setName(target)
                 val arguments = NodeList<com.github.javaparser.ast.expr.Expression>()
                 if (stack != null) arguments.add(stack.clone())
                 else {
-                    if (instance) arguments.add(call.scope.orElseThrow().clone())
-                    call.arguments.forEach { arguments.add(it.clone()) }
+                    if (instance && liveScope != null) arguments.add(liveScope)
+                    liveArgs.forEach { arguments.add(it) }
                     if (numericTag) arguments[2] = StaticJavaParser.parseExpression("$helper.ANY_NUMERIC_TAG")
                     if (version != null) arguments.add(MethodCallExpr(StaticJavaParser.parseExpression(helper), "blockEntityDataVersion", NodeList(version.clone())))
                 }
-                call.setScope(StaticJavaParser.parseExpression(helper))
-                call.setName(target)
                 call.setArguments(arguments)
             }
         }
@@ -271,10 +348,12 @@ class Neo2612NbtContracts {
             if (access.nameAsString == "OPTIONAL_UUID") {
                 val tamable = "net.minecraft.world.entity.TamableAnimal"
                 val ownerDecl = access.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
-                val isTamableOwner = ownerDecl != null && runCatching {
-                    val r = ownerDecl.resolve()
-                    r.qualifiedName == tamable || r.allAncestors.any { it.qualifiedName == tamable }
-                }.getOrDefault(false)
+                val isTamableOwner = ownerDecl != null &&
+                    ownerDecl.methods.any { it.nameAsString in setOf("getOwnerUUID", "setOwnerUUID") } &&
+                    runCatching {
+                        val r = ownerDecl.resolve()
+                        r.qualifiedName == tamable || r.allAncestors.any { it.qualifiedName == tamable }
+                    }.getOrDefault(false)
                 if (isTamableOwner) continue
             }
             require(access.scope.toString() in setOf(SERIALIZERS, SERIALIZERS.substringAfterLast('.'))) {
@@ -297,7 +376,7 @@ class Neo2612NbtContracts {
         unit.findAll(com.github.javaparser.ast.expr.NameExpr::class.java).firstOrNull { it.nameAsString == "COMPOUND_TAG" && serializerField(it) }?.let {
             throw IllegalArgumentException("A statically imported EntityDataSerializers.COMPOUND_TAG needs its import rewritten with it: $it")
         }
-        val edits = textParsers + (actions + removed).sortedByDescending { (node, _) -> node.ancestorsDepth() }.map { it.second }
+        val edits = textParsers + (actions + removed + extraNodeActions).sortedByDescending { (node, _) -> node.ancestorsDepth() }.map { it.second }
         if (shulker == null) return edits
         val mod = requireNotNull(Neo2612ModMetadata.supportOwner(project)) { "NBT adapter needs a literal owning mod_id or rootProject.name" }
         val nbt = "com.modporter.generated.$mod.v2612.nbt.LegacyNbt"

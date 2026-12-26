@@ -795,6 +795,91 @@ class Neo2612SerializerContractsTest {
         assertEquals(before, snapshot(root))
     }
 
+    @Test fun `nested recipe serializer singleton with unqualified return and 3-arg registration binds once and rejects leaks`() {
+        val (root, api) = fixture("nested-singleton", """
+            package example.codec;
+            public class SourceSerializer {}
+        """)
+        root.resolve("src/main/java/example/client/Caller.java").deleteExisting()
+        root.resolve("src/main/java/example/codec/SourceSerializer.java").deleteExisting()
+        put(api, "net/minecraft/core/registries/Registries.java", """
+            package net.minecraft.core.registries;
+            public class Registries { public static final Object RECIPE_SERIALIZER = new Object(); }
+        """)
+        put(api, "example/lib/CustomRegistry.java", """
+            package example.lib;
+            public class CustomRegistry {
+                public Object stored;
+                public <T> void register(T value, String name, Object registryKey) { stored = value; }
+            }
+        """)
+        put(root, "src/main/java/example/recipe/ExampleRecipe.java", """
+            package example.recipe;
+            import com.mojang.serialization.MapCodec;
+            import net.minecraft.network.RegistryFriendlyByteBuf;
+            import net.minecraft.network.codec.StreamCodec;
+            import net.minecraft.world.item.crafting.Recipe;
+            import net.minecraft.world.item.crafting.RecipeSerializer;
+            public class ExampleRecipe implements Recipe<Object> {
+                public static final Serializer SERIALIZER = new Serializer();
+                public RecipeSerializer<?> getSerializer() { return SERIALIZER; }
+                public static class Serializer implements RecipeSerializer<ExampleRecipe> {
+                    public static final MapCodec<ExampleRecipe> CODEC = new MapCodec<>();
+                    public static final StreamCodec<RegistryFriendlyByteBuf, ExampleRecipe> STREAM_CODEC = new StreamCodec<>();
+                    @Override public MapCodec<ExampleRecipe> codec() { return CODEC; }
+                    @Override public StreamCodec<RegistryFriendlyByteBuf, ExampleRecipe> streamCodec() { return STREAM_CODEC; }
+                }
+            }
+        """)
+        put(root, "src/main/java/example/Registry.java", """
+            package example;
+            import example.lib.CustomRegistry;
+            import example.recipe.ExampleRecipe;
+            import net.minecraft.core.registries.Registries;
+            public class Registry {
+                public static void bind(CustomRegistry registry) {
+                    registry.register(ExampleRecipe.SERIALIZER, "example", Registries.RECIPE_SERIALIZER);
+                }
+            }
+        """)
+        val leak = put(root, "src/main/java/example/Leak.java", """
+            package example;
+            import example.recipe.ExampleRecipe;
+            public class Leak { Object escaped() { return ExampleRecipe.SERIALIZER; } }
+        """)
+        val before = snapshot(root)
+        val refused = run(root, api)
+        assertTrue(refused.errors.any { "directly registered source factory" in it }, refused.errors.joinToString())
+        assertEquals(before, snapshot(root))
+
+        leak.writeText("package example; public class Leak {}")
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        put(api, "net/minecraft/world/item/crafting/RecipeSerializer.java", """
+            package net.minecraft.world.item.crafting;
+            public record RecipeSerializer<T extends Recipe<?>>(com.mojang.serialization.MapCodec<T> codec,
+                net.minecraft.network.codec.StreamCodec<net.minecraft.network.RegistryFriendlyByteBuf,T> streamCodec) {}
+        """)
+        put(root, "src/main/java/example/Probe.java", """
+            package example;
+            public class Probe {
+                public static void verify() {
+                    var reg = new example.lib.CustomRegistry();
+                    Registry.bind(reg);
+                    var record = new example.recipe.ExampleRecipe().getSerializer();
+                    if (record != reg.stored || record.codec() != example.recipe.ExampleRecipe.Serializer.CODEC ||
+                        record.streamCodec() != example.recipe.ExampleRecipe.Serializer.STREAM_CODEC)
+                        throw new AssertionError("mismatch");
+                }
+            }
+        """)
+        val classes = temp.resolve("nested-singleton-classes")
+        javac(javaFiles(api, root.resolve("src/main/java")), classes)
+        java.net.URLClassLoader(arrayOf(classes.toUri().toURL()), javaClass.classLoader).use { loader ->
+            loader.loadClass("example.Probe").getMethod("verify").invoke(null)
+        }
+    }
+
     @Test fun `dynamic codec getters unregistered construction and escaped helper types refuse atomically`() {
         val cases = listOf(
             serializer.replace("return map;", "return new MapCodec<>();") to "",

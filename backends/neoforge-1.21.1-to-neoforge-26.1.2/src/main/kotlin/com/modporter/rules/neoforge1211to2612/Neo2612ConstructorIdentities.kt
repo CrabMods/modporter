@@ -628,6 +628,16 @@ internal class Neo2612ConstructorIdentities(private val units: Collection<Compil
                     }
                     identify(invocation, index, registry, info.id, targetArg)
                 }
+            } else if (target == null && registry == "ITEM" && itemHelpers != null && invocation.arguments.size >= 7 &&
+                owner.extendedTypes.singleOrNull()?.let { runCatching { it.resolve().asReferenceType().qualifiedName }.getOrNull() } == SMITHING_TEMPLATE) {
+                info.terminal = true
+                sites += invocation
+                add(source) {
+                    val flags = invocation.arguments.drop(7).toList()
+                    flags.forEach { invocation.arguments.remove(it) }
+                    invocation.addArgument(platformProperties(flags, info.id))
+                    Unit
+                }
             } else {
                 require(target != null) { "Superclass properties lack source identity transport: $invocation" }
                 info.delegate = transport(target, registry)
@@ -652,6 +662,58 @@ internal class Neo2612ConstructorIdentities(private val units: Collection<Compil
         if (!function.isReferenceType || function.asReferenceType().qualifiedName != "java.util.function.Function" ||
             function.asReferenceType().typeParametersValues().firstOrNull()?.describe() != properties("BLOCK")) return null
         return owner.constructors.filter { it.parameters.size == 1 && parameterType(it.getParameter(0), owner) == properties("BLOCK") }.singleOrNull()
+    }
+
+    /**
+     * `simpleCodec(p -> new Block(args...))` where the targeted constructor calls `super(BlockBehaviour.Properties)`
+     * optionally followed solely by `registerDefaultState(...)` statements that do not reference constructor parameters,
+     * and any lambda constructor arguments are side-effect-free literals: returns the lambda's Properties parameter name
+     * so the codec can forward `p` to a private `(Properties)` constructor instead of colliding with the transported
+     * registered constructor.
+     */
+    private fun simpleCodecZeroArgLambda(
+        creation: ObjectCreationExpr,
+        owner: ClassOrInterfaceDeclaration,
+        source: ConstructorDeclaration
+    ): String? {
+        if (creation.anonymousClassBody.isPresent) return null
+        if (source.parameters.any { parameterType(it, owner) == properties("BLOCK") }) return null
+        if (creation.arguments.any { it !is LiteralExpr }) return null
+        val superCall = source.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt ?: return null
+        if (superCall.isThis || superCall.arguments.size != 1) return null
+        if (runCatching { superCall.getArgument(0).calculateResolvedType().describe() }.getOrNull() != properties("BLOCK")) return null
+        val paramNames = source.parameters.map { it.nameAsString }.toSet()
+        val trailingOk = source.body.statements.drop(1).all { stmt ->
+            val expr = (stmt as? com.github.javaparser.ast.stmt.ExpressionStmt)?.expression as? MethodCallExpr ?: return@all false
+            expr.nameAsString == "registerDefaultState" && expr.arguments.size == 1 &&
+                (expr.scope.isEmpty || expr.scope.get() is ThisExpr) &&
+                expr.findAll(NameExpr::class.java).none { it.nameAsString in paramNames }
+        }
+        if (!trailingOk) return null
+        var node: Node = creation
+        while (node.parentNode.orElse(null) is EnclosedExpr) node = node.parentNode.get()
+        val parent = node.parentNode.orElse(null)
+        val lambda = when (parent) {
+            is LambdaExpr -> parent.takeIf { it.expressionBody.orElse(null) === node }
+            is com.github.javaparser.ast.stmt.ExpressionStmt -> (parent.parentNode.orElse(null) as? LambdaExpr)?.takeIf { it.body === parent }
+            is com.github.javaparser.ast.stmt.ReturnStmt -> (parent.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.BlockStmt)
+                ?.takeIf { it.statements.size == 1 }
+                ?.let { it.parentNode.orElse(null) as? LambdaExpr }
+            else -> null
+        } ?: return null
+        val param = lambda.parameters.singleOrNull() ?: return null
+        val call = lambda.parentNode.orElse(null) as? MethodCallExpr ?: return null
+        if (call.scope.isPresent || call.nameAsString != "simpleCodec" || call.arguments.size != 1 || call.getArgument(0) !== lambda) return null
+        val enclosing = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return null
+        val ancestors = runCatching { enclosing.resolve().allAncestors.mapNotNull { it.typeDeclaration.orElse(null) } }.getOrNull() ?: return null
+        if (enclosing.methods.any { it.nameAsString == "simpleCodec" } || ancestors.any {
+                it.qualifiedName != "net.minecraft.world.level.block.state.BlockBehaviour" && it.declaredMethods.any { m -> m.name == "simpleCodec" }
+            }) return null
+        val native = ancestors.singleOrNull { it.qualifiedName == "net.minecraft.world.level.block.state.BlockBehaviour" } ?: return null
+        val function = native.declaredMethods.singleOrNull { it.name == "simpleCodec" && it.numberOfParams == 1 }?.getParam(0)?.type ?: return null
+        if (!function.isReferenceType || function.asReferenceType().qualifiedName != "java.util.function.Function" ||
+            function.asReferenceType().typeParametersValues().firstOrNull()?.describe() != properties("BLOCK")) return null
+        return param.nameAsString
     }
 
     /**
@@ -684,6 +746,247 @@ internal class Neo2612ConstructorIdentities(private val units: Collection<Compil
         return runCatching { parameter.type.resolve().describe() }.getOrNull()
     }
 
+    private data class SelfRegistration(val idExpression: Expression, val guardCondition: Expression?)
+
+    /**
+     * Proves a construct-then-register constructor body that registers `this` into `Registries.ITEM` or
+     * `Registries.BLOCK` using an id expression computable purely from constructor parameters (optionally guarded by a
+     * leading `if (param == null) return;` / `throw`). Returns the pure id expression and optional non-null guard so
+     * 26.1.2 `Properties#setId` can run inside `super(...)` before `Item`/`Block` reads its id.
+     */
+    private fun selfRegistration(ctor: ConstructorDeclaration, registry: String): SelfRegistration? {
+        val statements = ctor.body.statements
+        if (statements.size < 2) return null
+        val paramNames = ctor.parameters.map { it.nameAsString }.toSet()
+        val reassigned = ctor.body.findAll(AssignExpr::class.java).mapNotNull { (it.target as? NameExpr)?.nameAsString }.toSet()
+        val pureLocals = linkedMapOf<String, Expression>()
+        val fieldAliases = linkedMapOf<String, Expression>()
+        var guard: Expression? = null
+
+        fun substitute(expr: Expression, depth: Int = 0): Expression? {
+            if (depth > 8) return null
+            val copy = expr.clone()
+            fun walk(node: Expression): Expression? {
+                return when (node) {
+                    is ThisExpr -> null
+                    is SuperExpr -> null
+                    is NameExpr -> {
+                        val name = node.nameAsString
+                        when {
+                            name in paramNames -> node.clone()
+                            name in pureLocals -> substitute(pureLocals.getValue(name), depth + 1)
+                            name in fieldAliases -> substitute(fieldAliases.getValue(name), depth + 1)
+                            else -> {
+                                val resolved = runCatching { node.resolve() }.getOrNull()
+                                if (resolved == null || (resolved.isField && resolved.asField().isStatic)) node.clone() else null
+                            }
+                        }
+                    }
+                    is FieldAccessExpr -> {
+                        if (node.scope is ThisExpr && (node.scope as ThisExpr).typeName.isEmpty) {
+                            fieldAliases[node.nameAsString]?.let { substitute(it, depth + 1) }
+                        } else {
+                            val scope = walk(node.scope) ?: return null
+                            FieldAccessExpr(scope, node.nameAsString)
+                        }
+                    }
+                    is MethodCallExpr -> {
+                        val scope = if (node.scope.isPresent) walk(node.scope.get()) ?: return null else null
+                        val args = node.arguments.map { walk(it) ?: return null }
+                        MethodCallExpr(scope, node.nameAsString).apply { args.forEach(::addArgument) }
+                    }
+                    is BinaryExpr -> {
+                        val left = walk(node.left) ?: return null
+                        val right = walk(node.right) ?: return null
+                        BinaryExpr(left, right, node.operator)
+                    }
+                    is EnclosedExpr -> walk(node.inner)?.let(::EnclosedExpr)
+                    is CastExpr -> walk(node.expression)?.let { CastExpr(node.type.clone(), it) }
+                    is ConditionalExpr -> {
+                        val c = walk(node.condition) ?: return null
+                        val t = walk(node.thenExpr) ?: return null
+                        val e = walk(node.elseExpr) ?: return null
+                        ConditionalExpr(c, t, e)
+                    }
+                    is LiteralExpr -> node.clone()
+                    else -> null
+                }
+            }
+            return walk(copy)
+        }
+
+        fun extractRegistryId(call: MethodCallExpr, targetArg: Expression, depth: Int = 0): Expression? {
+            if (depth > 4) return null
+            val resolved = runCatching { call.resolve() }.getOrNull() ?: return null
+            val ownerClass = classes[resolved.declaringType().qualifiedName] ?: return null
+            val callee = ownerClass.methods.singleOrNull { candidate ->
+                candidate.nameAsString == call.nameAsString && candidate.parameters.size == call.arguments.size &&
+                    runCatching { candidate.resolve().qualifiedSignature == resolved.qualifiedSignature }.getOrDefault(false)
+            } ?: return null
+            val receiver = call.scope.orElse(null)
+            fun bindCalleeExpr(expr: Expression): Expression? {
+                val map = callee.parameters.mapIndexed { idx, p -> p.nameAsString to call.getArgument(idx) }.toMap()
+                fun rewrite(n: Expression): Expression? {
+                    return when (n) {
+                        is ThisExpr -> receiver?.clone()
+                        is NameExpr -> map[n.nameAsString]?.clone() ?: run {
+                            val r = runCatching { n.resolve() }.getOrNull()
+                            when {
+                                r?.isField == true && !r.asField().isStatic -> receiver?.let { FieldAccessExpr(it.clone(), n.nameAsString) }
+                                else -> n.clone()
+                            }
+                        }
+                        is FieldAccessExpr -> {
+                            val s = rewrite(n.scope) ?: return null
+                            FieldAccessExpr(s, n.nameAsString)
+                        }
+                        is MethodCallExpr -> {
+                            val s = if (n.scope.isPresent) rewrite(n.scope.get()) ?: return null else receiver?.clone()
+                            val a = n.arguments.map { rewrite(it) ?: return null }
+                            MethodCallExpr(s, n.nameAsString).apply { a.forEach(::addArgument) }
+                        }
+                        is BinaryExpr -> {
+                            val l = rewrite(n.left) ?: return null
+                            val r = rewrite(n.right) ?: return null
+                            BinaryExpr(l, r, n.operator)
+                        }
+                        is EnclosedExpr -> rewrite(n.inner)?.let(::EnclosedExpr)
+                        is LiteralExpr -> n.clone()
+                        else -> null
+                    }
+                }
+                return rewrite(expr)
+            }
+            val objParamIndex = call.arguments.indexOfFirst { it === targetArg }
+            if (objParamIndex < 0) return null
+            val objParamName = callee.getParameter(objParamIndex).nameAsString
+            // Direct root registration signature: (T obj, ResourceLocation id, ResourceKey<Registry<T>> registry)
+            if (callee.parameters.size == 3 && objParamIndex == 0) {
+                val idParamType = runCatching { callee.getParameter(1).type.resolve().describe() }.getOrNull()
+                val regParamType = runCatching { callee.getParameter(2).type.resolve().describe() }.getOrNull()
+                if (idParamType in setOf("net.minecraft.resources.ResourceLocation", "net.minecraft.resources.Identifier") &&
+                    regParamType?.startsWith("net.minecraft.resources.ResourceKey<") == true) {
+                    val regArg = call.getArgument(2)
+                    val regName = (regArg as? FieldAccessExpr)?.nameAsString
+                    val regOwner = (regArg as? FieldAccessExpr)?.let { runCatching { it.resolve().asField().declaringType().qualifiedName }.getOrNull() }
+                    if (regName == registry && regOwner == "net.minecraft.core.registries.Registries") {
+                        return call.getArgument(1).clone()
+                    }
+                }
+            }
+            val body = callee.body.orElse(null) ?: return null
+            val forwarding = body.statements.mapNotNull { (it as? com.github.javaparser.ast.stmt.ExpressionStmt)?.expression as? MethodCallExpr }
+                .filter { inner -> inner.arguments.any { (it as? NameExpr)?.nameAsString == objParamName } }
+                .singleOrNull() ?: return null
+            val innerTarget = forwarding.arguments.first { (it as? NameExpr)?.nameAsString == objParamName }
+            val innerId = extractRegistryId(forwarding, innerTarget, depth + 1) ?: return null
+            return bindCalleeExpr(innerId)
+        }
+
+        val matches = mutableListOf<SelfRegistration>()
+        for (stmt in statements.drop(1)) {
+            when (stmt) {
+                is com.github.javaparser.ast.stmt.ExpressionStmt -> {
+                    val expr = stmt.expression
+                    when (expr) {
+                        is VariableDeclarationExpr -> {
+                            for (v in expr.variables) {
+                                if (v.nameAsString in reassigned) continue
+                                val init = v.initializer.orElse(null) ?: continue
+                                substitute(init)?.let { pureLocals[v.nameAsString] = it }
+                            }
+                        }
+                        is AssignExpr -> {
+                            if (expr.operator == AssignExpr.Operator.ASSIGN && expr.target is FieldAccessExpr &&
+                                (expr.target as FieldAccessExpr).scope is ThisExpr) {
+                                val fieldName = (expr.target as FieldAccessExpr).nameAsString
+                                substitute(expr.value)?.let { fieldAliases[fieldName] = it }
+                            }
+                        }
+                        is MethodCallExpr -> {
+                            val thisArg = expr.arguments.singleOrNull { it is ThisExpr && it.typeName.isEmpty }
+                            if (thisArg != null) {
+                                val rawId = extractRegistryId(expr, thisArg)
+                                val pureId = rawId?.let { substitute(it) }
+                                if (pureId != null) matches += SelfRegistration(pureId, guard?.clone())
+                            }
+                        }
+                    }
+                }
+                is com.github.javaparser.ast.stmt.IfStmt -> {
+                    if (stmt.elseStmt.isEmpty && guard == null) {
+                        val exits = stmt.thenStmt is com.github.javaparser.ast.stmt.ReturnStmt ||
+                            stmt.thenStmt is com.github.javaparser.ast.stmt.ThrowStmt ||
+                            (stmt.thenStmt is com.github.javaparser.ast.stmt.BlockStmt &&
+                                (stmt.thenStmt as com.github.javaparser.ast.stmt.BlockStmt).statements.lastOrNull()
+                                    ?.let { it is com.github.javaparser.ast.stmt.ReturnStmt || it is com.github.javaparser.ast.stmt.ThrowStmt } == true)
+                        val cond = stmt.condition.let { if (it is EnclosedExpr) it.inner else it } as? BinaryExpr
+                        if (exits && cond != null && cond.operator == BinaryExpr.Operator.EQUALS) {
+                            val checked = when {
+                                cond.right is NullLiteralExpr -> cond.left
+                                cond.left is NullLiteralExpr -> cond.right
+                                else -> null
+                            }
+                            checked?.let { substitute(it) }?.let { pureChecked ->
+                                guard = BinaryExpr(pureChecked, NullLiteralExpr(), BinaryExpr.Operator.NOT_EQUALS)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return matches.singleOrNull()
+    }
+
+    private fun selfIdentified(propertiesExpr: Expression, registry: String, self: SelfRegistration): Expression {
+        val withId = MethodCallExpr(propertiesExpr.clone(), "setId").addArgument(
+            MethodCallExpr(StaticJavaParser.parseExpression("net.minecraft.resources.ResourceKey"), "create")
+                .addArgument(StaticJavaParser.parseExpression("net.minecraft.core.registries.Registries.$registry"))
+                .addArgument(self.idExpression.clone())
+        )
+        return if (self.guardCondition != null) {
+            EnclosedExpr(ConditionalExpr(self.guardCondition.clone(), withId, propertiesExpr.clone()))
+        } else withId
+    }
+
+    private fun transportSelfRegisteringConstructors() {
+        for (unit in units) {
+            for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                if (type.isInterface) continue
+                val resolved = runCatching { type.resolve() }.getOrNull() ?: continue
+                val ancestors = runCatching { resolved.allAncestors.map { it.qualifiedName }.toSet() }.getOrDefault(emptySet())
+                val registry = when {
+                    SMITHING_TEMPLATE in ancestors -> "ITEM"
+                    "net.minecraft.world.item.Item" in ancestors -> "ITEM"
+                    "net.minecraft.world.level.block.Block" in ancestors -> "BLOCK"
+                    else -> continue
+                }
+                val directSmithing = type.extendedTypes.any { runCatching { it.resolve().asReferenceType().qualifiedName }.getOrNull() == SMITHING_TEMPLATE }
+                for (ctor in type.constructors) {
+                    if (ctor in transported) continue
+                    val invocation = ctor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt ?: continue
+                    if (invocation.isThis) continue
+                    val self = selfRegistration(ctor, registry) ?: continue
+                    if (directSmithing) continue // handled together with SmithingTemplateItem subclass rewrite in validate()
+                    val propsType = properties(registry)
+                    val propIdx = invocation.arguments.indices.singleOrNull { idx ->
+                        runCatching { invocation.getArgument(idx).calculateResolvedType().describe() }.getOrNull() == propsType ||
+                            ((invocation.getArgument(idx) as? NameExpr)?.let { n ->
+                                ctor.parameters.singleOrNull { it.nameAsString == n.nameAsString }?.let { parameterType(it, type) == propsType }
+                            } == true)
+                    } ?: continue
+                    val targetArg = invocation.getArgument(propIdx)
+                    add(ctor) {
+                        val actualIdx = invocation.arguments.indexOfFirst { it === targetArg }.takeIf { it >= 0 } ?: propIdx
+                        val current = invocation.getArgument(actualIdx)
+                        val identified = selfIdentified(current, registry, self)
+                        invocation.setArgument(actualIdx, identified)
+                    }
+                }
+            }
+        }
+    }
+
     fun validate() {
         for (unit in units) {
             for (call in unit.findAll(MethodCallExpr::class.java)) {
@@ -702,11 +1005,32 @@ internal class Neo2612ConstructorIdentities(private val units: Collection<Compil
                 }
             }
             for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
-                require(type.extendedTypes.none { runCatching { it.resolve().asReferenceType().qualifiedName }.getOrNull() == SMITHING_TEMPLATE }) {
+                val smithingSuper = type.extendedTypes.singleOrNull { runCatching { it.resolve().asReferenceType().qualifiedName }.getOrNull() == SMITHING_TEMPLATE } ?: continue
+                require(itemHelpers != null && type.constructors.isNotEmpty()) {
                     "Source subclass of the 1.21.1 SmithingTemplateItem needs explicit constructor transport: ${type.nameAsString}"
+                }
+                for (ctor in type.constructors) {
+                    val invocation = ctor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt
+                    if (invocation != null && invocation.isThis) continue
+                    if (ctor in transported) continue
+                    val self = selfRegistration(ctor, "ITEM")
+                    require(invocation != null && invocation.arguments.size >= 7 && self != null) {
+                        "Source subclass of the 1.21.1 SmithingTemplateItem needs explicit constructor transport: ${type.nameAsString}"
+                    }
+                    add(ctor) {
+                        val flags = invocation.arguments.drop(7).toList()
+                        flags.forEach { invocation.arguments.remove(it) }
+                        val baseProps = MethodCallExpr(StaticJavaParser.parseExpression("new net.minecraft.world.item.Item.Properties()"), "requiredFeatures", NodeList(flags.map { it.clone() }))
+                        invocation.addArgument(selfIdentified(baseProps, "ITEM", self))
+                        Unit
+                    }
+                }
+                add(type) {
+                    smithingSuper.replace(StaticJavaParser.parseClassOrInterfaceType("$itemHelpers.LegacySmithingTemplateItem"))
                 }
             }
         }
+        transportSelfRegisteringConstructors()
         codecNotes()
         if (transported.isEmpty()) return
         for (info in transported.values) {
@@ -718,11 +1042,47 @@ internal class Neo2612ConstructorIdentities(private val units: Collection<Compil
             }
         }
         val owners = transported.keys.map { it.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow().fullyQualifiedName.orElseThrow() }.toSet()
+        val syntheticCodecConstructors = Collections.newSetFromMap(IdentityHashMap<ClassOrInterfaceDeclaration, Boolean>())
         for (unit in units) {
             for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
                 val owner = sourceClass(creation) ?: continue
                 if (owner.fullyQualifiedName.orElseThrow() !in owners) continue
                 val source = bind(owner, creation.arguments.size) { Neo2612Resolution.constructor(creation) }
+                if (transported.containsKey(source) && creation !in sites) {
+                    val codecParam = simpleCodecZeroArgLambda(creation, owner, source)
+                    if (codecParam != null) {
+                        val existing = owner.constructors.singleOrNull {
+                            it.parameters.size == 1 && parameterType(it.getParameter(0), owner) == properties("BLOCK")
+                        }
+                        require(existing == null || !transported.containsKey(existing)) {
+                            "Property codec constructor is also a registered constructor, which the identity transport rewrites: $creation"
+                        }
+                        if (existing == null && syntheticCodecConstructors.add(owner)) {
+                            val trailing = source.body.statements.drop(1).map { it.clone() }
+                            add(owner) {
+                                val ctor = owner.addConstructor(com.github.javaparser.ast.Modifier.Keyword.PRIVATE)
+                                ctor.addParameter(
+                                    StaticJavaParser.parseClassOrInterfaceType("net.minecraft.world.level.block.state.BlockBehaviour.Properties"),
+                                    "modporterCodecProperties"
+                                )
+                                val body = StaticJavaParser.parseBlock("{ super(modporterCodecProperties); }")
+                                trailing.forEach { body.addStatement(it) }
+                                ctor.setBody(body)
+                            }
+                        }
+                        add(creation) {
+                            creation.arguments.clear()
+                            creation.addArgument(NameExpr(codecParam))
+                        }
+                        val siteExpr = creation.findAncestor(MethodCallExpr::class.java).orElse(null) ?: creation
+                        notes += ReportNote(SECTION, "${where(siteExpr)} `$siteExpr`: 26.1.2 BlockBehaviour#simpleCodec decodes " +
+                            "BlockBehaviour.Properties.CODEC = `MapCodec.unitCodec(() -> of())` (BlockBehaviour.java:123-128, 969), which carries no id, so the " +
+                            "${owner.nameAsString}(Properties) constructor of a decoded block throws \"Block id not set\" (BlockBehaviour.java:104-105, 1147-1148, " +
+                            "1281-1282) where 1.21.1 constructed it; every vanilla 26.1.2 block's simpleCodec does the same, so this is a platform-wide " +
+                            "difference, and the codec forwards its decoded Properties to a private (Properties) constructor.")
+                        continue
+                    }
+                }
                 require(!transported.containsKey(source) || creation in sites) {
                     "Source constructor escapes registration identity transport: $creation"
                 }

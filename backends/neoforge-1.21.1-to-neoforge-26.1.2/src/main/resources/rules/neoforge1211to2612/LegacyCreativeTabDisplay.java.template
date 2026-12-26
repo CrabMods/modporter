@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Set;
+import net.minecraft.world.item.CreativeModeTab;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.ItemStackLinkedSet;
+
+/** Preserves NeoForge 1.21.1 EventHooks#onCreativeModeTabBuildContents idempotent tab-entry deduplication. */
+public final class LegacyCreativeTabDisplay {
+    private LegacyCreativeTabDisplay() {}
+
+    public static CreativeModeTab.DisplayItemsGenerator wrap(CreativeModeTab.DisplayItemsGenerator generator) {
+        return (parameters, output) -> {
+            Set<ItemStack> parentSeen = ItemStackLinkedSet.createTypeAndComponentsSet();
+            Set<ItemStack> searchSeen = ItemStackLinkedSet.createTypeAndComponentsSet();
+            generator.accept(parameters, (stack, visibility) -> {
+                if (stack.getCount() != 1) {
+                    throw new IllegalArgumentException("The stack count must be 1");
+                }
+                boolean wantParent = visibility == CreativeModeTab.TabVisibility.PARENT_AND_SEARCH_TABS
+                    || visibility == CreativeModeTab.TabVisibility.PARENT_TAB_ONLY;
+                boolean wantSearch = visibility == CreativeModeTab.TabVisibility.PARENT_AND_SEARCH_TABS
+                    || visibility == CreativeModeTab.TabVisibility.SEARCH_TAB_ONLY;
+                boolean addParent = wantParent && parentSeen.add(stack);
+                boolean addSearch = wantSearch && searchSeen.add(stack);
+                if (addParent && addSearch) {
+                    output.accept(stack, CreativeModeTab.TabVisibility.PARENT_AND_SEARCH_TABS);
+                } else if (addParent) {
+                    output.accept(stack, CreativeModeTab.TabVisibility.PARENT_TAB_ONLY);
+                } else if (addSearch) {
+                    output.accept(stack, CreativeModeTab.TabVisibility.SEARCH_TAB_ONLY);
+                }
+            });
+        };
+    }
+}

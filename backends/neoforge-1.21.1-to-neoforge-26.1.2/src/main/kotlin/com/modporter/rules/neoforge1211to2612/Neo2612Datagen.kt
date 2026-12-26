@@ -124,14 +124,24 @@ class Neo2612Datagen {
         val failure = try { return Neo2612Resolution.method(call, sourceTypes).declaringType().qualifiedName } catch (failure: RuntimeException) { failure }
         val scope = call.scope.orElse(null) ?: throw failure
         val context = JavaParserFactory.getContext(scope, sourceTypes)
-        if (scope.isNameExpr && context.solveSymbol(scope.asNameExpr().nameAsString).isSolved) throw failure
-        val type = context.solveType(scope.toString())
-        if (!type.isSolved || !type.correspondingDeclaration.isReferenceType) throw failure
-        val declaration = type.correspondingDeclaration.asReferenceType()
-        val candidates = declaration.allMethods.filter { it.name == call.nameAsString }
-        val owners = candidates.map { it.declaringType().qualifiedName }.toSet()
-        if (candidates.isEmpty() || owners.size != 1 || candidates.any { !it.declaration.isStatic }) throw failure
-        return owners.single()
+        if (!scope.isNameExpr || !context.solveSymbol(scope.asNameExpr().nameAsString).isSolved) {
+            val type = context.solveType(scope.toString())
+            if (type.isSolved && type.correspondingDeclaration.isReferenceType) {
+                val declaration = type.correspondingDeclaration.asReferenceType()
+                val candidates = declaration.allMethods.filter { it.name == call.nameAsString }
+                val owners = candidates.map { it.declaringType().qualifiedName }.toSet()
+                if (candidates.isNotEmpty() && owners.size == 1 && candidates.none { !it.declaration.isStatic }) {
+                    return owners.single()
+                }
+            }
+        }
+        val receiverType = runCatching { Neo2612Resolution.type(scope, sourceTypes) }.getOrNull()
+            ?.takeIf { it.isReferenceType }?.asReferenceType()?.typeDeclaration?.orElse(null)
+            ?: throw failure
+        val instanceCandidates = receiverType.allMethods.filter { it.name == call.nameAsString && !it.declaration.isStatic }
+        val instanceOwners = instanceCandidates.map { it.declaringType().qualifiedName }.toSet()
+        if (instanceCandidates.isEmpty() || instanceOwners.size != 1) throw failure
+        return instanceOwners.single()
     }
 
     /**
@@ -603,6 +613,22 @@ class Neo2612Datagen {
         }
     }
 
+    private fun isRuntimeOutsideDatagen(method: MethodDeclaration): Boolean {
+        val signature = runCatching { method.resolve().qualifiedSignature }.getOrNull() ?: return false
+        if (signature in needsLookup || provider(method) || providedLookup(method) != null) return false
+        val declaring = runCatching { method.resolve().declaringType() }.getOrNull() ?: return false
+        val ancestors = runCatching { declaring.allAncestors.map { it.qualifiedName }.toSet() }.getOrDefault(emptySet()) + declaring.qualifiedName
+        val datagenBases = setOf(
+            "net.minecraft.data.DataProvider",
+            "net.minecraft.data.recipes.RecipeProvider",
+            advancementSubProvider,
+            advancementGenerator,
+            "net.neoforged.neoforge.common.data.GlobalLootModifierProvider",
+            "net.minecraft.data.loot.LootTableSubProvider"
+        )
+        return ancestors.none { it in datagenBases }
+    }
+
     private fun lookup(method: MethodDeclaration): String {
         val signature = method.resolve().qualifiedSignature
         needsLookup[signature]?.let { return it + if (signature in needsRegistries) ".lookupOrThrow(net.minecraft.core.registries.Registries.ITEM)" else "" }
@@ -622,7 +648,8 @@ class Neo2612Datagen {
         } ?: if (initializerLookup(call) == "this.items") "this.registries" else null
 
     private val advancementSubProvider = "net.minecraft.data.advancements.AdvancementSubProvider"
-    fun ingredientValueLookup(call: Expression): String? = datagenStacks?.constructorContext(call)?.let { "$it.lookupOrThrow(net.minecraft.core.registries.Registries.ITEM)" }
+    fun ingredientValueLookup(call: Expression): String? =
+        runtimeSites[siteKey(call)] ?: datagenStacks?.constructorContext(call)?.let { "$it.lookupOrThrow(net.minecraft.core.registries.Registries.ITEM)" }
         ?: callbackLookup(call) ?: call.findAncestor(MethodDeclaration::class.java).orElse(null)?.let { method -> runCatching { lookup(method) }.getOrNull() }
         ?: initializerLookup(call)
     private val advancementGenerator = "net.neoforged.neoforge.common.data.AdvancementProvider.AdvancementGenerator"
@@ -693,7 +720,8 @@ class Neo2612Datagen {
     private var advancementRecorder = false
     private var legacyItemModelGenerators = false
 
-    fun prepare(project: Path, parser: JavaParser, types: TypeSolver) {
+    fun prepare(project: Path, parser: JavaParser, types: TypeSolver,
+                mainRoots: Collection<Path> = listOf(project.resolve("src/main/java"))) {
         sourceTypes = types
         trims = null
         trimMaterials = emptyMap()
@@ -703,10 +731,42 @@ class Neo2612Datagen {
         emissivity = false
         itemEmissive = false
         itemLayerRenderType = false
-        val java = project.resolve("src/main/java")
-        if (!java.isDirectory()) return
-        val units = Files.walk(java).use { paths -> paths.filter { it.isRegularFile() && it.extension == "java" }.sorted()
-            .map { parser.parse(it).result.orElseThrow() }.toList() }
+        predicateTagSites.clear()
+        predicateRetypeFields.clear()
+        predicateRetypeGetters.clear()
+        val java = project.resolve("src/main/java").toAbsolutePath().normalize()
+        val units = if (java.isDirectory()) {
+            Files.walk(java).use { paths ->
+                paths.filter { it.isRegularFile() && it.extension == "java" }
+                    .filter { !java.relativize(it).toString().replace('\\', '/').startsWith("com/modporter/generated/") }
+                    .sorted()
+                    .map { parser.parse(it).result.orElseThrow() }
+                    .toList()
+            }
+        } else emptyList()
+        val extraRoots = mainRoots.map { it.toAbsolutePath().normalize() }.distinct().filter { it != java && it.isDirectory() }
+        val sharedMainUnits = extraRoots.flatMap { root ->
+            Files.walk(root).use { paths ->
+                paths.filter { it.isRegularFile() && it.extension == "java" }
+                    .filter { !root.relativize(it).toString().replace('\\', '/').startsWith("com/modporter/generated/") }
+                    .sorted()
+                    .map { parser.parse(it).result.orElseThrow() }
+                    .toList()
+            }
+        }
+        if (units.isEmpty() && sharedMainUnits.isEmpty()) return
+        val allRoots = (if (java.isDirectory()) listOf(java) else emptyList()) + extraRoots
+        val resourceRoots = (listOf("src/main/resources", "src/generated/resources").map { project.resolve(it) } +
+            allRoots.mapNotNull { it.parent?.resolve("resources") })
+            .map { it.toAbsolutePath().normalize() }
+            .distinct()
+        val earlyStackUnits = units + sharedMainUnits
+        if (units.isEmpty()) {
+            earlyStacks = Neo2612EarlyItemStacks(earlyStackUnits, types, ClientContracts.isLibrary(project),
+                resourceRoots, { node -> node is MethodCallExpr && Neo2612CookingAndIngredientTemplates.isDeferredRepairStackCall(node, types) },
+                project).also { it.analyze() }
+            return
+        }
         // Item predicates built while a class initializes and saved only by a data run are deferred into that run.
         sourceUnits = units
         methodsByName = null
@@ -723,11 +783,25 @@ class Neo2612Datagen {
             { method -> provider(method) || providedLookup(method) != null }, { call -> callbackLookup(call) != null },
             { creation -> icons.exempt(creation) || builders.handlesAllocation(creation) },
             ClientContracts.isLibrary(project)).also { it.analyze() }
+        if (datagenStacks?.usesFallbackDefaults == true) defaultsRequired = true
         analyzeBootstrapStacks(units, types) { creation -> icons.exempt(creation) || builders.handlesAllocation(creation) }
         // ItemStacks built while a class initializes, before 26.1.2 binds item components (runtime sub-family).
         val started = System.nanoTime()
-        earlyStacks = Neo2612EarlyItemStacks(units, types, ClientContracts.isLibrary(project),
-            listOf("src/main/resources", "src/generated/resources").map { project.resolve(it) }, icons::exempt, project).also { it.analyze() }
+        earlyStacks = Neo2612EarlyItemStacks(earlyStackUnits, types, ClientContracts.isLibrary(project),
+            resourceRoots, { node ->
+                icons.exempt(node) ||
+                    (node is ObjectCreationExpr && (
+                        builders.handlesAllocation(node) ||
+                            datagenStacks?.handles(node) == true ||
+                            siteKey(node) in bootstrapStackSites ||
+                            isShapedRecipeSuperResultStack(node, types)
+                        )) ||
+                    (node is MethodCallExpr && (
+                        datagenStacks?.handlesDefaultInstance(node) == true ||
+                        datagenStacks?.handlesCraftingRemainder(node) == true ||
+                        Neo2612CookingAndIngredientTemplates.isDeferredRepairStackCall(node, types)
+                    ))
+            }, project).also { it.analyze() }
         // Diagnostics for partial ports, whose report notes are dropped with their errors.
         if (System.getenv("MODPORTER_DEBUG_EARLY_STACKS") != null) earlyStacks?.let { stacks ->
             System.err.println("[early-stacks] analysis took ${(System.nanoTime() - started) / 1_000_000} ms")
@@ -770,11 +844,17 @@ class Neo2612Datagen {
             if (call.nameAsString !in setOf("of", "shaped", "shapeless", "smelting", "generic", "fromValues", "smithingTrim")) continue
             if (!mayBelongTo(call, lookupOwners)) continue
             if (builders.tagLookup(call) != null) continue
-            val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
             val owner = try { declaringOwner(call) } catch (failure: RuntimeException) {
                 // A static receiver named by a type that resolves nowhere cannot be a lookup owner, which all resolve.
                 if (unresolvedStaticScope(call)) continue else throw failure
             }
+            if (owner == "net.minecraft.world.item.crafting.Ingredient" && call.nameAsString == "of" && call.arguments.size == 1 &&
+                runCatching { Neo2612Resolution.type(call.getArgument(0), sourceTypes).describe().startsWith("net.minecraft.tags.TagKey<") }.getOrDefault(false) &&
+                (siteKey(call) in predicateTagSites || isDirectPredicateUse(call) || analyzePredicateTagField(call))) {
+                predicateTagSites += siteKey(call)
+                continue
+            }
+            val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
             val requires = owner == "net.minecraft.advancements.critereon.ItemPredicate.Builder" && call.nameAsString == "of" ||
                 owner in setOf("net.minecraft.data.recipes.ShapedRecipeBuilder", "net.minecraft.data.recipes.ShapelessRecipeBuilder") ||
                 owner == "net.minecraft.data.recipes.SimpleCookingRecipeBuilder" &&
@@ -969,6 +1049,7 @@ class Neo2612Datagen {
     private var bootstrapStacksUsed = false
     private var defaultsRequired = false
     fun requireDefaults() { defaultsRequired = true }
+    fun handlesDatagenCraftingRemainder(call: MethodCallExpr): Boolean = datagenStacks?.handlesCraftingRemainder(call) == true
     private var dualContextBuilders: Neo2612DualContextRecipeBuilders? = null
     private val candidateDeclarations = linkedMapOf<String, MethodDeclaration>()
     /** Failures that leave the rest of the pass running, so its other gates stay visible. */
@@ -1328,8 +1409,36 @@ class Neo2612Datagen {
                     "The target holder list does not carry the legacy empty-tag stack's custom display name."
                 continue
             }
+            if (call is MethodCallExpr && call.nameAsString == "of" && call.arguments.size == 1 &&
+                declaringOwner(call) == "net.minecraft.world.item.crafting.Ingredient" &&
+                references[signature].orEmpty().none { dataRun(it) } &&
+                runCatching { Neo2612Resolution.type(call.getArgument(0), sourceTypes).describe() }.getOrNull() ==
+                    "net.minecraft.tags.TagKey<net.minecraft.world.item.Item>") {
+                val provenTag = vanillaItemTag(call.getArgument(0)) ?: runCatching { deferred.constantItemTag(call.getArgument(0)) }.getOrNull()
+                if (provenTag != null) {
+                    deferredTagSites += siteKey(call)
+                    runtimeCandidates.remove(siteKey(call))
+                    inWorldNotes += "`$call` at ${siteKey(call)} builds a tag ingredient for #$provenTag outside the data run before tag binding " +
+                        "and uses LegacyIngredientTag to keep 1.21.1 lazy tag resolution."
+                    continue
+                }
+            }
             // A site inside a helper the data run also calls is covered by that helper's report.
             if (references[signature].orEmpty().any { dataRun(it) }) { skippedSites += siteKey(call); continue }
+            if (call is MethodCallExpr && call.nameAsString == "of" &&
+                declaringOwner(call) == "net.minecraft.advancements.critereon.ItemPredicate.Builder") {
+                // Runtime advancement callbacks can already receive the authoritative
+                // registry. Bind only this expression and leave the callback ABI alone.
+                val access = method.parameters.singleOrNull { parameter ->
+                    runCatching { parameter.type.resolve().describe() }.getOrNull() == "net.minecraft.core.RegistryAccess"
+                }
+                if (access != null && !access.isVarArgs && call.findAncestor(LambdaExpr::class.java).isEmpty &&
+                    method.findAll(AssignExpr::class.java).none { (it.target as? NameExpr)?.nameAsString == access.nameAsString }) {
+                    runtimeSites[siteKey(call)] = "${access.nameAsString}.lookupOrThrow(net.minecraft.core.registries.Registries.ITEM)"
+                    inWorldNotes += "Item predicate at ${siteKey(call)} uses the callback's RegistryAccess parameter ${access.nameAsString}."
+                    continue
+                }
+            }
             skippedSites += siteKey(call)
             val reach = libraryOverride(project, method)?.let { "it overrides library method $it, which the library calls with no item lookup this rule pack proves" }
                 ?: references[signature].orEmpty().firstOrNull()?.let { caller ->
@@ -1397,6 +1506,167 @@ class Neo2612Datagen {
     /** Call sites, by position, that receive the runtime item registry instead of a data-run lookup. */
     private val runtimeSites = linkedMapOf<String, String>()
     private val deferredTagSites = mutableSetOf<String>()
+    private val predicateTagSites = mutableSetOf<String>()
+    private val predicateRetypeFields = mutableSetOf<String>()
+    private val predicateRetypeGetters = mutableSetOf<String>()
+
+    private fun isPredicateItemStackType(type: com.github.javaparser.resolution.types.ResolvedType?): Boolean =
+        type != null && type.describe() == "java.util.function.Predicate<net.minecraft.world.item.ItemStack>"
+
+    private fun isDirectPredicateUse(expr: Expression): Boolean {
+        var current: Expression = expr
+        while (current.parentNode.orElse(null) is EnclosedExpr) current = current.parentNode.get() as Expression
+        return when (val parent = current.parentNode.orElse(null)) {
+            is MethodCallExpr -> {
+                if (parent.scope.orElse(null) === current) {
+                    parent.nameAsString == "test" && parent.arguments.size == 1 &&
+                        runCatching { Neo2612Resolution.type(parent.getArgument(0), sourceTypes).describe() == "net.minecraft.world.item.ItemStack" }.getOrDefault(false)
+                } else {
+                    val idx = parent.arguments.indexOfFirst { it === current }
+                    if (idx < 0) return false
+                    val resolved = runCatching { Neo2612Resolution.method(parent, sourceTypes) }.getOrNull() ?: return false
+                    idx < resolved.numberOfParams && !resolved.getParam(idx).isVariadic && isPredicateItemStackType(resolved.getParam(idx).type)
+                }
+            }
+            is ObjectCreationExpr -> {
+                val idx = parent.arguments.indexOfFirst { it === current }
+                if (idx < 0) return false
+                val resolved = runCatching { parent.resolve() }.getOrNull() ?: return false
+                idx < resolved.numberOfParams && !resolved.getParam(idx).isVariadic && isPredicateItemStackType(resolved.getParam(idx).type)
+            }
+            is com.github.javaparser.ast.body.VariableDeclarator ->
+                parent.initializer.orElse(null) === current && isPredicateItemStackType(runCatching { parent.type.resolve() }.getOrNull())
+            is AssignExpr ->
+                parent.value === current && isPredicateItemStackType(runCatching { parent.target.calculateResolvedType() }.getOrNull())
+            is com.github.javaparser.ast.stmt.ReturnStmt -> {
+                if (parent.expression.orElse(null) !== current) return false
+                val callable = generateSequence(parent.parentNode.orElse(null)) { it.parentNode.orElse(null) }
+                    .firstOrNull { it is MethodDeclaration || it is LambdaExpr }
+                callable is MethodDeclaration && isPredicateItemStackType(runCatching { callable.type.resolve() }.getOrNull())
+            }
+            else -> false
+        }
+    }
+
+    /**
+     * Proves that a private `Ingredient` field (and any private zero-arg getter returning only that field) is
+     * initialized exclusively from `null` or `Ingredient.of(TagKey<Item>)` and consumed solely as `Predicate<ItemStack>`.
+     */
+    private fun analyzePredicateTagField(call: MethodCallExpr): Boolean {
+        val unit = call.findCompilationUnit().orElse(null) ?: return false
+        var current: Expression = call
+        while (current.parentNode.orElse(null) is EnclosedExpr) current = current.parentNode.get() as Expression
+        val targetFieldDecl: Pair<com.github.javaparser.ast.body.FieldDeclaration, com.github.javaparser.ast.body.VariableDeclarator> = when (val parent = current.parentNode.orElse(null)) {
+            is com.github.javaparser.ast.body.VariableDeclarator -> {
+                val fd = parent.parentNode.orElse(null) as? com.github.javaparser.ast.body.FieldDeclaration ?: return false
+                if (parent.initializer.orElse(null) !== current) return false
+                fd to parent
+            }
+            is AssignExpr -> {
+                if (parent.operator != AssignExpr.Operator.ASSIGN || parent.value !== current) return false
+                val resolved = runCatching {
+                    when (val t = parent.target) {
+                        is NameExpr -> t.resolve()
+                        is FieldAccessExpr -> if (t.scope is ThisExpr) t.resolve() else null
+                        else -> null
+                    }
+                }.getOrNull()?.takeIf { it.isField }?.asField() ?: return false
+                val ast = (resolved as? com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserFieldDeclaration)?.variableDeclarator ?: return false
+                val fd = ast.parentNode.orElse(null) as? com.github.javaparser.ast.body.FieldDeclaration ?: return false
+                val localFd = unit.findAll(com.github.javaparser.ast.body.FieldDeclaration::class.java)
+                    .firstOrNull { candidate -> candidate.variables.size == 1 && siteKey(candidate.variables[0]) == siteKey(ast) } ?: return false
+                localFd to localFd.variables[0]
+            }
+            else -> return false
+        }
+        val (fieldDecl, fieldVar) = targetFieldDecl
+        if (!fieldDecl.isPrivate || fieldDecl.variables.size != 1) return false
+        if (runCatching { fieldVar.type.resolve().describe() }.getOrNull() != "net.minecraft.world.item.crafting.Ingredient") return false
+        val ownerDecl = fieldDecl.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+        val ownerQualified = ownerDecl.fullyQualifiedName.orElse(null) ?: return false
+        val fieldName = fieldVar.nameAsString
+        fun isTagIngredientCall(expr: Expression): MethodCallExpr? {
+            var e: Expression = expr
+            while (e is EnclosedExpr) e = e.inner
+            val c = e as? MethodCallExpr ?: return null
+            if (c.nameAsString != "of" || c.arguments.size != 1) return null
+            val owner = runCatching { declaringOwner(c) }.getOrNull() ?: return null
+            if (owner != "net.minecraft.world.item.crafting.Ingredient") return null
+            val argType = runCatching { Neo2612Resolution.type(c.getArgument(0), sourceTypes).describe() }.getOrNull() ?: return null
+            return if (argType.startsWith("net.minecraft.tags.TagKey<")) c else null
+        }
+        val tagCalls = mutableListOf<MethodCallExpr>()
+        fieldVar.initializer.orElse(null)?.let { init ->
+            if (init !is NullLiteralExpr) {
+                val c = isTagIngredientCall(init) ?: return false
+                tagCalls += c
+            }
+        }
+        val getters = mutableListOf<MethodDeclaration>()
+        val fieldRefs = unit.findAll(NameExpr::class.java).filter { it.nameAsString == fieldName } +
+            unit.findAll(FieldAccessExpr::class.java).filter { it.nameAsString == fieldName }
+        for (ref in fieldRefs) {
+            if (ref is NameExpr && (ref.parentNode.orElse(null) as? FieldAccessExpr)?.name?.identifier == fieldName) continue
+            val resolved = runCatching {
+                when (ref) {
+                    is NameExpr -> ref.resolve()
+                    is FieldAccessExpr -> ref.resolve()
+                    else -> null
+                }
+            }.getOrNull() ?: return false
+            if (!resolved.isField || resolved.asField().declaringType().qualifiedName != ownerQualified) continue
+            val parent = ref.parentNode.orElse(null)
+            when {
+                parent is AssignExpr && parent.target === ref -> {
+                    if (parent.operator != AssignExpr.Operator.ASSIGN) return false
+                    if (parent.value !is NullLiteralExpr) {
+                        val c = isTagIngredientCall(parent.value) ?: return false
+                        tagCalls += c
+                    }
+                }
+                parent is BinaryExpr && parent.operator in setOf(BinaryExpr.Operator.EQUALS, BinaryExpr.Operator.NOT_EQUALS) &&
+                    (parent.left is NullLiteralExpr || parent.right is NullLiteralExpr) -> {}
+                isDirectPredicateUse(ref) -> {}
+                parent is com.github.javaparser.ast.stmt.ReturnStmt && parent.expression.orElse(null) === ref -> {
+                    val m = generateSequence(parent.parentNode.orElse(null)) { it.parentNode.orElse(null) }
+                        .firstOrNull { it is MethodDeclaration || it is LambdaExpr } as? MethodDeclaration ?: return false
+                    if (!m.isPrivate || m.parentNode.orElse(null) !== ownerDecl ||
+                        runCatching { m.type.resolve().describe() }.getOrNull() != "net.minecraft.world.item.crafting.Ingredient") return false
+                    if (getters.none { it === m }) getters += m
+                }
+                else -> return false
+            }
+        }
+        if (tagCalls.isEmpty()) return false
+        for (getter in getters) {
+            // Every return statement in the private getter must return only the field itself.
+            for (ret in getter.findAll(com.github.javaparser.ast.stmt.ReturnStmt::class.java)) {
+                val expr = ret.expression.orElse(null) ?: return false
+                val ref = when (expr) {
+                    is NameExpr -> if (expr.nameAsString == fieldName) expr else return false
+                    is FieldAccessExpr -> if (expr.nameAsString == fieldName && expr.scope is ThisExpr) expr else return false
+                    else -> return false
+                }
+                val resolved = runCatching { if (ref is NameExpr) ref.resolve() else (ref as FieldAccessExpr).resolve() }.getOrNull() ?: return false
+                if (!resolved.isField || resolved.asField().declaringType().qualifiedName != ownerQualified) return false
+            }
+            val getterSig = runCatching { getter.resolve().qualifiedSignature }.getOrNull() ?: return false
+            if (unit.findAll(MethodReferenceExpr::class.java).any { ref ->
+                    ref.identifier == getter.nameAsString &&
+                        runCatching { ref.resolve().qualifiedSignature }.getOrNull() == getterSig
+                }) return false
+            for (gCall in unit.findAll(MethodCallExpr::class.java)) {
+                if (gCall.nameAsString != getter.nameAsString || gCall.arguments.size != getter.parameters.size) continue
+                val resolved = runCatching { Neo2612Resolution.method(gCall, sourceTypes).qualifiedSignature }.getOrNull() ?: continue
+                if (resolved != getterSig) continue
+                if (!isDirectPredicateUse(gCall)) return false
+            }
+        }
+        tagCalls.forEach { predicateTagSites += siteKey(it) }
+        predicateRetypeFields += siteKey(fieldVar)
+        getters.forEach { predicateRetypeGetters += siteKey(it) }
+        return true
+    }
 
     /** A private factory used exclusively to initialize static Ingredient fields
      * cannot receive a RecipeProvider lookup. It must preserve the lazy tag. */
@@ -1643,6 +1913,39 @@ class Neo2612Datagen {
         val stacks = earlyStacks ?: return false
         if (call.arguments.size != 1 || runCatching { stacks.inWorldOf(call) }.getOrElse { "analysis failed" } != null) return false
         val argument = call.getArgument(0)
+        if (call.nameAsString == "fromValues") {
+            val stream = argument as? MethodCallExpr ?: return false
+            if (stream.nameAsString != "of" || stream.arguments.isEmpty() ||
+                runCatching { Neo2612Resolution.method(stream, sourceTypes).declaringType().qualifiedName }.getOrNull() != "java.util.stream.Stream") {
+                return false
+            }
+            val tags = mutableListOf<String>()
+            for (item in stream.arguments) {
+                val creation = item as? ObjectCreationExpr ?: return false
+                if (creation.arguments.size != 1) return false
+                val typeName = runCatching { creation.type.resolve().asReferenceType().qualifiedName }.getOrNull() ?: return false
+                when (typeName) {
+                    "net.minecraft.world.item.crafting.Ingredient.TagValue" -> {
+                        val tagExpr = creation.getArgument(0)
+                        val tag = vanillaItemTag(tagExpr) ?: runCatching { deferred.constantItemTag(tagExpr) }.getOrElse { failure ->
+                            softErrors += "Runtime tag ingredient at ${siteKey(call)} is constructed in a level, after item tags are bound, but its tag is not " +
+                                "proven defined in every data load: ${failure.message}: $call"
+                            skippedSites += siteKey(call)
+                            return true
+                        }
+                        tags += "#$tag"
+                    }
+                    "net.minecraft.world.item.crafting.Ingredient.ItemValue" -> Unit
+                    else -> return false
+                }
+            }
+            if (tags.isEmpty()) return false
+            runtimeSites[siteKey(call)] = runtimeRegistry
+            inWorldNotes += "`$call` at ${siteKey(call)} is constructed only in a level, after item tags are bound, and resolves " +
+                "${tags.joinToString()} against $runtimeRegistry.getOrThrow(..): 1.21.1 resolved tags lazily on first use, while 26.1.2 binds " +
+                "them at construction (as vanilla 26.1.2 tempt and food goals do)"
+            return true
+        }
         val tag = vanillaItemTag(argument) ?: runCatching { deferred.constantItemTag(argument) }.getOrElse { failure ->
             softErrors += "Runtime tag ingredient at ${siteKey(call)} is constructed in a level, after item tags are bound, but its tag is not " +
                 "proven defined in every data load: ${failure.message}: $call"
@@ -2018,6 +2321,34 @@ class Neo2612Datagen {
             }
             factoryCast?.let { reprints += it }
         }
+        if (predicateRetypeFields.isNotEmpty()) {
+            for (variable in unit.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java)) {
+                if (siteKey(variable) !in predicateRetypeFields) continue
+                actions += {
+                    val predicateType = StaticJavaParser.parseClassOrInterfaceType("java.util.function.Predicate<net.minecraft.world.item.ItemStack>")
+                    val field = variable.parentNode.orElse(null) as? com.github.javaparser.ast.body.FieldDeclaration
+                    if (field != null && field.variables.size == 1 && variable.initializer.isEmpty) {
+                        val skeleton = field.clone()
+                        skeleton.getVariable(0).setType(predicateType)
+                        val fresh = com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter.setup(
+                            StaticJavaParser.parseBodyDeclaration(skeleton.toString()).asFieldDeclaration()
+                        )
+                        check(field.replace(fresh))
+                    } else {
+                        variable.setType(predicateType)
+                    }
+                }
+            }
+        }
+        if (predicateRetypeGetters.isNotEmpty()) {
+            for (method in unit.findAll(MethodDeclaration::class.java)) {
+                if (siteKey(method) !in predicateRetypeGetters) continue
+                actions += {
+                    method.setType(com.github.javaparser.ast.type.VoidType())
+                    method.setType(StaticJavaParser.parseClassOrInterfaceType("java.util.function.Predicate<net.minecraft.world.item.ItemStack>"))
+                }
+            }
+        }
         if (staticHasSites.isNotEmpty()) for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString != "has" || siteKey(call) !in staticHasSites || siteKey(call) in skippedSites) continue
             val parent = call.findAncestor(MethodDeclaration::class.java).orElse(null)
@@ -2029,7 +2360,10 @@ class Neo2612Datagen {
             if (call.nameAsString in setOf("includeServer", "includeClient") && call.arguments.isEmpty()) {
                 if (call.resolve().declaringType().qualifiedName == "net.neoforged.neoforge.data.event.GatherDataEvent") {
                     val build = listOf("build.gradle", "build.gradle.kts").map { project.resolve(it) }.filter { it.exists() }.joinToString("\n") { it.readText() }
-                    require(Regex("""["']--all["']""").containsMatchIn(build) && call.scope.orElse(null) is NameExpr) {
+                    val hasAllFlag = Regex("""["']--all["']""").containsMatchIn(build)
+                    val hasConflictingDataRun = Regex("""["']--(client|server|data)["']|\b(clientData|serverData)\s*\(""").containsMatchIn(build) ||
+                        Regex("""\bdata\s*\{""").containsMatchIn(build)
+                    require((hasAllFlag || !hasConflictingDataRun) && call.scope.orElse(null) is NameExpr) {
                         "GatherDataEvent mode needs a source-bound client/server run configuration: $call"
                     }
                     actions += { call.replace(BooleanLiteralExpr(true)) }
@@ -2058,6 +2392,12 @@ class Neo2612Datagen {
                     call.setArgument(0, ObjectCreationExpr().setType(StaticJavaParser.parseClassOrInterfaceType(helper))
                         .addArgument(call.getArgument(0).clone()))
                 }
+                continue
+            }
+            // Predicate-only Ingredient.of(TagKey) sites use LegacyTagPredicate.of(tag), preserving exact argument edits.
+            if (siteKey(call) in predicateTagSites) {
+                val helper = "com.modporter.generated.${modId(project)}.v2612.datagen.LegacyTagPredicate"
+                actions += { call.setScope(StaticJavaParser.parseExpression(helper)) }
                 continue
             }
             // Sites the data run does not reach take no data-run lookup (reported by the data-run scope).
@@ -2092,12 +2432,19 @@ class Neo2612Datagen {
             }
             if (owner == "net.minecraft.advancements.critereon.ItemPredicate.Builder" && call.nameAsString == "of" ||
                 owner in setOf("net.minecraft.data.recipes.ShapedRecipeBuilder", "net.minecraft.data.recipes.ShapelessRecipeBuilder") && call.nameAsString in setOf("shaped", "shapeless")) {
-                val registry = lookupFor() ?: continue
+                val registry = if (owner == "net.minecraft.advancements.critereon.ItemPredicate.Builder" &&
+                    parent != null && isRuntimeOutsideDatagen(parent)) {
+                    runCatching { lookupFor() }.getOrNull() ?: "net.minecraft.core.registries.BuiltInRegistries.ITEM"
+                } else {
+                    lookupFor() ?: continue
+                }
                 actions += { call.arguments.addFirst(StaticJavaParser.parseExpression(registry)) }
             }
             if (owner == "net.minecraft.world.item.crafting.Ingredient" && call.nameAsString == "of" && call.arguments.size == 1 &&
                 Neo2612Resolution.type(call.getArgument(0), sourceTypes).describe().startsWith("net.minecraft.tags.TagKey<")) {
-                if (siteKey(call) in deferredTagSites) {
+                if (siteKey(call) in deferredTagSites ||
+                    (parent != null && isRuntimeOutsideDatagen(parent) && runCatching { lookupFor() }.getOrNull() == null)) {
+                    deferredTagSites += siteKey(call)
                     val helper = "com.modporter.generated.${modId(project)}.v2612.datagen.LegacyIngredientTag"
                     actions += {
                         val instance = ObjectCreationExpr().setType(StaticJavaParser.parseClassOrInterfaceType(helper))
@@ -2162,6 +2509,7 @@ class Neo2612Datagen {
      * the receiver moves to the first argument, so it is still evaluated before the other arguments.
      */
     private fun planExistingFileHelper(project: Path, unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+        planExistingFileHelperFieldReflection(project, unit, actions)
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString !in setOf("trackGenerated", "exists") || call.arguments.size !in setOf(2, 4) || !call.scope.isPresent) continue
             if (!mayBelongTo(call, setOf(existingFileHelper))) continue
@@ -2177,6 +2525,255 @@ class Neo2612Datagen {
                 replacement.addArgument(StaticJavaParser.parseExpression<Expression>(call.scope.orElseThrow().toString()))
                 call.arguments.forEach { replacement.addArgument(StaticJavaParser.parseExpression<Expression>(it.toString())) }
                 call.replace(replacement)
+            }
+        }
+    }
+
+    /**
+     * Source mods reflectively extract ExistingFileHelper#serverData / #clientResources (e.g. BluSunrize's
+     * StructureUpdater) to obtain a MultiPackResourceManager. Replace verified reads with the zero-reflection
+     * LegacyGeneratedResources accessors, leaving unrelated targets untouched and failing closed on unproven shapes.
+     */
+    private fun planExistingFileHelperFieldReflection(
+        project: Path,
+        unit: CompilationUnit,
+        actions: MutableList<() -> Unit>
+    ) {
+        val supportedFields = mapOf("serverData" to "serverData", "clientResources" to "clientResources")
+        val obfReflectionHelper = "net.neoforged.fml.util.ObfuscationReflectionHelper"
+        val allowedCastTargets = setOf(
+            "net.minecraft.server.packs.resources.MultiPackResourceManager",
+            "net.minecraft.server.packs.resources.CloseableResourceManager",
+            "net.minecraft.server.packs.resources.ResourceManager"
+        )
+        val reflectiveCatchTypes = setOf(
+            "java.lang.NoSuchFieldException",
+            "java.lang.IllegalAccessException",
+            "java.lang.ReflectiveOperationException",
+            "java.lang.Exception",
+            "java.lang.Throwable"
+        )
+        val helperClass = "com.modporter.generated.${modId(project)}.v2612.datagen.LegacyGeneratedResources"
+
+        fun isExistingFileHelperClassExpr(expr: Expression): Boolean {
+            val cls = expr as? ClassExpr ?: return false
+            val fqn = runCatching { cls.type.resolve().erasure().describe() }.getOrNull()
+            if (fqn == existingFileHelper) return true
+            if (fqn != null) return false
+            if (cls.typeAsString.substringAfterLast('.') == "ExistingFileHelper") {
+                throw IllegalArgumentException("Cannot prove owner of ExistingFileHelper.class reflection target: $expr")
+            }
+            return false
+        }
+
+        fun isExistingFileHelperExpr(expr: Expression): Boolean =
+            runCatching { Neo2612Resolution.type(expr, sourceTypes).erasure().describe() }.getOrNull() == existingFileHelper
+
+        fun unwrapParens(expr: Expression): Expression {
+            var cur = expr
+            while (cur is EnclosedExpr) cur = cur.inner
+            return cur
+        }
+
+        // Case C: ObfuscationReflectionHelper.getPrivateValue(ExistingFileHelper.class, helper, "serverData" | "clientResources")
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "getPrivateValue" || call.arguments.size != 3) continue
+            if (!isExistingFileHelperClassExpr(call.getArgument(0))) continue
+            val owner = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull()
+                ?: throw IllegalArgumentException("Cannot resolve getPrivateValue owner for ExistingFileHelper reflection: $call")
+            if (owner != obfReflectionHelper) continue
+            val fieldLit = call.getArgument(2) as? StringLiteralExpr
+                ?: throw IllegalArgumentException("ExistingFileHelper reflection field name must be a string literal: $call")
+            val accessor = supportedFields[fieldLit.asString()]
+                ?: throw IllegalArgumentException("Unsupported ExistingFileHelper reflective field '${fieldLit.asString()}': $call")
+            val helperArg = call.getArgument(1)
+            require(isExistingFileHelperExpr(helperArg)) {
+                "ExistingFileHelper reflective read must target an ExistingFileHelper instance: $call"
+            }
+            generatedResources = true
+            actions += {
+                if (call.parentNode.isPresent) {
+                    call.replace(StaticJavaParser.parseExpression("$helperClass.$accessor(${helperArg.clone()})"))
+                }
+            }
+        }
+
+        // Case A & Case B: Field f = ExistingFileHelper.class.getDeclaredField(...) / findField(...)
+        for (lookupCall in unit.findAll(MethodCallExpr::class.java)) {
+            val lookupName = lookupCall.nameAsString
+            val fieldArgExpr: Expression
+            when {
+                lookupName in setOf("getDeclaredField", "getField") &&
+                    lookupCall.arguments.size == 1 &&
+                    lookupCall.scope.isPresent &&
+                    isExistingFileHelperClassExpr(lookupCall.scope.orElseThrow()) -> {
+                    val owner = runCatching { lookupCall.resolve().declaringType().qualifiedName }.getOrNull()
+                        ?: throw IllegalArgumentException("Cannot resolve $lookupName owner for ExistingFileHelper reflection: $lookupCall")
+                    if (owner != "java.lang.Class") continue
+                    fieldArgExpr = lookupCall.getArgument(0)
+                }
+                lookupName == "findField" &&
+                    lookupCall.arguments.size == 2 &&
+                    isExistingFileHelperClassExpr(lookupCall.getArgument(0)) -> {
+                    val owner = runCatching { lookupCall.resolve().declaringType().qualifiedName }.getOrNull()
+                        ?: throw IllegalArgumentException("Cannot resolve findField owner for ExistingFileHelper reflection: $lookupCall")
+                    if (owner != obfReflectionHelper) continue
+                    fieldArgExpr = lookupCall.getArgument(1)
+                }
+                else -> continue
+            }
+
+            val fieldLit = fieldArgExpr as? StringLiteralExpr
+                ?: throw IllegalArgumentException("ExistingFileHelper reflection field name must be a string literal: $lookupCall")
+            val accessor = supportedFields[fieldLit.asString()]
+                ?: throw IllegalArgumentException("Unsupported ExistingFileHelper reflective field '${fieldLit.asString()}': $lookupCall")
+
+            val decl = lookupCall.parentNode.orElse(null) as? com.github.javaparser.ast.body.VariableDeclarator
+                ?: throw IllegalArgumentException("ExistingFileHelper reflective Field lookup must initialize a local variable: $lookupCall")
+            require(decl.initializer.orElse(null) === lookupCall) {
+                "Unexpected Field initializer shape for ExistingFileHelper reflection: $lookupCall"
+            }
+            val varDeclExpr = decl.parentNode.orElse(null) as? VariableDeclarationExpr
+                ?: throw IllegalArgumentException("ExistingFileHelper reflective Field lookup must be a variable declaration: $lookupCall")
+            require(varDeclExpr.variables.size == 1) {
+                "ExistingFileHelper reflective Field declaration must declare a single variable: $lookupCall"
+            }
+            val stmt0 = varDeclExpr.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ExpressionStmt
+                ?: throw IllegalArgumentException("ExistingFileHelper reflective Field lookup must be a standalone statement: $lookupCall")
+            val block = stmt0.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.BlockStmt
+                ?: throw IllegalArgumentException("ExistingFileHelper reflective Field lookup must sit inside a block: $lookupCall")
+
+            val fieldVar = decl.nameAsString
+            val idx = block.statements.indexOf(stmt0)
+            require(idx >= 0)
+
+            var setAccStmt: com.github.javaparser.ast.stmt.ExpressionStmt? = null
+            var readIdx = idx + 1
+            if (readIdx < block.statements.size) {
+                val cand = block.statements[readIdx] as? com.github.javaparser.ast.stmt.ExpressionStmt
+                val candCall = cand?.expression as? MethodCallExpr
+                if (candCall != null &&
+                    candCall.nameAsString == "setAccessible" &&
+                    candCall.arguments.size == 1 &&
+                    (candCall.scope.orElse(null) as? NameExpr)?.nameAsString == fieldVar &&
+                    (candCall.getArgument(0) as? BooleanLiteralExpr)?.value == true
+                ) {
+                    setAccStmt = cand
+                    readIdx++
+                }
+            }
+            require(readIdx < block.statements.size) {
+                "Missing reflective Field.get(...) read after ExistingFileHelper Field lookup: $lookupCall"
+            }
+            val readStmt = block.statements[readIdx]
+
+            var assignTarget: Expression? = null
+            var outVarDecl: com.github.javaparser.ast.body.VariableDeclarator? = null
+            var outVarDeclExpr: VariableDeclarationExpr? = null
+            var isReturn = false
+            val rhsExpr: Expression = when (readStmt) {
+                is com.github.javaparser.ast.stmt.ExpressionStmt -> {
+                    when (val inner = readStmt.expression) {
+                        is AssignExpr -> {
+                            require(inner.operator == AssignExpr.Operator.ASSIGN) {
+                                "Unsupported compound assignment for ExistingFileHelper Field.get(...): $readStmt"
+                            }
+                            assignTarget = inner.target
+                            inner.value
+                        }
+                        is VariableDeclarationExpr -> {
+                            require(inner.variables.size == 1 && inner.getVariable(0).initializer.isPresent) {
+                                "Unsupported variable declaration for ExistingFileHelper Field.get(...): $readStmt"
+                            }
+                            outVarDeclExpr = inner
+                            outVarDecl = inner.getVariable(0)
+                            inner.getVariable(0).initializer.orElseThrow()
+                        }
+                        else -> throw IllegalArgumentException("Unsupported read statement after ExistingFileHelper Field lookup: $readStmt")
+                    }
+                }
+                is com.github.javaparser.ast.stmt.ReturnStmt -> {
+                    require(readStmt.expression.isPresent) { "Empty return statement after ExistingFileHelper Field lookup" }
+                    isReturn = true
+                    readStmt.expression.orElseThrow()
+                }
+                else -> throw IllegalArgumentException("Unsupported read statement after ExistingFileHelper Field lookup: $readStmt")
+            }
+
+            val unwrappedRhs = unwrapParens(rhsExpr)
+            val getCallExpr = if (unwrappedRhs is CastExpr) {
+                val castFqn = runCatching { unwrappedRhs.type.resolve().erasure().describe() }.getOrNull()
+                require(castFqn in allowedCastTargets) {
+                    "Unsupported cast target '${unwrappedRhs.type}' on ExistingFileHelper.$accessor reflective read"
+                }
+                unwrapParens(unwrappedRhs.expression)
+            } else {
+                unwrappedRhs
+            }
+            val getCall = getCallExpr as? MethodCallExpr
+                ?: throw IllegalArgumentException("Expected $fieldVar.get(helper) expression in $readStmt")
+            require(
+                getCall.nameAsString == "get" &&
+                    getCall.arguments.size == 1 &&
+                    (unwrapParens(getCall.scope.orElse(null) ?: throw IllegalArgumentException("Missing scope on .get(): $getCall")) as? NameExpr)?.nameAsString == fieldVar
+            ) {
+                "Expected $fieldVar.get(helper) call in $readStmt"
+            }
+            val helperArg = getCall.getArgument(0)
+            require(isExistingFileHelperExpr(helperArg)) {
+                "ExistingFileHelper reflective read must pass an ExistingFileHelper argument: $getCall"
+            }
+
+            val ownerScope = lookupCall.findAncestor(com.github.javaparser.ast.body.CallableDeclaration::class.java).orElse(null)
+                ?: lookupCall.findAncestor(com.github.javaparser.ast.body.InitializerDeclaration::class.java).orElse(null)
+                ?: lookupCall.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                ?: unit
+            val refCount = ownerScope.findAll(NameExpr::class.java).count { it.nameAsString == fieldVar }
+            val expectedRefs = if (setAccStmt != null) 2 else 1
+            require(refCount == expectedRefs) {
+                "Reflective Field '$fieldVar' escapes supported lookup/get sequence ($refCount references): $lookupCall"
+            }
+
+            val tryStmt = (block.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.TryStmt)
+                ?.takeIf { it.tryBlock === block }
+            if (tryStmt != null) {
+                val expectedStmts = if (setAccStmt != null) 3 else 2
+                require(tryStmt.resources.isEmpty() && tryStmt.finallyBlock.isEmpty && block.statements.size == expectedStmts && tryStmt.catchClauses.isNotEmpty()) {
+                    "Unsupported try/catch shape around ExistingFileHelper reflective read: $tryStmt"
+                }
+                for (cc in tryStmt.catchClauses) {
+                    val paramType = cc.parameter.type
+                    val caughtTypes = if (paramType is com.github.javaparser.ast.type.UnionType) paramType.elements.toList() else listOf(paramType)
+                    for (ct in caughtTypes) {
+                        val fqn = runCatching { ct.resolve().erasure().describe() }.getOrNull()
+                        require(fqn in reflectiveCatchTypes) {
+                            "ExistingFileHelper reflective try/catch handles non-reflective exception '$ct': $tryStmt"
+                        }
+                    }
+                }
+            }
+
+            generatedResources = true
+            actions += {
+                val argText = helperArg.toString()
+                val callExprText = "$helperClass.$accessor($argText)"
+                val replacementText = when {
+                    isReturn -> "return $callExprText;"
+                    assignTarget != null -> "$assignTarget = $callExprText;"
+                    else -> {
+                        val mods = outVarDeclExpr!!.modifiers.joinToString(" ") { it.keyword.asString() }
+                        val prefix = if (mods.isNotEmpty()) "$mods " else ""
+                        "$prefix${outVarDecl!!.type} ${outVarDecl!!.nameAsString} = $callExprText;"
+                    }
+                }
+                val replacementStmt = StaticJavaParser.parseStatement(replacementText)
+                if (tryStmt != null) {
+                    if (tryStmt.parentNode.isPresent) tryStmt.replace(replacementStmt)
+                } else {
+                    if (stmt0.parentNode.isPresent) stmt0.remove()
+                    if (setAccStmt != null && setAccStmt.parentNode.isPresent) setAccStmt.remove()
+                    if (readStmt.parentNode.isPresent) readStmt.replace(replacementStmt)
+                }
             }
         }
     }
@@ -2215,6 +2812,7 @@ class Neo2612Datagen {
                 "MultiPartBlockStateBuilder", "LegacyBlockStateProvider") else emptyList()) +
             (if (cookingHelpers) listOf("LegacyCookingRecipes") else emptyList()) +
             (if (deferredTagSites.isNotEmpty()) listOf("LegacyIngredientTag") else emptyList()) +
+            (if (predicateTagSites.isNotEmpty()) listOf("LegacyTagPredicate") else emptyList()) +
             (if (smithingTrimHelpers) listOf("LegacySmithingTrimRecipes") else emptyList()) +
             (if (cookingHelpers || datagenStacks?.used == true || bootstrapStacksUsed || defaultsRequired || dualContextBuilders?.used == true || advancementRecorder) listOf("LegacyDatagenDefaults") else emptyList()) +
             (if (conditionBuilders) listOf("LegacyConditionBuilder") else emptyList()) +
@@ -2238,12 +2836,14 @@ class Neo2612Datagen {
         if (types.isEmpty()) return manifest + extra
         val id = modId(project)
         val pkg = "com.modporter.generated.$id.v2612.datagen"
+        val subscriberModId = Neo2612ModMetadata.modIdOrNull(project)
+        val subscriberAnnotation = if (subscriberModId != null) "@net.neoforged.fml.common.EventBusSubscriber(modid = \"$subscriberModId\")\n" else ""
         val validateExisting = listOf("build.gradle", "build.gradle.kts").map { project.resolve(it) }
             .any { it.isRegularFile() && Regex("""['"]--validate['"]""").containsMatchIn(it.readText()) }
         return manifest + extra + types.associate { type ->
             val template = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$type.java.template"))
                 .bufferedReader().use { it.readText() }
-                .replace("@PACKAGE@", pkg).replace("@ITEM_VISUAL_CONTRACT@", Neo2612ItemVisuals.DATAGEN_CONTRACT)
+                .replace("@PACKAGE@", pkg).replace("@SUBSCRIBER@", subscriberAnnotation).replace("@ITEM_VISUAL_CONTRACT@", Neo2612ItemVisuals.DATAGEN_CONTRACT)
                 // The data run's trim_type selects use this project's 1.21.1 material indices (Neo2612TrimMaterials#select).
                 .replace("@TRIM_MATERIALS@", trimMaterials.values.joinToString(", ") { "\"${it.id}\", ${it.index}F" })
                 .replace("@TRIM_PATTERNS@", smithingPatterns?.javaEntries().orEmpty())
@@ -2358,7 +2958,40 @@ class Neo2612Datagen {
                     break
                 }
             }
-            if (providerIdx < 0 || providerStmt == null || providerVarName == null) continue
+            if (providerIdx < 0 || providerStmt == null || providerVarName == null) {
+                var dpLookupStmt: com.github.javaparser.ast.stmt.Statement? = null
+                var dpLookupVar: String? = null
+                for (stmt in body.statements) {
+                    val vde = (stmt as? com.github.javaparser.ast.stmt.ExpressionStmt)?.expression as? com.github.javaparser.ast.expr.VariableDeclarationExpr ?: continue
+                    val decl = vde.variables.singleOrNull() ?: continue
+                    val init = decl.initializer.orElse(null) as? MethodCallExpr ?: continue
+                    if (init.nameAsString != "getRegistryProvider" || init.arguments.isNotEmpty()) continue
+                    val scopeResolved = init.scope.orElse(null)?.let { s ->
+                        runCatching { s.calculateResolvedType().asReferenceType().typeDeclaration.orElse(null) }.getOrNull()
+                    } ?: continue
+                    val isDp = scopeResolved.qualifiedName == dpBase ||
+                        runCatching { scopeResolved.allAncestors.any { it.qualifiedName == dpBase } }.getOrDefault(false)
+                    if (isDp) {
+                        dpLookupStmt = stmt
+                        dpLookupVar = decl.nameAsString
+                        break
+                    }
+                }
+                actions += {
+                    if (bootstrapStackSites.isNotEmpty() || defaultsRequired) {
+                        val defaultsClass = "com.modporter.generated.${modId(project)}.v2612.datagen.LegacyDatagenDefaults"
+                        if (dpLookupStmt != null && dpLookupVar != null) {
+                            val idx = body.statements.indexOf(dpLookupStmt)
+                            require(idx >= 0) { "Cannot locate datapack registry provider before registering stack defaults" }
+                            body.statements.add(idx + 1, StaticJavaParser.parseStatement("$defaultsClass.registerFallback($dpLookupVar);"))
+                        } else {
+                            body.statements.add(0, StaticJavaParser.parseStatement("$defaultsClass.registerFallback(${eventParam.nameAsString}.getLookupProvider());"))
+                        }
+                        bootstrapStacksUsed = true
+                    }
+                }
+                continue
+            }
             val binding = providerStmt.asExpressionStmt().expression.asVariableDeclarationExpr().variables.single()
             if (planInlineDatapackLookup(project, method, eventParam, binding, providerIdx, actions)) continue
 
@@ -2647,5 +3280,29 @@ class Neo2612Datagen {
             }
         }
         bootstrapStackSites = result
+    }
+
+    /**
+     * Exact match for `Neo2612ServerAndDatagenContracts`'s `ShapedRecipe` subclass rewrite: a `new ItemStack(item[, count])`
+     * at arg index 3 of `super(...)` (4..5 args) is unwrapped directly into `stackTemplateOrPlaceholder(...)`, so no
+     * `ItemStack` is constructed at run time in 26.1.2.
+     */
+    private fun isShapedRecipeSuperResultStack(creation: ObjectCreationExpr, types: TypeSolver): Boolean {
+        if (creation.arguments.size !in 1..2) return false
+        val inv = creation.parentNode.orElse(null) as? ExplicitConstructorInvocationStmt ?: return false
+        if (inv.isThis || inv.arguments.size !in 4..5 || inv.getArgument(3) !== creation) return false
+        val ctor = inv.findAncestor(com.github.javaparser.ast.body.ConstructorDeclaration::class.java).orElse(null) ?: return false
+        if (ctor.body.statements.firstOrNull() !== inv) return false
+        val decl = ctor.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+        if (decl.isInterface) return false
+        val resolved = runCatching { decl.resolve() }.getOrNull() ?: return false
+        val shaped = "net.minecraft.world.item.crafting.ShapedRecipe"
+        if (resolved.qualifiedName == shaped) return false
+        val isShapedSubclass = runCatching { resolved.allAncestors.any { it.qualifiedName == shaped } }.getOrDefault(false)
+        if (!isShapedSubclass) return false
+        val createdType = runCatching { creation.type.resolve().asReferenceType().qualifiedName }.getOrNull()
+        if (createdType != "net.minecraft.world.item.ItemStack" && creation.type.nameAsString != "ItemStack") return false
+        return runCatching { Neo2612Resolution.type(creation.getArgument(0), types).describe() }.getOrNull() !=
+            "net.minecraft.world.item.ItemStack"
     }
 }

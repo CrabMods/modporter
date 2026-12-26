@@ -19,19 +19,51 @@ public class LegacyRenderStateShard {
     private static Matrix4f currentTextureMatrix = new Matrix4f();
 
     public static final ShaderStateShard RENDERTYPE_ENTITY_CUTOUT_SHADER = new ShaderStateShard(RenderPipelines.ENTITY_CUTOUT_CULL);
+    public static final ShaderStateShard RENDERTYPE_ENTITY_CUTOUT_NO_CULL_SHADER = new ShaderStateShard(RenderPipelines.ENTITY_CUTOUT);
+    public static final ShaderStateShard RENDERTYPE_ENTITY_SOLID_SHADER = new ShaderStateShard(RenderPipelines.ENTITY_SOLID);
     public static final ShaderStateShard RENDERTYPE_ENTITY_TRANSLUCENT_SHADER = new ShaderStateShard(RenderPipelines.ENTITY_TRANSLUCENT);
+    public static final ShaderStateShard RENDERTYPE_ENTITY_TRANSLUCENT_CULL_SHADER = new ShaderStateShard(RenderPipelines.ENTITY_TRANSLUCENT_CULL);
+    public static final ShaderStateShard RENDERTYPE_ENTITY_TRANSLUCENT_EMISSIVE_SHADER = new ShaderStateShard(RenderPipelines.ENTITY_TRANSLUCENT_EMISSIVE);
+    public static final ShaderStateShard RENDERTYPE_EYES_SHADER = new ShaderStateShard(RenderPipelines.EYES);
+    public static final ShaderStateShard RENDERTYPE_ITEM_ENTITY_TRANSLUCENT_CULL_SHADER = new ShaderStateShard(RenderPipelines.ITEM_TRANSLUCENT);
     public static final ShaderStateShard RENDERTYPE_OUTLINE_SHADER = new ShaderStateShard(RenderPipelines.OUTLINE_CULL);
+    public static final ShaderStateShard RENDERTYPE_LEASH_SHADER = new ShaderStateShard(RenderPipelines.LEASH);
+    public static final ShaderStateShard RENDERTYPE_LINES_SHADER = new ShaderStateShard(RenderPipelines.LINES);
+    public static final ShaderStateShard RENDERTYPE_TEXT_SHADER = new ShaderStateShard(RenderPipelines.TEXT);
+    public static final ShaderStateShard RENDERTYPE_ARMOR_ENTITY_GLINT_SHADER = new ShaderStateShard(RenderPipelines.GLINT);
+    public static final ShaderStateShard RENDERTYPE_ENTITY_GLINT_SHADER = new ShaderStateShard(RenderPipelines.GLINT);
+    public static final ShaderStateShard RENDERTYPE_GLINT_SHADER = new ShaderStateShard(RenderPipelines.GLINT);
+    public static final ShaderStateShard RENDERTYPE_END_PORTAL_SHADER = new ShaderStateShard(RenderPipelines.END_PORTAL);
+    public static final ShaderStateShard RENDERTYPE_WATER_MASK_SHADER = new ShaderStateShard(RenderPipelines.WATER_MASK);
+    public static final ShaderStateShard POSITION_COLOR_SHADER = new ShaderStateShard(RenderPipelines.DEBUG_FILLED_BOX);
+    public static final ShaderStateShard POSITION_TEX_SHADER = new ShaderStateShard(RenderPipelines.GUI_TEXTURED);
+    public static final ShaderStateShard POSITION_COLOR_TEX_SHADER = new ShaderStateShard(RenderPipelines.GUI_TEXTURED);
+    public static final TextureStateShard NO_TEXTURE = new TextureStateShard(null, false, false);
     public static final OutputTarget OUTLINE_TARGET = OutputTarget.OUTLINE_TARGET;
+    public static final OutputTarget MAIN_TARGET = OutputTarget.MAIN_TARGET;
+    public static final OutputTarget TRANSLUCENT_TARGET = OutputTarget.MAIN_TARGET;
+    public static final OutputTarget ITEM_ENTITY_TARGET = OutputTarget.ITEM_ENTITY_TARGET;
     public static final DepthTestStateShard NO_DEPTH_TEST = new DepthTestStateShard("always", 519);
+    public static final DepthTestStateShard EQUAL_DEPTH_TEST = new DepthTestStateShard("==", 514);
+    public static final DepthTestStateShard LEQUAL_DEPTH_TEST = new DepthTestStateShard("<=", 515);
     public static final ShaderStateShard RENDERTYPE_ENERGY_SWIRL_SHADER = new ShaderStateShard(RenderPipelines.ENERGY_SWIRL);
     public static final TransparencyStateShard TRANSLUCENT_TRANSPARENCY = new TransparencyStateShard(true);
     public static final TransparencyStateShard NO_TRANSPARENCY = new TransparencyStateShard(false);
+    public static final TransparencyStateShard GLINT_TRANSPARENCY = new TransparencyStateShard(true);
+    public static final TransparencyStateShard ADDITIVE_TRANSPARENCY = new TransparencyStateShard(true);
+    public static final TransparencyStateShard LIGHTNING_TRANSPARENCY = new TransparencyStateShard(true);
     public static final CullStateShard NO_CULL = CullStateShard.NO_CULL;
     public static final CullStateShard CULL = new CullStateShard(true);
     public static final LightmapStateShard LIGHTMAP = new LightmapStateShard(true);
     public static final LightmapStateShard NO_LIGHTMAP = new LightmapStateShard(false);
     public static final OverlayStateShard OVERLAY = new OverlayStateShard(true);
     public static final OverlayStateShard NO_OVERLAY = new OverlayStateShard(false);
+    public static final LayeringStateShard NO_LAYERING = new LayeringStateShard("no_layering", () -> {}, () -> {});
+    public static final LayeringStateShard VIEW_OFFSET_Z_LAYERING = new LayeringStateShard("view_offset_z_layering", () -> {}, () -> {});
+    public static final TexturingStateShard DEFAULT_TEXTURING = new TexturingStateShard("default_texturing", () -> {}, () -> {});
+    public static final WriteMaskStateShard COLOR_DEPTH_WRITE = new WriteMaskStateShard(true, true);
+    public static final WriteMaskStateShard COLOR_WRITE = new WriteMaskStateShard(true, false);
+    public static final WriteMaskStateShard DEPTH_WRITE = new WriteMaskStateShard(false, true);
 
     protected LegacyRenderStateShard(
         String name,
@@ -67,38 +99,78 @@ public class LegacyRenderStateShard {
             : (state.transparency != null && state.transparency.translucent
                 ? RenderPipelines.ENTITY_TRANSLUCENT
                 : RenderPipelines.ENTITY_CUTOUT_CULL);
+        boolean cullHandled = false;
         if (state.cull != null) {
             boolean cull = state.cull.enabled;
             if (state.shader == RENDERTYPE_OUTLINE_SHADER) {
                 pipeline = cull ? RenderPipelines.OUTLINE_CULL : RenderPipelines.OUTLINE_NO_CULL;
+                cullHandled = true;
             } else if (state.shader == RENDERTYPE_ENTITY_CUTOUT_SHADER) {
                 pipeline = cull ? RenderPipelines.ENTITY_CUTOUT_CULL : RenderPipelines.ENTITY_CUTOUT;
+                cullHandled = true;
             } else if (state.shader == RENDERTYPE_ENTITY_TRANSLUCENT_SHADER) {
                 pipeline = cull ? RenderPipelines.ENTITY_TRANSLUCENT_CULL : RenderPipelines.ENTITY_TRANSLUCENT;
+                cullHandled = true;
             }
         }
-        if (state.depth == NO_DEPTH_TEST && pipeline.getDepthStencilState() != null) {
+        boolean formatDiffers = (format != null && !format.equals(pipeline.getVertexFormat()))
+            || (mode != null && mode != pipeline.getVertexFormatMode());
+        boolean cullDiffers = !cullHandled && state.cull != null && state.cull.enabled != pipeline.isCull();
+        if (formatDiffers || cullDiffers) {
+            String safeName = name == null ? "custom" : name.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9_./-]", "_");
+            RenderPipeline.Builder pb = pipeline.toBuilder().withLocation(pipeline.getLocation().withSuffix("_" + safeName));
+            if (format != null && mode != null) {
+                pb.withVertexFormat(format, mode);
+            }
+            if (state.cull != null) {
+                pb.withCull(state.cull.enabled);
+            }
+            pipeline = pb.build();
+        }
+        if (state.depth != null && (state.depth == NO_DEPTH_TEST || state.depth.func == 519) && pipeline.getDepthStencilState() != null) {
             pipeline = pipeline.toBuilder().withLocation(pipeline.getLocation().withSuffix("_no_depth"))
                 .withDepthStencilState(java.util.Optional.empty()).withoutStencilTest().build();
+        } else if (state.depth != null && (state.depth == EQUAL_DEPTH_TEST || state.depth.func == 514) && pipeline.getDepthStencilState() != null) {
+            var ds = pipeline.getDepthStencilState();
+            pipeline = pipeline.toBuilder().withLocation(pipeline.getLocation().withSuffix("_equal_depth"))
+                .withDepthStencilState(new com.mojang.blaze3d.pipeline.DepthStencilState(com.mojang.blaze3d.platform.CompareOp.EQUAL, ds.writeDepth(), ds.depthBiasScaleFactor(), ds.depthBiasConstant()))
+                .build();
+        }
+        if (state.writeMask != null && !state.writeMask.writeDepth && pipeline.getDepthStencilState() != null) {
+            var ds = pipeline.getDepthStencilState();
+            pipeline = pipeline.toBuilder().withLocation(pipeline.getLocation().withSuffix("_no_depth_write"))
+                .withDepthStencilState(new com.mojang.blaze3d.pipeline.DepthStencilState(ds.depthTest(), false, ds.depthBiasScaleFactor(), ds.depthBiasConstant()))
+                .build();
         }
         RenderSetup.RenderSetupBuilder builder = RenderSetup.builder(pipeline).bufferSize(bufferSize)
             .setOutline(state.outline);
         if (state.output != null) {
             builder.setOutputTarget(state.output);
         }
-        if (state.texture != null) {
+        int boundTexCount = 0;
+        if (state.texture instanceof MultiTextureStateShard multi) {
+            for (int i = 0; i < multi.textures.size(); i++) {
+                Identifier tex = multi.textures.get(i);
+                if (tex != null) {
+                    builder.withTexture("Sampler" + i, tex);
+                    boundTexCount = Math.max(boundTexCount, i + 1);
+                }
+            }
+        } else if (state.texture != null && state.texture.texture != null) {
             builder.withTexture("Sampler0", state.texture.texture);
+            boundTexCount = 1;
         }
-        if (state.texturing != null) {
+        if (state.texturing != null && state.texturing != DEFAULT_TEXTURING) {
             builder.setTextureTransform(new TextureTransform(state.texturing.name, () -> {
                 state.texturing.setupState.run();
                 return new Matrix4f(currentTextureMatrix);
             }));
         }
-        if (state.lightmap != null && state.lightmap.enabled) {
+        java.util.List<String> samplers = pipeline.getSamplers();
+        if ((state.lightmap != null && state.lightmap.enabled) || (boundTexCount <= 2 && samplers.contains("Sampler2"))) {
             builder.useLightmap();
         }
-        if (state.overlay != null && state.overlay.enabled) {
+        if ((state.overlay != null && state.overlay.enabled) || (boundTexCount <= 1 && samplers.contains("Sampler1"))) {
             builder.useOverlay();
         }
         if (affectsCrumbling) {
@@ -115,6 +187,32 @@ public class LegacyRenderStateShard {
 
         public TextureStateShard(Identifier texture, boolean blur, boolean mipmap) {
             this.texture = texture;
+        }
+    }
+
+    public static class MultiTextureStateShard extends TextureStateShard {
+        final java.util.List<Identifier> textures;
+
+        private MultiTextureStateShard(java.util.List<Identifier> textures) {
+            super(textures.isEmpty() ? null : textures.get(0), false, false);
+            this.textures = java.util.List.copyOf(textures);
+        }
+
+        public static Builder builder() {
+            return new Builder();
+        }
+
+        public static final class Builder {
+            private final java.util.List<Identifier> entries = new java.util.ArrayList<>();
+
+            public Builder add(Identifier texture, boolean blur, boolean mipmap) {
+                this.entries.add(texture);
+                return this;
+            }
+
+            public MultiTextureStateShard build() {
+                return new MultiTextureStateShard(this.entries);
+            }
         }
     }
 
@@ -156,7 +254,46 @@ public class LegacyRenderStateShard {
     }
 
     public static class DepthTestStateShard {
+        protected int func;
+        protected Runnable setupState = () -> {};
+        protected Runnable clearState = () -> {};
+
         public DepthTestStateShard(String name, int func) {
+            this.func = func;
+        }
+    }
+
+    public static class OutputStateShard {
+        final String name;
+        final Runnable setupState;
+        final Runnable clearState;
+
+        public OutputStateShard(String name, Runnable setupState, Runnable clearState) {
+            this.name = name;
+            this.setupState = setupState;
+            this.clearState = clearState;
+        }
+    }
+
+    public static class LayeringStateShard {
+        final String name;
+        final Runnable setupState;
+        final Runnable clearState;
+
+        public LayeringStateShard(String name, Runnable setupState, Runnable clearState) {
+            this.name = name;
+            this.setupState = setupState;
+            this.clearState = clearState;
+        }
+    }
+
+    public static class WriteMaskStateShard {
+        final boolean writeColor;
+        final boolean writeDepth;
+
+        public WriteMaskStateShard(boolean writeColor, boolean writeDepth) {
+            this.writeColor = writeColor;
+            this.writeDepth = writeDepth;
         }
     }
 
@@ -182,6 +319,10 @@ public class LegacyRenderStateShard {
         public TransparencyStateShard(boolean translucent) {
             this.translucent = translucent;
         }
+
+        public TransparencyStateShard(String name, Runnable setupState, Runnable clearState) {
+            this.translucent = name == null || !name.contains("no_transparency");
+        }
     }
 
     public static final class CompositeState {
@@ -196,11 +337,15 @@ public class LegacyRenderStateShard {
         final RenderSetup.OutlineProperty outline;
         final @Nullable OutputTarget output;
         final @Nullable DepthTestStateShard depth;
+        final @Nullable LayeringStateShard layering;
+        final @Nullable WriteMaskStateShard writeMask;
 
         private CompositeState(Builder builder, RenderSetup.OutlineProperty outline) {
             this.outline = outline;
             this.output = builder.output;
             this.depth = builder.depth;
+            this.layering = builder.layering;
+            this.writeMask = builder.writeMask;
             this.shader = builder.shader;
             this.texture = builder.texture;
             this.texturing = builder.texturing;
@@ -217,6 +362,8 @@ public class LegacyRenderStateShard {
         public static final class Builder {
             private @Nullable OutputTarget output;
             private @Nullable DepthTestStateShard depth;
+            private @Nullable LayeringStateShard layering;
+            private @Nullable WriteMaskStateShard writeMask;
             private @Nullable ShaderStateShard shader;
             private @Nullable TextureStateShard texture;
             private @Nullable TexturingStateShard texturing;
@@ -233,7 +380,10 @@ public class LegacyRenderStateShard {
             public Builder setLightmapState(LightmapStateShard lightmap) { this.lightmap = lightmap; return this; }
             public Builder setOverlayState(OverlayStateShard overlay) { this.overlay = overlay; return this; }
             public Builder setOutputState(OutputTarget output) { this.output = output; return this; }
+            public Builder setOutputState(OutputStateShard output) { this.output = OutputTarget.MAIN_TARGET; return this; }
             public Builder setDepthTestState(DepthTestStateShard depth) { this.depth = depth; return this; }
+            public Builder setLayeringState(LayeringStateShard layering) { this.layering = layering; return this; }
+            public Builder setWriteMaskState(WriteMaskStateShard writeMask) { this.writeMask = writeMask; return this; }
             public CompositeState createCompositeState(boolean outline) {
                 return createCompositeState(outline ? RenderSetup.OutlineProperty.AFFECTS_OUTLINE : RenderSetup.OutlineProperty.NONE);
             }

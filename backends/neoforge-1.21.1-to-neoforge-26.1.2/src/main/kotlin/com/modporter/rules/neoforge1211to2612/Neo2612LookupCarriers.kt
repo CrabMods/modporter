@@ -56,7 +56,7 @@ internal object DatagenContracts {
     /** The datagen manifests of the pinned port candidates whose 1.21.1 modules are on the consumer's source classpath. */
     fun linked(candidates: PortCandidateCatalog, target: PlatformCoordinate, modules: List<ResolvedSourceModule>): List<DatagenContractManifest> {
         val keys = modules.map { it.key }.toSet()
-        return candidates.verifyFor(target).filter { it.entry.sourceModule in keys }.mapNotNull { pin ->
+        return candidates.verifyFor(target).filter { it.entry.sourceModules().any(keys::contains) }.mapNotNull { pin ->
             ZipFile(pin.artifact.toFile()).use { jar ->
                 val entry = jar.getEntry(MANIFEST) ?: return@mapNotNull null
                 val manifest = jar.getInputStream(entry).use { Json.decodeFromString(DatagenContractManifest.serializer(), it.readBytes().decodeToString()) }

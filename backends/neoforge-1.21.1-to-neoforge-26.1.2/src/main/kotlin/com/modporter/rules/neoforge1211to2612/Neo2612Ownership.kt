@@ -69,7 +69,14 @@ internal class Neo2612Ownership(private val project: Path, units: List<Compilati
             val setters = type.methods.filter { it.nameAsString == SET_UUID && it.parameters.size == 1 }
             val ownershipNamed = type.methods.filter { it.nameAsString in setOf(GET_UUID, SET_UUID) }
             if (ownershipNamed.isEmpty()) {
-                require(fields.isEmpty()) { "TamableAnimal has an unbound Optional UUID owner slot: ${resolved.qualifiedName}" }
+                val ownerLookalikes = fields.filter { field ->
+                    field.nameAsString.contains("owner", ignoreCase = true) ||
+                        type.methods.any { m ->
+                            m.nameAsString in setOf(GET_OWNER, "isOwnedBy", "tame") &&
+                                m.findAll(NameExpr::class.java).any { it.nameAsString == field.nameAsString }
+                        }
+                }
+                require(ownerLookalikes.isEmpty()) { "TamableAnimal has an unbound Optional UUID owner slot: ${resolved.qualifiedName}" }
                 continue
             }
             require(getters.size == 1 && setters.size == 1 && ownershipNamed.size == 2) {

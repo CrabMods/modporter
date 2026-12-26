@@ -140,7 +140,9 @@ internal class Neo2612GuiPose(
         val scaleParam: String,
         val entityParam: String,
         val poseExpr: String,
-        val camExpr: String
+        val camExpr: String,
+        val keptBefore: List<Statement> = emptyList(),
+        val keptAfter: List<Statement> = emptyList()
     )
 
     private data class BlitQuadHelper(
@@ -158,9 +160,9 @@ internal class Neo2612GuiPose(
         val method: MethodDeclaration,
         val groupKey: Any,
         val poseIdx: Int,
-        val gfxIdx: Int,
+        val gfxIdx: Int?,
         val poseParamName: String,
-        val gfxParamName: String,
+        val gfxParamName: String?,
         val signature: String
     )
 
@@ -168,8 +170,10 @@ internal class Neo2612GuiPose(
     private val quadHelper get() = "$quadPkg.LegacyGuiQuads"
     private var quadsUsed = false
 
+    internal fun markQuadsUsed() { quadsUsed = true }
+
     private val inventorySites = IdentityHashMap<CompilationUnit, MutableList<InventoryEntitySite>>()
-    private val inventoryEntityMethods: MutableSet<MethodDeclaration> = java.util.Collections.newSetFromMap(IdentityHashMap())
+    private val inventoryEntityRegions = mutableListOf<Statement>()
     val claimedDispatcherCalls: MutableSet<MethodCallExpr> = java.util.Collections.newSetFromMap(IdentityHashMap())
     private val claimedInventoryCalls: MutableSet<MethodCallExpr> = java.util.Collections.newSetFromMap(IdentityHashMap())
 
@@ -210,60 +214,196 @@ internal class Neo2612GuiPose(
 
     private fun scanInventoryEntitySites() {
         val numericTypes = setOf("int", "float", "double")
+        fun unwrapExpr(e: Expression): Expression = if (e is EnclosedExpr) unwrapExpr(e.inner) else e
+        fun unwrapNumericCast(e: Expression): Expression {
+            val inner = unwrapExpr(e)
+            return if (inner is com.github.javaparser.ast.expr.CastExpr &&
+                inner.type.asString() in numericTypes
+            ) unwrapNumericCast(inner.expression) else inner
+        }
+        fun extractScalingFactor(expr: Expression): String? {
+            val call = unwrapExpr(expr) as? MethodCallExpr ?: return null
+            if (call.nameAsString != "scaling" || call.arguments.size != 3) return null
+            val scope = call.scope.orElse(null)?.let(::unwrapExpr) as? ObjectCreationExpr ?: return null
+            if (!scope.type.nameAsString.endsWith("Matrix4f") || scope.arguments.isNonEmpty) return null
+            val matrixType = runCatching { scope.type.resolve().describe() }.getOrNull() ?: return null
+            if (matrixType != "org.joml.Matrix4f") return null
+            val sx = unwrapNumericCast(call.getArgument(0)).toString()
+            val sy = unwrapNumericCast(call.getArgument(1)).toString()
+            val sz = unwrapNumericCast(call.getArgument(2))
+            val negSz = (sz as? UnaryExpr)?.takeIf { it.operator == UnaryExpr.Operator.MINUS }?.expression?.let(::unwrapNumericCast)?.toString()
+            return sx.takeIf { sx == sy && (negSz == sx || sz.toString() == sx) }
+        }
         for (unit in units) {
             if (!unitMentionsAny(unit, setOf("GuiGraphics"))) continue
             for (method in unit.findAll(MethodDeclaration::class.java)) {
-                if (method.parameters.size != 5 || !method.body.isPresent) continue
-                if (!method.getParameter(0).type.asString().endsWith("GuiGraphics")) continue
-                val pTypes = method.parameters.map { runCatching { it.type.resolve().describe() }.getOrNull() ?: "" }
-                if (pTypes[0] != GUI_GRAPHICS || pTypes[1] !in numericTypes || pTypes[2] !in numericTypes || pTypes[3] !in numericTypes) continue
-                val entityDecl = runCatching { method.getParameter(4).type.resolve().takeIf { it.isReferenceType }?.asReferenceType()?.typeDeclaration?.orElse(null) }.getOrNull() ?: continue
-                if (entityDecl.qualifiedName != ENTITY && runCatching { entityDecl.allAncestors.none { it.qualifiedName == ENTITY } }.getOrDefault(true)) continue
-                val block = method.body.orElseThrow()
-                val qVars = method.findAll(VariableDeclarator::class.java).filter {
-                    runCatching { it.type.resolve().describe() }.getOrNull() == QUATERNIONF
-                }.map { it.nameAsString }
-                if (qVars.size < 2) continue
-                val pushIdx = block.statements.indexOfFirst { poseStatement(it, method.getParameter(0).nameAsString, "pushPose") != null }
-                val setupIdx = block.statements.indexOfFirst { stmt ->
-                    val c = (stmt as? ExpressionStmt)?.expression as? MethodCallExpr ?: return@indexOfFirst false
-                    c.nameAsString == "setupForEntityInInventory" && c.arguments.isEmpty() &&
-                        runCatching { c.resolve().declaringType().qualifiedName }.getOrNull() == "com.mojang.blaze3d.platform.Lighting"
+                if (!method.body.isPresent || method.parameters.size < 2) continue
+                val gfxParams = method.parameters.filter {
+                    it.type.asString().endsWith("GuiGraphics") &&
+                        runCatching { it.type.resolve().describe() }.getOrNull() == GUI_GRAPHICS
                 }
-                val endIdx = block.statements.indexOfFirst { stmt ->
-                    val c = (stmt as? ExpressionStmt)?.expression as? MethodCallExpr ?: return@indexOfFirst false
+                if (gfxParams.size != 1) continue
+                val gfxName = gfxParams.single().nameAsString
+                val entityParams = method.parameters.filter { p ->
+                    val decl = runCatching { p.type.resolve().takeIf { it.isReferenceType }?.asReferenceType()?.typeDeclaration?.orElse(null) }.getOrNull()
+                    decl != null && (decl.qualifiedName == ENTITY || runCatching { decl.allAncestors.any { it.qualifiedName == ENTITY } }.getOrDefault(false))
+                }
+                if (entityParams.size != 1) continue
+                val entityName = entityParams.single().nameAsString
+                val block = method.body.orElseThrow()
+                val pushIdx = block.statements.indexOfFirst { poseStatement(it, gfxName, "pushPose") != null }
+                if (pushIdx < 0) continue
+                var popIdx = -1
+                var nest = 0
+                for (i in pushIdx + 1 until block.statements.size) {
+                    val s = block.statements[i]
+                    if (poseStatement(s, gfxName, "pushPose") != null) nest++
+                    else if (poseStatement(s, gfxName, "popPose") != null) {
+                        if (nest == 0) { popIdx = i; break } else nest--
+                    }
+                }
+                if (popIdx <= pushIdx) continue
+                val trailingLighting = block.statements.getOrNull(popIdx + 1)?.let { stmt ->
+                    val c = (stmt as? ExpressionStmt)?.expression as? MethodCallExpr ?: return@let false
                     c.nameAsString == "setupFor3DItems" && c.arguments.isEmpty() &&
                         runCatching { c.resolve().declaringType().qualifiedName }.getOrNull() == "com.mojang.blaze3d.platform.Lighting"
-                }
-                if (pushIdx < 0 || setupIdx <= pushIdx || endIdx <= setupIdx) continue
+                } == true
+                val endIdx = if (trailingLighting) popIdx + 1 else popIdx
                 val sub = block.statements.subList(pushIdx, endIdx + 1)
                 val dispatch = sub.flatMap { it.findAll(MethodCallExpr::class.java) }.singleOrNull { c ->
                     c.nameAsString == "render" && c.arguments.size == 9 &&
                         runCatching { Neo2612Resolution.method(c, types).declaringType().qualifiedName }.getOrNull() == ENTITY_RENDER_DISPATCHER
                 } ?: continue
-                val entityArg = dispatch.getArgument(0).toString()
-                if (entityArg != method.getParameter(4).nameAsString) continue
+                if (dispatch.getArgument(0).toString() != entityName) continue
+                if (dispatch.getArgument(6).toString() != "$gfxName.pose()") continue
+                val renderStmtIdx = sub.indexOfFirst { it === dispatch || it.isAncestorOf(dispatch) }
+                if (renderStmtIdx < 0) continue
+
+                val translateCall = sub.flatMap { it.findAll(MethodCallExpr::class.java) }.singleOrNull {
+                    poseCallName(it, gfxName) == "translate" && it.arguments.size == 3
+                } ?: continue
                 val mulPoseCalls = sub.flatMap { it.findAll(MethodCallExpr::class.java) }.filter {
-                    poseCallName(it, method.getParameter(0).nameAsString) == "mulPose" && it.arguments.size == 1
+                    poseCallName(it, gfxName) == "mulPose" && it.arguments.size == 1
                 }
-                if (mulPoseCalls.size != 2 || mulPoseCalls.last().getArgument(0).toString() !in qVars) continue
-                val poseVar = mulPoseCalls.last().getArgument(0).toString()
-                val camVar = qVars.firstOrNull { it != poseVar } ?: "null"
+                val scaleCalls = sub.flatMap { it.findAll(MethodCallExpr::class.java) }.filter {
+                    poseCallName(it, gfxName) == "scale" && it.arguments.size == 3
+                }
+                val qVars = (
+                    method.parameters.filter { runCatching { it.type.resolve().describe() }.getOrNull() == QUATERNIONF }.map { it.nameAsString } +
+                    method.findAll(VariableDeclarator::class.java).filter { runCatching { it.type.resolve().describe() }.getOrNull() == QUATERNIONF }.map { it.nameAsString }
+                ).distinct()
+
+                val isLegacyFiveArg = method.parameters.size == 5 &&
+                    (1..3).all { runCatching { method.getParameter(it).type.resolve().describe() }.getOrNull() in numericTypes } &&
+                    sub.any { stmt ->
+                        val c = (stmt as? ExpressionStmt)?.expression as? MethodCallExpr ?: return@any false
+                        c.nameAsString == "setupForEntityInInventory" && c.arguments.isEmpty() &&
+                            runCatching { c.resolve().declaringType().qualifiedName }.getOrNull() == "com.mojang.blaze3d.platform.Lighting"
+                    }
+                val scalingMul = mulPoseCalls.firstOrNull { extractScalingFactor(it.getArgument(0)) != null }
+                val scaleFromCall = scaleCalls.singleOrNull()?.let { sc ->
+                    val sx = unwrapNumericCast(sc.getArgument(0)).toString()
+                    val sy = unwrapNumericCast(sc.getArgument(1)).toString()
+                    val sz = unwrapNumericCast(sc.getArgument(2))
+                    val negSz = (sz as? UnaryExpr)?.takeIf { it.operator == UnaryExpr.Operator.MINUS }?.expression?.let(::unwrapNumericCast)?.toString()
+                    sx.takeIf { sx == sy && (negSz == sx || sz.toString() == sx) }
+                }
+                val scaleExpr = scalingMul?.let { extractScalingFactor(it.getArgument(0)) }
+                    ?: scaleFromCall
+                    ?: if (isLegacyFiveArg) method.getParameter(3).nameAsString else continue
+                val xExpr = if (isLegacyFiveArg) method.getParameter(1).nameAsString else translateCall.getArgument(0).toString()
+                val yExpr = if (isLegacyFiveArg) method.getParameter(2).nameAsString else translateCall.getArgument(1).toString()
+
+                val quatMulCalls = mulPoseCalls.filter { it !== scalingMul }
+                if (quatMulCalls.size != 1) continue
+                val poseArg = quatMulCalls.single().getArgument(0)
+                val poseTypeOk = poseArg.toString() in qVars ||
+                    runCatching { Neo2612Resolution.type(poseArg, types).describe() }.getOrNull() == QUATERNIONF
+                if (!poseTypeOk) continue
+                val poseVar = poseArg.toString()
+
+                val overrideCamCall = sub.flatMap { it.findAll(MethodCallExpr::class.java) }.singleOrNull { c ->
+                    c.nameAsString == "overrideCameraOrientation" && c.arguments.size == 1 &&
+                        runCatching { Neo2612Resolution.method(c, types).declaringType().qualifiedName }.getOrNull() == ENTITY_RENDER_DISPATCHER
+                }
+                val camVar = overrideCamCall?.getArgument(0)?.toString() ?: "null"
+
+                // Identify local Vector3f light variables and local EntityRenderDispatcher variables used only by dropped setup calls.
+                val lightShaderStmt = sub.firstOrNull { s ->
+                    val c = (s as? ExpressionStmt)?.expression as? MethodCallExpr ?: return@firstOrNull false
+                    c.nameAsString == "setShaderLights" &&
+                        runCatching { Neo2612Resolution.method(c, types).declaringType().qualifiedName }.getOrNull() == RENDER_SYSTEM
+                }
+                val lightShaderNames = lightShaderStmt?.findAll(NameExpr::class.java)?.map { it.nameAsString }?.toSet().orEmpty()
+                val dispatcherVarNames = sub.mapNotNull { s ->
+                    val vde = (s as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: return@mapNotNull null
+                    val v = vde.variables.singleOrNull() ?: return@mapNotNull null
+                    v.nameAsString.takeIf { runCatching { v.type.resolve().describe() }.getOrNull() == ENTITY_RENDER_DISPATCHER }
+                }.toSet()
+                val afterSub = block.statements.subList(endIdx + 1, block.statements.size)
+                val lightVarNames = sub.mapNotNull { s ->
+                    val vde = (s as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: return@mapNotNull null
+                    val v = vde.variables.singleOrNull() ?: return@mapNotNull null
+                    val name = v.nameAsString
+                    val isVec3f = runCatching { v.type.resolve().describe() }.getOrNull() == "org.joml.Vector3f"
+                    if (!isVec3f || name !in lightShaderNames) return@mapNotNull null
+                    val outsideLight = sub.any { other -> other !== s && other !== lightShaderStmt && other.findAll(NameExpr::class.java).any { it.nameAsString == name } } ||
+                        afterSub.any { other -> other.findAll(NameExpr::class.java).any { it.nameAsString == name } }
+                    name.takeIf { !outsideLight }
+                }.toSet()
+
+                fun isDroppedSetupStmt(s: Statement, idx: Int): Boolean {
+                    if (idx == renderStmtIdx) return true
+                    val expr = (s as? ExpressionStmt)?.expression ?: return false
+                    if (expr is VariableDeclarationExpr && expr.variables.size == 1) {
+                        val name = expr.variables[0].nameAsString
+                        return name in lightVarNames || (name in dispatcherVarNames &&
+                            afterSub.none { other -> other.findAll(NameExpr::class.java).any { it.nameAsString == name } })
+                    }
+                    val c = expr as? MethodCallExpr ?: return false
+                    if (poseCallName(c, gfxName) in setOf("pushPose", "popPose", "translate", "mulPose", "scale")) return true
+                    if (c.nameAsString == "flush" && c.arguments.isEmpty() && (c.scope.orElse(null) as? NameExpr)?.nameAsString == gfxName) return true
+                    val owner = runCatching { Neo2612Resolution.method(c, types).declaringType().qualifiedName }.getOrNull()
+                    return when {
+                        owner == "com.mojang.blaze3d.platform.Lighting" && c.nameAsString in setOf("setupForEntityInInventory", "setupFor3DItems") -> true
+                        owner == RENDER_SYSTEM && c.nameAsString == "setShaderLights" -> true
+                        owner == ENTITY_RENDER_DISPATCHER && c.nameAsString in setOf("overrideCameraOrientation", "setRenderShadow") -> true
+                        else -> false
+                    }
+                }
+
+                val keptBefore = mutableListOf<Statement>()
+                val keptAfter = mutableListOf<Statement>()
+                val droppedStmts = mutableListOf<Statement>()
+                var invalid = false
+                for ((idx, s) in sub.withIndex()) {
+                    if (isDroppedSetupStmt(s, idx)) {
+                        droppedStmts += s
+                    } else {
+                        val touchesGfxOrDispatcher = s.findAll(NameExpr::class.java).any { it.nameAsString == gfxName || it.nameAsString in dispatcherVarNames }
+                        if (touchesGfxOrDispatcher) { invalid = true; break }
+                        if (idx < renderStmtIdx) keptBefore += s else keptAfter += s
+                    }
+                }
+                if (invalid) continue
+
                 val site = InventoryEntitySite(
                     method = method,
                     block = block,
                     statements = sub.toList(),
-                    graphicsParam = method.getParameter(0).nameAsString,
-                    xParam = method.getParameter(1).nameAsString,
-                    yParam = method.getParameter(2).nameAsString,
-                    scaleParam = method.getParameter(3).nameAsString,
-                    entityParam = entityArg,
+                    graphicsParam = gfxName,
+                    xParam = xExpr,
+                    yParam = yExpr,
+                    scaleParam = scaleExpr,
+                    entityParam = entityName,
                     poseExpr = poseVar,
-                    camExpr = camVar
+                    camExpr = camVar,
+                    keptBefore = keptBefore,
+                    keptAfter = keptAfter
                 )
                 inventorySites.getOrPut(unit) { mutableListOf() } += site
-                inventoryEntityMethods += method
-                sub.flatMapTo(claimedInventoryCalls) { it.findAll(MethodCallExpr::class.java) }
+                inventoryEntityRegions += droppedStmts
+                droppedStmts.flatMapTo(claimedInventoryCalls) { it.findAll(MethodCallExpr::class.java) }
                 claimedDispatcherCalls += dispatch
             }
         }
@@ -397,23 +537,24 @@ internal class Neo2612GuiPose(
         for (unit in units) {
             if (!unitMentionsAny(unit, setOf("PoseStack", "GuiGraphics"))) continue
             for (method in unit.findAll(MethodDeclaration::class.java)) {
-                if (method.parameters.size < 2) continue
-                if (method.parameters.none { it.type.asString().endsWith("PoseStack") } ||
-                    method.parameters.none { it.type.asString().endsWith("GuiGraphics") }) continue
+                if (method.parameters.isEmpty()) continue
+                if (method.parameters.none { it.type.asString().endsWith("PoseStack") }) continue
+                val hasGfxText = method.parameters.any { it.type.asString().endsWith("GuiGraphics") }
+                if (!hasGfxText && !(method.isPrivate && method.body.isPresent)) continue
                 if (isDecoratorMethod(method) != false) continue
                 val poseIndices = method.parameters.withIndex().filter {
                     runCatching { it.value.type.resolve().describe() }.getOrNull() == POSE_STACK
                 }.map { it.index }
                 if (poseIndices.size != 1) continue
-                val gfxIndices = method.parameters.withIndex().filter {
+                val gfxIndices = if (hasGfxText) method.parameters.withIndex().filter {
                     runCatching { it.value.type.resolve().describe() }.getOrNull() == GUI_GRAPHICS
-                }.map { it.index }
-                if (gfxIndices.isEmpty()) continue
+                }.map { it.index } else emptyList()
+                if (hasGfxText && gfxIndices.isEmpty()) continue
                 val resolved = runCatching { method.resolve() }.getOrNull() ?: continue
                 val sig = resolved.qualifiedSignature
                 if (sig in blitQuadHelpersBySig) continue
                 val poseIdx = poseIndices.single()
-                val gfxIdx = gfxIndices.first()
+                val gfxIdx = gfxIndices.firstOrNull()
                 // Reject methods overriding a non-project ancestor declaration
                 if (!method.isStatic && !method.isPrivate) {
                     val ownerDecl = resolved.declaringType()
@@ -438,7 +579,7 @@ internal class Neo2612GuiPose(
                     poseIdx = poseIdx,
                     gfxIdx = gfxIdx,
                     poseParamName = method.getParameter(poseIdx).nameAsString,
-                    gfxParamName = method.getParameter(gfxIdx).nameAsString,
+                    gfxParamName = gfxIdx?.let { method.getParameter(it).nameAsString },
                     signature = sig
                 )
             }
@@ -463,8 +604,8 @@ internal class Neo2612GuiPose(
                         parent,
                         raised = false,
                         file = "<precheck>",
-                        allowBalancedRaise = true,
-                        explicitReceiver = gName to setOf(pName)
+                        allowBalancedRaise = gName != null,
+                        explicitReceiver = gName?.let { it to setOf(pName) }
                     )
                     if (err != null) return false
                     continue
@@ -474,7 +615,7 @@ internal class Neo2612GuiPose(
                     if (argIdx < 0) return false
                     val calleeSig = runCatching { Neo2612Resolution.method(parent, types).qualifiedSignature }.getOrNull() ?: return false
                     val blitTarget = blitQuadHelpersBySig[calleeSig]
-                    if (blitTarget != null && blitTarget.poseIdx == argIdx) continue
+                    if (blitTarget != null && blitTarget.poseIdx == argIdx && gName != null) continue
                     val directTarget = bySig[calleeSig]
                     if (directTarget != null && directTarget.poseIdx == argIdx && directTarget.groupKey in active) continue
                     val virtualKey = GuiMethodKey(parent.nameAsString, parent.arguments.size, argIdx)
@@ -494,11 +635,45 @@ internal class Neo2612GuiPose(
             return true
         }
 
+        fun isGuiPoseArgument(arg: Expression, active: Set<Any>): Boolean {
+            if (arg is MethodCallExpr && arg.nameAsString == "pose" && arg.arguments.isEmpty() && arg.scope.isPresent) {
+                return runCatching { Neo2612Resolution.method(arg, types).declaringType().qualifiedName }.getOrNull() == GUI_GRAPHICS
+            }
+            if (arg is NameExpr) {
+                val enclosing = arg.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+                val enclosingCand = allCandidates.firstOrNull { it.method === enclosing }
+                if (enclosingCand != null && enclosingCand.groupKey in active && enclosingCand.poseParamName == arg.nameAsString) return true
+                val decl = enclosing.findAll(VariableDeclarator::class.java).singleOrNull { it.nameAsString == arg.nameAsString }
+                val init = decl?.initializer?.orElse(null) as? MethodCallExpr
+                if (init != null && init.nameAsString == "pose" && init.arguments.isEmpty() && init.scope.isPresent) {
+                    return runCatching { Neo2612Resolution.method(init, types).declaringType().qualifiedName }.getOrNull() == GUI_GRAPHICS
+                }
+            }
+            return false
+        }
+
+        fun hasOnlyGuiCallSites(candidate: GuiMethodCandidate, active: Set<Any>): Boolean {
+            if (candidate.gfxParamName != null) return true
+            val unit = candidate.unit
+            if (unit.findAll(MethodReferenceExpr::class.java).any { it.identifier == candidate.method.nameAsString }) return false
+            val calls = unit.findAll(MethodCallExpr::class.java).filter {
+                it.nameAsString == candidate.method.nameAsString && it.arguments.size == candidate.method.parameters.size
+            }
+            var matched = 0
+            for (c in calls) {
+                val sig = runCatching { Neo2612Resolution.method(c, types).qualifiedSignature }.getOrNull()
+                if (sig != candidate.signature) continue
+                if (!isGuiPoseArgument(c.getArgument(candidate.poseIdx), active)) return false
+                matched++
+            }
+            return matched > 0
+        }
+
         var changed = true
         while (changed) {
             changed = false
             val toRemove = activeGroups.filter { key ->
-                byGroup[key].orEmpty().any { !isValidCandidateUse(it, activeGroups) }
+                byGroup[key].orEmpty().any { !isValidCandidateUse(it, activeGroups) || !hasOnlyGuiCallSites(it, activeGroups) }
             }
             if (toRemove.isNotEmpty()) {
                 activeGroups.removeAll(toRemove.toSet())
@@ -908,7 +1083,7 @@ internal class Neo2612GuiPose(
         val regionTranslates = IdentityHashMap<MethodCallExpr, Boolean>().apply { regions.forEach { put(it.translate, true) } }
         val deadPoseNodes = IdentityHashMap<Node, Boolean>()
         deadLocalPoses(unit, deadPoseNodes, actions)
-        val allReviewed = reviewedPoseMethods + inventoryEntityMethods
+        val allReviewed: List<Node> = reviewedPoseMethods.toList() + inventoryEntityRegions
         // InventoryScreen.renderEntityInInventory copies -> LegacyGuiQuads.renderEntityInInventory
         for (site in inventorySites[unit].orEmpty()) {
             quadsUsed = true
@@ -920,16 +1095,26 @@ internal class Neo2612GuiPose(
                 check(start >= 0 && site.statements.indices.all { stmts.getOrNull(start + it) === site.statements[it] }) {
                     "The bound inventory entity render region changed before replacement"
                 }
+                fun castFloat(exprText: String): Expression {
+                    val parsed = StaticJavaParser.parseExpression<Expression>(exprText)
+                    val inner = if (parsed is NameExpr || parsed is EnclosedExpr || parsed is LiteralExpr) parsed else EnclosedExpr(parsed)
+                    return CastExpr(PrimitiveType.floatType(), inner)
+                }
                 val repCall = MethodCallExpr(StaticJavaParser.parseExpression(helper), "renderEntityInInventory")
                     .addArgument(NameExpr(site.graphicsParam))
-                    .addArgument(CastExpr(PrimitiveType.floatType(), NameExpr(site.xParam)))
-                    .addArgument(CastExpr(PrimitiveType.floatType(), NameExpr(site.yParam)))
-                    .addArgument(CastExpr(PrimitiveType.floatType(), NameExpr(site.scaleParam)))
+                    .addArgument(castFloat(site.xParam))
+                    .addArgument(castFloat(site.yParam))
+                    .addArgument(castFloat(site.scaleParam))
                     .addArgument(StaticJavaParser.parseExpression(site.poseExpr))
                     .addArgument(StaticJavaParser.parseExpression(site.camExpr))
                     .addArgument(NameExpr(site.entityParam))
-                check(site.statements.first().replace(ExpressionStmt(repCall)))
-                for (statement in site.statements.drop(1).asReversed()) check(statement.remove())
+                val beforeClones = site.keptBefore.map { it.clone() }
+                val afterClones = site.keptAfter.map { it.clone() }
+                for (statement in site.statements.asReversed()) check(statement.remove())
+                val insertion = beforeClones + listOf(ExpressionStmt(repCall)) + afterClones
+                for ((offset, stmt) in insertion.withIndex()) {
+                    stmts.add(start + offset, stmt)
+                }
                 if (classDecl != null) {
                     classDecl.methods.filter { it.nameAsString == "modporter\$runAsFancy" && it.isPrivate }.toList().forEach { helperMethod ->
                         if (unit.findAll(MethodCallExpr::class.java).none { it.nameAsString == helperMethod.nameAsString }) {
@@ -989,8 +1174,8 @@ internal class Neo2612GuiPose(
                             parent,
                             raised = false,
                             file = file,
-                            allowBalancedRaise = true,
-                            explicitReceiver = cand.gfxParamName to setOf(cand.poseParamName)
+                            allowBalancedRaise = cand.gfxParamName != null,
+                            explicitReceiver = cand.gfxParamName?.let { it to setOf(cand.poseParamName) }
                         )
                         action?.let { paramOps += it }
                         err?.let { failures += it }
@@ -998,7 +1183,7 @@ internal class Neo2612GuiPose(
                         val argIdx = parent.arguments.indexOfFirst { it === use }
                         val sig = runCatching { Neo2612Resolution.method(parent, types).qualifiedSignature }.getOrNull()
                         val blitHelper = sig?.let { blitQuadHelpersBySig[it] }
-                        if (blitHelper != null && argIdx == blitHelper.poseIdx) {
+                        if (blitHelper != null && argIdx == blitHelper.poseIdx && cand.gfxParamName != null) {
                             quadsUsed = true
                             paramOps += { use.replace(NameExpr(cand.gfxParamName)); Unit }
                         }
@@ -1011,6 +1196,7 @@ internal class Neo2612GuiPose(
                 cleanUnusedImports(unit)
             }
         }
+        val handledDirectLastCalls = java.util.Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
         for (pose in unit.findAll(MethodCallExpr::class.java)) {
             if (pose in deadPoseNodes) continue
             if (pose.nameAsString != "pose" || pose.arguments.isNotEmpty() || !pose.scope.isPresent) continue
@@ -1027,9 +1213,25 @@ internal class Neo2612GuiPose(
                 if (inDecorator) continue
                 val declarator = (pose.parentNode.orElse(null) as? VariableDeclarator)?.takeIf { it.initializer.orElse(null) === pose }
                 if (declarator != null && declarator.parentNode.orElse(null) is VariableDeclarationExpr) alias(declarator, file, actions, failures)
-                else failures += "the 1.21.1 GUI PoseStack `$pose` at $file:${line(pose)} is used as `${pose.parentNode.orElse(pose)}`: a 3D pose " +
-                    "kept, passed on or read has no proven 26.1.2 Matrix3x2fStack counterpart"
+                else {
+                    val parentCall = pose.parentNode.orElse(null) as? MethodCallExpr
+                    val argIdx = parentCall?.arguments?.indexOfFirst { it === pose } ?: -1
+                    if (parentCall != null && argIdx >= 0 && resolveGuiForwardingTarget(parentCall, argIdx)) {
+                        // graphics.pose() is already Matrix3x2fStack in 26.1.2 and the callee was migrated to Matrix3x2fStack.
+                    } else {
+                        failures += "the 1.21.1 GUI PoseStack `$pose` at $file:${line(pose)} is used as `${pose.parentNode.orElse(pose)}`: a 3D pose " +
+                            "kept, passed on or read has no proven 26.1.2 Matrix3x2fStack counterpart"
+                    }
+                }
                 continue
+            }
+            if (!inDecorator && operation.nameAsString == "last" && operation.arguments.isEmpty()) {
+                val graphicsExpr = pose.scope.orElse(null)
+                if (graphicsExpr != null && effectFree(graphicsExpr) &&
+                    tryPlanDirectGuiMesh(operation, graphicsExpr, handledDirectLastCalls, actions, unit)
+                ) {
+                    continue
+                }
             }
             val (action, failure) = planOperation(operation, regionTranslates.containsKey(operation), file)
             action?.let { actions += it }
@@ -1063,7 +1265,10 @@ internal class Neo2612GuiPose(
                         val vars = explicitReceiver?.second ?: setOfNotNull(scopeName)
                         scopeName != null && scopeName in vars && isBalancedPushPopRaise(stmt, setOf(scopeName))
                     } == true
-                if (z == 0.0 || raised || balancedAliasRaise) planar(operation) to null
+                val terminalRaise = z != null && z > 0.0 && isTerminalPositiveRaise(operation, file)
+                val isolatedItemRaise = z != null && z > 0.0 && isIsolatedItemZRaise(operation, file)
+                val hudOverlayPlane = z == -90.0 && isIsolatedHudOverlayPlane(operation, file)
+                if (z == 0.0 || raised || balancedAliasRaise || terminalRaise || isolatedItemRaise || hudOverlayPlane) planar(operation) to null
                 else null to "$where raises GUI geometry by ${z ?: "a run-time"} in z: 1.21.1 ordered it by depth, 26.1.2 by submission, and no " +
                     "proof here shows both orders agree"
             }
@@ -1208,13 +1413,243 @@ internal class Neo2612GuiPose(
         }
     }
 
-    /** Reads, literals, `this` and field chains: dropping such an argument drops no evaluation effect. */
+    /**
+     * A positive-z raise inside a balanced `g.pose().pushPose() ... g.pose().popPose()` whose inner body only performs
+     * flat GUI draws (no early exits), which follows at least one earlier GUI draw on `g` in the same method (and is not
+     * a `RenderSystem.disableDepthTest()` item-overlay hack), and after whose `popPose()` no subsequent statement in the
+     * enclosing method uses `g`, matches 26.1.2 submission order: drawing those flat elements last puts them above
+     * everything drawn earlier in the method.
+     */
+    /**
+     * An isolated HUD hotbar/overlay plane translate (`z == -90.0`, matching 1.21.1 `Gui.java:641,1260,1285,1341,1370`)
+     * wrapping only flat 2D GUI pose operations and flat GUI draws inside a balanced `pushPose() ... popPose()` block
+     * with no other `graphics` uses in the method. When declared as a static helper, every call site across [units]
+     * must be inside a `RenderGuiLayerEvent` (or `.Pre`/`.Post`) listener with no surrounding draws on that graphics.
+     */
+    private fun isIsolatedHudOverlayPlane(operation: MethodCallExpr, file: String): Boolean {
+        val stmt = operation.parentNode.orElse(null) as? ExpressionStmt ?: return false
+        val block = stmt.parentNode.orElse(null) as? BlockStmt ?: return false
+        val poseCall = operation.scope.orElse(null) as? MethodCallExpr ?: return false
+        val graphics = (poseCall.scope.orElse(null) as? NameExpr)?.nameAsString ?: return false
+        val idx = block.statements.indexOfFirst { it === stmt }
+        if (idx <= 0 || poseStatement(block.statements[idx - 1], graphics, "pushPose") == null) return false
+        val pushIdx = idx - 1
+        val popIdx = (idx + 1 until block.statements.size).firstOrNull { poseStatement(block.statements[it], graphics, "popPose") != null }
+            ?: return false
+        val inner = block.statements.subList(idx + 1, popIdx).toList()
+        if (exits(inner, block).isNotEmpty()) return false
+        val allowedInnerPoseOps = inner.mapNotNull { s ->
+            val op = (s as? ExpressionStmt)?.expression as? MethodCallExpr ?: return@mapNotNull null
+            val name = poseCallName(op, graphics) ?: return@mapNotNull null
+            when {
+                name == "translate" && op.arguments.size == 3 && numeric(op.getArgument(2)) == 0.0 -> op
+                name == "scale" && op.arguments.size == 3 -> {
+                    val d = op.getArgument(2)
+                    val z = numeric(d)
+                    val uniform = z == null && effectFree(d) &&
+                        (d.toString() == op.getArgument(0).toString() || d.toString() == op.getArgument(1).toString())
+                    op.takeIf { z == 1.0 || (z != null && z > 0.0) || uniform }
+                }
+                name == "mulPose" && op.arguments.size == 1 && zRotation(op.getArgument(0)) != null -> op
+                else -> null
+            }
+        }
+        if (flatRegion(inner, graphics, allowedInnerPoseOps) != null) return false
+        val method = block.parentNode.orElse(null) as? MethodDeclaration ?: return false
+        for (i in 0 until pushIdx) {
+            if (block.statements[i].findAll(NameExpr::class.java).any { it.nameAsString == graphics }) return false
+        }
+        for (i in popIdx + 1 until block.statements.size) {
+            if (block.statements[i].findAll(NameExpr::class.java).any { it.nameAsString == graphics }) return false
+        }
+        val isHudListener = method.parameters.any { p ->
+            val d = runCatching { p.type.resolve().describe() }.getOrNull().orEmpty()
+            d.startsWith("net.neoforged.neoforge.client.event.RenderGuiLayerEvent")
+        }
+        if (!isHudListener) {
+            if (!method.isStatic || units.isEmpty()) return false
+            val targetSig = runCatching { method.resolve().qualifiedSignature }.getOrNull() ?: return false
+            val graphicsParamIdx = method.parameters.indexOfFirst { it.nameAsString == graphics }
+            if (graphicsParamIdx < 0) return false
+            var callCount = 0
+            for (u in units) {
+                if (u.findAll(MethodReferenceExpr::class.java).any { it.identifier == method.nameAsString }) return false
+                for (call in u.findAll(MethodCallExpr::class.java)) {
+                    if (call.nameAsString != method.nameAsString || call.arguments.size != method.parameters.size) continue
+                    val sig = runCatching { Neo2612Resolution.method(call, types).qualifiedSignature }.getOrNull() ?: return false
+                    if (sig != targetSig) continue
+                    callCount++
+                    val callerMethod = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+                    val callerIsHud = callerMethod.parameters.any { p ->
+                        val d = runCatching { p.type.resolve().describe() }.getOrNull().orEmpty()
+                        d.startsWith("net.neoforged.neoforge.client.event.RenderGuiLayerEvent")
+                    }
+                    if (!callerIsHud) return false
+                    var cur: Node? = call.parentNode.orElse(null)
+                    while (cur != null && cur !== callerMethod) {
+                        if (cur is com.github.javaparser.ast.stmt.ForStmt ||
+                            cur is com.github.javaparser.ast.stmt.ForEachStmt ||
+                            cur is com.github.javaparser.ast.stmt.WhileStmt ||
+                            cur is com.github.javaparser.ast.stmt.DoStmt) return false
+                        cur = cur.parentNode.orElse(null)
+                    }
+                    val callerGraphics = (call.getArgument(graphicsParamIdx) as? NameExpr)?.nameAsString ?: return false
+                    val callStmt = call.findAncestor(ExpressionStmt::class.java).orElse(null) ?: return false
+                    var curBlock = callStmt.parentNode.orElse(null) as? BlockStmt ?: return false
+                    var stmtInBlock: Statement = callStmt
+                    while (true) {
+                        val sIdx = curBlock.statements.indexOfFirst { it === stmtInBlock }
+                        if (sIdx < 0) return false
+                        for (i in 0 until sIdx) {
+                            val s = curBlock.statements[i]
+                            if (s.findAll(MethodCallExpr::class.java).any { c ->
+                                    (c.scope.orElse(null) as? NameExpr)?.nameAsString == callerGraphics &&
+                                        c.nameAsString !in QUERIES && c.nameAsString != "pose"
+                                }) return false
+                        }
+                        for (i in sIdx + 1 until curBlock.statements.size) {
+                            val s = curBlock.statements[i]
+                            if (s.findAll(MethodCallExpr::class.java).any { c ->
+                                    (c.scope.orElse(null) as? NameExpr)?.nameAsString == callerGraphics &&
+                                        c.nameAsString !in QUERIES && c.nameAsString != "pose"
+                                }) return false
+                        }
+                        val parent = curBlock.parentNode.orElse(null)
+                        if (parent === callerMethod) break
+                        if (parent is IfStmt) {
+                            var top: Node = parent
+                            while (top.parentNode.orElse(null) is IfStmt) {
+                                top = top.parentNode.get()
+                            }
+                            stmtInBlock = top as? Statement ?: return false
+                            curBlock = top.parentNode.orElse(null) as? BlockStmt ?: return false
+                        } else return false
+                    }
+                }
+            }
+            if (callCount == 0) return false
+        }
+        notes += ReportNote("GUI pose", "`$file:${line(operation)}` `$operation`: isolated HUD overlay plane (1.21.1 Gui.java:641 z=-90.0 under GL_LEQUAL) with no surrounding draws on the same graphics")
+        return true
+    }
+
+    private fun isTerminalPositiveRaise(operation: MethodCallExpr, file: String): Boolean {
+        val stmt = operation.parentNode.orElse(null) as? ExpressionStmt ?: return false
+        val block = stmt.parentNode.orElse(null) as? BlockStmt ?: return false
+        val poseCall = operation.scope.orElse(null) as? MethodCallExpr ?: return false
+        val graphics = (poseCall.scope.orElse(null) as? NameExpr)?.nameAsString ?: return false
+        val idx = block.statements.indexOfFirst { it === stmt }
+        if (idx <= 0 || poseStatement(block.statements[idx - 1], graphics, "pushPose") == null) return false
+        val pushIdx = idx - 1
+        val beforePush = block.statements.getOrNull(pushIdx - 1)
+        if (beforePush != null && beforePush.findAll(MethodCallExpr::class.java).any { it.nameAsString == "disableDepthTest" }) {
+            return false
+        }
+        val popIdx = (idx + 1 until block.statements.size).firstOrNull { poseStatement(block.statements[it], graphics, "popPose") != null }
+            ?: return false
+        val inner = block.statements.subList(idx + 1, popIdx).toList()
+        if (exits(inner, block).isNotEmpty()) return false
+        val allowedInnerPoseOps = inner.mapNotNull { s ->
+            val op = (s as? ExpressionStmt)?.expression as? MethodCallExpr ?: return@mapNotNull null
+            val name = poseCallName(op, graphics) ?: return@mapNotNull null
+            when {
+                name == "translate" && op.arguments.size == 3 && numeric(op.getArgument(2)) == 0.0 -> op
+                name == "scale" && op.arguments.size == 3 -> {
+                    val d = op.getArgument(2)
+                    val z = numeric(d)
+                    val uniform = z == null && effectFree(d) &&
+                        (d.toString() == op.getArgument(0).toString() || d.toString() == op.getArgument(1).toString())
+                    op.takeIf { z == 1.0 || (z != null && z > 0.0) || uniform }
+                }
+                name == "mulPose" && op.arguments.size == 1 && zRotation(op.getArgument(0)) != null -> op
+                else -> null
+            }
+        }
+        fun isTooltipCall(s: Statement): Boolean {
+            val call = (s as? ExpressionStmt)?.expression as? MethodCallExpr ?: return false
+            if ((call.scope.orElse(null) as? NameExpr)?.nameAsString != graphics) return false
+            if (call.nameAsString !in setOf("renderTooltip", "renderComponentTooltip")) return false
+            return runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull() == GUI_GRAPHICS
+        }
+        val nonTooltipInner = inner.filterNot(::isTooltipCall)
+        if (flatRegion(nonTooltipInner, graphics, allowedInnerPoseOps) != null) return false
+        fun statementDrawsOnGraphics(s: Statement): Boolean = s.findAll(MethodCallExpr::class.java).any { call ->
+            val onGraphics = (call.scope.orElse(null) as? NameExpr)?.nameAsString == graphics &&
+                call.nameAsString !in setOf("pose", "flush", "guiWidth", "guiHeight", "bufferSource")
+            val passesGraphics = call.arguments.any { (it as? NameExpr)?.nameAsString == graphics }
+            onGraphics || passesGraphics
+        }
+        var hasPrecedingDraw = false
+        var curBlock: BlockStmt? = block
+        var beforeIdx = pushIdx
+        var afterIdx = popIdx + 1
+        while (curBlock != null) {
+            for (i in 0 until beforeIdx) {
+                if (statementDrawsOnGraphics(curBlock.statements[i])) hasPrecedingDraw = true
+            }
+            for (i in afterIdx until curBlock.statements.size) {
+                if (curBlock.statements[i].findAll(NameExpr::class.java).any { it.nameAsString == graphics }) return false
+            }
+            val parent = curBlock.parentNode.orElse(null) ?: return false
+            if (parent is MethodDeclaration || parent is LambdaExpr) {
+                if (!hasPrecedingDraw) return false
+                notes += ReportNote("GUI pose", "`$file:${line(operation)}` `$operation`: terminal positive-z flat GUI raise at end of draw order; " +
+                    "26.1.2 submission order renders these final flat draws above all preceding GUI elements")
+                return true
+            }
+            var enclosingStmt: Node? = parent
+            while (enclosingStmt != null && enclosingStmt !is BlockStmt && enclosingStmt.parentNode.orElse(null) !is BlockStmt) {
+                if (enclosingStmt is com.github.javaparser.ast.stmt.ForStmt ||
+                    enclosingStmt is com.github.javaparser.ast.stmt.ForEachStmt ||
+                    enclosingStmt is com.github.javaparser.ast.stmt.WhileStmt ||
+                    enclosingStmt is com.github.javaparser.ast.stmt.DoStmt) return false
+                enclosingStmt = enclosingStmt.parentNode.orElse(null)
+            }
+            if (enclosingStmt is com.github.javaparser.ast.stmt.ForStmt ||
+                enclosingStmt is com.github.javaparser.ast.stmt.ForEachStmt ||
+                enclosingStmt is com.github.javaparser.ast.stmt.WhileStmt ||
+                enclosingStmt is com.github.javaparser.ast.stmt.DoStmt) return false
+            val outerBlock = enclosingStmt?.parentNode?.orElse(null) as? BlockStmt ?: return false
+            val outerIdx = outerBlock.statements.indexOfFirst { it === enclosingStmt }
+            if (outerIdx < 0) return false
+            curBlock = outerBlock
+            beforeIdx = outerIdx
+            afterIdx = outerIdx + 1
+        }
+        return false
+    }
+
+    /** Reads, literals, `this`, field chains, pure arithmetic, and pure Math/Mth calls: dropping such an argument drops no evaluation effect. */
     private fun effectFree(expression: Expression): Boolean = when (expression) {
         is NameExpr, is ThisExpr, is LiteralExpr -> true
         is FieldAccessExpr -> effectFree(expression.scope)
         is EnclosedExpr -> effectFree(expression.inner)
         is CastExpr -> effectFree(expression.expression)
         is UnaryExpr -> expression.operator in setOf(UnaryExpr.Operator.MINUS, UnaryExpr.Operator.PLUS) && effectFree(expression.expression)
+        is BinaryExpr -> expression.operator in setOf(
+            BinaryExpr.Operator.PLUS, BinaryExpr.Operator.MINUS, BinaryExpr.Operator.MULTIPLY,
+            BinaryExpr.Operator.DIVIDE, BinaryExpr.Operator.REMAINDER
+        ) && effectFree(expression.left) && effectFree(expression.right)
+        is MethodCallExpr -> {
+            val pureMathNames = setOf(
+                "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "abs", "min", "max",
+                "clamp", "floor", "ceil", "round", "sqrt", "cbrt", "pow", "lerp", "signum",
+                "toRadians", "toDegrees"
+            )
+            val owner = if (expression.nameAsString in pureMathNames) {
+                runCatching { Neo2612Resolution.method(expression, types).declaringType().qualifiedName }.getOrNull()
+                    ?: expression.scope.orElse(null)?.toString()?.let {
+                        when (it) {
+                            "Math", "java.lang.Math" -> "java.lang.Math"
+                            "StrictMath", "java.lang.StrictMath" -> "java.lang.StrictMath"
+                            "Mth", "net.minecraft.util.Mth" -> "net.minecraft.util.Mth"
+                            else -> null
+                        }
+                    }
+            } else null
+            owner in setOf("java.lang.Math", "java.lang.StrictMath", "net.minecraft.util.Mth") &&
+                expression.arguments.all(::effectFree)
+        }
         else -> false
     }
 
@@ -1262,31 +1697,129 @@ internal class Neo2612GuiPose(
         return graphics to aliases
     }
 
-    /** A push/scale/pop region drawing only item icons, with local coordinate arithmetic between draws.
+    /**
+     * Finds the enclosing balanced `pushPose() ... popPose()` block around [operation] if every graphics-touching statement
+     * in it is either a non-negative-z `translate`, a uniform/positive `scale`, or an explicit-offset-free `itemDraw`
+     * (`renderItem`/`renderFakeItem`, at least one item draw, no rotations, no mixed flat draws, no early exits, no
+     * deferred uses of `graphics`). Returns `(graphics, block, pushIdx, popIdx)` or null.
+     */
+    private fun isolatedItemPoseRegion(operation: MethodCallExpr): Triple<String, BlockStmt, Pair<Int, Int>>? {
+        val (graphics, _) = poseReceivers(operation) ?: return null
+        val statement = operation.parentNode.orElse(null) as? ExpressionStmt ?: return null
+        val block = statement.parentNode.orElse(null) as? BlockStmt ?: return null
+        val index = block.statements.indexOfFirst { it === statement }
+        if (index < 1) return null
+        var pushIdx = -1
+        for (i in index - 1 downTo 0) {
+            val s = block.statements[i]
+            if (poseStatement(s, graphics, "pushPose") != null) { pushIdx = i; break }
+            if (poseStatement(s, graphics, "popPose") != null) return null
+        }
+        if (pushIdx < 0) return null
+        val popIdx = (index + 1 until block.statements.size).firstOrNull { poseStatement(block.statements[it], graphics, "popPose") != null }
+            ?: return null
+        val inner = block.statements.subList(pushIdx + 1, popIdx).toList()
+        if (exits(inner, block).isNotEmpty()) return null
+        var draws = 0
+        for (s in inner) {
+            val touchesGraphics = s.findAll(NameExpr::class.java).any { it.nameAsString == graphics }
+            if (!touchesGraphics) continue
+            if (s.findAll(NameExpr::class.java).filter { it.nameAsString == graphics }.any { deferred(it, s) }) return null
+            val tr = poseStatement(s, graphics, "translate")
+            if (tr != null && tr.arguments.size == 3) {
+                val tz = numeric(tr.getArgument(2))
+                if (tz == null || tz < 0.0) return null
+                continue
+            }
+            val sc = poseStatement(s, graphics, "scale")
+            if (sc != null && sc.arguments.size == 3) {
+                val depth = sc.getArgument(2)
+                val sz = numeric(depth)
+                val uniform = sz == null && effectFree(depth) &&
+                    sc.arguments.all { it.toString() == depth.toString() }
+                if (!(uniform || (sz != null && sz > 0.0 && sc.arguments.all { it.toString() == depth.toString() }))) return null
+                continue
+            }
+            if (itemDraw(s, graphics)) {
+                val call = (s as ExpressionStmt).expression as MethodCallExpr
+                if (call.arguments.any { arg -> arg.findAll(NameExpr::class.java).any { it.nameAsString == graphics } }) return null
+                draws++
+                continue
+            }
+            return null
+        }
+        if (draws == 0) return null
+        return Triple(graphics, block, pushIdx to popIdx)
+    }
+
+    /** A push/translate/scale/pop region drawing only item icons, with local non-graphics statements between draws.
      * Mixed GUI draws, rotations, nested transformations and explicit item offsets keep their own checks. */
     private fun isolatedItemScale(operation: MethodCallExpr): Boolean {
         if (operation.arguments.any { it.toString() != operation.getArgument(2).toString() }) return false
-        val (graphics, _) = poseReceivers(operation) ?: return false
-        val statement = operation.parentNode.orElse(null) as? ExpressionStmt ?: return false
-        val block = statement.parentNode.orElse(null) as? BlockStmt ?: return false
-        val index = block.statements.indexOfFirst { it === statement }
-        if (index < 1 || poseStatement(block.statements[index - 1], graphics, "pushPose") == null) return false
-        var draws = 0
-        for (next in block.statements.drop(index + 1)) {
-            if (poseStatement(next, graphics, "popPose") != null) return draws > 0
-            if (itemDraw(next, graphics)) {
-                val call = (next as ExpressionStmt).expression as MethodCallExpr
-                if (call.arguments.any { arg -> arg.findAll(NameExpr::class.java).any { it.nameAsString == graphics } ||
-                        arg.findAll(MethodCallExpr::class.java).any {
-                            it.nameAsString !in setOf("getX", "getY") || it.arguments.isNotEmpty() || it.scope.isPresent
-                        } }) return false
-                draws++
-            } else {
-                val move = (next as? ExpressionStmt)?.expression as? AssignExpr ?: return false
-                if (move.target !is NameExpr || move.operator !in setOf(AssignExpr.Operator.PLUS, AssignExpr.Operator.MINUS) ||
-                    move.findAll(NameExpr::class.java).any { it.nameAsString == graphics } ||
-                    move.value.findAll(Expression::class.java).any { it !is BinaryExpr && it !is EnclosedExpr && !effectFree(it) }) return false
+        return isolatedItemPoseRegion(operation) != null
+    }
+
+    /**
+     * A positive-z `translate(x, y, z > 0)` inside an isolated item-only `pushPose() ... popPose()` region (the 1.21.1
+     * item z-lift above previously drawn backgrounds, e.g. z=32/100) matches 26.1.2 submission order when no subsequent
+     * statement in the enclosing method draws non-item GUI geometry on `graphics` after this item (or its loop).
+     */
+    private fun isIsolatedItemZRaise(operation: MethodCallExpr, file: String): Boolean {
+        val (graphics, block, bounds) = isolatedItemPoseRegion(operation) ?: return false
+        val (pushIdx, popIdx) = bounds
+        val beforePush = block.statements.getOrNull(pushIdx - 1)
+        if (beforePush != null && beforePush.findAll(MethodCallExpr::class.java).any { it.nameAsString == "disableDepthTest" }) {
+            return false
+        }
+        fun hasNonItemGraphicsUse(s: Statement): Boolean {
+            for (use in s.findAll(NameExpr::class.java).filter { it.nameAsString == graphics }) {
+                if (deferred(use, s)) return true
+                val parent = use.parentNode.orElse(null) as? MethodCallExpr ?: return true
+                if (parent.scope.orElse(null) !== use) return true
+                val name = parent.nameAsString
+                if (name == "pose" && parent.arguments.isEmpty()) {
+                    val poseOp = (parent.parentNode.orElse(null) as? MethodCallExpr)?.takeIf { it.scope.orElse(null) === parent }
+                        ?: return true
+                    if (poseOp.nameAsString !in setOf("pushPose", "popPose", "translate", "scale")) return true
+                    continue
+                }
+                if (name in QUERIES) continue
+                val stmt = parent.parentNode.orElse(null) as? ExpressionStmt ?: return true
+                if (!itemDraw(stmt, graphics)) return true
             }
+            return false
+        }
+        var curBlock: BlockStmt? = block
+        var afterIdx = popIdx + 1
+        while (curBlock != null) {
+            for (i in afterIdx until curBlock.statements.size) {
+                if (hasNonItemGraphicsUse(curBlock.statements[i])) return false
+            }
+            val parent = curBlock.parentNode.orElse(null) ?: return false
+            if (parent is MethodDeclaration || parent is LambdaExpr) {
+                notes += ReportNote("GUI pose", "`$file:${line(operation)}` `$operation`: isolated item-only positive-z lift; " +
+                    "26.1.2 submits items in order with native model depth and no subsequent flat GUI draw follows in this method")
+                return true
+            }
+            var enclosingStmt: Node? = parent
+            while (enclosingStmt != null && enclosingStmt !is BlockStmt && enclosingStmt.parentNode.orElse(null) !is BlockStmt) {
+                if ((enclosingStmt is com.github.javaparser.ast.stmt.ForStmt ||
+                        enclosingStmt is com.github.javaparser.ast.stmt.ForEachStmt ||
+                        enclosingStmt is com.github.javaparser.ast.stmt.WhileStmt ||
+                        enclosingStmt is com.github.javaparser.ast.stmt.DoStmt) &&
+                    hasNonItemGraphicsUse(enclosingStmt as Statement)) return false
+                enclosingStmt = enclosingStmt.parentNode.orElse(null)
+            }
+            if ((enclosingStmt is com.github.javaparser.ast.stmt.ForStmt ||
+                    enclosingStmt is com.github.javaparser.ast.stmt.ForEachStmt ||
+                    enclosingStmt is com.github.javaparser.ast.stmt.WhileStmt ||
+                    enclosingStmt is com.github.javaparser.ast.stmt.DoStmt) &&
+                hasNonItemGraphicsUse(enclosingStmt as Statement)) return false
+            val outerBlock = enclosingStmt?.parentNode?.orElse(null) as? BlockStmt ?: return false
+            val outerIdx = outerBlock.statements.indexOfFirst { it === enclosingStmt }
+            if (outerIdx < 0) return false
+            curBlock = outerBlock
+            afterIdx = outerIdx + 1
         }
         return false
     }
@@ -1482,6 +2015,9 @@ internal class Neo2612GuiPose(
             if (graphicsName != null && tryPlanInlineTexQuad(matDecl, matStmt, matBlock, matUses, lastCall, graphicsName, handledLastCalls, own, unit)) {
                 continue
             }
+            if (graphicsExpr != null && effectFree(graphicsExpr) && tryPlanDirectGuiMesh(lastCall, graphicsExpr, handledLastCalls, own, unit)) {
+                continue
+            }
         }
 
         val orderedItemPair = catnipItemPair(declarator, block, file, own)
@@ -1664,6 +2200,284 @@ internal class Neo2612GuiPose(
                 block.addStatement(insertAt++, k)
             }
             block.addStatement(insertAt, drawStmt)
+            unit?.let(::cleanUnusedImports)
+        }
+        return true
+    }
+
+    /**
+     * Migrates a direct 2D GUI mesh draw where a local `Matrix4f` initialized from `<graphics>.pose().last().pose()`
+     * feeds only `z == 0` `addVertex(matrix, x, y, 0)` calls (directly or via a private helper in the same class) on
+     * local `Tesselator.getInstance().begin(QUADS, POSITION_TEX[_COLOR])` builders drawn with
+     * `BufferUploader.drawWithShader(bb.buildOrThrow())` after `RenderSystem.setShaderTexture(0, tex)`.
+     * Embeds the 26.1.2 `Matrix3x2fStack` via `LegacyGuiQuads.pose4f(graphics.pose())` and submits each built mesh as
+     * a native 26.1.2 `GuiElementRenderState` via `LegacyGuiQuads.submitGuiMesh(...)` (zero reflection).
+     */
+    private fun tryPlanDirectGuiMesh(
+        lastCall: MethodCallExpr,
+        graphicsExpr: Expression,
+        handledLastCalls: MutableSet<MethodCallExpr>,
+        actions: MutableList<() -> Unit>,
+        unit: CompilationUnit?
+    ): Boolean {
+        val poseCall = (lastCall.parentNode.orElse(null) as? MethodCallExpr)
+            ?.takeIf { it.nameAsString == "pose" && it.arguments.isEmpty() && it.scope.orElse(null) === lastCall }
+            ?: return false
+        val matDecl = (poseCall.parentNode.orElse(null) as? VariableDeclarator)
+            ?.takeIf { it.initializer.orElse(null) === poseCall }
+            ?: return false
+        val matVarExpr = matDecl.parentNode.orElse(null) as? VariableDeclarationExpr ?: return false
+        val matStmt = matVarExpr.parentNode.orElse(null) as? ExpressionStmt ?: return false
+        val matBlock = matStmt.parentNode.orElse(null) as? BlockStmt ?: return false
+        val enclosingMethod = matBlock.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+        val ownerClass = enclosingMethod.parentNode.orElse(null) as? ClassOrInterfaceDeclaration
+        val matName = matDecl.nameAsString
+
+        // Ensure matrix variable is never reassigned or shadowed or captured across lambdas.
+        if (matBlock.findAll(AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == matName }) return false
+        val matUses = matBlock.findAll(NameExpr::class.java).filter { it.nameAsString == matName && !matDecl.isAncestorOf(it) }
+        if (matUses.isEmpty()) return false
+        if (matUses.any { deferred(it, matBlock) }) return false
+
+        fun findEnclosingBufferBuilder(bbName: String, fromNode: Node): VariableDeclarator? {
+            var cur: Node? = fromNode
+            while (cur != null && cur !== enclosingMethod) {
+                if (cur is BlockStmt) {
+                    val found = cur.statements.asSequence()
+                        .mapNotNull { (it as? ExpressionStmt)?.expression as? VariableDeclarationExpr }
+                        .flatMap { it.variables.asSequence() }
+                        .firstOrNull { it.nameAsString == bbName }
+                    if (found != null) return found
+                }
+                cur = cur.parentNode.orElse(null)
+            }
+            return null
+        }
+
+        fun isSupportedGuiQuadBuilder(bbDecl: VariableDeclarator): Boolean {
+            val init = bbDecl.initializer.orElse(null) as? MethodCallExpr ?: return false
+            if (init.nameAsString != "begin" || init.arguments.size != 2) return false
+            val mode = init.getArgument(0).toString()
+            val fmt = init.getArgument(1).toString()
+            return mode.endsWith("QUADS") && (fmt.endsWith("POSITION_TEX") || fmt.endsWith("POSITION_TEX_COLOR"))
+        }
+
+        fun isPrivateQuadVertexHelper(call: MethodCallExpr, matArgIdx: Int): Int? {
+            val cls = ownerClass ?: return null
+            if (call.scope.isPresent) return null
+            val helper = cls.methods.singleOrNull {
+                it.isPrivate && it.nameAsString == call.nameAsString && it.parameters.size == call.arguments.size
+            } ?: return null
+            val helperBody = helper.body.orElse(null) ?: return null
+            val helperMatParam = helper.getParameter(matArgIdx).nameAsString
+            if (helperBody.findAll(AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == helperMatParam }) return null
+            val helperUses = helperBody.findAll(NameExpr::class.java).filter { it.nameAsString == helperMatParam }
+            if (helperUses.isEmpty()) return null
+            var bbParamIdx: Int? = null
+            for (u in helperUses) {
+                val addV = u.parentNode.orElse(null) as? MethodCallExpr ?: return null
+                if (addV.nameAsString != "addVertex" || addV.arguments.size != 4 || addV.getArgument(0) !== u) return null
+                if (!isZeroConst(addV.getArgument(3))) return null
+                val bbScope = (addV.scope.orElse(null) as? NameExpr)?.nameAsString ?: return null
+                val idx = helper.parameters.indexOfFirst { it.nameAsString == bbScope }
+                if (idx < 0) return null
+                if (bbParamIdx == null) bbParamIdx = idx else if (bbParamIdx != idx) return null
+            }
+            return bbParamIdx
+        }
+
+        val bbDecls = linkedSetOf<VariableDeclarator>()
+        val allowedHelperCalls = java.util.Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
+        val uniformPlanarZ = IdentityHashMap<VariableDeclarator, String>()
+        val numericParams = enclosingMethod.parameters.filter { p ->
+            p.type.asString() in setOf("int", "float", "double") &&
+                matBlock.findAll(AssignExpr::class.java).none { (it.target as? NameExpr)?.nameAsString == p.nameAsString }
+        }.map { it.nameAsString }.toSet()
+        fun isPlanarZ(expr: Expression, bbDecl: VariableDeclarator): Boolean {
+            if (isZeroConst(expr)) return true
+            val inner = if (expr is CastExpr) expr.expression else expr
+            if (inner is NameExpr && inner.nameAsString in numericParams) {
+                val key = expr.toString()
+                val prev = uniformPlanarZ.putIfAbsent(bbDecl, key)
+                return prev == null || prev == key
+            }
+            return false
+        }
+        for (use in matUses) {
+            val parent = use.parentNode.orElse(null) as? MethodCallExpr ?: return false
+            if (parent.nameAsString == "addVertex" && parent.arguments.size == 4 && parent.getArgument(0) === use) {
+                val bbName = (parent.scope.orElse(null) as? NameExpr)?.nameAsString ?: return false
+                val bbDecl = findEnclosingBufferBuilder(bbName, parent) ?: return false
+                if (!isSupportedGuiQuadBuilder(bbDecl)) return false
+                if (!isPlanarZ(parent.getArgument(3), bbDecl)) return false
+                bbDecls += bbDecl
+                continue
+            }
+            val argIdx = parent.arguments.indexOfFirst { it === use }
+            if (argIdx >= 0) {
+                val bbArgIdx = isPrivateQuadVertexHelper(parent, argIdx) ?: return false
+                val bbName = (parent.getArgument(bbArgIdx) as? NameExpr)?.nameAsString ?: return false
+                val bbDecl = findEnclosingBufferBuilder(bbName, parent) ?: return false
+                if (!isSupportedGuiQuadBuilder(bbDecl)) return false
+                bbDecls += bbDecl
+                allowedHelperCalls += parent
+                continue
+            }
+            return false
+        }
+        if (bbDecls.isEmpty()) return false
+
+        data class DrawBinding(
+            val drawCall: MethodCallExpr,
+            val meshArg: Expression,
+            val texStmt: ExpressionStmt,
+            val texExpr: Expression,
+            val repeat: Boolean
+        )
+
+        fun findTextureAndRepeat(drawCall: MethodCallExpr, bbBlock: BlockStmt): Triple<ExpressionStmt, Expression, Boolean>? {
+            var repeat = false
+            var curStmt: Node? = drawCall
+            while (curStmt != null && curStmt.parentNode.orElse(null) !is BlockStmt) {
+                curStmt = curStmt.parentNode.orElse(null)
+            }
+            var curBlock = curStmt?.parentNode?.orElse(null) as? BlockStmt ?: bbBlock
+            var pivotStmt = curStmt as? Statement
+            while (true) {
+                val stmts = curBlock.statements
+                val idx = if (pivotStmt != null) stmts.indexOfFirst { it === pivotStmt } else stmts.size
+                if (idx > 0) {
+                    for (i in idx - 1 downTo 0) {
+                        val s = stmts[i]
+                        if (s.findAll(MethodCallExpr::class.java).any {
+                                it.nameAsString == "glTexParameteri" && it.arguments.size == 3 &&
+                                    it.getArgument(2).toString().endsWith("GL_REPEAT")
+                            }
+                        ) {
+                            repeat = true
+                        }
+                        val exprStmt = s as? ExpressionStmt ?: continue
+                        val mc = exprStmt.expression as? MethodCallExpr ?: continue
+                        if (mc.nameAsString == "setShaderTexture" && mc.arguments.size == 2 &&
+                            (mc.scope.orElse(null) as? NameExpr)?.nameAsString == "RenderSystem" &&
+                            isZeroConst(mc.getArgument(0))
+                        ) {
+                            val rawTex = mc.getArgument(1)
+                            val texExpr = if (rawTex is MethodCallExpr && rawTex.nameAsString == "getId" &&
+                                rawTex.arguments.isEmpty() && rawTex.scope.isPresent
+                            ) {
+                                val scope = rawTex.scope.get()
+                                val scopeType = runCatching { Neo2612Resolution.type(scope, types).describe() }.getOrNull() ?: ""
+                                if (scopeType.endsWith("DynamicTexture") || scopeType.endsWith("AbstractTexture")) scope else rawTex
+                            } else rawTex
+                            // Also check preceding statements in this block (before any earlier draw/clamp) for GL_REPEAT.
+                            for (j in i - 1 downTo 0) {
+                                val prev = stmts[j]
+                                if (prev.findAll(MethodCallExpr::class.java).any {
+                                        it.nameAsString == "drawWithShader" ||
+                                            (it.nameAsString == "glTexParameteri" && it.arguments.size == 3 &&
+                                                it.getArgument(2).toString().endsWith("GL_CLAMP_TO_EDGE"))
+                                    }
+                                ) break
+                                if (prev.findAll(MethodCallExpr::class.java).any {
+                                        it.nameAsString == "glTexParameteri" && it.arguments.size == 3 &&
+                                            it.getArgument(2).toString().endsWith("GL_REPEAT")
+                                    }
+                                ) {
+                                    repeat = true
+                                    break
+                                }
+                            }
+                            return Triple(exprStmt, texExpr, repeat)
+                        }
+                    }
+                }
+                if (curBlock === enclosingMethod.body.orElse(null)) break
+                var parentNode: Node? = curBlock.parentNode.orElse(null)
+                while (parentNode != null && parentNode !is Statement) {
+                    parentNode = parentNode.parentNode.orElse(null)
+                }
+                val outerStmt = parentNode as? Statement ?: break
+                val outerBlock = outerStmt.parentNode.orElse(null) as? BlockStmt ?: break
+                curBlock = outerBlock
+                pivotStmt = outerStmt
+            }
+            return null
+        }
+
+        val bindings = mutableListOf<DrawBinding>()
+        for (bbDecl in bbDecls) {
+            val bbStmt = bbDecl.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt ?: return false
+            val bbBlock = bbStmt.parentNode.orElse(null) as? BlockStmt ?: return false
+            val bbName = bbDecl.nameAsString
+            if (bbBlock.findAll(AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == bbName }) return false
+            val bbUses = bbBlock.findAll(NameExpr::class.java).filter { it.nameAsString == bbName && !bbDecl.isAncestorOf(it) }
+            if (bbUses.isEmpty()) return false
+            var drawCount = 0
+            for (u in bbUses) {
+                val p = u.parentNode.orElse(null) as? MethodCallExpr ?: return false
+                if (p in allowedHelperCalls) continue
+                if (p.scope.orElse(null) === u && p.nameAsString == "addVertex" && p.arguments.size == 4) continue
+                if (p.scope.orElse(null) === u && p.nameAsString == "buildOrThrow" && p.arguments.isEmpty()) {
+                    val draw = p.parentNode.orElse(null) as? MethodCallExpr ?: return false
+                    val drawScope = draw.scope.orElse(null)?.toString()?.substringAfterLast('.')
+                    if (draw.nameAsString != "drawWithShader" || draw.arguments.size != 1 || draw.getArgument(0) !== p ||
+                        drawScope != "BufferUploader"
+                    ) return false
+                    val (texStmt, texExpr, repeat) = findTextureAndRepeat(draw, bbBlock) ?: return false
+                    bindings += DrawBinding(draw, p, texStmt, texExpr, repeat)
+                    drawCount++
+                    continue
+                }
+                return false
+            }
+            if (drawCount == 0) return false
+        }
+
+        handledLastCalls.add(lastCall)
+        quadsUsed = true
+        val helper = quadHelper
+        val gfxClone = graphicsExpr.clone()
+        val texStmtCounts = bindings.groupingBy { it.texStmt }.eachCount()
+        val movedTexStmts = java.util.Collections.newSetFromMap(IdentityHashMap<ExpressionStmt, Boolean>())
+        val redundantRenderSystemStmts = enclosingMethod.body.orElse(null)?.findAll(ExpressionStmt::class.java).orEmpty().filter { st ->
+            val mc = st.expression as? MethodCallExpr ?: return@filter false
+            val sc = (mc.scope.orElse(null) as? NameExpr)?.nameAsString
+            if (sc != "RenderSystem") return@filter false
+            when (mc.nameAsString) {
+                "enableBlend", "disableBlend" -> mc.arguments.isEmpty()
+                "setShader" -> mc.arguments.size == 1 && mc.getArgument(0).let { a ->
+                    a is MethodReferenceExpr && a.identifier in setOf("getPositionTexColorShader", "getPositionTexShader", "getPositionColorShader")
+                }
+                "setShaderColor" -> mc.arguments.size == 4 && mc.arguments.all { arg ->
+                    val txt = arg.toString().trim().removeSuffix("f").removeSuffix("F")
+                    txt == "1" || txt == "1.0"
+                }
+                else -> false
+            }
+        }
+        actions += {
+            val pose4fCall = MethodCallExpr(StaticJavaParser.parseExpression(helper), "pose4f")
+                .addArgument(MethodCallExpr(gfxClone.clone(), "pose"))
+            poseCall.replace(pose4fCall)
+            for (b in bindings) {
+                val singleOwner = texStmtCounts[b.texStmt] == 1
+                val texNode = if (singleOwner && movedTexStmts.add(b.texStmt)) {
+                    b.texExpr.remove()
+                    b.texExpr
+                } else {
+                    b.texExpr.clone()
+                }
+                b.meshArg.remove()
+                val submitCall = MethodCallExpr(StaticJavaParser.parseExpression(helper), "submitGuiMesh")
+                    .addArgument(gfxClone.clone())
+                    .addArgument(b.meshArg)
+                    .addArgument(texNode)
+                    .addArgument(com.github.javaparser.ast.expr.BooleanLiteralExpr(b.repeat))
+                b.drawCall.replace(submitCall)
+            }
+            bindings.map { it.texStmt }.distinct().forEach { it.remove() }
+            redundantRenderSystemStmts.forEach { if (it.parentNode.isPresent) it.remove() }
             unit?.let(::cleanUnusedImports)
         }
         return true

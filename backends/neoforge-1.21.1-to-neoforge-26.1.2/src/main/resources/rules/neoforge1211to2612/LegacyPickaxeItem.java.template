@@ -12,6 +12,11 @@ public class LegacyPickaxeItem extends LegacyDiggerItem {
         super(material, properties);
     }
 
+    /** Caller already supplied properties/attributes; apply pickaxe mining, weapon and tier components without overwriting caller attributes. */
+    public LegacyPickaxeItem(ToolMaterial material, Item.Properties properties, LegacyTieredItem.TieredProperties contract) {
+        super(material, net.minecraft.tags.BlockTags.MINEABLE_WITH_PICKAXE, properties);
+    }
+
     @Override
     public boolean canPerformAction(ItemInstance stack, ItemAbility ability) {
         return ability == ItemAbility.get("pickaxe_dig") || super.canPerformAction(stack, ability);

@@ -534,8 +534,11 @@ class Neo2612ClientFluidsTest {
         assertTrue(javax.imageio.ImageIO.write(pixels, "png", authored.toFile()))
         val customResult = run(customRoot)
         assertTrue(customResult.errors.isEmpty(), customResult.errors.joinToString())
-        assertContains(customRoot.resolve("src/main/java/example/Menu.java").readText(), "return CUSTOM;")
-        assertContentEquals(authored.readBytes(), assets.resolve("gui/sprites/item/slot.png").readBytes())
+        assertContains(customRoot.resolve("src/main/java/example/Menu.java").readText(),
+            "return net.minecraft.resources.Identifier.fromNamespaceAndPath(\"example\", \"modporter_slot_icon/item/slot\");")
+        assertContentEquals(authored.readBytes(), assets.resolve("gui/sprites/modporter_slot_icon/item/slot.png").readBytes())
+        assertFalse(assets.resolve("gui/sprites/item/slot.png").exists())
+        assertTrue(authored.exists())
 
         val root = project("slots", mapOf("Menu.java" to menu, "Thrown.java" to thrown))
         val result = run(root)

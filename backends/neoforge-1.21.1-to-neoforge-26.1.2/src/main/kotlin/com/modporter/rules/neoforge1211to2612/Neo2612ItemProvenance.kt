@@ -1845,7 +1845,12 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
         val get = compound as? MethodCallExpr ?: return null
         if (!boundMethod(get, "getCompound", 1, COMPOUND, types) ||
             (get.scope.orElse(null) as? NameExpr)?.let(::declaration) !== load.getParameter(0)) return null
-        val key = get.getArgument(0) as? MethodCallExpr ?: return null
+        val keyArg = get.getArgument(0)
+        if (keyArg is BinaryExpr && keyArg.operator == BinaryExpr.Operator.PLUS) {
+            val prefix = (keyArg.left as? StringLiteralExpr)?.asString()?.takeIf { it.isNotEmpty() }
+            if (prefix != null) return pairedPrefixItemKey(holder, holderType, prefix, types)
+        }
+        val key = keyArg as? MethodCallExpr ?: return null
         if (!key.arguments.isEmpty() || !usesThis(key.scope.orElse(null)) || key.scope.orElse(null) is SuperExpr) return null
         val method = sourceCall(key, types) ?: return null
         if (method.declaringType().qualifiedName != holderType || method.isStatic ||
@@ -1898,6 +1903,56 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
                 type.getMethodsByName("saveAdditional").any { !validWriter(it, false) }
             }) return null
         return Proof(Mode.LEGACY, "the same source key selector pairs the item read and save at ${keys.sorted().joinToString()}")
+    }
+
+    /** A literal key prefix (`"Prefix" + i`) whose only block-entity writes under that prefix are ItemStack#save compounds. */
+    private fun pairedPrefixItemKey(
+        holder: ClassOrInterfaceDeclaration,
+        holderType: String,
+        prefix: String,
+        types: TypeSolver
+    ): Proof? {
+        val descendants = classesByName.values.filter {
+            it !== holder && runCatching { isA(it.resolve(), holderType) }.getOrDefault(false)
+        }
+        if ((listOf(holder) + descendants).any { type ->
+                val (platform, _) = platformSuperclass(type)
+                val existing = VANILLA_ITEM_KEYS[platform] ?: return null
+                existing.any { it.startsWith(prefix) }
+            }) return null
+        fun matchesPrefix(expr: Expression): Boolean =
+            expr is BinaryExpr && expr.operator == BinaryExpr.Operator.PLUS &&
+                (expr.left as? StringLiteralExpr)?.asString() == prefix
+        fun validWriter(writer: MethodDeclaration, base: Boolean): Boolean {
+            if (writer.parameters.size != 2 || writer.isStatic) return false
+            if (writer.parameters.map { runCatching { it.type.resolve().describe() }.getOrNull() } != listOf(COMPOUND, PROVIDER)) return false
+            val tag = writer.getParameter(0)
+            val refs = writer.findAll(NameExpr::class.java).filter { declaration(it) === tag }
+            var delegations = 0
+            var paired = false
+            for (ref in refs) {
+                val call = ref.parentNode.orElse(null) as? MethodCallExpr ?: return false
+                if (call.scope.orElse(null) is SuperExpr && call.nameAsString == "saveAdditional" &&
+                    call.arguments.size == 2 && call.getArgument(0) === ref) {
+                    val statement = call.parentNode.orElse(null) as? ExpressionStmt ?: return false
+                    if (writer.body.orElseThrow().statements.none { it === statement }) return false
+                    delegations++
+                    continue
+                }
+                if (call.scope.orElse(null) !== ref || call.arguments.size != 2 ||
+                    !call.nameAsString.startsWith("put") || sourceCall(call, types)?.declaringType()?.qualifiedName != COMPOUND) return false
+                val selector = call.getArgument(0)
+                if (call.nameAsString == "put" && matchesPrefix(selector) && item(call.getArgument(1), types)) {
+                    paired = true
+                } else if (constant(selector)?.let { !it.startsWith(prefix) } != true) return false
+            }
+            return delegations == 1 && (!base || paired)
+        }
+        val writer = writerMethod(holder, "saveAdditional") ?: return null
+        if (!validWriter(writer, true) || descendants.any { type ->
+                type.getMethodsByName("saveAdditional").any { !validWriter(it, false) }
+            }) return null
+        return Proof(Mode.LEGACY, "the same literal key prefix \"$prefix\" pairs the item read and save")
     }
 
     private fun manuallyInvokedSaveWriter(target: ResolvedMethodDeclaration, types: TypeSolver): Boolean =
@@ -2145,15 +2200,23 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
         }
     }
 
-    /** A marked item compound: an item writer, or a local compound an item writer filled (`stack.save(registries, entry)`). */
+    /** A marked item compound: an item writer, a local directly initialized from one, or a local filled via `stack.save(registries, entry)`. */
     private fun item(value: Expression, types: TypeSolver): Boolean = when (value) {
         is EnclosedExpr -> item(value.inner, types)
         is CastExpr -> item(value.expression, types)
         is MethodCallExpr -> itemWriter(value, types)
         is NameExpr -> (declaration(value) as? VariableDeclarator)?.let { variable ->
             val body = variable.findAncestor(BlockStmt::class.java).orElse(null)
-            body != null && !reassigned(variable) && variable.initializer.map { it is ObjectCreationExpr && it.arguments.isEmpty() }.orElse(false) &&
-                body.findAll(MethodCallExpr::class.java).any { it.nameAsString == "save" && it.arguments.size == 2 && (it.getArgument(1) as? NameExpr)?.nameAsString == variable.nameAsString && itemWriter(it, types) }
+            if (body == null || reassigned(variable)) return@let false
+            val directMarked = variable.initializer.map { item(it, types) }.orElse(false) &&
+                body.findAll(NameExpr::class.java).filter { it.nameAsString == variable.nameAsString && declaration(it) === variable }.all { use ->
+                    use === value || when (val parent = use.parentNode.orElse(null)) {
+                        is MethodCallExpr -> parent.scope.orElse(null) !== use || parent.nameAsString !in setOf("remove", "clear", "merge")
+                        else -> true
+                    }
+                }
+            directMarked || (variable.initializer.map { it is ObjectCreationExpr && it.arguments.isEmpty() }.orElse(false) &&
+                body.findAll(MethodCallExpr::class.java).any { it.nameAsString == "save" && it.arguments.size == 2 && (it.getArgument(1) as? NameExpr)?.nameAsString == variable.nameAsString && itemWriter(it, types) })
         } ?: false
         else -> false
     }
@@ -2324,6 +2387,8 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
             "net.minecraft.world.entity.LivingEntity" to setOf("equipment"),
             "net.minecraft.world.entity.Mob" to setOf("equipment"),
             "net.minecraft.world.entity.PathfinderMob" to setOf("equipment"),
+            "net.minecraft.world.entity.animal.WaterAnimal" to setOf("equipment"),
+            "net.minecraft.world.entity.animal.fish.WaterAnimal" to setOf("equipment"),
             "net.minecraft.world.entity.animal.IronGolem" to setOf("equipment"),
             "net.minecraft.world.entity.monster.Monster" to setOf("equipment"),
             "net.minecraft.world.entity.AgeableMob" to setOf("equipment"),
@@ -2350,6 +2415,8 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
             "net.minecraft.world.entity.animal.IronGolem" to "LivingEntity stores equipment. AbstractGolem has no writer and " +
                 "26.1.2 animal/golem/IronGolem.java:145-149 adds creation and anger state only.",
             "net.minecraft.world.entity.PathfinderMob" to "LivingEntity.java:768-770 \"equipment\"",
+            "net.minecraft.world.entity.animal.WaterAnimal" to "LivingEntity.java:768-770 \"equipment\"; animal/fish/WaterAnimal.java declares no writer",
+            "net.minecraft.world.entity.animal.fish.WaterAnimal" to "LivingEntity.java:768-770 \"equipment\"; animal/fish/WaterAnimal.java declares no writer",
             "net.minecraft.world.entity.monster.Monster" to "LivingEntity.java:768-770 \"equipment\"",
             "net.minecraft.world.entity.AgeableMob" to "LivingEntity.java:768-770 \"equipment\"; AgeableMob.java:161-166 writes no item data",
             "net.minecraft.world.entity.animal.Animal" to "LivingEntity.java:768-770 \"equipment\"; Animal.java:97-101 writes no item data",

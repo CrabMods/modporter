@@ -120,7 +120,12 @@ class Neo2612JukeboxDatagenTest {
             }
         """,
         "net/minecraft/core/HolderLookup.java" to "package net.minecraft.core; public final class HolderLookup { public static final class Provider {} }",
-        "net/minecraft/core/RegistrySetBuilder.java" to "package net.minecraft.core; public final class RegistrySetBuilder {}",
+        "net/minecraft/core/RegistrySetBuilder.java" to """
+            package net.minecraft.core;
+            public final class RegistrySetBuilder {
+                public <T> RegistrySetBuilder add(net.minecraft.resources.ResourceKey<? extends Registry<T>> key, Object bootstrap) { return this; }
+            }
+        """,
         "net/neoforged/neoforge/data/event/GatherDataEvent.java" to """
             package net.neoforged.neoforge.data.event;
             public class GatherDataEvent {
@@ -444,6 +449,44 @@ class Neo2612JukeboxDatagenTest {
         assertRefuses(fixture("split", songs = splitSongs), "src/generated")
         assertRefuses(fixture("generated-only", songs = canonicalSongs("src/generated/resources")), "src/generated")
 
+        // A project whose own RegistrySetBuilder registers Registries.JUKEBOX_SONG into src/generated/resources owns that bootstrap natively.
+        val nativeProviderSources = linkedMapOf(
+            "example/DynamicDisc.java" to """
+                package example;
+                import net.minecraft.resources.ResourceKey;
+                import net.minecraft.world.item.Item;
+                import net.minecraft.world.item.JukeboxSong;
+                public class DynamicDisc {
+                    public static Item.Properties apply(Item.Properties properties, ResourceKey<JukeboxSong> song) {
+                        return properties.jukeboxPlayable(song);
+                    }
+                }
+            """,
+            "example/OwnDatapack.java" to """
+                package example;
+                import net.minecraft.core.RegistrySetBuilder;
+                import net.minecraft.core.registries.Registries;
+                public class OwnDatapack {
+                    private static final RegistrySetBuilder BUILDER = new RegistrySetBuilder()
+                        .add(Registries.JUKEBOX_SONG, new Object());
+                }
+            """
+        )
+        val nativeOwned = fixture(
+            "native-datagen-owned",
+            sources = nativeProviderSources,
+            songs = canonicalSongs("src/generated/resources", count = 2)
+        )
+        val nativePlanner = Neo2612DatagenRegistries(nativeOwned.root, nativeOwned.units)
+        assertTrue(nativePlanner.generated().isEmpty())
+        assertTrue(nativeOwned.units.all { nativePlanner.plan(it).isEmpty() })
+
+        // Mixed main + generated songs still refuse even when a RegistrySetBuilder exists.
+        assertRefuses(
+            fixture("native-plus-main-split", sources = nativeProviderSources, songs = splitSongs),
+            "Jukebox song key"
+        )
+
         val directOnly = positiveSources().filterKeys { !it.endsWith("LegacyRecordItems.java") }
         val orphanBridge = directOnly + (
             "com/modporter/generated/example/compat/LegacyRecordItems.java" to positiveSources()
@@ -463,7 +506,34 @@ class Neo2612JukeboxDatagenTest {
             """
         ), songs = canonicalSongs(count = 1)), "no bound create call sites")
 
-        assertRefuses(fixture("no-handler", sources = positiveSources().filterKeys { !it.endsWith("Data.java") }), "no GatherData handler")
+        assertRefuses(fixture("no-handler", sources = positiveSources("""
+            package example;
+            import net.neoforged.neoforge.data.event.GatherDataEvent;
+            final class Data {
+                static void gather(GatherDataEvent event) {}
+            }
+        """)), "no GatherData handler")
+        val runtimeOnlySongs = fixture(
+            "runtime-only-jukebox-no-datagen",
+            sources = mapOf(
+                "example/Discs.java" to """
+                    package example;
+                    import net.minecraft.core.registries.Registries;
+                    import net.minecraft.resources.Identifier;
+                    import net.minecraft.resources.ResourceKey;
+                    import net.minecraft.world.item.Item;
+                    final class Discs {
+                        static final Item.Properties DISC = new Item.Properties().jukeboxPlayable(
+                            ResourceKey.create(Registries.JUKEBOX_SONG, Identifier.parse("example:genuine1")));
+                    }
+                """
+            ),
+            songs = canonicalSongs(count = 1)
+        )
+        val runtimeOnlyPlanner = Neo2612DatagenRegistries(runtimeOnlySongs.root, runtimeOnlySongs.units)
+        assertTrue(runtimeOnlySongs.units.all { runtimeOnlyPlanner.plan(it).isEmpty() })
+        assertTrue(runtimeOnlyPlanner.generated().isEmpty())
+        assertTrue(runtimeOnlyPlanner.notes().isEmpty())
         assertRefuses(fixture("native-composition", sources = positiveSources("""
             package example;
             import net.neoforged.neoforge.data.event.GatherDataEvent;

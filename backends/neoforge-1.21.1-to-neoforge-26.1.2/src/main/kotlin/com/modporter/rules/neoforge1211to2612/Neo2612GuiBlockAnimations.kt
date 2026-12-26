@@ -22,11 +22,14 @@ internal class Neo2612GuiBlockAnimations(private val project: Path, private val 
     private val legacyWindows = Neo2612LegacyGuiWindows(project) { helper }
     private val slotHighlight by lazy { "$pkg.LegacyGuiSlotHighlight" }
     private val claimedFluidBoxes = Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
+    private val claimedBufferSources = Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
     val notes = mutableListOf<ReportNote>()
     private var used = false
     private var toolboxUsed = false
 
     fun ownsFluidBox(call: MethodCallExpr): Boolean = call in claimedFluidBoxes
+
+    fun ownsBufferSource(call: MethodCallExpr): Boolean = call in claimedBufferSources || legacyWindows.ownsBufferSource(call)
 
     fun matches(unit: CompilationUnit): Boolean {
         if (legacyWindows.matches(unit)) return true
@@ -352,6 +355,7 @@ internal class Neo2612GuiBlockAnimations(private val project: Path, private val 
         require(buffer.nameAsString == "getBuffer" && buffer.arguments.single().toString() == "RenderType.cutoutMipped()" &&
             bufferSource.nameAsString == "bufferSource" && bufferSource.arguments.isEmpty() && graphicsUse.nameAsString == graphics)
         consumed += graphicsUse
+        claimedBufferSources += bufferSource
         return {
             val replacement = MethodCallExpr(NameExpr(batch), "scrollingCutout")
             (partial.arguments.toList() + shift.arguments + light.arguments).forEach { replacement.addArgument(it.clone()) }
@@ -371,6 +375,7 @@ internal class Neo2612GuiBlockAnimations(private val project: Path, private val 
         val getter = buffer.initializer.orElseThrow().asMethodCallExpr()
         require(getter.nameAsString == "bufferSource" && getter.arguments.isEmpty() && getter.scope.orElseThrow().toString() == graphics)
         consumed += getter.scope.orElseThrow().asNameExpr()
+        claimedBufferSources += getter
         val bufferName = buffer.nameAsString
         val calls = body.findAll(MethodCallExpr::class.java)
         val flush = calls.single { it.nameAsString == "endBatch" && it.scope.orElse(null).toString() == bufferName }
@@ -391,6 +396,7 @@ internal class Neo2612GuiBlockAnimations(private val project: Path, private val 
                 is MethodCallExpr -> {
                     require(capture.nameAsString == "bufferSource" && capture.arguments.isEmpty() && capture.scope.orElseThrow().toString() == graphics)
                     consumed += capture.scope.orElseThrow().asNameExpr()
+                    claimedBufferSources += capture
                 }
                 else -> error("Unexpected legacy fluid buffer in ${fileOf(unit)}: $capture")
             }

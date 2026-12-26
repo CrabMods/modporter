@@ -175,18 +175,25 @@ class Neo2612SpecialRecipeContracts(private val project: Path, private val units
             return returned?.isBooleanLiteralExpr == true && returned.asBooleanLiteralExpr().value
         }
         val sourceTypes = units.flatMap { unit -> unit.findAll(ClassOrInterfaceDeclaration::class.java).map { unit to it } }
-        val roots = sourceTypes.filter { (_, type) -> explicitSpecial(type) && type.implementedTypes.any {
-            it.nameAsString == "Recipe" && it.resolve().asReferenceType().qualifiedName == sdk
-        } }
+        val roots = sourceTypes.filter { (_, type) ->
+            val parents = if (type.isInterface) type.extendedTypes else type.implementedTypes
+            explicitSpecial(type) && parents.any {
+                it.nameAsString == "Recipe" && runCatching { it.resolve().asReferenceType().qualifiedName }.getOrNull() == sdk
+            }
+        }
         val owned = roots.associate { (_, type) -> type.resolve().qualifiedName to type }.toMutableMap()
         var changed = true
         while (changed) {
             changed = false
             for ((_, type) in sourceTypes) {
-                if (type.nameAsString in owned.values.map { it.nameAsString } && type.resolve().qualifiedName in owned) continue
-                if (type.extendedTypes.none { reference -> reference.nameAsString in owned.values.map { it.nameAsString } &&
-                        reference.resolve().asReferenceType().qualifiedName in owned }) continue
-                owned[type.resolve().qualifiedName] = type
+                val qn = runCatching { type.resolve().qualifiedName }.getOrNull() ?: continue
+                if (qn in owned) continue
+                val parents = type.extendedTypes + type.implementedTypes
+                if (parents.none { reference ->
+                        reference.nameAsString in owned.values.map { it.nameAsString } &&
+                            runCatching { reference.resolve().asReferenceType().qualifiedName }.getOrNull() in owned
+                    }) continue
+                owned[qn] = type
                 changed = true
             }
         }
@@ -213,6 +220,7 @@ class Neo2612SpecialRecipeContracts(private val project: Path, private val units
                         "Special recipe target assembly collides with a source overload: ${type.nameAsString}"
                     }
                     plan += {
+                        method.annotations.removeIf { it.nameAsString in setOf("Override", "java.lang.Override") }
                         val target = Neo2612PrintedSource.reparseMethod(method)
                         target.parameters.removeAt(1)
                         // Each use only passes the context to a parameter no project body reads ([ignored]): any value answers alike.
@@ -224,38 +232,51 @@ class Neo2612SpecialRecipeContracts(private val project: Path, private val units
                         type.addMember(target)
                     }
                 }
+                if ((method.nameAsString == "canCraftInDimensions" && method.parameters.size == 2) ||
+                    (method.nameAsString == "getResultItem" && method.parameters.size == 1) ||
+                    (method.nameAsString == "getToastSymbol" && method.parameters.isEmpty()) ||
+                    (method.nameAsString == "getIngredients" && method.parameters.isEmpty()) ||
+                    (method.nameAsString == "isIncomplete" && method.parameters.isEmpty()) ||
+                    (method.nameAsString == "getGroup" && method.parameters.isEmpty())
+                ) {
+                    plan += { method.annotations.removeIf { it.nameAsString in setOf("Override", "java.lang.Override") } }
+                }
                 if (method.parameters.isEmpty() && method.nameAsString in setOf("getSerializer", "getType")) {
                     val owner = if (method.nameAsString == "getSerializer") "net.minecraft.world.item.crafting.RecipeSerializer" else "net.minecraft.world.item.crafting.RecipeType"
                     require(method.type.resolve().asReferenceType().qualifiedName == owner) { "Special recipe registry return has an unknown source type: $method" }
-                    plan += { method.setType("$owner<? extends $sdk<$input>>") }
+                    planRegistryGetterRewrite(method, "$owner<? extends $sdk<$input>>", plan)
                 }
             }
         }
         for ((unit, type) in roots) {
-            val source = type.implementedTypes.single { it.nameAsString == "Recipe" && it.resolve().asReferenceType().qualifiedName == sdk }
+            val parents = if (type.isInterface) type.extendedTypes else type.implementedTypes
+            val source = parents.single { it.nameAsString == "Recipe" && it.resolve().asReferenceType().qualifiedName == sdk }
             val input = source.typeArguments.orElseThrow().single().toString()
-            actions.getOrPut(unit) { mutableListOf() } += { type.addImplementedType("$bridge<$input>") }
+            actions.getOrPut(unit) { mutableListOf() } += {
+                if (type.isInterface) type.addExtendedType("$bridge<$input>")
+                else type.addImplementedType("$bridge<$input>")
+            }
             used = true
         }
 
-        // Plain concrete/abstract classes and records directly implementing Recipe<I> (and their subclasses) without explicit isSpecial()
+        // Plain concrete/abstract classes, interfaces, and records directly implementing/extending Recipe<I> (and their subtypes) without explicit isSpecial()
         val handledDecls = java.util.Collections.newSetFromMap(IdentityHashMap<com.github.javaparser.ast.body.TypeDeclaration<*>, Boolean>())
         owned.values.forEach { handledDecls.add(it) }
         val plainRoots = mutableMapOf<String, Pair<CompilationUnit, com.github.javaparser.ast.body.TypeDeclaration<*>>>()
         val allTypes: List<Pair<CompilationUnit, com.github.javaparser.ast.body.TypeDeclaration<*>>> =
             units.flatMap { unit ->
-                unit.findAll(ClassOrInterfaceDeclaration::class.java).filter { !it.isInterface && it !in handledDecls }
+                unit.findAll(ClassOrInterfaceDeclaration::class.java).filter { it !in handledDecls }
                     .map { unit to it as com.github.javaparser.ast.body.TypeDeclaration<*> } +
                     unit.findAll(com.github.javaparser.ast.body.RecordDeclaration::class.java)
                         .map { unit to it as com.github.javaparser.ast.body.TypeDeclaration<*> }
             }
         for ((unit, type) in allTypes) {
-            val implemented = when (type) {
-                is ClassOrInterfaceDeclaration -> type.implementedTypes
+            val parents = when (type) {
+                is ClassOrInterfaceDeclaration -> if (type.isInterface) type.extendedTypes else type.implementedTypes
                 is com.github.javaparser.ast.body.RecordDeclaration -> type.implementedTypes
                 else -> continue
             }
-            val directRecipe = implemented.firstOrNull { cit ->
+            val directRecipe = parents.firstOrNull { cit ->
                 cit.nameAsString == "Recipe" && runCatching { cit.resolve().asReferenceType().qualifiedName }.getOrNull() == sdk
             } ?: continue
             if (type is ClassOrInterfaceDeclaration && explicitSpecial(type)) continue
@@ -271,7 +292,8 @@ class Neo2612SpecialRecipeContracts(private val project: Path, private val units
                 if (type !is ClassOrInterfaceDeclaration) continue
                 val qn = runCatching { type.resolve().qualifiedName }.getOrNull() ?: continue
                 if (qn in plainOwned) continue
-                if (type.extendedTypes.none { ref ->
+                val parents = type.extendedTypes + type.implementedTypes
+                if (parents.none { ref ->
                         val rqn = runCatching { ref.resolve().asReferenceType().qualifiedName }.getOrNull()
                         rqn in plainOwned
                     }) continue
@@ -282,8 +304,8 @@ class Neo2612SpecialRecipeContracts(private val project: Path, private val units
         for ((qn, pair) in plainOwned) {
             val (unit, type) = pair
             val isRoot = qn in plainRoots
-            val implemented = when (type) {
-                is ClassOrInterfaceDeclaration -> type.implementedTypes
+            val parents = when (type) {
+                is ClassOrInterfaceDeclaration -> if (type.isInterface) type.extendedTypes else type.implementedTypes
                 is com.github.javaparser.ast.body.RecordDeclaration -> type.implementedTypes
                 else -> continue
             }
@@ -291,7 +313,7 @@ class Neo2612SpecialRecipeContracts(private val project: Path, private val units
             val sdkAncestor = runCatching { resolvedType.allAncestors.first { it.qualifiedName == sdk } }.getOrNull() ?: continue
             val sdkDecl = sdkAncestor.typeDeclaration.orElse(null) ?: continue
             if (sdkDecl.declaredMethods.none { it.name == "getResultItem" && it.numberOfParams == 1 }) continue
-            val directRecipe = implemented.firstOrNull { cit ->
+            val directRecipe = parents.firstOrNull { cit ->
                 cit.nameAsString == "Recipe" && runCatching { cit.resolve().asReferenceType().qualifiedName }.getOrNull() == sdk
             }
             val input = directRecipe?.typeArguments?.orElse(null)?.singleOrNull()?.toString()
@@ -326,6 +348,7 @@ class Neo2612SpecialRecipeContracts(private val project: Path, private val units
                 }
                 if ((method.nameAsString == "canCraftInDimensions" && method.parameters.size == 2) ||
                     (method.nameAsString == "getResultItem" && method.parameters.size == 1) ||
+                    (method.nameAsString == "getToastSymbol" && method.parameters.isEmpty()) ||
                     (method.nameAsString == "getIngredients" && method.parameters.isEmpty()) ||
                     (method.nameAsString == "isIncomplete" && method.parameters.isEmpty()) ||
                     (method.nameAsString == "getGroup" && method.parameters.isEmpty())
@@ -336,29 +359,7 @@ class Neo2612SpecialRecipeContracts(private val project: Path, private val units
                     val owner = if (method.nameAsString == "getSerializer") "net.minecraft.world.item.crafting.RecipeSerializer" else "net.minecraft.world.item.crafting.RecipeType"
                     val retFqn = runCatching { method.type.resolve().asReferenceType().qualifiedName }.getOrNull()
                     if (retFqn == owner) {
-                        val targetRet = "$owner<? extends $sdk<$input>>"
-                        plan += {
-                            method.setType(targetRet)
-                            if (method.annotations.none { it.nameAsString == "SuppressWarnings" }) {
-                                method.addAnnotation(
-                                    com.github.javaparser.ast.expr.SingleMemberAnnotationExpr(
-                                        com.github.javaparser.ast.expr.Name("SuppressWarnings"),
-                                        com.github.javaparser.ast.expr.StringLiteralExpr("unchecked")
-                                    )
-                                )
-                            }
-                            for (ret in method.findAll(ReturnStmt::class.java)) {
-                                if (ret.findAncestor(com.github.javaparser.ast.body.CallableDeclaration::class.java).orElse(null) !== method) continue
-                                val expr = ret.expression.orElse(null) ?: continue
-                                if (expr is com.github.javaparser.ast.expr.NullLiteralExpr) continue
-                                ret.setExpression(
-                                    com.github.javaparser.ast.expr.CastExpr(
-                                        StaticJavaParser.parseType(targetRet),
-                                        com.github.javaparser.ast.expr.EnclosedExpr(expr.clone())
-                                    )
-                                )
-                            }
-                        }
+                        planRegistryGetterRewrite(method, "$owner<? extends $sdk<$input>>", plan)
                     }
                 }
             }
@@ -387,7 +388,10 @@ class Neo2612SpecialRecipeContracts(private val project: Path, private val units
                         type.addMember(placement)
                     }
                     when (type) {
-                        is ClassOrInterfaceDeclaration -> type.addImplementedType("$bridge<$input>")
+                        is ClassOrInterfaceDeclaration -> {
+                            if (type.isInterface) type.addExtendedType("$bridge<$input>")
+                            else type.addImplementedType("$bridge<$input>")
+                        }
                         is com.github.javaparser.ast.body.RecordDeclaration -> type.addImplementedType("$bridge<$input>")
                     }
                 }
@@ -441,6 +445,43 @@ class Neo2612SpecialRecipeContracts(private val project: Path, private val units
         } ?: return null
         if (elements.values.size != size || elements.values.any { it.isNullLiteralExpr }) return null
         return "java.util.Arrays.stream($owner.${field.name})"
+    }
+
+    private fun planRegistryGetterRewrite(
+        method: MethodDeclaration,
+        targetRet: String,
+        plan: MutableList<() -> Unit>
+    ) {
+        plan += {
+            method.setType(targetRet)
+            val returns = method.findAll(ReturnStmt::class.java).filter { ret ->
+                ret.findAncestor(com.github.javaparser.ast.body.CallableDeclaration::class.java).orElse(null) === method &&
+                    ret.findAncestor(com.github.javaparser.ast.expr.LambdaExpr::class.java).isEmpty &&
+                    ret.expression.map { it !is com.github.javaparser.ast.expr.NullLiteralExpr }.orElse(false)
+            }
+            if (returns.isNotEmpty() && method.annotations.none { it.nameAsString == "SuppressWarnings" }) {
+                method.addAnnotation(
+                    com.github.javaparser.ast.expr.SingleMemberAnnotationExpr(
+                        com.github.javaparser.ast.expr.Name("SuppressWarnings"),
+                        com.github.javaparser.ast.expr.StringLiteralExpr("unchecked")
+                    )
+                )
+            }
+            val rawOwner = targetRet.substringBefore('<')
+            for (ret in returns) {
+                val expr = ret.expression.orElseThrow()
+                val widened = com.github.javaparser.ast.expr.CastExpr(
+                    StaticJavaParser.parseType("$rawOwner<?>"),
+                    com.github.javaparser.ast.expr.EnclosedExpr(expr.clone())
+                )
+                ret.setExpression(
+                    com.github.javaparser.ast.expr.CastExpr(
+                        StaticJavaParser.parseType(targetRet),
+                        widened
+                    )
+                )
+            }
+        }
     }
 
     fun plan(unit: CompilationUnit): List<() -> Unit> = actions[unit].orEmpty()

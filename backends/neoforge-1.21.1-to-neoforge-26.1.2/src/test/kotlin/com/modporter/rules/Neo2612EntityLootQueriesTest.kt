@@ -274,6 +274,28 @@ class Neo2612EntityLootQueriesTest {
         assertTrue(mixins.registered(f.root).any { it.name == "LegacyEntityLootDefaultMobMixin" })
     }
 
+    @Test fun `direct return of LivingEntity getLootTable location unwraps Optional with BuiltInLootTables EMPTY`() {
+        val wrapper = """
+            package probe;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.world.entity.LivingEntity;
+            public class ExpandLivingEntity {
+                public static ResourceLocation getLootTable(LivingEntity internal) {
+                    return internal.getLootTable().location();
+                }
+            }
+        """
+        val mixins = Neo2612GeneratedMixins()
+        val f = fixture("direct-return-loot-id", source = wrapper)
+        val rule = Neo2612EntityLootQueries(f.root, f.units, f.solver, mixins)
+        val unit = f.units.single()
+        rule.plan(unit).forEach { it() }
+        val printed = LexicalPreservingPrinter.print(unit)
+        assertContains(printed, "return internal.getLootTable().map(net.minecraft.resources.ResourceKey::identifier).orElse(net.minecraft.resources.Identifier.withDefaultNamespace(\"empty\"));")
+        assertTrue(rule.generated().isEmpty())
+        assertTrue(mixins.registered(f.root).isEmpty())
+    }
+
     companion object {
         private val QUERIES = """
             package probe;

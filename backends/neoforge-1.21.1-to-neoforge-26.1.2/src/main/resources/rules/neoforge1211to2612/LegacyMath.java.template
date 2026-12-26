@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.util.Mth;
+
+/**
+ * Preserves Minecraft 1.21.1 {@code Mth.clampedLerp(start, end, delta)} argument evaluation order
+ * before delegating to Minecraft 26.1.2 {@code Mth.clampedLerp(factor, min, max)}.
+ */
+public final class LegacyMath {
+    private LegacyMath() {}
+
+    public static double clampedLerp(double start, double end, double delta) {
+        return Mth.clampedLerp(delta, start, end);
+    }
+
+    public static float clampedLerp(float start, float end, float delta) {
+        return Mth.clampedLerp(delta, start, end);
+    }
+}

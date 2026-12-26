@@ -4,19 +4,24 @@ package @PACKAGE@;
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.MeshData;
+import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.Tesselator;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import java.util.Collections;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.client.Camera;
 import net.minecraft.client.CloudStatus;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.rendertype.RenderSetup;
 import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.state.level.LevelRenderState;
+import net.minecraft.client.renderer.state.level.SkyRenderState;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
@@ -25,8 +30,11 @@ import net.minecraft.world.attribute.GaussianSampler;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.client.CustomCloudsRenderer;
+import net.neoforged.neoforge.client.CustomSkyboxRenderer;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import org.joml.Matrix4f;
+import org.joml.Matrix4fc;
 import org.jspecify.annotations.Nullable;
 
 /** 1.21.1 sky/cloud {@code LevelRenderer} state, {@code CubicSampler}, and {@code RenderLevelStageEvent.Stage} compat. */
@@ -48,6 +56,47 @@ public final class LegacySkyCloudsCompat {
     @FunctionalInterface
     public interface CubicVec3Fetcher {
         Vec3 fetch(int x, int y, int z);
+    }
+
+    @FunctionalInterface
+    public interface LegacySkyCallback {
+        boolean renderSky(Matrix4f frustumMatrix, Matrix4f projectionMatrix, float partialTick, Camera camera, boolean isFoggy, Runnable setupFog);
+    }
+
+    @FunctionalInterface
+    public interface LegacyCloudsCallback {
+        boolean renderClouds(PoseStack poseStack, Matrix4f frustumMatrix, Matrix4f projectionMatrix, float partialTick, double camX, double camY, double camZ);
+    }
+
+    /** Wraps a cancellable legacy sky head callback into a 26.1.2 CustomSkyboxRenderer chain. */
+    public static CustomSkyboxRenderer wrapSkybox(@Nullable CustomSkyboxRenderer previous, LegacySkyCallback callback) {
+        return new CustomSkyboxRenderer() {
+            @Override
+            public boolean renderSky(LevelRenderState lrs, SkyRenderState srs, Matrix4fc mv, Runnable setupFog) {
+                Minecraft mc = Minecraft.getInstance();
+                float pt = mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
+                if (callback.renderSky(new Matrix4f(mv), new Matrix4f(), pt, mc.gameRenderer.getMainCamera(), false, setupFog)) {
+                    return true;
+                }
+                return previous != null && previous.renderSky(lrs, srs, mv, setupFog);
+            }
+        };
+    }
+
+    /** Wraps a cancellable legacy clouds head callback into a 26.1.2 CustomCloudsRenderer chain. */
+    public static CustomCloudsRenderer wrapClouds(@Nullable CustomCloudsRenderer previous, LegacyCloudsCallback callback) {
+        return new CustomCloudsRenderer() {
+            @Override
+            public boolean renderClouds(LevelRenderState lrs, Vec3 camPos, CloudStatus status, int cloudColor, float cloudHeight, int cloudRange, Matrix4fc mv) {
+                float pt = Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false);
+                PoseStack ps = new PoseStack();
+                ps.mulPose(mv);
+                if (callback.renderClouds(ps, new Matrix4f(mv), new Matrix4f(), pt, camPos.x(), camPos.y(), camPos.z())) {
+                    return true;
+                }
+                return previous != null && previous.renderClouds(lrs, camPos, status, cloudColor, cloudHeight, cloudRange, mv);
+            }
+        };
     }
 
     private static final class LevelRendererState {
@@ -208,6 +257,39 @@ public final class LegacySkyCloudsCompat {
     public static float getStarBrightness(ClientLevel level, float partialTick) {
         Float value = level.environmentAttributes().getValue(EnvironmentAttributes.STAR_BRIGHTNESS, BlockPos.ZERO);
         return value == null ? 0.0F : value;
+    }
+
+    /** 1.21.1 ClientLevel#getCloudColor(float) backed by 26.1.2 CLOUD_COLOR attribute with legacy daylight fallback. */
+    public static Vec3 getCloudColor(ClientLevel level, float partialTick) {
+        Integer argb = level.environmentAttributes().getValue(EnvironmentAttributes.CLOUD_COLOR, BlockPos.ZERO);
+        if (argb != null && ((argb >>> 24) & 0xFF) > 0) {
+            return new Vec3(((argb >> 16) & 0xFF) / 255.0D, ((argb >> 8) & 0xFF) / 255.0D, (argb & 0xFF) / 255.0D);
+        }
+        float angle = getSunAngle(level, partialTick);
+        float light = Mth.clamp(Mth.cos(angle) * 2.0F + 0.5F, 0.0F, 1.0F);
+        float r = 1.0F;
+        float g = 1.0F;
+        float b = 1.0F;
+        float rain = level.getRainLevel(partialTick);
+        if (rain > 0.0F) {
+            float grey = (r * 0.3F + g * 0.59F + b * 0.11F) * 0.6F;
+            float factor = 1.0F - rain * 0.95F;
+            r = r * factor + grey * (1.0F - factor);
+            g = g * factor + grey * (1.0F - factor);
+            b = b * factor + grey * (1.0F - factor);
+        }
+        r *= light * 0.9F + 0.1F;
+        g *= light * 0.9F + 0.1F;
+        b *= light * 0.85F + 0.15F;
+        float thunder = level.getThunderLevel(partialTick);
+        if (thunder > 0.0F) {
+            float grey = (r * 0.3F + g * 0.59F + b * 0.11F) * 0.2F;
+            float factor = 1.0F - thunder * 0.95F;
+            r = r * factor + grey * (1.0F - factor);
+            g = g * factor + grey * (1.0F - factor);
+            b = b * factor + grey * (1.0F - factor);
+        }
+        return new Vec3(r, g, b);
     }
 
     public static int getSkyColor(net.minecraft.world.level.biome.Biome biome) {

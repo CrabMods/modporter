@@ -38,6 +38,7 @@ class Neo2612TagProviderContracts {
     private data class ShapedTag(val result: String, val pattern: List<String>, val symbol: String, val tag: String)
     private val sourceShapedTags = linkedSetOf<ShapedTag>()
     private val shapedTagsByProject = mutableMapOf<Path, List<ShapedTag>>()
+    private val populatedTagsByProject = mutableMapOf<Path, Set<String>>()
 
     fun reset() {
         itemTags = false
@@ -356,8 +357,12 @@ class Neo2612TagProviderContracts {
         }
         return actions
     }
+    fun populatedTags(project: Path): Set<String> = populatedTagsByProject[project.toAbsolutePath().normalize()].orEmpty()
+
     fun generated(project: Path): Map<Path, String> {
-        shapedTagsByProject[project.toAbsolutePath().normalize()] = sourceShapedTags.toList()
+        val normalized = project.toAbsolutePath().normalize()
+        shapedTagsByProject[normalized] = sourceShapedTags.toList()
+        populatedTagsByProject[normalized] = populatedItemTags.toSet()
         val files = linkedMapOf<Path, String>()
         // Expanding the native tag graphs gives the exact same membership: Forge 47.2.20 (18 and 17 items,
         // fd09878e0da99957d3e868270685524876b3c67d6cfd1bd7efca0b1883921868), NeoForge 26.1.2.126

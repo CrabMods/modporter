@@ -11,6 +11,7 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.TicketType;
 import net.minecraft.server.permissions.LevelBasedPermissionSet;
 import net.minecraft.server.permissions.PermissionLevel;
 import net.minecraft.server.permissions.Permissions;
@@ -44,6 +45,12 @@ public final class LegacyServerApis {
     private static final RandomSource RANDOM = RandomSource.createThreadSafe();
     /** The client level data class, named so that a dedicated server never loads it. */
     private static final String CLIENT_LEVEL_DATA = "net.minecraft.client.multiplayer.ClientLevel$ClientLevelData";
+    /**
+     * 1.21.1 {@code TicketType.POST_TELEPORT} (TicketType.java:18: timeout 5, keyed by entity id, only ever added):
+     * a loading + simulation region ticket that expires after 5 ticks even when unloaded.
+     */
+    public static final TicketType POST_TELEPORT_TICKET = new TicketType(5L,
+        TicketType.FLAG_LOADING | TicketType.FLAG_SIMULATION | TicketType.FLAG_CAN_EXPIRE_IF_UNLOADED);
 
     private LegacyServerApis() {
     }
@@ -69,6 +76,18 @@ public final class LegacyServerApis {
             case 4 -> player.permissions().hasPermission(Permissions.COMMANDS_OWNER);
             default -> required <= 0;
         };
+    }
+
+    /** 1.21.1 CommandSourceStack entity-to-CommandSource adapter. */
+    public static net.minecraft.commands.CommandSource commandSource(@org.jspecify.annotations.Nullable Entity entity) {
+        return entity instanceof ServerPlayer serverPlayer
+            ? serverPlayer.commandSource()
+            : net.minecraft.commands.CommandSource.NULL;
+    }
+
+    /** 1.21.1 CommandSourceStack int-to-PermissionSet adapter. */
+    public static net.minecraft.server.permissions.PermissionSet permissionSet(int level) {
+        return LevelBasedPermissionSet.forLevel(PermissionLevel.byId(level));
     }
 
     /** 1.21.1 {@code Mth#createInsecureUUID()} (Mth.java:297). */

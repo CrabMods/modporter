@@ -14,6 +14,7 @@ import net.minecraft.world.level.block.state.properties.Property;
 public record LegacyModelResourceLocation(Identifier id, String variant) {
     public static final String INVENTORY_VARIANT = "inventory";
     public static final String STANDALONE_VARIANT = "standalone";
+    public static final LegacyModelResourceLocation MISSING_MODEL_VARIANT = vanilla("builtin/missing", "missing");
 
     public static LegacyModelResourceLocation vanilla(String path, String variant) {
         return new LegacyModelResourceLocation(Identifier.withDefaultNamespace(path), variant);

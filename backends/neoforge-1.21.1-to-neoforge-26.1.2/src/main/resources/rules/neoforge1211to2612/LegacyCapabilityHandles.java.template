@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.Direction;
+import net.minecraft.resources.Identifier;
+import net.neoforged.neoforge.capabilities.BlockCapability;
+import net.neoforged.neoforge.capabilities.EntityCapability;
+import net.neoforged.neoforge.capabilities.ItemCapability;
+import net.neoforged.neoforge.energy.IEnergyStorage;
+import net.neoforged.neoforge.fluids.capability.IFluidHandler;
+import net.neoforged.neoforge.fluids.capability.IFluidHandlerItem;
+import net.neoforged.neoforge.items.IItemHandler;
+import org.jetbrains.annotations.Nullable;
+
+/**
+ * Legacy 1.21.1-typed capability handle constants for standalone Capabilities.{EnergyStorage,
+ * FluidHandler,ItemHandler} references whose built-in NeoForge namespaces moved to Transfer API.
+ * Distinct modporter identifiers avoid colliding with NeoForge's Transfer API capabilities.
+ */
+@SuppressWarnings("removal")
+public final class LegacyCapabilityHandles {
+    private LegacyCapabilityHandles() {}
+
+    private static Identifier id(String path) {
+        return Identifier.fromNamespaceAndPath("modporter", path);
+    }
+
+    public static final class EnergyStorage {
+        private EnergyStorage() {}
+
+        public static final BlockCapability<IEnergyStorage, @Nullable Direction> BLOCK =
+            BlockCapability.createSided(id("legacy_energy_handler"), IEnergyStorage.class);
+        public static final EntityCapability<IEnergyStorage, @Nullable Direction> ENTITY =
+            EntityCapability.createSided(id("legacy_energy_handler"), IEnergyStorage.class);
+        public static final ItemCapability<IEnergyStorage, Void> ITEM =
+            ItemCapability.createVoid(id("legacy_energy_handler"), IEnergyStorage.class);
+    }
+
+    public static final class FluidHandler {
+        private FluidHandler() {}
+
+        public static final BlockCapability<IFluidHandler, @Nullable Direction> BLOCK =
+            BlockCapability.createSided(id("legacy_fluid_handler"), IFluidHandler.class);
+        public static final EntityCapability<IFluidHandler, @Nullable Direction> ENTITY =
+            EntityCapability.createSided(id("legacy_fluid_handler"), IFluidHandler.class);
+        public static final ItemCapability<IFluidHandlerItem, Void> ITEM =
+            ItemCapability.createVoid(id("legacy_fluid_handler"), IFluidHandlerItem.class);
+    }
+
+    public static final class ItemHandler {
+        private ItemHandler() {}
+
+        public static final BlockCapability<IItemHandler, @Nullable Direction> BLOCK =
+            BlockCapability.createSided(id("legacy_item_handler"), IItemHandler.class);
+        public static final EntityCapability<IItemHandler, Void> ENTITY =
+            EntityCapability.createVoid(id("legacy_item_handler"), IItemHandler.class);
+        public static final EntityCapability<IItemHandler, @Nullable Direction> ENTITY_AUTOMATION =
+            EntityCapability.createSided(id("legacy_item_handler_automation"), IItemHandler.class);
+        public static final ItemCapability<IItemHandler, Void> ITEM =
+            ItemCapability.createVoid(id("legacy_item_handler"), IItemHandler.class);
+    }
+}

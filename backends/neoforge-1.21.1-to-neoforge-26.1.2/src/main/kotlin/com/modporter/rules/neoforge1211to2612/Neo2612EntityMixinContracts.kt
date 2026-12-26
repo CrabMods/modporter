@@ -40,7 +40,8 @@ internal class Neo2612EntityMixinContracts(
     private var baseTickLavaUsed = false
     private var setupAnimUsed = false
     private var playerJumpPlanned = false
-    private val jumpHelpers = linkedMapOf<Path, String>()
+    private var livingNameVisibilityPlanned = false
+    private val extractedHelpers = linkedMapOf<Path, String>()
 
     private val supportOwner by lazy { Neo2612ModMetadata.supportOwner(project) }
     private val modId by lazy { Neo2612ModMetadata.modIdOrNull(project) ?: supportOwner }
@@ -742,12 +743,32 @@ internal class Neo2612EntityMixinContracts(
         demand(bound(LIVING_ENTITY_RENDERER, LIVING_ENTITY) && bound(AVATAR_RENDERER, AVATAR),
             "exact target renderer signatures could not be verified")
         demand(mixins.retireMainRegistration(project, fqn), "the old mixin is not registered in the main project")
+        demand(supportOwner != null && modId != null, "a generated support owner is required")
+        demand(!livingNameVisibilityPlanned, "multiple LivingEntityRenderer nameplate mixins require an exact inter-handler ordering proof")
+        demand(units.none { it.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java).any { decl -> decl.nameAsString == "LegacyLivingNameVisibilityVeto" } },
+            "generated helper name is already present")
+        val samePackageImports = linkedSetOf<String>()
+        val unitPkg = unit.packageDeclaration.map { it.nameAsString }.orElse("")
+        for (ref in body.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java)) {
+            if (ref.scope.isPresent) continue
+            val resolved = runCatching { ref.resolve().asReferenceType().typeDeclaration.orElse(null) }.getOrNull() ?: continue
+            if (resolved.packageName == unitPkg && resolved.packageName.isNotEmpty() && resolved.qualifiedName != fqn) {
+                demand(resolved is com.github.javaparser.resolution.declarations.ResolvedClassDeclaration && resolved.accessSpecifier() == com.github.javaparser.ast.AccessSpecifier.PUBLIC ||
+                    resolved is com.github.javaparser.resolution.declarations.ResolvedInterfaceDeclaration && resolved.accessSpecifier() == com.github.javaparser.ast.AccessSpecifier.PUBLIC,
+                    "the veto references a non-public type in the mixin package: ${resolved.qualifiedName}")
+                samePackageImports += "import ${resolved.qualifiedName};"
+            }
+        }
+        livingNameVisibilityPlanned = true
 
-        val helper = "$fqn.${original.nameAsString}"
+        val supportPkg = setupAnimPkg
+        val helperOwner = "$supportPkg.LegacyLivingNameVisibilityVeto"
+        val helper = "$helperOwner.${original.nameAsString}"
         fun addBridge(owner: String, bridge: String, argument: String, sourceSha: String, inner: Boolean) {
             val guard = if (inner) "if ((Object) this instanceof $AVATAR_RENDERER<?>) return;" else ""
             val target = "shouldShowName(L${argument.replace('.', '/')};D)Z"
             val source = """
+                // SPDX-License-Identifier: Apache-2.0
                 package @PACKAGE@;
 
                 @org.spongepowered.asm.mixin.Mixin($owner.class)
@@ -770,24 +791,35 @@ internal class Neo2612EntityMixinContracts(
             "$fqn: original literal-false veto runs once at the avatar or non-avatar living name decision. " +
                 "An explicit NeoForge CanRender value still bypasses the decision.")
         add(unit) {
+            val latestBody = body.toString()
+            val usedNames = body.findAll(com.github.javaparser.ast.expr.SimpleName::class.java).map { it.identifier }.toSet()
+            val retiredImports = setOf(MIXIN, INJECT, "org.spongepowered.asm.mixin.injection.At", LIVING_ENTITY_RENDERER,
+                "net.minecraft.client.renderer.entity.EntityRenderer", "net.minecraft.client.renderer.entity.EntityRendererProvider",
+                "net.minecraft.client.renderer.entity.RenderLayerParent", "net.minecraft.client.model.EntityModel", LIVING_ENTITY)
+            val helperImports = (unit.imports.filter { imp ->
+                !imp.isAsterisk && imp.nameAsString !in retiredImports &&
+                    imp.nameAsString.substringAfterLast('.') in usedNames
+            }.map { it.toString().trim() } + samePackageImports).distinct()
+            val helperSource = buildString {
+                appendLine("// SPDX-License-Identifier: Apache-2.0")
+                appendLine("package $supportPkg;")
+                helperImports.forEach { appendLine(it) }
+                appendLine("public final class LegacyLivingNameVisibilityVeto {")
+                appendLine("    private LegacyLivingNameVisibilityVeto() {}")
+                appendLine("    public static void ${original.nameAsString}($LIVING_ENTITY ${entity.nameAsString}, $CALLBACK_INFO_RETURNABLE<Boolean> ${callback.nameAsString}) $latestBody")
+                appendLine("}")
+            }
+            extractedHelpers[project.resolve("src/main/java/${supportPkg.replace('.', '/')}/LegacyLivingNameVisibilityVeto.java")] = helperSource
             check(mixin.remove())
             check(inject.remove())
             check(ctor.remove())
+            check(original.remove())
             type.extendedTypes.clear()
             type.implementedTypes.clear()
             type.typeParameters.clear()
             type.setModifiers(com.github.javaparser.ast.Modifier.Keyword.PUBLIC, com.github.javaparser.ast.Modifier.Keyword.FINAL)
-            original.setModifiers(com.github.javaparser.ast.Modifier.Keyword.PUBLIC, com.github.javaparser.ast.Modifier.Keyword.STATIC)
-            entity.setType(StaticJavaParser.parseType(LIVING_ENTITY))
             type.addMember(StaticJavaParser.parseBodyDeclaration("private $simpleName() {}"))
-            val retiredImports = setOf(MIXIN, INJECT, "org.spongepowered.asm.mixin.injection.At", LIVING_ENTITY_RENDERER,
-                "net.minecraft.client.renderer.entity.EntityRenderer", "net.minecraft.client.renderer.entity.EntityRendererProvider",
-                "net.minecraft.client.renderer.entity.RenderLayerParent", "net.minecraft.client.model.EntityModel", LIVING_ENTITY)
-            unit.imports.removeIf { imp ->
-                !imp.isStatic && imp.nameAsString in retiredImports &&
-                    unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java)
-                        .none { it.nameAsString == imp.nameAsString.substringAfterLast('.') && it.scope.isEmpty }
-            }
+            unit.imports.clear()
         }
     }
 
@@ -888,6 +920,7 @@ internal class Neo2612EntityMixinContracts(
         playerJumpPlanned = true
         fun register(owner: String, mixinName: String, guard: String, sha: String) {
             val source = """
+                // SPDX-License-Identifier: Apache-2.0
                 package @PACKAGE@;
                 @org.spongepowered.asm.mixin.Mixin($owner.class)
                 public abstract class $mixinName {
@@ -916,15 +949,16 @@ internal class Neo2612EntityMixinContracts(
                 !it.isAsterisk && !it.isStatic && body.findAll(com.github.javaparser.ast.expr.SimpleName::class.java)
                     .any { use -> use.identifier == it.nameAsString.substringAfterLast('.') }
             }.map { it.toString().trim() }
-            val helperSource = """
-                package $supportPkg;
-                ${imports.joinToString("\n")}
-                public final class LegacyPlayerJumpVeto {
-                    private LegacyPlayerJumpVeto() {}
-                    public static void $helper($PLAYER $receiverName, $CALLBACK_INFO ${ci.nameAsString}) $latest
-                }
-            """.trimIndent()
-            jumpHelpers[project.resolve("src/main/java/${supportPkg.replace('.', '/')}/LegacyPlayerJumpVeto.java")] = helperSource
+            val helperSource = buildString {
+                appendLine("// SPDX-License-Identifier: Apache-2.0")
+                appendLine("package $supportPkg;")
+                imports.forEach { appendLine(it) }
+                appendLine("public final class LegacyPlayerJumpVeto {")
+                appendLine("    private LegacyPlayerJumpVeto() {}")
+                appendLine("    public static void $helper($PLAYER $receiverName, $CALLBACK_INFO ${ci.nameAsString}) $latest")
+                appendLine("}")
+            }
+            extractedHelpers[project.resolve("src/main/java/${supportPkg.replace('.', '/')}/LegacyPlayerJumpVeto.java")] = helperSource
             check(method.remove())
         }
     }
@@ -940,7 +974,7 @@ internal class Neo2612EntityMixinContracts(
     fun plan(unit: CompilationUnit): List<() -> Unit> = actions[unit].orEmpty()
 
     fun generated(): Map<Path, String> = buildMap {
-        putAll(jumpHelpers)
+        putAll(extractedHelpers)
         if (fluidUsed) {
             put(
                 project.resolve("src/main/java/${fluidPkg.replace('.', '/')}/LegacyEntityFluidInteractionAccess.java"),

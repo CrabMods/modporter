@@ -165,7 +165,7 @@ class Neo2612BuildPass(
                             }
                             "neo_forge_version", "neoforge_version", "neo_version" -> "$key=${profile.loaderVersion}"
                             "minecraft_version_range" -> "$key=${profile.minecraftRange}"
-                            "neoforge_version_range" -> "$key=${profile.loaderRange}"
+                            "neoforge_version_range", "neo_version_range" -> "$key=${profile.loaderRange}"
                             "mod_version" -> "$key=${value.replace(Regex("^1\\.21\\.1(?=-)"), profile.coordinate.minecraft)}"
                             else -> dependencyPlan.propertyUpdates[key]?.let { "$key=$it" } ?: line
                         }
@@ -222,14 +222,17 @@ class Neo2612BuildPass(
                     if (!tree.startsWith(base) || tree.startsWith(loader) || !tree.endsWith("src/main/java")) continue
                     val shared = tree.parent.parent.parent
                     if (shared == base || !shared.startsWith(base)) continue
-                    val file = root.resolve(base.relativize(shared)).resolve("build.gradle")
-                    edit(file) { before -> sharedModDev(before, loaderName, requireNotNull(profile.loaderVersion)) }
+                    listOf("build.gradle", "build.gradle.kts").forEach { scriptName ->
+                        val file = root.resolve(base.relativize(shared)).resolve(scriptName)
+                        edit(file) { before -> sharedModDev(before, loaderName, requireNotNull(profile.loaderVersion), scriptName.endsWith(".kts")) }
+                    }
                 }
             }
             // Gradle 9 build logic, exact source platform literals and Java release parameters in every build file.
             val logic = Neo2612BuildLogic(requireNotNull(profile.buildPlugin), requireNotNull(profile.buildPluginVersion))
             val buildFiles = logic.files(root)
             val releaseParameters = logic.releaseParameters(buildFiles)
+            val releaseConstants = logic.releaseConstants(buildFiles)
             val javaProperty = dependencies.properties(modules)["java_version"]?.toIntOrNull()
             val versions = buildMap {
                 put(context.source.coordinate.minecraft, profile.coordinate.minecraft)
@@ -237,14 +240,17 @@ class Neo2612BuildPass(
             }
             buildFiles.forEach { file ->
                 edit(file) { text ->
-                    val migrated = logic.migratePlatformLiterals(logic.migrate(text), versions, context.source.javaRelease to profile.javaRelease, releaseParameters)
+                    val kotlinFile = file.name.endsWith(".kts") || file.extension == "kt"
+                    val migrated = logic.migratePlatformLiterals(logic.migrate(text, kotlinDsl = kotlinFile), versions, context.source.javaRelease to profile.javaRelease, releaseParameters, releaseConstants)
                     // Every Gradle script of the build (applied scripts and subproject scripts included) takes the target Java
                     // level; a script kept among sources (showercore's src/references copy of another project) is not built.
                     val script = file.name.endsWith(".gradle") || file.name.endsWith(".gradle.kts")
                     val relative = root.relativize(file).map { it.toString() }
-                    val convention = relative.take(4) == listOf("buildSrc", "src", "main", "groovy") &&
+                    val groovyConvention = relative.take(4) == listOf("buildSrc", "src", "main", "groovy") &&
                         file.name.endsWith(".gradle")
-                    if (convention && javaProperty == context.source.javaRelease) {
+                    val kotlinConvention = relative.take(4) == listOf("buildSrc", "src", "main", "kotlin") &&
+                        file.name.endsWith(".gradle.kts")
+                    if (groovyConvention && javaProperty == context.source.javaRelease) {
                         // Precompiled Gradle conventions may choose their Java level through
                         // a common property. Change only this toolchain read, not the property
                         // shared by other loaders or unrelated code in the convention.
@@ -256,7 +262,7 @@ class Neo2612BuildPass(
                                 text.replaceRange(requireNotNull(match.groups[1]).range, profile.javaRelease.toString())
                             }
                         }
-                    } else if (script && "src" !in relative) migrateJavaLevel(migrated) else migrated
+                    } else if (kotlinConvention || groovyConvention || (script && "src" !in relative)) migrateJavaLevel(migrated) else migrated
                 }
             }
             // Build-wide Gradle 9 rules over the migrated build logic: the shaded jar leaves out the game ModDevGradle
@@ -289,6 +295,28 @@ class Neo2612BuildPass(
                     Confidence.HIGH, Neo2612LegacyPlantCompat.RULE_ID)
             }
             notes += runtime.notes.map { ReportNote("ModPorter runtime libraries", it) }
+            if (owningBuild != null) {
+                val antlrModule = sourceModules().firstOrNull { module ->
+                    module.key == "org.antlr:antlr4-runtime" &&
+                        module.introducedBy.any { it == "net.neoforged:neoforge" }
+                }
+                if (antlrModule != null && usesPackage(sourceJavaRoots(), "org.antlr.v4.runtime.")) {
+                    val before = edits[owningBuild] ?: owningBuild.readText()
+                    val after = addTransitiveLoaderDependency(before, "org.antlr:antlr4-runtime", antlrModule.version)
+                    if (after != before) {
+                        edits[owningBuild] = after
+                        changes += Change(
+                            owningBuild, 1,
+                            "Declare org.antlr:antlr4-runtime:${antlrModule.version} explicitly (no longer transitive from NeoForge 26.1.2)",
+                            before, after, Confidence.HIGH, "neo2612-transitive-loader-library"
+                        )
+                        notes += ReportNote(
+                            "Pinned dependencies",
+                            "Added jarJar(implementation(\"org.antlr:antlr4-runtime:${antlrModule.version}\")) because 1.21.1 NeoForge supplied it transitively and project sources import org.antlr.v4.runtime.*"
+                        )
+                    }
+                }
+            }
             edit(root.resolve("gradle/wrapper/gradle-wrapper.properties")) { wrapper ->
                 val url = Regex("""(?m)^distributionUrl=.*$""")
                 require(url.containsMatchIn(wrapper)) { "Gradle wrapper distribution URL is missing" }
@@ -403,6 +431,25 @@ class Neo2612BuildPass(
             .replace("@CATNIP_VERSION@", version).replace("@CATNIP_SHA256@", hash)
     }
 
+    private fun usesPackage(javaRoots: List<Path>, packagePrefix: String): Boolean =
+        javaRoots.filter { it.isDirectory() }.any { root ->
+            java.nio.file.Files.walk(root).use { files ->
+                files.anyMatch { file ->
+                    file.isRegularFile() && file.extension == "java" && file.readText().contains(packagePrefix)
+                }
+            }
+        }
+
+    internal fun addTransitiveLoaderDependency(script: String, moduleKey: String, version: String): String {
+        if (moduleKey in script) return script
+        val depBlock = blocks(script, listOf("dependencies")).firstOrNull() ?: return script
+        val close = depBlock.last
+        val newline = if ("\r\n" in script) "\r\n" else "\n"
+        val insertion = "    jarJar(implementation(\"$moduleKey:$version\"))$newline"
+        val prefix = if (close > 0 && script[close - 1] != '\n') newline else ""
+        return script.replaceRange(close, close, "$prefix$insertion")
+    }
+
     private companion object {
         const val CATNIP_SCRIPT = "gradle/modporter-catnip-sides.gradle"
         private val BENCHMARK_SYSTEM_PROPERTY = Regex(
@@ -418,7 +465,7 @@ class Neo2612BuildPass(
         listOf("minecraft_version", "minecraftVersion", "mc_version", "mcVersion").forEach { managed[it] = profile.coordinate.minecraft }
         listOf("neo_forge_version", "neoforge_version", "neo_version").forEach { managed[it] = profile.loaderVersion }
         managed["minecraft_version_range"] = profile.minecraftRange
-        managed["neoforge_version_range"] = profile.loaderRange
+        listOf("neoforge_version_range", "neo_version_range").forEach { managed[it] = profile.loaderRange }
         source["mod_version"]?.let { managed["mod_version"] = it.replace(Regex("^1\\.21\\.1(?=-)"), profile.coordinate.minecraft) }
         source.keys.filter { key -> neoGradle.removedPropertyPrefixes.any { key.startsWith(it) } }.forEach { managed[it] = null }
         return managed
@@ -433,7 +480,7 @@ class Neo2612BuildPass(
             }
         }
         fun plugin(id: String, version: String) {
-            val pattern = Regex("""\bid\s*(?:\(\s*)?(['"])${Regex.escape(id)}\1\s*\)?\s*version\s*(['"])([^'"]+)\2""")
+            val pattern = Regex("""\bid\s*(?:\(\s*)?(['"])${Regex.escape(id)}\1\s*\)?\s*version\s*(?:\(\s*)?(['"])([^'"]+)\2(?:\s*\))?""")
             val active = SourceMask.mask(result, literals = false)
             val identifiers = SourceMask.mask(result)
             pattern.findAll(active).filter { identifiers.substring(it.range.first, it.range.first + 2) == "id" }
@@ -455,7 +502,7 @@ class Neo2612BuildPass(
         for (match in BENCHMARK_SYSTEM_PROPERTY.findAll(activeForProps).toList().asReversed()) {
             result = result.removeRange(match.range)
         }
-        replaceActive(Regex("""(?m)^(\s*)archivesBaseName(\s*=)""")) { "${it.groupValues[1]}base.archivesName${it.groupValues[2]}" }
+        replaceActive(Regex("""(?m)^(\s*(?:project\.)?)archivesBaseName(\s*=)""")) { "${it.groupValues[1]}base.archivesName${it.groupValues[2]}" }
         replaceActive(Regex("""\barchivesBaseName\b""")) { "base.archivesName.get()" }
         // Remove only the named configuration block. Strings/comments do not contribute braces.
         blocks(result, listOf("neoForge", "parchment")).asReversed().forEach { range ->
@@ -576,31 +623,42 @@ class Neo2612BuildPass(
         return result
     }
 
-    internal fun sharedModDev(source: String, loader: String, target: String): String {
+    internal fun sharedModDev(source: String, loader: String, target: String, kotlinDsl: Boolean = false): String {
         val marker = "// modporter-shared-compile-inputs-v1"
         if (marker in source) return source
         val plugins = SourceMask.mask(source, literals = false)
         if (!Regex("""\bid\s*\(?\s*["']net\.neoforged\.moddev["']""").containsMatchIn(plugins)) return source
         val config = blocks(source, listOf("neoForge")).singleOrNull() ?: return source
         val masked = SourceMask.mask(source)
-        val assignment = Regex("""(?m)^[ \t]*neoFormVersion\s*=\s*\w+[ \t]*;?[ \t]*$""")
+        val assignment = Regex("""(?m)^[ \t]*neoFormVersion\s*=\s*[\w.]+[ \t]*;?[ \t]*$""")
             .findAll(masked).singleOrNull { it.range.first in config } ?: return source
         require(loader.matches(Regex("""[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*"""))) { "Unsupported loader module path: $loader" }
         val line = source.substring(assignment.range)
-        var migrated = source.replaceRange(assignment.range, line.takeWhile { it.isWhitespace() } + "version = '$target'")
+        val versionLine = if (kotlinDsl) "version = \"$target\"" else "version = '$target'"
+        var migrated = source.replaceRange(assignment.range, line.takeWhile { it.isWhitespace() } + versionLine)
         for (part in blocks(migrated, listOf("neoForge", "parchment")).asReversed()) {
             migrated = migrated.removeRange(part)
         }
         // Keep sourceSets untouched: consumers may expose the one original source
         // directory as an outgoing variant. Only javac needs the generated helpers.
-        return migrated.trimEnd() + "\n\n" + """
+        val block = if (kotlinDsl) """
+            $marker
+            tasks.named<org.gradle.api.tasks.compile.JavaCompile>("compileJava") {
+                source(rootProject.fileTree("$loader/src/main/java") {
+                    include("com/modporter/generated/**/*.java")
+                    exclude("com/modporter/generated/**/loader/**/*.java")
+                })
+            }
+        """.trimIndent() else """
             $marker
             tasks.named('compileJava', org.gradle.api.tasks.compile.JavaCompile) {
                 source(rootProject.fileTree('$loader/src/main/java') {
                     include 'com/modporter/generated/**/*.java'
+                    exclude 'com/modporter/generated/**/loader/**/*.java'
                 })
             }
-        """.trimIndent() + "\n"
+        """.trimIndent()
+        return migrated.trimEnd() + "\n\n" + block + "\n"
     }
 
     private fun blocks(source: String, path: List<String>): List<IntRange> {

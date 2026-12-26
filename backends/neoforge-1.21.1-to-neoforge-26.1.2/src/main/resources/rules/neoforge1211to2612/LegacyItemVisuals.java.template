@@ -13,6 +13,8 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.util.ExtraCodecs;
 import net.minecraft.world.entity.ItemOwner;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.FishingRodItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -29,7 +31,7 @@ public final class LegacyItemVisuals {
     private static final Map<Identifier, Map<Item, PropertyFunction>> PROPERTIES = new ConcurrentHashMap<>();
     private static final ThreadLocal<@Nullable ItemOwner> CURRENT_OWNER = new ThreadLocal<>();
     private static final Map<Item, ColorFunction> COLORS = Collections.synchronizedMap(new IdentityHashMap<>());
-    private enum VanillaEvaluation { ACTIVE_USE_SAME_STACK }
+    private enum VanillaEvaluation { ACTIVE_USE_SAME_STACK, FISHING_ROD_CAST }
     private record VanillaProperty(Item item, VanillaEvaluation evaluation) {}
     private static final Map<Identifier, VanillaProperty> VANILLA_PROPERTIES = Map.ofEntries(
         @VANILLA_PROPERTIES@
@@ -40,6 +42,14 @@ public final class LegacyItemVisuals {
     @FunctionalInterface
     public interface PropertyFunction {
         float call(ItemStack stack, @Nullable ClientLevel level, @Nullable LivingEntity entity, int seed);
+    }
+
+    /** Preserves 1.21.1 ClampedItemPropertyFunction [0, 1] clamping for lambda/method-reference callbacks. */
+    public static PropertyFunction clamped(PropertyFunction function) {
+        return (stack, level, entity, seed) -> {
+            float value = function.call(stack, level, entity, seed);
+            return value < 0.0F ? 0.0F : Math.min(value, 1.0F);
+        };
     }
 
     @FunctionalInterface
@@ -114,6 +124,13 @@ public final class LegacyItemVisuals {
             if (vanilla == null || stack.getItem() != vanilla.item()) return Float.NEGATIVE_INFINITY;
             return switch (vanilla.evaluation()) {
                 case ACTIVE_USE_SAME_STACK -> owner instanceof LivingEntity entity && entity.isUsingItem() && entity.getUseItem() == stack ? 1.0F : 0.0F;
+                case FISHING_ROD_CAST -> {
+                    if (!(owner instanceof Player player) || player.fishing == null) yield 0.0F;
+                    boolean main = player.getMainHandItem() == stack;
+                    boolean off = player.getOffhandItem() == stack;
+                    if (player.getMainHandItem().getItem() instanceof FishingRodItem) off = false;
+                    yield (main || off) ? 1.0F : 0.0F;
+                }
             };
         }
 

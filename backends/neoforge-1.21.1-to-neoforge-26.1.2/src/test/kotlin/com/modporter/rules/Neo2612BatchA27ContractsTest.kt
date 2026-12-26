@@ -821,6 +821,7 @@ class Neo2612BatchA27ContractsTest {
             }
         """)
         put(api, "net/minecraft/world/entity/Mob.java", "package net.minecraft.world.entity; public class Mob extends LivingEntity {}")
+        put(api, "net/minecraft/world/entity/animal/Cow.java", "package net.minecraft.world.entity.animal; public class Cow {}")
         put(api, "net/minecraft/world/entity/EntityType.java", """
             package net.minecraft.world.entity;
             public class EntityType<T> {

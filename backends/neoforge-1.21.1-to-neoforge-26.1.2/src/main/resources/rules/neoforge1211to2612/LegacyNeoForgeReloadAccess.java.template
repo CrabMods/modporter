@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.ReloadableServerResources;
+import net.neoforged.neoforge.common.loot.LootModifierManager;
+import net.neoforged.neoforge.registries.DataMapLoader;
+import net.neoforged.neoforge.resource.NeoForgeReloadListeners;
+import net.neoforged.neoforge.server.ServerLifecycleHooks;
+
+/**
+ * Legacy 1.21.1 {@code NeoForgeInternalHandler.DATA_MAPS} / {@code getLootModifierManager()} bridge
+ * via 26.1.2's {@link ReloadableServerResources#getListener} without reflection.
+ */
+public final class LegacyNeoForgeReloadAccess {
+    private LegacyNeoForgeReloadAccess() {}
+
+    private static volatile ReloadableServerResources lastServerResources;
+
+    public static void capture(ReloadableServerResources resources) {
+        lastServerResources = resources;
+    }
+
+    private static ReloadableServerResources activeResources() {
+        ReloadableServerResources captured = lastServerResources;
+        if (captured != null) {
+            return captured;
+        }
+        MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
+        if (server != null && server.getServerResources() != null) {
+            return server.getServerResources().managers();
+        }
+        throw new IllegalStateException("Server reloadable resources are unavailable");
+    }
+
+    public static DataMapLoader getDataMapLoader() {
+        return activeResources().getListener(NeoForgeReloadListeners.DATA_MAPS_KEY);
+    }
+
+    public static LootModifierManager getLootModifierManager() {
+        return activeResources().getListener(NeoForgeReloadListeners.LOOT_MODIFIERS_KEY);
+    }
+}

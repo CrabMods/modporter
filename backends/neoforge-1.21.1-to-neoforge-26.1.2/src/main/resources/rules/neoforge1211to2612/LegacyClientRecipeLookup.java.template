@@ -3,6 +3,7 @@ package @PACKAGE@;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -34,7 +35,7 @@ import org.jspecify.annotations.Nullable;
 @EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
 public final class LegacyClientRecipeLookup {
     /** [values]: every received recipe in the payload's order, the server's RecipeMap#values (recipe-id) order. */
-    private record Snapshot(ClientPacketListener connection, RecipeMap recipes, Set<RecipeType<?>> types, Collection<RecipeHolder<?>> values) {}
+    private record Snapshot(ClientPacketListener connection, RecipeMap recipes, Set<RecipeType<?>> types, Collection<RecipeHolder<?>> values, boolean unregisteredSynced) {}
     private record Pending(@Nullable ClientPacketListener connection, LegacyRecipeLookup.RecipeOrder order) {}
 
     private static volatile @Nullable Snapshot current;
@@ -58,7 +59,7 @@ public final class LegacyClientRecipeLookup {
         if (snapshot == null || snapshot.connection() != connection) {
             return new LegacyRecipeLookup(RecipeMap.EMPTY, null);
         }
-        return new LegacyRecipeLookup(snapshot.recipes(), snapshot.types(), snapshot.values());
+        return new LegacyRecipeLookup(snapshot.recipes(), snapshot.types(), snapshot.values(), snapshot.unregisteredSynced());
     }
 
     @SubscribeEvent
@@ -80,11 +81,22 @@ public final class LegacyClientRecipeLookup {
                 throw new IllegalStateException("Recipes arrived without the server's recipe order");
             }
             // A server without NeoForge recipe content: no recipe type is readable on this connection.
-            current = new Snapshot(connection, RecipeMap.EMPTY, Set.of(), RecipeMap.EMPTY.values());
+            current = new Snapshot(connection, RecipeMap.EMPTY, Set.of(), RecipeMap.EMPTY.values(), false);
             return;
         }
+        Collection<RecipeHolder<?>> values = event.getRecipeMap().values();
+        if (!order.order().unregisteredRecipes().isEmpty()) {
+            List<RecipeHolder<?>> combined = new ArrayList<>(values);
+            for (RecipeHolder<?> holder : order.order().unregisteredRecipes()) {
+                if (event.getRecipeMap().byKey(holder.id()) == null) {
+                    combined.add(holder);
+                }
+            }
+            combined.sort(Comparator.comparing(holder -> holder.id().identifier()));
+            values = List.copyOf(combined);
+        }
         current = new Snapshot(connection, ordered(event.getRecipeMap(), event.getRecipeTypes(), order.order()), Set.copyOf(event.getRecipeTypes()),
-            event.getRecipeMap().values());
+            values, true);
     }
 
     @SubscribeEvent
@@ -119,6 +131,11 @@ public final class LegacyClientRecipeLookup {
         }
         List<RecipeHolder<?>> all = new ArrayList<>();
         byType.values().forEach(all::addAll);
+        for (RecipeHolder<?> holder : order.unregisteredRecipes()) {
+            if (received.byKey(holder.id()) == null) {
+                all.add(holder);
+            }
+        }
         return RecipeMap.create(all);
     }
 }

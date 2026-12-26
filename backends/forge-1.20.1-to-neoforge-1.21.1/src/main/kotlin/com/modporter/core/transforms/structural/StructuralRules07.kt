@@ -574,24 +574,26 @@ internal fun StructuralRefactorPass.migrateLegacySavedDataApis(
     var needsSavedData = false
 
     localSavedDataClasses.forEach { className ->
-        result = Regex("""public\s+static\s+${Regex.escape(className)}\s+load\s*\(\s*CompoundTag\s+($id)\s*\)""")
+        result = Regex("""((?:(?:public|protected|private)\s+)?)static\s+${Regex.escape(className)}\s+load\s*\(\s*((?:net\.minecraft\.nbt\.)?CompoundTag)\s+($id)\s*\)""")
             .replace(result) { match ->
                 needsHolderLookup = true
-                "public static $className load(CompoundTag ${match.groupValues[1]}, HolderLookup.Provider registries)"
+                "${match.groupValues[1]}static $className load(${match.groupValues[2]} ${match.groupValues[3]}, HolderLookup.Provider registries)"
             }
-        val constructorPattern = Regex("""public\s+${Regex.escape(className)}\s*\(\s*CompoundTag\s+($id)\s*\)\s*\{""")
+        val constructorPattern = Regex("""((?:(?:public|protected|private)\s+)?)${Regex.escape(className)}\s*\(\s*((?:net\.minecraft\.nbt\.)?CompoundTag)\s+($id)\s*\)\s*\{""")
         val constructorMatch = constructorPattern.find(result)
         if (constructorMatch != null &&
-            !Regex("""public\s+${Regex.escape(className)}\s*\(\s*CompoundTag\s+$id\s*,\s*HolderLookup\.Provider\s+$id\s*\)""")
+            !Regex("""${Regex.escape(className)}\s*\(\s*(?:net\.minecraft\.nbt\.)?CompoundTag\s+$id\s*,\s*(?:net\.minecraft\.core\.)?HolderLookup\.Provider\s+$id\s*\)""")
                 .containsMatchIn(result)
         ) {
             val openBrace = result.indexOf('{', constructorMatch.range.last - 1)
             val closeBrace = if (openBrace >= 0) findMatchingBrace(result, openBrace) else -1
             if (openBrace >= 0 && closeBrace >= 0) {
-                val tagName = constructorMatch.groupValues[1]
+                val visibility = constructorMatch.groupValues[1]
+                val tagType = constructorMatch.groupValues[2]
+                val tagName = constructorMatch.groupValues[3]
                 val overload = """
 
-    public $className(CompoundTag $tagName, HolderLookup.Provider registries) {
+    ${visibility}$className($tagType $tagName, HolderLookup.Provider registries) {
         this($tagName);
     }
 """.trimEnd()
@@ -604,13 +606,13 @@ internal fun StructuralRefactorPass.migrateLegacySavedDataApis(
     if (localSavedDataClasses.isNotEmpty()) {
         val executableBeforeSaveMigration = maskJavaCommentsAndLiterals(result)
         val typeBlocksBeforeSaveMigration = javaTypeBlocks(result, executableBeforeSaveMigration)
-        result = replaceExecutableRegex(result, Regex("""public\s+CompoundTag\s+save\s*\(\s*CompoundTag\s+($id)\s*\)""")) { match ->
+        result = replaceExecutableRegex(result, Regex("""public\s+((?:net\.minecraft\.nbt\.)?CompoundTag)\s+save\s*\(\s*((?:net\.minecraft\.nbt\.)?CompoundTag)\s+($id)\s*\)""")) { match ->
             val owner = typeBlocksBeforeSaveMigration
                 .lastOrNull { match.range.first in it.bodyStart..it.end }
                 ?.name
             if (owner in localSavedDataClasses) {
                 needsHolderLookup = true
-                "public CompoundTag save(CompoundTag ${match.groupValues[1]}, HolderLookup.Provider registries)"
+                "public ${match.groupValues[1]} save(${match.groupValues[2]} ${match.groupValues[3]}, HolderLookup.Provider registries)"
             } else {
                 match.value
             }
@@ -830,7 +832,8 @@ internal fun StructuralRefactorPass.migrateLegacyBucketPickupAndLiquidContainerC
         result = migrateLegacyBucketPickupCallSites(result)
     }
     if (maskJavaCommentsAndLiterals(result).contains("LiquidBlockContainer") &&
-        maskJavaCommentsAndLiterals(result).contains(".canPlaceLiquid(")) {
+        maskJavaCommentsAndLiterals(result).contains(".canPlaceLiquid(") ||
+        maskJavaCommentsAndLiterals(result).contains("SimpleWaterloggedBlock.super.canPlaceLiquid(")) {
         result = migrateLegacyLiquidContainerCallSites(result)
     }
     return result
@@ -854,6 +857,7 @@ internal fun StructuralRefactorPass.liquidContainerPlayerArgumentForEnclosingMet
 }
 
 internal fun StructuralRefactorPass.isLiquidBlockContainerReceiverInMethod(source: String, receiver: String, offset: Int): Boolean {
+    if (receiver == "SimpleWaterloggedBlock.super" || receiver == "LiquidBlockContainer.super") return true
     if (isExplicitCastReceiverToSimpleType(receiver, "LiquidBlockContainer")) return true
     if (!Regex("""[A-Za-z_$][\w$]*""").matches(receiver)) return false
     return receiverHasMethodScopedTypeEvidence(source, receiver, offset, "LiquidBlockContainer")
@@ -5942,14 +5946,20 @@ internal fun StructuralRefactorPass.migrateItemStackAttributeModifierAccess(sour
         val receiver = source.substring(receiverStart, tokenIndex).trim()
         val slot = args[0].trim()
         val after = source.substring(closeParen + 1)
+        val afterTrimmed = after.trimStart()
+        val wsLen = after.length - afterTrimmed.length
         var replacementEnd = closeParen + 1
         val replacement = when {
-            after.startsWith(".isEmpty()") -> {
-                replacementEnd = closeParen + 1 + ".isEmpty()".length
+            afterTrimmed.startsWith(".isEmpty()") -> {
+                replacementEnd = closeParen + 1 + wsLen + ".isEmpty()".length
                 "${itemAttributeModifierStream(receiver, slot)}.findAny().isEmpty()"
             }
-            after.startsWith(".containsKey(") -> {
-                val containsOpen = closeParen + 1 + ".containsKey".length
+            afterTrimmed.startsWith(".entries()") -> {
+                replacementEnd = closeParen + 1 + wsLen + ".entries()".length
+                "${itemAttributeModifierStream(receiver, slot)}.map(modporterAttributeModifierEntry -> java.util.Map.entry(modporterAttributeModifierEntry.attribute(), modporterAttributeModifierEntry.modifier())).toList()"
+            }
+            afterTrimmed.startsWith(".containsKey(") -> {
+                val containsOpen = closeParen + 1 + wsLen + ".containsKey".length
                 val containsClose = findMatchingParen(source, containsOpen)
                 if (containsClose < 0) null else {
                     val containsArgs = splitTopLevelJavaArgs(source.substring(containsOpen + 1, containsClose))
@@ -5959,24 +5969,29 @@ internal fun StructuralRefactorPass.migrateItemStackAttributeModifierAccess(sour
                     }
                 }
             }
-            after.startsWith(".get(") -> {
-                val getOpen = closeParen + 1 + ".get".length
+            afterTrimmed.startsWith(".get(") -> {
+                val getOpen = closeParen + 1 + wsLen + ".get".length
                 val getClose = findMatchingParen(source, getOpen)
                 if (getClose < 0) null else {
                     val getArgs = splitTopLevelJavaArgs(source.substring(getOpen + 1, getClose))
                     if (getArgs.size != 1) null else {
                         val attribute = getArgs[0].trim()
                         val afterGet = source.substring(getClose + 1)
+                        val afterGetTrimmed = afterGet.trimStart()
+                        val getWsLen = afterGet.length - afterGetTrimmed.length
                         when {
-                            afterGet.startsWith(".isEmpty()") -> {
-                                replacementEnd = getClose + 1 + ".isEmpty()".length
+                            afterGetTrimmed.startsWith(".isEmpty()") -> {
+                                replacementEnd = getClose + 1 + getWsLen + ".isEmpty()".length
                                 "${itemAttributeModifierStream(receiver, slot, attribute)}.findAny().isEmpty()"
                             }
-                            afterGet.startsWith(".stream()") -> {
-                                replacementEnd = getClose + 1 + ".stream()".length
+                            afterGetTrimmed.startsWith(".stream()") -> {
+                                replacementEnd = getClose + 1 + getWsLen + ".stream()".length
                                 "${itemAttributeModifierStream(receiver, slot, attribute)}.map(modporterAttributeModifierEntry -> modporterAttributeModifierEntry.modifier())"
                             }
-                            else -> null
+                            else -> {
+                                replacementEnd = getClose + 1
+                                "${itemAttributeModifierStream(receiver, slot, attribute)}.map(modporterAttributeModifierEntry -> modporterAttributeModifierEntry.modifier()).toList()"
+                            }
                         }
                     }
                 }

@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.entity.npc.villager.Villager;
+import net.minecraft.world.entity.npc.villager.VillagerData;
+import net.minecraft.world.entity.npc.villager.VillagerProfession;
+import net.minecraft.world.entity.npc.wanderingtrader.WanderingTrader;
+import net.minecraft.world.item.trading.MerchantOffer;
+import net.minecraft.world.item.trading.MerchantOffers;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.server.ServerAboutToStartEvent;
+
+/**
+ * Runtime dispatcher for dynamic 1.21.1 {@code VillagerTradesEvent} and {@code WandererTradesEvent} listeners.
+ * Collects dynamic {@code ItemListing} additions on server start and appends them when villagers or wandering
+ * traders generate offers in 26.1.2.
+ */
+@EventBusSubscriber(modid = "@MODID@")
+public final class LegacyVillagerTradesRuntime {
+    private static final Map<VillagerProfession, Int2ObjectMap<List<LegacyVillagerTrades.ItemListing>>> VILLAGER_TRADES = new ConcurrentHashMap<>();
+    private static final List<LegacyVillagerTrades.ItemListing> WANDERER_GENERIC = new CopyOnWriteArrayList<>();
+    private static final List<LegacyVillagerTrades.ItemListing> WANDERER_RARE = new CopyOnWriteArrayList<>();
+
+    private LegacyVillagerTradesRuntime() {}
+
+    @SubscribeEvent
+    static void onServerAboutToStart(ServerAboutToStartEvent event) {
+        VILLAGER_TRADES.clear();
+        WANDERER_GENERIC.clear();
+        WANDERER_RARE.clear();
+        var registries = event.getServer().registryAccess();
+        for (VillagerProfession profession : BuiltInRegistries.VILLAGER_PROFESSION) {
+            Int2ObjectMap<List<LegacyVillagerTrades.ItemListing>> mutable = new Int2ObjectOpenHashMap<>();
+            for (int level = 1; level <= 5; level++) {
+                mutable.put(level, new ArrayList<>());
+            }
+            NeoForge.EVENT_BUS.post(new LegacyVillagerTrades.VillagerTradesEvent(mutable, profession, registries));
+            Int2ObjectMap<List<LegacyVillagerTrades.ItemListing>> snapshot = new Int2ObjectOpenHashMap<>();
+            for (Int2ObjectMap.Entry<List<LegacyVillagerTrades.ItemListing>> entry : mutable.int2ObjectEntrySet()) {
+                if (entry.getValue() != null && !entry.getValue().isEmpty()) {
+                    snapshot.put(entry.getIntKey(), List.copyOf(entry.getValue()));
+                }
+            }
+            if (!snapshot.isEmpty()) {
+                VILLAGER_TRADES.put(profession, snapshot);
+            }
+        }
+        List<LegacyVillagerTrades.ItemListing> generic = new ArrayList<>();
+        List<LegacyVillagerTrades.ItemListing> rare = new ArrayList<>();
+        NeoForge.EVENT_BUS.post(new LegacyVillagerTrades.WandererTradesEvent(generic, rare, registries));
+        WANDERER_GENERIC.addAll(generic);
+        WANDERER_RARE.addAll(rare);
+    }
+
+    public static void appendVillagerOffers(Villager villager, ServerLevel level) {
+        VillagerData data = villager.getVillagerData();
+        Int2ObjectMap<List<LegacyVillagerTrades.ItemListing>> byLevel = VILLAGER_TRADES.get(data.profession().value());
+        if (byLevel == null) {
+            return;
+        }
+        List<LegacyVillagerTrades.ItemListing> listings = byLevel.get(data.level());
+        if (listings == null || listings.isEmpty()) {
+            return;
+        }
+        addSampledOffers(villager, villager.getOffers(), listings, villager.getRandom(), Math.min(2, listings.size()));
+    }
+
+    public static void appendWandererOffers(WanderingTrader trader, ServerLevel level) {
+        RandomSource random = trader.getRandom();
+        MerchantOffers offers = trader.getOffers();
+        if (!WANDERER_GENERIC.isEmpty()) {
+            addSampledOffers(trader, offers, WANDERER_GENERIC, random, Math.min(2, WANDERER_GENERIC.size()));
+        }
+        if (!WANDERER_RARE.isEmpty()) {
+            addSampledOffers(trader, offers, WANDERER_RARE, random, 1);
+        }
+    }
+
+    private static void addSampledOffers(
+        net.minecraft.world.entity.Entity trader,
+        MerchantOffers offers,
+        List<LegacyVillagerTrades.ItemListing> pool,
+        RandomSource random,
+        int maxCount
+    ) {
+        List<LegacyVillagerTrades.ItemListing> remaining = new ArrayList<>(pool);
+        int added = 0;
+        while (added < maxCount && !remaining.isEmpty()) {
+            LegacyVillagerTrades.ItemListing chosen = remaining.remove(random.nextInt(remaining.size()));
+            if (chosen == null) {
+                continue;
+            }
+            MerchantOffer offer = chosen.getOffer(trader, random);
+            if (offer != null) {
+                offers.add(offer);
+                added++;
+            }
+        }
+    }
+}

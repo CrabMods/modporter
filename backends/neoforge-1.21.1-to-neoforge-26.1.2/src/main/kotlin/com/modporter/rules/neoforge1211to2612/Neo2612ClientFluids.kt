@@ -295,16 +295,17 @@ class Neo2612ClientFluids {
                     "$where answers `$value`, not a blocks atlas sprite Pair: 26.1.2 Slot#getNoItemIcon names a GUI sprite, with no proven counterpart"
                 }
                 val sprite = call.getArgument(1)
-                require(vanillaIcon(sprite, accepted) || copyOwnedSlotIcon(project, sprite)) {
+                val replacement = if (vanillaIcon(sprite, accepted)) sprite.clone() else copyOwnedSlotIcon(project, sprite)
+                require(replacement != null) {
                     "$where answers blocks atlas sprite `$sprite`: the 26.1.2 GUI sprite needs a proven vanilla mapping or an owned source texture"
                 }
                 accepted += sprite
-                icons += call to sprite
+                icons += call to replacement
             }
             notes += ReportNote("Client fluids", "$where: the source slot icon is carried into the GUI sprite atlas and drawn at 16x16")
             actions += {
                 method.setType(StaticJavaParser.parseClassOrInterfaceType(TARGET_IDENTIFIER))
-                for ((call, sprite) in icons) check(call.replace(sprite.clone())) { "Slot icon Pair left its return: $call" }
+                for ((call, replacement) in icons) check(call.replace(replacement)) { "Slot icon Pair left its return: $call" }
             }
         }
         for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "getNoItemIcon" && it.arguments.isEmpty() }) {
@@ -320,8 +321,8 @@ class Neo2612ClientFluids {
         }
     }
 
-    /** Copy a project's own static 16x16 blocks-atlas sprite under the same GUI-atlas identifier. */
-    private fun copyOwnedSlotIcon(project: Path, sprite: Expression): Boolean {
+    /** Copy a project's own static 16x16 blocks-atlas sprite under a dedicated `modporter_slot_icon/` GUI-atlas identifier to avoid `AtlasManager` duplicate sprite collisions between `gui.png` and `items.png`/`blocks.png`. */
+    private fun copyOwnedSlotIcon(project: Path, sprite: Expression): Expression? {
         fun fieldInitializer(expression: Expression): Expression? = runCatching {
             val resolved = when (expression) {
                 is NameExpr -> expression.resolve()
@@ -341,45 +342,48 @@ class Neo2612ClientFluids {
         fun literal(expression: Expression): String? =
             ((expression as? StringLiteralExpr) ?: fieldInitializer(expression) as? StringLiteralExpr)?.asString()
 
-        val id = (sprite as? MethodCallExpr ?: fieldInitializer(sprite) as? MethodCallExpr) ?: return false
-        if (declaringType(id) !in setOf("net.minecraft.resources.ResourceLocation", TARGET_IDENTIFIER)) return false
+        val id = (sprite as? MethodCallExpr ?: fieldInitializer(sprite) as? MethodCallExpr) ?: return null
+        if (declaringType(id) !in setOf("net.minecraft.resources.ResourceLocation", TARGET_IDENTIFIER)) return null
         val (namespace, path) = when (id.nameAsString) {
             "fromNamespaceAndPath" -> {
-                if (id.arguments.size != 2) return false
+                if (id.arguments.size != 2) return null
                 literal(id.getArgument(0)) to literal(id.getArgument(1))
             }
             "parse" -> {
-                if (id.arguments.size != 1) return false
-                val value = literal(id.getArgument(0)) ?: return false
+                if (id.arguments.size != 1) return null
+                val value = literal(id.getArgument(0)) ?: return null
                 value.substringBefore(':', "") to value.substringAfter(':', "")
             }
-            else -> return false
+            else -> return null
         }
-        if (namespace == null || path == null || namespace != Neo2612ModMetadata.modIdOrNull(project)) return false
-        if (!path.matches(Regex("(?:item|block)/[a-z0-9_./-]+")) || path.split('/').any { it in setOf("", ".", "..") }) return false
+        if (namespace == null || path == null || namespace != Neo2612ModMetadata.modIdOrNull(project)) return null
+        if (!path.matches(Regex("(?:item|block)/[a-z0-9_./-]+")) || path.split('/').any { it in setOf("", ".", "..") }) return null
         val roots = listOf(project.resolve("src/main/resources"), project.resolve("src/generated/resources"))
         if (roots.any { root ->
             listOf("blocks.json", "gui.json").any { Files.exists(root.resolve("assets/minecraft/atlases/$it")) }
-        }) return false
+        }) return null
         val relative = "assets/$namespace/textures/$path.png"
         val matches = roots.map { it to it.resolve(relative) }.filter { (_, file) ->
             Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
         }
-        val (root, source) = matches.singleOrNull() ?: return false
-        if (!source.toRealPath().startsWith(root.toRealPath()) || Files.exists(source.resolveSibling(source.fileName.toString() + ".mcmeta"))) return false
-        val image = runCatching { javax.imageio.ImageIO.read(source.toFile()) }.getOrNull() ?: return false
-        if (image.width != 16 || image.height != 16) return false
-        val destinations = roots.map { it.resolve("assets/$namespace/textures/gui/sprites/$path.png") }
-        if (destinations.any { Files.exists(it.resolveSibling(it.fileName.toString() + ".mcmeta")) }) return false
+        val (root, source) = matches.singleOrNull() ?: return null
+        if (!source.toRealPath().startsWith(root.toRealPath()) || Files.exists(source.resolveSibling(source.fileName.toString() + ".mcmeta"))) return null
+        val image = runCatching { javax.imageio.ImageIO.read(source.toFile()) }.getOrNull() ?: return null
+        if (image.width != 16 || image.height != 16) return null
+        val guiPath = "modporter_slot_icon/$path"
+        val destinations = roots.map { it.resolve("assets/$namespace/textures/gui/sprites/$guiPath.png") }
+        if (destinations.any { Files.exists(it.resolveSibling(it.fileName.toString() + ".mcmeta")) }) return null
         val target = destinations.first()
         val bytes = Files.readAllBytes(source)
         val existing = destinations.filter { Files.exists(it, LinkOption.NOFOLLOW_LINKS) }
         if (existing.isNotEmpty()) {
-            val file = existing.singleOrNull() ?: return false
-            return Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && Files.readAllBytes(file).contentEquals(bytes)
+            val file = existing.singleOrNull() ?: return null
+            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || !Files.readAllBytes(file).contentEquals(bytes)) return null
+        } else {
+            val prior = slotIconCopies.putIfAbsent(target, bytes)
+            if (prior != null && !prior.contentEquals(bytes)) return null
         }
-        val prior = slotIconCopies.putIfAbsent(target, bytes)
-        return prior == null || prior.contentEquals(bytes)
+        return StaticJavaParser.parseExpression("$TARGET_IDENTIFIER.fromNamespaceAndPath(\"$namespace\", \"$guiPath\")")
     }
 
     /** A vanilla empty armour slot icon constant, or an element of a private static final array of them that only slot icons read. */

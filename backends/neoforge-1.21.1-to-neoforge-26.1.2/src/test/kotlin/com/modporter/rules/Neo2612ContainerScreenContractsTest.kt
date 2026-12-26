@@ -210,4 +210,59 @@ class Neo2612ContainerScreenContractsTest {
             assertEquals(before, snapshot(root))
         }
     }
+
+    @Test fun `non-container screens drop redundant top-level renderBackground calls in extractRenderState`() {
+        val (root, api) = fixture("non-container-drop-bg", """
+            package example;
+            import net.minecraft.client.gui.GuiGraphics;
+            import net.minecraft.client.gui.screens.Screen;
+            public class DialogScreen extends Screen {
+                public void render(GuiGraphics g, int mx, int my, float pt) {
+                    renderBackground(g, mx, my, pt);
+                    this.renderBackground(g, mx, my, pt);
+                    super.renderBackground(g, mx, my, pt);
+                    super.render(g, mx, my, pt);
+                }
+            }
+        """)
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = root.resolve("src/main/java/example/PotScreen.java").readText()
+        assertTrue(output.contains("public void extractRenderState(GuiGraphicsExtractor g, int mx, int my, float pt)"), output)
+        assertFalse(output.contains("extractBackground("), output)
+        assertTrue(output.contains("super.extractRenderState(g, mx, my, pt);"), output)
+    }
+
+    @Test fun `non-container screens keep non-redundant or overridden renderBackground calls`() {
+        val (root, api) = fixture("non-container-keep-bg", """
+            package example;
+            import net.minecraft.client.gui.GuiGraphics;
+            import net.minecraft.client.gui.screens.Screen;
+            public class CustomBgScreen extends Screen {
+                Screen other;
+                boolean cond;
+                @Override
+                public void renderBackground(GuiGraphics g, int mx, int my, float pt) {}
+                @Override
+                public void render(GuiGraphics g, int mx, int my, float pt) {
+                    this.renderBackground(g, mx + 1, my, pt);
+                    other.renderBackground(g, mx, my, pt);
+                    if (cond) {
+                        this.renderBackground(g, mx, my, pt);
+                    }
+                    super.renderBackground(g, mx, my, pt);
+                    super.render(g, mx, my, pt);
+                }
+            }
+        """)
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = root.resolve("src/main/java/example/PotScreen.java").readText()
+        assertTrue(output.contains("this.extractBackground(g, mx + 1, my, pt);"), output)
+        assertTrue(output.contains("other.extractBackground(g, mx, my, pt);"), output)
+        assertTrue(output.contains("if (cond) {"), output)
+        assertTrue(output.contains("this.extractBackground(g, mx, my, pt);"), output)
+        assertTrue(output.contains("super.extractBackground(g, mx, my, pt);"), output)
+        assertTrue(output.contains("super.extractRenderState(g, mx, my, pt);"), output)
+    }
 }

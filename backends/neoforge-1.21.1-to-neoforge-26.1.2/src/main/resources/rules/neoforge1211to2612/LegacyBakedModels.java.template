@@ -448,6 +448,11 @@ public final class LegacyBakedModels {
         return new ModelsView(event.getBakingResult());
     }
 
+    /** 1.21.1 ModelEvent.BakingCompleted#getModels. */
+    public static Map<LegacyModelResourceLocation, LegacyBakedModel> models(ModelEvent.BakingCompleted event) {
+        return new ModelsView(event.getBakingResult());
+    }
+
     /** 1.21.1 BlockRenderDispatcher#getBlockModel / BlockModelShaper#getBlockModel. */
     /** Keep the old skip and external-hiding decisions ahead of the neighbour's occlusion shape. */
     public static boolean shouldRenderFace(BlockState state, BlockGetter level, BlockPos pos, Direction face, BlockPos neighbourPos) {
@@ -735,6 +740,21 @@ public final class LegacyBakedModels {
             LegacyBakedModel cached = this.views.get(key);
             if (cached != null) return cached;
             LegacyBakedModel view;
+            if (LegacyModelResourceLocation.MISSING_MODEL_VARIANT.equals(key)) {
+                LegacyBakedModel missing = this.result.standaloneModels().get(MISSING);
+                if (missing != null) {
+                    this.views.put(key, missing);
+                }
+                return missing;
+            }
+            if (key.isStandalone()) {
+                StandaloneModelKey<LegacyBakedModel> standalone = STANDALONE.get(key);
+                LegacyBakedModel model = standalone == null ? null : this.result.standaloneModels().get(standalone);
+                if (model != null) {
+                    this.views.put(key, model);
+                }
+                return model;
+            }
             if (key.isInventory()) {
                 if (!BuiltInRegistries.ITEM.containsKey(key.id()) || !this.result.itemStackModels().containsKey(key.id())) return null;
                 if (this.result.itemStackModels().get(key.id()) instanceof LegacyItemModelBridge bridge) {

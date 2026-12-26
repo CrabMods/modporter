@@ -118,24 +118,46 @@ internal class Neo2612ActualHurt(
                 parameters(target) == listOf(DAMAGE_SOURCE) && target.returnType.describe() == "boolean" &&
                     isA(target.declaringType(), LIVING_ENTITY)
             }
-            // A pure forwarding override lets the superclass own all damage accounting.
-            // Adding the frame/Pre/Post bridge here would apply it twice. The callback
-            // tail must continue to see the original parameters, in its original order.
+            // A pure forwarding override (or conditional single-branch armor-absorption wrapper like vanilla Wolf#actuallyHurt)
+            // lets the superclass own all damage accounting without touching health or damageContainers directly.
             if (invulnerability.isEmpty()) {
-                val first = (method.body.orElseThrow().statements.firstOrNull() as? ExpressionStmt)?.expression as? MethodCallExpr
-                if (first != null && first.nameAsString == "actuallyHurt" && first.scope.orElse(null)?.isSuperExpr == true &&
-                    first.arguments.map { (it as? NameExpr)?.nameAsString } == method.parameters.map { it.nameAsString } &&
+                val bodyStmts = method.body.orElseThrow().statements
+                val first = (bodyStmts.firstOrNull() as? ExpressionStmt)?.expression as? MethodCallExpr
+                fun singleSuperCall(stmt: Statement?): MethodCallExpr? = when (stmt) {
+                    is ExpressionStmt -> stmt.expression as? MethodCallExpr
+                    is BlockStmt -> (stmt.statements.singleOrNull() as? ExpressionStmt)?.expression as? MethodCallExpr
+                    else -> null
+                }
+                val conditionalSuper = (bodyStmts.singleOrNull() as? com.github.javaparser.ast.stmt.IfStmt)?.let { ifStmt ->
+                    val thenSuper = singleSuperCall(ifStmt.thenStmt)?.takeIf { it.nameAsString == "actuallyHurt" && it.scope.orElse(null)?.isSuperExpr == true }
+                    val elseSuper = singleSuperCall(ifStmt.elseStmt.orElse(null))?.takeIf { it.nameAsString == "actuallyHurt" && it.scope.orElse(null)?.isSuperExpr == true }
+                    when {
+                        thenSuper != null && elseSuper == null -> thenSuper
+                        elseSuper != null && thenSuper == null -> elseSuper
+                        else -> null
+                    }
+                }
+                val delegateCall = when {
+                    first != null && first.nameAsString == "actuallyHurt" && first.scope.orElse(null)?.isSuperExpr == true -> first
+                    conditionalSuper != null &&
+                        ownedCalls.none { it.nameAsString in setOf("setHealth", "setAbsorptionAmount") } &&
+                        method.findAll(NameExpr::class.java).none { it.nameAsString == "damageContainers" } &&
+                        method.findAll(FieldAccessExpr::class.java).none { it.nameAsString == "damageContainers" } -> conditionalSuper
+                    else -> null
+                }
+                if (delegateCall != null &&
+                    delegateCall.arguments.map { (it as? NameExpr)?.nameAsString } == method.parameters.map { it.nameAsString } &&
                     ownedCalls.none { it.nameAsString in setOf("onLivingDamagePre", "onLivingDamagePost", "setNewDamage") } &&
                     ownedCalls.count { it.nameAsString == "actuallyHurt" } == 1) {
-                    val target = Neo2612Resolution.method(first, types)
+                    val target = Neo2612Resolution.method(delegateCall, types)
                     require(legacySignature(target) && isA(target.declaringType(), LIVING_ENTITY)) {
-                        "Unbound damage delegation: $first"
+                        "Unbound damage delegation: $delegateCall"
                     }
                     val level = freshLevelName(method)
-                    delegated[method] = first
+                    delegated[method] = delegateCall
                     add(unit) {
                         method.parameters.add(0, Parameter(StaticJavaParser.parseType(SERVER_LEVEL), level))
-                        first.arguments.add(0, NameExpr(level))
+                        delegateCall.arguments.add(0, NameExpr(level))
                     }
                     continue
                 }

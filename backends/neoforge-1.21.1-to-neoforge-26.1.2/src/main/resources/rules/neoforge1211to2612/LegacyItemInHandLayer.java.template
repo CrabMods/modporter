@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.math.Axis;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.world.entity.HumanoidArm;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.item.ItemStack;
+
+/** 1.21.1 ItemInHandLayer (ItemInHandLayer.java:26-74) for legacy entity renderers outside HumanoidMobRenderer. */
+public class LegacyItemInHandLayer<T extends LivingEntity, M extends LegacyEntityModel<T> & LegacyArmedModel> extends LegacyRenderLayer<T, M> {
+    public LegacyItemInHandLayer(LegacyRenderLayerParent<T, M> renderer) {
+        super(renderer);
+    }
+
+    @Override
+    public void render(PoseStack poseStack, MultiBufferSource buffer, int packedLight, T entity,
+                       float limbSwing, float limbSwingAmount, float partialTicks, float ageInTicks,
+                       float netHeadYaw, float headPitch) {
+        boolean rightHanded = entity.getMainArm() == HumanoidArm.RIGHT;
+        ItemStack offhand = rightHanded ? entity.getOffhandItem() : entity.getMainHandItem();
+        ItemStack mainhand = rightHanded ? entity.getMainHandItem() : entity.getOffhandItem();
+        if (!offhand.isEmpty() || !mainhand.isEmpty()) {
+            poseStack.pushPose();
+            if (this.getParentModel().young) {
+                poseStack.translate(0.0F, 0.75F, 0.0F);
+                poseStack.scale(0.5F, 0.5F, 0.5F);
+            }
+            this.renderArmWithItem(entity, mainhand, ItemDisplayContext.THIRD_PERSON_RIGHT_HAND, HumanoidArm.RIGHT, poseStack, buffer, packedLight);
+            this.renderArmWithItem(entity, offhand, ItemDisplayContext.THIRD_PERSON_LEFT_HAND, HumanoidArm.LEFT, poseStack, buffer, packedLight);
+            poseStack.popPose();
+        }
+    }
+
+    protected void renderArmWithItem(LivingEntity entity, ItemStack stack, ItemDisplayContext displayContext,
+                                     HumanoidArm arm, PoseStack poseStack, MultiBufferSource buffer, int packedLight) {
+        if (!stack.isEmpty()) {
+            poseStack.pushPose();
+            this.getParentModel().translateToHand(arm, poseStack);
+            poseStack.mulPose(Axis.XP.rotationDegrees(-90.0F));
+            poseStack.mulPose(Axis.YP.rotationDegrees(180.0F));
+            boolean left = arm == HumanoidArm.LEFT;
+            poseStack.translate((float) (left ? -1 : 1) / 16.0F, 0.125F, -0.625F);
+            LegacyEntityItemRenderer.instance().renderStatic(
+                entity, stack, displayContext, left, poseStack, buffer, entity.level(),
+                packedLight, OverlayTexture.NO_OVERLAY, entity.getId());
+            poseStack.popPose();
+        }
+    }
+}

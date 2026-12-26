@@ -179,6 +179,47 @@ public final class LegacyBlockRenderer {
         return "MODEL";
     }
 
+    /** 1.21.1 BlockRenderDispatcher#renderBreakingTexture(state, pos, level, pose, consumer). */
+    public static void renderBreakingTexture(BlockState state, BlockPos pos, BlockGetter level, PoseStack poseStack, VertexConsumer consumer) {
+        renderBreakingTexture(state, pos, level, poseStack, consumer, ModelData.EMPTY);
+    }
+
+    /**
+     * 1.21.1 BlockRenderDispatcher#renderBreakingTexture(state, pos, level, pose, consumer, modelData) (:52-59):
+     * emits the block state's breaking overlay quads into the caller's VertexConsumer (such as
+     * {@link SheetedDecalTextureGenerator}) via the 26.1.2 BlockStateModel breaking path.
+     */
+    public static void renderBreakingTexture(BlockState state, BlockPos pos, BlockGetter level, PoseStack poseStack, VertexConsumer consumer, ModelData data) {
+        if (!shape(state).equals("MODEL")) return;
+        BlockStateModel model = Minecraft.getInstance().getModelManager().getBlockStateModelSet().get(state);
+        BlockAndTintGetter getter = level instanceof BlockAndTintGetter bat ? bat : BlockAndTintGetter.EMPTY;
+        if (model instanceof LegacyBlockModelBridge bridge && getter != BlockAndTintGetter.EMPTY) {
+            model = bridge.breaking(getter, pos, state);
+        }
+        RandomSource random = RandomSource.create(state.getSeed(pos));
+        List<BlockStateModelPart> parts = new ArrayList<>();
+        model.collectParts(getter, pos, state, random, parts);
+        com.mojang.blaze3d.vertex.QuadInstance quadInstance = new com.mojang.blaze3d.vertex.QuadInstance();
+        quadInstance.setLightCoords(15728880);
+        quadInstance.setOverlayCoords(net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY);
+        PoseStack.Pose pose = poseStack.last();
+        Vec3 offset = state.getOffset(pos);
+        if (offset.x != 0.0 || offset.y != 0.0 || offset.z != 0.0) {
+            pose = pose.copy();
+            pose.translate((float) offset.x, (float) offset.y, (float) offset.z);
+        }
+        for (BlockStateModelPart part : parts) {
+            for (Direction dir : DIRECTIONS) {
+                for (BakedQuad quad : part.getQuads(dir)) {
+                    consumer.putBakedQuad(pose, quad, quadInstance);
+                }
+            }
+            for (BakedQuad quad : part.getQuads(null)) {
+                consumer.putBakedQuad(pose, quad, quadInstance);
+            }
+        }
+    }
+
     /** 1.21.1 BlockRenderDispatcher#renderSingleBlock(state, pose, buffers, light, overlay). */
     public static void renderSingleBlock(BlockState state, PoseStack poseStack, MultiBufferSource buffers, int light, int overlay) {
         renderSingleBlock(state, poseStack, buffers, light, overlay, ModelData.EMPTY, null);

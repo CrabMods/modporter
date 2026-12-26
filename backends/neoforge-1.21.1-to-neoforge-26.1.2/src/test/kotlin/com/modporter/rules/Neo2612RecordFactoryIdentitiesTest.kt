@@ -11,6 +11,11 @@ import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
+import com.modporter.core.pipeline.PassResult
+import com.modporter.platforms.PlatformCoordinate
+import com.modporter.routes.MigrationEngine
+import com.modporter.routes.MigrationRoutes
+import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
 import com.modporter.rules.neoforge1211to2612.Neo2612ConstructorIdentities
 import com.modporter.rules.neoforge1211to2612.Neo2612Registrations
 import org.junit.jupiter.api.Test
@@ -370,5 +375,71 @@ class Neo2612RecordFactoryIdentitiesTest {
         URLClassLoader(arrayOf(classes.toUri().toURL()), null).use { loader ->
             loader.loadClass("example.Driver").getMethod("verify").invoke(null)
         }
+    }
+
+    @Test fun `Neo2612ApiTypesPass includes first-hop compat LegacyRecordItems while excluding v2612 helpers`() {
+        val root = temp.resolve("api-types-compat-helper").createDirectories()
+        val api = root.resolve("api")
+        val source = root.resolve("mod")
+        put(source, "gradle.properties", "mod_id=example\n")
+        put(api, "net/minecraft/resources/ResourceLocation.java", "package net.minecraft.resources; public record ResourceLocation(String path) {}")
+        put(api, "net/minecraft/resources/ResourceKey.java", """
+            package net.minecraft.resources;
+            public record ResourceKey<T>(String path) {
+                public static <T> ResourceKey<T> create(Object registry, ResourceLocation id) {
+                    return new ResourceKey<T>(id.path());
+                }
+            }
+        """)
+        put(api, "net/minecraft/core/registries/Registries.java", """
+            package net.minecraft.core.registries;
+            public final class Registries {
+                public static final Object ITEM = new Object();
+                public static final Object JUKEBOX_SONG = new Object();
+            }
+        """)
+        put(api, "net/minecraft/world/item/JukeboxSong.java", "package net.minecraft.world.item; public final class JukeboxSong {}")
+        put(api, "net/minecraft/world/item/Item.java", """
+            package net.minecraft.world.item;
+            import net.minecraft.resources.ResourceKey;
+            public class Item {
+                public Item(Properties properties) {}
+                public static class Properties {
+                    public Properties jukeboxPlayable(ResourceKey<JukeboxSong> key) { return this; }
+                    public Properties setId(ResourceKey<Item> key) { return this; }
+                }
+            }
+        """)
+        put(api, "net/neoforged/neoforge/registries/DeferredRegister.java", """
+            package net.neoforged.neoforge.registries;
+            public class DeferredRegister<T> {
+                public <I extends T> I register(String name, java.util.function.Supplier<I> factory) {
+                    return factory.get();
+                }
+            }
+        """)
+        val helperFile = put(source, "src/main/java/com/modporter/generated/example/compat/LegacyRecordItems.java", helper())
+        val v2612Text = """
+            package com.modporter.generated.example.v2612.items;
+            public final class ExistingV2612Helper {}
+        """.trimIndent() + "\n"
+        val v2612File = put(source, "src/main/java/com/modporter/generated/example/v2612/items/ExistingV2612Helper.java", v2612Text)
+        val recordsFile = put(source, "src/main/java/example/Records.java", records())
+
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(api, config))
+        solver.add(JavaParserTypeSolver(source.resolve("src/main/java"), config))
+        solver.add(ReflectionTypeSolver())
+        val context = MigrationEngine.context(
+            MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")),
+            allowExperimental = true
+        )
+        val result: PassResult = Neo2612ApiTypesPass(context, { config }, { solver }).apply(source)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        assertEquals(v2612Text, v2612File.readText())
+        assertTrue(helperFile.readText().contains("public final class LegacyRecordItems"))
+        assertTrue(recordsFile.readText().contains(".setId("), recordsFile.readText())
     }
 }

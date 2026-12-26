@@ -453,4 +453,100 @@ class Neo2612BlockLayersTest {
         val atlasJson = root.resolve("src/main/resources/assets/minecraft/atlases/blocks.json").readText()
         assertTrue(atlasJson.contains("\"example:modporter_cutout_copies\""), atlasJson)
     }
+
+    @Test fun `constant-factory RenderType map fields retype to LegacyBlockLayers Layer and escaping or unsupported maps refuse`() {
+        val base = """
+            package example;
+            import java.util.EnumMap;
+            import java.util.Map;
+            import net.minecraft.client.renderer.RenderType;
+            public abstract class BaseExt {
+                public enum Kind { SOLID, CUTOUT, CUTOUT_MIPPED, TRANSLUCENT }
+                protected final Map<Kind, RenderType> resolvedTypes = new EnumMap<>(Kind.class);
+                public BaseExt() {
+                    resolvedTypes.put(Kind.SOLID, RenderType.solid());
+                    resolvedTypes.put(Kind.CUTOUT, RenderType.cutout());
+                    resolvedTypes.put(Kind.CUTOUT_MIPPED, RenderType.cutoutMipped());
+                    resolvedTypes.put(Kind.TRANSLUCENT, RenderType.translucent());
+                }
+            }
+        """
+        val sub = """
+            package example;
+            import net.minecraft.client.renderer.ItemBlockRenderTypes;
+            import net.minecraft.world.level.block.Block;
+            public class SubExt extends BaseExt {
+                protected void apply(Block block, Kind layer) {
+                    ItemBlockRenderTypes.setRenderLayer(block, resolvedTypes.get(layer));
+                }
+            }
+        """
+        val root = project("layer-map-ok", mapOf("BaseExt.java" to base, "SubExt.java" to sub))
+        texture(root, "stone", 255)
+        val result = run(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val baseOut = root.resolve("src/main/java/example/BaseExt.java").readText()
+        val subOut = root.resolve("src/main/java/example/SubExt.java").readText()
+        val layerEnum = "com.modporter.generated.example.v2612.client.render.LegacyBlockLayers.Layer"
+        assertTrue(baseOut.contains("Map<Kind, $layerEnum> resolvedTypes"), baseOut)
+        assertTrue(baseOut.contains("resolvedTypes.put(Kind.SOLID, $layerEnum.SOLID);"), baseOut)
+        assertTrue(baseOut.contains("resolvedTypes.put(Kind.CUTOUT_MIPPED, $layerEnum.CUTOUT_MIPPED);"), baseOut)
+        assertFalse(baseOut.contains("import net.minecraft.client.renderer.RenderType;"), baseOut)
+        assertTrue(subOut.contains("com.modporter.generated.example.v2612.client.render.LegacyBlockLayers.block(block, resolvedTypes.get(layer));"), subOut)
+        assertFalse(subOut.contains("ItemBlockRenderTypes"), subOut)
+        val genLayers = root.resolve(helper).readText()
+        assertTrue(genLayers.contains("public static @Nullable Set<Layer> layers(Block block)") && genLayers.contains("claimNamespace"), genLayers)
+
+        // Refusal 1: tripwire() in map has no 26.1.2 counterpart
+        val badTripwire = project("layer-map-tripwire", mapOf(
+            "BaseExt.java" to base.replace("RenderType.translucent()", "RenderType.tripwire()"),
+            "SubExt.java" to sub
+        ))
+        val beforeTripwire = snapshot(badTripwire)
+        val resTripwire = run(badTripwire)
+        assertTrue(resTripwire.errors.any { "not a constant chunk type" in it }, resTripwire.errors.joinToString())
+        assertEquals(beforeTripwire, snapshot(badTripwire))
+
+        // Refusal 2: map escapes through a getter method
+        val badEscape = project("layer-map-escape", mapOf(
+            "BaseExt.java" to base.replace("                    resolvedTypes.put(Kind.TRANSLUCENT, RenderType.translucent());\n                }",
+                "                    resolvedTypes.put(Kind.TRANSLUCENT, RenderType.translucent());\n                }\n                public Map<Kind, RenderType> leak() { return resolvedTypes; }"),
+            "SubExt.java" to sub
+        ))
+        val beforeEscape = snapshot(badEscape)
+        val resEscape = run(badEscape)
+        assertTrue(resEscape.errors.any { "not a constant chunk type" in it }, resEscape.errors.joinToString())
+        assertEquals(beforeEscape, snapshot(badEscape))
+    }
+
+    @Test fun `chunks large model layer maps into helper methods to avoid clinit overflow`() {
+        val count = 50
+        val root = project("chunked-model-layers", mapOf("BlocksInit.java" to """
+            package example;
+            import net.minecraft.world.level.block.Block;
+            public class BlocksInit {
+                ${(0 until count).joinToString("\n                ") { "static final Block B$it = new Block();" }}
+            }
+        """)).also { dir ->
+            val assets = "src/main/resources/assets/example"
+            for (i in 0 until count) {
+                val id = "block_$i"
+                put(dir, "$assets/blockstates/$id.json", """{"variants":{"":{"model":"example:block/$id"}}}""")
+                put(dir, "$assets/models/block/$id.json", """{"parent":"block/cube_all","render_type":"minecraft:cutout","textures":{"all":"example:block/grass"}}""")
+            }
+        }
+        val result = run(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val generated = root.resolve(helper).readText()
+        assertTrue(generated.contains("buildModelLayers()"), generated)
+        assertTrue(generated.contains("populateModelLayers0("), generated)
+        assertTrue(generated.contains("populateModelLayers1("), generated)
+        assertTrue(generated.contains("putEntries("), generated)
+        assertTrue(generated.contains("Map.entry(\"example:block_0\", Layer.CUTOUT)"), generated)
+        assertTrue(generated.contains("Map.entry(\"example:block_49\", Layer.CUTOUT)"), generated)
+        val parsed = com.github.javaparser.JavaParser(
+            ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_25)
+        ).parse(generated)
+        assertTrue(parsed.isSuccessful, parsed.problems.joinToString())
+    }
 }

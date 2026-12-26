@@ -42,12 +42,22 @@ internal object Neo2612RecipeData {
                               val map: List<String> = emptyList(), val optional: List<String> = emptyList(),
                               val nullable: List<String> = emptyList())
 
+    private val standardIngredientFields = Fields(
+        map = listOf("key"),
+        optional = listOf("ingredients", "ingredient", "base", "template", "addition")
+    )
+
     /** Holder-set tag references in source-bound ingredient fields, including both version encodings. */
-    fun referencedTags(recipe: JsonObject, custom: Neo2612RecipeJsonFields? = null): List<JsonPrimitive> {
+    fun referencedTags(
+        recipe: JsonObject,
+        custom: Neo2612RecipeJsonFields? = null,
+        includeExternalStandard: Boolean = false
+    ): List<JsonPrimitive> {
         val raw = (recipe["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return emptyList()
         val type = if (':' in raw) raw else "minecraft:$raw"
-        val fields = vanilla[type] ?: custom?.contracts?.get(type)?.let { Fields(nullable = it.single, list = it.list, map = it.map) }
-            ?: return emptyList()
+        val fields = vanilla[type]
+            ?: custom?.contracts?.get(type)?.let { Fields(nullable = it.single, list = it.list, map = it.map) }
+            ?: if (includeExternalStandard && custom?.unbound?.containsKey(type) != true) standardIngredientFields else return emptyList()
         fun from(value: JsonElement): List<JsonPrimitive> = when (value) {
             is JsonPrimitive -> listOfNotNull(value.takeIf { it.isString && it.content.startsWith('#') })
             is JsonArray -> value.flatMap(::from)

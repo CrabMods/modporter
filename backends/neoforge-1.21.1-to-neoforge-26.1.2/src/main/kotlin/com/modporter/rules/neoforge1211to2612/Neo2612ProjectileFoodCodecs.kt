@@ -20,7 +20,11 @@ internal class Neo2612ProjectileFoodCodecs(private val project: Path, units: Lis
     private val foodFqn by lazy { helperFqn?.let { "$it.ProjectileFood" } }
     private val codecsFqn: String? by lazy { findCodecsClass(units) }
 
-    class Plan(val replacedCodec: VariableDeclarator?, val edits: List<() -> Unit>)
+    class Plan(
+        val replacedCodec: VariableDeclarator?,
+        val edits: List<() -> Unit>,
+        val claimedPossibleEffects: Set<ClassOrInterfaceType> = emptySet()
+    )
 
     private fun findCodecsClass(units: List<CompilationUnit>): String? {
         for (unit in units) {
@@ -71,13 +75,16 @@ internal class Neo2612ProjectileFoodCodecs(private val project: Path, units: Lis
         }
 
         val foodEffectOwner = codecsFqn ?: owner ?: ""
+        val claimedPossibleEffects = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<ClassOrInterfaceType, Boolean>())
         val hasFoodEffectsRecord = unit.findAll(RecordDeclaration::class.java).any { r ->
             r.nameAsString == "FoodEffects" &&
                 r.parameters.any { it.nameAsString == "foodProperty" } &&
                 r.getMethodsByName("execute").isNotEmpty()
         }
         if (hasFoodEffectsRecord) {
-            edits += hitActions(unit, food, "$foodEffectOwner.FoodEffect")
+            val (hitEdits, hitEffects) = hitActions(unit, food, "$foodEffectOwner.FoodEffect")
+            edits += hitEdits
+            claimedPossibleEffects.addAll(hitEffects)
         }
 
         val defaultFoodEdits = defaultFoods(unit, helper)
@@ -88,7 +95,7 @@ internal class Neo2612ProjectileFoodCodecs(private val project: Path, units: Lis
             if (effectFqn != null) edits += replaceHelper(unit, effectFqn)
         }
 
-        return if (replacedCodec != null || edits.isNotEmpty()) Plan(replacedCodec, edits) else null
+        return if (replacedCodec != null || edits.isNotEmpty()) Plan(replacedCodec, edits, claimedPossibleEffects) else null
     }
 
     private fun dropTemplate(unit: CompilationUnit): List<() -> Unit> {
@@ -140,16 +147,16 @@ internal class Neo2612ProjectileFoodCodecs(private val project: Path, units: Lis
         }))
     }
 
-    private fun hitActions(unit: CompilationUnit, foodType: String, foodEffectType: String): List<() -> Unit> {
+    private fun hitActions(unit: CompilationUnit, foodType: String, foodEffectType: String): Pair<List<() -> Unit>, Set<ClassOrInterfaceType>> {
         val action = unit.findAll(RecordDeclaration::class.java).single { it.nameAsString == "FoodEffects" }
         val food = action.parameters.single { it.nameAsString == "foodProperty" }
         val effects = action.getMethodsByName("execute").single().findAll(ClassOrInterfaceType::class.java)
-            .singleOrNull { it.nameAsString == "PossibleEffect" } ?: return emptyList()
-        return listOf({
+            .singleOrNull { it.nameAsString == "PossibleEffect" } ?: return emptyList<() -> Unit>() to emptySet()
+        return listOf<() -> Unit>({
             food.setType(foodType)
             effects.replace(StaticJavaParser.parseClassOrInterfaceType(foodEffectType))
             unit.imports.filter { it.nameAsString == "net.minecraft.world.food.FoodProperties" }.forEach { it.remove() }
-        })
+        }) to setOf(effects)
     }
 
     private fun defaultFoods(unit: CompilationUnit, helper: String): List<() -> Unit> =

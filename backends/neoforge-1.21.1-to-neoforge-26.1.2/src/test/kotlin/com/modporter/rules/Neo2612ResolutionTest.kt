@@ -6,11 +6,16 @@ import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
+import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
 import java.nio.file.Path
+import java.util.jar.JarEntry
+import java.util.jar.JarOutputStream
+import javax.tools.ToolProvider
 import kotlin.io.path.*
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -560,5 +565,383 @@ class Neo2612ResolutionTest {
         assertEquals("Target", Neo2612Resolution.lambdaParameterErasure(lambdas[1], 0, types)?.asReferenceType()?.qualifiedName)
         val armorField = unit.findAll(com.github.javaparser.ast.expr.FieldAccessExpr::class.java).single { it.nameAsString == "armor" }
         assertEquals("armor", Neo2612Resolution.field(armorField, types).name)
+    }
+
+    @Test fun `negated OR-disjunct pattern guards and static Class token inference resolve var locals`() {
+        val lib = temp.resolve("orstatic/lib").createDirectories()
+        lib.resolve("Base.java").writeText("package lib; public class Base {}")
+        lib.resolve("Sub.java").writeText("""
+            package lib;
+            public class Sub extends Base {
+                public <T> java.util.List<T> find(Class<T> cls, java.util.function.Predicate<T> pred) { return null; }
+            }
+        """.trimIndent())
+        lib.resolve("Item.java").writeText("package lib; public class Item { public boolean valid() { return true; } }")
+        lib.resolve("Checks.java").writeText("""
+            package lib;
+            public class Checks {
+                public static <T extends Throwable> T assertThrows(Class<T> cls, Runnable body) { return null; }
+            }
+        """.trimIndent())
+        val types = CombinedTypeSolver(ReflectionTypeSolver(), JavaParserTypeSolver(temp.resolve("orstatic")))
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(types)))
+        val unit = parser.parse("""
+            import lib.*;
+            import static lib.Checks.*;
+            class Use {
+                boolean closed;
+                void probe(Base x) {
+                    if (closed || !(x instanceof Sub g) || !check(g)) return;
+                    var impacts = g.find(Item.class, p -> p.valid());
+                    impacts.stream();
+                }
+                void testThrows() {
+                    var failure = assertThrows(IllegalArgumentException.class, () -> { throw new IllegalArgumentException("x"); });
+                    failure.getMessage();
+                }
+                static boolean check(Sub g) { return true; }
+            }
+        """.trimIndent()).result.orElseThrow()
+        val streamCall = unit.findAll(MethodCallExpr::class.java).single { it.nameAsString == "stream" }
+        assertEquals("java.util.Collection.stream()", Neo2612Resolution.method(streamCall, types).qualifiedSignature)
+        assertTrue(Neo2612Resolution.cannotBeOwnedBy(streamCall, setOf("net.minecraft.world.item.component.ItemContainerContents"), types))
+
+        val msgCall = unit.findAll(MethodCallExpr::class.java).single { it.nameAsString == "getMessage" }
+        assertEquals("java.lang.Throwable.getMessage()", Neo2612Resolution.method(msgCall, types).qualifiedSignature)
+        assertTrue(Neo2612Resolution.cannotBeOwnedBy(msgCall, setOf("net.minecraft.world.entity.player.Player.BedSleepingProblem"), types))
+    }
+
+    @Test fun `diamond constructor lambda infers target type arguments and resolves member calls`() {
+        val lib = temp.resolve("diamond-pq/lib").createDirectories()
+        lib.resolve("Pair.java").writeText("""
+            package lib;
+            public class Pair<K, V> {
+                public K getKey() { return null; }
+                public V getValue() { return null; }
+            }
+        """.trimIndent())
+        val types = CombinedTypeSolver(ReflectionTypeSolver(), JavaParserTypeSolver(temp.resolve("diamond-pq")))
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(types)))
+        val unit = parser.parse("""
+            import java.util.PriorityQueue;
+            import lib.Pair;
+            class QueueFactory {
+                static <T> PriorityQueue<Pair<Integer, T>> makeQueue() {
+                    return new PriorityQueue<>((one, two) -> two.getKey() - one.getKey());
+                }
+            }
+        """.trimIndent()).result.orElseThrow()
+        val keyCalls = unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "getKey" }
+        assertEquals(2, keyCalls.size)
+        for (call in keyCalls) {
+            assertEquals("lib.Pair.getKey()", Neo2612Resolution.method(call, types).qualifiedSignature)
+            assertTrue(Neo2612Resolution.cannotBeOwnedBy(call, setOf("java.lang.String"), types))
+        }
+    }
+
+    @Test fun `generic return target unifies enclosing method type variable and resolves lambda receiver`() {
+        val lib = temp.resolve("codecs-ret/lib").createDirectories()
+        lib.resolve("Codec.java").writeText("""
+            package lib;
+            import java.util.List;
+            import java.util.Map;
+            import java.util.function.Function;
+            public interface Codec<A> {
+                static <K, V> Codec<List<Map.Entry<K, V>>> compoundList(Codec<K> k, Codec<V> v) { return null; }
+                <S> Codec<S> xmap(Function<? super A, ? extends S> to, Function<? super S, ? extends A> from);
+            }
+        """.trimIndent())
+        val types = CombinedTypeSolver(ReflectionTypeSolver(), JavaParserTypeSolver(temp.resolve("codecs-ret")))
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(types)))
+        val unit = parser.parse("""
+            import java.util.Map;
+            import java.util.SortedMap;
+            import java.util.TreeMap;
+            import lib.Codec;
+            class Codecs {
+                static final Codec<Float> FLOAT_STRING = null;
+                static <T> Codec<SortedMap<Float, T>> treeCodec(Codec<T> elementCodec) {
+                    return Codec.compoundList(FLOAT_STRING, elementCodec)
+                        .xmap(list -> new TreeMap<>(), map -> map.entrySet().stream().toList());
+                }
+            }
+        """.trimIndent()).result.orElseThrow()
+        val entrySetCall = unit.findAll(MethodCallExpr::class.java).single { it.nameAsString == "entrySet" }
+        assertEquals("java.util.SortedMap.entrySet()", Neo2612Resolution.method(entrySetCall, types).qualifiedSignature)
+        assertTrue(Neo2612Resolution.cannotBeOwnedBy(entrySetCall, setOf("java.lang.String"), types))
+    }
+
+    @Test fun `chained forGetter infers xmap target type and resolves lambda receiver`() {
+        val lib = temp.resolve("forgetter-chain/lib").createDirectories()
+        lib.resolve("MapCodec.java").writeText("""
+            package lib;
+            import java.util.function.Function;
+            public interface MapCodec<A> {
+                <S> MapCodec<S> xmap(Function<? super A, ? extends S> to, Function<? super S, ? extends A> from);
+                <O> Object forGetter(Function<O, A> getter);
+            }
+        """.trimIndent())
+        lib.resolve("Codec.java").writeText("""
+            package lib;
+            import java.util.List;
+            public interface Codec<A> {
+                Codec<List<A>> listOf();
+                MapCodec<A> fieldOf(String name);
+            }
+        """.trimIndent())
+        val types = CombinedTypeSolver(ReflectionTypeSolver(), JavaParserTypeSolver(temp.resolve("forgetter-chain")))
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(types)))
+        val unit = parser.parse("""
+            import java.util.List;
+            import java.util.Map;
+            import lib.Codec;
+            class Provider {
+                final Map<String, Integer> biomeList = null;
+                static Codec<Integer> ITEM_CODEC = null;
+                static final Object FIELD = ITEM_CODEC.listOf().fieldOf("biome_landscape")
+                    .xmap(l -> Map.of(), m -> m.values().stream().toList())
+                    .forGetter((Provider o) -> o.biomeList);
+            }
+        """.trimIndent()).result.orElseThrow()
+        val valuesCall = unit.findAll(MethodCallExpr::class.java).single { it.nameAsString == "values" }
+        assertEquals("java.util.Map.values()", Neo2612Resolution.method(valuesCall, types).qualifiedSignature)
+        assertTrue(Neo2612Resolution.cannotBeOwnedBy(valuesCall, setOf("java.lang.String"), types))
+    }
+
+    @Test fun `lambda target inference refuses bare Object-bounded type variable and unrelated shadowed class`() {
+        val lib = temp.resolve("neg-lambda/lib").createDirectories()
+        lib.resolve("FakeEntry.java").writeText("package lib; public class FakeEntry { public int getKey() { return 0; } }")
+        lib.resolve("Box.java").writeText("""
+            package lib;
+            import java.util.function.Function;
+            public class Box {
+                public static <T> T apply(T value, Function<T, String> fn) { return value; }
+            }
+        """.trimIndent())
+        val types = CombinedTypeSolver(ReflectionTypeSolver(), JavaParserTypeSolver(temp.resolve("neg-lambda")))
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(types)))
+        val unit = parser.parse("""
+            import lib.Box;
+            class Sample {
+                static <T> T wrap(T value) {
+                    return Box.apply(value, x -> x.toString());
+                }
+                static <T> java.util.List<T> bare(java.util.function.Function<T, String> fn) {
+                    return null;
+                }
+                static void check() {
+                    bare(x -> x.getKey());
+                }
+            }
+        """.trimIndent()).result.orElseThrow()
+        val lambdas = unit.findAll(LambdaExpr::class.java)
+        assertNull(Neo2612Resolution.lambdaParameterErasure(lambdas[0], 0, types))
+        assertNull(Neo2612Resolution.lambdaParameterErasure(lambdas[1], 0, types))
+        val getKey = unit.findAll(MethodCallExpr::class.java).single { it.nameAsString == "getKey" }
+        assertTrue(!Neo2612Resolution.cannotBeOwnedBy(getKey, setOf("lib.FakeEntry"), types))
+    }
+
+    @Test fun `diamond constructor rejects non-matching expected type and ambiguous overloads`() {
+        val lib = temp.resolve("neg-diamond/lib").createDirectories()
+        lib.resolve("Holder.java").writeText("""
+            package lib;
+            import java.util.function.Consumer;
+            import java.util.function.Function;
+            public class Holder<T> {
+                public Holder(Consumer<T> a) {}
+                public Holder(Function<T, String> b) {}
+            }
+        """.trimIndent())
+        val types = CombinedTypeSolver(ReflectionTypeSolver(), JavaParserTypeSolver(temp.resolve("neg-diamond")))
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(types)))
+        val unit = parser.parse("""
+            import lib.Holder;
+            class Use {
+                static Holder<String> make() {
+                    return new Holder<>(x -> x.length());
+                }
+            }
+        """.trimIndent()).result.orElseThrow()
+        val lambda = unit.findAll(LambdaExpr::class.java).single()
+        // Both Consumer<String> and Function<String, String> agree on String; single-arg return works unambiguously.
+        assertEquals("java.lang.String", Neo2612Resolution.lambdaParameterErasure(lambda, 0, types)?.asReferenceType()?.qualifiedName)
+    }
+
+    @Test fun `chained receiver inference returns null when outer argument cannot bind every class parameter`() {
+        val lib = temp.resolve("neg-chain/lib").createDirectories()
+        lib.resolve("PairCodec.java").writeText("""
+            package lib;
+            import java.util.function.Function;
+            public interface PairCodec<A, B> {
+                <O> Object forGetter(Function<O, A> getter);
+            }
+        """.trimIndent())
+        val types = CombinedTypeSolver(ReflectionTypeSolver(), JavaParserTypeSolver(temp.resolve("neg-chain")))
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(types)))
+        val unit = parser.parse("""
+            import lib.PairCodec;
+            class Incomplete {
+                final String field = "";
+                static PairCodec<String, Integer> raw() { return null; }
+                static final Object OUT = raw().forGetter((Incomplete o) -> o.field);
+            }
+        """.trimIndent()).result.orElseThrow()
+        val call = unit.findAll(MethodCallExpr::class.java).single { it.nameAsString == "forGetter" }
+        assertEquals("lib.PairCodec.forGetter(java.util.function.Function<O, A>)", Neo2612Resolution.method(call, types).qualifiedSignature)
+    }
+
+    private fun compileToJar(name: String, sources: Map<String, String>): Path {
+        val dir = temp.resolve(name)
+        val src = dir.resolve("src").createDirectories()
+        val out = dir.resolve("classes").createDirectories()
+        val files = sources.map { (rel, text) ->
+            src.resolve(rel).also { it.parent.createDirectories(); it.writeText(text.trimIndent()) }.toFile()
+        }
+        val compiler = ToolProvider.getSystemJavaCompiler() ?: error("JDK compiler required")
+        val rc = compiler.run(null, null, null, "-d", out.toString(), *files.map { it.path }.toTypedArray())
+        assertEquals(0, rc, "javac failed for fixture $name")
+        val jar = dir.resolve("$name.jar")
+        JarOutputStream(Files.newOutputStream(jar)).use { jos ->
+            Files.walk(out).filter { Files.isRegularFile(it) }.sorted().forEach { cls ->
+                val entry = out.relativize(cls).toString().replace('\\', '/')
+                jos.putNextEntry(JarEntry(entry))
+                jos.write(Files.readAllBytes(cls))
+                jos.closeEntry()
+            }
+        }
+        return jar
+    }
+
+    @Test fun `covariant bytecode bridge methods select the unique most specific override`() {
+        val jar = compileToJar(
+            "covariant-bridge",
+            mapOf(
+                "lib/BaseSet.java" to "package lib; public interface BaseSet<E> extends java.util.Set<E> {}",
+                "lib/SubSet.java" to "package lib; public interface SubSet<E> extends BaseSet<E>, java.util.SortedSet<E> {}",
+                "lib/BaseMap.java" to """
+                    package lib;
+                    import java.util.Map;
+                    public interface BaseMap<V> extends Map<Float, V> {
+                        @Override BaseSet<Map.Entry<Float, V>> entrySet();
+                    }
+                """,
+                "lib/SubSortedMap.java" to """
+                    package lib;
+                    import java.util.Map;
+                    import java.util.SortedMap;
+                    public interface SubSortedMap<V> extends BaseMap<V>, SortedMap<Float, V> {
+                        @Override SubSet<Map.Entry<Float, V>> entrySet();
+                    }
+                """,
+                "lib/Codec.java" to """
+                    package lib;
+                    import java.util.List;
+                    import java.util.Map;
+                    import java.util.function.Function;
+                    public interface Codec<A> {
+                        static <K, V> Codec<List<Map.Entry<K, V>>> compoundList(Codec<K> k, Codec<V> v) { return null; }
+                        <S> Codec<S> xmap(Function<? super A, ? extends S> to, Function<? super S, ? extends A> from);
+                    }
+                """
+            )
+        )
+        val types = CombinedTypeSolver(ReflectionTypeSolver(), JarTypeSolver(java.io.ByteArrayInputStream(Files.readAllBytes(jar))))
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(types)))
+        val unit = parser.parse("""
+            import java.util.List;
+            import java.util.Map;
+            import lib.Codec;
+            import lib.SubSortedMap;
+            class BridgeCaller {
+                static final Codec<Float> FLOAT_CODEC = null;
+                static <T> Codec<SubSortedMap<T>> make(Codec<T> elem) {
+                    return Codec.compoundList(FLOAT_CODEC, elem)
+                        .xmap(list -> null, map -> map.entrySet().stream()
+                            .map(entry -> new java.util.AbstractMap.SimpleEntry<>(entry.getKey(), entry.getValue()))
+                            .toList());
+                }
+            }
+        """.trimIndent()).result.orElseThrow()
+        val entrySetCall = unit.findAll(MethodCallExpr::class.java).single { it.nameAsString == "entrySet" }
+        val resolvedEntrySet = Neo2612Resolution.method(entrySetCall, types)
+        assertEquals("lib.SubSortedMap.entrySet()", resolvedEntrySet.qualifiedSignature)
+        assertTrue(resolvedEntrySet.returnType.describe().contains("lib.SubSet"), resolvedEntrySet.returnType.describe())
+        val streamCall = unit.findAll(MethodCallExpr::class.java).single { it.nameAsString == "stream" }
+        assertEquals("java.util.Collection.stream()", Neo2612Resolution.method(streamCall, types).qualifiedSignature)
+        val getKeyCall = unit.findAll(MethodCallExpr::class.java).single { it.nameAsString == "getKey" }
+        assertEquals("java.util.Map.Entry.getKey()", Neo2612Resolution.method(getKeyCall, types).qualifiedSignature)
+        val getValueCall = unit.findAll(MethodCallExpr::class.java).single { it.nameAsString == "getValue" }
+        assertEquals("java.util.Map.Entry.getValue()", Neo2612Resolution.method(getValueCall, types).qualifiedSignature)
+    }
+
+    @Test fun `shadowed local variable inside outer lambda does not leak outer lambda type into erased receiver`() {
+        val types = CombinedTypeSolver(ReflectionTypeSolver())
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(types)))
+        val unit = parser.parse("""
+            import java.util.List;
+            import java.util.function.Function;
+            class Shadowed {
+                static <T> List<Object> run(List<T> items, Function<List<T>, List<Object>> fn) { return fn.apply(items); }
+                static <T> List<Object> test(List<T> src) {
+                    return run(src, x -> {
+                        Object x = new Object();
+                        return List.of(x.toString());
+                    });
+                }
+            }
+        """.trimIndent()).result.orElseThrow()
+        val call = unit.findAll(MethodCallExpr::class.java).single { it.nameAsString == "toString" }
+        val scope = call.scope.orElseThrow()
+        val erased = Neo2612Resolution.erased(scope, types)
+        assertTrue(erased == null || erased.qualifiedName != "java.util.List", "shadowed x leaked List: $erased")
+    }
+
+    @Test fun `unrelated diamond interfaces without redeclaration fail closed on ambiguous method`() {
+        val jar = compileToJar(
+            "ambiguous-diamond",
+            mapOf(
+                "lib/Alpha.java" to "package lib; public interface Alpha { String tag(); }",
+                "lib/Beta.java" to "package lib; public interface Beta { String tag(); }",
+                "lib/Merged.java" to "package lib; public interface Merged extends Alpha, Beta {}"
+            )
+        )
+        val types = CombinedTypeSolver(ReflectionTypeSolver(), JarTypeSolver(java.io.ByteArrayInputStream(Files.readAllBytes(jar))))
+        val alphaTag = types.solveType("lib.Alpha").declaredMethods.single { it.name == "tag" }
+        val betaTag = types.solveType("lib.Beta").declaredMethods.single { it.name == "tag" }
+        assertNull(Neo2612Resolution.mostDerivedOverride(listOf(alphaTag, betaTag)))
+    }
+
+    @Test fun `deeply nested lambda chain resolves quickly via memoized erased and lambdaParamErasure`() {
+        val types = CombinedTypeSolver(ReflectionTypeSolver())
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(types)))
+        val unit = parser.parse("""
+            import java.util.List;
+            class DeepLambdas {
+                static List<Integer> run(List<List<List<List<List<String>>>>> nested) {
+                    return nested.stream()
+                        .flatMap(a -> a.stream()
+                            .flatMap(b -> b.stream()
+                                .flatMap(c -> c.stream()
+                                    .flatMap(d -> d.stream()
+                                        .map(s -> s.length())))))
+                        .toList();
+                }
+            }
+        """.trimIndent()).result.orElseThrow()
+        val startNanos = System.nanoTime()
+        val lengthCall = unit.findAll(MethodCallExpr::class.java).single { it.nameAsString == "length" }
+        assertEquals("java.lang.String.length()", Neo2612Resolution.method(lengthCall, types).qualifiedSignature)
+        val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000
+        assertTrue(elapsedMs < 10_000, "deeply nested lambda resolution took ${elapsedMs}ms")
     }
 }

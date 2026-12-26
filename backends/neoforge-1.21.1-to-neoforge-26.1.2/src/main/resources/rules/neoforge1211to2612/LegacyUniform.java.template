@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package @PACKAGE@;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 import org.joml.Vector4f;
@@ -8,6 +11,7 @@ import org.joml.Vector4f;
 /** 1.21.1 {@code Uniform} facade over 26.1.2 uniform updates. */
 public final class LegacyUniform {
     private final String name;
+    private final FloatBuffer floatValues = ByteBuffer.allocateDirect(64).order(ByteOrder.nativeOrder()).asFloatBuffer();
 
     public LegacyUniform(String name) {
         this.name = name;
@@ -17,18 +21,90 @@ public final class LegacyUniform {
         return name;
     }
 
-    public void set(float v0) {}
-    public void set(float v0, float v1) {}
-    public void set(float v0, float v1, float v2) {}
-    public void set(float v0, float v1, float v2, float v3) {}
-    public void set(int v0) {}
-    public void set(int v0, int v1) {}
-    public void set(int v0, int v1, int v2) {}
-    public void set(int v0, int v1, int v2, int v3) {}
-    public void set(float[] values) {}
-    public void set(Matrix4f matrix) {}
-    public void set(Vector3f vec) {}
-    public void set(Vector4f vec) {}
-    public void setSafe(float v0, float v1, float v2, float v3) {}
-    public void setSafe(int v0, int v1, int v2, int v3) {}
+    public FloatBuffer getFloatBuffer() {
+        return floatValues;
+    }
+
+    public void set(float v0) {
+        floatValues.put(0, v0);
+    }
+
+    public void set(float v0, float v1) {
+        floatValues.put(0, v0);
+        floatValues.put(1, v1);
+    }
+
+    public void set(float v0, float v1, float v2) {
+        floatValues.put(0, v0);
+        floatValues.put(1, v1);
+        floatValues.put(2, v2);
+    }
+
+    public void set(float v0, float v1, float v2, float v3) {
+        floatValues.put(0, v0);
+        floatValues.put(1, v1);
+        floatValues.put(2, v2);
+        floatValues.put(3, v3);
+    }
+
+    public void set(int v0) {
+        floatValues.put(0, v0);
+    }
+
+    public void set(int v0, int v1) {
+        floatValues.put(0, v0);
+        floatValues.put(1, v1);
+    }
+
+    public void set(int v0, int v1, int v2) {
+        floatValues.put(0, v0);
+        floatValues.put(1, v1);
+        floatValues.put(2, v2);
+    }
+
+    public void set(int v0, int v1, int v2, int v3) {
+        floatValues.put(0, v0);
+        floatValues.put(1, v1);
+        floatValues.put(2, v2);
+        floatValues.put(3, v3);
+    }
+
+    public void set(float[] values) {
+        if (values == null) return;
+        int n = Math.min(values.length, floatValues.capacity());
+        for (int i = 0; i < n; i++) {
+            floatValues.put(i, values[i]);
+        }
+    }
+
+    public void set(Matrix4f matrix) {
+        if (matrix != null) {
+            matrix.get(0, floatValues);
+        }
+    }
+
+    public void set(Vector3f vec) {
+        if (vec != null) {
+            floatValues.put(0, vec.x());
+            floatValues.put(1, vec.y());
+            floatValues.put(2, vec.z());
+        }
+    }
+
+    public void set(Vector4f vec) {
+        if (vec != null) {
+            floatValues.put(0, vec.x());
+            floatValues.put(1, vec.y());
+            floatValues.put(2, vec.z());
+            floatValues.put(3, vec.w());
+        }
+    }
+
+    public void setSafe(float v0, float v1, float v2, float v3) {
+        set(v0, v1, v2, v3);
+    }
+
+    public void setSafe(int v0, int v1, int v2, int v3) {
+        set(v0, v1, v2, v3);
+    }
 }

@@ -3,6 +3,7 @@ package com.modporter.rules.neoforge1211to2612
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.StaticJavaParser
+import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.InstanceOfExpr
 import com.github.javaparser.ast.expr.NameExpr
@@ -39,7 +40,9 @@ private data class TypeDelta(val from: String, val to: String, val targetSource:
     /** A source-hierarchy replacement: a mixin unit names the vanilla class it targets, which stays a 26.1.2 class. */
     val outsideMixins: Boolean = false,
     /** Member types of [from] that 26.1.2 keeps there (HumanoidModel.ArmPose): their references keep the qualified source owner. */
-    val keepNested: List<String> = emptyList())
+    val keepNested: List<String> = emptyList(),
+    /** True when the 26.1.2 target class dropped its 1.21.1 type parameters (e.g. non-generic model classes). */
+    val dropTypeArguments: Boolean = false)
 /**
  * `targetArguments` is the complete target argument list; `@n@` names source argument n.
  * Source arguments a template drops must equal their `literalArguments` value, and a
@@ -71,7 +74,8 @@ private data class WildcardTypeProjection(val owner: Type, val replacement: Type
     val references: IdentityHashMap<ClassOrInterfaceType, ClassOrInterfaceType>)
 /** A planned rename of one source type reference: its target simple name, qualifier and generic arguments. */
 private class TypeRename(val node: ClassOrInterfaceType, private val name: String, private val scope: String?,
-    private val typeArguments: com.github.javaparser.ast.NodeList<Type>?) {
+    private val typeArguments: com.github.javaparser.ast.NodeList<Type>?,
+    val dropsTypeArguments: Boolean = false) {
     /**
      * The node replaced to carry this rename. The lexical printer does not observe a replaced owner scope inside a
      * member type (`Owner.Member`), so the rename of a scope replaces the outermost member type of its scope chain.
@@ -86,7 +90,8 @@ private class TypeRename(val node: ClassOrInterfaceType, private val name: Strin
     fun applyTo(target: ClassOrInterfaceType) {
         target.setName(name)
         if (scope != null) target.setScope(StaticJavaParser.parseClassOrInterfaceType(scope))
-        if (typeArguments != null) target.setTypeArguments(typeArguments.map { it.clone() }.toCollection(com.github.javaparser.ast.NodeList()))
+        if (dropsTypeArguments) target.removeTypeArguments()
+        else if (typeArguments != null) target.setTypeArguments(typeArguments.map { it.clone() }.toCollection(com.github.javaparser.ast.NodeList()))
     }
 }
 private data class BoundJavaUnit(val file: Path, val before: String,
@@ -119,6 +124,11 @@ class Neo2612ApiTypesPass(
     private val gameTestStructures: Neo2612GameTestStructures? = null,
     /** Java roots of every declared source set, main first; the conventional `src/<set>/java` roots by default. */
     private val javaRoots: (Path) -> List<Path> = { Neo2612SourceSets.conventionalJavaRoots(it) },
+    /** Main Java roots (module + shared common main roots) exempt from the secondary-source-set textual pre-filter. */
+    private val mainJavaRoots: (Path) -> Set<Path> = { project ->
+        javaRoots(project).map { it.toAbsolutePath().normalize() }.filter { it.endsWith("src/main/java") }.toSet()
+            .ifEmpty { setOf(project.resolve("src/main/java").toAbsolutePath().normalize()) }
+    },
     private val screens: Neo2612ContainerScreens = Neo2612ContainerScreens(),
     private val guiText: Neo2612GuiText = Neo2612GuiText(),
     /** Static helpers that only set 1.21.1 global render state: withheld when uncalled, fail closed when called. */
@@ -270,21 +280,28 @@ class Neo2612ApiTypesPass(
     private fun processBound(project: Path, write: Boolean, ruleExecution: RuleExecution): PassResult {
         gameTestStructures?.required?.clear()
         mixins.reset(project)
-        if (!needsSymbols(project)) return PassResult(name, emptyList())
+        if (!needsSymbols(project, javaRoots(project))) return PassResult(name, emptyList())
         val base = legacyPlatformAliases(this.delta)
         val geckoLib = targetGeckoLibPinned && Neo2612LibraryApiSurfaces.hasModule(sourceModules(), Neo2612GeckoLibControllers.MODULE)
         val botania = targetBotaniaPinned && Neo2612LibraryApiSurfaces.hasModule(sourceModules(), Neo2612LibraryApiSurfaces.BOTANIA_MODULE)
+        val linkedRelocated = linked?.relocatedTypes().orEmpty()
         val baseDelta = try {
+            val explicitFroms = base.types.map { it.from }.toMutableSet()
             val moves = buildList {
                 if (geckoLib) addAll(libraryTypeMoves("geckolib-type-relocations.json",
                     Neo2612GeckoLibControllers.MODULE, Neo2612GeckoLibControllers.TARGET))
                 if (botania) addAll(libraryTypeMoves("botania-type-relocations.json",
                     Neo2612LibraryApiSurfaces.BOTANIA_MODULE, Neo2612LibraryApiSurfaces.TARGET_BOTANIA))
+            }.toMutableList()
+            explicitFroms.addAll(moves.map { it.from })
+            for (rel in linkedRelocated) {
+                if (explicitFroms.add(rel.from)) moves += TypeDelta(rel.from, rel.to, rel.targetClass, rel.sha256)
             }
             if (moves.isEmpty()) base else base.copy(types = base.types + moves)
         } catch (failure: IllegalArgumentException) {
             return PassResult(name, emptyList(), errors = listOf("Cannot bind library API migration: ${failure.message}"))
         }
+        val linkedRelocationMap = linkedRelocated.associate { it.from to it.to }
         val hasPonderSource = Neo2612LibraryApiSurfaces.hasModule(sourceModules(), Neo2612LibraryApiSurfaces.PONDER_MODULE)
         val delta = if (targetPonderPinned && hasPonderSource) try {
             baseDelta.copy(types = baseDelta.types + ponderCatnipLibraryTypeMoves() + TypeDelta(
@@ -311,6 +328,7 @@ class Neo2612ApiTypesPass(
         val sharedVariableTypes = IdentityHashMap<com.github.javaparser.ast.expr.VariableDeclarationExpr, MutableList<VariableTypeProjection>>()
         val sharedFieldTypes = IdentityHashMap<FieldDeclaration, MutableList<VariableTypeProjection>>()
         val creationTypeRenames = IdentityHashMap<ObjectCreationExpr, List<TypeRename>>()
+        val mainRoots = mainJavaRoots(project).map { it.toAbsolutePath().normalize() }.toSet()
         try {
             // A consumer links the datagen contracts its ported libraries publish (Neo2612LookupCarriers, threaded public members).
             linked?.let { datagen.linkedContracts = it.datagenContracts() }
@@ -321,14 +339,13 @@ class Neo2612ApiTypesPass(
             datagen.libraryContracts = { libraryDatagen.contracts() }
             datagen.libraryFiles = { root -> libraryDatagen.generated(root) }
             libraryDatagen.withhold = { root, member -> renderState.withhold(root, member) }
-            Neo2612Resolution.memoized { datagen.prepare(project, parser, types()) }
+            Neo2612Resolution.memoized { datagen.prepare(project, parser, types(), mainRoots) }
             // This project's trim materials on vanilla armour icons (Neo2612TrimMaterials#casesMixin, lead decision datagen round 7).
             datagen.trimCasesMixin()?.let { mixins.register(project, it) }
         } catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove datagen lookup transport: ${failure.message}"))
         }
         val unitRoots = linkedMapOf<Path, Path>()
-        val mainRoot = project.resolve("src/main/java").toAbsolutePath().normalize()
         val migrated = migratedNames()
         val methodsByName = delta.methods.filterNot { it.overrides }.groupBy { it.name }
         val fieldsByName = delta.fields.groupBy { it.name }
@@ -336,13 +353,15 @@ class Neo2612ApiTypesPass(
         for (root in roots) for (file in Neo2612SourceSets.javaFiles(root)) {
             // One solver binds every source set: a type declared by two of them has no single owner.
             val relative = root.relativize(file).toString().replace('\\', '/')
+            if (isV2612GeneratedPath(relative)) continue
+            val before = file.readText()
+            if (isMigrated2612GameTestShim(relative, before)) continue
             declaredBy.putIfAbsent(relative, root)?.let { other ->
                 errors += "Source sets ${project.relativize(other)} and ${project.relativize(root)} both declare $relative; one shared type solver cannot bind both"
             }
-            val before = file.readText()
             // Secondary source sets (tests, test mods) take the same textual gate as needsSymbols per file:
             // a file naming no migrated API stays untouched and is left to the target compiler.
-            if (root != mainRoot) {
+            if (root !in mainRoots) {
                 val executable = SourceMask.mask(before)
                 if (migrated.none { it.containsMatchIn(executable) }) continue
             }
@@ -351,9 +370,12 @@ class Neo2612ApiTypesPass(
                 require(result.isSuccessful) { "Cannot bind source syntax: ${result.problems}" }
                 // Hash-bound generated-source families need the exact file whose unchanged bytes were parsed here.
                 val unit = result.result.orElseThrow().setStorage(file)
-                // The lexical range index repeatedly scans large ASTs, such as embedded data corpora.
+                // The lexical range index repeatedly scans large ASTs, such as embedded data corpora, and
+                // JavaParser's RecordDeclaration ConcreteSyntaxModel omits TYPE_PARAMETERS (crashing LPP at '<' on edit).
                 // Those units keep their original bytes if untouched and use the same verified printer if changed.
-                if (before.length >= 1024 * 1024) canonicalPrintUnits.add(file)
+                val hasGenericRecord = unit.findAll(com.github.javaparser.ast.body.RecordDeclaration::class.java)
+                    .any { it.typeParameters.isNotEmpty() }
+                if (before.length >= 1024 * 1024 || hasGenericRecord) canonicalPrintUnits.add(file)
                 else LexicalPreservingPrinter.setup(unit)
                 sourceUnits[file] = before to unit
                 unitRoots[file] = root
@@ -412,16 +434,27 @@ class Neo2612ApiTypesPass(
         catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove effect removal callbacks: ${failure.message}"))
         }
-        val villagerTrades = try { Neo2612VillagerTrades(project, sourceUnits.values.map { it.second }) }
-        catch (failure: Exception) {
-            return PassResult(name, emptyList(), errors = listOf("Cannot prove villager trade transport: ${failure.message}"))
-        }
+        val villagerTrades = runCatching { Neo2612VillagerTrades(project, sourceUnits.values.map { it.second }) }.getOrNull()
+        val dynamicVillagerTrades = Neo2612DynamicVillagerTrades(
+            enabled = villagerTrades == null || villagerTrades.generated().isEmpty(),
+            mixins = mixins,
+            markBaseHelperUsed = general::markVillagerTradesUsed
+        )
+        val containerScreenBackground = Neo2612ContainerScreenBackground(mixins)
+        val anvilRepair = Neo2612AnvilRepair(project, sourceUnits.values.map { it.second }, mixins)
+        var dynamicPlayerMessages = false
         val tagStrings = Neo2612NbtStrings(project)
         val ownership = try { Neo2612Ownership(project, sourceUnits.values.map { it.second }, types()) }
         catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove legacy ownership storage: ${failure.message}"))
         }
         val itemCooldowns = Neo2612ItemCooldowns(project,sourceUnits.values.map{it.second},types(),mixins)
+        val itemComponentApply = Neo2612ItemComponentApply(project, types())
+        val collapsedEnumAnnotations = try {
+            Neo2612CollapsedEnumAnnotations(project, sourceUnits.values.map { it.second }, types())
+        } catch (failure: Exception) {
+            return PassResult(name, emptyList(), errors = listOf("Cannot preserve collapsed enum annotation identity: ${failure.message}"))
+        }
         val attributeComputations = Neo2612AttributeComputations(project)
         val damageDefaults = try { Neo2612EntityHurtDefaults(sourceUnits.values.map { it.second }, project, mixins) }
         catch (failure: Exception) {
@@ -430,6 +463,12 @@ class Neo2612ApiTypesPass(
         val entityPhysical = try { Neo2612EntityPhysicalContracts(project, sourceUnits.values.map { it.second }, types(), mixins) }
         catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove entity physical contracts: ${failure.message}"))
+        }
+        val mixinResourceRoots = roots.map { it.resolveSibling("resources") }.distinct().filter { it.isDirectory() }
+        val detachedMixins = Neo2612DetachedMixinInterfaces(project, sourceUnits.values.map { it.second }, mixins, mixinResourceRoots)
+        val mixinTargetContracts = try { Neo2612MixinTargetContracts(project, sourceUnits.values.map { it.second }, types(), mixins, detachedMixins) }
+        catch (failure: Exception) {
+            return PassResult(name, emptyList(), errors = listOf("Cannot prove mixin target contracts: ${failure.message}"))
         }
         val entityQueries = Neo2612EntityQueries(project, sourceUnits.values.map { it.second }, types(), mixins)
         val entityLootQueries = try { Neo2612EntityLootQueries(project, sourceUnits.values.map { it.second }, types(), mixins) }
@@ -484,6 +523,11 @@ class Neo2612ApiTypesPass(
         catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove source damage dispatch: ${failure.message}"))
         }
+        val mathContracts = try {
+            Neo2612MathContracts(project, sourceUnits.map { (file, input) -> input.second to unitRoots.getValue(file) }, types())
+        } catch (failure: Exception) {
+            return PassResult(name, emptyList(), errors = listOf("Cannot prove math parameter-order contracts: ${failure.message}"))
+        }
         val entityKill = try { Neo2612EntityKill(sourceUnits.values.map { it.second }, types()) }
         catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove source entity kill hooks: ${failure.message}"))
@@ -532,7 +576,8 @@ class Neo2612ApiTypesPass(
             return PassResult(name, emptyList(), errors = listOf("Cannot prove entity mixin contracts: ${failure.message}"))
         }
         val entityRendering = try { Neo2612EntityRendering(project, projectUnits, types(), mixins,
-            sourceModules(), blockEntityRenderers.cameraOrientations, avatarModelFlow.claimedNodes(), avatarModelFlow::ownsPlayerModel) }
+            sourceModules(), blockEntityRenderers.cameraOrientations, avatarModelFlow.claimedNodes(), avatarModelFlow::ownsPlayerModel,
+            linked?.libraries().orEmpty()) }
         catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove entity rendering contracts: ${failure.message}"))
         }
@@ -556,7 +601,9 @@ class Neo2612ApiTypesPass(
         }
         // The linked library rule retypes the mod's ItemColor references only when a linked library declares an item colour
         // table; otherwise the project rule (Neo2612ProjectItemColors) generates the mod's own interface.
-        val viewportEvents = Neo2612ViewportEvents(sourceUnits.values.map { it.second }, sourceModules, types = types) { linked?.linksItemColors() == true }
+        val viewportEvents = Neo2612ViewportEvents(sourceUnits.values.map { it.second }, sourceModules, types = types,
+            linkedClientContracts = { linked?.linksItemColors() == true },
+            forceItemColors = { visuals?.needsProjectItemColors == true })
         // The 1.21.1 isFoggyAt entry of the current client level's effects, requested by the families that reproduce its readers.
         val dimensionEffects = Neo2612DimensionEffects({ sourceUnits.values.map { it.second } }) { linked?.manifests().orEmpty() }
         dimensionEffects.prepare()
@@ -607,6 +654,7 @@ class Neo2612ApiTypesPass(
         layers.provenEntitySceneBlocks = libraryReplicas.entitySceneBlocks(sourceUnits.values.map { it.second }, bakedModels.inheritedAnimated.keys, replicas.customRendererItems)
         // Item registration names of replica custom-renderer items, read before any source rewrite (resources pass, vanilla builtin/entity parents).
         val customRendererItemNames = libraryReplicas.customRendererHolderNames(sourceUnits.values.map { it.second }, replicas.customRendererItems) + blockEntityRenderers.customRendererItemNames
+        val (provenRegisteredItems, provenRegisteredItemsReason) = Neo2612LegacyItemModels.proveRegisteredItemPaths(project, sourceUnits.values.map { it.second })
         val gameTests = try {
             Neo2612GameTests(project, sourceUnits.map { (file, input) -> input.second to unitRoots.getValue(file) }, types(), mixins, gameTestStructures,
                 delta.types.filter { it.from != it.to && !it.to.contains("@MODID@") }.associate { it.from to it.to })
@@ -617,7 +665,12 @@ class Neo2612ApiTypesPass(
         // Server tick listeners keep 1.21.1's full integrated-server tick before any login.
         val startTick = Neo2612IntegratedServerStartTick(project, sourceUnits.values.map { it.second }, mixins)
         val itemHitTransport = Neo2612ItemHitTransport(project, mixins)
-        val itemRecipes = try { Neo2612ItemRecipeContracts(project, sourceUnits.values.map { it.second }, mixins, types(), itemHitTransport).also { it.prepareDescriptions() } }
+        val itemRecipes = try {
+            Neo2612ItemRecipeContracts(
+                project, sourceUnits.values.map { it.second }, mixins, types(), itemHitTransport,
+                useDatagenSafeRemainder = { datagen.handlesDatagenCraftingRemainder(it) }
+            ).also { it.prepareDescriptions() }
+        }
         catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove item and recipe contracts: ${failure.message}"))
         }
@@ -666,6 +719,7 @@ class Neo2612ApiTypesPass(
         val retainedStaticHolders by lazy {
             Neo2612ItemContracts.retainedStaticHolders(projectUnits, types(), itemRecipes.itemUseResults)
         }
+        val clientSingletonCaches = Neo2612InputContracts.planClientSingletonCaches(projectUnits, types())
         val blockConstructors = Neo2612BlockConstructors(project, types())
         val containerOpeners = try { Neo2612ContainerOpenersContracts(project, sourceUnits.values.map { it.second }, types()) }
         catch (failure: Exception) {
@@ -698,6 +752,8 @@ class Neo2612ApiTypesPass(
             runCatching { project.relativize(file) }.getOrDefault(file).toString().replace('\\', '/') } }
         val guiTint = Neo2612GuiTintContracts(project, sourceUnits.values.map { it.second }, types())
         val commonSetupStacks = Neo2612CommonSetupStacks(project, sourceUnits.values.map { it.second }, types())
+        val creativeTabDisplay = Neo2612CreativeTabDisplay(project, types())
+        val dynamicItemAttributes = Neo2612DynamicItemAttributes(project, types())
         entityRendering.claim(gui.claimedDispatcherCalls())
         val avatarEntityCapture = Neo2612LegacyAvatarEntityCapture(project, mixins, enabled = true, units = projectUnits)
         val ponderParrot = Neo2612PonderParrotElement(project, sourceModules, targetPonderPinned)
@@ -750,6 +806,9 @@ class Neo2612ApiTypesPass(
         val legacyPackageMotion = Neo2612LegacyPackageMotion(project)
         val legacyDatagenIngredient = Neo2612LegacyDatagenIngredient(project)
         val recipeBook = Neo2612RecipeBookContracts(project, projectUnits)
+        val legacyDataAndTags = Neo2612LegacyDataAndTagContracts(project, projectUnits, types(), mixins, detachedMixins)
+        val legacyClientExtras = Neo2612LegacyClientExtras(project, projectUnits, types(), mixins, { gui.markQuadsUsed() }, { renderContracts.markShaderUsed() }, { renderContracts.markLightTextureUsed() }, { renderContracts.markVboAndSkyCloudsUsed() })
+        val entityWorldContracts = Neo2612EntityWorldContracts(project, projectUnits, types(), mixins)
         recipes.onRecipeCompatUsed = general::markRecipeCompatUsed
         for ((file, input) in sourceUnits) {
                 val (before, unit) = input
@@ -790,6 +849,12 @@ class Neo2612ApiTypesPass(
                             Confidence.MEDIUM, "neo2612-block-colors-accessor")
                         continue
                     }
+                    if (viewportEvents.retiresItemColorsAccessor(project, unit, mixins)) {
+                        retirements.add(file)
+                        changes += Change(file, 1, "Replace removed ItemColors field accessor with LegacyItemColors entries view", before, "",
+                            Confidence.MEDIUM, "neo2612-item-colors-accessor")
+                        continue
+                    }
                     val gameTestReplacement = gameTests.replacement(unit)
                     val legacyArmPoseReplacement = itemRecipes.legacyArmPoses.replacement(unit)
                     val avatarEntityCaptureReplacement = avatarEntityCapture.replacement(unit, before)
@@ -826,9 +891,11 @@ class Neo2612ApiTypesPass(
                     val geckoLibActions = if (geckoLib) Neo2612GeckoLibControllers.plan(unit, geckoMovementActors) +
                         Neo2612GeckoLibRenderers.plan(unit, geckoMovement) else emptyList()
                     actions += recipeBook.plan(unit, types())
+                    val exactCustomModelData = Neo2612ExactCustomModelData.planWithClaims(unit, types(), projectUnits)
                     // Plan the whole-expression families while every source node is still bound, before type deltas claim patterns.
                     val generalActions = general.plan(project, unit, types(), { itemRecipes.replaces(it) || emptyIngredients.ownsCall(it) },
-                        reprintExpressions, gui::ownsInventoryCall, projectDeclaredTypes)
+                        reprintExpressions, gui::ownsInventoryCall, projectDeclaredTypes, exactCustomModelData.claimedNodes,
+                        claimedLevelDataCall = { serverCommands.legacyLevelData.ownsWeatherSetterCall(it, types()) || serverCommands.legacyClock.ownsLevelDataDayTimeCall(project, it, types()) })
                     val variableTypes = mutableListOf<VariableTypeProjection>()
                     val wildcardTypes = mutableListOf<WildcardTypeProjection>()
                     val mixinUnit = Neo2612EntityRendering.isMixinUnit(unit)
@@ -836,8 +903,8 @@ class Neo2612ApiTypesPass(
                     // a replaced type is a reparsed copy, so a rename inside it must already be in place.
                     val typeRenames = mutableListOf<TypeRename>()
                     val typeLoopStart = actions.size
-                    // A library's chunk layer declarations are re-declared by its client contract, not by the type delta.
-                    val libraryClaims = library.claims(project, unit)
+                    // A library's chunk layer declarations and proven constant-factory layer maps are re-declared by their layer contract, not by the type delta.
+                    val libraryClaims = library.claims(project, unit) + layers.claims(project, unit, projectUnits, types())
                     val tagAppenderBase = legacyTagAppenders.sourceBase(unit)
                     val datagenOwner = linkedDatagen.owner(unit)
                     // This loop only schedules edits. Discard the index before applying them.
@@ -847,6 +914,7 @@ class Neo2612ApiTypesPass(
                     }
                     for (specification in delta.types) {
                         if (specification.outsideMixins && mixinUnit) continue
+                        if (specification.from == Neo2612AnvilRepair.ANVIL_REPAIR_EVENT && anvilRepair.ownsEvent) continue
                         if (specification.from == Neo2612EntityRendering.HUMANOID_MODEL && entityRendering.ownsNativePoseModel(unit)) continue
                         if (specification.from == Neo2612AvatarModelFlow.PLAYER_MODEL &&
                             avatarModelFlow.ownsPlayerModel(unit)) continue
@@ -857,7 +925,7 @@ class Neo2612ApiTypesPass(
                             maskedSource.contains(specification.from) ||
                             typesByName.containsKey(simple)
                         if (!relevant) continue
-                        val rule = modIdTarget(specification, project, datagenOwner)
+                        val rule = modIdTarget(specification, project, datagenOwner, entityRendering.sharedModelBasePackage)
                         if (datagenOwner != null && Neo2612LinkedDatagenTypes.retargets(specification.from, specification.to) &&
                             typesByName.containsKey(simple)) linkedDatagen.requireShipped(datagenOwner, rule.to)
                         val newSimple = rule.to.substringAfterLast('.')
@@ -879,7 +947,7 @@ class Neo2612ApiTypesPass(
                             return existing.isSolved && existing.correspondingDeclaration.qualifiedName != rule.to
                         }
                         typesByName[simple].orEmpty().forEach typeLoop@{ node ->
-                            if (node === tagAppenderBase || libraryClaims.any { it === node } || geckoPoses?.ownsType(node) == true) return@typeLoop
+                            if (node === tagAppenderBase || libraryClaims.any { it === node } || geckoPoses?.ownsType(node) == true || collapsedEnumAnnotations.ownsNode(node)) return@typeLoop
                             val referenceScope = (node.parentNode.orElse(null) as? com.github.javaparser.ast.expr.TypeExpr)?.let { expression ->
                                 (expression.parentNode.orElse(null) as? com.github.javaparser.ast.expr.MethodReferenceExpr)?.takeIf { it.scope === expression }
                             }
@@ -903,8 +971,23 @@ class Neo2612ApiTypesPass(
                             }
                             // InstanceOfExpr and its TypePatternExpr both carry the type. Only identity-preserving package
                             // moves enter this lane; reprint both bound type references after all child actions.
-                            val resolved = node.resolve()
+                            val resolved = try {
+                                node.resolve()
+                            } catch (failure: com.github.javaparser.resolution.UnsolvedSymbolException) {
+                                // JLS 6.5.5.2: inherited nested member types (e.g. InvertedLootItemCondition.Builder
+                                // inherited from LootItemCondition.Builder) are missed by JavaParser's direct lookup.
+                                val inherited = node.scope.orElse(null)?.let { ownerNode ->
+                                    runCatching {
+                                        val ownerDecl = ownerNode.resolve().asReferenceType().typeDeclaration.orElse(null)
+                                        ownerDecl?.allAncestors?.firstNotNullOfOrNull { ancestor ->
+                                            ancestor.typeDeclaration.orElse(null)?.internalTypes()?.firstOrNull { it.name == node.nameAsString }
+                                        }?.let { com.github.javaparser.resolution.model.typesystem.ReferenceTypeImpl(it) }
+                                    }.getOrNull()
+                                }
+                                inherited ?: throw failure
+                            }
                             if (resolved.isReferenceType && resolved.asReferenceType().qualifiedName == rule.from) {
+                                if (rule.from == rule.to && rule.dropTypeArguments && node.typeArguments.isEmpty) return@typeLoop
                                 if (patternType) {
                                     require(entityRendering.retargetsPattern(test = requireNotNull(patternTest)) ||
                                         newSimple == simple && rule.targetTypeArguments.isEmpty() && !rule.to.startsWith("com.modporter.generated.")) {
@@ -916,7 +999,7 @@ class Neo2612ApiTypesPass(
                                     // JavaParser's lexical observer cannot mutate the duplicated pattern types. Keep the
                                     // original tree until every child action is done, then rename both types on its reprint.
                                     patternRenames.getOrPut(test) { mutableListOf() } += TypeRename(node, newSimple,
-                                        if (qualified) rule.to.substringBeforeLast('.') else null, null)
+                                        if (qualified) rule.to.substringBeforeLast('.') else null, null, rule.dropTypeArguments)
                                     return@typeLoop
                                 }
                                 // A kept member type stays the 26.1.2 member of the unchanged owner, named by its qualified name.
@@ -952,7 +1035,7 @@ class Neo2612ApiTypesPass(
                                     }
                                 }
                                 val genericArguments = if (kept || rule.targetTypeArguments.isEmpty()) null else targetArguments(rule,
-                                    node.typeArguments.orElseGet { com.github.javaparser.ast.NodeList() }.map { projectTypeArgument(it, project, datagenOwner) })
+                                    node.typeArguments.orElseGet { com.github.javaparser.ast.NodeList() }.map { projectTypeArgument(it, project, datagenOwner, entityRendering.sharedModelBasePackage) })
                                 val qualified = kept || node.scope.isPresent || needsQualification(node, expression = referenceScope != null)
                                 if (referenceScope != null && qualified) require(!scope.solveSymbol(targetPackage.substringBefore('.')).isSolved) {
                                     "Method reference target package is shadowed by a value: $referenceScope"
@@ -989,12 +1072,13 @@ class Neo2612ApiTypesPass(
                                     val target = requireNotNull(projection.references[renameNode])
                                     target.setName(renamed)
                                     if (qualified) target.setScope(StaticJavaParser.parseClassOrInterfaceType(targetPackage))
-                                    if (genericArguments != null) target.setTypeArguments(genericArguments)
+                                    if (!kept && rule.dropTypeArguments) target.removeTypeArguments()
+                                    else if (genericArguments != null) target.setTypeArguments(genericArguments)
                                 } else if (node.findAncestor(com.github.javaparser.ast.type.WildcardType::class.java).isPresent) {
                                     // The lexical printer drops replacements inside wildcard bounds.
                                     // Project the outermost owning type, then replace it as a whole.
                                     var outer: Type = node
-                                    while (outer.parentNode.orElse(null) is Type) outer = outer.parentNode.get() as Type
+                                    while (outer.parentNode.orElse(null).let { it is Type && it !is TypeParameter }) outer = outer.parentNode.get() as Type
                                     val owner = outer
                                     val projection = wildcardTypes.firstOrNull { it.owner === owner } ?: run {
                                         val copy = owner.clone()
@@ -1006,9 +1090,10 @@ class Neo2612ApiTypesPass(
                                     val target = requireNotNull(projection.references[renameNode])
                                     target.setName(renamed)
                                     if (qualified) target.setScope(StaticJavaParser.parseClassOrInterfaceType(targetPackage))
-                                    if (genericArguments != null) target.setTypeArguments(genericArguments)
+                                    if (!kept && rule.dropTypeArguments) target.removeTypeArguments()
+                                    else if (genericArguments != null) target.setTypeArguments(genericArguments)
                                 } else {
-                                    typeRenames += TypeRename(renameNode, renamed, if (qualified) targetPackage else null, genericArguments)
+                                    typeRenames += TypeRename(renameNode, renamed, if (qualified) targetPackage else null, genericArguments, !kept && rule.dropTypeArguments)
                                     // The lexical printer never observes a replaced array creation element type (`new T[] {...}`): reprint the creation.
                                     (renameNode.parentNode.orElse(null) as? com.github.javaparser.ast.expr.ArrayCreationExpr)
                                         ?.takeIf { it.elementType === renameNode }?.let { reprintExpressions += it }
@@ -1016,6 +1101,7 @@ class Neo2612ApiTypesPass(
                             }
                         }
                         unit.findAll(NameExpr::class.java).filter { it.nameAsString == simple }.forEach { node ->
+                            if (collapsedEnumAnnotations.ownsNode(node)) return@forEach
                             // A same-spelling explicit import already transports bare type qualifiers. No lookup of
                             // unrelated value patterns in a switch or lambda is needed to keep that spelling.
                             if (importedMove && rule.keepNested.isEmpty()) return@forEach
@@ -1037,6 +1123,7 @@ class Neo2612ApiTypesPass(
                             }
                         }
                         unit.findAll(FieldAccessExpr::class.java).filter { it.toString() == rule.from &&
+                            !collapsedEnumAnnotations.ownsNode(it) &&
                             (it.parentNode.orElse(null) as? FieldAccessExpr)?.takeIf { owner -> owner.scope === it }?.nameAsString !in rule.keepNested }.forEach { node ->
                             val scope = JavaParserFactory.getContext(node, types())
                             if (!scope.solveSymbol(rule.from.substringBefore('.')).isSolved) {
@@ -1050,6 +1137,7 @@ class Neo2612ApiTypesPass(
                         unit.imports.filter { it.nameAsString == rule.from || (it.isStatic && it.nameAsString.startsWith(rule.from + ".") &&
                             it.nameAsString.removePrefix(rule.from + ".").substringBefore('.') !in rule.keepNested) }
                             .forEach { imported ->
+                                if (collapsedEnumAnnotations.ownsImport(unit, imported)) return@forEach
                                 val replacement = rule.to + imported.nameAsString.removePrefix(rule.from)
                                 actions += {
                                     val alreadyImported = unit.imports.any { it !== imported && it.nameAsString == replacement &&
@@ -1073,9 +1161,9 @@ class Neo2612ApiTypesPass(
                     val renamedReferences = mutableListOf<() -> Unit>()
                     for ((root, renames) in renameRoots.entries.sortedByDescending { it.value.first().depth }) {
                         val creation = (root.parentNode.orElse(null) as? ObjectCreationExpr)?.takeIf {
-                            it.type === root && root.scope.isPresent &&
+                            it.type === root && (renames.any { r -> r.dropsTypeArguments } || (root.scope.isPresent &&
                                 (root.typeArguments.map { arguments -> arguments.isEmpty() }.orElse(false) ||
-                                    root.nameAsString == "Compartment" && root.scope.orElseThrow().nameAsString == "SuperByteBufferCache")
+                                    root.nameAsString == "Compartment" && root.scope.orElseThrow().nameAsString == "SuperByteBufferCache")))
                         }
                         if (creation != null) {
                             creationTypeRenames[creation] = renames
@@ -1110,6 +1198,7 @@ class Neo2612ApiTypesPass(
                         // A call that cannot be any candidate owner's method needs no resolution to be left alone.
                         val resolved = try { Neo2612Resolution.method(call, types()) } catch (failure: RuntimeException) {
                             if (Neo2612Resolution.excludesRegistryGet(call, possible.map { it.owner to it.parameters }, types()) ||
+                                Neo2612Resolution.excludesPrimitiveResultAsScope(call, possible.map { Triple(it.owner, it.name, it.parameters) }, types()) ||
                                 Neo2612Resolution.cannotBeOwnedBy(call, possible.map { it.owner }.toSet(), types())) continue else throw failure
                         }
                         val owner = resolved.declaringType().qualifiedName
@@ -1151,7 +1240,15 @@ class Neo2612ApiTypesPass(
                             require(resolved.isStatic) { "API scope replacement requires a static source method: $call" }
                             call.scope.ifPresent { scope ->
                                 val scopeText = scope.toString()
-                                require(scopeText == method.owner || scopeText == method.owner.substringAfterLast('.')) {
+                                val isSubtypeStaticType = (scope is NameExpr || scope is FieldAccessExpr) && runCatching {
+                                    val ctx = JavaParserFactory.getContext(scope, types())
+                                    !ctx.solveSymbol(scopeText.substringBefore('.')).isSolved &&
+                                        ctx.solveType(scopeText).let { solved ->
+                                            solved.isSolved && (solved.correspondingDeclaration.qualifiedName == method.owner ||
+                                                solved.correspondingDeclaration.asReferenceType().allAncestors.any { it.qualifiedName == method.owner })
+                                        }
+                                }.getOrDefault(false)
+                                require(scopeText == method.owner || scopeText == method.owner.substringAfterLast('.') || isSubtypeStaticType) {
                                     "Static API receiver has evaluation effects that need a separate rule: $call"
                                 }
                             }
@@ -1210,6 +1307,10 @@ class Neo2612ApiTypesPass(
                     for (field in unit.findAll(FieldAccessExpr::class.java)) {
                         val candidates = fieldsByName[field.nameAsString].orEmpty()
                         if (candidates.isEmpty()) continue
+                        val parentFa = field.parentNode.orElse(null) as? FieldAccessExpr
+                        if (parentFa != null && parentFa.scope === field &&
+                            runCatching { JavaParserFactory.getContext(field, types()).solveType(parentFa.toString()).isSolved }.getOrDefault(false)
+                        ) continue
                         val resolved = Neo2612Resolution.field(field, types())
                         if (!resolved.isField) continue
                         val contract = candidates.singleOrNull { it.owner == resolved.asField().declaringType().qualifiedName } ?: continue
@@ -1293,11 +1394,17 @@ class Neo2612ApiTypesPass(
                         check(projection.owner.findCompilationUnit().orElse(null) === unit) {
                             "Type rename target left the unit before its replacement: ${projection.owner}"
                         }
-                        check(projection.owner.replace(StaticJavaParser.parseType(projection.replacement.toString()))) {
+                        val parsedReplacement: Type = if (projection.replacement is com.github.javaparser.ast.type.WildcardType) {
+                            StaticJavaParser.parseType("X<${projection.replacement}>").asClassOrInterfaceType().typeArguments.get()[0]
+                        } else {
+                            StaticJavaParser.parseType(projection.replacement.toString())
+                        }
+                        check(projection.owner.replace(parsedReplacement)) {
                             "Type rename target cannot be replaced: ${projection.owner}"
                         }
                     } }
                     val apiActionCount = actions.size
+                    actions += clientSingletonCaches[unit].orEmpty()
                     actions += geckoLibActions
                     actions += geckoPoses?.plan(unit).orEmpty()
                     reprintExpressions += bakedModels.reprints(unit)
@@ -1306,13 +1413,15 @@ class Neo2612ApiTypesPass(
                         actions += Neo2612PayloadContracts.repairClientSends(unit, clientSends, types())
                     }
                     actions += Neo2612PropertyContracts.plan(unit, types())
-                    actions += Neo2612ExactCustomModelData.plan(unit, types(), projectUnits)
+                    actions += exactCustomModelData.actions
                     actions += Neo2612ServerPlayerShoulders.plan(unit, types())
                     actions += Neo2612BlockInteractionContracts.plan(unit, types())
                     actions += Neo2612Registrations.plan(unit, constructorIds, types(), projectUnits)
                     actions += Neo2612LibraryFactoryIdentities.plan(unit)
                     actions += Neo2612LibraryLifecycleStacks.plan(project, unit)
                     actions += commonSetupStacks.plan(unit)
+                    actions += creativeTabDisplay.plan(unit)
+                    actions += dynamicItemAttributes.plan(unit)
                     actions += Neo2612ScreenContracts.plan(unit, inputPlan.handlers)
                     actions += inputPlan.actions
                     actions += screens.plan(project, unit)
@@ -1344,7 +1453,7 @@ class Neo2612ApiTypesPass(
                     actions += lightCoords.plan(unit, reprintExpressions)
                     actions += Neo2612InputContracts.plan(unit, types())
                     actions += Neo2612InputContracts.planKeyCategories(project, unit)
-                    actions += Neo2612PlayerContracts.plan(project, unit, types())
+                    actions += Neo2612PlayerContracts.plan(project, unit, types()) { dynamicPlayerMessages = true }
                     actions += gui.plan(unit)
                     actions += Neo2612ButtonContracts.plan(unit, types())
                     actions += clientEventWiring.plan(unit)
@@ -1356,6 +1465,7 @@ class Neo2612ApiTypesPass(
                     actions += Neo2612XaeroWorldMap.plan(unit, targetXaeroWorldMapPinned)
                     actions += jeiCallbacks.plan(unit)
                     actions += legacyMenuSupport.plan(unit)
+                    actions += legacyMenuSupport.planUnretiredPanoramaMixin(unit)
                     actions += legacyGuiFinish.plan(unit)
                     actions += legacyGuiVisuals.plan(unit)
                     actions += legacyModelPreviews.plan(unit)
@@ -1375,12 +1485,18 @@ class Neo2612ApiTypesPass(
                     reprintExpressions += containerOpeners.reprints(unit)
                     actions += blockCallbacks.plan(unit)
                     actions += blockClones.plan(unit)
-                    actions += villagerTrades.plan(unit)
+                    actions += villagerTrades?.plan(unit).orEmpty()
+                    actions += dynamicVillagerTrades.plan(project, unit)
+                    actions += containerScreenBackground.plan(project, unit)
+                    actions += anvilRepair.plan(project, unit)
                     actions += tagStrings.plan(unit,types())
                     actions += itemCooldowns.plan(unit)
+                    actions += itemComponentApply.plan(unit)
+                    actions += collapsedEnumAnnotations.plan(unit, reprintExpressions)
                     actions += attributeComputations.plan(unit,types())
                     actions += damageDefaults.plan(unit)
                     actions += entityPhysical.plan(unit)
+                    actions += mixinTargetContracts.plan(unit)
                     actions += entityQueries.plan(unit) { geckoPoses?.ownsEntityRead(it) == true }
                     actions += entityLootQueries.plan(unit)
                     actions += toolDropQueries.plan(unit)
@@ -1394,6 +1510,7 @@ class Neo2612ApiTypesPass(
                     actions += notifySounds.plan(unit)
                     actions += entityAi.plan(unit)
                     actions += damageCalls.plan(unit)
+                    actions += mathContracts.plan(unit, reprintExpressions)
                     actions += entityKill.plan(unit)
                     actions += actualHurt.plan(unit)
                     actions += bookEnchanting.plan(unit)
@@ -1419,6 +1536,9 @@ class Neo2612ApiTypesPass(
                     actions += itemInterfaces.plan(unit)
                     actions += plainItemHits.plan(unit)
                     actions += itemBaseDescriptions.plan(unit)
+                    actions += legacyDataAndTags.planEarly(unit)
+                    actions += legacyClientExtras.planEarly(unit)
+                    actions += entityWorldContracts.plan(unit)
                     actions += itemRecipes.plan(unit)
                     actions += armour.plan(unit)
                     reprintExpressions += armour.reprints(unit)
@@ -1438,22 +1558,23 @@ class Neo2612ApiTypesPass(
                     actions += library.plan(project, unit)
                     linked?.let { actions += it.plan(project, unit, visuals, layers, blockColors, types(), units = projectUnits) }
                     actions += renderShapeQueries.plan(unit)
-                    actions += layers.plan(project, unit, types())
+                    actions += layers.plan(project, unit, types(), projectUnits)
                     clientFluids.mixin(project)?.let { mixins.register(project, it) }
-                    actions += blockColors.plan(project, unit)
-                    actions += interactions.plan(project, unit, types())
+                    actions += blockColors.plan(project, unit, types())
+                    actions += interactions.plan(project, unit, types()) { collapsedEnumAnnotations.ownsInteractionType(it) }
                     actions += blockEntities.plan(project, unit, types())
                     actions += lifecycle.plan(unit)
                     actions += blockTooltips.plan(unit)
-                    actions += Neo2612SolidRender.plan(unit, types(), occlusionNotes, project.relativize(file).toString().replace('\\', '/'))
+                    actions += Neo2612SolidRender.plan(unit, types(), occlusionNotes, project.relativize(file).toString().replace('\\', '/'), projectUnits)
                     actions += blockConstructors.plan(unit)
                     actions += Neo2612ConstantValues.plan(unit, types())
-                    val visualActions = visuals?.plan(project, unit, projectUnits).orEmpty()
+                    val visualActions = visuals?.plan(project, unit, projectUnits, linked, linkedRelocationMap).orEmpty()
                     actions += visualActions
                     val nativePositionCallback = legacyEntityCallbacks.sourceLerp(unit)
                     actions += Neo2612ClientBoundaries.plan(unit, delta.types.filter { it.from != it.to }.map { it.from }.toSet(),
                         projectUnits, project, clientReflection, armour::layeredClientParameters, armour.layeredClaims,
-                        nativePositionCallback ?: legacyGuiFinish.iconBind(unit))
+                        nativePositionCallback ?: legacyGuiFinish.iconBind(unit),
+                        typeRenames = delta.types.filter { it.from != it.to && !it.to.contains("@MODID@") }.associate { it.from to it.to })
                     actions += legacyEntityCallbacks.plan(unit, nativePositionCallback)
                     actions += Neo2612LegacyFluidTint.plan(project, unit)
                     actions += Neo2612LegacyPotionUtils.plan(project, unit)
@@ -1494,6 +1615,9 @@ class Neo2612ApiTypesPass(
                     actions += Neo2612BatchA26ClientAndCompatContracts.planLateOptionalSubscriberIsolation(unit)
                     actions += Neo2612BatchA26ClientAndCompatContracts.planLateDatapackRecordItemStackCodecs(unit, projectUnits)
                     actions += Neo2612BatchA26ClientAndCompatContracts.planLateCustomDataChildMutationWriteback(unit)
+                    actions += legacyDataAndTags.planLate(unit)
+                    actions += legacyClientExtras.planLate(unit)
+                    actions += planLateMixinPackageMoveDescriptors(unit)
                     val semanticTransport = earlyRenderActions.isNotEmpty() || actions.size > apiActionCount
                     boundUnits += BoundJavaUnit(file, before, unit, actions, reprintExpressions,
                         semanticTransport, visualActions.isNotEmpty())
@@ -1501,7 +1625,13 @@ class Neo2612ApiTypesPass(
                     // A rule's own refusal names its shape; any other failure also names the rule frame it escaped from.
                     // A shared resolution helper's frame is followed by the rule that called it.
                     fun frame(element: StackTraceElement) = "${element.className.substringAfterLast('.')}.${element.methodName}:${element.lineNumber}"
-                    val origin = if (failure is IllegalArgumentException || failure is IllegalStateException) "" else {
+                    val stdlibCollectionFailure = failure is NoSuchElementException ||
+                        (failure is IllegalArgumentException && failure.message in setOf(
+                            "Collection contains more than one matching element.",
+                            "Array contains more than one matching element.",
+                            "Sequence contains more than one matching element."
+                        ))
+                    val origin = if ((failure is IllegalArgumentException || failure is IllegalStateException) && !stdlibCollectionFailure) "" else {
                         val rules = failure.stackTrace.filter { "modporter.rules" in it.className }
                         rules.firstOrNull()?.let { first ->
                             val caller = if (first.className.endsWith(".Neo2612Resolution")) rules.firstOrNull { !it.className.endsWith(".Neo2612Resolution") } else null
@@ -1535,7 +1665,7 @@ class Neo2612ApiTypesPass(
         }
         // Every source unit has planned its recipe compatibility calls now. Its datagen lookup
         // registration must be decided before those planned edits are applied.
-        if (errors.isEmpty() && general.usesRecipeCompat(project)) datagen.requireDefaults()
+        if (errors.isEmpty() && (general.usesRecipeCompat(project) || emptyIngredients.usesStacks)) datagen.requireDefaults()
         // Bind the complete project before mutating any unit. Cross-file source
         // contracts can now refer to the same canonical AST nodes as local ones.
         if (errors.isEmpty()) for (bound in boundUnits) {
@@ -1574,7 +1704,7 @@ class Neo2612ApiTypesPass(
             }
         }
         if (errors.isEmpty()) for (bound in boundUnits) {
-            try { (renderContracts.lateActions(bound.unit) + guiTint.lateActions(bound.unit) + commonSetupStacks.lateActions(bound.unit) + blockTooltips.lateActions(bound.unit) + inventoryTicks.lateActions(bound.unit) + bookEnchanting.lateActions(bound.unit) + actualHurt.lateActions(bound.unit) + clientDamageAmount.lateActions(bound.unit) + entityLootQueries.lateActions(bound.unit) + entityPhysical.lateActions(bound.unit) + entityReferences.lateActions(bound.unit) + ownership.lateActions(bound.unit) + projectileConstructors.lateActions(bound.unit) + itemInterfaces.lateActions(bound.unit) + entityAi.lateActions(bound.unit) + modFilePacks.lateActions(bound.unit) + curioChangeListeners.lateActions(bound.unit) + blockClones.lateActions(bound.unit) + lifecycle.lateActions(bound.unit)).forEach { it() } } catch (failure: Exception) {
+            try { (renderContracts.lateActions(bound.unit) + guiTint.lateActions(bound.unit) + commonSetupStacks.lateActions(bound.unit) + creativeTabDisplay.lateActions(bound.unit) + dynamicItemAttributes.lateActions(bound.unit) + blockTooltips.lateActions(bound.unit) + inventoryTicks.lateActions(bound.unit) + bookEnchanting.lateActions(bound.unit) + actualHurt.lateActions(bound.unit) + clientDamageAmount.lateActions(bound.unit) + entityLootQueries.lateActions(bound.unit) + entityPhysical.lateActions(bound.unit) + entityReferences.lateActions(bound.unit) + ownership.lateActions(bound.unit) + projectileConstructors.lateActions(bound.unit) + itemInterfaces.lateActions(bound.unit) + entityAi.lateActions(bound.unit) + modFilePacks.lateActions(bound.unit) + curioChangeListeners.lateActions(bound.unit) + blockClones.lateActions(bound.unit) + lifecycle.lateActions(bound.unit) + legacyClientExtras.lateActions(bound.unit) + entityWorldContracts.lateActions(bound.unit)).forEach { it() } } catch (failure: Exception) {
                 errors += "Cannot apply late source interfaces in ${bound.file}: ${failure.message}"
             }
         }
@@ -1584,11 +1714,21 @@ class Neo2612ApiTypesPass(
                 errors += "Cannot prove vanilla resource literals in ${bound.file}: ${failure.message}"
             }
         }
+        // Relocate retired detached mixin interfaces and update all references after late edits.
+        if (errors.isEmpty() && detachedMixins.hasRelocations()) for (bound in boundUnits) {
+            try { detachedMixins.applyLate(bound.unit) } catch (failure: Exception) {
+                errors += "Cannot relocate detached mixin interface references in ${bound.file}: ${failure.message}"
+            }
+        }
         // Access widenings follow the narrowed members the transported source still names.
         if (errors.isEmpty()) for (bound in boundUnits) {
             try { serverCommands.widen(project, bound.unit, types()) } catch (failure: Exception) {
                 errors += "Cannot prove access widenings in ${bound.file}: ${failure.message}"
             }
+        }
+        val prunedImportUnits = java.util.Collections.newSetFromMap(IdentityHashMap<CompilationUnit, Boolean>())
+        if (errors.isEmpty()) for (bound in boundUnits) {
+            if (pruneUnusedRemovedImports(bound.unit)) prunedImportUnits += bound.unit
         }
         if (errors.isEmpty()) for (bound in boundUnits) {
             val unit = bound.unit
@@ -1598,11 +1738,12 @@ class Neo2612ApiTypesPass(
                         patternRenames, patternOperandGetters, patternOperandReplacements,
                         sharedVariableTypes, sharedFieldTypes, creationTypeRenames
                     )
-                    if (damageOverrides.plan(unit).isNotEmpty() || bound.actions.isNotEmpty() || bound.reprints.isNotEmpty() || fieldsToReprint.isNotEmpty() || constructorIds.actions(unit).isNotEmpty() || itemRecipes.lateActions(unit).isNotEmpty() ||
-                        blockTooltips.lateActions(unit).isNotEmpty() || entityLootQueries.lateActions(unit).isNotEmpty() || entityPhysical.lateActions(unit).isNotEmpty() || entityReferences.lateActions(unit).isNotEmpty() || ownership.lateActions(unit).isNotEmpty() || projectileConstructors.lateActions(unit).isNotEmpty() || itemInterfaces.lateActions(unit).isNotEmpty() || entityAi.lateActions(unit).isNotEmpty() || modFilePacks.lateActions(unit).isNotEmpty() || lifecycle.lateActions(unit).isNotEmpty()) {
+                    if (unit in prunedImportUnits || damageOverrides.plan(unit).isNotEmpty() || bound.actions.isNotEmpty() || bound.reprints.isNotEmpty() || fieldsToReprint.isNotEmpty() || constructorIds.actions(unit).isNotEmpty() || itemRecipes.lateActions(unit).isNotEmpty() ||
+                        blockTooltips.lateActions(unit).isNotEmpty() || creativeTabDisplay.hasLateEdit(unit) || dynamicItemAttributes.hasLateEdit(unit) || entityLootQueries.lateActions(unit).isNotEmpty() || entityPhysical.lateActions(unit).isNotEmpty() || entityReferences.lateActions(unit).isNotEmpty() || ownership.lateActions(unit).isNotEmpty() || projectileConstructors.lateActions(unit).isNotEmpty() || itemInterfaces.lateActions(unit).isNotEmpty() || entityAi.lateActions(unit).isNotEmpty() || modFilePacks.lateActions(unit).isNotEmpty() || lifecycle.lateActions(unit).isNotEmpty() || legacyClientExtras.hasLateEdit(unit) || entityWorldContracts.hasLateEdit(unit) || detachedMixins.hasEdit(unit)) {
                         // The lexical printer can drop a comment next to a rewritten node; restore it before the statement.
-                        val canonical = bound.file in canonicalPrintUnits
-                        if (canonical && runCatching { Neo2612PrintedSource.verify(unit, bound.before, targetParser) }.isSuccess) continue
+                        val canonical = bound.file in canonicalPrintUnits || mixinTargetContracts.needsCanonicalPrint(unit) || detachedMixins.needsCanonicalPrint(unit)
+                        val relocated = detachedMixins.relocatedPath(unit, unitRoots[bound.file])
+                        if (relocated == null && canonical && runCatching { Neo2612PrintedSource.verify(unit, bound.before, targetParser) }.isSuccess) continue
                         val rendered = Neo2612PrintedSource.printVerified(unit, targetParser, canonical) {
                             entityLootQueries.printed(unit, blockClones.printed(unit, itemRecipes.printed(unit, clientDamageAmount.printed(unit,
                                 modFilePacks.printed(unit, ownership.printed(unit, actualHurt.printed(unit, bookEnchanting.printed(unit,
@@ -1611,9 +1752,19 @@ class Neo2612ApiTypesPass(
                         val printed = rendered.source
                         rendered.movedComments.forEach { commentNotes += ReportNote("Moved source comments", "${bound.file}: $it") }
                         if (rendered.canonicalFormatting) commentNotes += ReportNote("Canonical Java formatting",
-                            if (canonical) "${bound.file}: verified structure and comments after canonical formatting of a large source file"
+                            if (canonical) "${bound.file}: verified structure and comments after canonical formatting"
                             else "${bound.file}: lexical output differed; verified the rewritten structure and comments after canonical formatting")
-                        if (printed != bound.before) {
+                        if (relocated != null) {
+                            require(!relocated.exists() || relocated.readText() == printed) {
+                                "Relocated detached mixin interface conflicts with an input file: $relocated"
+                            }
+                            updates[relocated] = printed
+                            retirements.add(bound.file)
+                            changes += Change(bound.file, 1, "Relocate detached mixin interface out of active mixin package",
+                                bound.before, "", Confidence.MEDIUM, "neo2612-detached-mixin-interface")
+                            changes += Change(relocated, 1, "Relocate detached mixin interface out of active mixin package",
+                                "", printed, Confidence.MEDIUM, "neo2612-detached-mixin-interface")
+                        } else if (printed != bound.before) {
                             updates[bound.file] = printed
                             changes += Change(bound.file, 1, "Migrate source-resolved Java contracts", bound.before, printed,
                                 if (bound.semanticTransport || constructorIds.actions(unit).isNotEmpty() || itemRecipes.lateActions(unit).isNotEmpty()) Confidence.MEDIUM else Confidence.HIGH,
@@ -1623,6 +1774,33 @@ class Neo2612ApiTypesPass(
                 } catch (failure: Exception) {
                     errors += "Cannot print bound API contracts in ${bound.file}: ${failure.message}"
                 }
+        }
+        if (errors.isEmpty() && detachedMixins.hasRelocations()) {
+            val relocations = detachedMixins.relocations()
+            for (root in roots) {
+                if (root in mainRoots) continue
+                for (secFile in Neo2612SourceSets.javaFiles(root)) {
+                    if (secFile in sourceUnits) continue
+                    val secBefore = secFile.readText()
+                    if (relocations.none { it.oldPkg in secBefore || it.simpleName in secBefore }) continue
+                    try {
+                        val parsed = targetParser.parse(secBefore)
+                        if (!parsed.isSuccessful) continue
+                        val secUnit = parsed.result.orElseThrow().setStorage(secFile)
+                        detachedMixins.applyLate(secUnit)
+                        if (detachedMixins.hasEdit(secUnit)) {
+                            val rendered = Neo2612PrintedSource.printVerified(secUnit, targetParser, true) { secUnit.toString() }
+                            if (rendered.source != secBefore) {
+                                updates[secFile] = rendered.source
+                                changes += Change(secFile, 1, "Update detached mixin interface reference",
+                                    secBefore, rendered.source, Confidence.MEDIUM, "neo2612-detached-mixin-interface")
+                            }
+                        }
+                    } catch (failure: Exception) {
+                        errors += "Cannot update detached mixin interface reference in $secFile: ${failure.message}"
+                    }
+                }
+            }
         }
         val controlsLang = Neo2612InputContracts.englishLangPath(project)
         if (errors.isEmpty() && controlsLang != null) try {
@@ -1642,6 +1820,7 @@ class Neo2612ApiTypesPass(
         if (errors.isEmpty() && sharedVariableTypes.isNotEmpty()) errors += "Not every shared local type migration reached its final source reprint"
         if (errors.isEmpty() && sharedFieldTypes.isNotEmpty()) errors += "Not every shared field type migration reached its final source reprint"
         if (errors.isEmpty() && creationTypeRenames.isNotEmpty()) errors += "Not every constructor type migration reached its final source reprint"
+        if (errors.isEmpty() && bakedModels.needsBlockLayers()) layers.requireForBakedModels()
         if (errors.isEmpty()) errors += layers.projectErrors(project)
         if (errors.isEmpty()) errors += clientFluids.projectErrors(project).map { "Cannot prove client fluid contracts: $it" }
         if (errors.isEmpty()) clientFluids.libraryFluids(project)?.let { (types, extensions) -> library.fluids(types, extensions) }
@@ -1656,23 +1835,24 @@ class Neo2612ApiTypesPass(
             errors += "Cannot prove the 1.21.1 dimension effects: ${failure.message}"
         }
         val serverCommandFiles = if (errors.isEmpty()) (serverCommands.generated(project) + mixins.javaSources(project)).keys else emptySet()
-        val villagerTradeFiles = if (errors.isEmpty()) villagerTrades.generated() else emptyMap()
+        val villagerTradeFiles = if (errors.isEmpty()) villagerTrades?.generated().orEmpty() else emptyMap()
         if (errors.isEmpty() && blockEntityRenderers.submissionBuffers) entityRendering.requireSubmissions()
-        if (errors.isEmpty() && general.usesRecipeCompat(project)) {
+        if (errors.isEmpty() && (general.usesRecipeCompat(project) || mixinTargetContracts.usesEmptyIngredient())) {
             emptyIngredients.requireEmpty()
         }
         if (errors.isEmpty()) {
             datagen.legacyItemRendererType = blockEntityRenderers.legacyItemModelType
             recordGeneratedFiles(
             project,
+            roots,
             legacyGuiFinish.generated() + legacyGuiVisuals.generated() + legacyScreenInput.generated() + legacyModelPreviews.generated() + legacyEntityHandInteraction.generated() + legacyFakePlayerFood.generated() + curiosSlots.generated() +
                 geckoPoses?.generated().orEmpty() + legacyEntityCallbacks.generated() + legacyInteractionPackets.generated() + legacyPersistence.generated() + legacyNeighborOrigins.generated() + legacyBlockParticles.generated() + legacyBlockEntityVisibility.generated() +
                 visuals?.generated(project).orEmpty() + layers.generated(project) + blockColors.generated(project, visuals?.needsBlockTints == true) + recipes.generated(project) + serializers.generated() + specialRecipes.generated() + emptyIngredients.generated() + recipeOps.generated() + recipeStacks.generated() + airLoot.generated() + particles.generated() + nbt.generated(project) + datagen.generated(project) + tags.generated(project) + transfers.generated(project) + fluidStorage.generated(project) + storage.generated(project) + outlines.generated(project, renderContracts.generatedLineHelper) + inventories.generated(project) + inventoryTicks.generated() +
-                interactions.generated(project) + blockEntities.generated(project) + lifecycle.generated() + blockTooltips.generated() + tooltipAppenders.generated() + blockConstructors.generated() + propertyIdentity.generated(project) + gameTests.generated() +
-                legacyMinecartRails.generated() + screens.generated(project) + guiText.generated(project) + renderState.generated(project) + blockEntityRenderers.generated() + entityRendering.generated() + livingRenderHeads.generated() + datagenRegistries.generated() + bakedModels.generated(layers, visuals?.hasColors == true, blockEntityRenderers.legacyItemModelType != null, blockEntityRenderers.submissionBuffers) + itemRecipes.generated() + repairs.generated() + guiCallsHelper(project, guiCalls, guiTint) + guiTint.generated(project) + commonSetupStacks.generated() + general.generated(project) + uiResources.generated(project) +
-                serverInternals.generated() + serverCommands.generated(project) + entityDrops.generated() + lootTables.generated() + effectCallbacks.generated() + villagerTradeFiles + tagStrings.generated() + itemCooldowns.generated() + attributeComputations.generated() + bookEnchanting.generated() + actualHurt.generated() + clientDamageAmount.generated() + itemHitTransport.generated() + mixins.javaSources(project) + library.generated(project) + armour.generated() + spawnEggs.generated(project) +
+                interactions.generated(project) + blockEntities.generated(project) + lifecycle.generated() + blockTooltips.generated() + tooltipAppenders.generated() + blockConstructors.generated() + propertyIdentity.generated(project) + gameTests.generated() + mathContracts.generated() +
+                legacyMinecartRails.generated() + screens.generated(project) + guiText.generated(project) + renderState.generated(project) + blockEntityRenderers.generated() + entityRendering.generated() + livingRenderHeads.generated() + datagenRegistries.generated() + bakedModels.generated(layers, visuals?.hasColors == true, blockEntityRenderers.legacyItemModelType != null, blockEntityRenderers.submissionBuffers) + itemRecipes.generated() + repairs.generated() + guiCallsHelper(project, guiCalls, guiTint) + guiTint.generated(project) + commonSetupStacks.generated() + creativeTabDisplay.generated() + dynamicItemAttributes.generated() + general.generated(project) + uiResources.generated(project) +
+                serverInternals.generated() + serverCommands.generated(project) + entityDrops.generated() + lootTables.generated() + effectCallbacks.generated() + villagerTradeFiles + tagStrings.generated() + itemCooldowns.generated() + itemComponentApply.generated() + collapsedEnumAnnotations.generated() + attributeComputations.generated() + bookEnchanting.generated() + actualHurt.generated() + clientDamageAmount.generated() + itemHitTransport.generated() + mixins.javaSources(project) + library.generated(project) + armour.generated() + spawnEggs.generated(project) +
                 clientFluids.generated(project) + viewportEvents.generated(project) + dimensionEffects.generated(project) + replicas.generated() + gui.generated() + dynamicTileRenderer.generated() + legacyAddresses.generated() + legacyMenuSupport.generated() + legacyCachedBuffers.generated() + legacyAnimationClock.generated() + legacyBufferTransforms.generated() + catnipConfigSpec.generated() + catnipGoggleText.generated() + unitCodecs.generated() +
-                legacyFluidRecipes.generated(project) + catnipPlacementHelpers.generated() + catnipSimpleActions.generated() + lightCoords.generated() + legacyTagAppenders.generated() + containerOpeners.generated() + blockCallbacks.generated() + blockClones.generated() + ownership.generated() + renderContracts.generated() + projectileConstructors.generated() + itemInterfaces.generated() + entityQueries.generated() + entityLootQueries.generated() + toolDropQueries.generated() + brushableBlocks.generated() + entityTypeTags.generated() + entityReferences.generated() + notifySounds.generated() + entityAi.generated() + fuseBlockRenderers.generated() + soundConstants.generated() + modFilePacks.generated() + itemBaseDescriptions.generated() + weatherData.generated() + entityMixinContracts.generated() + renderShapeQueries.generated() + recipeBook.generated(),
+                legacyFluidRecipes.generated(project) + catnipPlacementHelpers.generated() + catnipSimpleActions.generated() + lightCoords.generated() + legacyTagAppenders.generated() + containerOpeners.generated() + blockCallbacks.generated() + blockClones.generated() + ownership.generated() + renderContracts.generated() + projectileConstructors.generated() + itemInterfaces.generated() + entityQueries.generated() + entityLootQueries.generated() + toolDropQueries.generated() + brushableBlocks.generated() + entityTypeTags.generated() + entityReferences.generated() + notifySounds.generated() + entityAi.generated() + fuseBlockRenderers.generated() + soundConstants.generated() + modFilePacks.generated() + itemBaseDescriptions.generated() + weatherData.generated() + entityMixinContracts.generated() + renderShapeQueries.generated() + recipeBook.generated() + legacyDataAndTags.generated() + legacyClientExtras.generated() + entityWorldContracts.generated() + dynamicVillagerTrades.generated(project) + containerScreenBackground.generated(project) + anvilRepair.generated(project) + mixinTargetContracts.generated() + Neo2612PlayerContracts.generated(project, dynamicPlayerMessages),
             targetParser, serverCommandFiles, villagerTradeFiles, updates, changes
         )
         }
@@ -1697,7 +1877,7 @@ class Neo2612ApiTypesPass(
                 }
             }
             if (errors.isEmpty()) {
-                Neo2612SourceAssertions.plan(project, targetParser, sourceUnits, updates, changes)
+                Neo2612SourceAssertions.plan(project, targetParser, sourceUnits, updates, changes, delta.targetLoaderVersion)
                 val slotIcons = clientFluids.slotIconTextures()
                 for ((file, bytes) in slotIcons) {
                     val sha = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes))
@@ -1715,15 +1895,17 @@ class Neo2612ApiTypesPass(
         // Resource definitions may name the generated item model only when its source is emitted.
         legacyItemModels?.type = if (errors.isEmpty()) blockEntityRenderers.legacyItemModelType else null
         legacyItemModels?.customRendererItems = if (errors.isEmpty() && blockEntityRenderers.legacyItemModelType != null) customRendererItemNames else emptySet()
+        legacyItemModels?.provenRegisteredItems = if (errors.isEmpty() && blockEntityRenderers.legacyItemModelType == null) provenRegisteredItems else null
+        legacyItemModels?.provenRegisteredItemsReason = if (errors.isEmpty() && blockEntityRenderers.legacyItemModelType == null) provenRegisteredItemsReason else null
         // The blocks atlas definition names the cutout copy source only when its source is emitted.
         cutoutAtlas.request(project, if (errors.isEmpty()) bakedModels.cutoutSource else null)
         legacyGeometry.request(project, if (errors.isEmpty()) bakedModels.geometrySpec else null)
         // Generated mixins exist only with the Java edits that call into them.
         if (errors.isNotEmpty()) mixins.reset(project)
         // Library datagen contracts report with the other notes (Neo2612LibraryDatagen).
-        commentNotes += libraryDatagen.notes() + inventoryTicks.notes() + bookEnchanting.notes() + damageCalls.notes() + clientDamageAmount.notes() + actualHurt.notes() + villagerTrades.notes() + effectCallbacks.notes()
+        commentNotes += libraryDatagen.notes() + inventoryTicks.notes() + bookEnchanting.notes() + damageCalls.notes() + mathContracts.notes() + clientDamageAmount.notes() + actualHurt.notes() + villagerTrades?.notes().orEmpty() + effectCallbacks.notes()
         commentNotes += containerOpeners.notes() + blockCallbacks.notes() + blockClones.notes()
-        commentNotes += damageDefaults.notes() + entityPhysical.notes()
+        commentNotes += damageDefaults.notes() + entityPhysical.notes() + mixinTargetContracts.notes()
         commentNotes += ownership.notes()
         commentNotes += renderContracts.notes() + projectileConstructors.notes()
         commentNotes += itemInterfaces.notes()
@@ -1866,8 +2048,66 @@ class Neo2612ApiTypesPass(
         return fieldsToReprint
     }
 
+    private fun relocateCommonHelpers(
+        project: Path,
+        roots: List<Path>,
+        generatedFiles: Map<Path, String>,
+        updates: Map<Path, String>
+    ): Map<Path, Path> {
+        val projectRoot = project.toAbsolutePath().normalize()
+        val projectMain = projectRoot.resolve("src/main/java").normalize()
+        val externalRoots = roots.map { it.toAbsolutePath().normalize() }.filter { !it.startsWith(projectRoot) }
+        if (externalRoots.isEmpty()) return emptyMap()
+        val preferredExternal = externalRoots.firstOrNull {
+            it.toString().replace('\\', '/').endsWith("/src/main/java")
+        } ?: externalRoots.first()
+        val externalTexts = updates.filterKeys { path ->
+            val norm = path.toAbsolutePath().normalize()
+            externalRoots.any { norm.startsWith(it) }
+        }.values.toList()
+        if (externalTexts.isEmpty()) return emptyMap()
+        data class Candidate(val path: Path, val rel: Path, val pkg: String, val simpleName: String, val fqn: String, val content: String)
+        val candidates = generatedFiles.entries.mapNotNull { (file, content) ->
+            val norm = file.toAbsolutePath().normalize()
+            if (file.extension != "java" || !norm.startsWith(projectMain)) return@mapNotNull null
+            if ("net.neoforged." in content || "@Mixin" in content) return@mapNotNull null
+            val rel = projectMain.relativize(norm)
+            val fqn = rel.toString().replace('\\', '/').removeSuffix(".java").replace('/', '.')
+            val pkg = fqn.substringBeforeLast('.', "")
+            val simpleName = fqn.substringAfterLast('.')
+            if (pkg.isEmpty() || simpleName.isEmpty()) return@mapNotNull null
+            Candidate(file, rel, pkg, simpleName, fqn, content)
+        }
+        if (candidates.isEmpty()) return emptyMap()
+        fun references(text: String, c: Candidate, samePkg: Boolean = false): Boolean {
+            if (c.fqn in text) return true
+            if (samePkg || c.pkg in text) {
+                return Regex("""\b${Regex.escape(c.simpleName)}\b""").containsMatchIn(text)
+            }
+            return false
+        }
+        val selected = linkedSetOf<Candidate>()
+        for (c in candidates) {
+            if (externalTexts.any { references(it, c) }) selected += c
+        }
+        var grew = true
+        while (grew) {
+            grew = false
+            val current = selected.toList()
+            for (c in candidates) {
+                if (c in selected) continue
+                if (current.any { owner -> references(owner.content, c, samePkg = owner.pkg == c.pkg) }) {
+                    selected += c
+                    grew = true
+                }
+            }
+        }
+        return selected.associate { c -> c.path to preferredExternal.resolve(c.rel) }
+    }
+
     private fun recordGeneratedFiles(
         project: Path,
+        roots: List<Path>,
         generatedFiles: Map<Path, String>,
         targetParser: JavaParser,
         serverCommandFiles: Set<Path>,
@@ -1875,18 +2115,24 @@ class Neo2612ApiTypesPass(
         updates: MutableMap<Path, String>,
         changes: MutableList<Change>
     ) {
+        val relocated = relocateCommonHelpers(project, roots, generatedFiles, updates)
         for ((file, content) in generatedFiles) {
-            require(!file.exists() || file.readText() == content) { "Generated item visual helper conflicts with an input file: $file" }
-            if (file.extension == "java") require(targetParser.parse(content).isSuccessful)
-            else require(file.extension == "json" && runCatching { kotlinx.serialization.json.Json.parseToJsonElement(content) }.isSuccess) {
-                "Generated data is not valid JSON: $file"
+            val dest = relocated[file] ?: file
+            require(!dest.exists() || dest.readText() == content) { "Generated item visual helper conflicts with an input file: $dest" }
+            if (dest.extension == "java") require(targetParser.parse(content).isSuccessful)
+            else if (dest.extension == "fsh") require(content.trimStart().startsWith("#version 330")) {
+                "Generated fragment shader must target GLSL 330: $dest"
             }
-            if (!file.exists()) {
-                updates[file] = content
-                changes += Change(file, 1, "Generate target API compatibility helper", "", content, Confidence.MEDIUM,
+            else require(dest.extension == "json" && runCatching { kotlinx.serialization.json.Json.parseToJsonElement(content) }.isSuccess) {
+                "Generated data is not valid JSON: $dest"
+            }
+            if (!dest.exists()) {
+                updates[dest] = content
+                changes += Change(dest, 1, "Generate target API compatibility helper", "", content, Confidence.MEDIUM,
                     if (file.name == "LegacyItemVisuals.java") "neo2612-legacy-item-visuals"
-                    else if (file.parent.endsWith("mixin")) "neo2612-generated-mixin"
+                    else if (file.parent.endsWith("mixin") || file.parent.endsWith(Path.of("mixin", "loader"))) "neo2612-generated-mixin"
                     else if (file.name.startsWith("LegacyGameTest")) "neo2612-gametest-registry"
+                    else if (file.name == "LegacyMath.java") "neo2612-math-contracts"
                     else if (file.endsWith(ClientContracts.MANIFEST) || file.parent.endsWith("client") && file.name in setOf("LegacyItemColors.java", "LegacyBlockLayers.java") ||
                         Neo2612LibraryClientContracts.isLibrary(project) && file.name == "LegacyBlockTints.java") "neo2612-library-client-contracts"
                     else if (file in serverCommandFiles) "neo2612-server-commands"
@@ -2089,13 +2335,15 @@ class Neo2612ApiTypesPass(
      * A `@MODID@` target names this project's generated package, except a model-generator replica in a unit whose classes
      * inherit a linked library's replicas: that unit names the library's ([Neo2612LinkedDatagenTypes]).
      */
-    private fun modIdTarget(rule: TypeDelta, project: Path, datagenOwner: Neo2612LinkedDatagenTypes.Owner?): TypeDelta = when {
+    private fun modIdTarget(rule: TypeDelta, project: Path, datagenOwner: Neo2612LinkedDatagenTypes.Owner?, sharedModelBasePackage: String? = null): TypeDelta = when {
         !rule.to.contains("@MODID@") -> rule
+        sharedModelBasePackage != null && rule.from in setOf("net.minecraft.client.model.Model", "net.minecraft.client.model.EntityModel") ->
+            rule.copy(to = "$sharedModelBasePackage.${rule.to.substringAfterLast('.')}")
         datagenOwner != null && Neo2612LinkedDatagenTypes.retargets(rule.from, rule.to) -> rule.copy(to = linkedDatagen.target(datagenOwner, rule.to))
         else -> rule.copy(to = rule.to.replace("@MODID@", datagen.modId(project)))
     }
 
-    private fun projectTypeArgument(source: Type, project: Path, datagenOwner: Neo2612LinkedDatagenTypes.Owner?): Type {
+    private fun projectTypeArgument(source: Type, project: Path, datagenOwner: Neo2612LinkedDatagenTypes.Owner?, sharedModelBasePackage: String? = null): Type {
         val copy = source.clone()
         val pairs = source.findAll(ClassOrInterfaceType::class.java).zip(copy.findAll(ClassOrInterfaceType::class.java))
         for ((original, target) in pairs.asReversed()) {
@@ -2104,14 +2352,101 @@ class Neo2612ApiTypesPass(
             val resolved = original.resolve()
             if (!resolved.isReferenceType) continue
             val raw = candidates.singleOrNull { it.from == resolved.asReferenceType().qualifiedName } ?: continue
-            val rule = modIdTarget(raw, project, datagenOwner)
+            val rule = modIdTarget(raw, project, datagenOwner, sharedModelBasePackage)
             if (datagenOwner != null && Neo2612LinkedDatagenTypes.retargets(raw.from, raw.to)) linkedDatagen.requireShipped(datagenOwner, rule.to)
             target.setName(rule.to.substringAfterLast('.'))
             target.setScope(StaticJavaParser.parseClassOrInterfaceType(rule.to.substringBeforeLast('.')))
-            if (rule.targetTypeArguments.isNotEmpty()) target.setTypeArguments(targetArguments(rule,
+            if (rule.dropTypeArguments) target.removeTypeArguments()
+            else if (rule.targetTypeArguments.isNotEmpty()) target.setTypeArguments(targetArguments(rule,
                 target.typeArguments.orElseGet { com.github.javaparser.ast.NodeList() }.toList()))
         }
         return copy
+    }
+
+    private val mixinPackageMoveDescriptors: Map<String, Pair<String, Set<String>>> by lazy {
+        delta.types
+            .filter {
+                it.from != it.to &&
+                    !it.outsideMixins &&
+                    "@MODID@" !in it.to &&
+                    !it.to.startsWith("com.modporter.") &&
+                    '$' !in it.from &&
+                    '$' !in it.to &&
+                    it.from.substringAfterLast('.') == it.to.substringAfterLast('.')
+            }
+            .associate { it.from.replace('.', '/') to (it.to.replace('.', '/') to it.keepNested.toSet()) }
+    }
+
+    private fun planLateMixinPackageMoveDescriptors(unit: CompilationUnit): List<() -> Unit> {
+        if (mixinPackageMoveDescriptors.isEmpty()) return emptyList()
+        val mixinClassAnnotation = "org.spongepowered.asm.mixin.Mixin"
+        val mixinMemberAnnotationFqns = setOf(
+            "org.spongepowered.asm.mixin.injection.Inject",
+            "org.spongepowered.asm.mixin.injection.Redirect",
+            "org.spongepowered.asm.mixin.injection.ModifyArg",
+            "org.spongepowered.asm.mixin.injection.ModifyArgs",
+            "org.spongepowered.asm.mixin.injection.ModifyVariable",
+            "org.spongepowered.asm.mixin.injection.ModifyConstant",
+            "org.spongepowered.asm.mixin.gen.Accessor",
+            "org.spongepowered.asm.mixin.gen.Invoker",
+            "org.spongepowered.asm.mixin.Overwrite",
+            "com.llamalad7.mixinextras.injector.ModifyExpressionValue",
+            "com.llamalad7.mixinextras.injector.ModifyReturnValue",
+            "com.llamalad7.mixinextras.injector.ModifyReceiver",
+            "com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation",
+            "com.llamalad7.mixinextras.injector.v2.WrapWithCondition",
+            "com.llamalad7.mixinextras.injector.WrapWithCondition",
+            "com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod"
+        )
+        val mixinMemberSimpleNames = mixinMemberAnnotationFqns.mapTo(mutableSetOf()) { it.substringAfterLast('.') }
+        fun resolveAnnotationFqn(ann: com.github.javaparser.ast.expr.AnnotationExpr): String? =
+            runCatching { ann.resolve().qualifiedName }.getOrNull()
+        val descriptorType = Regex("""L([a-z0-9_]+(?:/[a-z0-9_]+)*/[A-Za-z0-9_]+)(\$[A-Za-z0-9_$]+)?;""")
+        fun remap(raw: String): String = descriptorType.replace(raw) { m ->
+            val owner = m.groupValues[1]
+            val nested = m.groupValues[2]
+            val (moved, keepNested) = mixinPackageMoveDescriptors[owner] ?: return@replace m.value
+            val firstNested = nested.removePrefix("$").substringBefore('$')
+            if (nested.isNotEmpty() && firstNested in keepNested) m.value else "L$moved$nested;"
+        }
+        val targets = mutableListOf<com.github.javaparser.ast.expr.StringLiteralExpr>()
+        for (cls in unit.findAll(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java)) {
+            if (cls.annotations.none { resolveAnnotationFqn(it) == mixinClassAnnotation }) continue
+            val anns = cls.methods.flatMap { it.annotations } + cls.fields.flatMap { it.annotations }
+            for (ann in anns) {
+                val annFqn = resolveAnnotationFqn(ann)
+                if (annFqn != null && annFqn !in mixinMemberAnnotationFqns) continue
+                val lits = ann.findAll(com.github.javaparser.ast.expr.StringLiteralExpr::class.java)
+                if (annFqn == null) {
+                    if (ann.nameAsString.substringAfterLast('.') in mixinMemberSimpleNames) {
+                        for (lit in lits) {
+                            val raw = lit.asString()
+                            if ('L' in raw && ';' in raw && remap(raw) != raw) {
+                                throw IllegalArgumentException(
+                                    "Unresolved Mixin member annotation '${ann.nameAsString}' on ${cls.nameAsString} contains moved descriptor literal '$raw'"
+                                )
+                            }
+                        }
+                    }
+                    continue
+                }
+                for (lit in lits) {
+                    val raw = lit.asString()
+                    if ('L' in raw && ';' in raw && remap(raw) != raw) {
+                        targets.add(lit)
+                    }
+                }
+            }
+        }
+        if (targets.isEmpty()) return emptyList()
+        return listOf {
+            for (lit in targets) {
+                if (lit.parentNode.isEmpty) continue
+                val current = lit.asString()
+                val updated = remap(current)
+                if (updated != current) lit.setString(updated)
+            }
+        }
     }
 
     companion object {
@@ -2119,11 +2454,11 @@ class Neo2612ApiTypesPass(
             Neo2612ApiTypesPass::class.java.getResourceAsStream("/rules/neoforge1211to2612/api-types.json")
         ).bufferedReader().use { it.readText() })
 
-        fun needsSymbols(project: Path): Boolean {
-            val roots = Neo2612SourceSets.conventionalJavaRoots(project)
-            if (roots.isEmpty()) return false
+        fun needsSymbols(project: Path, roots: List<Path> = Neo2612SourceSets.conventionalJavaRoots(project)): Boolean {
+            val activeRoots = roots.filter { it.isDirectory() }
+            if (activeRoots.isEmpty()) return false
             val names = migratedNames()
-            return roots.flatMap { Neo2612SourceSets.javaFiles(it) }
+            return activeRoots.flatMap { Neo2612SourceSets.javaFiles(it) }
                 .any { file -> val active = SourceMask.mask(file.readText()); names.any { it.containsMatchIn(active) } }
         }
 
@@ -2144,10 +2479,14 @@ class Neo2612ApiTypesPass(
                     "net.neoforged.api.distmarker.OnlyIn",
                     "net.neoforged.neoforge.client.event.RegisterColorHandlersEvent", "net.minecraft.world.InteractionResultHolder",
                     "net.minecraft.client.renderer.ItemBlockRenderTypes", "net.minecraft.world.level.block.RenderShape",
+                    "net.minecraft.client.renderer.entity.ItemRenderer", "net.minecraft.client.color.item.ItemColors",
+                    "net.minecraft.client.model.MinecartModel", "net.minecraft.world.item.UseAnim",
+                    "net.neoforged.neoforge.items.VanillaInventoryCodeHooks", "com.mojang.blaze3d.vertex.BufferUploader",
                     // Neo2612BakedModels: the shapes it transports or fails closed
                     Neo2612BakedModels.MODIFY, Neo2612BakedModels.DISPATCHER, Neo2612BakedModels.SHAPER,
                     *Neo2612BakedModels.PENDING_TYPES.keys.toTypedArray(), *Neo2612BakedModels.GEOMETRY_TYPES.toTypedArray(), Neo2612BakedModels.GEOMETRY_EVENT,
                     Neo2612BakedModels.REGISTER_ADDITIONAL, Neo2612BakedModels.MODEL_RENDERER, Neo2612BakedModels.MODEL_MANAGER, Neo2612BakedModels.ITEM_MODEL_SHAPER,
+                    "net.minecraft.client.resources.model.ModelBakery", "MODEL_LISTER", "MISSING_MODEL_VARIANT",
                     // Neo2612LibraryClientContracts and Neo2612LinkedClientContracts
                     "net.minecraft.client.color.item.ItemColor", "net.minecraft.client.color.block.BlockColor",
                     // Neo2612ButtonContracts
@@ -2181,6 +2520,11 @@ class Neo2612ApiTypesPass(
                     // Neo2612GameTests
                     "net.minecraft.gametest.framework.GameTest", "net.neoforged.neoforge.gametest.GameTestHolder",
                     "net.minecraft.gametest.framework.GameTestAssertException",
+                    "net.minecraft.gametest.framework.GameTestGenerator",
+                    "net.minecraft.gametest.framework.TestFunction",
+                    "net.neoforged.neoforge.event.RegisterGameTestsEvent",
+                    // Neo2612MathContracts
+                    "clampedLerp",
                     // Neo2612NbtContracts
                     "net.minecraft.nbt.TagParser", "parseTag",
                     // Neo2612ItemRecipeContracts
@@ -2199,10 +2543,60 @@ class Neo2612ApiTypesPass(
                     "net.neoforged.neoforge.fluids.FluidType", "net.minecraft.client.resources.model.Material", "net.minecraft.world.inventory.InventoryMenu",
                     "net.minecraft.client.renderer.texture.TextureAtlas", "net.minecraft.client.renderer.LightTexture", "net.minecraft.data.models.ItemModelGenerators") + Neo2612GeneralContracts.names + Neo2612RenderStateHelpers.names + Neo2612MixinTargetMethods.names + Neo2612ConstantValues.names + Neo2612ArmorMaterials.names +
                     Neo2612EntityRendering.names + Neo2612ServerCommandContracts.names + Neo2612GuiContracts.names +
-                    Neo2612ContainerOpenersContracts.names + Neo2612BlockCallbacks.names + Neo2612BlockCloneContracts.names + Neo2612Ownership.names + Neo2612RenderContracts.names + Neo2612GuiTintContracts.names + Neo2612CommonSetupStacks.names + Neo2612EntityQueries.names + Neo2612EntityLootQueries.names + Neo2612ToolDropQueries.names + Neo2612ToolComponentConstructors.names + Neo2612BrushableBlocks.names + Neo2612EntityTypeTags.names + Neo2612EntityReferences.names + Neo2612AnimalVariants.names + Neo2612EntityAiContracts.names + Neo2612SoundConstants.names + Neo2612ModFilePacks.names + Neo2612GuiHeartState.names + Neo2612RecipeBookContracts.names + listOf("isRaining", "isThundering", "setRaining", "AbstractCookingRecipe", "SimpleCookingSerializer", "AbstractBlockStateRecipe")).distinct()
+                    Neo2612ContainerOpenersContracts.names + Neo2612BlockCallbacks.names + Neo2612BlockCloneContracts.names + Neo2612Ownership.names + Neo2612RenderContracts.names + Neo2612GuiTintContracts.names + Neo2612CommonSetupStacks.names + Neo2612CreativeTabDisplay.names + Neo2612DynamicItemAttributes.names + Neo2612EntityQueries.names + Neo2612EntityLootQueries.names + Neo2612ToolDropQueries.names + Neo2612ToolComponentConstructors.names + Neo2612BrushableBlocks.names + Neo2612EntityTypeTags.names + Neo2612EntityReferences.names + Neo2612AnimalVariants.names + Neo2612EntityAiContracts.names + Neo2612SoundConstants.names + Neo2612ModFilePacks.names + Neo2612GuiHeartState.names + Neo2612RecipeBookContracts.names + Neo2612LegacyDataAndTagContracts.names + Neo2612LegacyClientExtras.names + Neo2612EntityWorldContracts.names + Neo2612ItemComponentApply.names + listOf("isRaining", "isThundering", "setRaining", "AbstractCookingRecipe", "SimpleCookingSerializer", "AbstractBlockStateRecipe", "V3818_3")).distinct()
                 .map { Regex("\\b${Regex.escape(it.substringAfterLast('.'))}\\b") } +
                 // Neo2612BlockLifecycle: a block class may name nothing but its vanilla block superclass.
-                Regex("\\b[A-Z]\\w*Block\\b") + Regex("\\bsoftware\\.bernie\\.geckolib\\.")
+                Regex("\\b[A-Z]\\w*Block\\b") + Regex("\\bsoftware\\.bernie\\.geckolib\\.") + Regex("\\borg\\.openjdk\\.nashorn\\.")
         }
+
+        private val REMOVED_SINGLE_IMPORTS = setOf(
+            "net.minecraft.client.renderer.ItemModelShaper",
+            "net.minecraft.client.renderer.entity.ItemRenderer",
+            "net.minecraft.client.color.item.ItemColors",
+            "net.minecraft.client.renderer.ItemBlockRenderTypes",
+            "net.minecraft.client.model.MinecartModel",
+            "net.minecraft.world.item.UseAnim",
+            "net.neoforged.neoforge.items.VanillaInventoryCodeHooks",
+            "com.mojang.blaze3d.vertex.BufferUploader",
+            "com.mojang.blaze3d.vertex.VertexBuffer",
+            "net.minecraft.client.renderer.PanoramaRenderer"
+        )
+
+        internal fun pruneUnusedRemovedImports(unit: CompilationUnit): Boolean {
+            val candidates = unit.imports.filter { imp ->
+                !imp.isStatic && !imp.isAsterisk &&
+                    (imp.nameAsString in REMOVED_SINGLE_IMPORTS || imp.nameAsString.startsWith("org.openjdk.nashorn."))
+            }
+            if (candidates.isEmpty()) return false
+            val usedTypes = unit.types.flatMap { it.findAll(ClassOrInterfaceType::class.java) }.mapTo(hashSetOf()) { it.nameAsString }
+            val usedNames = unit.types.flatMap { it.findAll(NameExpr::class.java) }.mapTo(hashSetOf()) { it.nameAsString }
+            val usedAnnotations = unit.types.flatMap { it.findAll(com.github.javaparser.ast.expr.AnnotationExpr::class.java) }
+                .flatMapTo(hashSetOf()) { listOf(it.nameAsString, it.nameAsString.substringBefore('.')) }
+            val usedTypeExprs = unit.types.flatMap { it.findAll(com.github.javaparser.ast.expr.TypeExpr::class.java) }
+                .flatMapTo(hashSetOf()) { te -> te.type.findAll(ClassOrInterfaceType::class.java).map { it.nameAsString } }
+            var removed = false
+            for (imp in candidates) {
+                val simple = imp.name.identifier
+                if (simple !in usedTypes && simple !in usedNames && simple !in usedAnnotations && simple !in usedTypeExprs) {
+                    if (imp.remove()) removed = true
+                }
+            }
+            return removed
+        }
+
+        private val v2612GeneratedPath = Regex("""^com/modporter/generated/[^/]+/v2612/""")
+
+        private fun isV2612GeneratedPath(relative: String): Boolean = v2612GeneratedPath.containsMatchIn(relative)
+
+        /**
+         * Already-migrated 26.1.2 reflective GameTest shims under `com/modporter/generated/gametest/` reference
+         * `.v2612.gametest.LegacyReflectiveGameTests` or 26.1.2 `GameTestBatch` and stay untouched on idempotent reruns;
+         * 1.21.1 Hop-1 shims (which name removed `TestFunction` / `getTestFunction` / `ensureStructureIsPlaced`) must enter
+         * `sourceUnits` so `Neo2612ReflectiveGameTests` replaces them.
+         */
+        private fun isMigrated2612GameTestShim(relative: String, content: String): Boolean =
+            relative.startsWith("com/modporter/generated/gametest/") &&
+                (content.contains(".v2612.gametest.LegacyReflectiveGameTests") ||
+                    content.contains("net.minecraft.gametest.framework.GameTestBatch"))
     }
 }

@@ -15,6 +15,10 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.ItemStackTemplate;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.crafting.AbstractCookingRecipe;
+import net.minecraft.world.item.crafting.BlastingRecipe;
+import net.minecraft.world.item.crafting.CampfireCookingRecipe;
+import net.minecraft.world.item.crafting.CookingBookCategory;
 import net.minecraft.world.item.crafting.CraftingRecipe;
 import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.item.crafting.Recipe;
@@ -22,7 +26,14 @@ import net.minecraft.world.item.crafting.RecipeSerializer;
 import net.minecraft.world.item.crafting.RecipeType;
 import net.minecraft.world.item.crafting.ShapedRecipe;
 import net.minecraft.world.item.crafting.ShapedRecipePattern;
+import net.minecraft.world.item.crafting.ShapelessRecipe;
+import net.minecraft.world.item.crafting.SmeltingRecipe;
+import net.minecraft.world.item.crafting.SmithingRecipe;
+import net.minecraft.world.item.crafting.SmithingTransformRecipe;
+import net.minecraft.world.item.crafting.SmokingRecipe;
+import net.minecraft.world.item.crafting.StonecutterRecipe;
 import net.minecraft.world.level.ItemLike;
+import net.minecraft.world.level.block.Blocks;
 
 public final class LegacyRecipeCompat {
     private LegacyRecipeCompat() {}
@@ -142,6 +153,96 @@ public final class LegacyRecipeCompat {
     @SuppressWarnings("unchecked")
     public static RecipeSerializer<ShapedRecipe> asShapedSerializer(RecipeSerializer<?> serializer) {
         return (RecipeSerializer<ShapedRecipe>) serializer;
+    }
+
+    @SuppressWarnings("unchecked")
+    public static RecipeSerializer<ShapelessRecipe> asShapelessSerializer(RecipeSerializer<?> serializer) {
+        return (RecipeSerializer<ShapelessRecipe>) serializer;
+    }
+
+    public static BlastingRecipe newBlastingRecipe(
+            String group, CookingBookCategory category, Ingredient input, ItemStack result, float experience, int cookTime) {
+        return new BlastingRecipe(
+            new Recipe.CommonInfo(true),
+            new AbstractCookingRecipe.CookingBookInfo(category, group),
+            input,
+            stackTemplateOrPlaceholder(result),
+            experience,
+            cookTime
+        );
+    }
+
+    public static CampfireCookingRecipe newCampfireCookingRecipe(
+            String group, CookingBookCategory category, Ingredient input, ItemStack result, float experience, int cookTime) {
+        return new CampfireCookingRecipe(
+            new Recipe.CommonInfo(true),
+            new AbstractCookingRecipe.CookingBookInfo(category, group),
+            input,
+            stackTemplateOrPlaceholder(result),
+            experience,
+            cookTime
+        );
+    }
+
+    public static SmeltingRecipe newSmeltingRecipe(
+            String group, CookingBookCategory category, Ingredient input, ItemStack result, float experience, int cookTime) {
+        return new SmeltingRecipe(
+            new Recipe.CommonInfo(true),
+            new AbstractCookingRecipe.CookingBookInfo(category, group),
+            input,
+            stackTemplateOrPlaceholder(result),
+            experience,
+            cookTime
+        );
+    }
+
+    public static SmokingRecipe newSmokingRecipe(
+            String group, CookingBookCategory category, Ingredient input, ItemStack result, float experience, int cookTime) {
+        return new SmokingRecipe(
+            new Recipe.CommonInfo(true),
+            new AbstractCookingRecipe.CookingBookInfo(category, group),
+            input,
+            stackTemplateOrPlaceholder(result),
+            experience,
+            cookTime
+        );
+    }
+
+    public static SmithingTransformRecipe createSmithingTransformRecipe(
+            Ingredient template, Ingredient base, Ingredient addition, ItemStack result) {
+        Optional<Ingredient> optTemplate = (template == null || LegacyEmptyIngredient.isEmpty(template) || template.isEmpty())
+            ? Optional.empty() : Optional.of(template);
+        Optional<Ingredient> optAddition = (addition == null || LegacyEmptyIngredient.isEmpty(addition) || addition.isEmpty())
+            ? Optional.empty() : Optional.of(addition);
+        return new SmithingTransformRecipe(
+            new Recipe.CommonInfo(true),
+            optTemplate,
+            base,
+            optAddition,
+            stackTemplateOrPlaceholder(result)
+        );
+    }
+
+    public static ItemStack getToastSymbol(Recipe<?> recipe) {
+        if (recipe instanceof BlastingRecipe) {
+            return new ItemStack(Blocks.BLAST_FURNACE);
+        }
+        if (recipe instanceof SmeltingRecipe) {
+            return new ItemStack(Blocks.FURNACE);
+        }
+        if (recipe instanceof SmokingRecipe) {
+            return new ItemStack(Blocks.SMOKER);
+        }
+        if (recipe instanceof CampfireCookingRecipe) {
+            return new ItemStack(Blocks.CAMPFIRE);
+        }
+        if (recipe instanceof StonecutterRecipe) {
+            return new ItemStack(Blocks.STONECUTTER);
+        }
+        if (recipe instanceof SmithingRecipe) {
+            return new ItemStack(Blocks.SMITHING_TABLE);
+        }
+        return new ItemStack(Blocks.CRAFTING_TABLE);
     }
 
     public static Optional<java.util.HashSet<net.minecraft.world.level.block.state.properties.Property.Value<?>>> toOptionalPropertyValues(

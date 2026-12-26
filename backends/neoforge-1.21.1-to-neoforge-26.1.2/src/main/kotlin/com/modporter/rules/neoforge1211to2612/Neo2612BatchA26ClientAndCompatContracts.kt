@@ -427,7 +427,7 @@ class Neo2612BatchA26ClientAndCompatContracts {
             val isCandidate = when (name) {
                 "createMeshDefinition", "getInsecureSkin", "handleComponentClicked",
                 "overrideCameraOrientation", "setRenderShadow" -> argCount == 1
-                "shouldRenderHitBoxes", "getModelSet", "gameProfile", "getAction" -> argCount == 0
+                "shouldRenderHitBoxes", "getModelSet", "getFont", "gameProfile", "getAction" -> argCount == 0
                 "applyModelViewMatrix" -> hasRenderSystem && argCount == 0
                 "setupAnim", "renderCentered" -> argCount == 3
                 "componentStyleAtWidth" -> argCount == 2
@@ -467,6 +467,9 @@ class Neo2612BatchA26ClientAndCompatContracts {
                 }
                 call.nameAsString == "getModelSet" && call.arguments.isEmpty() && owner == BER_CONTEXT -> {
                     actions += call to { call.setName("entityModelSet") }
+                }
+                call.nameAsString == "getFont" && call.arguments.isEmpty() && owner == BER_CONTEXT -> {
+                    actions += call to { call.setName("font") }
                 }
                 call.nameAsString == "setupAnim" && call.arguments.size == 3 &&
                     (owner == SKULL_MODEL_BASE_NEW || owner == SKULL_MODEL_BASE_OLD) -> {
@@ -669,9 +672,280 @@ class Neo2612BatchA26ClientAndCompatContracts {
                 }
             }
         }
+        // KeyMapping subclass super(..., String category) -> super(..., keyCategory(modId, category))
+        for (cls in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (cls.isInterface || cls.extendedTypes.isEmpty()) continue
+            val decl = runCatching { cls.resolve() }.getOrNull() ?: continue
+            if (!cls.extendedTypes.any { resolveTypeFqn(it) == KEY_MAPPING }) continue
+            for (ctor in cls.constructors) {
+                val superCall = ctor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt ?: continue
+                if (superCall.isThis || superCall.arguments.size < 3) continue
+                val lastArg = superCall.arguments.last() ?: continue
+                val isCategoryConstant = when (lastArg) {
+                    is FieldAccessExpr -> lastArg.nameAsString.startsWith("CATEGORY_") &&
+                        runCatching { lastArg.resolve().takeIf { it.isField }?.asField()?.declaringType()?.qualifiedName == KEY_MAPPING }.getOrDefault(false)
+                    is NameExpr -> lastArg.nameAsString.startsWith("CATEGORY_") &&
+                        runCatching { lastArg.resolve().takeIf { it.isField }?.asField()?.declaringType()?.qualifiedName == KEY_MAPPING }.getOrDefault(false)
+                    else -> false
+                }
+                if (isCategoryConstant) continue
+                val argDesc = runCatching { lastArg.calculateResolvedType().describe() }.getOrNull()
+                if (lastArg is StringLiteralExpr || argDesc == "java.lang.String") {
+                    uiHelperUsed = true
+                    val compatFqn = uiCompatFqn(project)
+                    val modNs = Neo2612Datagen().modId(project)
+                    val idx = superCall.arguments.size - 1
+                    actions += superCall to {
+                        val orig = superCall.getArgument(idx).clone()
+                        superCall.setArgument(idx, StaticJavaParser.parseExpression("$compatFqn.keyCategory(\"$modNs\", $orig)"))
+                    }
+                }
+            }
+        }
+        // Remove obsolete RenderSystem.setShader(GameRenderer::getPositionTexShader); (GuiGraphicsExtractor.blit selects RenderPipelines explicitly)
+        var removedPositionTexShader = false
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "setShader" || call.arguments.size != 1) continue
+            val scopeStr = call.scope.orElse(null)?.toString() ?: continue
+            if (scopeStr !in setOf("RenderSystem", RENDER_SYSTEM)) continue
+            val arg = call.getArgument(0) as? MethodReferenceExpr ?: continue
+            if (arg.identifier != "getPositionTexShader") continue
+            val stmt = call.parentNode.orElse(null) as? ExpressionStmt ?: continue
+            if (stmt.parentNode.orElse(null) !is BlockStmt) continue
+            removedPositionTexShader = true
+            actions += stmt to { stmt.remove() }
+        }
+        if (removedPositionTexShader) {
+            actions += unit to {
+                for (impName in listOf(RENDER_SYSTEM, "net.minecraft.client.renderer.GameRenderer")) {
+                    val simple = impName.substringAfterLast('.')
+                    val stillUsed = unit.findAll(NameExpr::class.java).any { it.nameAsString == simple } ||
+                        unit.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == simple }
+                    if (!stillUsed) {
+                        unit.imports.removeIf { !it.isStatic && !it.isAsterisk && it.nameAsString == impName }
+                    }
+                }
+            }
+        }
+        // 2-arg new GuiGraphics(minecraft, bufferSource) -> new GuiGraphicsExtractor(minecraft, new GuiRenderState(), 0, 0)
+        for (oce in unit.findAll(ObjectCreationExpr::class.java)) {
+            if (oce.anonymousClassBody.isPresent || oce.arguments.size != 2 || oce.type.nameAsString != "GuiGraphics") continue
+            val fqn = resolveTypeFqn(oce.type)
+            if (fqn != "net.minecraft.client.gui.GuiGraphics") continue
+            val arg0 = oce.getArgument(0)
+            actions += oce to {
+                oce.setArguments(NodeList(
+                    arg0.clone(),
+                    StaticJavaParser.parseExpression("new net.minecraft.client.renderer.state.gui.GuiRenderState()"),
+                    IntegerLiteralExpr("0"),
+                    IntegerLiteralExpr("0")
+                ))
+            }
+        }
+        // ScreenEvent.CharacterTyped#getCodePoint() (char -> int) and #getModifiers() (removed in 26.1.2 CharacterEvent)
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.arguments.isNotEmpty()) continue
+            if (call.nameAsString !in setOf("getCodePoint", "getModifiers")) continue
+            val owner = resolveMethodDeclaringFqn(call) ?: continue
+            if (owner != "net.neoforged.neoforge.client.event.ScreenEvent.CharacterTyped" &&
+                !owner.startsWith("net.neoforged.neoforge.client.event.ScreenEvent.CharacterTyped.")) continue
+            if (call.nameAsString == "getModifiers") {
+                actions += call to { call.replace(IntegerLiteralExpr("0")) }
+            } else {
+                val parent = call.parentNode.orElse(null)
+                val needsCharCast = when (parent) {
+                    is ReturnStmt -> {
+                        val enclosing = call.findAncestor(MethodDeclaration::class.java).orElse(null)
+                        enclosing?.typeAsString == "char"
+                    }
+                    is VariableDeclarator -> parent.typeAsString == "char"
+                    else -> false
+                }
+                if (needsCharCast) {
+                    actions += call to {
+                        call.replace(CastExpr(PrimitiveType.charType(), EnclosedExpr(call.clone())))
+                    }
+                }
+            }
+        }
         // 7. Batch A27.4B Client UI, Models, JEI/Cumulus Compat, & Client Mixins
         planBatchA27ClientAndMixinContracts(project, unit, types, actions, reprints, trackedFluidCreations)
+        // 8. General 1.21.1 -> 26.1.2 ClientInput impulses, NeoForgeServerConfig, GUI redundant setShaderTexture,
+        //    ParticleEngine#destroy, BlockParticleOption#setPos, Potion(name, ...), and ShoulderSurfing adapter.
+        planGeneral2612ApiUpdates(unit, types, actions)
         return actions
+    }
+
+    private fun planGeneral2612ApiUpdates(
+        unit: CompilationUnit,
+        types: TypeSolver,
+        actions: MutableList<Pair<Node, () -> Unit>>
+    ) {
+        // 8a. ClientInput.leftImpulse / forwardImpulse reads -> getMoveVector().x / getMoveVector().y
+        for (access in unit.findAll(FieldAccessExpr::class.java)) {
+            if (access.nameAsString !in setOf("leftImpulse", "forwardImpulse")) continue
+            val parent = access.parentNode.orElse(null)
+            if (parent is com.github.javaparser.ast.expr.AssignExpr && parent.target === access) continue
+            if (parent is com.github.javaparser.ast.expr.UnaryExpr &&
+                parent.operator in setOf(
+                    com.github.javaparser.ast.expr.UnaryExpr.Operator.PREFIX_INCREMENT,
+                    com.github.javaparser.ast.expr.UnaryExpr.Operator.PREFIX_DECREMENT,
+                    com.github.javaparser.ast.expr.UnaryExpr.Operator.POSTFIX_INCREMENT,
+                    com.github.javaparser.ast.expr.UnaryExpr.Operator.POSTFIX_DECREMENT
+                )
+            ) continue
+            val scopeType = runCatching { Neo2612Resolution.type(access.scope, types).erasure().describe() }.getOrNull()
+            if (scopeType != CLIENT_INPUT_OLD && scopeType != CLIENT_INPUT_NEW) continue
+            val coord = if (access.nameAsString == "leftImpulse") "x" else "y"
+            actions += access to {
+                val recv = access.scope.clone()
+                access.replace(FieldAccessExpr(MethodCallExpr(recv, "getMoveVector"), coord))
+            }
+        }
+
+        // 8b. NeoForgeConfig.SERVER -> NeoForgeServerConfig.INSTANCE (and clean unused NeoForgeConfig import)
+        val replacedConfigAccesses = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<FieldAccessExpr, Boolean>())
+        for (access in unit.findAll(FieldAccessExpr::class.java)) {
+            if (access.nameAsString != "SERVER") continue
+            val resolved = runCatching { access.resolve() }.getOrNull()
+            val owner = if (resolved?.isField == true) resolved.asField().declaringType().qualifiedName else null
+            val matched = owner == "net.neoforged.neoforge.common.NeoForgeConfig" ||
+                (owner == null && access.scope.toString() == "NeoForgeConfig" &&
+                    unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == "net.neoforged.neoforge.common.NeoForgeConfig" })
+            if (!matched) continue
+            replacedConfigAccesses.add(access)
+            actions += access to {
+                access.replace(StaticJavaParser.parseExpression("net.neoforged.neoforge.common.config.NeoForgeServerConfig.INSTANCE"))
+            }
+        }
+        if (replacedConfigAccesses.isNotEmpty()) {
+            val remaining = unit.findAll(NameExpr::class.java).any { n ->
+                n.nameAsString == "NeoForgeConfig" && (n.parentNode.orElse(null) as? FieldAccessExpr !in replacedConfigAccesses)
+            } || unit.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "NeoForgeConfig" }
+            if (!remaining) {
+                unit.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString == "net.neoforged.neoforge.common.NeoForgeConfig" }
+                    .forEach { imp -> actions += imp to { imp.remove() } }
+            }
+        }
+
+        // 8c. Redundant RenderSystem.setShaderTexture(0, pureExpr) in GuiGraphics blit-only methods
+        val removedRenderSystemStmts = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Node, Boolean>())
+        for (method in unit.findAll(MethodDeclaration::class.java)) {
+            val body = method.body.orElse(null) ?: continue
+            val hasGuiParam = method.parameters.any { p ->
+                val fqn = runCatching { p.type.resolve().erasure().describe() }.getOrNull()
+                fqn in setOf("net.minecraft.client.gui.GuiGraphics", "net.minecraft.client.gui.GuiGraphicsExtractor") ||
+                    p.typeAsString in setOf("GuiGraphics", "GuiGraphicsExtractor")
+            }
+            if (!hasGuiParam) continue
+            val calls = body.findAll(MethodCallExpr::class.java)
+            val usesRawGl = calls.any { c ->
+                c.nameAsString in setOf("begin", "drawWithShader", "setShader", "getShaderTexture", "innerBlit")
+            } || body.findAll(NameExpr::class.java).any { it.nameAsString in setOf("Tesselator", "BufferUploader") }
+            if (usesRawGl) continue
+            val usesGuiBlit = calls.any { c -> c.nameAsString in setOf("blit", "blitSprite") }
+            if (!usesGuiBlit) continue
+            for (stmt in body.findAll(ExpressionStmt::class.java)) {
+                val call = stmt.expression as? MethodCallExpr ?: continue
+                if (call.nameAsString != "setShaderTexture" || call.arguments.size != 2) continue
+                val scopeOk = runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull() == RENDER_SYSTEM ||
+                    call.scope.orElse(null)?.toString() == "RenderSystem"
+                if (!scopeOk) continue
+                if (call.getArgument(0).toString() != "0") continue
+                val arg1 = call.getArgument(1)
+                val pureTex = generateSequence(arg1) { (it as? FieldAccessExpr)?.scope }
+                    .all { it is NameExpr || it is FieldAccessExpr || it is ThisExpr }
+                if (!pureTex) continue
+                removedRenderSystemStmts.add(stmt)
+                actions += stmt to { stmt.remove() }
+            }
+        }
+        if (removedRenderSystemStmts.isNotEmpty()) {
+            val stillUsesRenderSystem = unit.findAll(NameExpr::class.java).any { n ->
+                n.nameAsString == "RenderSystem" && removedRenderSystemStmts.none { s -> s.isAncestorOf(n) }
+            } || unit.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "RenderSystem" }
+            if (!stillUsesRenderSystem) {
+                unit.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString == RENDER_SYSTEM }
+                    .forEach { imp -> actions += imp to { imp.remove() } }
+            }
+        }
+
+        // 8d. ParticleEngine#destroy(BlockPos, BlockState) -> Minecraft.getInstance().level.addDestroyBlockEffect(pos, state)
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "destroy" || call.arguments.size != 2 || call.scope.isEmpty) continue
+            val owner = runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull()
+            if (owner != "net.minecraft.client.particle.ParticleEngine") continue
+            val stmt = call.parentNode.orElse(null) as? ExpressionStmt ?: continue
+            if (stmt.expression !== call) continue
+            val wrapped = stmt.parentNode.orElse(null) !is BlockStmt
+            actions += stmt to {
+                val pos = call.getArgument(0).clone()
+                val state = call.getArgument(1).clone()
+                val bodyCode = "if (net.minecraft.client.Minecraft.getInstance().level != null) { " +
+                    "net.minecraft.client.Minecraft.getInstance().level.addDestroyBlockEffect($pos, $state); }"
+                stmt.replace(StaticJavaParser.parseStatement(if (wrapped) "{ $bodyCode }" else bodyCode))
+            }
+        }
+
+        // 8e. new Potion(effects...) inside DeferredRegister#register(name, () -> new Potion(effects...)) -> new Potion(name, effects...)
+        for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
+            if (creation.anonymousClassBody.isPresent) continue
+            val typeFqn = runCatching { creation.type.resolve().erasure().describe() }.getOrNull()
+            if (typeFqn != "net.minecraft.world.item.alchemy.Potion") continue
+            val firstArgType = creation.arguments.firstOrNull()?.let { runCatching { it.calculateResolvedType().describe() }.getOrNull() }
+            if (firstArgType == "java.lang.String" || creation.arguments.firstOrNull() is StringLiteralExpr) continue
+            val lambda = creation.findAncestor(LambdaExpr::class.java).orElse(null) ?: continue
+            val lambdaReturnsCreation = when (val lb = lambda.body) {
+                is ExpressionStmt -> lb.expression === creation
+                is BlockStmt -> (lb.statements.singleOrNull() as? ReturnStmt)?.expression?.orElse(null) === creation
+                else -> false
+            }
+            if (!lambdaReturnsCreation) continue
+            val regCall = lambda.parentNode.orElse(null) as? MethodCallExpr ?: continue
+            if (regCall.nameAsString != "register" || regCall.arguments.size != 2 || regCall.getArgument(1) !== lambda) continue
+            val regOwner = runCatching { Neo2612Resolution.method(regCall, types).declaringType().qualifiedName }.getOrNull()
+            if (regOwner != "net.neoforged.neoforge.registries.DeferredRegister") continue
+            val nameArg = regCall.getArgument(0)
+            val nameType = runCatching { nameArg.calculateResolvedType().describe() }.getOrNull()
+            val pureName = nameArg is StringLiteralExpr ||
+                generateSequence(nameArg) { (it as? FieldAccessExpr)?.scope }
+                    .all { it is NameExpr || it is FieldAccessExpr || it is ThisExpr }
+            if (!pureName || (nameArg !is StringLiteralExpr && nameType != "java.lang.String")) continue
+            actions += creation to {
+                creation.arguments.addFirst(nameArg.clone())
+            }
+        }
+
+        // 8g. IShoulderSurfingPlugin#register(IShoulderSurfingRegistrar) -> delegate from 26.1.2 register(IEventBus) via official ShoulderSurfingRegistrarAdapter
+        for (cls in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (cls.isInterface || cls.isAbstract) continue
+            val implementsPlugin = cls.implementedTypes.any { t ->
+                val fqn = runCatching { t.resolve().asReferenceType().qualifiedName }.getOrNull()
+                fqn == "com.github.exopandora.shouldersurfing.api.plugin.IShoulderSurfingPlugin" ||
+                    (fqn == null && t.nameAsString == "IShoulderSurfingPlugin")
+            }
+            if (!implementsPlugin) continue
+            val legacyReg = cls.methods.firstOrNull { m ->
+                m.nameAsString == "register" && m.parameters.size == 1 && !m.isStatic &&
+                    (runCatching { m.getParameter(0).type.resolve().asReferenceType().qualifiedName }.getOrNull() ==
+                        "com.github.exopandora.shouldersurfing.api.plugin.IShoulderSurfingRegistrar" ||
+                        m.getParameter(0).typeAsString == "IShoulderSurfingRegistrar")
+            } ?: continue
+            val alreadyHasEventBus = cls.methods.any { m ->
+                m.nameAsString == "register" && m.parameters.size == 1 &&
+                    m.getParameter(0).typeAsString.endsWith("IEventBus")
+            }
+            if (alreadyHasEventBus) continue
+            actions += cls to {
+                legacyReg.annotations.removeIf { it.nameAsString == "Override" || it.nameAsString == "java.lang.Override" }
+                cls.addMember(
+                    StaticJavaParser.parseMethodDeclaration(
+                        "@Override public void register(com.github.exopandora.shouldersurfing.api.event.IEventBus modporterEventBus) { " +
+                            "this.register(new com.github.exopandora.shouldersurfing.legacy.adapter.ShoulderSurfingRegistrarAdapter(modporterEventBus)); }"
+                    )
+                )
+            }
+        }
     }
 
     private fun planBatchA27ClientAndMixinContracts(
@@ -1085,6 +1359,79 @@ class Neo2612BatchA26ClientAndCompatContracts {
                             )
                         }
                     }
+                }
+                "connect" -> if (call.arguments.size == 3) {
+                    val owner = resolveMethodOwner(call)
+                    val arg1Fqn = resolveExprFqn(call.getArgument(1))
+                    if (owner == "net.minecraft.client.quickplay.QuickPlay" &&
+                        arg1Fqn == "net.minecraft.client.main.GameConfig.QuickPlayData"
+                    ) {
+                        val arg1 = call.getArgument(1)
+                        actions += call to {
+                            call.setArgument(1, MethodCallExpr(arg1.clone(), "variant"))
+                        }
+                    }
+                }
+                "say" -> if (call.arguments.size == 2) {
+                    val owner = resolveMethodOwner(call)
+                    if (owner == "com.mojang.text2speech.Narrator") {
+                        actions += call to {
+                            call.addArgument(
+                                StaticJavaParser.parseExpression(
+                                    "net.minecraft.client.Minecraft.getInstance().options.getFinalSoundSourceVolume(net.minecraft.sounds.SoundSource.VOICE)"
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // new PanoramaRenderer(Screen.CUBE_MAP) -> new Panorama(); new FocusableTextWidget(...) -> FocusableTextWidget.builder(...)...build()
+        for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
+            if (creation.anonymousClassBody.isPresent) continue
+            val createdFqn = resolveTypeFqn(creation.type)
+            if (creation.arguments.size == 1 &&
+                (createdFqn == PANORAMA_RENDERER || (createdFqn == null && creation.type.nameAsString == "PanoramaRenderer" && hasPanoramaImport))
+            ) {
+                val arg0 = creation.getArgument(0)
+                val isScreenCubeMap = when (arg0) {
+                    is FieldAccessExpr -> arg0.nameAsString == "CUBE_MAP" &&
+                        arg0.scope.toString() in setOf("Screen", "net.minecraft.client.gui.screens.Screen")
+                    is NameExpr -> arg0.nameAsString == "CUBE_MAP" &&
+                        runCatching { arg0.resolve().asField().declaringType().qualifiedName }.getOrNull() ==
+                        "net.minecraft.client.gui.screens.Screen"
+                    else -> false
+                }
+                if (isScreenCubeMap) {
+                    actions += creation to {
+                        creation.arguments.clear()
+                    }
+                }
+            } else if (createdFqn == "net.minecraft.client.gui.components.FocusableTextWidget" && creation.arguments.size in 3..5) {
+                val args = creation.arguments
+                actions += creation to {
+                    val maxWidth = args[0].clone()
+                    val message = args[1].clone()
+                    val font = args[2].clone()
+                    val builderExpr: Expression = when (args.size) {
+                        3 -> MethodCallExpr(
+                            MethodCallExpr(StaticJavaParser.parseExpression("net.minecraft.client.gui.components.FocusableTextWidget"), "builder", NodeList(message, font)),
+                            "maxWidth", NodeList(maxWidth)
+                        )
+                        4 -> MethodCallExpr(
+                            MethodCallExpr(StaticJavaParser.parseExpression("net.minecraft.client.gui.components.FocusableTextWidget"), "builder", NodeList(message, font, args[3].clone())),
+                            "maxWidth", NodeList(maxWidth)
+                        )
+                        else -> MethodCallExpr(
+                            MethodCallExpr(
+                                MethodCallExpr(StaticJavaParser.parseExpression("net.minecraft.client.gui.components.FocusableTextWidget"), "builder", NodeList(message, font, args[4].clone())),
+                                "maxWidth", NodeList(maxWidth)
+                            ),
+                            "alwaysShowBorder", NodeList(args[3].clone())
+                        )
+                    }
+                    check(creation.replace(MethodCallExpr(builderExpr, "build")))
                 }
             }
         }
@@ -1872,6 +2219,7 @@ class Neo2612BatchA26ClientAndCompatContracts {
             "WolfModel",
             "shouldRenderHitBoxes",
             "getModelSet",
+            "getFont",
             "SkullModelBase",
             "gameProfile",
             "getInsecureSkin",
@@ -1937,11 +2285,28 @@ class Neo2612BatchA26ClientAndCompatContracts {
             "BossHealthOverlay",
             "CreateWorldScreen",
             "ItemInHandRenderer",
+            "leftImpulse",
+            "forwardImpulse",
+            "NeoForgeConfig",
+            "setShaderTexture",
+            "ParticleEngine",
+            "BlockParticleOption",
+            "Potion",
+            "IShoulderSurfingPlugin",
+            "getTags",
             "LogoRenderer",
             "PauseScreen",
             "TippableArrowRenderer",
             "TitleScreen",
-            "GuiEventHandler"
+            "GuiEventHandler",
+            "getPositionTexShader",
+            "GuiGraphics",
+            "CharacterTyped",
+            "getCodePoint",
+            "getModifiers",
+            "QuickPlay",
+            "FocusableTextWidget",
+            "Narrator"
         )
 
         /**
@@ -2037,6 +2402,147 @@ class Neo2612BatchA26ClientAndCompatContracts {
 
         private const val ITEM_STACK_TYPE = "net.minecraft.world.item.ItemStack"
         private const val ITEM_STACK_TEMPLATE_TYPE = "net.minecraft.world.item.ItemStackTemplate"
+        private val DIRECT_ITEM_STACK_CODECS = setOf(
+            "ItemStack.CODEC",
+            "$ITEM_STACK_TYPE.CODEC",
+            "ItemStack.SINGLE_ITEM_CODEC",
+            "$ITEM_STACK_TYPE.SINGLE_ITEM_CODEC",
+            "ItemStack.STRICT_SINGLE_ITEM_CODEC",
+            "$ITEM_STACK_TYPE.STRICT_SINGLE_ITEM_CODEC"
+        )
+        private val ITEM_HOLDER_CODECS = setOf(
+            "ItemStack.ITEM_NON_AIR_CODEC",
+            "$ITEM_STACK_TYPE.ITEM_NON_AIR_CODEC",
+            "Item.CODEC",
+            "net.minecraft.world.item.Item.CODEC"
+        )
+
+        private fun unwrapEnclosed(expr: Expression): Expression {
+            var current = expr
+            while (current is EnclosedExpr) current = current.inner
+            return current
+        }
+
+        private fun singleBodyExpr(lambda: LambdaExpr): Expression? {
+            if (lambda.expressionBody.isPresent) return unwrapEnclosed(lambda.expressionBody.get())
+            val block = lambda.body as? BlockStmt ?: return null
+            val ret = block.statements.singleOrNull() as? ReturnStmt ?: return null
+            return ret.expression.orElse(null)?.let(::unwrapEnclosed)
+        }
+
+        private fun isItemStackNewRefOrLambda(expr: Expression): Boolean = when (val inner = unwrapEnclosed(expr)) {
+            is MethodReferenceExpr -> inner.identifier == "new" &&
+                inner.scope.toString() in setOf("ItemStack", ITEM_STACK_TYPE)
+            is LambdaExpr -> if (inner.parameters.size != 1) false else {
+                val p = inner.parameters[0].nameAsString
+                val body = singleBodyExpr(inner) as? ObjectCreationExpr
+                body != null && body.anonymousClassBody.isEmpty &&
+                    body.type.asString() in setOf("ItemStack", ITEM_STACK_TYPE) &&
+                    body.arguments.size == 1 &&
+                    unwrapEnclosed(body.getArgument(0)).toString() == p
+            }
+            else -> false
+        }
+
+        private fun isItemStackHolderRefOrLambda(expr: Expression): Boolean = when (val inner = unwrapEnclosed(expr)) {
+            is MethodReferenceExpr -> inner.identifier in setOf("getItemHolder", "typeHolder") &&
+                inner.scope.toString() in setOf("ItemStack", ITEM_STACK_TYPE)
+            is LambdaExpr -> if (inner.parameters.size != 1) false else {
+                val p = inner.parameters[0].nameAsString
+                val call = singleBodyExpr(inner) as? MethodCallExpr
+                call != null && call.arguments.isEmpty() &&
+                    call.nameAsString in setOf("getItemHolder", "typeHolder") &&
+                    call.scope.map { unwrapEnclosed(it).toString() == p }.orElse(false)
+            }
+            else -> false
+        }
+
+        private fun extractSafeUnitItemStackCreation(arg: Expression): ObjectCreationExpr? {
+            val inner = unwrapEnclosed(arg)
+            val oce = when (inner) {
+                is ObjectCreationExpr -> inner
+                is LambdaExpr -> if (inner.parameters.isEmpty()) singleBodyExpr(inner) as? ObjectCreationExpr else null
+                else -> null
+            } ?: return null
+            if (!oce.anonymousClassBody.isEmpty) return null
+            if (oce.type.asString() !in setOf("ItemStack", ITEM_STACK_TYPE)) return null
+            if (oce.arguments.size !in 1..2) return null
+            val itemArgText = oce.getArgument(0).toString()
+            if (itemArgText.endsWith(".AIR") || itemArgText == "AIR") return null
+            return oce
+        }
+
+        private fun canRewriteItemStackCodecToTemplate(expr: Expression): Boolean {
+            val inner = unwrapEnclosed(expr)
+            val text = inner.toString()
+            if (text in DIRECT_ITEM_STACK_CODECS) return true
+            val call = inner as? MethodCallExpr ?: return false
+            val scope = call.scope.orElse(null) ?: return false
+            val scopeText = unwrapEnclosed(scope).toString()
+            return when {
+                call.nameAsString == "withAlternative" &&
+                    call.arguments.size == 2 &&
+                    scopeText.substringAfterLast('.') == "Codec" ->
+                    canRewriteItemStackCodecToTemplate(call.getArgument(0)) &&
+                        canRewriteItemStackCodecToTemplate(call.getArgument(1))
+                call.nameAsString == "xmap" &&
+                    call.arguments.size == 2 &&
+                    (scopeText in ITEM_HOLDER_CODECS || scopeText.endsWith(".holderByNameCodec()")) ->
+                    isItemStackNewRefOrLambda(call.getArgument(0)) &&
+                        isItemStackHolderRefOrLambda(call.getArgument(1))
+                call.nameAsString == "unit" &&
+                    call.arguments.size == 1 &&
+                    scopeText.substringAfterLast('.') in setOf("Codec", "LegacyUnitCodec") ->
+                    extractSafeUnitItemStackCreation(call.getArgument(0)) != null
+                else -> false
+            }
+        }
+
+        private fun rewriteItemStackCodecToTemplate(expr: Expression): Expression {
+            val inner = unwrapEnclosed(expr)
+            if (inner.toString() in DIRECT_ITEM_STACK_CODECS) {
+                return StaticJavaParser.parseExpression("$ITEM_STACK_TEMPLATE_TYPE.CODEC")
+            }
+            val call = inner as? MethodCallExpr ?: return expr.clone()
+            val scope = call.scope.orElse(null) ?: return expr.clone()
+            val scopeText = unwrapEnclosed(scope).toString()
+            return when {
+                call.nameAsString == "withAlternative" &&
+                    call.arguments.size == 2 &&
+                    scopeText.substringAfterLast('.') == "Codec" -> {
+                    val cloned = call.clone()
+                    cloned.setArgument(0, rewriteItemStackCodecToTemplate(call.getArgument(0)))
+                    cloned.setArgument(1, rewriteItemStackCodecToTemplate(call.getArgument(1)))
+                    cloned
+                }
+                call.nameAsString == "xmap" &&
+                    call.arguments.size == 2 &&
+                    (scopeText in ITEM_HOLDER_CODECS || scopeText.endsWith(".holderByNameCodec()")) -> {
+                    val cloned = call.clone()
+                    if (scopeText == "ItemStack.ITEM_NON_AIR_CODEC" || scopeText == "$ITEM_STACK_TYPE.ITEM_NON_AIR_CODEC") {
+                        cloned.setScope(StaticJavaParser.parseExpression("net.minecraft.world.item.Item.CODEC"))
+                    }
+                    cloned.setArgument(0, StaticJavaParser.parseExpression("$ITEM_STACK_TEMPLATE_TYPE::new"))
+                    cloned.setArgument(1, StaticJavaParser.parseExpression("$ITEM_STACK_TEMPLATE_TYPE::item"))
+                    cloned
+                }
+                call.nameAsString == "unit" &&
+                    call.arguments.size == 1 &&
+                    scopeText.substringAfterLast('.') in setOf("Codec", "LegacyUnitCodec") -> {
+                    val cloned = call.clone()
+                    extractSafeUnitItemStackCreation(cloned.getArgument(0))?.let { oce ->
+                        oce.setType(StaticJavaParser.parseClassOrInterfaceType(ITEM_STACK_TEMPLATE_TYPE))
+                        val arg0 = oce.getArgument(0)
+                        val arg0Text = arg0.toString()
+                        if (arg0Text.startsWith("Blocks.") || arg0Text.startsWith("net.minecraft.world.level.block.Blocks.")) {
+                            oce.setArgument(0, StaticJavaParser.parseExpression("($arg0Text).asItem()"))
+                        }
+                    }
+                    cloned
+                }
+                else -> expr.clone()
+            }
+        }
 
         private fun isItemStackType(type: com.github.javaparser.ast.type.Type): Boolean {
             val raw = type.asString().substringBefore('<')
@@ -2133,8 +2639,8 @@ class Neo2612BatchA26ClientAndCompatContracts {
                         if (forGetterCall.nameAsString != "forGetter" || forGetterCall.arguments.size != 1) continue
                         val fieldOfCall = forGetterCall.scope.orElse(null) as? MethodCallExpr ?: continue
                         if (fieldOfCall.nameAsString !in setOf("fieldOf", "optionalFieldOf") || fieldOfCall.arguments.size != 1) continue
-                        val codecText = fieldOfCall.scope.orElse(null)?.toString() ?: continue
-                        if (codecText != "ItemStack.CODEC" && codecText != "$ITEM_STACK_TYPE.CODEC") continue
+                        val codecScope = fieldOfCall.scope.orElse(null) ?: continue
+                        if (!canRewriteItemStackCodecToTemplate(codecScope)) continue
                         val getterArg = forGetterCall.getArgument(0)
                         var matchedName: String? = null
                         var updater: ((String) -> Unit)? = null
@@ -2332,7 +2838,9 @@ class Neo2612BatchA26ClientAndCompatContracts {
                             if (activeSites.isEmpty()) continue
                             for (site in activeSites) {
                                 val tplName = templateNames.getValue(site.paramIndex)
-                                site.fieldOfCall.setScope(StaticJavaParser.parseExpression("$ITEM_STACK_TEMPLATE_TYPE.CODEC"))
+                                site.fieldOfCall.scope.ifPresent { liveScope ->
+                                    site.fieldOfCall.setScope(rewriteItemStackCodecToTemplate(liveScope))
+                                }
                                 site.updateGetter(tplName)
                             }
                             when (val factory = vb.applyFactory) {

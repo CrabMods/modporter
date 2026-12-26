@@ -111,6 +111,46 @@ class Neo2612InventoryTicksTest {
         assertFalse(root.resolve("src/main/java/com/modporter/generated").exists())
     }
 
+    @Test fun `virtual Item inventoryTick dispatch routes both migrated legacy items and vanilla items cleanly`() {
+        val root = temp.resolve("virtual-dispatch").createDirectories()
+        put(root, "gradle.properties", "mod_id=example\n")
+        val source = put(root, "src/main/java/example/SourceItem.java", original)
+        val container = put(root, "src/main/java/example/BackpackTick.java", """
+            package example;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.level.Level;
+            public class BackpackTick {
+                public static void tickContained(ItemStack inStack, Level level, Entity entity, int slot) {
+                    inStack.getItem().inventoryTick(inStack, level, entity, slot, false);
+                }
+            }
+        """)
+        val api = temp.resolve("virtual-api")
+        files(false).forEach { (name, text) -> put(api, name, text) }
+        val mixins = Neo2612GeneratedMixins()
+        val result = pass(root, api, mixins)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val afterContainer = container.readText()
+        assertTrue(afterContainer.contains("LegacyInventoryTicks.invoke(inStack.getItem(), inStack, level, entity, slot, false)"), afterContainer)
+        val generated = java.nio.file.Files.walk(root.resolve("src/main/java/com/modporter/generated/example/v2612")).use { paths ->
+            paths.filter { it.isRegularFile() && it.extension == "java" }.map { it.readText() }.toList()
+        }
+        val old = compileAndRun(false, listOf(original, """
+            package example;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.level.Level;
+            public class BackpackTick {
+                public static void tickContained(ItemStack inStack, Level level, Entity entity, int slot) {
+                    inStack.getItem().inventoryTick(inStack, level, entity, slot, false);
+                }
+            }
+        """.trimIndent()))
+        val target = compileAndRun(true, listOf(source.readText(), afterContainer) + generated)
+        assertEquals(old, target)
+    }
+
     private fun compileAndRun(target: Boolean, sources: List<String>): String {
         val root = temp.resolve(if (target) "target-compiled" else "source-compiled").createDirectories()
         val inputs = files(target).map { (name, text) -> put(root, name, text).toString() }.toMutableList()

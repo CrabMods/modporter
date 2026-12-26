@@ -32,19 +32,29 @@ import com.modporter.core.pipeline.ReportNote
 internal object Neo2612SolidRender {
     private const val STATE_BASE = "net.minecraft.world.level.block.state.BlockBehaviour.BlockStateBase"
     private const val READER = "net.minecraft.world.level.LevelReader"
+    private const val BLOCK_POS = "net.minecraft.core.BlockPos"
+    private val PURE_POS_METHODS = setOf("offset", "above", "below", "north", "south", "east", "west")
 
-    fun plan(unit: CompilationUnit, types: TypeSolver, notes: MutableList<ReportNote>, file: String): List<() -> Unit> {
+    fun plan(
+        unit: CompilationUnit,
+        types: TypeSolver,
+        notes: MutableList<ReportNote>,
+        file: String,
+        units: List<CompilationUnit> = emptyList()
+    ): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString != "isSolidRender" || call.arguments.size != 2) continue
             val target = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
             if (target.declaringType().qualifiedName != STATE_BASE) continue
-            require(call.arguments.all { it is NameExpr || it is ThisExpr }) {
+            val scope = call.scope.orElse(null)
+            val arg0Ok = plainArg(call.getArgument(0))
+            val arg1Ok = plainArg(call.getArgument(1)) || sameRepeatablePos(call.getArgument(1), scope, types)
+            require(arg0Ok && arg1Ok) {
                 "BlockStateBase#isSolidRender(BlockGetter, BlockPos) lost its level and position in 26.1.2; dropping an argument " +
                     "that is not a plain name could drop an effect of its 1.21.1 evaluation: $call"
             }
-            val scope = call.scope.orElse(null)
-            val placement = scope != null && placementRead(call, scope, types)
+            val placement = scope != null && placementRead(call, scope, types, units)
             require(placement || liveLevel(call.getArgument(0), types)) {
                 "BlockStateBase#isSolidRender(BlockGetter, BlockPos) became isSolidRender(), which reads the value 26.1.2 computes " +
                     "when the block registry is baked; the level argument is not a live level, so the call may run before that: $call"
@@ -62,10 +72,41 @@ internal object Neo2612SolidRender {
         return actions
     }
 
+    private fun plainArg(arg: Expression): Boolean =
+        arg is NameExpr || arg is ThisExpr || (arg is FieldAccessExpr && arg.scope is ThisExpr)
+
+    private fun purePosArg(arg: Expression): Boolean = when (arg) {
+        is IntegerLiteralExpr, is NameExpr -> true
+        is UnaryExpr -> arg.operator in setOf(UnaryExpr.Operator.MINUS, UnaryExpr.Operator.PLUS) &&
+            (arg.expression is IntegerLiteralExpr || arg.expression is NameExpr)
+        else -> false
+    }
+
+    private fun isPureBlockPosCall(expr: Expression, types: TypeSolver): Boolean {
+        if (expr !is MethodCallExpr || expr.nameAsString !in PURE_POS_METHODS) return false
+        val receiver = expr.scope.orElse(null) ?: return false
+        if (!(plainArg(receiver) || isPureBlockPosCall(receiver, types))) return false
+        val receiverType = runCatching { Neo2612Resolution.type(receiver, types) }.getOrNull() ?: return false
+        if (!receiverType.isReferenceType || receiverType.asReferenceType().qualifiedName != BLOCK_POS) return false
+        val resolved = runCatching { Neo2612Resolution.method(expr, types) }.getOrNull() ?: return false
+        if (resolved.declaringType().qualifiedName != BLOCK_POS) return false
+        return expr.arguments.all(::purePosArg)
+    }
+
+    private fun sameRepeatablePos(arg: Expression, scope: Expression?, types: TypeSolver): Boolean {
+        if (scope !is MethodCallExpr || scope.nameAsString != "getBlockState" || scope.arguments.size != 1) return false
+        return arg == scope.getArgument(0) && isPureBlockPosCall(arg, types)
+    }
+
     /** BushBlock.canSurvive passes its LevelReader, below position and the state
      * read from that position to mayPlaceOn. The hook declares only BlockGetter.
      * A custom canSurvive must still supply a live level and an observed state. */
-    private fun placementRead(call: MethodCallExpr, state: Expression, types: TypeSolver): Boolean {
+    private fun placementRead(
+        call: MethodCallExpr,
+        state: Expression,
+        types: TypeSolver,
+        units: List<CompilationUnit>
+    ): Boolean {
         val hook = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
         if (hook.nameAsString != "mayPlaceOn" || !hook.isProtected || hook.isStatic || hook.parameters.size != 3 ||
             !hook.type.isPrimitiveType || hook.type.asString() != "boolean") return false
@@ -82,7 +123,31 @@ internal object Neo2612SolidRender {
             } !== call) return false
         if (owner.findAll(MethodReferenceExpr::class.java).any { it.identifier == "mayPlaceOn" }) return false
         val sites = owner.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "mayPlaceOn" }
-        if (sites.isEmpty() && owner.getMethodsByName("canSurvive").isNotEmpty()) return false
+        val canSurviveExpected = listOf("net.minecraft.world.level.block.state.BlockState", "net.minecraft.world.level.LevelReader",
+            "net.minecraft.core.BlockPos")
+        if (sites.isEmpty() && owner.getMethodsByName("canSurvive").isNotEmpty()) {
+            val overridesCanSurvive = owner.getMethodsByName("canSurvive").any { m ->
+                !m.isStatic && m.type.isPrimitiveType && m.type.asString() == "boolean" &&
+                    runCatching { m.parameters.map { it.type.resolve().describe() } }.getOrNull() == canSurviveExpected
+            }
+            if (!overridesCanSurvive) return false
+            val ownerQName = runCatching { owner.resolve().qualifiedName }.getOrNull() ?: return false
+            fun isOwnerOrSubtype(decl: com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration): Boolean =
+                decl.qualifiedName == ownerQName || runCatching { decl.allAncestors.any { it.qualifiedName == ownerQName } }.getOrDefault(false)
+            for (source in units) {
+                if (source.findAll(MethodReferenceExpr::class.java).any { it.identifier == "mayPlaceOn" }) return false
+                for (site in source.findAll(MethodCallExpr::class.java)) {
+                    if (site.nameAsString != "mayPlaceOn") continue
+                    val targetDecl = runCatching { Neo2612Resolution.method(site, types).declaringType() }.getOrNull() ?: return false
+                    if (!isOwnerOrSubtype(targetDecl)) continue
+                    val ok = site.arguments.size == 3 && site.scope.map { it is ThisExpr }.orElse(true) &&
+                        site.findAncestor(MethodDeclaration::class.java).orElse(null)?.nameAsString == "canSurvive" &&
+                        levelState(site.getArgument(0), types) && liveLevel(site.getArgument(1), types)
+                    if (!ok) return false
+                }
+            }
+            return true
+        }
         return sites.all { site ->
             site.arguments.size == 3 && site.scope.map { it is ThisExpr }.orElse(true) &&
                 site.findAncestor(MethodDeclaration::class.java).orElse(null)?.nameAsString == "canSurvive" &&
@@ -95,7 +160,8 @@ internal object Neo2612SolidRender {
         type.isReferenceType && type.asReferenceType().let { it.qualifiedName == READER || it.allAncestors.any { ancestor -> ancestor.qualifiedName == READER } }
     }.getOrDefault(false)
 
-    private fun liveLevel(argument: Expression, types: TypeSolver) = argument is NameExpr && isReader(argument, types)
+    private fun liveLevel(argument: Expression, types: TypeSolver) =
+        (argument is NameExpr || (argument is FieldAccessExpr && argument.scope is ThisExpr)) && isReader(argument, types)
 
     private fun levelState(expression: Expression, types: TypeSolver): Boolean = when (expression) {
         is EnclosedExpr -> levelState(expression.inner, types)

@@ -335,66 +335,100 @@ class Neo2612SerializerContracts(private val project: Path, units: List<Compilat
         val value = creation.parentNode.orElse(null) as? VariableDeclarator ?: return false
         val field = value.parentNode.orElse(null) as? com.github.javaparser.ast.body.FieldDeclaration ?: return false
         val type = member.type
-        if (!field.isStatic || !field.isFinal || field.variables.size != 1 || field.parentNode.orElse(null) !== type ||
-            !type.isTopLevelType || type.typeParameters.isNotEmpty() || member.root.source !== type ||
+        val fieldOwner = field.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+        val sameOwner = fieldOwner === type && type.isTopLevelType
+        val enclosingOwner = !type.isTopLevelType && type.isStatic && fieldOwner === type.parentNode.orElse(null) &&
+            fieldOwner.isTopLevelType && fieldOwner.typeParameters.isEmpty()
+        if (!field.isStatic || !field.isFinal || field.variables.size != 1 || (!sameOwner && !enclosingOwner) ||
+            type.typeParameters.isNotEmpty() || member.root.source !== type ||
             creation.arguments.isNotEmpty() || creation.anonymousClassBody.isPresent || creation.scope.isPresent ||
             value.type.resolve().describe() != member.qualified) return false
         val contract = type.implementedTypes.singleOrNull { it.nameAsString == "RecipeSerializer" } ?: return false
         val recipe = contract.typeArguments.orElse(null)?.singleOrNull()?.resolve()?.describe() ?: return false
-        val owner = type.nameAsString
+        val owner = fieldOwner.nameAsString
+        val ownerQualified = fieldOwner.fullyQualifiedName.orElse(null) ?: return false
         val name = value.nameAsString
         val holder = "ModPorterRegisteredSerializer"
-        if (type.members.any { it is ClassOrInterfaceDeclaration && it.nameAsString == holder } ||
-            type.fields.any { f -> f.variables.any { it.nameAsString == holder } }) return false
-        val reads = mutableListOf<Pair<CompilationUnit, FieldAccessExpr>>()
+        if (fieldOwner.members.any { it is ClassOrInterfaceDeclaration && it.nameAsString == holder } ||
+            fieldOwner.fields.any { f -> f.variables.any { it.nameAsString == holder } }) return false
+        val fieldReads = mutableListOf<Pair<CompilationUnit, FieldAccessExpr>>()
+        val nameReads = mutableListOf<Pair<CompilationUnit, NameExpr>>()
         var registrations = 0
+        fun isGetSerializerReturn(use: ReturnStmt): Boolean {
+            val method = use.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+            return method.nameAsString == "getSerializer" && method.parameters.isEmpty() && !method.isStatic &&
+                runCatching { method.type.resolve().asReferenceType().qualifiedName }.getOrNull() == sdk &&
+                method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)?.fullyQualifiedName?.orElse(null) == recipe &&
+                method.body.orElse(null)?.statements?.singleOrNull() === use
+        }
+        fun isSerializerRegistrationCall(use: MethodCallExpr, read: Expression): Boolean {
+            if (use.nameAsString != "register") return false
+            // NeoForge RegisterEvent#register(Registries.RECIPE_SERIALIZER, h -> h.register(id, read))
+            if (use.arguments.size == 2 && use.getArgument(1) === read) {
+                val callback = use.findAncestor(LambdaExpr::class.java).orElse(null) ?: return false
+                val event = callback.parentNode.orElse(null) as? MethodCallExpr ?: return false
+                val key = event.arguments.firstOrNull() as? FieldAccessExpr ?: return false
+                return callback.parameters.size == 1 && (use.scope.orElse(null) as? NameExpr)?.nameAsString == callback.getParameter(0).nameAsString &&
+                    event.nameAsString == "register" && event.arguments.size == 2 && event.getArgument(1) === callback &&
+                    key.nameAsString == "RECIPE_SERIALIZER" &&
+                    runCatching { key.resolve().asField().declaringType().qualifiedName }.getOrNull() == "net.minecraft.core.registries.Registries" &&
+                    runCatching { event.scope.orElseThrow().calculateResolvedType().describe() }.getOrNull() == "net.neoforged.neoforge.registries.RegisterEvent"
+            }
+            // Generic 3-argument registry helper: registry.register(read, idOrName, Registries.RECIPE_SERIALIZER)
+            if (use.arguments.size == 3 && use.getArgument(0) === read) {
+                val key = use.getArgument(2) as? FieldAccessExpr ?: return false
+                if (key.nameAsString != "RECIPE_SERIALIZER" ||
+                    runCatching { key.resolve().asField().declaringType().qualifiedName }.getOrNull() != "net.minecraft.core.registries.Registries") return false
+                val idType = runCatching { use.getArgument(1).calculateResolvedType().describe() }.getOrNull()
+                return idType in setOf("java.lang.String", "net.minecraft.resources.ResourceLocation", "net.minecraft.resources.Identifier")
+            }
+            return false
+        }
         for (unit in units) {
-            if (unit.imports.any { it.isStatic && (it.nameAsString == "${member.qualified}.$name" ||
-                    it.isAsterisk && it.nameAsString == member.qualified) }) return false
-            if (type.findCompilationUnit().orElse(null) === unit && type.findAll(NameExpr::class.java).any { it.nameAsString == name }) return false
+            if (unit.imports.any { it.isStatic && (it.nameAsString == "$ownerQualified.$name" ||
+                    it.isAsterisk && it.nameAsString == ownerQualified) }) return false
+            if (fieldOwner.findCompilationUnit().orElse(null) === unit) {
+                for (nameExpr in fieldOwner.findAll(NameExpr::class.java)) {
+                    if (nameExpr.nameAsString != name) continue
+                    val binding = runCatching { nameExpr.resolve() }.getOrNull()
+                    if (binding == null || !binding.isField || binding.asField().declaringType().qualifiedName != ownerQualified) continue
+                    val use = nameExpr.parentNode.orElse(null) as? ReturnStmt ?: return false
+                    if (!isGetSerializerReturn(use)) return false
+                    nameReads += unit to nameExpr
+                }
+            }
             for (read in unit.findAll(FieldAccessExpr::class.java)) {
                 if (read.nameAsString != name) continue
-                val direct = read.scope.toString() in setOf(owner, member.qualified)
+                val direct = read.scope.toString() in setOf(owner, ownerQualified)
                 val binding = runCatching { read.resolve().asField().declaringType().qualifiedName }.getOrNull()
-                if (!direct && binding != member.qualified) continue
-                if (!direct || binding != member.qualified) return false
+                if (!direct && binding != ownerQualified) continue
+                if (!direct || binding != ownerQualified) return false
                 when (val use = read.parentNode.orElse(null)) {
-                    is ReturnStmt -> {
-                        val method = use.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
-                        if (method.nameAsString != "getSerializer" || method.parameters.isNotEmpty() || method.isStatic ||
-                            method.type.resolve().erasure().describe() != sdk ||
-                            method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)?.fullyQualifiedName?.orElse(null) != recipe ||
-                            method.body.orElse(null)?.statements?.singleOrNull() !== use) return false
-                    }
+                    is ReturnStmt -> if (!isGetSerializerReturn(use)) return false
                     is MethodCallExpr -> {
-                        val callback = use.findAncestor(LambdaExpr::class.java).orElse(null) ?: return false
-                        val event = callback.parentNode.orElse(null) as? MethodCallExpr ?: return false
-                        val key = event.arguments.firstOrNull() as? FieldAccessExpr ?: return false
-                        if (use.nameAsString != "register" || use.arguments.size != 2 || use.getArgument(1) !== read ||
-                            callback.parameters.size != 1 || (use.scope.orElse(null) as? NameExpr)?.nameAsString != callback.getParameter(0).nameAsString ||
-                            event.nameAsString != "register" || event.arguments.size != 2 || event.getArgument(1) !== callback ||
-                            key.nameAsString != "RECIPE_SERIALIZER" ||
-                            runCatching { key.resolve().asField().declaringType().qualifiedName }.getOrNull() != "net.minecraft.core.registries.Registries" ||
-                            runCatching { event.scope.orElseThrow().calculateResolvedType().describe() }.getOrNull() != "net.neoforged.neoforge.registries.RegisterEvent") return false
+                        if (!isSerializerRegistrationCall(use, read)) return false
                         registrations++
                     }
                     else -> return false
                 }
-                reads += unit to read
+                fieldReads += unit to read
             }
         }
-        if (registrations != 1 || reads.size < 2) return false
+        if (registrations != 1 || (fieldReads.size + nameReads.size) < 2) return false
         singletonFields += value
-        add(type.findCompilationUnit().orElseThrow()) {
-            type.addMember(StaticJavaParser.parseBodyDeclaration("""
+        add(fieldOwner.findCompilationUnit().orElseThrow()) {
+            fieldOwner.addMember(StaticJavaParser.parseBodyDeclaration("""
                 public static final class $holder {
                     private $holder() {}
                     public static final $sdk<$recipe> VALUE = $owner.$name.${member.root.factory}();
                 }
             """.trimIndent()))
         }
-        for ((unit, read) in reads) add(unit) {
+        for ((unit, read) in fieldReads) add(unit) {
             check(read.replace(StaticJavaParser.parseExpression<Expression>("${read.scope}.$holder.VALUE")))
+        }
+        for ((unit, nameExpr) in nameReads) add(unit) {
+            check(nameExpr.replace(StaticJavaParser.parseExpression<Expression>("$holder.VALUE")))
         }
         return true
     }

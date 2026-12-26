@@ -60,39 +60,43 @@ public final class LegacyBlockLayers {
 
     private static final String NAMESPACE = "@MODID@";
     private static final Map<Block, Layer> BLOCKS = new ConcurrentHashMap<>();
+    private static final Set<String> LINKED_NAMESPACES = ConcurrentHashMap.newKeySet();
     /** NeoForge 1.21.1 render_type of every model of the block, inherited through parents. */
-    private static final Map<String, Layer> MODEL_LAYERS = Map.ofEntries(
-        @MODEL_LAYERS@
-    );
+    private static final Map<String, Layer> MODEL_LAYERS = @MODEL_LAYERS_INIT@;
     private static final Set<String> PER_QUAD_MODELS = Set.of(@PER_QUAD_MODELS@);
     /**
      * Blocks whose models disagree on their NeoForge 1.21.1 render_type: blockstate variant key -> the layer of that
      * variant's model, "" when the model has none. 1.21.1 SimpleBakedModel.getRenderTypes returned the model's own
      * render_type and fell back to ItemBlockRenderTypes.getRenderLayers(state) without one.
      */
-    private static final Map<String, Map<String, String>> VARIANT_LAYERS = Map.ofEntries(
-        @VARIANT_LAYERS@
-    );
+    private static final Map<String, Map<String, String>> VARIANT_LAYERS = @VARIANT_LAYERS_INIT@;
     private record MultipartSelector(String whenJson, String layer) {}
     /**
      * Blocks whose multipart selectors use different 1.21.1 render_types across selectors: selector condition + layer,
      * mapped 1:1 to MultiPartModel's matched selector parts in 26.1.2.
      */
-    private static final Map<String, List<MultipartSelector>> MULTIPART_LAYERS = Map.ofEntries(
-        @MULTIPART_LAYERS@
-    );
+    private static final Map<String, List<MultipartSelector>> MULTIPART_LAYERS = @MULTIPART_LAYERS_INIT@;
     /** Classes whose source getRenderShape returned the constant ENTITYBLOCK_ANIMATED, or that inherited it from a vanilla class. */
     private static final Set<String> ENTITY_BLOCK_ANIMATED = Set.of(@ENTITY_BLOCK_ANIMATED@);
     /** Classes whose source getRenderShape chose its shape by state, with their 1.21.1 twin (the 1.21.1 shape's name of a state). */
-    private static final Map<String, java.util.function.Function<BlockState, String>> STATE_SHAPES = Map.ofEntries(
-        @STATE_RENDER_SHAPES@
-    );
+    private static final Map<String, java.util.function.Function<BlockState, String>> STATE_SHAPES = @STATE_RENDER_SHAPES_INIT@;@MAP_BUILDERS@
 
     private LegacyBlockLayers() {}
 
     /** 1.21.1 ItemBlockRenderTypes.setRenderLayer(block, type) with a constant chunk type. */
     public static void block(Block block, Layer layer) {
         BLOCKS.put(block, layer);
+    }
+
+    /** The layer explicitly registered for [block] via this mod's hook, or null. */
+    public static @Nullable Set<Layer> layers(Block block) {
+        Layer set = BLOCKS.get(block);
+        return set == null ? null : Set.copyOf(java.util.EnumSet.of(set));
+    }
+
+    /** Marks a downstream mod namespace as linked through its own LegacyBlockLayers so bake does not double-wrap it. */
+    public static void claimNamespace(String namespace) {
+        LINKED_NAMESPACES.add(namespace);
     }
 
     private static final Map<net.minecraft.world.level.material.Fluid, Layer> FLUIDS = new ConcurrentHashMap<>();
@@ -179,7 +183,8 @@ public final class LegacyBlockLayers {
         Map<BlockState, BlockStateModel> models = event.getBakingResult().blockStateModels();
         for (Block block : BuiltInRegistries.BLOCK) {
             Identifier id = BuiltInRegistries.BLOCK.getKey(block);
-            if (!NAMESPACE.equals(id.getNamespace())) continue;
+            boolean own = NAMESPACE.equals(id.getNamespace());
+            if (!own && (!BLOCKS.containsKey(block) || LINKED_NAMESPACES.contains(id.getNamespace()))) continue;
             boolean needsPerQuadModel = PER_QUAD_MODELS.contains(id.toString());
             List<MultipartSelector> multipart = MULTIPART_LAYERS.get(id.toString());
             List<Predicate<BlockState>> predicates = null;

@@ -41,15 +41,33 @@ internal class Neo2612EntityTypeTags(
         for (unit in if (types.tryToSolveType(ENTITY_TYPE).isSolved) units else emptyList()) {
             for (reference in unit.findAll(MethodReferenceExpr::class.java)) {
                 if (reference.identifier != "is") continue
+                val scopeInfo = runCatching { Neo2612Resolution.referenceScopeClassification(reference.scope, types) }.getOrNull()
+                val scopeDecl = scopeInfo?.type?.takeIf { it.isReferenceType }?.asReferenceType()?.typeDeclaration?.orElse(null)
                 val resolution = runCatching { reference.resolve() }
                 if (resolution.isFailure) {
-                    val scope = runCatching { Neo2612Resolution.referenceScope(reference.scope, types) }.getOrNull()
-                    if (scope?.isReferenceType == true && scope.asReferenceType().typeDeclaration.orElse(null)?.let(::entityOwner) == true)
+                    if (reference.scope is SuperExpr && scopeDecl != null && entityOwner(scopeDecl)) {
+                        throw IllegalArgumentException("Super EntityType tag method reference needs an explicit transport: $reference")
+                    }
+                    if (scopeInfo != null && scopeDecl?.qualifiedName == ENTITY_TYPE) {
+                        val declaredIs = scopeDecl.declaredMethods.filter { it.name == "is" }
+                        if (declaredIs.isNotEmpty() && declaredIs.all(::legacy)) {
+                            rewriteMethodReference(unit, reference, scopeInfo.isTypeReference)
+                            continue
+                        }
+                    }
+                    if (scopeDecl != null && entityOwner(scopeDecl))
                         throw IllegalArgumentException("Cannot bind EntityType tag method reference: $reference", resolution.exceptionOrNull())
                     continue
                 }
                 val resolved = resolution.getOrThrow()
-                require(!legacy(resolved)) { "EntityType tag method references need a creation-time receiver capture transport: $reference" }
+                if (!legacy(resolved)) continue
+                require(resolved.declaringType().qualifiedName == ENTITY_TYPE) {
+                    "Linked EntityType is override needs an explicit virtual transport: $reference"
+                }
+                require(reference.scope !is SuperExpr) { "Super EntityType tag method reference needs an explicit transport: $reference" }
+                val isTypeReference = scopeInfo?.isTypeReference
+                    ?: throw IllegalArgumentException("Cannot classify EntityType tag method reference scope: $reference")
+                rewriteMethodReference(unit, reference, isTypeReference)
             }
             for (call in unit.findAll(MethodCallExpr::class.java)) {
                 if (call.nameAsString != "is" || call.arguments.size != 1) continue
@@ -93,6 +111,26 @@ internal class Neo2612EntityTypeTags(
                 targetSourceSha256 = "c7c91de97d8f40e5a1056facebf3a1c26ec2d2d5f48163a26664775f9c974e56",
                 family = "legacy EntityType tag membership"
             ))
+        }
+    }
+
+    private fun rewriteMethodReference(unit: CompilationUnit, reference: MethodReferenceExpr, isTypeReference: Boolean) {
+        count++
+        val scope = reference.scope
+        if (isTypeReference) {
+            actions.getOrPut(unit) { mutableListOf() } += {
+                reference.setScope(com.github.javaparser.ast.expr.TypeExpr(StaticJavaParser.parseClassOrInterfaceType(helper)))
+            }
+        } else {
+            actions.getOrPut(unit) { mutableListOf() } += {
+                val receiver: Expression = if (scope is com.github.javaparser.ast.expr.TypeExpr) {
+                    StaticJavaParser.parseExpression(scope.type.asString())
+                } else {
+                    scope
+                }
+                val bound = MethodCallExpr(StaticJavaParser.parseExpression(helper), "bound").addArgument(receiver)
+                reference.setScope(bound)
+            }
         }
     }
 

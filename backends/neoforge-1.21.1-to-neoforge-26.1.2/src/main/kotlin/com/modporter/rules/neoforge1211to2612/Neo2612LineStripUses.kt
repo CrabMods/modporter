@@ -313,6 +313,18 @@ internal object Neo2612LineStripUses {
                 refuse("Line-strip helper call must be a standalone expression statement", call)
             }
             val resolved = resolve(call, types, "line-strip helper `${call.nameAsString}`")
+            if (segments &&
+                resolved.declaringType().qualifiedName == "net.minecraft.client.renderer.LevelRenderer" &&
+                resolved.name == "renderLineBox" &&
+                resolved.isStatic &&
+                resolved.returnType.describe() == "void" &&
+                !resolved.hasVariadicParameter() &&
+                resolved.numberOfParams in setOf(7, 12, 15) &&
+                argument == 1 &&
+                resolved.getParam(1).type.describe() == VERTEX_CONSUMER
+            ) {
+                return
+            }
             val helper = sourceHelper(resolved, call)
             if ((!segments && !helper.isPrivate) || !helper.isStatic || !helper.body.isPresent ||
                 resolved.returnType.describe() != "void" || helper.parameters.any { it.isVarArgs }) {

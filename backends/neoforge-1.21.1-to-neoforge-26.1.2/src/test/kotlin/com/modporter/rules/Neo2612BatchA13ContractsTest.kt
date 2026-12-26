@@ -333,4 +333,65 @@ class Neo2612BatchA13ContractsTest {
         assertTrue(listener.contains("EntityRenderer<?, ?> r"), listener)
         assertFalse(listener.contains("PlayerRenderer r"), listener)
     }
+
+    @Test
+    fun `block colors getColor with unresolved var argument still routes via receiver type and stays idempotent`() {
+        val root = temp.resolve("block-colors-var-arg").createDirectories()
+        val api = temp.resolve("bc-var-api").createDirectories()
+        put(root, "gradle.properties", "mod_id=example\n")
+        put(api, "net/minecraft/core/BlockPos.java", "package net.minecraft.core; public class BlockPos {}")
+        put(api, "net/minecraft/world/level/BlockAndTintGetter.java", "package net.minecraft.world.level; public interface BlockAndTintGetter {}")
+        put(api, "net/minecraft/client/multiplayer/ClientLevel.java", "package net.minecraft.client.multiplayer; public class ClientLevel implements net.minecraft.world.level.BlockAndTintGetter {}")
+        put(api, "net/minecraft/world/level/block/state/BlockState.java", "package net.minecraft.world.level.block.state; public class BlockState {}")
+        put(api, "net/minecraft/client/color/block/BlockColors.java", "package net.minecraft.client.color.block; public class BlockColors { public int getColor(net.minecraft.world.level.block.state.BlockState s, net.minecraft.world.level.BlockAndTintGetter l, net.minecraft.core.BlockPos p, int i) { return 0; } }")
+        put(api, "net/minecraft/client/Minecraft.java", "package net.minecraft.client; public class Minecraft { public static Minecraft getInstance() { return null; } public net.minecraft.client.color.block.BlockColors getBlockColors() { return null; } }")
+        put(root, "src/main/java/example/Material.java", """
+            package example;
+            import net.minecraft.world.level.block.state.BlockState;
+            public record Material(int tintIndex) {
+                public static Material sample(BlockState state) { return new Material(0); }
+            }
+        """)
+        put(root, "src/main/java/example/OtherColors.java", """
+            package example;
+            import net.minecraft.client.multiplayer.ClientLevel;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.block.state.BlockState;
+            public class OtherColors {
+                public int getColor(BlockState s, ClientLevel l, BlockPos p, int i) { return 0; }
+            }
+        """)
+        put(root, "src/main/java/example/TintSampler.java", """
+            package example;
+            import java.util.Map;
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.client.multiplayer.ClientLevel;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.block.state.BlockState;
+            public class TintSampler {
+                public static int sample(Map<BlockState, Material> cache, BlockState state, ClientLevel level, BlockPos pos, OtherColors other) {
+                    var material = cache.computeIfAbsent(state, Material::sample);
+                    int a = Minecraft.getInstance().getBlockColors().getColor(state, level, pos, material.tintIndex());
+                    int b = other.getColor(state, level, pos, material.tintIndex());
+                    return a + b;
+                }
+            }
+        """)
+        val first = runPasses(root, api)
+        assertTrue(first.errors.isEmpty(), first.errors.joinToString())
+        val out = root.resolve("src/main/java/example/TintSampler.java").readText()
+        assertTrue(out.contains("LegacyBlockTints.getColor(Minecraft.getInstance().getBlockColors(), state, level, pos, material.tintIndex())"), out)
+        assertTrue(out.contains("other.getColor(state, level, pos, material.tintIndex())"), out)
+        assertTrue(root.resolve("src/main/java/com/modporter/generated/example/v2612/client/LegacyBlockTints.java").exists())
+        put(api, "org/jspecify/annotations/Nullable.java", "package org.jspecify.annotations; public @interface Nullable {}")
+        put(api, "net/minecraft/world/level/BlockAndLightGetter.java", "package net.minecraft.world.level; public interface BlockAndLightGetter {}")
+        put(api, "net/minecraft/client/renderer/block/BlockAndTintGetter.java", "package net.minecraft.client.renderer.block; public interface BlockAndTintGetter {}")
+        put(api, "net/minecraft/client/color/block/BlockTintSource.java", "package net.minecraft.client.color.block; import net.minecraft.core.BlockPos; import net.minecraft.world.level.block.state.BlockState; public interface BlockTintSource { int color(BlockState s); int colorInWorld(BlockState s, net.minecraft.client.renderer.block.BlockAndTintGetter l, BlockPos p); }")
+        put(api, "net/minecraft/client/color/block/BlockColors.java", "package net.minecraft.client.color.block; public class BlockColors { public int getColor(net.minecraft.world.level.block.state.BlockState s, net.minecraft.world.level.BlockAndTintGetter l, net.minecraft.core.BlockPos p, int i) { return 0; } public BlockTintSource getTintSource(net.minecraft.world.level.block.state.BlockState s, int i) { return null; } public java.util.List<BlockTintSource> getTintSources(net.minecraft.world.level.block.state.BlockState s) { return java.util.List.of(); } }")
+        put(api, "net/minecraft/world/level/block/Block.java", "package net.minecraft.world.level.block; public class Block { public net.minecraft.world.level.block.state.BlockState defaultBlockState() { return null; } }")
+        put(api, "net/neoforged/neoforge/client/event/RegisterColorHandlersEvent.java", "package net.neoforged.neoforge.client.event; public class RegisterColorHandlersEvent { public static class BlockTintSources { public net.minecraft.client.color.block.BlockColors getBlockColors() { return null; } } }")
+        val second = runPasses(root, api)
+        assertTrue(second.errors.isEmpty(), second.errors.joinToString())
+        assertEquals(out, root.resolve("src/main/java/example/TintSampler.java").readText())
+    }
 }

@@ -8,6 +8,7 @@ import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
 import com.modporter.rules.neoforge1211to2612.Neo2612BuildPass
+import com.modporter.rules.neoforge1211to2612.Neo2612RepairContracts
 import com.modporter.dependencies.PortCandidateCatalog
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -156,6 +157,43 @@ class Neo2612RepairContractsTest {
         val mixin = generated.resolve("mixin/LegacyAnvilRepairMixin.java").readText()
         assertTrue(mixin.contains("@WrapOperation(method = \"createResultInternal()V\"") &&
             mixin.contains("com.modporter.generated.example.v2612.items.LegacyRepairPredicates.isValidRepairItem(input, addition)"), mixin)
+    }
+
+    @Test fun `general getRepairIngredient test calls rewrite to repairItems inside dispatched isValidRepairItem`() {
+        val source = temp.resolve("general-repair-test")
+        val api = temp.resolve("general-repair-api")
+        put(source, "gradle.properties", "mod_id=example\n")
+        put(api, "net/minecraft/world/item/Item.java", "package net.minecraft.world.item; public class Item { public static class Properties {} public boolean isValidRepairItem(ItemStack s, ItemStack r) { return false; } }")
+        put(api, "net/minecraft/world/item/ItemStack.java", "package net.minecraft.world.item; public class ItemStack { public Item getItem() { return null; } }")
+        put(api, "net/minecraft/world/item/crafting/Ingredient.java", "package net.minecraft.world.item.crafting; public class Ingredient { public boolean test(net.minecraft.world.item.ItemStack s) { return false; } }")
+        put(api, "net/minecraft/world/item/Tier.java", "package net.minecraft.world.item; public interface Tier { net.minecraft.world.item.crafting.Ingredient getRepairIngredient(); }")
+        put(api, "net/minecraft/world/item/ArmorItem.java", "package net.minecraft.world.item; public class ArmorItem extends Item {}")
+        put(api, "net/minecraft/world/item/BlockItem.java", "package net.minecraft.world.item; public class BlockItem extends Item {}")
+        val skillet = put(source, "src/main/java/example/Skillet.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            public class Skillet extends BlockItem {
+                public static final Tier SKILLET_TIER = null;
+                @Override
+                public boolean isValidRepairItem(ItemStack stack, ItemStack repair) {
+                    return SKILLET_TIER.getRepairIngredient().test(repair) || false;
+                }
+            }
+        """.trimIndent())
+        val parser = com.github.javaparser.JavaParser(com.github.javaparser.ParserConfiguration()
+            .setLanguageLevel(com.github.javaparser.ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(com.github.javaparser.symbolsolver.JavaSymbolSolver(
+                com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver(
+                    com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver(api),
+                    com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver(source.resolve("src/main/java")),
+                    com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver()
+                )
+            )))
+        val unit = parser.parse(skillet).result.orElseThrow()
+        val planner = Neo2612RepairContracts(source, listOf(unit))
+        planner.plan(unit).forEach { it() }
+        val printed = unit.toString()
+        assertTrue(printed.contains("(repair).is((SKILLET_TIER).repairItems())"), printed)
     }
 
     @Test fun `dependency pin rewrites only real declarations and preserves configuration documentation and unrelated libraries`() {

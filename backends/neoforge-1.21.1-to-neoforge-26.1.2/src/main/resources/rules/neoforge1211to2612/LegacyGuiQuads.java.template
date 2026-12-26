@@ -1,13 +1,31 @@
 // SPDX-License-Identifier: Apache-2.0
 package @PACKAGE@;
 
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.textures.FilterMode;
+import com.mojang.blaze3d.textures.GpuSampler;
+import com.mojang.blaze3d.textures.GpuTextureView;
+import com.mojang.blaze3d.vertex.MeshData;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.mojang.blaze3d.vertex.VertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormatElement;
+import java.nio.ByteBuffer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.navigation.ScreenRectangle;
+import net.minecraft.client.gui.render.TextureSetup;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
+import net.minecraft.client.renderer.state.gui.GuiElementRenderState;
+import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.resources.Identifier;
+import net.minecraft.util.ARGB;
 import net.minecraft.world.entity.Entity;
+import org.joml.Matrix3x2f;
 import org.joml.Matrix3x2fStack;
+import org.joml.Matrix3x2fc;
+import org.joml.Matrix4f;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
 import org.jspecify.annotations.Nullable;
@@ -16,6 +34,59 @@ import org.jspecify.annotations.Nullable;
  * Direct 2D GUI quad fills/blits and GUI entity submissions on 26.1.2 GuiGraphicsExtractor.
  */
 public final class LegacyGuiQuads {
+    private static final ThreadLocal<ActiveGuiState> ACTIVE_GUI = new ThreadLocal<>();
+
+    private static final class ActiveGuiState {
+        final GuiGraphicsExtractor graphics;
+        @Nullable Identifier texture;
+        @Nullable ActiveGuiState previous;
+
+        ActiveGuiState(GuiGraphicsExtractor graphics, @Nullable ActiveGuiState previous) {
+            this.graphics = graphics;
+            this.previous = previous;
+        }
+    }
+
+    public static final class ActiveScope implements AutoCloseable {
+        private final ActiveGuiState state;
+
+        private ActiveScope(ActiveGuiState state) {
+            this.state = state;
+        }
+
+        @Override
+        public void close() {
+            if (state.previous == null) {
+                ACTIVE_GUI.remove();
+            } else {
+                ACTIVE_GUI.set(state.previous);
+            }
+        }
+    }
+
+    public static ActiveScope beginActive(GuiGraphicsExtractor graphics) {
+        ActiveGuiState prev = ACTIVE_GUI.get();
+        ActiveGuiState next = new ActiveGuiState(graphics, prev);
+        ACTIVE_GUI.set(next);
+        return new ActiveScope(next);
+    }
+
+    public static void setActiveTexture(Identifier texture) {
+        ActiveGuiState state = ACTIVE_GUI.get();
+        if (state != null) {
+            state.texture = texture;
+        }
+    }
+
+    public static void drawActiveGuiMesh(MeshData mesh) {
+        ActiveGuiState state = ACTIVE_GUI.get();
+        if (state == null || state.texture == null) {
+            mesh.close();
+            return;
+        }
+        submitGuiMesh(state.graphics, mesh, state.texture, false);
+    }
+
     private LegacyGuiQuads() {}
 
     public static void fillQuad(GuiGraphicsExtractor graphics, int minX, int minY, int maxX, int maxY, int color) {
@@ -84,5 +155,122 @@ public final class LegacyGuiQuads {
         int cy = Math.round(y);
         int half = Math.max(64, Math.round(scale * 3.0F));
         graphics.entity(state, scale, new Vector3f(), pose, cameraOrientation, cx - half, cy - half, cx + half, cy + half);
+    }
+
+    /** Embeds a 2D GUI affine matrix into a 4x4 matrix so legacy z=0 vertex placement evaluates identical screen coordinates. */
+    public static Matrix4f pose4f(Matrix3x2fc m) {
+        return new Matrix4f(
+            m.m00(), m.m01(), 0.0F, 0.0F,
+            m.m10(), m.m11(), 0.0F, 0.0F,
+            0.0F,    0.0F,    1.0F, 0.0F,
+            m.m20(), m.m21(), 0.0F, 1.0F
+        );
+    }
+
+    public static void submitGuiMesh(GuiGraphicsExtractor graphics, MeshData mesh, Identifier texture, boolean repeat) {
+        AbstractTexture tex = Minecraft.getInstance().getTextureManager().getTexture(texture);
+        submitGuiMesh(graphics, mesh, tex, repeat);
+    }
+
+    public static void submitGuiMesh(GuiGraphicsExtractor graphics, MeshData mesh, AbstractTexture texture, boolean repeat) {
+        submitGuiMesh(graphics, mesh, texture.getTextureView(), repeat);
+    }
+
+    private static void submitGuiMesh(GuiGraphicsExtractor graphics, MeshData mesh, GpuTextureView textureView, boolean repeat) {
+        try (mesh) {
+            MeshData.DrawState drawState = mesh.drawState();
+            int count = drawState.vertexCount();
+            if (count <= 0) {
+                return;
+            }
+            VertexFormat format = drawState.format();
+            int stride = format.getVertexSize();
+            int posOff = format.getOffset(VertexFormatElement.POSITION);
+            int uvOff = format.getOffset(VertexFormatElement.UV0);
+            int colOff = format.getOffset(VertexFormatElement.COLOR);
+            if (posOff < 0 || uvOff < 0) {
+                return;
+            }
+            ByteBuffer buf = mesh.vertexBuffer();
+            float[] xs = new float[count];
+            float[] ys = new float[count];
+            float[] us = new float[count];
+            float[] vs = new float[count];
+            int[] colors = new int[count];
+            float minX = Float.POSITIVE_INFINITY;
+            float minY = Float.POSITIVE_INFINITY;
+            float maxX = Float.NEGATIVE_INFINITY;
+            float maxY = Float.NEGATIVE_INFINITY;
+            int origin = buf.position();
+            for (int i = 0; i < count; i++) {
+                int base = origin + i * stride;
+                float x = buf.getFloat(base + posOff);
+                float y = buf.getFloat(base + posOff + 4);
+                float u = buf.getFloat(base + uvOff);
+                float v = buf.getFloat(base + uvOff + 4);
+                int argb = colOff >= 0
+                    ? ARGB.color(
+                        buf.get(base + colOff + 3) & 0xFF,
+                        buf.get(base + colOff) & 0xFF,
+                        buf.get(base + colOff + 1) & 0xFF,
+                        buf.get(base + colOff + 2) & 0xFF
+                    )
+                    : -1;
+                xs[i] = x;
+                ys[i] = y;
+                us[i] = u;
+                vs[i] = v;
+                colors[i] = argb;
+                if (x < minX) minX = x;
+                if (y < minY) minY = y;
+                if (x > maxX) maxX = x;
+                if (y > maxY) maxY = y;
+            }
+            if (!Float.isFinite(minX) || !Float.isFinite(minY)) {
+                return;
+            }
+            GpuSampler sampler = repeat
+                ? RenderSystem.getSamplerCache().getRepeat(FilterMode.NEAREST)
+                : RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
+            TextureSetup setup = TextureSetup.singleTexture(textureView, sampler);
+            ScreenRectangle scissor = graphics.peekScissorStack();
+            int left = (int) Math.floor(minX);
+            int top = (int) Math.floor(minY);
+            int width = Math.max(1, (int) Math.ceil(maxX) - left);
+            int height = Math.max(1, (int) Math.ceil(maxY) - top);
+            ScreenRectangle raw = new ScreenRectangle(left, top, width, height);
+            ScreenRectangle bounds = scissor == null ? raw : raw.intersection(scissor);
+            if (bounds == null) {
+                return;
+            }
+            graphics.submitGuiElementRenderState(new MeshQuadState(
+                RenderPipelines.GUI_TEXTURED,
+                new Matrix3x2f(),
+                setup,
+                scissor,
+                bounds,
+                xs, ys, us, vs, colors
+            ));
+        }
+    }
+
+    private record MeshQuadState(
+        RenderPipeline pipeline,
+        Matrix3x2f pose,
+        TextureSetup textureSetup,
+        @Nullable ScreenRectangle scissorArea,
+        ScreenRectangle bounds,
+        float[] xs,
+        float[] ys,
+        float[] us,
+        float[] vs,
+        int[] colors
+    ) implements GuiElementRenderState {
+        @Override
+        public void buildVertices(VertexConsumer vertices) {
+            for (int i = 0; i < xs.length; i++) {
+                vertices.addVertexWith2DPose(pose, xs[i], ys[i]).setUv(us[i], vs[i]).setColor(colors[i]);
+            }
+        }
     }
 }

@@ -81,8 +81,8 @@ public class LegacyBoatModel extends LegacyListModel<AbstractBoat> implements Le
 
     private static void animatePaddle(AbstractBoat boat, int side, ModelPart paddle, float limbSwing) {
         float time = boat.getRowingTime(side, limbSwing);
-        paddle.xRot = Mth.clampedLerp((float) (-Math.PI / 3), (float) (-Math.PI / 12), (Mth.sin(-time) + 1.0F) / 2.0F);
-        paddle.yRot = Mth.clampedLerp((float) (-Math.PI / 4), (float) (Math.PI / 4), (Mth.sin(-time + 1.0F) + 1.0F) / 2.0F);
+        paddle.xRot = Mth.clampedLerp((Mth.sin(-time) + 1.0F) / 2.0F, (float) (-Math.PI / 3), (float) (-Math.PI / 12));
+        paddle.yRot = Mth.clampedLerp((Mth.sin(-time + 1.0F) + 1.0F) / 2.0F, (float) (-Math.PI / 4), (float) (Math.PI / 4));
         if (side == 1) {
             paddle.yRot = (float) Math.PI - paddle.yRot;
         }

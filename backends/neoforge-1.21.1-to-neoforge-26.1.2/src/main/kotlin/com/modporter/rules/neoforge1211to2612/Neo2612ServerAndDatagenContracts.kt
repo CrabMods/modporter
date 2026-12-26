@@ -5,6 +5,7 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Modifier
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.NodeList
+import com.github.javaparser.ast.body.CallableDeclaration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
@@ -16,6 +17,7 @@ import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.CastExpr
+import com.github.javaparser.ast.expr.ConditionalExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
@@ -38,7 +40,9 @@ import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.UnknownType
 import com.github.javaparser.resolution.TypeSolver
+import com.github.javaparser.resolution.declarations.ResolvedFieldDeclaration
 import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration
+import com.github.javaparser.resolution.types.ResolvedType
 import com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory
 import java.nio.file.Path
 import java.util.Collections
@@ -57,6 +61,7 @@ internal class Neo2612ServerAndDatagenContracts {
     private val usedVillagerTrades = mutableSetOf<Path>()
     private val usedNitrogenBossCompat = mutableSetOf<Path>()
     private val usedMilkBucket = mutableSetOf<Path>()
+    private val usedClientInput = mutableSetOf<Path>()
 
     fun bindMixins(generatedMixins: Neo2612GeneratedMixins) {
         this.mixins = generatedMixins
@@ -70,6 +75,9 @@ internal class Neo2612ServerAndDatagenContracts {
     fun markRecipeCompatUsed(project: Path) {
         usedRecipeCompat.add(project.toAbsolutePath().normalize())
     }
+    fun markVillagerTradesUsed(project: Path) {
+        usedVillagerTrades.add(project.toAbsolutePath().normalize())
+    }
 
     private fun pkgPrefix(project: Path) = "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612"
     private fun recipeCompatFqn(project: Path) = "${pkgPrefix(project)}.recipes.LegacyRecipeCompat"
@@ -79,6 +87,7 @@ internal class Neo2612ServerAndDatagenContracts {
     private fun villagerTradesFqn(project: Path) = "${pkgPrefix(project)}.server.LegacyVillagerTrades"
     private fun nitrogenBossCompatFqn(project: Path) = "${pkgPrefix(project)}.server.LegacyNitrogenBossCompat"
     private fun milkBucketFqn(project: Path) = "${pkgPrefix(project)}.items.LegacyMilkBucketItem"
+    private fun clientInputFqn(project: Path) = "${pkgPrefix(project)}.client.LegacyClientInput"
 
     fun plan(
         project: Path,
@@ -101,6 +110,7 @@ internal class Neo2612ServerAndDatagenContracts {
         planItemsBlocksAndEntities(project, unit, types, skipped, typeEdits, reprints, actions)
         planNitrogenContracts(project, unit, types, actions)
         planBatchA27ServerAndWorldgen(project, unit, types, skipped, actions)
+        planHolderDyedSignAndFallContracts(unit, types, actions)
         planDebugValueSourceRegistrationShadowing(unit, types, actions)
 
         if (typeEdits.isNotEmpty()) {
@@ -148,6 +158,11 @@ internal class Neo2612ServerAndDatagenContracts {
             out[project.resolve("src/main/java/${fqn.replace('.', '/')}.java")] =
                 loadTemplate("LegacyMilkBucketItem", fqn.substringBeforeLast('.'))
         }
+        if (key in usedClientInput) {
+            val fqn = clientInputFqn(project)
+            out[project.resolve("src/main/java/${fqn.replace('.', '/')}.java")] =
+                loadTemplate("LegacyClientInput", fqn.substringBeforeLast('.'))
+        }
         return out
     }
 
@@ -186,6 +201,11 @@ internal class Neo2612ServerAndDatagenContracts {
         return milkBucketFqn(project)
     }
 
+    private fun markClientInput(project: Path): String {
+        usedClientInput.add(project.toAbsolutePath().normalize())
+        return clientInputFqn(project)
+    }
+
     private fun registerSkullMixin(project: Path): String = mixins.register(
         project,
         Neo2612GeneratedMixins.Mixin(
@@ -216,6 +236,97 @@ internal class Neo2612ServerAndDatagenContracts {
         val hasNameRef = unit.findAll(NameExpr::class.java).any { it.nameAsString == "ArmorItem" }
         if (!hasTypeRef && !hasNameRef) {
             actions += armorImport to { armorImport.remove() }
+        }
+    }
+
+    private fun isAbstractCookingFactoryType(type: ResolvedType): Boolean {
+        if (!type.isReferenceType) return false
+        val ref = type.asReferenceType()
+        return ref.qualifiedName == ABSTRACT_COOKING_FACTORY ||
+            runCatching { ref.allAncestors.any { it.qualifiedName == ABSTRACT_COOKING_FACTORY } }.getOrDefault(false)
+    }
+
+    private fun isAbstractCookingFactoryTarget(expr: Expression, types: TypeSolver): Boolean {
+        val parent = expr.parentNode.orElse(null) ?: return false
+        return when (parent) {
+            is EnclosedExpr -> isAbstractCookingFactoryTarget(parent, types)
+            is ConditionalExpr -> (parent.thenExpr === expr || parent.elseExpr === expr) &&
+                isAbstractCookingFactoryTarget(parent, types)
+            is VariableDeclarator -> parent.initializer.orElse(null) === expr &&
+                runCatching { isAbstractCookingFactoryType(parent.type.resolve()) }.getOrDefault(false)
+            is AssignExpr -> parent.value === expr &&
+                runCatching { isAbstractCookingFactoryType(Neo2612Resolution.type(parent.target, types)) }.getOrDefault(false)
+            is CastExpr -> parent.expression === expr &&
+                runCatching { isAbstractCookingFactoryType(parent.type.resolve()) }.getOrDefault(false)
+            is ReturnStmt -> {
+                if (parent.expression.orElse(null) !== expr) return false
+                var cursor = parent.parentNode.orElse(null)
+                while (cursor != null) {
+                    if (cursor is LambdaExpr) return false
+                    if (cursor is CallableDeclaration<*>) {
+                        return (cursor as? MethodDeclaration)?.let {
+                            runCatching { isAbstractCookingFactoryType(it.type.resolve()) }.getOrDefault(false)
+                        } ?: false
+                    }
+                    cursor = cursor.parentNode.orElse(null)
+                }
+                false
+            }
+            is MethodCallExpr -> {
+                val idx = parent.arguments.indexOfFirst { it === expr }
+                if (idx < 0) return false
+                val resolved = runCatching { Neo2612Resolution.method(parent, types) }.getOrNull()
+                if (resolved != null) {
+                    val paramIdx = when {
+                        idx < resolved.numberOfParams -> idx
+                        resolved.hasVariadicParameter() && resolved.numberOfParams > 0 -> resolved.numberOfParams - 1
+                        else -> return false
+                    }
+                    return runCatching { isAbstractCookingFactoryType(resolved.getParam(paramIdx).type) }.getOrDefault(false)
+                }
+                val receiverDecl: ResolvedReferenceTypeDeclaration = runCatching {
+                    val scope = parent.scope.orElse(null)
+                    val scopeType = if (scope != null) {
+                        val classified = runCatching { Neo2612Resolution.referenceScopeClassification(scope, types) }.getOrNull()
+                        classified?.type ?: Neo2612Resolution.type(scope, types)
+                    } else {
+                        val enclosing = parent.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                            ?: return false
+                        enclosing.resolve().let { com.github.javaparser.resolution.model.typesystem.ReferenceTypeImpl(it) }
+                    }
+                    if (!scopeType.isReferenceType) return false
+                    scopeType.asReferenceType().typeDeclaration.orElse(null) ?: return false
+                }.getOrNull() ?: return false
+                val candidates = receiverDecl.allMethods.filter {
+                    it.name == parent.nameAsString &&
+                        it.declaration.numberOfParams == parent.arguments.size &&
+                        !it.declaration.hasVariadicParameter()
+                }
+                if (candidates.size != 1) return false
+                runCatching { isAbstractCookingFactoryType(candidates.single().declaration.getParam(idx).type) }.getOrDefault(false)
+            }
+            is ObjectCreationExpr -> {
+                val idx = parent.arguments.indexOfFirst { it === expr }
+                if (idx < 0) return false
+                val resolved = runCatching { parent.resolve() }.getOrNull()
+                if (resolved != null) {
+                    val paramIdx = when {
+                        idx < resolved.numberOfParams -> idx
+                        resolved.hasVariadicParameter() && resolved.numberOfParams > 0 -> resolved.numberOfParams - 1
+                        else -> return false
+                    }
+                    return runCatching { isAbstractCookingFactoryType(resolved.getParam(paramIdx).type) }.getOrDefault(false)
+                }
+                val typeDecl = runCatching {
+                    parent.type.resolve().asReferenceType().typeDeclaration.orElse(null)
+                }.getOrNull() ?: return false
+                val candidates = typeDecl.constructors.filter {
+                    it.numberOfParams == parent.arguments.size && !it.hasVariadicParameter()
+                }
+                if (candidates.size != 1) return false
+                runCatching { isAbstractCookingFactoryType(candidates.single().getParam(idx).type) }.getOrDefault(false)
+            }
+            else -> false
         }
     }
 
@@ -289,7 +400,10 @@ internal class Neo2612ServerAndDatagenContracts {
                                 else -> false
                             }
                     }.orEmpty()
-                    keyCalls.forEach { rewrittenAcceptArgs += it.getArgument(0) }
+                    keyCalls.forEach {
+                        rewrittenAcceptArgs += it.getArgument(0)
+                        skipped += it
+                    }
                     val needsIdentifierAlias = body != null && body.findAll(NameExpr::class.java).any { n ->
                         n.nameAsString == oldName && n !in rewrittenAcceptArgs
                     }
@@ -373,6 +487,11 @@ internal class Neo2612ServerAndDatagenContracts {
                         }
                     }
                 }
+                if (method.nameAsString == "getResultItem" && method.parameters.size == 1 &&
+                    runCatching { method.getParameter(0).type.resolve().describe() }.getOrNull() == HOLDER_LOOKUP_PROVIDER
+                ) {
+                    actions += method to { method.annotations.removeIf { it.nameAsString.endsWith("Override") } }
+                }
                 if (method.nameAsString == "assemble" && method.parameters.size == 2 &&
                     runCatching { method.getParameter(0).type.resolve().describe() }.getOrNull() == "net.minecraft.world.item.crafting.CraftingInput" &&
                     runCatching { method.getParameter(1).type.resolve().describe() }.getOrNull() == HOLDER_LOOKUP_PROVIDER
@@ -399,8 +518,9 @@ internal class Neo2612ServerAndDatagenContracts {
                             method.body.ifPresent { body ->
                                 body.findAll(com.github.javaparser.ast.stmt.ReturnStmt::class.java).forEach { ret ->
                                     ret.expression.ifPresent { e ->
+                                        ret.removeExpression()
                                         ret.setExpression(
-                                            MethodCallExpr(StaticJavaParser.parseExpression(compat), "asCraftingRecipeType", NodeList(e.clone()))
+                                            MethodCallExpr(StaticJavaParser.parseExpression(compat), "asCraftingRecipeType", NodeList(e))
                                         )
                                     }
                                 }
@@ -417,8 +537,9 @@ internal class Neo2612ServerAndDatagenContracts {
                             method.body.ifPresent { body ->
                                 body.findAll(com.github.javaparser.ast.stmt.ReturnStmt::class.java).forEach { ret ->
                                     ret.expression.ifPresent { e ->
+                                        ret.removeExpression()
                                         ret.setExpression(
-                                            MethodCallExpr(StaticJavaParser.parseExpression(compat), "asShapedSerializer", NodeList(e.clone()))
+                                            MethodCallExpr(StaticJavaParser.parseExpression(compat), "asShapedSerializer", NodeList(e))
                                         )
                                     }
                                 }
@@ -429,7 +550,221 @@ internal class Neo2612ServerAndDatagenContracts {
             }
         }
 
-        // Method calls: Ingredient#getItems, Ingredient.of(ItemStack[]/Stream<ItemStack>), Recipe#canCraftInDimensions/isIncomplete/getIngredients, RecipeBuilder
+        // ShapelessRecipe subclasses (4-arg super ctor, getSerializer, getIngredients, getResultItem, assemble)
+        for (decl in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (decl.isInterface) continue
+            val resolved = runCatching { decl.resolve() }.getOrNull() ?: continue
+            if (!isSubtype(resolved, SHAPELESS_RECIPE) || resolved.qualifiedName == SHAPELESS_RECIPE) continue
+            for (ctor in decl.constructors) {
+                val inv = ctor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt ?: continue
+                if (inv.isThis || inv.arguments.size != 4) continue
+                val firstDesc = runCatching { Neo2612Resolution.type(inv.getArgument(0), types).describe() }.getOrNull()
+                if (firstDesc == RECIPE_COMMON_INFO) continue
+                val compat = markRecipe(project)
+                val origResult = inv.getArgument(2)
+                val unwrapItemStackCtor = origResult is ObjectCreationExpr &&
+                    origResult.arguments.size in 1..2 &&
+                    (runCatching { origResult.type.resolve().asReferenceType().qualifiedName }.getOrNull() == ITEM_STACK ||
+                        origResult.type.nameAsString == "ItemStack") &&
+                    runCatching { Neo2612Resolution.type(origResult.getArgument(0), types).describe() }.getOrNull() != ITEM_STACK
+                actions += inv to {
+                    val groupExpr = inv.getArgument(0).clone()
+                    val catExpr = inv.getArgument(1).clone()
+                    val resultArg = inv.getArgument(2)
+                    val resultTemplateExpr: Expression = if (unwrapItemStackCtor && resultArg is ObjectCreationExpr && resultArg.arguments.size in 1..2) {
+                        val itemArg = resultArg.getArgument(0).clone()
+                        val countArg = if (resultArg.arguments.size == 2) resultArg.getArgument(1).clone().toString() else "1"
+                        StaticJavaParser.parseExpression("$compat.stackTemplateOrPlaceholder($itemArg, $countArg)")
+                    } else {
+                        StaticJavaParser.parseExpression("$compat.stackTemplateOrPlaceholder(${resultArg.clone()})")
+                    }
+                    val ingExpr = inv.getArgument(3).clone()
+                    inv.setArguments(
+                        NodeList(
+                            StaticJavaParser.parseExpression("new net.minecraft.world.item.crafting.Recipe.CommonInfo(true)"),
+                            StaticJavaParser.parseExpression("new net.minecraft.world.item.crafting.CraftingRecipe.CraftingBookInfo($catExpr, $groupExpr)"),
+                            resultTemplateExpr,
+                            ingExpr
+                        )
+                    )
+                }
+            }
+            for (method in decl.methods) {
+                if (method.nameAsString == "getIngredients" && method.parameters.isEmpty()) {
+                    val retDesc = runCatching { method.type.resolve().describe() }.getOrNull()
+                    actions += method to {
+                        method.annotations.removeIf { it.nameAsString.endsWith("Override") }
+                        if (retDesc != null && retDesc.startsWith("net.minecraft.core.NonNullList")) {
+                            method.setName("modporter\$legacyGetIngredients")
+                        }
+                    }
+                }
+                if (method.nameAsString == "getResultItem" && method.parameters.size == 1 &&
+                    runCatching { method.getParameter(0).type.resolve().describe() }.getOrNull() == HOLDER_LOOKUP_PROVIDER
+                ) {
+                    actions += method to { method.annotations.removeIf { it.nameAsString.endsWith("Override") } }
+                }
+                if (method.nameAsString == "assemble" && method.parameters.size == 2 &&
+                    runCatching { method.getParameter(0).type.resolve().describe() }.getOrNull() == "net.minecraft.world.item.crafting.CraftingInput" &&
+                    runCatching { method.getParameter(1).type.resolve().describe() }.getOrNull() == HOLDER_LOOKUP_PROVIDER
+                ) {
+                    val regName = method.getParameter(1).nameAsString
+                    val bodyUsed = method.body.map { b -> b.findAll(NameExpr::class.java).any { it.nameAsString == regName } }.orElse(false)
+                    actions += method to {
+                        method.parameters.removeAt(1)
+                        if (bodyUsed) {
+                            method.body.ifPresent { b ->
+                                b.statements.addFirst(StaticJavaParser.parseStatement("final $HOLDER_LOOKUP_PROVIDER $regName = net.minecraft.core.RegistryAccess.EMPTY;"))
+                            }
+                        }
+                    }
+                }
+                if (method.nameAsString == "getSerializer" && method.parameters.isEmpty()) {
+                    val retDesc = runCatching { method.type.resolve().describe() }.getOrNull()
+                    if (retDesc != null && retDesc != "net.minecraft.world.item.crafting.RecipeSerializer<$SHAPELESS_RECIPE>") {
+                        val compat = markRecipe(project)
+                        actions += method to {
+                            method.setType(StaticJavaParser.parseType("net.minecraft.world.item.crafting.RecipeSerializer<$SHAPELESS_RECIPE>"))
+                            method.body.ifPresent { body ->
+                                body.findAll(com.github.javaparser.ast.stmt.ReturnStmt::class.java).forEach { ret ->
+                                    ret.expression.ifPresent { e ->
+                                        ret.removeExpression()
+                                        ret.setExpression(
+                                            MethodCallExpr(StaticJavaParser.parseExpression(compat), "asShapelessSerializer", NodeList(e))
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Direct vanilla recipe constructor calls and cooking factory references (26.1.2 CommonInfo + BookInfo + ItemStackTemplate)
+        for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
+            if (creation.anonymousClassBody.isPresent) continue
+            val createdFqn = runCatching { creation.type.resolve().asReferenceType().qualifiedName }.getOrNull() ?: continue
+            when (createdFqn) {
+                BLASTING_RECIPE, CAMPFIRE_COOKING_RECIPE, SMELTING_RECIPE, SMOKING_RECIPE -> {
+                    if (creation.arguments.size != 6) continue
+                    val arg0Desc = runCatching { Neo2612Resolution.type(creation.getArgument(0), types).describe() }.getOrNull()
+                    if (arg0Desc == RECIPE_COMMON_INFO) continue
+                    val compat = markRecipe(project)
+                    actions += creation to {
+                        val groupExpr = creation.getArgument(0).clone()
+                        val catExpr = creation.getArgument(1).clone()
+                        val ingExpr = creation.getArgument(2).clone()
+                        val resExpr = creation.getArgument(3).clone()
+                        val xpExpr = creation.getArgument(4).clone()
+                        val timeExpr = creation.getArgument(5).clone()
+                        creation.setArguments(
+                            NodeList(
+                                StaticJavaParser.parseExpression("new net.minecraft.world.item.crafting.Recipe.CommonInfo(true)"),
+                                StaticJavaParser.parseExpression("new net.minecraft.world.item.crafting.AbstractCookingRecipe.CookingBookInfo($catExpr, $groupExpr)"),
+                                ingExpr,
+                                StaticJavaParser.parseExpression("$compat.stackTemplateOrPlaceholder($resExpr)"),
+                                xpExpr,
+                                timeExpr
+                            )
+                        )
+                    }
+                }
+                STONECUTTER_RECIPE -> {
+                    if (creation.arguments.size != 3) continue
+                    val arg0Desc = runCatching { Neo2612Resolution.type(creation.getArgument(0), types).describe() }.getOrNull()
+                    if (arg0Desc == RECIPE_COMMON_INFO) continue
+                    val compat = markRecipe(project)
+                    actions += creation to {
+                        val ingExpr = creation.getArgument(1).clone()
+                        val resExpr = creation.getArgument(2).clone()
+                        creation.setArguments(
+                            NodeList(
+                                StaticJavaParser.parseExpression("new net.minecraft.world.item.crafting.Recipe.CommonInfo(true)"),
+                                ingExpr,
+                                StaticJavaParser.parseExpression("$compat.stackTemplateOrPlaceholder($resExpr)")
+                            )
+                        )
+                    }
+                }
+                SHAPED_RECIPE -> {
+                    if (creation.arguments.size !in 4..5) continue
+                    val arg0Desc = runCatching { Neo2612Resolution.type(creation.getArgument(0), types).describe() }.getOrNull()
+                    if (arg0Desc == RECIPE_COMMON_INFO) continue
+                    val compat = markRecipe(project)
+                    actions += creation to {
+                        val groupExpr = creation.getArgument(0).clone()
+                        val catExpr = creation.getArgument(1).clone()
+                        val patExpr = creation.getArgument(2).clone()
+                        val resExpr = creation.getArgument(3).clone()
+                        val notifExpr: Expression = if (creation.arguments.size == 5) creation.getArgument(4).clone() else StaticJavaParser.parseExpression("true")
+                        creation.setArguments(
+                            NodeList(
+                                StaticJavaParser.parseExpression("new net.minecraft.world.item.crafting.Recipe.CommonInfo($notifExpr)"),
+                                StaticJavaParser.parseExpression("new net.minecraft.world.item.crafting.CraftingRecipe.CraftingBookInfo($catExpr, $groupExpr)"),
+                                patExpr,
+                                StaticJavaParser.parseExpression("$compat.stackTemplateOrPlaceholder($resExpr)")
+                            )
+                        )
+                    }
+                }
+                SHAPELESS_RECIPE -> {
+                    if (creation.arguments.size != 4) continue
+                    val arg0Desc = runCatching { Neo2612Resolution.type(creation.getArgument(0), types).describe() }.getOrNull()
+                    if (arg0Desc == RECIPE_COMMON_INFO) continue
+                    val compat = markRecipe(project)
+                    actions += creation to {
+                        val groupExpr = creation.getArgument(0).clone()
+                        val catExpr = creation.getArgument(1).clone()
+                        val resExpr = creation.getArgument(2).clone()
+                        val ingExpr = creation.getArgument(3).clone()
+                        creation.setArguments(
+                            NodeList(
+                                StaticJavaParser.parseExpression("new net.minecraft.world.item.crafting.Recipe.CommonInfo(true)"),
+                                StaticJavaParser.parseExpression("new net.minecraft.world.item.crafting.CraftingRecipe.CraftingBookInfo($catExpr, $groupExpr)"),
+                                StaticJavaParser.parseExpression("$compat.stackTemplateOrPlaceholder($resExpr)"),
+                                ingExpr
+                            )
+                        )
+                    }
+                }
+                SMITHING_TRANSFORM_RECIPE -> {
+                    if (creation.arguments.size != 4) continue
+                    val arg0Desc = runCatching { Neo2612Resolution.type(creation.getArgument(0), types).describe() }.getOrNull()
+                    if (arg0Desc == RECIPE_COMMON_INFO) continue
+                    val compat = markRecipe(project)
+                    actions += creation to {
+                        val args = creation.arguments.map { it.clone() }
+                        creation.replace(
+                            MethodCallExpr(StaticJavaParser.parseExpression(compat), "createSmithingTransformRecipe", NodeList(args))
+                        )
+                    }
+                }
+            }
+        }
+        for (ref in unit.findAll(com.github.javaparser.ast.expr.MethodReferenceExpr::class.java)) {
+            if (ref.identifier != "new") continue
+            val classification = runCatching {
+                Neo2612Resolution.referenceScopeClassification(ref.scope, types)
+            }.getOrNull() ?: continue
+            if (!classification.isTypeReference || !classification.type.isReferenceType) continue
+            val owner = classification.type.asReferenceType().qualifiedName
+            val helperMethod = when (owner) {
+                BLASTING_RECIPE -> "newBlastingRecipe"
+                CAMPFIRE_COOKING_RECIPE -> "newCampfireCookingRecipe"
+                SMELTING_RECIPE -> "newSmeltingRecipe"
+                SMOKING_RECIPE -> "newSmokingRecipe"
+                else -> null
+            } ?: continue
+            if (isAbstractCookingFactoryTarget(ref, types)) continue
+            val compat = markRecipe(project)
+            actions += ref to {
+                val parsed = StaticJavaParser.parseExpression<Expression>("$compat::$helperMethod")
+                check(ref.replace(parsed))
+            }
+        }
+
+        // Method calls: Ingredient#getItems, Ingredient.of(ItemStack[]/Stream<ItemStack>), Recipe#canCraftInDimensions/isIncomplete/getIngredients/getToastSymbol, RecipeBuilder
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             val name = call.nameAsString
             when (name) {
@@ -560,6 +895,21 @@ internal class Neo2612ServerAndDatagenContracts {
                     val compat = markRecipe(project)
                     actions += call to {
                         call.replace(MethodCallExpr(StaticJavaParser.parseExpression(compat), "defaultRecipeLocation", NodeList(call.getArgument(0).clone())))
+                    }
+                }
+                "getToastSymbol" -> {
+                    if (replaced(call)) continue
+                    if (call.arguments.isNotEmpty()) continue
+                    val scope = call.scope.orElse(null) ?: continue
+                    if (scope is SuperExpr) continue
+                    val owner = runCatching { Neo2612Resolution.method(call, types).declaringType() }.getOrNull()
+                        ?: runCatching { Neo2612Resolution.type(scope, types) }
+                            .getOrNull()?.takeIf { it.isReferenceType }?.asReferenceType()?.typeDeclaration?.orElse(null)
+                        ?: continue
+                    if (!isSubtype(owner, RECIPE)) continue
+                    val compat = markRecipe(project)
+                    actions += call to {
+                        call.replace(MethodCallExpr(StaticJavaParser.parseExpression(compat), "getToastSymbol", NodeList(scope.clone())))
                     }
                 }
             }
@@ -717,6 +1067,9 @@ internal class Neo2612ServerAndDatagenContracts {
                 }
             }
         }
+        val importsOldDataComponentPredicate = unit.imports.any {
+            !it.isStatic && !it.isAsterisk && it.nameAsString == DATA_COMPONENT_PREDICATE_OLD
+        }
         for (cit in unit.findAll(ClassOrInterfaceType::class.java)) {
             if (cit in skipped) continue
             val fqn = runCatching { cit.resolve().asReferenceType().qualifiedName }.getOrNull() ?: continue
@@ -724,6 +1077,17 @@ internal class Neo2612ServerAndDatagenContracts {
                 cit.findAll(Node::class.java).forEach { skipped += it }
                 val target = fqn.replace(DATA_COMPONENT_PREDICATE_OLD, DATA_COMPONENT_EXACT_PREDICATE)
                 typeEdits += cit to { _ -> StaticJavaParser.parseClassOrInterfaceType(target) }
+            }
+        }
+        for (fa in unit.findAll(FieldAccessExpr::class.java)) {
+            if ((fa.parentNode.orElse(null) as? FieldAccessExpr)?.scope === fa) continue
+            val scopeStr = fa.scope.toString()
+            if (scopeStr != "DataComponentPredicate" && scopeStr != DATA_COMPONENT_PREDICATE_OLD) continue
+            val declaring = runCatching { Neo2612Resolution.field(fa, types).asField().declaringType().qualifiedName }.getOrNull()
+            if (declaring == DATA_COMPONENT_PREDICATE_OLD || (declaring == null && (importsOldDataComponentPredicate || scopeStr == DATA_COMPONENT_PREDICATE_OLD))) {
+                actions += fa to {
+                    fa.setScope(StaticJavaParser.parseExpression(DATA_COMPONENT_EXACT_PREDICATE))
+                }
             }
         }
         val generateMethodByClass = mutableMapOf<ClassOrInterfaceDeclaration, MethodDeclaration>()
@@ -775,10 +1139,20 @@ internal class Neo2612ServerAndDatagenContracts {
         }
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             when (call.nameAsString) {
-                "builder" -> {
-                    if (call.arguments.isNotEmpty()) continue
-                    val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
-                    if (resolved.declaringType().qualifiedName == DATA_COMPONENT_PREDICATE_OLD && resolved.isStatic) {
+                "builder", "allOf", "expect", "someOf" -> {
+                    val expectedArgs = when (call.nameAsString) {
+                        "builder" -> call.arguments.isEmpty()
+                        "allOf" -> call.arguments.size == 1
+                        "expect" -> call.arguments.size == 2
+                        "someOf" -> call.arguments.isNotEmpty()
+                        else -> false
+                    }
+                    if (!expectedArgs) continue
+                    val scopeStr = call.scope.orElse(null)?.toString()
+                    val resolvedDeclaring = runCatching { Neo2612Resolution.method(call, types) }
+                        .getOrNull()?.takeIf { it.isStatic }?.declaringType()?.qualifiedName
+                    if (resolvedDeclaring == DATA_COMPONENT_PREDICATE_OLD ||
+                        (resolvedDeclaring == null && (scopeStr == DATA_COMPONENT_PREDICATE_OLD || (importsOldDataComponentPredicate && scopeStr == "DataComponentPredicate")))) {
                         actions += call to { call.setScope(StaticJavaParser.parseExpression(DATA_COMPONENT_EXACT_PREDICATE)) }
                     }
                 }
@@ -978,6 +1352,19 @@ internal class Neo2612ServerAndDatagenContracts {
                     val inv = ctor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt ?: continue
                     if (!inv.isThis && inv.arguments.size == 3) {
                         actions += inv to { inv.arguments.removeAt(2) }
+                    }
+                }
+                for (call in decl.findAll(MethodCallExpr::class.java)) {
+                    if (call.nameAsString != "add" || call.arguments.size != 2) continue
+                    val scope = call.scope.orElse(null)
+                    if (scope != null && scope !is ThisExpr && scope !is SuperExpr) continue
+                    val arg0Type = runCatching { Neo2612Resolution.type(call.getArgument(0), types) }.getOrNull() ?: continue
+                    if (!arg0Type.isReferenceType) continue
+                    val arg0Decl = arg0Type.asReferenceType().typeDeclaration.orElse(null) ?: continue
+                    if (isSubtype(arg0Decl, SUPPLIER) && !isSubtype(arg0Decl, HOLDER)) {
+                        actions += call to {
+                            call.setArgument(0, MethodCallExpr(call.getArgument(0).clone(), "get"))
+                        }
                     }
                 }
             }
@@ -1227,18 +1614,42 @@ internal class Neo2612ServerAndDatagenContracts {
         actions: MutableList<Pair<Node, () -> Unit>>
     ) {
         // ComplexItem -> Item and 1.21.1 -> 26.1.2 moved client/model classes
-        val movedClasses = mapOf(
-            COMPLEX_ITEM to ITEM,
-            "net.minecraft.client.model.SkullModelBase" to "net.minecraft.client.model.object.skull.SkullModelBase",
-            "net.minecraft.client.model.SkullModel" to "net.minecraft.client.model.object.skull.SkullModel",
-            "net.minecraft.client.model.PiglinHeadModel" to "net.minecraft.client.model.object.skull.PiglinHeadModel",
-            "net.minecraft.client.model.dragon.DragonHeadModel" to "net.minecraft.client.model.object.skull.DragonHeadModel",
-            "net.minecraft.client.resources.PlayerSkin" to "net.minecraft.world.entity.player.PlayerSkin",
-            "net.minecraft.client.gui.MapRenderer" to "net.minecraft.client.renderer.MapRenderer",
-            "net.minecraft.client.renderer.blockentity.SignRenderer" to "net.minecraft.client.renderer.blockentity.StandingSignRenderer",
-            "net.minecraft.client.resources.metadata.animation.VillagerMetaDataSection" to "net.minecraft.client.resources.metadata.animation.VillagerMetadataSection",
-            "net.minecraft.server.packs.metadata.MetadataSectionSerializer" to "net.minecraft.server.packs.metadata.MetadataSectionType"
-        )
+        val implementsLegacyMetadataSerializer = unit.findAll(ClassOrInterfaceDeclaration::class.java).any { cls ->
+            cls.implementedTypes.any { t ->
+                t.nameAsString == "MetadataSectionSerializer" ||
+                    runCatching { t.resolve().asReferenceType().qualifiedName }.getOrNull() == "net.minecraft.server.packs.metadata.MetadataSectionSerializer"
+            }
+        }
+        val usesLegacySignRenderer = unit.findAll(ClassOrInterfaceDeclaration::class.java).any { cls ->
+            cls.extendedTypes.any { t ->
+                t.nameAsString in setOf("SignRenderer", "HangingSignRenderer") ||
+                    runCatching { t.resolve().asReferenceType().qualifiedName }.getOrNull() in setOf(
+                        "net.minecraft.client.renderer.blockentity.SignRenderer",
+                        "net.minecraft.client.renderer.blockentity.HangingSignRenderer"
+                    )
+            }
+        } || unit.findAll(ClassOrInterfaceType::class.java).any {
+            it.nameAsString in setOf("SignModel", "HangingSignModel", "HangingSignRenderer")
+        } || unit.findAll(MethodCallExpr::class.java).any {
+            it.nameAsString in setOf("createSignModel", "createHangingSignModel", "getSignModelRenderScale", "getSignTextRenderScale")
+        }
+        val movedClasses = buildMap {
+            put(COMPLEX_ITEM, ITEM)
+            put("net.minecraft.client.model.SkullModelBase", "net.minecraft.client.model.object.skull.SkullModelBase")
+            put("net.minecraft.client.model.SkullModel", "net.minecraft.client.model.object.skull.SkullModel")
+            put("net.minecraft.client.model.PiglinHeadModel", "net.minecraft.client.model.object.skull.PiglinHeadModel")
+            put("net.minecraft.client.model.dragon.DragonHeadModel", "net.minecraft.client.model.object.skull.DragonHeadModel")
+            put("net.minecraft.client.model.BookModel", "net.minecraft.client.model.object.book.BookModel")
+            put("net.minecraft.client.resources.PlayerSkin", "net.minecraft.world.entity.player.PlayerSkin")
+            put("net.minecraft.client.gui.MapRenderer", "net.minecraft.client.renderer.MapRenderer")
+            if (!usesLegacySignRenderer) {
+                put("net.minecraft.client.renderer.blockentity.SignRenderer", "net.minecraft.client.renderer.blockentity.StandingSignRenderer")
+            }
+            put("net.minecraft.client.resources.metadata.animation.VillagerMetaDataSection", "net.minecraft.client.resources.metadata.animation.VillagerMetadataSection")
+            if (!implementsLegacyMetadataSerializer) {
+                put("net.minecraft.server.packs.metadata.MetadataSectionSerializer", "net.minecraft.server.packs.metadata.MetadataSectionType")
+            }
+        }
         val suppressedMapRendererImports = mutableSetOf<String>()
         for (c in unit.findAll(MethodCallExpr::class.java)) {
             if (c.nameAsString != "getMapRenderer" || c.arguments.isNotEmpty()) continue
@@ -1316,12 +1727,15 @@ internal class Neo2612ServerAndDatagenContracts {
                 typeEdits += cit to { cloned -> cloned.clone().apply { removeTypeArguments() } }
                 continue
             }
-            if (rewriteVillagerListings && fqn == VILLAGER_ITEM_LISTING) {
-                val targetListing = "${markVillagerTrades(project)}.ItemListing"
-                cit.findAll(Node::class.java).forEach { skipped += it }
-                rewrittenVillagerCits += cit
-                typeEdits += cit to { _ -> StaticJavaParser.parseClassOrInterfaceType(targetListing) }
-                continue
+            if (rewriteVillagerListings && fqn.startsWith("$VILLAGER_TRADES.")) {
+                val nested = fqn.removePrefix("$VILLAGER_TRADES.")
+                if (nested in VILLAGER_TRADE_NESTED_TYPES) {
+                    val targetNested = "${markVillagerTrades(project)}.$nested"
+                    cit.findAll(Node::class.java).forEach { skipped += it }
+                    rewrittenVillagerCits += cit
+                    typeEdits += cit to { _ -> StaticJavaParser.parseClassOrInterfaceType(targetNested) }
+                    continue
+                }
             }
             val target = movedClasses[fqn] ?: if (fqn == "net.minecraft.client.resources.metadata.animation.VillagerMetaDataSection.Hat") {
                 "net.minecraft.client.resources.metadata.animation.VillagerMetadataSection.Hat"
@@ -1332,8 +1746,17 @@ internal class Neo2612ServerAndDatagenContracts {
             }
         }
         if (rewriteVillagerListings) {
+            for (fa in unit.findAll(FieldAccessExpr::class.java)) {
+                if (fa.nameAsString !in setOf("TRADES", "WANDERING_TRADER_TRADES")) continue
+                val owner = runCatching { fa.resolve().asField().declaringType().qualifiedName }.getOrNull()
+                    ?: runCatching { Neo2612Resolution.type(fa.scope, types)?.describe() }.getOrNull()
+                if (owner != VILLAGER_TRADES) continue
+                val target = "${markVillagerTrades(project)}.${fa.nameAsString}"
+                actions += fa to { fa.replace(StaticJavaParser.parseExpression(target)) }
+            }
             for (imp in unit.imports) {
-                if (!imp.isStatic && !imp.isAsterisk && imp.nameAsString in setOf(VILLAGER_TRADES, VILLAGER_ITEM_LISTING)) {
+                if (!imp.isStatic && !imp.isAsterisk && (imp.nameAsString == VILLAGER_TRADES ||
+                        (imp.nameAsString.startsWith("$VILLAGER_TRADES.") && imp.nameAsString.removePrefix("$VILLAGER_TRADES.") in VILLAGER_TRADE_NESTED_TYPES))) {
                     removedVillagerTradesImports += imp
                 }
             }
@@ -1341,12 +1764,16 @@ internal class Neo2612ServerAndDatagenContracts {
                 actions += unit to {
                     val remainingTrades = unit.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "VillagerTrades" } ||
                         unit.findAll(NameExpr::class.java).any { it.nameAsString == "VillagerTrades" }
-                    val remainingListing = unit.findAll(ClassOrInterfaceType::class.java).any {
-                        it.nameAsString == "ItemListing" && !it.scope.isPresent && it !in rewrittenVillagerCits
-                    }
                     removedVillagerTradesImports.forEach { imp ->
-                        if (imp.nameAsString == VILLAGER_TRADES && !remainingTrades) imp.remove()
-                        else if (imp.nameAsString == VILLAGER_ITEM_LISTING && !remainingListing) imp.remove()
+                        if (imp.nameAsString == VILLAGER_TRADES) {
+                            if (!remainingTrades) imp.remove()
+                        } else {
+                            val simple = imp.nameAsString.substringAfterLast('.')
+                            val remainingNested = unit.findAll(ClassOrInterfaceType::class.java).any {
+                                it.nameAsString == simple && !it.scope.isPresent && it !in rewrittenVillagerCits
+                            }
+                            if (!remainingNested) imp.remove()
+                        }
                     }
                 }
             }
@@ -1380,18 +1807,40 @@ internal class Neo2612ServerAndDatagenContracts {
                     actions += fa to { fa.replace(StaticJavaParser.parseExpression(replacement)) }
                 }
             } else if (fa.nameAsString in CLIENT_INPUT_FIELDS) {
-                val assign = fa.findAncestor(AssignExpr::class.java).orElse(null)
-                if (assign != null && assign.target === fa) continue
+                val assign = fa.parentNode.orElse(null) as? AssignExpr
                 val scopeType = runCatching { Neo2612Resolution.type(fa.scope, types)?.describe() }.getOrNull()
                 if (scopeType in setOf("net.minecraft.client.player.Input", "net.minecraft.client.player.ClientInput")) {
                     val targetMethod = CLIENT_INPUT_FIELDS.getValue(fa.nameAsString)
-                    actions += fa to {
-                        fa.replace(
-                            MethodCallExpr(
-                                FieldAccessExpr(fa.scope.clone(), "keyPresses"),
-                                targetMethod
+                    if (assign != null && assign.target === fa) {
+                        val prefix = when (assign.operator) {
+                            AssignExpr.Operator.ASSIGN -> "set"
+                            AssignExpr.Operator.BINARY_OR -> "or"
+                            AssignExpr.Operator.BINARY_AND -> "and"
+                            AssignExpr.Operator.XOR -> "xor"
+                            else -> throw IllegalArgumentException(
+                                "Unsupported assignment operator ${assign.operator} on ClientInput.${fa.nameAsString}: $assign"
                             )
-                        )
+                        }
+                        val helper = markClientInput(project)
+                        val methodName = "$prefix${targetMethod.replaceFirstChar { it.uppercase() }}"
+                        actions += assign to {
+                            assign.replace(
+                                MethodCallExpr(
+                                    StaticJavaParser.parseExpression(helper),
+                                    methodName,
+                                    NodeList(fa.scope.clone(), assign.value.clone())
+                                )
+                            )
+                        }
+                    } else {
+                        actions += fa to {
+                            fa.replace(
+                                MethodCallExpr(
+                                    FieldAccessExpr(fa.scope.clone(), "keyPresses"),
+                                    targetMethod
+                                )
+                            )
+                        }
                     }
                 }
             } else if (fa.nameAsString == "CHECKED_MAIN_THREAD_EXECUTOR") {
@@ -1435,7 +1884,7 @@ internal class Neo2612ServerAndDatagenContracts {
                 if (resolved.declaringType().qualifiedName == BLOCK_LOOT_SUB_PROVIDER) {
                     actions += c to { c.setScope(ThisExpr()) }
                 }
-            } else if (c.nameAsString == "getMetadataSectionName" && c.arguments.isEmpty()) {
+            } else if (!implementsLegacyMetadataSerializer && c.nameAsString == "getMetadataSectionName" && c.arguments.isEmpty()) {
                 val resolved = runCatching { Neo2612Resolution.method(c, types).declaringType().qualifiedName }.getOrNull()
                 if (resolved in setOf("net.minecraft.server.packs.metadata.MetadataSectionSerializer", "net.minecraft.server.packs.metadata.MetadataSectionType")) {
                     actions += c to { c.setName("name") }
@@ -1478,6 +1927,20 @@ internal class Neo2612ServerAndDatagenContracts {
         }
 
         // Method declarations: Item#verifyComponentsAfterLoad, BlockItem#removeFromBlockToItemMap, ComplexItem overrides, MobEffect#applyInstantenousEffect, LivingEntity#spawnItemParticles, PreparableReloadListener#reload
+        for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
+            val bodyMembers = creation.anonymousClassBody.orElse(null) ?: continue
+            val baseType = runCatching { creation.type.resolve().asReferenceType().typeDeclaration.orElse(null) }.getOrNull() ?: continue
+            if (!isSubtype(baseType, ITEM)) continue
+            for (method in bodyMembers.filterIsInstance<MethodDeclaration>()) {
+                if ((method.nameAsString == "verifyComponentsAfterLoad" && method.parameters.size == 1) ||
+                    (method.nameAsString == "removeFromBlockToItemMap" && method.parameters.size == 2)) {
+                    planLegacyItemMethodOverride(method, actions)
+                }
+                if (method.nameAsString == "canDisableShield" && method.parameters.size == 4) {
+                    actions += method to { method.annotations.removeIf { it.nameAsString.endsWith("Override") } }
+                }
+            }
+        }
         for (decl in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
             if (decl.isInterface) continue
             val resolved = runCatching { decl.resolve() }.getOrNull() ?: continue
@@ -1499,6 +1962,64 @@ internal class Neo2612ServerAndDatagenContracts {
             val isTransientCrafting = isSubtype(resolved, TRANSIENT_CRAFTING_CONTAINER)
             val isMerchant = isSubtype(resolved, MERCHANT)
             val isAbstractVillager = isSubtype(resolved, ABSTRACT_VILLAGER)
+            val isFallingBlock = isSubtype(resolved, "net.minecraft.world.level.block.FallingBlock")
+
+            if (!decl.isAbstract && !decl.isInterface && isFallingBlock) {
+                val hasOwnGetDustColor = decl.methods.any {
+                    it.nameAsString == "getDustColor" && it.parameters.size == 3 && !it.isAbstract
+                } || runCatching {
+                    resolved.allAncestors.any { anc ->
+                        anc.qualifiedName != "net.minecraft.world.level.block.FallingBlock" &&
+                            anc.typeDeclaration.orElse(null)?.declaredMethods.orEmpty().any { m ->
+                                m.name == "getDustColor" && m.numberOfParams == 3 && !m.isAbstract
+                            }
+                    }
+                }.getOrDefault(false)
+                if (!hasOwnGetDustColor) {
+                    actions += decl to {
+                        decl.addMember(
+                            StaticJavaParser.parseBodyDeclaration(
+                                "@Override\npublic int getDustColor(net.minecraft.world.level.block.state.BlockState state, net.minecraft.world.level.BlockGetter level, net.minecraft.core.BlockPos pos) {\n    return -16777216;\n}"
+                            )
+                        )
+                    }
+                }
+            }
+
+            if (isAbstractVillager) {
+                val hasNewUpdateTrades = decl.methods.any { it.nameAsString == "updateTrades" && it.parameters.size == 1 }
+                for (method in decl.methods) {
+                    if (method.nameAsString == "updateTrades" && method.parameters.isEmpty() && !method.isStatic && !hasNewUpdateTrades) {
+                        val levelParam = "modporter\$level"
+                        actions += method to {
+                            method.addParameter(StaticJavaParser.parseParameter("net.minecraft.server.level.ServerLevel $levelParam"))
+                            method.body.ifPresent { body ->
+                                body.findAll(MethodCallExpr::class.java).filter {
+                                    it.scope.orElse(null) is SuperExpr && it.nameAsString == "updateTrades" && it.arguments.isEmpty()
+                                }.forEach { it.addArgument(NameExpr(levelParam)) }
+                            }
+                        }
+                    }
+                    method.body.ifPresent { body ->
+                        for (call in body.findAll(MethodCallExpr::class.java)) {
+                            if (call.nameAsString != "addOffersFromItemListings" || call.arguments.size != 3) continue
+                            val resolvedCall = runCatching { Neo2612Resolution.method(call, types) }.getOrNull()
+                            val callOwner = resolvedCall?.declaringType()?.qualifiedName
+                            val matches = callOwner == ABSTRACT_VILLAGER ||
+                                (callOwner == null && (call.scope.isEmpty || call.scope.orElse(null) is ThisExpr || call.scope.orElse(null) is SuperExpr))
+                            if (!matches) continue
+                            val tradesHelper = villagerTradesFqn(project)
+                            usedVillagerTrades.add(project.toAbsolutePath().normalize())
+                            actions += call to {
+                                val scopeExpr = call.scope.orElse(null)
+                                val traderArg: Expression = if (scopeExpr == null || scopeExpr is SuperExpr) ThisExpr() else scopeExpr.clone()
+                                call.setScope(StaticJavaParser.parseExpression(tradesHelper))
+                                call.arguments.addFirst(traderArg)
+                            }
+                        }
+                    }
+                }
+            }
 
             if (isStandingAndWall) {
                 for (ctor in decl.constructors) {
@@ -1578,23 +2099,7 @@ internal class Neo2612ServerAndDatagenContracts {
                 }
                 if (isItem && ((method.nameAsString == "verifyComponentsAfterLoad" && method.parameters.size == 1) ||
                         (method.nameAsString == "removeFromBlockToItemMap" && method.parameters.size == 2))) {
-                    actions += method to {
-                        method.annotations.removeIf { it.nameAsString.endsWith("Override") }
-                        val superName = method.nameAsString
-                        method.body.ifPresent { body ->
-                            body.findAll(ExpressionStmt::class.java).filter { stmt ->
-                                val c = stmt.expression as? MethodCallExpr
-                                c != null && c.scope.orElse(null) is SuperExpr && c.nameAsString == superName
-                            }.toList().forEach { stmt ->
-                                val c = stmt.expression as MethodCallExpr
-                                if (superName == "removeFromBlockToItemMap" && c.arguments.isNotEmpty()) {
-                                    stmt.replace(StaticJavaParser.parseStatement("${c.getArgument(0)}.remove(getBlock());"))
-                                } else {
-                                    stmt.remove()
-                                }
-                            }
-                        }
-                    }
+                    planLegacyItemMethodOverride(method, actions)
                 }
                 if (isItem && method.nameAsString == "canDisableShield" && method.parameters.size == 4) {
                     actions += method to { method.annotations.removeIf { it.nameAsString.endsWith("Override") } }
@@ -1602,6 +2107,22 @@ internal class Neo2612ServerAndDatagenContracts {
                 if (isEntity && ((method.nameAsString == "onlyOpCanSetNbt" && method.parameters.isEmpty()) ||
                         (method.nameAsString == "lerpTo" && method.parameters.size == 6))) {
                     actions += method to { method.annotations.removeIf { it.nameAsString.endsWith("Override") } }
+                }
+                if (isEntity && method.nameAsString == "makeBoundingBox" && method.parameters.isEmpty() && !method.isStatic) {
+                    val hasVec3Overload = decl.methods.any { it.nameAsString == "makeBoundingBox" && it.parameters.size == 1 }
+                    if (!hasVec3Overload) {
+                        val singleStmt = method.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt
+                        val retCall = singleStmt?.expression?.orElse(null) as? MethodCallExpr
+                        val isTrivialSuper = retCall != null && retCall.scope.orElse(null) is SuperExpr &&
+                            retCall.nameAsString == "makeBoundingBox" && retCall.arguments.isEmpty()
+                        require(isTrivialSuper) {
+                            "Non-trivial Entity#makeBoundingBox() override requires manual migration to makeBoundingBox(Vec3): ${decl.nameAsString}"
+                        }
+                        actions += method to {
+                            method.addParameter(StaticJavaParser.parseParameter("net.minecraft.world.phys.Vec3 modporter\$pos"))
+                            retCall!!.addArgument(NameExpr("modporter\$pos"))
+                        }
+                    }
                 }
                 if (isLiving && method.nameAsString == "getEatingSound" && method.parameters.size == 1) {
                     actions += method to { method.annotations.removeIf { it.nameAsString.endsWith("Override") } }
@@ -1645,6 +2166,35 @@ internal class Neo2612ServerAndDatagenContracts {
                 }
                 if (isMultifaceBlock && method.nameAsString == "getSpreader" && method.parameters.isEmpty()) {
                     actions += method to { method.annotations.removeIf { it.nameAsString.endsWith("Override") } }
+                }
+                if (isMultifaceBlock && method.nameAsString == "createBlockStateDefinition" && method.parameters.size == 1 && method.body.isPresent) {
+                    val body = method.body.get()
+                    val callsSuper = body.findAll(MethodCallExpr::class.java).any {
+                        it.scope.orElse(null) is SuperExpr && it.nameAsString == "createBlockStateDefinition" && it.arguments.size == 1
+                    }
+                    if (callsSuper) {
+                        val builderParam = method.getParameter(0).nameAsString
+                        for (call in body.findAll(MethodCallExpr::class.java)) {
+                            if (call.nameAsString != "add" || call.arguments.isEmpty() || !call.scope.isPresent) continue
+                            val scope = call.scope.get()
+                            val scopeType = runCatching { Neo2612Resolution.type(scope, types).describe() }.getOrNull()?.substringBefore('<')
+                            val isBuilder = scopeType == "net.minecraft.world.level.block.state.StateDefinition.Builder" ||
+                                (scope as? NameExpr)?.nameAsString == builderParam
+                            if (!isBuilder) continue
+                            val waterloggedArgs = call.arguments.filter { isWaterloggedPropertyExpr(it, decl, types) }
+                            if (waterloggedArgs.isEmpty()) continue
+                            if (waterloggedArgs.size == call.arguments.size) {
+                                val stmt = call.parentNode.orElse(null) as? ExpressionStmt
+                                if (stmt != null) {
+                                    actions += stmt to { if (stmt.parentNode.isPresent) stmt.remove() }
+                                } else {
+                                    actions += call to { if (call.parentNode.isPresent) call.replace(scope.clone()) }
+                                }
+                            } else {
+                                actions += call to { waterloggedArgs.forEach { arg -> if (arg.parentNode.isPresent) arg.remove() } }
+                            }
+                        }
+                    }
                 }
                 if (isBlockBehaviour && method.nameAsString == "getDescriptionId" && method.parameters.isEmpty()) {
                     actions += method to {
@@ -1915,6 +2465,16 @@ internal class Neo2612ServerAndDatagenContracts {
                     }
                 }
             }
+            if (createdFqn == "net.minecraft.core.Holder.Direct" && creation.arguments.size == 1) {
+                actions += creation to {
+                    creation.addArgument(StaticJavaParser.parseExpression("net.minecraft.core.component.DataComponentMap.EMPTY"))
+                }
+            }
+            if (createdFqn == "net.minecraft.world.item.component.DyedItemColor" && creation.arguments.size == 2) {
+                actions += creation to {
+                    creation.getArgument(1).remove()
+                }
+            }
             if (createdFqn == INVENTORY && creation.arguments.size == 1) {
                 actions += creation to {
                     creation.addArgument(StaticJavaParser.parseExpression("new net.minecraft.world.entity.EntityEquipment()"))
@@ -1989,6 +2549,36 @@ internal class Neo2612ServerAndDatagenContracts {
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             val name = call.nameAsString
             when (name) {
+                "getRepairIngredient" -> {
+                    if (call.arguments.isNotEmpty() || !call.scope.isPresent) continue
+                    val enclosing = call.findAncestor(MethodDeclaration::class.java).orElse(null)
+                    if (enclosing != null && enclosing.nameAsString == "isValidRepairItem" && enclosing.parameters.size == 2) continue
+                    val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+                    val declaring = resolved.declaringType().qualifiedName
+                    if (declaring !in setOf("net.minecraft.world.item.Tier", "net.minecraft.world.item.Tiers")) continue
+                    val scope = call.scope.orElseThrow()
+                    val scopeType = runCatching { Neo2612Resolution.type(scope, types).asReferenceType().qualifiedName }.getOrNull()
+                    if (scopeType !in setOf(
+                            "net.minecraft.world.item.Tier",
+                            "net.minecraft.world.item.Tiers",
+                            "net.minecraft.world.item.ToolMaterial"
+                        )
+                    ) continue
+                    actions += call to {
+                        val tag = MethodCallExpr(scope.clone(), "repairItems")
+                        val holderSet = StaticJavaParser.parseExpression<MethodCallExpr>(
+                            "net.minecraft.core.registries.BuiltInRegistries.ITEM.getOrThrow(null)"
+                        ).apply { setArgument(0, tag) }
+                        call.replace(
+                            StaticJavaParser.parseExpression<MethodCallExpr>(
+                                "net.minecraft.world.item.crafting.Ingredient.of((net.minecraft.core.HolderSet<net.minecraft.world.item.Item>) null)"
+                            ).apply {
+                                val cast = getArgument(0) as CastExpr
+                                cast.setExpression(holderSet)
+                            }
+                        )
+                    }
+                }
                 "addPotionTooltip" -> {
                     if (call.arguments.size != 3) continue
                     val scope = call.scope.orElse(null) ?: continue
@@ -2038,8 +2628,15 @@ internal class Neo2612ServerAndDatagenContracts {
                     val scope = call.scope.orElse(null) ?: continue
                     val scopeDesc = runCatching { Neo2612Resolution.type(scope, types).describe() }.getOrNull() ?: continue
                     if (scopeDesc == LEVEL) {
+                        val compat = markServer(project)
                         actions += call to {
-                            call.setScope(EnclosedExpr(CastExpr(StaticJavaParser.parseType(SERVER_LEVEL), scope.clone())))
+                            call.replace(
+                                MethodCallExpr(
+                                    StaticJavaParser.parseExpression(compat),
+                                    "getFreeMapId",
+                                    NodeList(scope.clone())
+                                )
+                            )
                         }
                     }
                 }
@@ -4176,6 +4773,30 @@ internal class Neo2612ServerAndDatagenContracts {
                         actions += fa to { fa.setName("CANNOT_SUPPORT_SNOW_LAYER") }
                     }
                 }
+                "TALL_FLOWERS" -> {
+                    val scopeName = fa.scope.toString()
+                    val ownerFqn = runCatching {
+                        val r = fa.resolve()
+                        if (r.isField) r.asField().declaringType().qualifiedName else null
+                    }.getOrNull() ?: when (scopeName) {
+                        "BlockTags", BLOCK_TAGS -> BLOCK_TAGS
+                        "ItemTags", ITEM_TAGS -> ITEM_TAGS
+                        else -> null
+                    }
+                    if (ownerFqn == BLOCK_TAGS || ownerFqn == ITEM_TAGS) {
+                        actions += fa to { fa.setName("FLOWERS") }
+                    }
+                }
+                "SWORD_ENCHANTABLE" -> {
+                    val scopeName = fa.scope.toString()
+                    val ownerFqn = runCatching {
+                        val r = fa.resolve()
+                        if (r.isField) r.asField().declaringType().qualifiedName else null
+                    }.getOrNull() ?: if (scopeName == "ItemTags" || scopeName == ITEM_TAGS) ITEM_TAGS else null
+                    if (ownerFqn == ITEM_TAGS) {
+                        actions += fa to { fa.setName("MELEE_WEAPON_ENCHANTABLE") }
+                    }
+                }
                 "SINGLE_PIECE_OF_GRASS" -> {
                     val scopeName = fa.scope.toString()
                     val ownerFqn = runCatching {
@@ -4257,15 +4878,92 @@ internal class Neo2612ServerAndDatagenContracts {
 
         // 7. MethodCallExpr rewrites
         val getSummaryInnerSkipped = Collections.newSetFromMap(IdentityHashMap<Node, Boolean>())
+        val handledEffectCures = Collections.newSetFromMap(IdentityHashMap<Node, Boolean>())
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call in skipped || call in getSummaryInnerSkipped) continue
             when (call.nameAsString) {
+                "onEffectRemoved" -> {
+                    if (call.arguments.size != 3) continue
+                    val scopeStr = call.scope.orElse(null)?.toString()
+                    val owner = resolveMethodDeclaringFqn(call)
+                    if (owner == EVENT_HOOKS || scopeStr == "EventHooks" || scopeStr == EVENT_HOOKS) {
+                        val cure = call.getArgument(2)
+                        val cureStr = cure.toString()
+                        require(cureStr == "EffectCures.MILK" || cureStr == "$EFFECT_CURES.MILK" ||
+                            runCatching {
+                                val fa = cure as? FieldAccessExpr ?: return@runCatching false
+                                val f = fa.resolve()
+                                f.isField && f.asField().declaringType().qualifiedName == EFFECT_CURES && f.name == "MILK"
+                            }.getOrDefault(false)) {
+                            "Unsupported EffectCures in EventHooks.onEffectRemoved: $call"
+                        }
+                        handledEffectCures += cure
+                        actions += call to { call.arguments.removeAt(2) }
+                    }
+                }
+                "contains" -> {
+                    if (call.arguments.size != 1) continue
+                    val curesCall = call.scope.orElse(null) as? MethodCallExpr ?: continue
+                    if (curesCall.nameAsString != "getCures" || curesCall.arguments.isNotEmpty()) continue
+                    val cure = call.getArgument(0)
+                    val cureStr = cure.toString()
+                    val isMilk = cureStr == "EffectCures.MILK" || cureStr == "$EFFECT_CURES.MILK" ||
+                        runCatching {
+                            val fa = cure as? FieldAccessExpr ?: return@runCatching false
+                            val f = fa.resolve()
+                            f.isField && f.asField().declaringType().qualifiedName == EFFECT_CURES && f.name == "MILK"
+                        }.getOrDefault(false)
+                    if (isMilk) {
+                        handledEffectCures += cure
+                        actions += call to { call.replace(com.github.javaparser.ast.expr.BooleanLiteralExpr(true)) }
+                    }
+                }
+                "codec" -> {
+                    if (call.arguments.size != 2) continue
+                    val scopeStr = call.scope.orElse(null)?.toString()
+                    val owner = resolveMethodDeclaringFqn(call)
+                    if (owner == CONDITIONAL_EFFECT || scopeStr == "ConditionalEffect" || scopeStr == CONDITIONAL_EFFECT) {
+                        actions += call to { call.arguments.removeAt(1) }
+                    }
+                }
+                "unlocked" -> {
+                    if (call.arguments.size != 1) continue
+                    val owner = resolveMethodDeclaringFqn(call)
+                    if (owner == "net.minecraft.advancements.critereon.RecipeUnlockedTrigger" ||
+                        call.scope.orElse(null)?.toString()?.endsWith("RecipeUnlockedTrigger") == true) {
+                        val arg0 = call.getArgument(0)
+                        val argType = resolveExprTypeFqn(arg0)
+                        if (argType in setOf("net.minecraft.resources.ResourceLocation", "net.minecraft.resources.Identifier")) {
+                            actions += call to {
+                                call.setArgument(0, StaticJavaParser.parseExpression(
+                                    "net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.RECIPE, $arg0)"
+                                ))
+                            }
+                        }
+                    }
+                }
+                "recipe", "addRecipe" -> {
+                    if (call.arguments.size != 1) continue
+                    val owner = resolveMethodDeclaringFqn(call)
+                    if (owner == "net.minecraft.advancements.AdvancementRewards.Builder") {
+                        val arg0 = call.getArgument(0)
+                        val argType = resolveExprTypeFqn(arg0)
+                        if (argType in setOf("net.minecraft.resources.ResourceLocation", "net.minecraft.resources.Identifier")) {
+                            actions += call to {
+                                call.setArgument(0, StaticJavaParser.parseExpression(
+                                    "net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.RECIPE, $arg0)"
+                                ))
+                            }
+                        }
+                    }
+                }
                 "removeEffectsCuredBy" -> {
                     if (call.arguments.size != 1) continue
                     val scope = call.scope.orElse(null) ?: ThisExpr()
                     val argStr = call.getArgument(0).toString()
                     val owner = resolveMethodDeclaringFqn(call)
                     if (owner == LIVING_ENTITY || argStr.contains("EffectCures") || argStr.endsWith("MILK")) {
+                        handledEffectCures += call.getArgument(0)
                         actions += call to {
                             val sc = scope.clone()
                             call.replace(StaticJavaParser.parseExpression(
@@ -4574,6 +5272,35 @@ internal class Neo2612ServerAndDatagenContracts {
                 }
             }
         }
+        for (fa in unit.findAll(FieldAccessExpr::class.java)) {
+            if (fa in skipped || fa in handledEffectCures) continue
+            val isEffectCures = fa.scope.toString() == "EffectCures" || fa.scope.toString() == EFFECT_CURES ||
+                runCatching { fa.resolve().let { it.isField && it.asField().declaringType().qualifiedName == EFFECT_CURES } }.getOrDefault(false)
+            require(!isEffectCures) { "Unsupported 1.21.1 EffectCures usage: $fa" }
+        }
+    }
+
+    private fun planLegacyItemMethodOverride(
+        method: MethodDeclaration,
+        actions: MutableList<Pair<Node, () -> Unit>>
+    ) {
+        actions += method to {
+            method.annotations.removeIf { it.nameAsString.endsWith("Override") }
+            val superName = method.nameAsString
+            method.body.ifPresent { body ->
+                body.findAll(ExpressionStmt::class.java).filter { stmt ->
+                    val c = stmt.expression as? MethodCallExpr
+                    c != null && c.scope.orElse(null) is SuperExpr && c.nameAsString == superName
+                }.toList().forEach { stmt ->
+                    val c = stmt.expression as MethodCallExpr
+                    if (superName == "removeFromBlockToItemMap" && c.arguments.isNotEmpty()) {
+                        stmt.replace(StaticJavaParser.parseStatement("${c.getArgument(0)}.remove(getBlock());"))
+                    } else {
+                        stmt.remove()
+                    }
+                }
+            }
+        }
     }
 
     private fun resolveMixinAccessorInterface(
@@ -4746,10 +5473,184 @@ internal class Neo2612ServerAndDatagenContracts {
         return "$base$idx"
     }
 
+    private fun planHolderDyedSignAndFallContracts(
+        unit: CompilationUnit,
+        types: TypeSolver,
+        actions: MutableList<Pair<Node, () -> Unit>>
+    ) {
+        // 1. Subclass super(...) arg reorder for SignItem(Properties, Block, Block) -> (Block, Block, Properties).
+        //    (StandingAndWallBlockItem subclasses are already reordered above in planItemContracts.)
+        for (cls in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (cls.isInterface || cls.extendedTypes.isEmpty()) continue
+            val parentFqn = cls.extendedTypes.singleOrNull()?.let {
+                runCatching { it.resolve().asReferenceType().qualifiedName }.getOrNull()
+            }
+            if (parentFqn == SIGN_ITEM) {
+                for (ctor in cls.constructors) {
+                    val inv = ctor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt ?: continue
+                    if (inv.isThis || inv.arguments.size != 3) continue
+                    val arg0Desc = runCatching { Neo2612Resolution.type(inv.getArgument(0), types).describe() }.getOrNull()
+                    if (arg0Desc == "net.minecraft.world.item.Item.Properties") {
+                        actions += inv to {
+                            val props = inv.getArgument(0)
+                            val standing = inv.getArgument(1)
+                            val wall = inv.getArgument(2)
+                            props.replace(NullLiteralExpr())
+                            standing.replace(NullLiteralExpr())
+                            wall.replace(NullLiteralExpr())
+                            inv.setArgument(0, standing)
+                            inv.setArgument(1, wall)
+                            inv.setArgument(2, props)
+                        }
+                    }
+                }
+            }
+        }
+        // 2. Concrete classes implementing Holder<T> need 26.1.2 abstract components() and areComponentsBound().
+        for (cls in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (cls.isInterface || cls.isAbstract || cls.implementedTypes.isEmpty()) continue
+            val decl = runCatching { cls.resolve() }.getOrNull() ?: continue
+            if (!isSubtype(decl, "net.minecraft.core.Holder")) continue
+            val hasComponents = cls.methods.any { it.nameAsString == "components" && it.parameters.isEmpty() }
+            val hasAreBound = cls.methods.any { it.nameAsString == "areComponentsBound" && it.parameters.isEmpty() }
+            if (!hasComponents || !hasAreBound) {
+                actions += cls to {
+                    if (!hasComponents) {
+                        cls.addMember(StaticJavaParser.parseMethodDeclaration(
+                            "@Override public net.minecraft.core.component.DataComponentMap components() { return net.minecraft.core.component.DataComponentMap.EMPTY; }"
+                        ))
+                    }
+                    if (!hasAreBound) {
+                        cls.addMember(StaticJavaParser.parseMethodDeclaration(
+                            "@Override public boolean areComponentsBound() { return false; }"
+                        ))
+                    }
+                }
+            }
+        }
+        // 3. Registry#holderOwner() -> registry; DyedItemColor#showInTooltip() -> true; LivingFallEvent#getDistance() float narrowing; AnvilUpdateEvent#setCost(long) -> setXpCost(int).
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString == "setCost" && call.arguments.size == 1) {
+                val owner = runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull()
+                if (owner == "net.neoforged.neoforge.event.AnvilUpdateEvent") {
+                    val arg = call.getArgument(0)
+                    val argType = runCatching { arg.calculateResolvedType().describe() }.getOrNull()
+                    val needsIntCast = argType == "long" || argType == "java.lang.Long"
+                    actions += call to {
+                        call.setName("setXpCost")
+                        if (needsIntCast) {
+                            arg.replace(StaticJavaParser.parseExpression("(int) ($arg)"))
+                        }
+                    }
+                }
+                continue
+            }
+            if (call.arguments.isNotEmpty()) continue
+            when (call.nameAsString) {
+                "holderOwner" -> {
+                    val scope = call.scope.orElse(null) ?: continue
+                    val owner = runCatching { Neo2612Resolution.method(call, types).declaringType() }.getOrNull() ?: continue
+                    if (isSubtype(owner, "net.minecraft.core.Registry")) {
+                        actions += call to { call.replace(scope.clone()) }
+                    }
+                }
+                "showInTooltip" -> {
+                    val owner = runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull()
+                    if (owner == "net.minecraft.world.item.component.DyedItemColor") {
+                        actions += call to { call.replace(BooleanLiteralExpr(true)) }
+                    }
+                }
+                "getDistance" -> {
+                    val owner = runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull()
+                    if (owner == "net.neoforged.neoforge.event.entity.living.LivingFallEvent") {
+                        val parent = call.parentNode.orElse(null)
+                        val needsFloatCast = when (parent) {
+                            is ReturnStmt -> call.findAncestor(MethodDeclaration::class.java).orElse(null)?.typeAsString == "float"
+                            is VariableDeclarator -> parent.typeAsString == "float"
+                            else -> false
+                        }
+                        if (needsFloatCast) {
+                            actions += call to {
+                                call.replace(CastExpr(com.github.javaparser.ast.type.PrimitiveType.floatType(), EnclosedExpr(call.clone())))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun isWaterloggedPropertyExpr(
+        expr: Expression,
+        decl: ClassOrInterfaceDeclaration,
+        types: TypeSolver,
+        seenFields: MutableSet<String> = mutableSetOf()
+    ): Boolean {
+        var current: Expression = expr
+        while (current is EnclosedExpr) {
+            current = current.inner
+        }
+        val resolved = when (current) {
+            is FieldAccessExpr -> runCatching { current.resolve() }.getOrNull()
+            is NameExpr -> runCatching { current.resolve() }.getOrNull()
+            else -> null
+        }
+        if (resolved is ResolvedFieldDeclaration && resolved.name == "WATERLOGGED") {
+            val ownerFqn = runCatching { resolved.declaringType().qualifiedName }.getOrNull()
+            if (ownerFqn in setOf(BLOCK_STATE_PROPERTIES, MULTIFACE_BLOCK)) {
+                return true
+            }
+        }
+        val declFqn = decl.fullyQualifiedName.orElse(null)
+        fun fieldVarInHierarchy(fieldName: String): Pair<ClassOrInterfaceDeclaration, VariableDeclarator>? {
+            var cursor: ClassOrInterfaceDeclaration? = decl
+            while (cursor != null) {
+                val found = cursor.fields.firstNotNullOfOrNull { f ->
+                    f.variables.firstOrNull { it.nameAsString == fieldName }
+                }
+                if (found != null) return cursor to found
+                cursor = cursor.parentNode.orElse(null) as? ClassOrInterfaceDeclaration
+            }
+            return null
+        }
+        return when (current) {
+            is NameExpr -> {
+                val (owner, variable) = fieldVarInHierarchy(current.nameAsString) ?: return false
+                val key = "${owner.fullyQualifiedName.orElse(owner.nameAsString)}#${variable.nameAsString}"
+                if (!seenFields.add(key)) return false
+                val init = variable.initializer.orElse(null) ?: return false
+                isWaterloggedPropertyExpr(init, owner, types, seenFields)
+            }
+            is FieldAccessExpr -> {
+                val scope = current.scope
+                val sameDecl = scope is ThisExpr ||
+                    (scope is NameExpr && scope.nameAsString == decl.nameAsString) ||
+                    (declFqn != null && runCatching { Neo2612Resolution.type(scope, types).describe() }.getOrNull() == declFqn)
+                if (!sameDecl) return false
+                val variable = decl.fields.firstNotNullOfOrNull { f ->
+                    f.variables.firstOrNull { it.nameAsString == current.nameAsString }
+                } ?: return false
+                val key = "${declFqn ?: decl.nameAsString}#${variable.nameAsString}"
+                if (!seenFields.add(key)) return false
+                val init = variable.initializer.orElse(null) ?: return false
+                isWaterloggedPropertyExpr(init, decl, types, seenFields)
+            }
+            else -> false
+        }
+    }
+
     companion object {
         private const val ARMOR_ITEM = "net.minecraft.world.item.ArmorItem"
         private const val SHAPED_RECIPE_PATTERN = "net.minecraft.world.item.crafting.ShapedRecipePattern"
         private const val SHAPED_RECIPE = "net.minecraft.world.item.crafting.ShapedRecipe"
+        private const val SHAPELESS_RECIPE = "net.minecraft.world.item.crafting.ShapelessRecipe"
+        private const val BLASTING_RECIPE = "net.minecraft.world.item.crafting.BlastingRecipe"
+        private const val CAMPFIRE_COOKING_RECIPE = "net.minecraft.world.item.crafting.CampfireCookingRecipe"
+        private const val SMELTING_RECIPE = "net.minecraft.world.item.crafting.SmeltingRecipe"
+        private const val SMOKING_RECIPE = "net.minecraft.world.item.crafting.SmokingRecipe"
+        private const val STONECUTTER_RECIPE = "net.minecraft.world.item.crafting.StonecutterRecipe"
+        private const val SMITHING_TRANSFORM_RECIPE = "net.minecraft.world.item.crafting.SmithingTransformRecipe"
+        private const val RECIPE_COMMON_INFO = "net.minecraft.world.item.crafting.Recipe.CommonInfo"
         private const val SHAPED_RECIPE_SERIALIZER = "net.minecraft.world.item.crafting.RecipeSerializer<net.minecraft.world.item.crafting.ShapedRecipe>"
         private const val RECIPE_BUILDER = "net.minecraft.data.recipes.RecipeBuilder"
         private const val RECIPE_OUTPUT = "net.minecraft.data.recipes.RecipeOutput"
@@ -4788,6 +5689,7 @@ internal class Neo2612ServerAndDatagenContracts {
         private const val ABSTRACT_FURNACE_BLOCK_ENTITY = "net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity"
         private const val ABSTRACT_FURNACE_SHA256 = "1c7793bcdc404f2da371a8a443c73eb48cdeba9bfc0700c8d159407394fec8ad"
         private const val ABSTRACT_COOKING_RECIPE = "net.minecraft.world.item.crafting.AbstractCookingRecipe"
+        private const val ABSTRACT_COOKING_FACTORY = "net.minecraft.world.item.crafting.AbstractCookingRecipe.Factory"
         private const val FUEL_VALUES = "net.minecraft.world.level.block.entity.FuelValues"
         private const val COMPLEX_ITEM = "net.minecraft.world.item.ComplexItem"
         private const val ITEM = "net.minecraft.world.item.Item"
@@ -4816,6 +5718,7 @@ internal class Neo2612ServerAndDatagenContracts {
         private const val ENTITY = "net.minecraft.world.entity.Entity"
         private const val MOB = "net.minecraft.world.entity.Mob"
         private const val MULTIFACE_BLOCK = "net.minecraft.world.level.block.MultifaceBlock"
+        private const val BLOCK_STATE_PROPERTIES = "net.minecraft.world.level.block.state.properties.BlockStateProperties"
         private const val BLOCK_BEHAVIOUR = "net.minecraft.world.level.block.state.BlockBehaviour"
         private const val HANGING_ENTITY = "net.minecraft.world.entity.decoration.HangingEntity"
         private const val ITEM_FRAME = "net.minecraft.world.entity.decoration.ItemFrame"
@@ -4850,6 +5753,19 @@ internal class Neo2612ServerAndDatagenContracts {
         private const val DEBUG_VALUE_SOURCE_REGISTRATION = "net.minecraft.util.debug.DebugValueSource.Registration"
         private const val VILLAGER_TRADES = "net.minecraft.world.entity.npc.VillagerTrades"
         private const val VILLAGER_ITEM_LISTING = "net.minecraft.world.entity.npc.VillagerTrades.ItemListing"
+        private val VILLAGER_TRADE_NESTED_TYPES = setOf(
+            "ItemListing",
+            "EmeraldForItems",
+            "ItemsForEmeralds",
+            "ItemsAndEmeraldsToItems",
+            "TippedArrowForItemsAndEmeralds",
+            "DyedArmorForEmeralds",
+            "TreasureMapForEmeralds",
+            "EnchantBookForEmeralds",
+            "EnchantedItemForEmeralds",
+            "SuspiciousStewForEmerald",
+            "EmeraldsForVillagerTypeItem"
+        )
         private const val BOSS_ROOM_TRACKER = "com.aetherteam.nitrogen.entity.BossRoomTracker"
         private const val BOSS_MOB = "com.aetherteam.nitrogen.entity.BossMob"
         private const val NITROGEN_RECIPE_PROVIDER = "com.aetherteam.nitrogen.data.providers.NitrogenRecipeProvider"
@@ -4893,6 +5809,10 @@ internal class Neo2612ServerAndDatagenContracts {
         private const val ENTITY_TELEPORT_EVENT = "net.neoforged.neoforge.event.entity.EntityTeleportEvent"
         private const val BIOME_TAGS = "net.minecraft.tags.BiomeTags"
         private const val BLOCK_TAGS = "net.minecraft.tags.BlockTags"
+        private const val ITEM_TAGS = "net.minecraft.tags.ItemTags"
+        private const val CONDITIONAL_EFFECT = "net.minecraft.world.item.enchantment.ConditionalEffect"
+        private const val SUPPLIER = "java.util.function.Supplier"
+        private const val HOLDER = "net.minecraft.core.Holder"
         private const val VEGETATION_FEATURES = "net.minecraft.data.worldgen.features.VegetationFeatures"
         private const val MOB_CAN_WEAR_SELECTOR = "net.minecraft.world.entity.EntitySelector.MobCanWearArmorEntitySelector"
         private val COPY_NAME_TARGETS = mapOf(
@@ -5001,6 +5921,7 @@ internal class Neo2612ServerAndDatagenContracts {
             "SkullModel",
             "PiglinHeadModel",
             "DragonHeadModel",
+            "BookModel",
             "PlayerSkin",
             "MapRenderer",
             "SignRenderer",
@@ -5061,6 +5982,7 @@ internal class Neo2612ServerAndDatagenContracts {
             "tickHeadTurn",
             "shouldDespawnInPeaceful",
             "canTakeItem",
+            "MultifaceBlock",
             "getSpreader",
             "getDescriptionId",
             "playPlacementSound",
@@ -5106,6 +6028,11 @@ internal class Neo2612ServerAndDatagenContracts {
             "MilkBucketItem",
             "EffectCures",
             "removeEffectsCuredBy",
+            "onEffectRemoved",
+            "getCures",
+            "ConditionalEffect",
+            "TALL_FLOWERS",
+            "SWORD_ENCHANTABLE",
             "MobBucketItem",
             "PlayerModel",
             "Cow",
@@ -5170,7 +6097,30 @@ internal class Neo2612ServerAndDatagenContracts {
             "finalizeMobSpawn",
             "LevelStorageSource",
             "loadLevelSummaries",
-            "ModelBuilder"
+            "ModelBuilder",
+            "Holder",
+            "Direct",
+            "holderOwner",
+            "DyedItemColor",
+            "showInTooltip",
+            "LivingFallEvent",
+            "getDistance",
+            "AnvilUpdateEvent",
+            "setCost",
+            "getRepairIngredient",
+            "ShapelessRecipe",
+            "BlastingRecipe",
+            "CampfireCookingRecipe",
+            "SmeltingRecipe",
+            "SmokingRecipe",
+            "StonecutterRecipe",
+            "SmithingTransformRecipe",
+            "getToastSymbol",
+            "FallingBlock",
+            "AbstractVillager",
+            "updateTrades",
+            "addOffersFromItemListings",
+            "makeBoundingBox"
         )
     }
 }

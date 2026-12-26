@@ -84,7 +84,8 @@ class Neo2612CurioChangeListeners(
 ) {
     private data class Listener(
         val unit: CompilationUnit,
-        val owner: ClassOrInterfaceDeclaration,
+        val owner: ClassOrInterfaceDeclaration?,
+        val anonymousOwner: ObjectCreationExpr?,
         val method: MethodDeclaration,
         val subscribe: AnnotationExpr,
         val wrappers: List<Pair<String, String>>
@@ -116,7 +117,9 @@ class Neo2612CurioChangeListeners(
             }
             val subscribe = named.single()
             validateSubscribe(subscribe, method)
-            require(method.isPublic && method.isStatic && !method.isAbstract && !method.isNative && method.type.isVoidType &&
+            val anonOwner = anonymousEventBusOwner(method)
+            val isAnonInstance = anonOwner != null && !method.isStatic
+            require(method.isPublic && (method.isStatic || isAnonInstance) && !method.isAbstract && !method.isNative && method.type.isVoidType &&
                 method.body.isPresent && method.typeParameters.isEmpty() && method.thrownExceptions.isEmpty()) {
                 "Curio change listener needs one public static non-generic void body without checked throws: $method"
             }
@@ -128,14 +131,18 @@ class Neo2612CurioChangeListeners(
             require(behavioral.isEmpty()) {
                 "Curio change listener has another behavioral annotation that cannot be copied: ${behavioral.first()} on $method"
             }
-            val reserved = owner(method).methods.mapTo(linkedSetOf()) { it.nameAsString }
+            val reserved = if (isAnonInstance) {
+                anonOwner!!.anonymousClassBody.orElseThrow().filterIsInstance<MethodDeclaration>().mapTo(linkedSetOf()) { it.nameAsString }
+            } else {
+                owner(method).methods.mapTo(linkedSetOf()) { it.nameAsString }
+            }
             val wrappers = contract.concreteEvents.map { concrete ->
                 val suffix = concrete.substringAfterLast('.').replaceFirstChar(Char::lowercaseChar)
                 val name = free(reserved, "${method.nameAsString}\$modporter\$curio${suffix.replaceFirstChar(Char::uppercaseChar)}")
                 reserved += name
                 name to concrete
             }
-            found += Listener(unit, owner(method), method, subscribe, wrappers)
+            found += Listener(unit, if (isAnonInstance) null else owner(method), if (isAnonInstance) anonOwner else null, method, subscribe, wrappers)
         }
         return found
     }
@@ -149,15 +156,24 @@ class Neo2612CurioChangeListeners(
             for ((name, concrete) in listener.wrappers) {
                 val wrapper = MethodDeclaration()
                     .setPublic(true)
-                    .setStatic(true)
+                    .setStatic(listener.anonymousOwner == null)
                     .setType("void")
                     .setName(name)
                 wrapper.addAnnotation(listener.subscribe.clone())
                 wrapper.addParameter(StaticJavaParser.parseType(concrete), "event")
-                val call = MethodCallExpr(listener.method.nameAsString)
-                    .addArgument(StaticJavaParser.parseExpression("(${contract.baseEvent}) event"))
+                val call = if (listener.anonymousOwner != null) {
+                    MethodCallExpr(com.github.javaparser.ast.expr.ThisExpr(), listener.method.nameAsString)
+                        .addArgument(StaticJavaParser.parseExpression("(${contract.baseEvent}) event"))
+                } else {
+                    MethodCallExpr(listener.method.nameAsString)
+                        .addArgument(StaticJavaParser.parseExpression("(${contract.baseEvent}) event"))
+                }
                 wrapper.setBody(BlockStmt().addStatement(ExpressionStmt(call)))
-                listener.owner.addMember(wrapper)
+                if (listener.anonymousOwner != null) {
+                    listener.anonymousOwner.anonymousClassBody.orElseThrow().add(wrapper)
+                } else {
+                    listener.owner!!.addMember(wrapper)
+                }
             }
         }
     }
@@ -174,12 +190,45 @@ class Neo2612CurioChangeListeners(
         }
     }
 
+    private fun isVerifiedCuriosModule(module: ResolvedSourceModule): Boolean {
+        if (module.key == contract.module && module.version in contract.sourceVersions) return true
+        if (module.key == CURIOS_CURSEMAVEN_MODULE && pinnedCurseMaven == CURIOS_CURSEMAVEN_TARGET && Files.isRegularFile(module.file)) {
+            val sha = runCatching {
+                ZipFile(module.file.toFile()).use { zip ->
+                    val entry = zip.getEntry(contract.evidence.sourceEventClassEntry) ?: return@use null
+                    val bytes = zip.getInputStream(entry).use { it.readBytes() }
+                    java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+                }
+            }.getOrNull()
+            return sha == contract.evidence.sourceEventClassSha256
+        }
+        return false
+    }
+
+    private fun anonymousEventBusOwner(method: MethodDeclaration): ObjectCreationExpr? {
+        val creation = method.parentNode.orElse(null) as? ObjectCreationExpr ?: return null
+        if (creation.anonymousClassBody.isEmpty || creation.arguments.isNotEmpty()) return null
+        val createdType = resolved(creation.type)
+        if (createdType != "java.lang.Object" && creation.type.nameAsString != "Object") return null
+        val registerCall = creation.parentNode.orElse(null) as? MethodCallExpr ?: return null
+        if (registerCall.nameAsString != "register" || registerCall.arguments.size != 1 || registerCall.getArgument(0) !== creation) return null
+        val owner = runCatching { registerCall.resolve().declaringType() }.getOrNull()
+        val isBus = owner != null && (owner.qualifiedName == EVENT_BUS ||
+            runCatching { owner.asReferenceType().allAncestors.any { it.qualifiedName == EVENT_BUS } }.getOrDefault(false))
+        if (isBus) return creation
+        val receiverType = registerCall.scope.orElse(null)?.let { runCatching { it.calculateResolvedType().asReferenceType() }.getOrNull() }
+        return if (receiverType != null && (receiverType.qualifiedName == EVENT_BUS ||
+                runCatching { receiverType.allAncestors.any { it.qualifiedName == EVENT_BUS } }.getOrDefault(false))) creation else null
+    }
+
     private fun requireContract() {
         val resolved = modules.filter { it.key == contract.module }.map { it.version }.distinct()
+        val curseCurios = modules.filter { it.key == CURIOS_CURSEMAVEN_MODULE }
+        val verifiedCurseCurios = curseCurios.isNotEmpty() && curseCurios.all(::isVerifiedCuriosModule)
         val reason = when {
             contract.schemaVersion != 1 -> "the Curio change contract schema is ${contract.schemaVersion}, not 1"
-            resolved.isEmpty() -> "the project's resolved 1.21.1 classpath has no ${contract.module}"
-            resolved.any { it !in contract.sourceVersions } ->
+            resolved.isEmpty() && !verifiedCurseCurios -> "the project's resolved 1.21.1 classpath has no ${contract.module}"
+            resolved.isNotEmpty() && resolved.any { it !in contract.sourceVersions } ->
                 "the Curio change contract was derived from ${contract.module} ${contract.sourceVersions.joinToString()}, and the project resolves ${resolved.joinToString()}"
             pinned != contract.targetCoordinate ->
                 "the 26.1.2 pin of ${contract.module} is $pinned, not the contract's ${contract.targetCoordinate}"
@@ -250,7 +299,7 @@ class Neo2612CurioChangeListeners(
     private fun rejectLinkedSubclasses() {
         val needle = contract.baseEvent.replace('.', '/').toByteArray(Charsets.UTF_8)
         for (module in modules.distinctBy { it.file.toAbsolutePath().normalize() }) {
-            if (module.key == contract.module || platformModule(module) || !Files.isRegularFile(module.file) ||
+            if (module.key == contract.module || module.key == CURIOS_CURSEMAVEN_MODULE || platformModule(module) || !Files.isRegularFile(module.file) ||
                 module.file.fileName.toString().substringAfterLast('.', "") != "jar") continue
             ZipFile(module.file.toFile()).use { zip ->
                 val entries = zip.entries()
@@ -384,6 +433,18 @@ class Neo2612CurioChangeListeners(
                     ?.let { (it["coordinate"] as kotlinx.serialization.json.JsonPrimitive).content }
             }
         }
+        private val pinnedCurseMaven: String? by lazy {
+            val text = requireNotNull(Neo2612CurioChangeListeners::class.java.getResourceAsStream("/rules/neoforge1211to2612/dependencies.json"))
+                .bufferedReader().use { it.readText() }
+            kotlinx.serialization.json.Json.parseToJsonElement(text).let { root ->
+                (root as kotlinx.serialization.json.JsonObject)["pins"].let { it as kotlinx.serialization.json.JsonArray }
+                    .map { it as kotlinx.serialization.json.JsonObject }
+                    .firstOrNull { (it["module"] as kotlinx.serialization.json.JsonPrimitive).content == CURIOS_CURSEMAVEN_MODULE }
+                    ?.let { (it["coordinate"] as kotlinx.serialization.json.JsonPrimitive).content }
+            }
+        }
+        private const val CURIOS_CURSEMAVEN_MODULE = "curse.maven:curios-309927"
+        private const val CURIOS_CURSEMAVEN_TARGET = "curse.maven:curios-309927:8463519"
         private const val SUBSCRIBE_EVENT = "net.neoforged.bus.api.SubscribeEvent"
         private const val EVENT_BUS = "net.neoforged.bus.api.IEventBus"
         private val SUBSCRIBE_ATTRIBUTES = setOf("priority", "receiveCanceled")

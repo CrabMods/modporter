@@ -24,11 +24,14 @@ internal class Neo2612DatagenStacks(private val units: List<CompilationUnit>, pr
     private val creations = units.flatMap { it.findAll(ObjectCreationExpr::class.java) }
     private val defaultInstanceCalls = units.flatMap { it.findAll(MethodCallExpr::class.java) }
         .filter { it.nameAsString == "getDefaultInstance" && it.arguments.isEmpty() }
+    private val craftingRemainderCalls = units.flatMap { it.findAll(MethodCallExpr::class.java) }
+        .filter { it.nameAsString == "getCraftingRemainingItem" && it.arguments.size in 0..1 }
     private val invocations = units.flatMap { it.findAll(ExplicitConstructorInvocationStmt::class.java) }
     private val contexts = linkedMapOf<String, String>()
     private val classFields = linkedMapOf<String, String>()
     private val stacks = linkedMapOf<String, String>()
     private val defaultInstances = linkedSetOf<String>()
+    private val datagenCraftingRemainders = linkedSetOf<String>()
     private val targets = java.util.IdentityHashMap<Node, String?>()
     private val signatures = java.util.IdentityHashMap<CallableDeclaration<*>, String>()
     private val projectTypes by lazy {
@@ -36,8 +39,11 @@ internal class Neo2612DatagenStacks(private val units: List<CompilationUnit>, pr
             .mapNotNull { runCatching { it.resolve().qualifiedName }.getOrNull() }.toSet()
     }
     val methodSeeds = mutableListOf<Pair<Expression, MethodDeclaration>>()
-    val used: Boolean get() = stacks.isNotEmpty() || defaultInstances.isNotEmpty()
+    val used: Boolean get() = stacks.isNotEmpty() || defaultInstances.isNotEmpty() || datagenCraftingRemainders.isNotEmpty()
+    val usesFallbackDefaults: Boolean get() = datagenCraftingRemainders.isNotEmpty()
     fun handles(creation: ObjectCreationExpr): Boolean = key(creation) in stacks
+    fun handlesDefaultInstance(call: MethodCallExpr): Boolean = key(call) in defaultInstances
+    fun handlesCraftingRemainder(call: MethodCallExpr): Boolean = key(call) in datagenCraftingRemainders
     private fun removedItemValue(creation: ObjectCreationExpr): Boolean {
         val value = creation.parentNode.orElse(null) as? ObjectCreationExpr ?: return false
         if (value.arguments.singleOrNull() !== creation || value.type.nameAsString != "ItemValue") return false
@@ -128,6 +134,16 @@ internal class Neo2612DatagenStacks(private val units: List<CompilationUnit>, pr
         val owner = method.declaringType()
         return owner.qualifiedName == "net.minecraft.world.item.Item" ||
             runCatching { owner.allAncestors.any { it.qualifiedName == "net.minecraft.world.item.Item" } }.getOrDefault(false)
+    }
+
+    private fun isCraftingRemainingItemCall(call: MethodCallExpr): Boolean {
+        val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: return false
+        if (method.isStatic) return false
+        val owner = runCatching { method.declaringType().qualifiedName }.getOrNull() ?: return false
+        return (call.arguments.isEmpty() && call.scope.isPresent &&
+            owner in setOf("net.minecraft.world.item.ItemStack", "net.neoforged.neoforge.common.extensions.IItemStackExtension")) ||
+            (call.arguments.size == 1 && owner == "net.neoforged.neoforge.common.extensions.IItemExtension" &&
+                runCatching { method.getParam(0).type.describe() }.getOrNull() == "net.minecraft.world.item.ItemStack")
     }
 
     fun requireMethod(method: MethodDeclaration) = selectAllocations(signature(method))
@@ -270,6 +286,13 @@ internal class Neo2612DatagenStacks(private val units: List<CompilationUnit>, pr
             val enclosingSig = runCatching { signature(enclosing) }.getOrNull() ?: continue
             if (enclosingSig !in reachable) continue
             recordEnclosingSite(call, enclosing, enclosingSig)
+        }
+        for (call in craftingRemainderCalls) {
+            if (!isCraftingRemainingItemCall(call)) continue
+            val enclosing = owner(call) ?: continue
+            val enclosingSig = runCatching { signature(enclosing) }.getOrNull() ?: continue
+            if (enclosingSig !in reachable) continue
+            datagenCraftingRemainders += key(call)
         }
     }
 

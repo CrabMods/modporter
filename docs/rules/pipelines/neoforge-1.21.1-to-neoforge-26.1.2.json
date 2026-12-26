@@ -11,6 +11,8 @@
   "directionSpecific": [
     "Neo2612BuildPass.kt",
     "Neo2612ResourcesPass.kt",
-    "Neo2612ProvenancePass.kt"
+    "Neo2612ProvenancePass.kt",
+    "Neo2612MixinTargetContracts.kt",
+    "Neo2612Datagen.kt"
   ]
 }

@@ -137,6 +137,30 @@ public final class LegacyGeneratedResources {
         return VanillaServerData.PACK.getResource(PackType.SERVER_DATA, path) != null;
     }
 
+    /**
+     * Source form: reflective read of {@code ExistingFileHelper#serverData}. Builds a {@code PackType.SERVER_DATA}
+     * {@link net.minecraft.server.packs.resources.MultiPackResourceManager} over the run's non-vanilla packs plus
+     * the vanilla server data pack (filtering client-only {@link net.minecraft.server.packs.VanillaPackResources}
+     * whose {@code SERVER_DATA} path list is absent).
+     */
+    public static net.minecraft.server.packs.resources.MultiPackResourceManager serverData(ResourceManager resources) {
+        java.util.List<net.minecraft.server.packs.PackResources> packs = new java.util.ArrayList<>();
+        packs.add(VanillaServerData.PACK);
+        resources.listPacks()
+                .filter(pack -> !(pack instanceof net.minecraft.server.packs.VanillaPackResources))
+                .forEach(packs::add);
+        return new net.minecraft.server.packs.resources.MultiPackResourceManager(PackType.SERVER_DATA, packs);
+    }
+
+    /** Source form: reflective read of {@code ExistingFileHelper#clientResources}. */
+    public static net.minecraft.server.packs.resources.MultiPackResourceManager clientResources(ResourceManager resources) {
+        if (resources instanceof net.minecraft.server.packs.resources.MultiPackResourceManager multi) {
+            return multi;
+        }
+        return new net.minecraft.server.packs.resources.MultiPackResourceManager(
+                PackType.CLIENT_RESOURCES, resources.listPacks().toList());
+    }
+
     private static final class VanillaServerData {
         static final net.minecraft.server.packs.PackResources PACK = net.minecraft.server.packs.repository.ServerPacksSource.createVanillaPackSource();
     }

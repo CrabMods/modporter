@@ -156,6 +156,31 @@ class Neo2612EntityContractsTest {
         assertTrue(mixins.registered(old.root).isEmpty())
     }
 
+    @Test fun `final FallingBlockEntity keeps equivalent native hurtServer and emits only hurtClient without mixin`() {
+        val source = mapOf("fixture/Sand.java" to """
+            package fixture;
+            import net.minecraft.world.entity.item.FallingBlockEntity;
+            import net.minecraft.world.level.Level;
+            class Sand extends FallingBlockEntity { Sand(Level level) { super(level); } }
+        """)
+        val api = oldDamageApi() + mapOf(
+            "net/minecraft/world/entity/item/FallingBlockEntity.java" to """
+                package net.minecraft.world.entity.item;
+                import net.minecraft.world.entity.Entity;
+                import net.minecraft.world.level.Level;
+                public class FallingBlockEntity extends Entity { public FallingBlockEntity(Level level) { super(level); } }
+            """
+        )
+        val old = project("falling-default", api, source)
+        val mixins = Neo2612GeneratedMixins()
+        val rule = Neo2612EntityHurtDefaults(old.units, old.root, mixins)
+        old.units.flatMap(rule::plan).forEach { it() }
+        val sand = old.units.single().findAll(ClassOrInterfaceDeclaration::class.java).single { it.nameAsString == "Sand" }
+        assertTrue(sand.methods.any { it.nameAsString == "hurtClient" })
+        assertFalse(sand.methods.any { it.nameAsString == "hurtServer" })
+        assertTrue(mixins.registered(old.root).isEmpty(), "FallingBlockEntity already performs markHurt on 26.1.2 server; no mixin needed")
+    }
+
     @Test fun `custom source invulnerability refuses final bridge before mutation`() {
         val source = mapOf("fixture/CustomBomb.java" to """
             package fixture;
@@ -345,6 +370,61 @@ class Neo2612EntityContractsTest {
         val text = print(candidate).getValue(path)
         assertContains(text, "peer instanceof OwnCollision && canBeCollidedWith(peer) && super.canCollideWith(peer)")
         assertContains(text, "checked.needsSync = true")
+    }
+
+    @Test fun `single-entity canBeCollidedWith query passes null while ambiguous second Entity refuses`() {
+        val api = oldPhysicalApi().toMutableMap()
+        val entity = "net/minecraft/world/entity/Entity.java"
+        api[entity] = api.getValue(entity).replace(
+            "public boolean canBeCollidedWith()",
+            "public boolean canCollideWith(Entity other) { return other != this; } public boolean canBeCollidedWith()"
+        )
+        val positive = mapOf(
+            "fixture/ExpandEntity.java" to """
+                package fixture;
+                import net.minecraft.world.entity.Entity;
+                public class ExpandEntity {
+                    public static boolean canBeCollidedWith(Entity internal) {
+                        return internal.canBeCollidedWith();
+                    }
+                }
+            """,
+            "fixture/PeerCollision.java" to """
+                package fixture;
+                import net.minecraft.world.entity.Entity;
+                public class PeerCollision extends Entity {
+                    @Override public boolean canBeCollidedWith() {
+                        return super.canBeCollidedWith();
+                    }
+                    @Override public boolean canCollideWith(Entity other) {
+                        return other.canBeCollidedWith();
+                    }
+                }
+            """
+        )
+        val ok = project("collision-null-and-peer", api, positive)
+        val rule = Neo2612EntityPhysicalContracts(ok.root, ok.units, ok.solver, Neo2612GeneratedMixins())
+        ok.units.flatMap(rule::plan).forEach { it() }
+        ok.units.flatMap(rule::lateActions).forEach { it() }
+        val printed = print(ok)
+        assertContains(printed.getValue("fixture/ExpandEntity.java"), "internal.canBeCollidedWith(null)")
+        assertContains(printed.getValue("fixture/PeerCollision.java"), "super.canBeCollidedWith(other)")
+        assertContains(printed.getValue("fixture/PeerCollision.java"), "other.canBeCollidedWith(this)")
+
+        val ambiguous = mapOf("fixture/AmbiguousCollision.java" to """
+            package fixture;
+            import net.minecraft.world.entity.Entity;
+            public class AmbiguousCollision {
+                public static boolean check(Entity first, Entity second) {
+                    return first.canBeCollidedWith();
+                }
+            }
+        """)
+        val bad = project("collision-ambiguous", api, ambiguous)
+        val err = assertFailsWith<IllegalArgumentException> {
+            Neo2612EntityPhysicalContracts(bad.root, bad.units, bad.solver, Neo2612GeneratedMixins())
+        }
+        assertContains(err.message.orEmpty(), "no proven 26.1.2 other entity")
     }
 
     @Test fun `non-empty checkInsideBlocks overrides and entity calls rename to applyEffectsFromBlocks`() {

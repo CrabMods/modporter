@@ -60,16 +60,17 @@ internal class Neo2612BlockCloneContracts(
         val sensitive = mutableListOf<Sensitive>()
 
         for (unit in units) for (method in unit.findAll(MethodDeclaration::class.java)) {
-            if (method.nameAsString != "getCloneItemStack" || !hasOverride(method)) continue
+            if (method.nameAsString != "getCloneItemStack" || method.isStatic || method.isPrivate) continue
             val parameters = parameterTypes(method)
             if (parameters != listOf(LEVEL_READER, BLOCK_POS, BLOCK_STATE) &&
                 parameters != listOf(BLOCK_STATE, HIT_RESULT, LEVEL_READER, BLOCK_POS, PLAYER)) continue
             val result = runCatching { method.type.resolve().describe() }.getOrElse { method.typeAsString }
             if (result != ITEM_STACK) continue
-            val owner = method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow()
             val resolvedOwner = runCatching { method.resolve().declaringType() }
-                .getOrElse { throw IllegalArgumentException("Cannot resolve annotated clone hook owner: ${method.declarationAsString}", it) }
+                .getOrElse { throw IllegalArgumentException("Cannot resolve clone hook owner: ${method.declarationAsString}", it) }
             if (!isA(resolvedOwner, BLOCK_BEHAVIOUR)) continue
+            val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration
+                ?: throw IllegalArgumentException("Anonymous or non-class clone hook has no proven target transport: ${method.declarationAsString}")
             when (parameters) {
                 listOf(LEVEL_READER, BLOCK_POS, BLOCK_STATE) -> threes += Three(method, owner)
                 listOf(BLOCK_STATE, HIT_RESULT, LEVEL_READER, BLOCK_POS, PLAYER) -> sensitive += Sensitive(method, owner)
@@ -324,8 +325,6 @@ internal class Neo2612BlockCloneContracts(
         val reference = type.asReferenceType()
         return reference.qualifiedName == qualified || reference.allAncestors.any { it.qualifiedName == qualified }
     }
-
-    private fun hasOverride(method: MethodDeclaration): Boolean = method.annotations.any { it.nameAsString.substringAfterLast('.') == "Override" }
 
     private fun freshName(method: MethodDeclaration, base: String): String {
         val used = method.findAll(SimpleName::class.java).map { it.identifier }.toSet()

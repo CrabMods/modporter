@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 private record DrainState(Fluid fluid, @JOURNAL@.SearchQueue.State queue, boolean valid,
                           Set<BlockPos> validationSet, List<BlockPosEntry> validationFrontier,
                           Set<BlockPos> validationVisited, Set<BlockPos> newValidationSet) {}

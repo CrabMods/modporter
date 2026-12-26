@@ -641,4 +641,179 @@ class Neo2612BlockEntityRendererContractsTest {
         val refused = run(badRoot, badApi)
         assertTrue(refused.errors.any { it.contains("Direct legacy block entity rendering needs a target submission contract") }, refused.errors.joinToString())
     }
+
+    @Test fun `migrates SignRenderer and HangingSignRenderer subclasses with Context font() and ModelLayers`() {
+        val (root, api) = fixture("sign-renderers", """
+            package example;
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import net.minecraft.client.model.geom.ModelLayers;
+            import net.minecraft.client.renderer.MultiBufferSource;
+            import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider;
+            import net.minecraft.client.renderer.blockentity.HangingSignRenderer;
+            import net.minecraft.client.renderer.blockentity.SignRenderer;
+            import net.minecraft.world.level.block.entity.SignBlockEntity;
+            import net.minecraft.world.level.block.state.properties.WoodType;
+            public class CustomSignRenderer extends SignRenderer {
+                private final SignModel model;
+                public CustomSignRenderer(BlockEntityRendererProvider.Context ctx) {
+                    super(ctx);
+                    this.model = new SignRenderer.SignModel(ctx.bakeLayer(ModelLayers.createSignModelName(WoodType.SPRUCE)));
+                    ctx.getFont();
+                }
+                @Override
+                public void render(SignBlockEntity sign, float partialTick, PoseStack poseStack, MultiBufferSource buffer, int light, int overlay) {
+                    super.render(sign, partialTick, poseStack, buffer, light, overlay);
+                }
+            }
+            class CustomHangingRenderer extends HangingSignRenderer {
+                private final HangingSignRenderer.HangingSignModel model;
+                public CustomHangingRenderer(BlockEntityRendererProvider.Context ctx) {
+                    super(ctx);
+                    this.model = new HangingSignRenderer.HangingSignModel(ctx.bakeLayer(ModelLayers.createHangingSignModelName(WoodType.SPRUCE)));
+                }
+            }
+        """)
+        put(api, "net/minecraft/client/renderer/blockentity/BlockEntityRendererProvider.java", """
+            package net.minecraft.client.renderer.blockentity;
+            public interface BlockEntityRendererProvider<T extends net.minecraft.world.level.block.entity.BlockEntity> {
+                class Context {
+                    public BlockEntityRenderDispatcher getBlockEntityRenderDispatcher() { return null; }
+                    public Object bakeLayer(Object loc) { return null; }
+                    public Object getFont() { return null; }
+                }
+            }
+        """)
+        put(api, "net/minecraft/world/level/block/entity/SignBlockEntity.java",
+            "package net.minecraft.world.level.block.entity; public class SignBlockEntity extends Board {}")
+        put(api, "net/minecraft/world/level/block/state/properties/WoodType.java",
+            "package net.minecraft.world.level.block.state.properties; public class WoodType { public static final WoodType SPRUCE = new WoodType(); }")
+        put(api, "net/minecraft/client/model/geom/ModelLayers.java",
+            "package net.minecraft.client.model.geom; public class ModelLayers { public static Object createSignModelName(Object w) { return null; } public static Object createHangingSignModelName(Object w) { return null; } }")
+        put(api, "net/minecraft/client/renderer/blockentity/SignRenderer.java", """
+            package net.minecraft.client.renderer.blockentity;
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import net.minecraft.client.renderer.MultiBufferSource;
+            import net.minecraft.world.level.block.entity.SignBlockEntity;
+            public class SignRenderer implements BlockEntityRenderer<SignBlockEntity> {
+                public SignRenderer(BlockEntityRendererProvider.Context ctx) {}
+                @Override public void render(SignBlockEntity sign, float partialTick, PoseStack poseStack, MultiBufferSource buffer, int light, int overlay) {}
+                public static final class SignModel { public SignModel(Object part) {} }
+            }
+        """)
+        put(api, "net/minecraft/client/renderer/blockentity/HangingSignRenderer.java", """
+            package net.minecraft.client.renderer.blockentity;
+            public class HangingSignRenderer extends SignRenderer {
+                public HangingSignRenderer(BlockEntityRendererProvider.Context ctx) { super(ctx); }
+                public static final class HangingSignModel { public HangingSignModel(Object part) {} }
+            }
+        """)
+        val res = run(root, api)
+        assertTrue(res.errors.isEmpty(), res.errors.joinToString())
+        val out = root.resolve("src/main/java/example/BoardRenderer.java").readText()
+        val pkg = "com.modporter.generated.example.v2612.client.render"
+        assertTrue(out.contains("extends $pkg.LegacySignRenderer"), out)
+        assertTrue(out.contains("extends $pkg.LegacyHangingSignRenderer"), out)
+        assertTrue(out.contains("$pkg.LegacySignRenderer.SignModel"), out)
+        assertTrue(out.contains("$pkg.LegacyHangingSignRenderer.HangingSignModel"), out)
+        assertTrue(out.contains("ModelLayers.createStandingSignModelName(WoodType.SPRUCE)"), out)
+        assertTrue(out.contains("ModelLayers.createHangingSignModelName(WoodType.SPRUCE, net.minecraft.world.level.block.HangingSignBlock.Attachment.CEILING)"), out)
+        assertTrue(out.contains("ctx.font();"), out)
+        assertTrue(root.resolve("src/main/java/${pkg.replace('.', '/')}/LegacySignRenderer.java").toFile().isFile())
+        val hangingTemplate = root.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyHangingSignRenderer.java").readText()
+        assertTrue(hangingTemplate.contains("hangingSignModels"), hangingTemplate)
+        assertTrue(hangingTemplate.contains("model.evaluateVisibleParts(state);"), hangingTemplate)
+        assertTrue(hangingTemplate.contains("Sheets.getHangingSignSprite(woodType)"), hangingTemplate)
+        val signTemplate = root.resolve("src/main/java/${pkg.replace('.', '/')}/LegacySignRenderer.java").readText()
+        assertTrue(signTemplate.contains("this.signModels.computeIfAbsent("), signTemplate)
+        assertTrue(signTemplate.contains("this.getSignSprite(woodType)"), signTemplate)
+    }
+
+    @Test fun `provably unregistered unreferenced builtin_entity item models are skipped while registered referenced and dynamic cases fail closed`() {
+        fun setup(name: String, extraReg: String = "", bladeModel: String = """{"parent":"minecraft:item/generated"}"""): Pair<Path, Path> {
+            val (root, api) = fixture(name)
+            itemApi(api)
+            put(api, "net/minecraft/core/registries/Registries.java", "package net.minecraft.core.registries; public class Registries { public static final Object ITEM = new Object(); }")
+            put(api, "net/minecraft/tags/TagKey.java", "package net.minecraft.tags; public class TagKey<T> { public static <T> TagKey<T> create(Object registry, Object id) { return null; } }")
+            put(api, "net/neoforged/neoforge/registries/DeferredRegister.java", """
+                package net.neoforged.neoforge.registries;
+                import java.util.function.Supplier;
+                public class DeferredRegister<T> {
+                    public static <T> DeferredRegister<T> create(Object registry, String modid) { return new DeferredRegister<>(); }
+                    public <I extends T> Object register(String name, Supplier<? extends I> sup) { return null; }
+                }
+            """)
+            put(root, "src/main/java/example/ModMain.java", """
+                package example;
+                public class ModMain { public static final String MOD_ID = "example"; }
+            """)
+            put(root, "src/main/java/example/ModItems.java", """
+                package example;
+                import net.minecraft.core.registries.Registries;
+                import net.minecraft.tags.TagKey;
+                import net.minecraft.world.item.Item;
+                import net.neoforged.neoforge.registries.DeferredRegister;
+                public class ModItems {
+                    public static final TagKey<Item> SOME_TAG = TagKey.create(Registries.ITEM, null);
+                    public static final DeferredRegister<Item> ITEMS = DeferredRegister.create(Registries.ITEM, ModMain.MOD_ID);
+                    public static final Object BLADE = ITEMS.register("blade", () -> new Item(new Item.Properties()));
+                    public static final Object GEM = helper("helper_gem");
+                    private static Object helper(String name) {
+                        return ITEMS.register(name, () -> new Item(new Item.Properties()));
+                    }
+                    $extraReg
+                }
+            """)
+            put(root, "src/main/resources/assets/example/models/item/blade.json", bladeModel)
+            put(root, "src/main/resources/assets/example/models/item/orphan_shield.json",
+                """{"parent":"builtin/entity","overrides":[{"predicate":{"blocking":1},"model":"example:item/orphan_shield_blocking"}]}""")
+            put(root, "src/main/resources/assets/example/models/item/orphan_shield_blocking.json",
+                """{"parent":"builtin/entity"}""")
+            return root to api
+        }
+
+        fun runBoth(root: Path, api: Path): Triple<com.modporter.rules.neoforge1211to2612.Neo2612LegacyItemModels, com.modporter.core.pipeline.PassResult, com.modporter.core.pipeline.PassResult> {
+            val solver = CombinedTypeSolver()
+            val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+            solver.add(JavaParserTypeSolver(api, config)); solver.add(JavaParserTypeSolver(root.resolve("src/main/java"), config)); solver.add(ReflectionTypeSolver())
+            val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
+            val legacyItemModels = com.modporter.rules.neoforge1211to2612.Neo2612LegacyItemModels()
+            val visuals = com.modporter.rules.neoforge1211to2612.Neo2612ItemVisuals()
+            val apiRes = Neo2612ApiTypesPass(context, { config }, { solver }, legacyItemModels = legacyItemModels).apply(root)
+            val resRes = com.modporter.rules.neoforge1211to2612.Neo2612ResourcesPass(context, visuals, legacyItemModels = legacyItemModels).apply(root)
+            return Triple(legacyItemModels, apiRes, resRes)
+        }
+
+        // 1. Positive: closed-world unregistered unreferenced orphan builtin/entity models are skipped.
+        val (okRoot, okApi) = setup("orphan-ok")
+        val (okModels, okApiRes, okRes) = runBoth(okRoot, okApi)
+        assertEquals(setOf("blade", "helper_gem"), okModels.provenRegisteredItems)
+        assertTrue(okApiRes.errors.isEmpty(), okApiRes.errors.joinToString())
+        assertTrue(okRes.errors.isEmpty(), okRes.errors.joinToString())
+        assertTrue(okRoot.resolve("src/main/resources/assets/example/items/blade.json").exists())
+        assertFalse(okRoot.resolve("src/main/resources/assets/example/items/orphan_shield.json").exists())
+        assertFalse(okRoot.resolve("src/main/resources/assets/example/items/orphan_shield_blocking.json").exists())
+        assertTrue(okRes.notes.any { it.section == "Orphan item models" }, okRes.notes.joinToString())
+
+        // 2. Negative: registered item using builtin/entity fails closed.
+        val (regRoot, regApi) = setup("orphan-registered", bladeModel = """{"parent":"builtin/entity"}""")
+        val (_, regApiRes, regRes) = runBoth(regRoot, regApi)
+        assertTrue(regApiRes.errors.isEmpty(), regApiRes.errors.joinToString())
+        assertTrue(regRes.errors.any { "Special item renderer requires an explicit target definition" in it && "blade.json" in it }, regRes.errors.joinToString())
+
+        // 3. Negative: orphan builtin/entity model referenced by a registered item fails closed.
+        val (refRoot, refApi) = setup("orphan-referenced", bladeModel = """{"parent":"example:item/orphan_shield_blocking"}""")
+        val (_, refApiRes, refRes) = runBoth(refRoot, refApi)
+        assertTrue(refApiRes.errors.isEmpty(), refApiRes.errors.joinToString())
+        assertTrue(refRes.errors.any {
+            ("inherits a special item renderer" in it && "blade.json" in it) ||
+                ("Special item renderer requires an explicit target definition" in it && "orphan_shield_blocking.json" in it)
+        }, refRes.errors.joinToString())
+
+        // 4. Negative: dynamic item registration invalidates closed-world proof and fails closed.
+        val (dynRoot, dynApi) = setup("orphan-dynamic", extraReg = """static void extra(String prefix) { ITEMS.register(prefix + "_item", () -> new Item(new Item.Properties())); }""")
+        val (dynModels, dynApiRes, dynRes) = runBoth(dynRoot, dynApi)
+        assertNull(dynModels.provenRegisteredItems)
+        assertTrue(dynApiRes.errors.isEmpty(), dynApiRes.errors.joinToString())
+        assertTrue(dynRes.errors.any { "Special item renderer requires an explicit target definition" in it }, dynRes.errors.joinToString())
+    }
 }

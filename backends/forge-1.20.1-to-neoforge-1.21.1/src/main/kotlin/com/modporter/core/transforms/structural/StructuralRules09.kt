@@ -2812,7 +2812,7 @@ internal fun StructuralRefactorPass.migrateRecipeExperienceTrackingSource(source
 }
 
 internal fun StructuralRefactorPass.migrateMerchantOfferItemCosts(source: String): String {
-    if (!source.contains("new MerchantOffer(") || !source.contains("ItemStack")) return source
+    if (!source.contains("MerchantOffer(") || !source.contains("ItemStack")) return source
 
     val stackCosts = mutableMapOf<String, String>()
 
@@ -2846,9 +2846,10 @@ internal fun StructuralRefactorPass.migrateMerchantOfferItemCosts(source: String
 
     val migrated = StringBuilder()
     var cursor = 0
-    val constructorPattern = Regex("""new\s+MerchantOffer\s*\(""")
+    val constructorPattern = Regex("""new\s+((?:net\.minecraft\.world\.item\.trading\.)?MerchantOffer)\s*\(""")
     while (cursor < source.length) {
         val match = constructorPattern.find(source, cursor) ?: break
+        val ctorName = match.groupValues[1]
         val openParen = match.range.last
         val closeParen = findMatchingParen(source, openParen)
         if (closeParen < 0) break
@@ -2857,7 +2858,7 @@ internal fun StructuralRefactorPass.migrateMerchantOfferItemCosts(source: String
             val cost = itemCostFromExpression(args[0])
             if (cost != null) {
                 migrated.append(source, cursor, match.range.first)
-                migrated.append("new MerchantOffer(")
+                migrated.append("new $ctorName(")
                 migrated.append(cost)
                 migrated.append(", ")
                 migrated.append(args.drop(1).joinToString(", ") { trimJavaArgumentForInlineCall(it) })
@@ -2870,7 +2871,7 @@ internal fun StructuralRefactorPass.migrateMerchantOfferItemCosts(source: String
             val cost = itemCostFromExpression(args[0])
             if (cost != null) {
                 migrated.append(source, cursor, match.range.first)
-                migrated.append("new MerchantOffer(")
+                migrated.append("new $ctorName(")
                 migrated.append(cost)
                 migrated.append(", java.util.Optional.empty(), ")
                 migrated.append(args.drop(2).joinToString(", ") { trimJavaArgumentForInlineCall(it) })
@@ -4891,6 +4892,7 @@ internal fun StructuralRefactorPass.migrateDeferredHolderGenericsSource(
             when {
                 bound == null -> match.value
                 bound.substringAfterLast('.') == "Block" && (first == "Item" || first == typeParameter) -> "DeferredHolder<Block, $typeParameter>"
+                bound.substringAfterLast('.') == "Item" && first == typeParameter -> "DeferredHolder<Item, $typeParameter>"
                 first == typeParameter && scopes.isTypeVariable(bound, match.range.first) -> "DeferredHolder<$bound, $typeParameter>"
                 else -> match.value
             }
@@ -4918,6 +4920,42 @@ internal fun StructuralRefactorPass.migrateDeferredHolderGenericsSource(
                     "DeferredHolder<Item, $concrete> ${match.groupValues[2]} = register("
                 }
             }
+        }
+        // General static <T extends Item> DeferredHolder<Item, T> factory methods returning DeferredHolder<Item, Item> locals
+        val itemFactoryHeader = Regex(
+            """(?m)^([ \t]*)((?:public|protected|private)\s+static\s+<([A-Za-z_$][\w$]*)\s+extends\s+Item>\s+DeferredHolder\s*<\s*(?:Item|\3)\s*,\s*\3\s*>\s+[A-Za-z_$][\w$]*\s*\([^)]*\)\s*\{)"""
+        )
+        var searchAt = 0
+        while (true) {
+            val maskedCurrent = maskJavaCommentsAndLiterals(result)
+            val m = itemFactoryHeader.find(maskedCurrent, searchAt) ?: break
+            val openBrace = m.range.last
+            val closeBrace = findMatchingBrace(maskedCurrent, openBrace)
+            if (closeBrace <= openBrace) {
+                searchAt = openBrace + 1
+                continue
+            }
+            val body = result.substring(openBrace + 1, closeBrace)
+            val tp = m.groupValues[3]
+            val localItemHolder = Regex("""DeferredHolder\s*<\s*Item\s*,\s*Item\s*>\s+([A-Za-z_$][\w$]*)\s*=\s*[A-Za-z_$][\w$]*\.register\s*\(""")
+                .find(maskedCurrent.substring(openBrace + 1, closeBrace))?.groupValues?.get(1)
+            if (localItemHolder != null) {
+                val updatedBody = replaceExecutableRegex(
+                    body, Regex("""\breturn(?=\s+${Regex.escape(localItemHolder)}\s*;)""")
+                ) { "return (DeferredHolder<Item, $tp>) (DeferredHolder<?, ?>)" }
+                if (updatedBody != body) {
+                    val indent = m.groupValues[1]
+                    val prefixBefore = result.substring(0, m.range.first)
+                    val needsSuppress = !prefixBefore.trimEnd().endsWith("@SuppressWarnings(\"unchecked\")")
+                    val sigText = result.substring(m.groups[2]!!.range)
+                        .replaceFirst(Regex("""DeferredHolder\s*<\s*(?:Item|${Regex.escape(tp)})\s*,\s*${Regex.escape(tp)}\s*>"""), "DeferredHolder<Item, $tp>")
+                    val headerReplacement = (if (needsSuppress) "$indent@SuppressWarnings(\"unchecked\")\n" else "") + indent + sigText
+                    result = result.substring(0, m.range.first) + headerReplacement + updatedBody + result.substring(closeBrace)
+                    searchAt = m.range.first + headerReplacement.length + updatedBody.length + 1
+                    continue
+                }
+            }
+            searchAt = closeBrace + 1
         }
     }
     replaceExecutable(Regex("""DeferredHolder<EntityType<\s*([^>]+?)\s*>,\s*EntityType<\s*([^>]+?)\s*>>""")) { match ->
@@ -5714,7 +5752,7 @@ internal fun StructuralRefactorPass.migrateItemPickupEvent(projectDir: Path, dry
     val javaFiles = Files.walk(projectDir)
         .filter { it.extension == "java" }
         .filter { !projectDir.relativize(it).toString().replace('\\', '/').let { rel ->
-            rel.startsWith("build/") || rel.contains("/build/")
+            com.modporter.core.transforms.util.JavaSourceText.isInBuildOutputDirectory(rel)
         }}
         .toList()
 
@@ -5826,7 +5864,7 @@ internal fun StructuralRefactorPass.removeObsoleteMethods(projectDir: Path, dryR
     val javaFiles = Files.walk(projectDir)
         .filter { it.extension == "java" }
         .filter { !projectDir.relativize(it).toString().replace('\\', '/').let { rel ->
-            rel.startsWith("build/") || rel.contains("/build/")
+            com.modporter.core.transforms.util.JavaSourceText.isInBuildOutputDirectory(rel)
         }}
         .toList()
 
@@ -5916,7 +5954,7 @@ internal fun StructuralRefactorPass.addBaseEntityBlockCodec(projectDir: Path, dr
     val javaFiles = Files.walk(projectDir)
         .filter { it.extension == "java" }
         .filter { !projectDir.relativize(it).toString().replace('\\', '/').let { rel ->
-            rel.startsWith("build/") || rel.contains("/build/")
+            com.modporter.core.transforms.util.JavaSourceText.isInBuildOutputDirectory(rel)
         }}
         .toList()
     val holderSources by lazy { javaFiles.map { it.readText() } }
@@ -6122,6 +6160,18 @@ internal data class JavaConstructorParam(val type: String, val name: String)
 internal data class BlockCodecInitializer(val expression: String, val staticField: Boolean)
 
 internal fun StructuralRefactorPass.buildCodecBackedBlockConstructorInitializer(content: String, className: String): BlockCodecInitializer? {
+    val parsedUnit = JavaParser(
+        ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE)
+    ).parse(content).result.orElse(null)
+    val declaredInstanceFields = parsedUnit
+        ?.findAll(ClassOrInterfaceDeclaration::class.java)
+        ?.singleOrNull { it.nameAsString == className }
+        ?.fields
+        ?.filter { !it.isStatic }
+        ?.flatMap { field -> field.variables.map { it.nameAsString } }
+        ?.toSet()
+        ?: emptySet()
+
     Regex("""(?m)(?:public|protected|private)?\s*${Regex.escape(className)}\s*\(""")
         .findAll(content)
         .forEach { constructorMatch ->
@@ -6131,11 +6181,11 @@ internal fun StructuralRefactorPass.buildCodecBackedBlockConstructorInitializer(
             if (closeParen < 0) return@forEach
             val params = splitTopLevelJavaArgs(content.substring(openParen + 1, closeParen))
                 .mapNotNull { parseJavaConstructorParam(it) }
-            if (params.size != 2) return@forEach
+            if (params.size < 2) return@forEach
 
             val propertyParam = params.singleOrNull { isBlockPropertiesType(it.type) } ?: return@forEach
-            val codecParam = params.singleOrNull { !isBlockPropertiesType(it.type) } ?: return@forEach
-            if (codecParam.type.contains("<")) return@forEach
+            val extraParams = params.filter { it !== propertyParam }
+            if (extraParams.isEmpty()) return@forEach
 
             val openBrace = content.indexOf('{', closeParen)
             if (openBrace < 0) return@forEach
@@ -6143,40 +6193,61 @@ internal fun StructuralRefactorPass.buildCodecBackedBlockConstructorInitializer(
             if (closeBrace < 0) return@forEach
             val body = content.substring(openBrace + 1, closeBrace)
 
-            val assignedField = Regex("""this\.([A-Za-z_$][\w$]*)\s*=\s*${Regex.escape(codecParam.name)}\s*;""")
-                .find(body)
-                ?.groupValues
-                ?.get(1)
-            val fieldGetter = assignedField?.let { "o -> o.$it" }
-                ?: codecConstructorGetter(className, codecParam)
-                ?: return@forEach
-            val fieldName = codecParam.name
-            val constructorArgs = params.joinToString(", ") { param ->
-                if (param.name == propertyParam.name) "properties" else codecParam.name
+            fun findAssignedField(paramName: String): String? {
+                Regex("""this\.([A-Za-z_$][\w$]*)\s*=\s*${Regex.escape(paramName)}\s*;""")
+                    .find(body)
+                    ?.groupValues
+                    ?.get(1)
+                    ?.let { return it }
+                Regex("""(?m)(?:^|[;{}])\s*([A-Za-z_$][\w$]*)\s*=\s*${Regex.escape(paramName)}\s*;""")
+                    .findAll(body)
+                    .map { it.groupValues[1] }
+                    .firstOrNull { it in declaredInstanceFields }
+                    ?.let { return it }
+                return null
             }
-            val codecExpression = codecExpressionForConstructorParam(codecParam, content)
-            if (codecExpression != null) {
-                return BlockCodecInitializer("""com.mojang.serialization.codecs.RecordCodecBuilder.mapCodec(instance -> instance.group(
+
+            if (extraParams.size == 1) {
+                val codecParam = extraParams.single()
+                if (!codecParam.type.contains("<")) {
+                    val assignedField = findAssignedField(codecParam.name)
+                    val fieldGetter = assignedField?.let { "o -> o.$it" }
+                        ?: codecConstructorGetter(className, codecParam)
+                    val fieldName = codecParam.name
+                    val constructorArgs = params.joinToString(", ") { param ->
+                        if (param.name == propertyParam.name) "properties" else codecParam.name
+                    }
+                    val codecExpression = codecExpressionForConstructorParam(codecParam, content)
+                    if (fieldGetter != null && codecExpression != null) {
+                        return BlockCodecInitializer("""com.mojang.serialization.codecs.RecordCodecBuilder.mapCodec(instance -> instance.group(
             $codecExpression.fieldOf("$fieldName").forGetter($fieldGetter),
             propertiesCodec()
         ).apply(instance, (${codecParam.name}, properties) -> new $className($constructorArgs)))""", true)
+                    }
+                }
             }
-            val forwardsCodecParamToSuper = Regex(
-                """\bsuper\s*\(\s*${Regex.escape(codecParam.name)}\s*,\s*${Regex.escape(propertyParam.name)}\s*\)"""
-            ).containsMatchIn(body) || Regex(
-                """\bsuper\s*\(\s*${Regex.escape(propertyParam.name)}\s*,\s*${Regex.escape(codecParam.name)}\s*\)"""
-            ).containsMatchIn(body)
-            val inheritedGetter = if (forwardsCodecParamToSuper && codecParam.name in setOf("type", "kind")) {
-                "this.getType()"
-            } else {
-                null
+
+            val superArgs = Regex("""\bsuper\s*\(([^()]*)\)""").find(body)
+                ?.groupValues?.get(1)
+                ?.let { raw -> if (raw.isBlank()) emptyList() else splitTopLevelJavaArgs(raw).map { it.trim() } }
+                .orEmpty()
+
+            val resolvedExtraArgs = mutableMapOf<String, String>()
+            for (extra in extraParams) {
+                val assignedField = findAssignedField(extra.name)
+                val inheritedGetter = if (extra.name in superArgs && extra.name in setOf("type", "kind")) {
+                    "this.getType()"
+                } else {
+                    null
+                }
+                val getterExpr = assignedField?.let { "this.$it" } ?: inheritedGetter ?: break
+                resolvedExtraArgs[extra.name] = getterExpr
             }
-            if (assignedField != null || inheritedGetter != null) {
+            if (resolvedExtraArgs.size == extraParams.size) {
                 val instanceConstructorArgs = params.joinToString(", ") { param ->
                     when (param.name) {
                         propertyParam.name -> "properties"
-                        codecParam.name -> inheritedGetter ?: "this.$assignedField"
-                        else -> param.name
+                        else -> resolvedExtraArgs.getValue(param.name)
                     }
                 }
                 return BlockCodecInitializer(
@@ -6450,7 +6521,7 @@ internal fun StructuralRefactorPass.findBlockConstructorExpression(projectDir: P
     val javaFiles = Files.walk(projectDir)
         .filter { it.extension == "java" }
         .filter { !projectDir.relativize(it).toString().replace('\\', '/').let { rel ->
-            rel.startsWith("build/") || rel.contains("/build/")
+            com.modporter.core.transforms.util.JavaSourceText.isInBuildOutputDirectory(rel)
         }}
         .toList()
 
@@ -6904,7 +6975,7 @@ internal fun StructuralRefactorPass.migrateLegacyRecipeOutputBuilders(projectDir
     val javaFiles = Files.walk(projectDir)
         .filter { it.extension == "java" }
         .filter { !projectDir.relativize(it).toString().replace('\\', '/').let { rel ->
-            rel.startsWith("build/") || rel.contains("/build/")
+            com.modporter.core.transforms.util.JavaSourceText.isInBuildOutputDirectory(rel)
         }}
         .toList()
     val recipeConstructors = collectRecipeConstructors(javaFiles)

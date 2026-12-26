@@ -31,11 +31,15 @@ internal class Neo2612StaticFoods(private val project: Path, private val units: 
     private enum class FoodCallKind { ITEM, STACK }
 
     private val actions = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
+    private val claimedPossibleEffects = java.util.Collections.newSetFromMap(IdentityHashMap<ClassOrInterfaceType, Boolean>())
     private val failures = IdentityHashMap<CompilationUnit, String>()
+
+    fun ownsPossibleEffect(type: ClassOrInterfaceType): Boolean = type in claimedPossibleEffects
     private val notes = linkedSetOf<ReportNote>()
     private val declarations = linkedMapOf<String, Pair<CompilationUnit, ClassOrInterfaceDeclaration>>()
     private var valuesUsed = false
     private var eatsUsed = false
+    private var generalEatsUsed = false
     private val values get() = "$helperPackage.LegacyFoodValues"
     private val eater get() = "$helperPackage.LegacyEntityEats"
 
@@ -65,24 +69,31 @@ internal class Neo2612StaticFoods(private val project: Path, private val units: 
         }
 
         val direct = linkedMapOf<String, MutableList<Pair<CompilationUnit, MethodCallExpr>>>()
+        val generalEats = mutableListOf<Pair<CompilationUnit, MethodCallExpr>>()
         for (unit in units) for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (!entityEat(call)) continue
             try {
-                val owner = directOwner(call)
-                direct.getOrPut(owner) { mutableListOf() } += unit to call
+                if (isGeneralEntityEat(call)) {
+                    generalEats += unit to call
+                } else {
+                    val owner = directOwner(call)
+                    direct.getOrPut(owner) { mutableListOf() } += unit to call
+                }
             } catch (failure: Exception) {
                 failures.putIfAbsent(unit, failure.message ?: failure.toString())
             }
         }
+        val projectOverrides = if (direct.isNotEmpty() || generalEats.isNotEmpty()) {
+            units.flatMap { it.findAll(MethodDeclaration::class.java) }.filter(::threeArgumentEat)
+        } else emptyList()
         if (direct.isNotEmpty()) {
-            val projectOverrides = units.flatMap { it.findAll(MethodDeclaration::class.java) }.filter(::threeArgumentEat)
             for ((owner, calls) in direct) {
                 try {
                     require(projectOverrides.isEmpty()) {
                         "A project LivingEntity#eat(Level, ItemStack, FoodProperties) override cannot be dispatched by the 26.1.2 static food helper: ${projectOverrides.first()}"
                     }
                     proveRegistrations(owner)
-                    for ((unit, call) in calls) add(unit) { replaceEntityEat(call) }
+                    for ((unit, call) in calls) add(unit) { replaceEntityEat(call, "eat") }
                 } catch (failure: Exception) {
                     for ((unit, _) in calls) failures.putIfAbsent(unit, failure.message ?: failure.toString())
                 }
@@ -94,6 +105,23 @@ internal class Neo2612StaticFoods(private val project: Path, private val units: 
                 notes += ReportNote("Platform semantics", "1.21.1 LivingEntity#eat(Level, ItemStack) calls use generated source-order eating. " +
                     "A linked entity subclass's unavailable three-argument eat override cannot be dispatched because 26.1.2 removed that method; " +
                     "the generated helper keeps LivingEntity and Player behavior and project source overrides are refused.")
+            }
+        }
+        if (generalEats.isNotEmpty()) {
+            if (projectOverrides.isNotEmpty()) {
+                val message = "A project LivingEntity#eat(Level, ItemStack, FoodProperties) override cannot be dispatched by the 26.1.2 static food helper: ${projectOverrides.first()}"
+                for ((unit, _) in generalEats) failures.putIfAbsent(unit, message)
+            } else {
+                for ((unit, call) in generalEats) add(unit) { replaceEntityEat(call, "eatGeneral") }
+                if (generalEats.none { (unit, _) -> failures.containsKey(unit) }) {
+                    eatsUsed = true
+                    generalEatsUsed = true
+                    valuesUsed = true
+                    entitySounds.requireHelper()
+                    notes += ReportNote("Platform semantics", "1.21.1 LivingEntity#eat(Level, ItemStack) calls outside Item#finishUsingItem " +
+                        "delegate through 26.1.2 Consumable#onConsume and UseRemainder when food and consumable components are present, " +
+                        "and fall back to generated source-order eating otherwise.")
+                }
             }
         }
         if (valuesUsed) notes += ReportNote("Platform semantics", "1.21.1 Item#getFoodProperties(ItemStack, LivingEntity) and " +
@@ -127,6 +155,33 @@ internal class Neo2612StaticFoods(private val project: Path, private val units: 
         if (!dynamicFoods.used) generated[path("LegacyFoodProperties")] = template("LegacyFoodProperties").replace("@PACKAGE@", helperPackage)
         if (eatsUsed) generated[path("LegacyEntityEats")] = template("LegacyEntityEats").replace("@PACKAGE@", helperPackage)
             .replace("@EATING_SOUNDS@", entitySounds.helper)
+            .replace("@GENERAL_EAT_IMPORTS@", if (generalEatsUsed) """
+import net.minecraft.world.food.FoodProperties;
+import net.minecraft.world.item.component.Consumable;
+import net.minecraft.world.item.component.Consumables;
+import net.minecraft.world.item.component.UseRemainder;
+""" else "")
+            .replace("@GENERAL_EAT@", if (generalEatsUsed) """
+
+    public static ItemStack eatGeneral(LivingEntity entity, Level level, ItemStack stack) {
+        Objects.requireNonNull(entity);
+        FoodProperties food = LegacyFoodValues.food(stack, entity);
+        if (food == null) {
+            return stack;
+        }
+        Consumable consumable = stack.get(DataComponents.CONSUMABLE);
+        if (consumable == null) {
+            consumable = Consumables.DEFAULT_FOOD;
+        }
+        int originalCount = stack.getCount();
+        UseRemainder remainder = stack.get(DataComponents.USE_REMAINDER);
+        ItemStack consumed = consumable.onConsume(level, entity, stack);
+        if (remainder != null) {
+            return remainder.convertIntoRemainder(consumed, originalCount, entity.hasInfiniteMaterials(), entity::handleExtraItemsCreatedOnUse);
+        }
+        return consumed;
+    }
+""" else "")
         return generated
     }
 
@@ -166,7 +221,7 @@ internal class Neo2612StaticFoods(private val project: Path, private val units: 
     }
 
     private fun valueKind(unit: CompilationUnit, call: MethodCallExpr): ValueKind = when (val parent = call.parentNode.orElse(null)) {
-        is MethodCallExpr -> if (parent.scope.orElse(null) === call && parent.arguments.isEmpty()) accessor(parent)
+        is MethodCallExpr -> if (parent.scope.orElse(null) === call && parent.arguments.isEmpty()) accessor(unit, parent)
             else throw IllegalArgumentException("A 1.21.1 food query is used outside a preserved value accessor: $call")
         is BinaryExpr -> if (nullTest(parent, call)) ValueKind.FOOD
             else throw IllegalArgumentException("A 1.21.1 food query is used outside a null test: $call")
@@ -191,7 +246,7 @@ internal class Neo2612StaticFoods(private val project: Path, private val units: 
             val useKind = when (parent) {
                 is BinaryExpr -> if (nullTest(parent, use)) ValueKind.FOOD else null
                 is MethodCallExpr -> when {
-                    parent.scope.orElse(null) === use && parent.arguments.isEmpty() -> accessor(parent)
+                    parent.scope.orElse(null) === use && parent.arguments.isEmpty() -> accessor(unit, parent)
                     foodDataEat(parent, use) -> {
                         add(unit) { adaptFoodDataEat(parent, use) }
                         ValueKind.FULL
@@ -205,7 +260,7 @@ internal class Neo2612StaticFoods(private val project: Path, private val units: 
         return kind
     }
 
-    private fun accessor(call: MethodCallExpr): ValueKind = when (call.nameAsString) {
+    private fun accessor(unit: CompilationUnit, call: MethodCallExpr): ValueKind = when (call.nameAsString) {
         "nutrition", "saturation", "canAlwaysEat" -> ValueKind.FOOD
         "eatSeconds", "eatDurationTicks" -> ValueKind.FULL
         "effects" -> {
@@ -213,9 +268,44 @@ internal class Neo2612StaticFoods(private val project: Path, private val units: 
             require(iterator == null || iterator.scope.orElse(null) !== call || iterator.nameAsString != "iterator") {
                 "A raw 1.21.1 FoodProperties effects Pair iterator survived the first-hop migration; regenerate the 1.21.1 input before the 26.1.2 full-value transport: $iterator"
             }
+            planPossibleEffectTypes(unit, call)
             ValueKind.FULL
         }
         else -> throw IllegalArgumentException("1.21.1 FoodProperties#${call.nameAsString} has no static food value transport")
+    }
+
+    private fun planPossibleEffectTypes(unit: CompilationUnit, effectsCall: MethodCallExpr) {
+        val effectTypeNodes = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<ClassOrInterfaceType, Boolean>())
+        fun collectPossibleEffects(node: Node) {
+            node.findAll(ClassOrInterfaceType::class.java).filterTo(effectTypeNodes) {
+                qualified(it) == FOOD_POSSIBLE_EFFECT
+            }
+        }
+        when (val holder = effectsCall.parentNode.orElse(null)) {
+            is com.github.javaparser.ast.stmt.ForEachStmt -> {
+                if (holder.iterable === effectsCall) collectPossibleEffects(holder.variable)
+            }
+            is VariableDeclarator -> {
+                collectPossibleEffects(holder.type)
+                val enclosing = holder.findAncestor(MethodDeclaration::class.java).orElse(null)
+                if (enclosing != null) {
+                    for (name in enclosing.findAll(NameExpr::class.java).filter { it.nameAsString == holder.nameAsString }) {
+                        val parent = name.parentNode.orElse(null)
+                        if (parent is com.github.javaparser.ast.stmt.ForEachStmt && parent.iterable === name) {
+                            collectPossibleEffects(parent.variable)
+                        } else if (parent is MethodCallExpr && parent.scope.orElse(null) === name && parent.nameAsString == "get") {
+                            (parent.parentNode.orElse(null) as? VariableDeclarator)?.let { collectPossibleEffects(it.type) }
+                        }
+                    }
+                }
+            }
+        }
+        claimedPossibleEffects.addAll(effectTypeNodes)
+        for (typeNode in effectTypeNodes) {
+            add(unit) {
+                typeNode.replace(StaticJavaParser.parseClassOrInterfaceType("$helperPackage.LegacyFoodProperties.PossibleEffect"))
+            }
+        }
     }
 
     private fun nullTest(binary: BinaryExpr, value: Node): Boolean =
@@ -249,6 +339,15 @@ internal class Neo2612StaticFoods(private val project: Path, private val units: 
         val resolved = runCatching { call.resolve() }.getOrNull() ?: return false
         return resolved.declaringType().qualifiedName == LIVING_ENTITY && resolved.numberOfParams == 2 &&
             resolved.getParam(0).type.describe() == LEVEL && resolved.getParam(1).type.describe() == ITEM_STACK
+    }
+
+    private fun isGeneralEntityEat(call: MethodCallExpr): Boolean {
+        if (call.scope.orElse(null) is SuperExpr) return false
+        val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+        if (finishUsingItem(method)) return false
+        val owner = method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return true
+        val resolved = runCatching { owner.resolve() }.getOrNull() ?: return true
+        return resolved.allAncestors.none { it.qualifiedName == ITEM }
     }
 
     private fun directOwner(call: MethodCallExpr): String {
@@ -424,10 +523,10 @@ internal class Neo2612StaticFoods(private val project: Path, private val units: 
             (if (value is FieldAccessExpr) value.nameAsString else (value as NameExpr).nameAsString) in SAFE_VANILLA_FOODS
     }
 
-    private fun replaceEntityEat(call: MethodCallExpr) {
+    private fun replaceEntityEat(call: MethodCallExpr, helperMethod: String) {
         val entity = call.scope.orElse(null)
         call.setScope(StaticJavaParser.parseExpression(eater))
-        call.setName("eat")
+        call.setName(helperMethod)
         call.arguments.add(0, entity ?: ThisExpr())
     }
 
@@ -439,6 +538,7 @@ internal class Neo2612StaticFoods(private val project: Path, private val units: 
         const val LIVING_ENTITY = "net.minecraft.world.entity.LivingEntity"
         const val LEVEL = "net.minecraft.world.level.Level"
         const val FOOD_PROPERTIES = "net.minecraft.world.food.FoodProperties"
+        const val FOOD_POSSIBLE_EFFECT = "net.minecraft.world.food.FoodProperties.PossibleEffect"
         const val FOOD_DATA = "net.minecraft.world.food.FoodData"
         const val BUILDER = "net.minecraft.world.food.FoodProperties.Builder"
         const val FOODS = "net.minecraft.world.food.Foods"

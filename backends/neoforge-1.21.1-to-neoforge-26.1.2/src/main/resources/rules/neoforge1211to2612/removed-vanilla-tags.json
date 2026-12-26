@@ -1,0 +1,28 @@
+{
+  "from": "neoforge@1.21.1",
+  "to": "neoforge@26.1.2",
+  "block": {
+    "minecraft:tall_flowers": {
+      "source": "Minecraft 1.21.1 data/minecraft/tags/block/tall_flowers.json (inlined into minecraft:flowers in 26.1.2)",
+      "values": [
+        "minecraft:sunflower",
+        "minecraft:lilac",
+        "minecraft:peony",
+        "minecraft:rose_bush",
+        "minecraft:pitcher_plant"
+      ]
+    }
+  },
+  "item": {
+    "minecraft:tall_flowers": {
+      "source": "Minecraft 1.21.1 data/minecraft/tags/item/tall_flowers.json (inlined into minecraft:flowers in 26.1.2)",
+      "values": [
+        "minecraft:sunflower",
+        "minecraft:lilac",
+        "minecraft:peony",
+        "minecraft:rose_bush",
+        "minecraft:pitcher_plant"
+      ]
+    }
+  }
+}

@@ -36,6 +36,7 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
     override val name = "NeoForge 26.1.2 resources"
     override val order = 3
     private val json = Json { prettyPrint = true }
+    private val namespaceRootLicense = Regex("(?i)licen[cs]e|copying|notice")
     // Match the game's UTF-8 reader. The marker is not JSON content. Preserve the
     // original resource bytes unless a migration actually changes the document.
     private fun resourceJson(text: String) = Json.parseToJsonElement(text.removePrefix("\uFEFF"))
@@ -47,6 +48,7 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
     private fun process(project: Path, write: Boolean): PassResult {
         val updates = linkedMapOf<Path, String>()
         val resourceMoves = linkedMapOf<Path, Path>()
+        val resourceDeletes = linkedSetOf<Path>()
         var mixinsDeclared = false
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
@@ -55,8 +57,14 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
         val itemNotes = mutableListOf<ReportNote>()
         val tagNotes = mutableListOf<ReportNote>()
         val lootNotes = mutableListOf<ReportNote>()
+        val namespaceRootNotes = mutableListOf<ReportNote>()
         val legacyRecipeTags = linkedSetOf<String>()
-        val itemRoots = Neo2612ItemModelRoots(project)
+        // Carried data generator outputs (Neo2612CarriedOutputs) and embedded resource/data packs are migrated alongside main assets.
+        val baseRoots = (listOf(project.resolve("src/main/resources"), project.resolve("src/generated/resources")) +
+            sharedResources() + Neo2612CarriedOutputs.roots(project)).distinct()
+        val embeddedRoots = Neo2612EmbeddedPacks.roots(project, baseRoots)
+        val roots = (baseRoots + embeddedRoots).distinct()
+        val itemRoots = Neo2612ItemModelRoots(project, roots)
         fun update(file: Path, rawAfter: String, rule: String) {
             val after = itemRoots.definition(file, rawAfter)
             val before = if (file.exists()) file.readText() else ""
@@ -64,9 +72,6 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
             updates[file] = after
             changes += Change(file, 1, "Update resource contract for ${context.target.platform}", before, after, if (rule.contains("predicate") || (rule == "neo2612-item-definition" && visuals != null && (visuals.hasColors || visuals.properties.isNotEmpty()))) Confidence.MEDIUM else Confidence.HIGH, rule)
         }
-        // Carried data generator outputs (Neo2612CarriedOutputs) are main-source-set resources like any other.
-        val roots = (listOf(project.resolve("src/main/resources"), project.resolve("src/generated/resources")) +
-            sharedResources() + Neo2612CarriedOutputs.roots(project)).distinct()
         val vanillaGrassIsOverridden = roots.any {
             it.resolve("data/minecraft/worldgen/configured_feature/single_piece_of_grass.json").isRegularFile()
         }
@@ -207,34 +212,113 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
                     val migrated = JsonObject(document + ("pack" to migratedPack))
                     if (migrated != document) update(metadata, json.encodeToString(JsonObject.serializer(), migrated) + "\n", "neo2612-pack-format")
                 }
+                val shoulderPlugin = root.resolve("shouldersurfing_plugin.json")
+                if (shoulderPlugin.exists()) {
+                    val document = resourceJson(shoulderPlugin.readText()).jsonObject
+                    if ("entrypoint" in document && "entrypoints" !in document) {
+                        val entrypoint = document["entrypoint"]?.jsonPrimitive?.takeIf { it.isString }?.content
+                            ?: throw IllegalArgumentException("Invalid legacy ShoulderSurfing entrypoint in $shoulderPlugin")
+                        val migrated = JsonObject((document - "entrypoint") + ("entrypoints" to buildJsonArray { add(entrypoint) }))
+                        update(shoulderPlugin, json.encodeToString(JsonObject.serializer(), migrated) + "\n", "neo2612-shouldersurfing-plugin")
+                    }
+                }
                 val assets = root.resolve("assets")
                 if (assets.isDirectory()) Files.list(assets).use { namespaces ->
                     namespaces.filter { it.isDirectory() }.sorted().forEach { namespace ->
                         val models = namespace.resolve("models/item")
-                        if (models.isDirectory()) Files.walk(models).use { files ->
-                            files.filter { it.isRegularFile() && it.extension == "json" }.sorted().forEach modelLoop@ { model ->
-                                val relative = models.relativize(model)
-                                val output = namespace.resolve("items").resolve(relative)
-                                if (output.exists()) {
-                                    require("model" in resourceJson(output.readText()).jsonObject) { "Invalid existing item definition: $output" }
-                                    return@modelLoop
+                        if (models.isDirectory()) {
+                            val orphanBuiltinEntityIds: Set<String> = run {
+                                val proven = legacyItemModels?.provenRegisteredItems
+                                if (legacyItemModels?.type != null || proven == null || namespace.name != Neo2612ModMetadata.modIdOrNull(project)) {
+                                    return@run emptySet()
                                 }
-                                val content = resourceJson(model.readText()).jsonObject
-                                val overrides = content["overrides"]?.jsonArray.orEmpty()
-                                val id = "${namespace.name}:item/${relative.toString().replace('\\', '/').removeSuffix(".json")}"
-                                if (content["parent"]?.jsonPrimitive?.content in setOf("builtin/entity", "minecraft:builtin/entity")) {
-                                    // 1.21.1 drew a `builtin/entity` item through its client extension's custom
-                                    // renderer after the model's display transform; the generated item model does
-                                    // the same, with this model (minus the removed marker parent) as its base.
-                                    val type = legacyItemModels?.type
-                                        ?: throw IllegalArgumentException("Special item renderer requires an explicit target definition: $model")
-                                    val baseModel = buildJsonObject { put("type", type); put("base", id) }
-                                    val selected = if (overrides.isEmpty()) baseModel else predicateDefinition(overrides.map { it.jsonObject }, baseModel, model)
-                                    update(model, json.encodeToString(JsonObject.serializer(), JsonObject(content - "parent" - "overrides")) + "\n", "neo2612-legacy-item-renderer-base")
-                                    update(output, json.encodeToString(JsonObject.serializer(), buildJsonObject { put("model", selected) }) + "\n",
-                                        if (overrides.isEmpty()) "neo2612-legacy-item-renderer" else "neo2612-item-predicate-source")
-                                    return@modelLoop
+                                val candidates = linkedMapOf<String, Path>()
+                                Files.walk(models).use { scan ->
+                                    scan.filter { it.isRegularFile() && it.extension == "json" }.sorted().forEach { model ->
+                                        val rel = models.relativize(model).toString().replace('\\', '/').removeSuffix(".json")
+                                        if (rel in proven || itemRoots.isStandaloneModel("${namespace.name}:$rel")) return@forEach
+                                        val doc = resourceJson(model.readText()).jsonObject
+                                        if (doc["parent"]?.jsonPrimitive?.contentOrNull in setOf("builtin/entity", "minecraft:builtin/entity")) {
+                                            candidates["${namespace.name}:item/$rel"] = model
+                                        }
+                                    }
                                 }
+                                if (candidates.isEmpty()) return@run emptySet()
+                                val candidateFiles = candidates.values.toSet()
+                                val externalRefs = mutableSetOf<String>()
+                                fun collectModelRefs(element: JsonElement) {
+                                    when (element) {
+                                        is JsonObject -> element.forEach { (k, v) ->
+                                            if (k == "model" && v is JsonPrimitive && v.isString) {
+                                                externalRefs += Neo2612LegacyGeometryResources.modelId(v.content)
+                                            } else {
+                                                collectModelRefs(v)
+                                            }
+                                        }
+                                        is JsonArray -> element.forEach(::collectModelRefs)
+                                        else -> Unit
+                                    }
+                                }
+                                for (scanRoot in roots) {
+                                    val scanAssets = scanRoot.resolve("assets")
+                                    if (!scanAssets.isDirectory()) continue
+                                    Files.list(scanAssets).use { nsDirs ->
+                                        nsDirs.filter { it.isDirectory() }.forEach { nsDir ->
+                                            val blockstates = nsDir.resolve("blockstates")
+                                            if (blockstates.isDirectory()) Files.walk(blockstates).use { bsFiles ->
+                                                bsFiles.filter { it.isRegularFile() && it.extension == "json" }.forEach { file ->
+                                                    collectModelRefs(resourceJson(file.readText()))
+                                                }
+                                            }
+                                            val allModels = nsDir.resolve("models")
+                                            if (allModels.isDirectory()) Files.walk(allModels).use { mFiles ->
+                                                mFiles.filter { it.isRegularFile() && it.extension == "json" && it !in candidateFiles }.forEach { file ->
+                                                    val doc = resourceJson(file.readText()).jsonObject
+                                                    doc["parent"]?.jsonPrimitive?.contentOrNull?.let {
+                                                        externalRefs += Neo2612LegacyGeometryResources.modelId(it)
+                                                    }
+                                                    doc["overrides"]?.jsonArray?.forEach { entry ->
+                                                        (entry as? JsonObject)?.get("model")?.jsonPrimitive?.contentOrNull?.let {
+                                                            externalRefs += Neo2612LegacyGeometryResources.modelId(it)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                candidates.keys - externalRefs
+                            }
+                            Files.walk(models).use { files ->
+                                files.filter { it.isRegularFile() && it.extension == "json" }.sorted().forEach modelLoop@ { model ->
+                                    val relative = models.relativize(model)
+                                    val output = namespace.resolve("items").resolve(relative)
+                                    if (output.exists()) {
+                                        require("model" in resourceJson(output.readText()).jsonObject) { "Invalid existing item definition: $output" }
+                                        return@modelLoop
+                                    }
+                                    val content = resourceJson(model.readText()).jsonObject
+                                    val overrides = content["overrides"]?.jsonArray.orEmpty()
+                                    val id = "${namespace.name}:item/${relative.toString().replace('\\', '/').removeSuffix(".json")}"
+                                    if (content["parent"]?.jsonPrimitive?.content in setOf("builtin/entity", "minecraft:builtin/entity")) {
+                                        if (legacyItemModels?.type == null && id in orphanBuiltinEntityIds) {
+                                            itemNotes += ReportNote("Orphan item models",
+                                                "Skipped 26.1.2 item definition for provably unregistered, unreferenced 1.21.1 builtin/entity item model `$id` ($model); 1.21.1 never loaded unregistered models/item JSONs as item roots")
+                                            return@modelLoop
+                                        }
+                                        // 1.21.1 drew a `builtin/entity` item through its client extension's custom
+                                        // renderer after the model's display transform; the generated item model does
+                                        // the same, with this model (minus the removed marker parent) as its base.
+                                        val reasonSuffix = legacyItemModels?.provenRegisteredItemsReason?.let { " (closed-world item proof unavailable: $it)" } ?: ""
+                                        val type = legacyItemModels?.type
+                                            ?: throw IllegalArgumentException("Special item renderer requires an explicit target definition: $model$reasonSuffix")
+                                        val baseModel = buildJsonObject { put("type", type); put("base", id) }
+                                        val selected = if (overrides.isEmpty()) baseModel else predicateDefinition(overrides.map { it.jsonObject }, baseModel, model)
+                                        update(model, json.encodeToString(JsonObject.serializer(), JsonObject(content - "parent" - "overrides")) + "\n", "neo2612-legacy-item-renderer-base")
+                                        update(output, json.encodeToString(JsonObject.serializer(), buildJsonObject { put("model", selected) }) + "\n",
+                                            if (overrides.isEmpty()) "neo2612-legacy-item-renderer" else "neo2612-item-predicate-source")
+                                        return@modelLoop
+                                    }
                                 // The parent chain: the project's own models, then the first model the project does not
                                 // declare, a 1.21.1 vanilla model (Neo2612VanillaBuiltinItemModels).
                                 var ancestor = content["parent"]?.jsonPrimitive?.content?.let { if (':' in it) it else "minecraft:$it" }
@@ -308,6 +392,7 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
                                 }
                                 val definition = buildJsonObject { put("model", selected) }
                                 update(output, json.encodeToString(JsonObject.serializer(), definition) + "\n", "neo2612-item-definition")
+                            }
                             }
                         }
                     }
@@ -427,12 +512,20 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
                                         "is carried unchanged: ${failure.message}; the published jar leaves it out ($exclusion), so only the project's own " +
                                         "development runs load it, as they loaded the 1.21.1 file")
                                     return@recipeLoop
-                                } ?: return@recipeLoop
-                                val withSourceTags = tagProviders?.reconcileShapedRecipe(project, roots, file, migrated) ?: migrated
-                                Neo2612RecipeData.referencedTags(withSourceTags, recipeFields)
-                                    .mapNotNullTo(legacyRecipeTags) { Neo2612RecipeTagAliases.legacyTag(it.content) }
-                                if (withSourceTags != content) {
-                                    update(file, json.encodeToString(JsonObject.serializer(), withSourceTags) + "\n", "neo2612-recipe-ingredients")
+                                }
+                                val target = if (migrated != null) {
+                                    tagProviders?.reconcileShapedRecipe(project, roots, file, migrated) ?: migrated
+                                } else {
+                                    content
+                                }
+                                val referenced = Neo2612RecipeData.referencedTags(
+                                    target,
+                                    recipeFields,
+                                    includeExternalStandard = migrated == null
+                                )
+                                referenced.mapNotNullTo(legacyRecipeTags) { Neo2612RecipeTagAliases.legacyTag(it.content) }
+                                if (migrated != null && target != content) {
+                                    update(file, json.encodeToString(JsonObject.serializer(), target) + "\n", "neo2612-recipe-ingredients")
                                 }
                             }
                         }
@@ -474,9 +567,54 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
             errors += "Cannot preserve the original common recipe tag: ${error.message}"
         }
         if (errors.isEmpty()) try {
+            Neo2612RemovedVanillaTags.plan(project, roots, { file -> updates[file] ?: file.readText() }, ::resourceJson)
+                .forEach { (file, content) -> update(file, json.encodeToString(JsonObject.serializer(), content) + "\n", Neo2612RemovedVanillaTags.RULE) }
+        } catch (error: IllegalArgumentException) {
+            errors += "Cannot restore removed vanilla tag: ${error.message}"
+        }
+        if (errors.isEmpty()) try {
+            Neo2612DataComponentResources.plan(roots, { file -> updates[file] ?: file.readText() }, ::resourceJson)
+                .forEach { (file, content) -> update(file, json.encodeToString(JsonElement.serializer(), content) + "\n", Neo2612DataComponentResources.RULE) }
+        } catch (error: IllegalArgumentException) {
+            errors += "Cannot migrate 1.21.1 data component resources: ${error.message}"
+        }
+        if (errors.isEmpty()) try {
             Neo2612LegacyLootTables.moves(roots).forEach { (from, to) -> migrateLoot(from, to) }
         } catch (error: IllegalArgumentException) {
             errors += "Cannot transport legacy loot tables: ${error.message}"
+        }
+        if (errors.isEmpty()) try {
+            val optionalConditions = Neo2612OptionalDataConditions.plan(project, roots, { file -> updates[file] ?: file.readText() }, ::resourceJson)
+            for ((file, content) in optionalConditions.updates) {
+                update(file, json.encodeToString(JsonObject.serializer(), content) + "\n", Neo2612OptionalDataConditions.RULE)
+            }
+            lootNotes += optionalConditions.notes
+        } catch (error: IllegalArgumentException) {
+            errors += "Cannot guard optional integration data resources: ${error.message}"
+        }
+        if (errors.isEmpty()) try {
+            val dimensionTags = Neo2612DimensionTags.plan(project, roots, { file -> updates[file] ?: file.readText() }, ::resourceJson)
+            for ((file, content) in dimensionTags.updates) {
+                update(file, json.encodeToString(JsonObject.serializer(), content) + "\n", Neo2612DimensionTags.RULE)
+            }
+            dimensionTags.supportSource?.let { (source, text) ->
+                require((updates[source] ?: source.takeIf { it.exists() }?.readText())?.let { it == text } != false) {
+                    "Dimension tag support conflicts with existing source: $source"
+                }
+                update(source, text, Neo2612DimensionTags.RULE)
+            }
+            tagNotes += dimensionTags.notes
+        } catch (error: IllegalArgumentException) {
+            errors += "Cannot migrate dimension tag resources: ${error.message}"
+        }
+        if (errors.isEmpty()) try {
+            val biomeTags = Neo2612BiomeTags.plan(project, roots, { file -> updates[file] ?: file.readText() }, ::resourceJson)
+            for ((file, content) in biomeTags.updates) {
+                update(file, json.encodeToString(JsonObject.serializer(), content) + "\n", Neo2612BiomeTags.RULE)
+            }
+            tagNotes += biomeTags.notes
+        } catch (error: IllegalArgumentException) {
+            errors += "Cannot migrate biome tag resources: ${error.message}"
         }
         if (errors.isEmpty() && moveGeckoLibAssets()) try {
             for ((from, to) in Neo2612GeckoLibAssets.plan(roots)) {
@@ -503,6 +641,13 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
             errors += "Cannot transport global loot selection: ${error.message}"
         }
         if (errors.isEmpty()) try {
+            migrateEnumExtensions(roots, { file -> updates[file] ?: file.readText() }, json) { file, text ->
+                update(file, text, "neo2612-enum-extensions")
+            }
+        } catch (error: IllegalArgumentException) {
+            errors += "Cannot migrate META-INF/enumextensions.json: ${error.message}"
+        }
+        if (errors.isEmpty()) try {
             tagNotes += Neo2612BlockTagRenames.resources(roots, { file -> updates[file] ?: file.readText() },
                 { file, text -> update(file, text, Neo2612BlockTagRenames.RULE) },
                 { from, to ->
@@ -514,16 +659,16 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
         }
         // The legacy baked model runtime's cutout sprite copies, after the vanilla texture renames of the definition above.
         if (errors.isEmpty() && cutoutAtlas != null) try {
-            cutoutAtlas.migrate(project, roots, { file -> updates[file] ?: file.readText() }) { file, text -> update(file, text, Neo2612CutoutAtlas.RULE) }
+            cutoutAtlas.migrate(project, baseRoots, { file -> updates[file] ?: file.readText() }) { file, text -> update(file, text, Neo2612CutoutAtlas.RULE) }
         } catch (error: IllegalArgumentException) {
             errors += "Cannot add the legacy cutout sprite source to the blocks atlas: ${error.message}"
         }
         if (errors.isEmpty()) try {
             val standaloneAliases = if (Neo2612BlockModelAtlases.hasStandaloneUsers(project)) {
-                Neo2612BlockModelAtlases.standaloneItemAliases(project, roots) { file -> updates[file] ?: file.readText() }
+                Neo2612BlockModelAtlases.standaloneItemAliases(project, baseRoots) { file -> updates[file] ?: file.readText() }
             } else emptyMap()
-            itemNotes += Neo2612BlockModelAtlases.migrate(project, roots, { file -> updates[file] ?: file.readText() },
-                { file -> file in updates || file.isRegularFile() }, cutoutAtlas, standaloneAliases) { file, text -> update(file, text, Neo2612BlockModelAtlases.RULE) }
+            itemNotes += Neo2612BlockModelAtlases.migrate(project, baseRoots, { file -> updates[file] ?: file.readText() },
+                { file -> file in updates || file.isRegularFile() }, cutoutAtlas, standaloneAliases, embeddedRoots) { file, text -> update(file, text, Neo2612BlockModelAtlases.RULE) }
         } catch (error: IllegalArgumentException) {
             errors += "Cannot transport block model texture atlases: ${error.message}"
         }
@@ -533,6 +678,13 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
             }
         } catch (error: IllegalArgumentException) {
             errors += "Cannot preserve legacy material defaults: ${error.message}"
+        }
+        if (errors.isEmpty()) try {
+            Neo2612VanillaSoundAssets.migrate(roots, { file -> updates[file] ?: file.readText() }, ::resourceJson, json) { file, text ->
+                update(file, text, Neo2612VanillaSoundAssets.RULE)
+            }
+        } catch (error: IllegalArgumentException) {
+            errors += "Cannot migrate vanilla sound asset paths: ${error.message}"
         }
         // Block state variants whose model reaches NeoForge 21.1 custom geometry bake through the legacy geometry type.
         if (errors.isEmpty() && legacyGeometry != null) try {
@@ -544,7 +696,8 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
         val refmapNotes = mutableListOf<ReportNote>()
         if (errors.isEmpty()) try {
             for ((configuration, retired) in mixins?.retired(project).orEmpty()) {
-                val file = project.resolve("src/main/resources/$configuration")
+                val file = roots.map { it.resolve(configuration) }.firstOrNull { it.isRegularFile() }
+                    ?: project.resolve("src/main/resources/$configuration")
                 val model = resourceJson(updates[file] ?: file.readText()).jsonObject.toMutableMap()
                 val sections = Neo2612GeneratedMixins.Side.entries.map { it.array }
                 val removed = mutableListOf<String>()
@@ -560,14 +713,30 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
                 }
                 update(file, json.encodeToString(JsonObject.serializer(), JsonObject(model)) + "\n", "neo2612-retired-mixin")
             }
-            val tomls = listOf(project.resolve("src/main/resources/META-INF/neoforge.mods.toml"), project.resolve("src/main/templates/META-INF/neoforge.mods.toml"))
-                .filter { it.isRegularFile() }.map { updates[it] ?: it.readText() }
+            val tomls = buildList {
+                listOf(project.resolve("src/main/resources/META-INF/neoforge.mods.toml"), project.resolve("src/main/templates/META-INF/neoforge.mods.toml"))
+                    .filter { it.isRegularFile() }.mapTo(this) { updates[it] ?: it.readText() }
+                Neo2612ModMetadata.processedDescriptor(project)?.let { add(it) }
+            }
             val build = refmapBuild?.takeIf { write }?.let { resolver -> { resolver(project) } }
             refmapNotes += Neo2612MixinRefmaps.migrate(project, roots, tomls, build, { file -> updates[file] ?: file.readText() }) { file, text ->
                 update(file, text, "neo2612-mixin-refmap")
             }
         } catch (error: Exception) {
             errors += "Cannot migrate mixin refmap declarations: ${error.message}"
+        }
+        val optionalMixinNotes = mutableListOf<ReportNote>()
+        if (errors.isEmpty()) try {
+            val tomls = buildList {
+                listOf(project.resolve("src/main/resources/META-INF/neoforge.mods.toml"), project.resolve("src/main/templates/META-INF/neoforge.mods.toml"))
+                    .filter { it.isRegularFile() }.mapTo(this) { updates[it] ?: it.readText() }
+                Neo2612ModMetadata.processedDescriptor(project)?.let { add(it) }
+            }
+            optionalMixinNotes += Neo2612OptionalMixinPlugins.migrate(project, roots, tomls, { file -> updates[file] ?: file.readText() }) { file, text, rule ->
+                update(file, text, rule)
+            }
+        } catch (error: Exception) {
+            errors += "Cannot configure optional target mixin plugins: ${error.message}"
         }
         val coremodNotes = mutableListOf<ReportNote>()
         val hooks = coremods?.plan(project)?.hooks.orEmpty()
@@ -680,12 +849,55 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
         } catch (error: IllegalArgumentException) {
             errors += "Cannot retain input datagen resources: ${error.message}"
         }
+        if (errors.isEmpty()) for (root in roots) for (packDir in listOf("assets", "data")) {
+            val dir = root.resolve(packDir)
+            if (!dir.isDirectory()) continue
+            for (entry in dir.listDirectoryEntries().sorted()) {
+                if (!Files.isRegularFile(entry, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue
+                if (namespaceRootLicense.containsMatchIn(entry.name)) continue
+                val packRelative = "$packDir/${entry.name}"
+                if (isReferencedInSources(project, packRelative)) continue
+                resourceDeletes.add(entry)
+                val rel = project.relativize(entry).toString().replace('\\', '/')
+                changes += Change(
+                    entry,
+                    1,
+                    "Remove unreferenced non-directory file from resource pack namespace root $packDir/ (rejected by Minecraft PathPackResources)",
+                    rel,
+                    "",
+                    Confidence.HIGH,
+                    "neo2612-namespace-root-stray-file"
+                )
+                namespaceRootNotes += ReportNote(
+                    "Resource pack namespace roots",
+                    "Removed unreferenced non-directory entry `$rel` directly under `$packDir/`; Minecraft PathPackResources requires namespace directories and rejects regular files at pack roots."
+                )
+            }
+        }
+        if (write && errors.isEmpty()) resourceDeletes.forEach { Files.deleteIfExists(it) }
         if (write && errors.isEmpty()) resourceMoves.forEach { (from, to) -> to.parent.createDirectories(); Files.move(from, to) }
         if (write && errors.isEmpty()) updates.forEach { (file, content) -> file.parent.createDirectories(); file.writeText(content) }
         if (write && errors.isEmpty()) binaries.forEach { (file, content) -> file.parent.createDirectories(); file.writeBytes(content) }
         return PassResult(name, if (errors.isEmpty()) changes else emptyList(), errors,
-            notes = if (errors.isEmpty()) dimensionNotes + functionNotes + itemNotes + tagNotes + lootNotes + refmapNotes + coremodNotes + mixins?.notes(project).orEmpty() +
+            notes = if (errors.isEmpty()) dimensionNotes + functionNotes + itemNotes + tagNotes + lootNotes + namespaceRootNotes + refmapNotes + optionalMixinNotes + coremodNotes + mixins?.notes(project).orEmpty() +
                 legacyGeometry?.notes(project).orEmpty() + trims.notes() else emptyList())
+    }
+
+    private fun isReferencedInSources(project: Path, relativePath: String): Boolean {
+        val candidates = mutableListOf<Path>()
+        val src = project.resolve("src")
+        if (src.isDirectory()) {
+            Files.walk(src).use { stream ->
+                stream.filter { it.isRegularFile() && it.extension in setOf("java", "kt", "gradle", "kts") }
+                    .forEach { candidates.add(it) }
+            }
+        }
+        listOf(project.resolve("build.gradle"), project.resolve("build.gradle.kts"))
+            .filter { it.isRegularFile() }
+            .forEach { candidates.add(it) }
+        return candidates.any { file ->
+            relativePath in file.readText().replace('\\', '/')
+        }
     }
 
     /**
@@ -744,6 +956,50 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
      * before `data/<namespace>/structure/<path>.nbt`. 26.1.2 GameTest servers only load resource templates, as
      * binary NBT. Each structure a ported test names must therefore be a binary resource of its source set.
      */
+    private fun migrateEnumExtensions(
+        roots: List<Path>,
+        read: (Path) -> String,
+        prettyJson: kotlinx.serialization.json.Json,
+        onUpdate: (Path, String) -> Unit
+    ) {
+        for (root in roots) {
+            val file = root.resolve("META-INF/enumextensions.json")
+            if (!file.isRegularFile()) continue
+            val obj = resourceJson(read(file)) as? JsonObject
+                ?: throw IllegalArgumentException("$file must contain a JSON object")
+            val entries = obj["entries"] as? JsonArray ?: continue
+            var changed = false
+            val updatedEntries = buildList<kotlinx.serialization.json.JsonElement> {
+                for (element in entries) {
+                    val entry = element as? JsonObject ?: throw IllegalArgumentException("$file contains a non-object entry")
+                    val enumTarget = (entry["enum"] as? JsonPrimitive)?.contentOrNull
+                    if (enumTarget == "net/minecraft/client/RecipeBookCategories") {
+                        changed = true
+                        continue
+                    }
+                    if (enumTarget == "net/minecraft/client/model/HumanoidModel\$ArmPose" &&
+                        (entry["constructor"] as? JsonPrimitive)?.contentOrNull == "(ZLnet/neoforged/neoforge/client/IArmPoseTransformer;)V"
+                    ) {
+                        val updatedMap = entry.toMutableMap()
+                        updatedMap["constructor"] = JsonPrimitive("(ZZLnet/neoforged/neoforge/client/IArmPoseTransformer;)V")
+                        val params = entry["parameters"]
+                        if (params is JsonArray && params.size == 2) {
+                            updatedMap["parameters"] = JsonArray(listOf(params[0], JsonPrimitive(false), params[1]))
+                        }
+                        add(JsonObject(updatedMap))
+                        changed = true
+                    } else {
+                        add(entry)
+                    }
+                }
+            }
+            if (changed) {
+                val nextObj = obj.toMutableMap().apply { put("entries", JsonArray(updatedEntries)) }
+                onUpdate(file, prettyJson.encodeToString(JsonObject.serializer(), JsonObject(nextObj)) + "\n")
+            }
+        }
+    }
+
     private fun gameTestStructures(project: Path, binaries: MutableMap<Path, ByteArray>, changes: MutableList<Change>, errors: MutableList<String>) {
         val required = gameTests?.required.orEmpty()
         val main = project.resolve("src/main/java").toAbsolutePath().normalize()

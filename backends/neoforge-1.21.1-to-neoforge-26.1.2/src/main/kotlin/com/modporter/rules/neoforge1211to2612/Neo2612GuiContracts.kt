@@ -21,12 +21,14 @@ class Neo2612GuiContracts(project: Path, types: TypeSolver, mixins: Neo2612Gener
     private val pose = Neo2612GuiPose(project, types, units, fileOf)
     private val signs = Neo2612SignEditors(project)
     private val blockAnimations = Neo2612GuiBlockAnimations(project, fileOf)
-    private val screens = Neo2612GuiScreens(project, types, mixins, fileOf)
     private val simi = Neo2612LegacySimiScreens(project, targetPonderPinned)
     private val tooltips = Neo2612LegacyTooltips(project, targetPonderPinned)
     private val toolSelection = Neo2612LegacyToolSelection(targetPonderPinned)
     private val trainHud = Neo2612LegacyTrainHud(project, sourceModules, targetPonderPinned, mixins)
     private val trainMap = Neo2612FtbMapOverlay(project, targetPonderPinned, targetFtbPinned)
+    private val screens = Neo2612GuiScreens(project, types, mixins, fileOf) { call ->
+        blockAnimations.ownsBufferSource(call) || trainMap.ownsBufferSource(call)
+    }
     private val schedule = Neo2612LegacySchedule(targetPonderPinned)
     private val cannonDecorator = Neo2612LegacyCannonDecorator(project, mixins, units)
     private val wrenchMenu = Neo2612LegacyWrenchMenu(project, targetPonderPinned, mixins)
@@ -51,6 +53,8 @@ class Neo2612GuiContracts(project: Path, types: TypeSolver, mixins: Neo2612Gener
     internal fun claimedDispatcherCalls(): Set<MethodCallExpr> = pose.claimedDispatcherCalls
 
     internal fun ownsInventoryCall(call: MethodCallExpr): Boolean = pose.ownsInventoryCall(call)
+
+    internal fun markQuadsUsed() { pose.markQuadsUsed() }
 
     fun generated(): Map<Path, String> = screens.generated() + blockAnimations.generated() + pose.generated() + simi.generated() +
         tooltips.generated() + trainMap.generated() + wrenchMenu.generated() + signs.generated()

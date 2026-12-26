@@ -9,7 +9,9 @@ import com.github.javaparser.ast.body.ConstructorDeclaration
 import com.github.javaparser.ast.body.InitializerDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.*
+import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.Type
 import com.github.javaparser.resolution.TypeSolver
@@ -57,7 +59,8 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
                              modules: List<com.modporter.platforms.neoforge.ResolvedSourceModule> = emptyList(),
                              private val blockCameraOrientations: Set<MethodCallExpr> = emptySet(),
                              private val nativeAvatarModelClaims: Set<Node> = emptySet(),
-                             private val nativeAvatarModelUnit: (CompilationUnit) -> Boolean = { false }) {
+                             private val nativeAvatarModelUnit: (CompilationUnit) -> Boolean = { false },
+                             linkedLibraries: List<Pair<List<String>, Path>> = emptyList()) {
     companion object {
         const val DISPATCHER = "net.minecraft.client.renderer.entity.EntityRenderDispatcher"
         const val MODEL_PART = "net.minecraft.client.model.geom.ModelPart"
@@ -118,7 +121,8 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
             "net.minecraft.client.model.BoatModel" to "LegacyBoatModel",
             "net.minecraft.client.model.ChestBoatModel" to "LegacyChestBoatModel",
             "net.minecraft.client.model.ArmorStandArmorModel" to "LegacyArmorStandArmorModel",
-            "net.minecraft.client.model.ArmorStandModel" to "LegacyArmorStandModel")
+            "net.minecraft.client.model.ArmorStandModel" to "LegacyArmorStandModel",
+            "net.minecraft.client.model.VillagerModel" to "LegacyVillagerModel")
         /**
          * Concrete 1.21.1 vanilla renderers and layers with a generated 1.21.1-exact legacy class, generated for a project
          * naming them: 26.1.2 replaced them with render-state classes of other models (SheepFurLayer is the 26.1.2
@@ -127,6 +131,7 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
         private val VANILLA_RENDERERS: Map<String, String> get() = linkedMapOf(
             "net.minecraft.client.renderer.entity.SheepRenderer" to "LegacySheepRenderer",
             "net.minecraft.client.renderer.entity.SpiderRenderer" to "LegacySpiderRenderer",
+            "net.minecraft.client.renderer.entity.FallingBlockRenderer" to "LegacyFallingBlockRenderer",
             "net.minecraft.client.renderer.entity.layers.SpiderEyesLayer" to "LegacySpiderEyesLayer",
             "net.minecraft.client.renderer.entity.layers.SheepFurLayer" to "LegacySheepFurLayer",
             "net.minecraft.client.renderer.entity.layers.SlimeOuterLayer" to "LegacySlimeOuterLayer",
@@ -170,6 +175,8 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
             "LegacySlimeOuterLayer" to listOf("LegacySlimeModel"),
             "LegacySpiderRenderer" to listOf("LegacySpiderModel", "LegacySpiderEyesLayer"),
             "LegacyVillagerProfessionLayer" to listOf("LegacyVillagerHeadModel"),
+            "LegacyItemInHandLayer" to listOf("LegacyArmedModel"),
+            "LegacyVillagerModel" to listOf("LegacyVillagerHeadModel"),
             "LegacySpiderEyesLayer" to listOf("LegacySpiderModel"),
             "LegacyHumanoidArmorLayer" to listOf("LegacyHumanoidModel", "LegacyArmorWearer"),
             "LegacyStuckInBodyLayer" to listOf("LegacyPlayerModel"),
@@ -260,7 +267,11 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
             "STRAY_INNER_ARMOR" to INNER_ARMOR, "STRAY_OUTER_ARMOR" to OUTER_ARMOR,
             "WITHER_SKELETON_INNER_ARMOR" to INNER_ARMOR, "WITHER_SKELETON_OUTER_ARMOR" to OUTER_ARMOR,
             "ZOMBIE_INNER_ARMOR" to INNER_ARMOR, "ZOMBIE_OUTER_ARMOR" to OUTER_ARMOR,
-            "ZOMBIFIED_PIGLIN_INNER_ARMOR" to INNER_ARMOR, "ZOMBIFIED_PIGLIN_OUTER_ARMOR" to PIGLIN_OUTER_ARMOR)
+            "ZOMBIFIED_PIGLIN_INNER_ARMOR" to INNER_ARMOR, "ZOMBIFIED_PIGLIN_OUTER_ARMOR" to PIGLIN_OUTER_ARMOR,
+            "ARMOR_STAND_INNER_ARMOR" to ("LegacyArmorStandArmorModel" to "@C@.createBodyLayer(new $DEFORMATION(0.5F))"),
+            "ARMOR_STAND_OUTER_ARMOR" to ("LegacyArmorStandArmorModel" to "@C@.createBodyLayer(new $DEFORMATION(1.0F))"),
+            "VILLAGER" to ("LegacyVillagerModel" to "$LAYER_DEFINITION.create(@C@.createBodyModel(), 64, 64)"),
+            "WANDERING_TRADER" to ("LegacyVillagerModel" to "$LAYER_DEFINITION.create(@C@.createBodyModel(), 64, 64)"))
         const val LIVING_RENDERER = "net.minecraft.client.renderer.entity.LivingEntityRenderer"
         const val RENDER_LAYER_PARENT = "net.minecraft.client.renderer.entity.RenderLayerParent"
         const val ENTITY = "net.minecraft.world.entity.Entity"
@@ -362,7 +373,7 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
             try {
                 bindPoses(unit)
                 bindCulling(unit, cullingWriters)
-                if (!isMixinUnit(unit)) bind(unit)
+                if (isMixinUnit(unit)) bindHumanoidArmPoseMixins(unit) else bind(unit)
             } catch (failure: IllegalArgumentException) {
                 failures[unit] = failure.message ?: failure.toString()
             }
@@ -493,7 +504,80 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
      * (getModel() is a plain getter, no source renderer overrides it): r becomes the 26.1.2 renderer, the test the 26.1.2
      * LivingEntityRenderer, and the argument null. Any other use leaves the site to the gates below.
      */
+    private data class LinkedModelLibrary(val basePackage: String, val legacyEntityModels: Set<String>)
+
+    private val linkedModelLibrary: LinkedModelLibrary? = discoverLinkedModelLibrary(units, linkedLibraries)
+    /** Shared LegacyModel / LegacyEntityModel package of a linked ported library whose entity models this project extends or names. */
+    val sharedModelBasePackage: String? = linkedModelLibrary?.basePackage
+    private val linkedLegacyEntityModels: Set<String> = linkedModelLibrary?.legacyEntityModels.orEmpty()
+    private val modelBasePkg: String get() = sharedModelBasePackage ?: pkg
+
+    private fun discoverLinkedModelLibrary(
+        units: List<CompilationUnit>,
+        linkedLibraries: List<Pair<List<String>, Path>>
+    ): LinkedModelLibrary? {
+        if (linkedLibraries.isEmpty()) return null
+        val entityModelEntryRegex = Regex("""^(com/modporter/generated/[a-z][a-z0-9_]{1,63}/v2612/client/entity)/LegacyEntityModel\.class$""")
+        val matched = mutableListOf<LinkedModelLibrary>()
+        for ((prefixes, jar) in linkedLibraries) {
+            if (!java.nio.file.Files.isRegularFile(jar)) continue
+            val candidate = runCatching {
+                java.util.zip.ZipFile(jar.toFile()).use { zip ->
+                    val entries = zip.entries().asSequence().toList()
+                    val baseInternal = entries.mapNotNull { entityModelEntryRegex.matchEntire(it.name)?.groupValues?.get(1) }.singleOrNull()
+                        ?: return@use null
+                    if (zip.getEntry("$baseInternal/LegacyModel.class") == null) return@use null
+                    val basePkg = baseInternal.replace('/', '.')
+                    val targetSuper = "$basePkg.LegacyEntityModel"
+                    val superMap = HashMap<String, String>()
+                    for (entry in entries) {
+                        if (!entry.name.endsWith(".class") || '$' in entry.name) continue
+                        val qn = entry.name.removeSuffix(".class").replace('/', '.')
+                        if (prefixes.isNotEmpty() && prefixes.none { qn.startsWith(it) }) continue
+                        zip.getInputStream(entry).use { input ->
+                            val cf = javassist.bytecode.ClassFile(java.io.DataInputStream(input))
+                            cf.superclass?.let { superMap[qn] = it }
+                        }
+                    }
+                    val legacyModels = HashSet<String>()
+                    fun reachesLegacyEntityModel(qn: String): Boolean {
+                        if (qn == targetSuper || qn in legacyModels) return true
+                        val visited = HashSet<String>()
+                        var cur: String? = qn
+                        while (cur != null && visited.add(cur)) {
+                            val sup = superMap[cur] ?: return false
+                            if (sup == targetSuper || sup in legacyModels) {
+                                legacyModels += visited
+                                return true
+                            }
+                            cur = sup
+                        }
+                        return false
+                    }
+                    for (qn in superMap.keys) reachesLegacyEntityModel(qn)
+                    if (legacyModels.isEmpty()) return@use null
+                    val simpleNames = legacyModels.map { it.substringAfterLast('.') }.toSet()
+                    val referenced = units.any { unit ->
+                        unit.imports.any { !it.isStatic && (it.nameAsString in legacyModels || (it.isAsterisk && legacyModels.any { m -> m.startsWith(it.nameAsString + ".") })) } ||
+                            unit.findAll(ClassOrInterfaceType::class.java).any { t ->
+                                t.nameAsString in simpleNames &&
+                                    runCatching { t.resolve().asReferenceType().qualifiedName }.getOrNull() in legacyModels
+                            }
+                    }
+                    if (referenced) LinkedModelLibrary(basePkg, legacyModels) else null
+                }
+            }.getOrNull()
+            if (candidate != null) matched += candidate
+        }
+        val distinct = matched.distinctBy { it.basePackage }
+        require(distinct.size <= 1) {
+            "Conflicting linked ported libraries export LegacyEntityModel base classes: ${distinct.joinToString { it.basePackage }}"
+        }
+        return distinct.singleOrNull()
+    }
+
     private fun bindDispatcherLivingTests(unit: CompilationUnit, unitActions: MutableList<() -> Unit>) {
+        val nativeHumanoidParts = setOf("head", "hat", "body", "rightArm", "leftArm", "rightLeg", "leftLeg")
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString != "getRenderer" || call.arguments.size != 1 || owner(call, setOf(DISPATCHER)) != DISPATCHER) continue
             val declarator = call.parentNode.orElse(null) as? com.github.javaparser.ast.body.VariableDeclarator ?: continue
@@ -502,43 +586,136 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
             val uses = method.findAll(NameExpr::class.java).filter { it.nameAsString == declarator.nameAsString }
             if (uses.any { use -> runCatching { (use.resolve() as? com.github.javaparser.resolution.declarations.AssociableToAST)?.toAst()?.orElse(null) }
                     .getOrNull().let { it !== declarator && it !== declarator.parentNode.orElse(null) } }) continue
+            fun isGuardedLiving(node: Node): Boolean {
+                fun isLivingCheck(expr: Expression): Boolean = when (expr) {
+                    is EnclosedExpr -> isLivingCheck(expr.inner)
+                    is InstanceOfExpr -> (expr.expression as? NameExpr)?.nameAsString == declarator.nameAsString && livingRenderer(expr.type)
+                    is BinaryExpr -> expr.operator == BinaryExpr.Operator.AND && (isLivingCheck(expr.left) || isLivingCheck(expr.right))
+                    else -> false
+                }
+                return generateSequence(node) { it.parentNode.orElse(null) }.zipWithNext().any { (child, parent) ->
+                    (parent is com.github.javaparser.ast.stmt.IfStmt && parent.thenStmt === child && isLivingCheck(parent.condition)) ||
+                        (parent is BinaryExpr && parent.operator == BinaryExpr.Operator.AND && parent.right === child && isLivingCheck(parent.left))
+                }
+            }
             val tests = mutableListOf<InstanceOfExpr>()
-            val models = mutableListOf<Pair<MethodCallExpr, Parameter>>()
+            val livingCasts = mutableListOf<CastExpr>()
+            val unreadModels = mutableListOf<Pair<MethodCallExpr, Parameter>>()
+            val nullCheckedModelLocals = mutableListOf<com.github.javaparser.ast.body.VariableDeclarator>()
+            val nativeHumanoidTests = mutableListOf<InstanceOfExpr>()
+            val nativeHumanoidCasts = mutableListOf<CastExpr>()
+            val nativeModelCalls = mutableListOf<MethodCallExpr>()
+            val legacyModelCalls = mutableListOf<MethodCallExpr>()
             val all = uses.all { use ->
                 val parent = use.parentNode.orElse(null)
-                if (parent is InstanceOfExpr && parent.expression === use && !parent.pattern.isPresent && livingRenderer(parent.type) &&
-                    (parent.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.IfStmt)?.condition === parent) {
-                    tests += parent
-                    return@all true
+                if (parent is InstanceOfExpr && parent.expression === use && !parent.pattern.isPresent && livingRenderer(parent.type)) {
+                    val host = parent.parentNode.orElse(null)
+                    if ((host is com.github.javaparser.ast.stmt.IfStmt && host.condition === parent) ||
+                        (host is BinaryExpr && host.operator == BinaryExpr.Operator.AND && host.left === parent)) {
+                        tests += parent
+                        return@all true
+                    }
                 }
                 val cast = parent as? CastExpr
                 val getModel = (cast?.parentNode?.orElse(null) as? EnclosedExpr)?.parentNode?.orElse(null) as? MethodCallExpr
-                val receiver = getModel?.takeIf { it.nameAsString == "getModel" && it.arguments.isEmpty() && cast!!.expression === use && livingRenderer(cast.type) }
-                    ?.parentNode?.orElse(null) as? MethodCallExpr ?: return@all false
-                // 1.21.1 cast the renderer only where it had tested it: the cast never failed.
-                val guarded = generateSequence(getModel as Node) { it.parentNode.orElse(null) }.zipWithNext().any { (child, node) ->
-                    node is com.github.javaparser.ast.stmt.IfStmt && node.thenStmt === child && (node.condition as? InstanceOfExpr)?.let { test ->
-                        (test.expression as? NameExpr)?.nameAsString == declarator.nameAsString && livingRenderer(test.type) } == true
+                if (getModel == null || getModel.nameAsString != "getModel" || getModel.arguments.isNotEmpty() ||
+                    cast!!.expression !== use || !livingRenderer(cast.type) || !isGuardedLiving(getModel)) {
+                    return@all false
                 }
-                val parameter = if (guarded) unreadParameter(receiver, receiver.arguments.indexOfFirst { it === getModel }) else null
-                if (parameter != null) models += getModel to parameter
-                parameter != null
+                val gmParent = getModel.parentNode.orElse(null)
+                // Case 1: passed to a method parameter that no implementation reads.
+                if (gmParent is MethodCallExpr) {
+                    val parameter = unreadParameter(gmParent, gmParent.arguments.indexOfFirst { it === getModel })
+                    if (parameter != null) {
+                        unreadModels += getModel to parameter
+                        return@all true
+                    }
+                }
+                // Case 2: assigned to a local EntityModel only tested for null/non-null.
+                if (gmParent is AssignExpr && gmParent.value === getModel && gmParent.operator == AssignExpr.Operator.ASSIGN && gmParent.target is NameExpr) {
+                    val targetName = gmParent.target.asNameExpr().nameAsString
+                    val localDecl = method.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java)
+                        .singleOrNull { it.nameAsString == targetName }
+                    val localType = localDecl?.let { runCatching { it.type.resolve().asReferenceType().qualifiedName }.getOrNull() }
+                    val localUses = if (localDecl != null) method.findAll(NameExpr::class.java).filter { it.nameAsString == targetName } else emptyList()
+                    val onlyNullChecks = localDecl != null && localType == "net.minecraft.client.model.EntityModel" &&
+                        localDecl.initializer.map { it is NullLiteralExpr }.orElse(true) &&
+                        localUses.all { lu ->
+                            val lp = lu.parentNode.orElse(null)
+                            lp === gmParent || (lp is BinaryExpr &&
+                                (lp.operator == BinaryExpr.Operator.EQUALS || lp.operator == BinaryExpr.Operator.NOT_EQUALS) &&
+                                (lp.left is NullLiteralExpr || lp.right is NullLiteralExpr))
+                        }
+                    if (onlyNullChecks) {
+                        livingCasts += cast
+                        nativeModelCalls += getModel
+                        if (localDecl!! !in nullCheckedModelLocals) nullCheckedModelLocals += localDecl
+                        return@all true
+                    }
+                }
+                // Case 3: tested against HumanoidModel / cast to HumanoidModel solely to read native ModelPart fields.
+                if (gmParent is InstanceOfExpr && gmParent.expression === getModel && !gmParent.pattern.isPresent &&
+                    runCatching { gmParent.type.resolve().asReferenceType().qualifiedName }.getOrNull() == HUMANOID_MODEL) {
+                    livingCasts += cast
+                    nativeModelCalls += getModel
+                    nativeHumanoidTests += gmParent
+                    return@all true
+                }
+                if (gmParent is CastExpr && gmParent.expression === getModel &&
+                    runCatching { gmParent.type.resolve().asReferenceType().qualifiedName }.getOrNull() == HUMANOID_MODEL) {
+                    val partAccess = (gmParent.parentNode.orElse(null) as? EnclosedExpr)?.parentNode?.orElse(null) as? FieldAccessExpr
+                    if (partAccess != null && partAccess.nameAsString in nativeHumanoidParts) {
+                        livingCasts += cast
+                        nativeModelCalls += getModel
+                        nativeHumanoidCasts += gmParent
+                        return@all true
+                    }
+                }
+                // Case 4: tested against a proven legacy entity model (project or linked-library model).
+                if (gmParent is InstanceOfExpr && gmParent.expression === getModel) {
+                    val tested = runCatching { gmParent.type.resolve() }.getOrNull()
+                    if (tested != null && isLegacyModelType(tested)) {
+                        livingCasts += cast
+                        legacyModelCalls += getModel
+                        return@all true
+                    }
+                }
+                false
             }
             if (!all || tests.isEmpty()) continue
+            val isLegacyMode = legacyModelCalls.isNotEmpty()
+            if (isLegacyMode && (unreadModels.isNotEmpty() || nullCheckedModelLocals.isNotEmpty() || nativeHumanoidTests.isNotEmpty() || nativeHumanoidCasts.isNotEmpty())) {
+                continue
+            }
             renderers = true
             claimedNodes += declarator.type
             claimedNodes += call
             tests.forEach { claimedNodes += it.type }
-            models.forEach { claimedNodes += it.first }
-            dispatcherNotes += unit to (":${call.begin.map { it.line }.orElse(0)}: `${declarator.nameAsString}` is the 26.1.2 dispatcher renderer, tested " +
-                "against the 26.1.2 LivingEntityRenderer (living exactly for the entity types 1.21.1 drew with a living renderer), and the model it " +
-                "handed to ${models.joinToString { "`${(it.first.parentNode.get() as MethodCallExpr).nameAsString}`" }.ifEmpty { "no method" }}, " +
-                "which no implementation reads, is null")
+            livingCasts.forEach { claimedNodes += it.type }
+            unreadModels.forEach { claimedNodes += it.first }
+            nullCheckedModelLocals.forEach { claimedNodes += it.type }
+            nativeHumanoidTests.forEach { claimedNodes += it.type }
+            nativeHumanoidCasts.forEach { claimedNodes += it.type }
+            nativeModelCalls.forEach { claimedNodes += it }
+            legacyModelCalls.forEach { claimedNodes += it }
+            dispatcherNotes += unit to (":${call.begin.map { it.line }.orElse(0)}: `${declarator.nameAsString}` is the 26.1.2 dispatcher renderer" +
+                when {
+                    isLegacyMode -> ", tested against LegacyLivingEntityRenderer and read through legacyModel()"
+                    nativeHumanoidTests.isNotEmpty() || nativeHumanoidCasts.isNotEmpty() -> ", tested against 26.1.2 LivingEntityRenderer and native HumanoidModel parts"
+                    nullCheckedModelLocals.isNotEmpty() -> ", tested against 26.1.2 LivingEntityRenderer for non-null model presence"
+                    else -> ", tested against the 26.1.2 LivingEntityRenderer (living exactly for the entity types 1.21.1 drew with a living renderer), and the model it handed to ${unreadModels.joinToString { "`${(it.first.parentNode.get() as MethodCallExpr).nameAsString}`" }.ifEmpty { "no method" }}, which no implementation reads, is null"
+                })
             unitActions += {
                 retypeLocal(declarator, StaticJavaParser.parseClassOrInterfaceType("net.minecraft.client.renderer.entity.EntityRenderer<?, ?>"))
-                tests.forEach { it.setType(StaticJavaParser.parseClassOrInterfaceType("net.minecraft.client.renderer.entity.LivingEntityRenderer<?, ?, ?>")) }
+                val targetLiving = if (isLegacyMode) "$pkg.LegacyLivingEntityRenderer<?, ?>" else "net.minecraft.client.renderer.entity.LivingEntityRenderer<?, ?, ?>"
+                tests.forEach { it.setType(StaticJavaParser.parseClassOrInterfaceType(targetLiving)) }
+                livingCasts.forEach { it.setType(StaticJavaParser.parseClassOrInterfaceType(targetLiving)) }
                 // The method has no other overload of its arity (unreadParameter): a plain null selects it.
-                models.forEach { (getModel, _) -> getModel.replace(NullLiteralExpr()) }
+                unreadModels.forEach { (getModel, _) -> getModel.replace(NullLiteralExpr()) }
+                nullCheckedModelLocals.forEach { retypeLocal(it, StaticJavaParser.parseClassOrInterfaceType("net.minecraft.client.model.EntityModel<?>")) }
+                nativeHumanoidTests.forEach { it.setType(StaticJavaParser.parseClassOrInterfaceType("net.minecraft.client.model.HumanoidModel<?>")) }
+                nativeHumanoidCasts.forEach { it.setType(StaticJavaParser.parseClassOrInterfaceType("net.minecraft.client.model.HumanoidModel<?>")) }
+                legacyModelCalls.forEach { it.setName("legacyModel") }
             }
         }
     }
@@ -617,12 +794,21 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
     }
 
     private var livingRootHead: Pair<String, String>? = null
+    private var livingRootBeforeModel: Pair<String, String>? = null
 
     /** The source base-render HEAD callback also runs when a legacy override explicitly calls this base body. */
     fun livingRenderHead(callbackInterface: String, method: String) {
         val callback = callbackInterface to method
         require(livingRootHead == null || livingRootHead == callback) { "Several living render HEAD callback contracts disagree" }
         livingRootHead = callback
+        armorWearer()
+    }
+
+    /** The source pre-model-render callback also runs right before model.renderToBuffer in LegacyLivingRenderer. */
+    fun livingRenderBeforeModel(callbackInterface: String, method: String) {
+        val callback = callbackInterface to method
+        require(livingRootBeforeModel == null || livingRootBeforeModel == callback) { "Several living render pre-model callback contracts disagree" }
+        livingRootBeforeModel = callback
         armorWearer()
     }
 
@@ -637,6 +823,7 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
     private val firstPerson = Neo2612FirstPersonHands(units, types, { pkg }) { name -> playerModelAccessor(name) }
     /** A pattern consumed or diagnosed whole by the legacy-saddle family. */
     fun ownsPattern(test: InstanceOfExpr): Boolean = test in avatarPatternTests || saddles.ownsPattern(test) ||
+        renderEvents.ownsModelSwapPattern(test) ||
         (test.findAncestor(MethodDeclaration::class.java).orElse(null)?.nameAsString == "registerOn" &&
             (legacyBacktankLayer.retargetsPattern(test) || legacyHatLayer?.retargetsPattern(test) == true))
     /** A model-view pattern proved safe for the api-types pass's existing deferred type retarget. */
@@ -649,15 +836,15 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
         if (!test.pattern.isPresent) return false
         val target = runCatching { test.type.resolve() }.getOrNull()?.takeIf { it.isReferenceType }?.asReferenceType() ?: return false
         val targetName = target.qualifiedName
-        val isLegacyModelTarget = targetName in MODELS || run {
+        val isLegacyModelTarget = targetName in MODELS || targetName in linkedLegacyEntityModels || run {
             var current: ResolvedReferenceTypeDeclaration? = target.typeDeclaration.orElse(null)
             while (current != null && current.qualifiedName in sourceTypes) {
                 val c = current
                 val sup = runCatching { c.asClass().superClass.orElse(null) }.getOrNull() ?: break
-                if (sup.qualifiedName in MODELS) return@run true
+                if (sup.qualifiedName in MODELS || sup.qualifiedName in linkedLegacyEntityModels) return@run true
                 current = sup.typeDeclaration.orElse(null)
             }
-            false
+            current?.qualifiedName in linkedLegacyEntityModels
         }
         if (!isLegacyModelTarget) return false
         val expr = test.expression
@@ -677,17 +864,17 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
         type.isWildcard -> type.asWildcard().let { it.isExtends && isLegacyModelType(it.boundedType) }
         type.isReferenceType -> {
             val name = type.asReferenceType().qualifiedName
-            if (name in MODELS || name == ARMED_MODEL || name == HEADED_MODEL) true
+            if (name in MODELS || name == ARMED_MODEL || name == HEADED_MODEL || name in linkedLegacyEntityModels) true
             else {
                 var current: ResolvedReferenceTypeDeclaration? = type.asReferenceType().typeDeclaration.orElse(null)
                 while (current != null && current.qualifiedName in sourceTypes) {
                     val c = current
                     val sup = runCatching { c.asClass().superClass.orElse(null) }.getOrNull() ?: break
-                    if (sup.qualifiedName in MODELS) break
+                    if (sup.qualifiedName in MODELS || sup.qualifiedName in linkedLegacyEntityModels) break
                     current = sup.typeDeclaration.orElse(null)
                 }
                 val supName = current?.let { runCatching { it.asClass().superClass.orElse(null)?.qualifiedName }.getOrNull() }
-                supName != null && supName in MODELS
+                current?.qualifiedName in linkedLegacyEntityModels || (supName != null && (supName in MODELS || supName in linkedLegacyEntityModels))
             }
         }
         else -> false
@@ -780,7 +967,7 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
     /** A project mixin interface on the 1.21.1 PlayerModel that the generated LegacyPlayerModel implements with its own members. */
     private fun playerModelAccessor(name: String): Boolean =
         mixinInterfaces[name] == "net.minecraft.client.model.PlayerModel" && accessorImplementations[name] is AccessorImplementation
-    private val vanillaLayers = Neo2612LegacyVanillaLayers(units, types, { pkg }, curios)
+    private val vanillaLayers = Neo2612LegacyVanillaLayers(units, types, { pkg }, curios, { modelBasePkg })
 
     init {
         if (vanillaLayers.used || curios.used || firstPerson.used || renderEvents.used || legacyBacktankLayer.used || legacyHatLayer?.used == true) {
@@ -818,7 +1005,7 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
             try {
                 bindPoses(unit)
                 bindCulling(unit, cullingWriters)
-                if (!isMixinUnit(unit)) bind(unit)
+                if (isMixinUnit(unit)) bindHumanoidArmPoseMixins(unit) else bind(unit)
             } catch (failure: IllegalArgumentException) {
                 failures[unit] = failure.message ?: failure.toString()
             }
@@ -927,13 +1114,24 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
      * and the common entity classes (animation state, culling contract) the client classes or source entities use.
      */
     fun generated(): Map<Path, String> {
+        fun sharedClientImports(text: String): String = sharedModelBasePackage?.let { shared ->
+            text.replaceFirst(
+                "package $pkg;",
+                "package $pkg;\nimport $shared.LegacyModel;\nimport $shared.LegacyEntityModel;"
+            )
+        } ?: text
         fun template(name: String) = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template"))
             .bufferedReader().use { it.readText() }.replace("@PACKAGE@", pkg).replace("@ENTITY_PACKAGE@", entityPkg).replace("@MODID@", modId)
             .replace("@YOUNG_ORIGINAL@", youngOriginal).replace("/* @LIVING_ROOT_HEAD@ */", livingRootHead?.let { (callback, method) ->
                 "if ((Object)this instanceof $callback modporterRootHead) {\n" +
                     "            modporterRootHead.$method(entity, partialTick, poseStack);\n" +
                     "        }"
+            } ?: "").replace("/* @LIVING_ROOT_BEFORE_MODEL@ */", livingRootBeforeModel?.let { (callback, method) ->
+                "if ((Object)this instanceof $callback modporterRootBeforeModel) {\n" +
+                    "            modporterRootBeforeModel.$method(entity, partialTick, poseStack);\n" +
+                    "        }"
             } ?: "").let(boats::fill)
+        fun clientTemplate(name: String) = sharedClientImports(template(name))
         fun client(name: String) = project.resolve("src/main/java/${pkg.replace('.', '/')}/$name.java")
         fun common(name: String) = project.resolve("src/main/java/${entityPkg.replace('.', '/')}/$name.java")
         val output = linkedMapOf<Path, String>()
@@ -943,27 +1141,28 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
             listOfNotNull("LegacyVanillaLayers".takeIf { vanillaLayers.used || dispatches || firstPerson.used || renderEvents.used || legacyBacktankLayer.used || legacyHatLayer?.used == true || playerRenderHelpersUsed },
                 "LegacyRenderEvents".takeIf { renderEvents.used }) +
             (if (curios.used) listOf("LegacyCurioRenderer", "LegacyCuriosRendererRegistry") else emptyList()))
-        if (modelSet) (MODEL_TEMPLATES + modelClasses).forEach { output[client(it)] = template(it) }
+        val emittedBaseModels = if (sharedModelBasePackage != null) MODEL_TEMPLATES - setOf("LegacyModel", "LegacyEntityModel") else MODEL_TEMPLATES
+        if (modelSet) (emittedBaseModels + modelClasses).forEach { output[client(it)] = clientTemplate(it) }
         if (renderers) {
-            RENDERER_TEMPLATES.forEach { output[client(it)] = template(it) }
+            RENDERER_TEMPLATES.forEach { output[client(it)] = clientTemplate(it) }
             for ((name, base) in LIVING_RENDERERS) {
-                output[client(name)] = template("LegacyLivingRenderer").replace("@CLASS@", name).replace("@SUPER@", base.first)
+                output[client(name)] = clientTemplate("LegacyLivingRenderer").replace("@CLASS@", name).replace("@SUPER@", base.first)
                     .replace("@ENTITY@", base.second).replace(CONSTRUCTORS, "")
             }
         }
         // The humanoid mob renderer is the living renderer on a 26.1.2 HumanoidMobRenderer, its humanoid state and model handle.
         if (humanoidRenderers) {
-            output[client("LegacyHumanoidMobRenderer")] = template("LegacyLivingRenderer").replace("@CLASS@", "LegacyHumanoidMobRenderer")
+            output[client("LegacyHumanoidMobRenderer")] = clientTemplate("LegacyLivingRenderer").replace("@CLASS@", "LegacyHumanoidMobRenderer")
                 .replace("@SUPER@", "HumanoidMobRenderer").replace("@ENTITY@", "Mob").replace("LegacyLivingState", "LegacyHumanoidState")
                 .replace("LegacyModelHandle", "LegacyHumanoidModelHandle").replace("M extends LegacyEntityModel<T>", "M extends LegacyHumanoidModel<T>")
                 .replace(CONSTRUCTORS, Regex.escapeReplacement(HUMANOID_CONSTRUCTORS))
-            output[client("LegacyHumanoidState")] = template("LegacyHumanoidState")
-            output[client("LegacyHumanoidModelHandle")] = template("LegacyHumanoidModelHandle")
+            output[client("LegacyHumanoidState")] = clientTemplate("LegacyHumanoidState")
+            output[client("LegacyHumanoidModelHandle")] = clientTemplate("LegacyHumanoidModelHandle")
         }
-        if (items) output[client("LegacyEntityItemRenderer")] = template("LegacyEntityItemRenderer")
-        if (wearer) output[client("LegacyArmorWearer")] = template("LegacyArmorWearer")
-        if (nativePoseUnits.isNotEmpty()) output[client("LegacyArmPoseTransformer")] = template("LegacyArmPoseTransformer")
-        if (dispatches) output[client("LegacyEntityDispatcher")] = template("LegacyEntityDispatcher")
+        if (items) output[client("LegacyEntityItemRenderer")] = clientTemplate("LegacyEntityItemRenderer")
+        if (wearer) output[client("LegacyArmorWearer")] = clientTemplate("LegacyArmorWearer")
+        if (nativePoseUnits.isNotEmpty()) output[client("LegacyArmPoseTransformer")] = clientTemplate("LegacyArmPoseTransformer")
+        if (dispatches) output[client("LegacyEntityDispatcher")] = clientTemplate("LegacyEntityDispatcher")
         // A mirrored mixin interface: the legacy class implements it with its own 1.21.1 members.
         for ((name, value) in implementedAccessors) {
             val implementation = value as AccessorImplementation
@@ -1276,9 +1475,127 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
         }
     }
 
+    private fun bindHumanoidArmPoseMixins(unit: CompilationUnit) {
+        val decl = unit.findAll(ClassOrInterfaceDeclaration::class.java).firstOrNull { cls ->
+            cls.annotations.any { ann ->
+                (ann.nameAsString == "Mixin" || ann.nameAsString == "org.spongepowered.asm.mixin.Mixin") &&
+                    ann.findAll(ClassExpr::class.java).any { ce ->
+                        runCatching { ce.type.resolve().asReferenceType().qualifiedName }.getOrNull() == HUMANOID_MODEL ||
+                            ce.type.asString().substringAfterLast('.') == "HumanoidModel"
+                    }
+            }
+        } ?: return
+        val armHooks = decl.methods.filter { method ->
+            method.body.isPresent && method.parameters.size == 2 &&
+                runCatching { method.getParameter(0).type.resolve().describe() }.getOrNull() == "net.minecraft.world.entity.LivingEntity" &&
+                method.getParameter(1).type.asString().substringAfterLast('.') == "CallbackInfo" &&
+                method.annotations.any { ann ->
+                    (ann.nameAsString == "Inject" || ann.nameAsString == "org.spongepowered.asm.mixin.injection.Inject") &&
+                        ann.findAll(StringLiteralExpr::class.java).any { it.asString() in setOf("poseRightArm", "poseLeftArm") }
+                }
+        }
+        if (armHooks.isEmpty()) return
+        val unitActions = actions.getOrPut(unit) { mutableListOf() }
+        val wearerHelper = armorWearer()
+        for (hook in armHooks) {
+            val origName = hook.getParameter(0).nameAsString
+            val stateName = if (origName == "modporterState") "modporterRenderState" else "modporterState"
+            unitActions += {
+                hook.getParameter(0).setType(StaticJavaParser.parseType("net.minecraft.client.renderer.entity.state.HumanoidRenderState"))
+                    .setName(stateName)
+                val body = hook.body.orElseThrow()
+                body.addStatement(0, StaticJavaParser.parseStatement(
+                    "if ($origName == null) { return; }"
+                ))
+                body.addStatement(0, StaticJavaParser.parseStatement(
+                    "net.minecraft.world.entity.LivingEntity $origName = $stateName.getRenderData($wearerHelper.WEARER);"
+                ))
+            }
+        }
+    }
+
+    /**
+     * When a project mixin hands out native 26.1.2 `HumanoidModel` instances (e.g. from `poseRightArm`/`poseLeftArm`),
+     * units that only store, pass, or return `HumanoidModel` or access native 26.1.2 `ModelPart` fields (`leftArm`,
+     * `rightArm`, `head`, `hat`, `body`, `leftLeg`, `rightLeg`, `getArm`) without constructing, subclassing, or calling
+     * removed 1.21.1 `HumanoidModel` methods keep native `net.minecraft.client.model.HumanoidModel`.
+     */
+    private fun isLegacyModelNarrowing(type: ClassOrInterfaceType): Boolean {
+        if (legacyBacktankLayer.legacyParentModel(type) || legacyHatLayer?.legacyParentModel(type) == true) return true
+        val instanceOf = type.findAncestor(InstanceOfExpr::class.java).orElse(null)
+        if (instanceOf != null && (instanceOf.type === type || instanceOf.pattern.map { it.type === type }.orElse(false))) {
+            if (retargetsPattern(instanceOf)) return true
+            val opType = runCatching { Neo2612Resolution.type(instanceOf.expression, types) }.getOrNull()
+            if (opType != null && isLegacyModelType(opType)) return true
+        }
+        val cast = type.parentNode.orElse(null) as? CastExpr
+        if (cast != null && cast.type === type) {
+            val opType = runCatching { Neo2612Resolution.type(cast.expression, types) }.getOrNull()
+            if (opType != null && isLegacyModelType(opType)) return true
+        }
+        return false
+    }
+
+    private fun bindNativeHumanoidCarriers(unit: CompilationUnit) {
+        if (HUMANOID_MODEL !in mixinInstances || ownsNativePoseModel(unit)) return
+        val humanoidTypes = unit.findAll(ClassOrInterfaceType::class.java).filter { type ->
+            !claimed(type) && type.nameAsString == "HumanoidModel" &&
+                runCatching { type.resolve().asReferenceType().qualifiedName }.getOrNull() == HUMANOID_MODEL
+        }
+        if (humanoidTypes.isEmpty()) return
+        val nativeParts = setOf("head", "hat", "body", "rightArm", "leftArm", "rightLeg", "leftLeg")
+        for (type in humanoidTypes) {
+            val parent = type.parentNode.orElse(null)
+            if (parent is ObjectCreationExpr && parent.type === type) return
+            if (parent is ClassOrInterfaceDeclaration) return
+            if (isLegacyModelNarrowing(type)) return
+        }
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            val scope = call.scope.orElse(null) ?: continue
+            val owner = runCatching { Neo2612Resolution.type(scope, types).asReferenceType().qualifiedName }.getOrNull()
+            if (owner == HUMANOID_MODEL && call.nameAsString != "getArm") return
+        }
+        for (fa in unit.findAll(FieldAccessExpr::class.java)) {
+            val owner = runCatching { Neo2612Resolution.type(fa.scope, types).asReferenceType().qualifiedName }.getOrNull()
+            if (owner == HUMANOID_MODEL && fa.nameAsString !in nativeParts) return
+        }
+        nativePoseUnits += unit
+        claimedNodes.addAll(humanoidTypes)
+    }
+
+    private fun bindBookModels(unit: CompilationUnit, unitActions: MutableList<() -> Unit>) {
+        val oldBook = "net.minecraft.client.model.BookModel"
+        val newBook = "net.minecraft.client.model.object.book.BookModel"
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString !in setOf("setupAnim", "render")) continue
+            val scope = call.scope.orElse(null) ?: continue
+            val owner = runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull()
+                ?: runCatching { Neo2612Resolution.type(scope, types).asReferenceType().qualifiedName }.getOrNull()
+            if (owner != oldBook && owner != newBook) continue
+            when {
+                call.nameAsString == "setupAnim" && call.arguments.size == 4 -> {
+                    unitActions += {
+                        val args = call.arguments.map { it.clone() }
+                        val stateCall = MethodCallExpr(
+                            StaticJavaParser.parseExpression("$newBook.State"),
+                            "forAnimation",
+                            NodeList(args)
+                        )
+                        call.setArguments(NodeList<Expression>(stateCall))
+                    }
+                }
+                call.nameAsString == "render" && call.arguments.size in setOf(4, 5) -> {
+                    unitActions += { call.setName("renderToBuffer") }
+                }
+            }
+        }
+    }
+
     private fun bind(unit: CompilationUnit) {
         val unitActions = actions.getOrPut(unit) { mutableListOf() }
         bindNativeArmPoses(unit, unitActions)
+        bindNativeHumanoidCarriers(unit)
+        bindBookModels(unit, unitActions)
         val simpleNames = (MODELS.keys + RENDERERS.keys + VANILLA_RENDERERS.keys + MODEL_SUPPORT.keys + ANIMATION_STATE).map { it.substringAfterLast('.') }.toSet()
         bindAvatarRenderers(unit, unitActions)
         bindVanillaLayers(unit, unitActions)
@@ -1307,7 +1624,7 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
             val createdOrExtended = parent is ObjectCreationExpr && parent.type === type || parent is ClassOrInterfaceDeclaration
             if (!createdOrExtended) mixinInstances[name]?.let { site ->
                 require(privateFinalSingleCtorHumanoidModel(unit, type) || legacyBacktankLayer.legacyParentModel(type) ||
-                    legacyHatLayer?.legacyParentModel(type) == true) {
+                    legacyHatLayer?.legacyParentModel(type) == true || isLegacyModelNarrowing(type)) {
                     "${type.nameAsString} receives the 26.1.2 vanilla instances that mixin $site hands out, " +
                         "which are not the generated legacy ${name.substringAfterLast('.')}: $type"
                 }
@@ -1341,6 +1658,37 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
             if (name == ANIMATION_STATE) animations = true
             if (name !in MODEL_ARGUMENT) continue
             val arguments = type.typeArguments.orElse(null)
+            if (arguments == null && name == RENDER_LAYER) {
+                val loop = type.findAncestor(com.github.javaparser.ast.stmt.ForEachStmt::class.java).orElse(null)
+                val ownerCls = loop?.findAncestor(ClassOrInterfaceDeclaration::class.java)?.orElse(null)
+                val iteratesLayers = loop != null && loop.variable.elementType === type &&
+                    (loop.iterable.toString() == "this.layers" || loop.iterable.toString() == "layers") &&
+                    ownerCls != null && runCatching { LIVING_RENDERER in ancestors(ownerCls.resolve()) }.getOrDefault(false)
+                if (iteratesLayers) continue
+            }
+            if (arguments == null && name == LIVING_RENDERER &&
+                parent is ClassOrInterfaceDeclaration && !parent.isInterface && parent.extendedTypes.any { it === type }) {
+                val ctorCallsOk = parent.constructors.all { ctor ->
+                    val sup = ctor.body.statements.firstOrNull() as? com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
+                    sup == null || sup.isThis || sup.arguments.size != 3 || sup.getArgument(1) is NullLiteralExpr ||
+                        runCatching { isLegacyModelType(Neo2612Resolution.type(sup.getArgument(1), types)) }.getOrDefault(false)
+                }
+                if (ctorCallsOk) {
+                    val extIdx = parent.extendedTypes.indexOfFirst { it === type }
+                    val texMethod = parent.methods.singleOrNull { m ->
+                        m.nameAsString == "getTextureLocation" && m.parameters.size == 1 && !m.isStatic &&
+                            runCatching { m.getParameter(0).type.resolve().describe() }.getOrNull() == ENTITY
+                    }
+                    unitActions += {
+                        parent.extendedTypes[extIdx].setTypeArguments(
+                            StaticJavaParser.parseClassOrInterfaceType("net.minecraft.world.entity.LivingEntity"),
+                            StaticJavaParser.parseClassOrInterfaceType("$modelBasePkg.LegacyEntityModel<net.minecraft.world.entity.LivingEntity>")
+                        )
+                        texMethod?.getParameter(0)?.setType(StaticJavaParser.parseClassOrInterfaceType("net.minecraft.world.entity.LivingEntity"))
+                    }
+                    continue
+                }
+            }
             require(arguments != null && arguments.size == 2) {
                 "Raw ${type.nameAsString} needs its entity and model type arguments for a legacy transport: $type"
             }
@@ -1390,8 +1738,13 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
             if (ENTITY_RENDERER !in chain) continue
             legacyClasses += declaration
             for (method in declaration.methods) {
-                require(!(method.nameAsString == "renderNameTag" && method.parameters.size == 6)) {
-                    "Entity renderer overrides the 1.21.1 name tag draw, which 26.1.2 submits from the extracted name: ${declaration.nameAsString}.${method.declarationAsString}"
+                if (method.nameAsString == "renderNameTag" && method.parameters.size == 6 && !method.isStatic) {
+                    val tailTypes = method.parameters.drop(1).map { runCatching { it.type.resolve().describe() }.getOrNull() }
+                    require(tailTypes == listOf("net.minecraft.network.chat.Component", POSE_STACK, MULTI_BUFFER_SOURCE, "int", "float")) {
+                        "Entity renderer overrides renderNameTag with an unexpected 6-argument signature: ${declaration.nameAsString}.${method.declarationAsString}"
+                    }
+                    renderers = true
+                    if (!reassigned(method, method.getParameter(3))) submissionBuffers += method.getParameter(3)
                 }
                 if (isLegacyRender(method)) {
                     requireOwnSuperRender(method)
@@ -1401,17 +1754,22 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
             }
         }
         bindItemRendering(unit, unitActions, legacyClasses, submissionBuffers)
+        val handledDirectRendererCalls = bindDirectDispatcherRendererCalls(unit, unitActions)
         for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call in handledDirectRendererCalls) continue
             when (call.nameAsString) {
                 "cameraOrientation" -> {
                     if (call in blockCameraOrientations) continue
                     if (call.arguments.isNonEmpty || !call.scope.isPresent || owner(call, setOf(DISPATCHER)) != DISPATCHER) continue
                     require(effectFree(call.scope.get())) { "Dispatcher camera orientation receiver has evaluation effects that need a separate rule: $call" }
-                    require(insideLegacyRenderMethod(call)) {
-                        "Dispatcher camera orientation is only bound inside an instance method of a legacy entity renderer or layer: $call"
+                    if (insideLegacyRenderMethod(call)) {
+                        renderers = true
+                        unitActions += { call.replace(StaticJavaParser.parseExpression("$pkg.LegacyEntityRenderer.cameraOrientation()")) }
+                    } else if (isMinecraftDispatcherBillboardMulPose(call)) {
+                        unitActions += { call.replace(StaticJavaParser.parseExpression("net.minecraft.client.Minecraft.getInstance().gameRenderer.getMainCamera().rotation()")) }
+                    } else {
+                        throw IllegalArgumentException("Dispatcher camera orientation is only bound inside an instance method of a legacy entity renderer or layer: $call")
                     }
-                    renderers = true
-                    unitActions += { call.replace(StaticJavaParser.parseExpression("$pkg.LegacyEntityRenderer.cameraOrientation()")) }
                 }
                 "copyFrom" -> {
                     if (call.arguments.size != 1 || !call.scope.isPresent || call.scope.get() is SuperExpr) continue
@@ -1431,14 +1789,18 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
                 }
                 "render" -> {
                     if (call.arguments.size != 6 && call.arguments.size != 9) continue
+                    if (claimed(call)) continue
                     val owner = owner(call, setOf(DISPATCHER, ENTITY_RENDERER)) ?: continue
                     if (owner == DISPATCHER) {
                         bindDispatcherRender(call, unitActions)
                         continue
                     }
                     if (call.arguments.size != 6) continue
-                    val inOwnBody = call.scope.map { it is SuperExpr }.orElse(false) &&
-                        renderBodies.any { body -> call.findAncestor(MethodDeclaration::class.java).orElse(null) === body }
+                    val enclosingMethod = call.findAncestor(MethodDeclaration::class.java).orElse(null)
+                    val inOwnBody = call.scope.map { it is SuperExpr }.orElse(false) && enclosingMethod != null && (
+                        renderBodies.any { body -> enclosingMethod === body } ||
+                            isProvenPrivateRenderHelperSuperCall(enclosingMethod, call, renderBodies)
+                    )
                     if (!inOwnBody && renderEvents.inSubmission(call)) {
                         bindRendererRender(call, unitActions)
                         continue
@@ -1638,13 +2000,14 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
         val customHead = LAYERS_PACKAGE + "CustomHeadLayer"
         val villagerProfession = LAYERS_PACKAGE + "VillagerProfessionLayer"
         val crossedArms = LAYERS_PACKAGE + "CrossedArmsItemLayer"
+        val itemInHand = LAYERS_PACKAGE + "ItemInHandLayer"
         fun isPureHandRenderer(expr: Expression) = effectFree(expr) ||
             (expr is MethodCallExpr && expr.nameAsString == "getItemInHandRenderer" && expr.arguments.isEmpty() &&
                 expr.scope.map { effectFree(it) }.orElse(true))
         for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
             if (creation.anonymousClassBody.isPresent || creation.arguments.firstOrNull() !is ThisExpr) continue
             val name = runCatching { creation.type.resolve().asReferenceType().qualifiedName }.getOrNull() ?: continue
-            if (name != customHead && name != villagerProfession && name != crossedArms) continue
+            if (name != customHead && name != villagerProfession && name != crossedArms && name != itemInHand) continue
             val enclosing = creation.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: continue
             val decl = runCatching { enclosing.resolve() }.getOrNull() ?: continue
             val chain = ancestors(decl)
@@ -1702,6 +2065,17 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
                     unitActions += {
                         val arg0 = creation.getArgument(0).clone()
                         creation.replace(StaticJavaParser.parseExpression("new $pkg.LegacyCrossedArmsItemLayer<>($arg0)"))
+                    }
+                }
+                itemInHand -> {
+                    if (ARMED_MODEL !in modelAncestors || creation.arguments.size != 2 || !isPureHandRenderer(creation.getArgument(1))) continue
+                    bound += creation.type
+                    vanillaRenderers += "LegacyItemInHandLayer"
+                    items = true
+                    renderers = true
+                    unitActions += {
+                        val arg0 = creation.getArgument(0).clone()
+                        creation.replace(StaticJavaParser.parseExpression("new $pkg.LegacyItemInHandLayer<>($arg0)"))
                     }
                 }
             }
@@ -1829,7 +2203,11 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
                     it == "ModelLayers" && unit.imports.any { import -> !import.isStatic && import.nameAsString == MODEL_LAYERS } } == true
             if (!vanilla) continue
             val owner = runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull()
-            require(owner in setOf("net.minecraft.client.renderer.entity.EntityRendererProvider.Context", "net.minecraft.client.model.geom.EntityModelSet")) {
+            require(owner in setOf(
+                "net.minecraft.client.renderer.entity.EntityRendererProvider.Context",
+                "net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider.Context",
+                "net.minecraft.client.model.geom.EntityModelSet"
+            )) {
                 "Cannot prove that $call bakes the vanilla layer registry"
             }
             val legacy = LEGACY_LAYERS[field]
@@ -1851,6 +2229,82 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
                 "bakes its 1.21.1 vanilla definition `${definition.replace("@C@", legacy.first)}`; a third-party replacement of that vanilla " +
                 "layer definition (EntityRenderersEvent.RegisterLayerDefinitions) would not apply"
             unitActions += { call.replace(StaticJavaParser.parseExpression(definition.replace("@C@", "$pkg.${legacy.first}") + ".bakeRoot()")) }
+        }
+        // Delegating this(ctx, ModelLayers.X, ...) constructors whose target constructor only passes ctx.bakeLayer(param) to super(...)
+        for (cls in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (cls.isInterface) continue
+            for (ctor in cls.constructors) {
+                val inv = ctor.body.statements.firstOrNull() as? com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt ?: continue
+                if (!inv.isThis || ctor.body.statements.size != 1) continue
+                val layerArgs = inv.arguments.mapIndexedNotNull { idx, arg ->
+                    val field = (arg as? FieldAccessExpr)?.nameAsString ?: (arg as? NameExpr)?.nameAsString ?: return@mapIndexedNotNull null
+                    val legacy = LEGACY_LAYERS[field] ?: return@mapIndexedNotNull null
+                    val resolved = runCatching {
+                        when (arg) {
+                            is FieldAccessExpr -> Neo2612Resolution.field(arg, types)
+                            else -> arg.asNameExpr().resolve()
+                        }
+                    }.getOrNull()
+                    val vanilla = if (resolved != null) resolved.isField && resolved.asField().declaringType().qualifiedName == MODEL_LAYERS
+                    else (arg as? FieldAccessExpr)?.scope?.toString()?.let {
+                        it == MODEL_LAYERS || (it == "ModelLayers" && unit.imports.any { imp -> !imp.isStatic && imp.nameAsString == MODEL_LAYERS })
+                    } == true
+                    if (vanilla) idx to (field to legacy) else null
+                }
+                if (layerArgs.isEmpty()) continue
+                val targetCtor = cls.constructors.singleOrNull { it !== ctor && it.parameters.size == inv.arguments.size } ?: continue
+                val targetSuper = targetCtor.body.statements.singleOrNull() as? com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt ?: continue
+                if (targetSuper.isThis) continue
+                val layerByParam = layerArgs.associate { (idx, pair) -> targetCtor.getParameter(idx).nameAsString to pair }
+                val paramMap = targetCtor.parameters.mapIndexed { idx, p -> p.nameAsString to inv.getArgument(idx) }.toMap()
+                val ctxParamNames = targetCtor.parameters.filter { p ->
+                    runCatching { p.type.resolve().describe() }.getOrNull() in setOf(
+                        "net.minecraft.client.renderer.entity.EntityRendererProvider.Context",
+                        "net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider.Context",
+                        "net.minecraft.client.model.geom.EntityModelSet"
+                    )
+                }.map { it.nameAsString }.toSet()
+                val bakeCalls = targetSuper.findAll(MethodCallExpr::class.java).filter { call ->
+                    call.nameAsString == "bakeLayer" && call.arguments.size == 1 &&
+                        (call.getArgument(0) as? NameExpr)?.nameAsString in layerByParam &&
+                        (call.scope.orElse(null) as? NameExpr)?.nameAsString in ctxParamNames
+                }
+                if (bakeCalls.size != layerByParam.size) continue
+                val allUsesAreBake = targetSuper.findAll(NameExpr::class.java).filter { it.nameAsString in layerByParam }
+                    .all { use -> bakeCalls.any { it.getArgument(0) === use } }
+                if (!allUsesAreBake) continue
+                val ctxArgOk = bakeCalls.all { call ->
+                    val ctxName = (call.scope.get() as NameExpr).nameAsString
+                    paramMap[ctxName]?.let(::effectFree) == true
+                }
+                if (!ctxArgOk) continue
+                models = true
+                layerArgs.forEach { (_, pair) ->
+                    val (field, legacy) = pair
+                    vanillaModels += legacy.first
+                    layerNotes += unit to ":${inv.begin.map { it.line }.orElse(0)}: `ModelLayers.$field` " +
+                        "bakes its 1.21.1 vanilla definition `${legacy.second.replace("@C@", legacy.first)}`; delegated constructor inlined"
+                }
+                val newSuper = targetSuper.clone()
+                for (call in newSuper.findAll(MethodCallExpr::class.java).toList()) {
+                    if (call.nameAsString == "bakeLayer" && call.arguments.size == 1 &&
+                        (call.getArgument(0) as? NameExpr)?.nameAsString in layerByParam &&
+                        (call.scope.orElse(null) as? NameExpr)?.nameAsString in ctxParamNames
+                    ) {
+                        val (_, legacy) = layerByParam.getValue((call.getArgument(0) as NameExpr).nameAsString)
+                        call.replace(StaticJavaParser.parseExpression(legacy.second.replace("@C@", "$pkg.${legacy.first}") + ".bakeRoot()"))
+                    }
+                }
+                for (use in newSuper.findAll(NameExpr::class.java).toList()) {
+                    val replacementArg = paramMap[use.nameAsString] ?: continue
+                    if (use.parentNode.isPresent && (use.parentNode.orElse(null) as? FieldAccessExpr)?.name !== use.name) {
+                        use.replace(replacementArg.clone())
+                    }
+                }
+                unitActions += {
+                    inv.replace(newSuper)
+                }
+            }
         }
     }
 
@@ -1952,7 +2406,50 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
                 }
             }
         }
+        val gui3dHandled = java.util.Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
         for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (!inLegacy(call) || call.nameAsString != "isGui3d" || call.arguments.isNotEmpty()) continue
+            val getItemModel = call.scope.orElse(null) as? MethodCallExpr ?: continue
+            if (getItemModel.nameAsString != "getItemModel" || getItemModel.arguments.size != 1 ||
+                owner(getItemModel, setOf("net.minecraft.client.renderer.ItemModelShaper")) == null) continue
+            val argType = runCatching { Neo2612Resolution.type(getItemModel.getArgument(0), types).describe() }.getOrNull()
+            if (argType != "net.minecraft.world.item.ItemStack") continue
+            val getShaper = getItemModel.scope.orElse(null) as? MethodCallExpr ?: continue
+            if (getShaper.nameAsString != "getItemModelShaper" || getShaper.arguments.isNotEmpty() ||
+                owner(getShaper, setOf(ITEM_RENDERER)) != ITEM_RENDERER) continue
+            val getRenderer = getShaper.scope.orElse(null) as? MethodCallExpr ?: continue
+            if (getRenderer.nameAsString != "getItemRenderer" || getRenderer.arguments.isNotEmpty() ||
+                owner(getRenderer, ITEM_RENDERER_OWNERS) == null) continue
+            if (!getRenderer.scope.map(::effectFree).orElse(true)) continue
+            gui3dHandled += getRenderer
+            gui3dHandled += getShaper
+            renderers = true
+            items = true
+            unitActions += {
+                val stackArg = getItemModel.getArgument(0).clone()
+                val replacement = MethodCallExpr(StaticJavaParser.parseExpression(target), "isGui3d").addArgument(stackArg)
+                call.replace(replacement)
+            }
+        }
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call in gui3dHandled) continue
+            // 1.21.1 ItemRenderer.getArmorFoilBuffer is a pure static helper over any MultiBufferSource; bind it even outside legacy renderers (e.g. RenderLivingEvent listeners).
+            if (call.nameAsString == "getArmorFoilBuffer" && call.arguments.size == 3 && owner(call, setOf(ITEM_RENDERER)) == ITEM_RENDERER) {
+                val resolved = Neo2612Resolution.method(call, types)
+                val signature = (0 until resolved.numberOfParams).map { resolved.getParam(it).type.describe() }
+                if (signature == ARMOR_FOIL_BUFFER && resolved.isStatic) {
+                    renderers = true
+                    items = true
+                    armorFoilCalls += call
+                    unitActions += {
+                        val arguments = call.arguments.toList()
+                        val replacement = MethodCallExpr(StaticJavaParser.parseExpression(target), "getArmorFoilBuffer")
+                        call.replace(replacement)
+                        arguments.forEach { replacement.addArgument(it) }
+                    }
+                    continue
+                }
+            }
             if (!inLegacy(call)) continue
             when (call.nameAsString) {
                 "getItemInHandRenderer" -> {
@@ -2024,13 +2521,48 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
                     ?.let { owner -> owner.initializer.orElse(null) === made && owner.type is ClassOrInterfaceType &&
                         (owner.type as ClassOrInterfaceType).nameAsString == type.nameAsString } == true) continue
             val declarator = type.parentNode.orElse(null) as? com.github.javaparser.ast.body.VariableDeclarator
-            val creation = declarator?.initializer?.orElse(null) as? ObjectCreationExpr
+            val initExpr = declarator?.initializer?.orElse(null)
+            val creation = initExpr as? ObjectCreationExpr
+            val dispatcherInHandCall = (initExpr as? MethodCallExpr)?.takeIf { c ->
+                c.nameAsString == "getItemInHandRenderer" && c.arguments.isEmpty() && owner(c, setOf(DISPATCHER)) == DISPATCHER &&
+                    (c.scope.orElse(null) as? MethodCallExpr)?.let { disp ->
+                        disp.nameAsString == "getEntityRenderDispatcher" && disp.arguments.isEmpty() &&
+                            owner(disp, setOf("net.minecraft.client.Minecraft")) != null &&
+                            (disp.scope.orElse(null) as? MethodCallExpr)?.let { mc ->
+                                mc.nameAsString == "getInstance" && mc.arguments.isEmpty() &&
+                                    owner(mc, setOf("net.minecraft.client.Minecraft")) != null
+                            } == true
+                    } == true
+            }
             val method = declarator?.findAncestor(MethodDeclaration::class.java)?.orElse(null)
             val uses = method?.findAll(NameExpr::class.java)?.filter { it.nameAsString == declarator.nameAsString }.orEmpty()
+            val allRenderItem7 = uses.isNotEmpty() && uses.all { use ->
+                (use.parentNode.orElse(null) as? MethodCallExpr)?.let {
+                    it.scope.orElse(null) === use && it.nameAsString == "renderItem" && it.arguments.size == 7
+                } == true
+            }
+            if (declarator != null && declarator.type === type && dispatcherInHandCall != null && method != null && allRenderItem7) {
+                val allProvenBuffers = uses.all { use ->
+                    val render = use.parentNode.get() as MethodCallExpr
+                    parameterOf(render.getArgument(5)) in proven
+                }
+                require(allProvenBuffers) {
+                    "A legacy in-hand draw must use the current render submission's buffers: $declarator"
+                }
+                val minecraft = (dispatcherInHandCall.scope.get() as MethodCallExpr).scope.get() as MethodCallExpr
+                renderers = true
+                items = true
+                unitActions += {
+                    retypeLocal(declarator, StaticJavaParser.parseClassOrInterfaceType("$target.InHand"))
+                    val factory = MethodCallExpr(StaticJavaParser.parseExpression("$target.InHand"), "fromClient")
+                        .addArgument(minecraft.clone())
+                    check(dispatcherInHandCall.replace(factory)) { "ItemInHandRenderer dispatcher call left its declaration: $dispatcherInHandCall" }
+                }
+                unit.imports.filter { it.nameAsString == IN_HAND_RENDERER }.forEach { imported -> unitActions += { imported.remove() } }
+                continue
+            }
             require(declarator != null && declarator.type === type && creation != null && creation.arguments.size == 3 &&
-                !creation.anonymousClassBody.isPresent && method != null && uses.isNotEmpty() && uses.all { use ->
-                    (use.parentNode.orElse(null) as? MethodCallExpr)?.let { it.scope.orElse(null) === use && it.nameAsString == "renderItem" &&
-                        it.arguments.size == 7 } == true }) {
+                !creation.anonymousClassBody.isPresent && method != null && allRenderItem7) {
                 "A 1.21.1 ItemInHandRenderer in a legacy render body has a 26.1.2 transport only as a local made with its 3-argument " +
                     "constructor and used only for renderItem(7 arguments), or as a private final field of the renderer context's " +
                     "item in hand renderer: ${type.parentNode.orElse(type)}"
@@ -2223,16 +2755,267 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
      * 1.21.1 EntityRenderer.render), the pose and the light (the name tag light, as in 1.21.1) may differ.
      */
     private fun requireOwnSuperRender(method: MethodDeclaration) {
+        fun unwrapOwnArgument(expr: Expression, index: Int, parameter: com.github.javaparser.ast.body.Parameter): Expression {
+            var current = expr
+            while (true) {
+                when (val node = current) {
+                    is EnclosedExpr -> current = node.inner
+                    is CastExpr -> {
+                        if (index != 0) return node
+                        val castType = runCatching { node.type.resolve() }.getOrNull() ?: return node
+                        val paramType = runCatching { parameter.type.resolve() }.getOrNull() ?: return node
+                        val safe = runCatching { castType.isAssignableBy(paramType) }.getOrDefault(false) ||
+                            (castType.isTypeVariable && runCatching { castType.erasure().isAssignableBy(paramType) }.getOrDefault(false))
+                        if (!safe) return node
+                        current = node.expression
+                    }
+                    else -> return node
+                }
+            }
+        }
         for (call in method.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString != "render" || call.arguments.size != 6 || !call.scope.map { it is SuperExpr }.orElse(false)) continue
             val own = listOf(0, 2, 4).all { index ->
-                val argument = call.getArgument(index)
                 val parameter = method.getParameter(index)
+                val argument = unwrapOwnArgument(call.getArgument(index), index, parameter)
                 argument is NameExpr && argument.nameAsString == parameter.nameAsString &&
                     runCatching { argument.resolve().toAst().orElse(null) }.getOrNull() === parameter && !reassigned(method, parameter)
             }
             require(own) { "Legacy super render must pass the render body's own entity, partial tick and buffers: $call" }
         }
+    }
+
+    /**
+     * Proves that `super.render(entity, yaw, partialTick, pose, buffers, light)` inside a private instance helper
+     * method of a legacy entity renderer only executes from that renderer's own `render` body with the body's own
+     * entity, partial tick, and buffers (allowing a null-guarded private record carrier whose null call sites return
+     * before reaching `super.render`).
+     */
+    private fun isProvenPrivateRenderHelperSuperCall(
+        helper: MethodDeclaration,
+        superCall: MethodCallExpr,
+        renderBodies: List<MethodDeclaration>
+    ): Boolean {
+        if (!helper.isPrivate || helper.isStatic) return false
+        val ownerClass = helper.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+        val body = helper.body.orElse(null) ?: return false
+        val ownRenderBodies = renderBodies.filter { it.parentNode.orElse(null) === ownerClass }
+        if (ownRenderBodies.isEmpty()) return false
+        if (ownerClass.findAll(MethodReferenceExpr::class.java).any { it.identifier == helper.nameAsString }) return false
+
+        fun paramIndexOf(expr: Expression): Int? {
+            val name = expr as? NameExpr ?: return null
+            val idx = helper.parameters.indexOfFirst { it.nameAsString == name.nameAsString }
+            if (idx < 0 || reassigned(helper, helper.getParameter(idx))) return null
+            return idx
+        }
+        val entityParamIdx = paramIndexOf(superCall.getArgument(0)) ?: return false
+        val tickParamIdx = paramIndexOf(superCall.getArgument(2)) ?: return false
+
+        // Buffers argument: either a direct parameter of helper or a local read from a null-guarded private record carrier.
+        data class CarrierBinding(val paramIdx: Int, val recordName: String, val componentIdx: Int)
+        val directBufParamIdx = paramIndexOf(superCall.getArgument(4))
+        val carrier: CarrierBinding? = if (directBufParamIdx != null) null else run {
+            val bufName = (superCall.getArgument(4) as? NameExpr)?.nameAsString ?: return@run null
+            if (body.findAll(AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == bufName }) return@run null
+            val decl = body.findAll(VariableDeclarator::class.java).singleOrNull { it.nameAsString == bufName } ?: return@run null
+            val init = decl.initializer.orElse(null) as? MethodCallExpr ?: return@run null
+            if (init.arguments.isNotEmpty()) return@run null
+            val carrierParamIdx = paramIndexOf(init.scope.orElse(null) ?: return@run null) ?: return@run null
+            val carrierParam = helper.getParameter(carrierParamIdx)
+            val recordDecl = ownerClass.members.filterIsInstance<com.github.javaparser.ast.body.RecordDeclaration>()
+                .singleOrNull { it.nameAsString == carrierParam.typeAsString.substringAfterLast('.') } ?: return@run null
+            val compIdx = recordDecl.parameters.indexOfFirst { it.nameAsString == init.nameAsString }
+            if (compIdx < 0) return@run null
+            CarrierBinding(carrierParamIdx, recordDecl.nameAsString, compIdx)
+        }
+        if (directBufParamIdx == null && carrier == null) return false
+
+        fun hasDominatingNullReturn(carrierName: String): Boolean {
+            val stmts = body.statements
+            val callStmtIdx = stmts.indexOfFirst { it.isAncestorOf(superCall) }
+            if (callStmtIdx <= 0) return false
+            return stmts.take(callStmtIdx).any { stmt ->
+                val ifStmt = stmt as? com.github.javaparser.ast.stmt.IfStmt ?: return@any false
+                if (ifStmt.elseStmt.isPresent) return@any false
+                val cond = ifStmt.condition as? com.github.javaparser.ast.expr.BinaryExpr ?: return@any false
+                val isNullCheck = cond.operator == com.github.javaparser.ast.expr.BinaryExpr.Operator.EQUALS &&
+                    ((cond.left is NameExpr && (cond.left as NameExpr).nameAsString == carrierName && cond.right is com.github.javaparser.ast.expr.NullLiteralExpr) ||
+                        (cond.right is NameExpr && (cond.right as NameExpr).nameAsString == carrierName && cond.left is com.github.javaparser.ast.expr.NullLiteralExpr))
+                val returnsDirectly = when (val thenStmt = ifStmt.thenStmt) {
+                    is com.github.javaparser.ast.stmt.ReturnStmt -> true
+                    is com.github.javaparser.ast.stmt.BlockStmt -> thenStmt.statements.lastOrNull() is com.github.javaparser.ast.stmt.ReturnStmt
+                    else -> false
+                }
+                isNullCheck && returnsDirectly
+            }
+        }
+
+        val callsToHelper = ownerClass.findAll(MethodCallExpr::class.java).filter {
+            it.nameAsString == helper.nameAsString && it.arguments.size == helper.parameters.size
+        }
+        if (callsToHelper.isEmpty()) return false
+        var hasRenderBodyCall = false
+        for (site in callsToHelper) {
+            if (carrier != null && site.getArgument(carrier.paramIdx) is com.github.javaparser.ast.expr.NullLiteralExpr) {
+                if (!hasDominatingNullReturn(helper.getParameter(carrier.paramIdx).nameAsString)) return false
+                continue
+            }
+            val caller = site.findAncestor(MethodDeclaration::class.java).orElse(null)
+            val renderBody = ownRenderBodies.singleOrNull { it === caller } ?: return false
+            fun isOwnRenderArg(expr: Expression, renderParamIdx: Int): Boolean {
+                val p = renderBody.getParameter(renderParamIdx)
+                return expr is NameExpr && expr.nameAsString == p.nameAsString && !reassigned(renderBody, p)
+            }
+            if (!isOwnRenderArg(site.getArgument(entityParamIdx), 0)) return false
+            if (!isOwnRenderArg(site.getArgument(tickParamIdx), 2)) return false
+            if (directBufParamIdx != null) {
+                if (!isOwnRenderArg(site.getArgument(directBufParamIdx), 4)) return false
+            } else {
+                val creation = site.getArgument(carrier!!.paramIdx) as? ObjectCreationExpr ?: return false
+                if (creation.type.nameAsString != carrier.recordName || creation.arguments.size <= carrier.componentIdx) return false
+                if (!isOwnRenderArg(creation.getArgument(carrier.componentIdx), 4)) return false
+            }
+            hasRenderBodyCall = true
+        }
+        return hasRenderBodyCall
+    }
+
+    /**
+     * Binds `dispatcher.getRenderer(entity).render(entity, yaw, pt, pose, buffers, light)` (direct chain or single-use
+     * local variable initialized right before the render call) to `LegacyEntityDispatcher.renderRenderer(...)`.
+     */
+    private fun bindDirectDispatcherRendererCalls(
+        unit: CompilationUnit,
+        unitActions: MutableList<() -> Unit>
+    ): Set<MethodCallExpr> {
+        val handled = java.util.Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
+        for (getCall in unit.findAll(MethodCallExpr::class.java)) {
+            if (getCall.nameAsString != "getRenderer" || getCall.arguments.size != 1 || !getCall.scope.isPresent || claimed(getCall)) continue
+            if (owner(getCall, setOf(DISPATCHER)) != DISPATCHER) continue
+            val entityArg = getCall.getArgument(0)
+            if (!effectFree(entityArg)) continue
+
+            // Case 1: chained dispatcher.getRenderer(entity).render(entity, yaw, pt, pose, buffers, light)
+            val chainedParent = getCall.parentNode.orElse(null) as? MethodCallExpr
+            if (chainedParent != null && chainedParent.scope.orElse(null) === getCall &&
+                chainedParent.nameAsString == "render" && chainedParent.arguments.size == 6 &&
+                chainedParent.getArgument(0).toString() == entityArg.toString() &&
+                (insideLegacyRenderMethod(chainedParent) || renderEvents.inSubmission(chainedParent) ||
+                    insideLegacyBlockEntityRender(chainedParent) || isStandaloneBufferSource(chainedParent.getArgument(4)))
+            ) {
+                handled += getCall
+                handled += chainedParent
+                renderers = true
+                dispatches = true
+                unitActions += {
+                    val dispatcherExpr = getCall.scope.get().clone()
+                    val args = chainedParent.arguments.map { it.clone() }
+                    val replacement = MethodCallExpr(StaticJavaParser.parseExpression("$pkg.LegacyEntityDispatcher"), "renderRenderer")
+                    replacement.addArgument(dispatcherExpr)
+                    args.forEach { replacement.addArgument(it) }
+                    chainedParent.replace(replacement)
+                }
+                continue
+            }
+
+            // Case 2: var r = dispatcher.getRenderer(entity); r.render(entity, yaw, pt, pose, buffers, light);
+            val decl = getCall.parentNode.orElse(null) as? VariableDeclarator
+            if (decl != null && decl.initializer.orElse(null) === getCall) {
+                val declExpr = decl.parentNode.orElse(null) as? VariableDeclarationExpr
+                val declStmt = declExpr?.takeIf { it.variables.size == 1 }?.parentNode?.orElse(null) as? ExpressionStmt
+                val block = declStmt?.parentNode?.orElse(null) as? com.github.javaparser.ast.stmt.BlockStmt
+                val declIdx = block?.statements?.indexOfFirst { it === declStmt } ?: -1
+                val nextStmt = if (declIdx >= 0 && declIdx + 1 < block!!.statements.size) block.statements[declIdx + 1] as? ExpressionStmt else null
+                val renderCall = nextStmt?.expression as? MethodCallExpr
+                val varName = decl.nameAsString
+                val uses = block?.findAll(NameExpr::class.java)?.filter { it.nameAsString == varName }.orEmpty()
+                if (renderCall != null && renderCall.nameAsString == "render" && renderCall.arguments.size == 6 &&
+                    (renderCall.scope.orElse(null) as? NameExpr)?.nameAsString == varName &&
+                    renderCall.getArgument(0).toString() == entityArg.toString() &&
+                    uses.size == 1 && uses.single() === renderCall.scope.orElse(null) &&
+                    block!!.findAll(AssignExpr::class.java).none { (it.target as? NameExpr)?.nameAsString == varName } &&
+                    (insideLegacyRenderMethod(renderCall) || renderEvents.inSubmission(renderCall) ||
+                        insideLegacyBlockEntityRender(renderCall) || isStandaloneBufferSource(renderCall.getArgument(4)))
+                ) {
+                    handled += getCall
+                    handled += renderCall
+                    renderers = true
+                    dispatches = true
+                    unitActions += {
+                        val dispatcherExpr = getCall.scope.get().clone()
+                        val args = renderCall.arguments.map { it.clone() }
+                        val replacement = MethodCallExpr(StaticJavaParser.parseExpression("$pkg.LegacyEntityDispatcher"), "renderRenderer")
+                        replacement.addArgument(dispatcherExpr)
+                        args.forEach { replacement.addArgument(it) }
+                        renderCall.replace(replacement)
+                        declStmt.remove()
+                    }
+                    continue
+                }
+            }
+
+            // Case 3: EntityRenderer<...> r = null; ... r = dispatcher.getRenderer(entity); if (r != null) { r.render(6); } ... crashCategory.setDetail(..., r);
+            val assign = (getCall.parentNode.orElse(null) as? AssignExpr)?.takeIf {
+                it.value === getCall && it.operator == AssignExpr.Operator.ASSIGN && it.target is NameExpr
+            }
+            val localDecl = when {
+                assign != null -> {
+                    val targetName = assign.target.asNameExpr().nameAsString
+                    val method = getCall.findAncestor(MethodDeclaration::class.java).orElse(null)
+                    method?.findAll(VariableDeclarator::class.java)?.singleOrNull { it.nameAsString == targetName }
+                        ?.takeIf { it.initializer.map { init -> init is NullLiteralExpr }.orElse(true) }
+                }
+                decl != null && decl.initializer.orElse(null) === getCall -> decl
+                else -> null
+            } ?: continue
+            val method = getCall.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
+            val dispatcherExpr = getCall.scope.get()
+            if (!effectFree(dispatcherExpr)) continue
+            val localType = runCatching { localDecl.type.resolve().takeIf { it.isReferenceType }?.asReferenceType()?.qualifiedName }.getOrNull()
+            if (localType != ENTITY_RENDERER) continue
+            val varName = localDecl.nameAsString
+            if (method.findAll(VariableDeclarator::class.java).count { it.nameAsString == varName } != 1 ||
+                method.findAll(Parameter::class.java).any { it.nameAsString == varName }) continue
+            val uses = method.findAll(NameExpr::class.java).filter { it.nameAsString == varName }
+            val renderCalls = mutableListOf<MethodCallExpr>()
+            val allOk = uses.all { use ->
+                val parent = use.parentNode.orElse(null)
+                when {
+                    assign != null && parent === assign && assign.target === use -> true
+                    parent is BinaryExpr && (parent.operator == BinaryExpr.Operator.EQUALS || parent.operator == BinaryExpr.Operator.NOT_EQUALS) &&
+                        (parent.left is NullLiteralExpr || parent.right is NullLiteralExpr) -> true
+                    parent is MethodCallExpr && parent.scope.orElse(null) === use &&
+                        parent.nameAsString == "render" && parent.arguments.size == 6 &&
+                        parent.getArgument(0).toString() == entityArg.toString() -> {
+                        renderCalls += parent
+                        true
+                    }
+                    parent is MethodCallExpr && parent.nameAsString == "setDetail" && parent.arguments.size == 2 &&
+                        parent.getArgument(1) === use &&
+                        owner(parent, setOf("net.minecraft.CrashReportCategory")) != null -> true
+                    else -> false
+                }
+            }
+            if (!allOk || renderCalls.isEmpty()) continue
+            handled += getCall
+            claimedNodes += getCall
+            claimedNodes += localDecl.type
+            renderCalls.forEach { handled += it }
+            renderers = true
+            dispatches = true
+            unitActions += {
+                retypeLocal(localDecl, StaticJavaParser.parseClassOrInterfaceType("net.minecraft.client.renderer.entity.EntityRenderer<?, ?>"))
+                for (renderCall in renderCalls) {
+                    val args = renderCall.arguments.map { it.clone() }
+                    val replacement = MethodCallExpr(StaticJavaParser.parseExpression("$pkg.LegacyEntityDispatcher"), "renderRenderer")
+                    replacement.addArgument(dispatcherExpr.clone())
+                    args.forEach { replacement.addArgument(it) }
+                    renderCall.replace(replacement)
+                }
+            }
+        }
+        return handled
     }
 
     private fun reassigned(method: MethodDeclaration, parameter: Parameter) =
@@ -2324,6 +3107,11 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
                 .firstOrNull { loop -> loop.variable.variables.any { it.nameAsString == name.nameAsString } }
         }
         if (loop != null && runCatching { loop.variable.elementType.resolve().asReferenceType().qualifiedName }.getOrNull() == "net.minecraft.world.entity.EntityType") return
+        // Pure forwarding wrapper class/record around EntityRenderersEvent.AddLayers: `return e.getRenderer(entityType);`
+        if (isAddLayersForwardingWrapper(call)) {
+            rendererNotes += call.findCompilationUnit().get() to ":${call.begin.map { it.line }.orElse(0)}: `$call` forwards `EntityRenderersEvent.AddLayers#getRenderer` from a wrapper class/record"
+            return
+        }
         val text = argument.toString()
         val registrations = sourceUnits.flatMap { it.findAll(MethodCallExpr::class.java) }.filter { registration ->
             registration.nameAsString == "registerEntityRenderer" && registration.arguments.size == 2 && registration.getArgument(0).toString() == text
@@ -2349,6 +3137,46 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
             "that is no legacy renderer would fail where the value is used"
     }
 
+    /**
+     * Proves a pure forwarding wrapper class/record holding `EntityRenderersEvent.AddLayers` in a final field or record
+     * component whose `getRenderer(EntityType<? extends T> entityType)` method consists solely of `return e.getRenderer(entityType);`
+     * and has no unproven in-project callers.
+     */
+    private fun isAddLayersForwardingWrapper(call: MethodCallExpr): Boolean {
+        val paramName = (call.getArgument(0) as? NameExpr)?.nameAsString ?: return false
+        val ret = call.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ReturnStmt ?: return false
+        if (ret.expression.orElse(null) !== call) return false
+        val method = ret.parentNode.orElse(null)?.parentNode?.orElse(null) as? MethodDeclaration ?: return false
+        if (method.body.orElse(null)?.statements?.singleOrNull() !== ret) return false
+        if (method.parameters.size != 1 || method.getParameter(0).nameAsString != paramName) return false
+        val scopeName = (call.scope.orElse(null) as? NameExpr)?.nameAsString ?: return false
+        val ownerType = method.parentNode.orElse(null)
+        val hasAddLayersField = when (ownerType) {
+            is com.github.javaparser.ast.body.RecordDeclaration -> ownerType.parameters.any { p ->
+                p.nameAsString == scopeName && runCatching { p.type.resolve().asReferenceType().qualifiedName }.getOrNull() == Neo2612LegacyVanillaLayers.ADD_LAYERS
+            }
+            is ClassOrInterfaceDeclaration -> ownerType.fields.any { f ->
+                f.isFinal && f.variables.any { v ->
+                    v.nameAsString == scopeName && runCatching { v.type.resolve().asReferenceType().qualifiedName }.getOrNull() == Neo2612LegacyVanillaLayers.ADD_LAYERS
+                }
+            }
+            else -> false
+        }
+        if (!hasAddLayersField) return false
+        // Verify no in-project caller invokes this wrapper's getRenderer with an unproven entity type.
+        val resolvedMethod = runCatching { method.resolve() }.getOrNull() ?: return true
+        val wrapperOwnerFqn = resolvedMethod.declaringType().qualifiedName
+        val wrapperInterfaces = runCatching { resolvedMethod.declaringType().allAncestors.map { it.qualifiedName }.toSet() }.getOrDefault(emptySet())
+        for (scanUnit in sourceUnits) {
+            for (other in scanUnit.findAll(MethodCallExpr::class.java)) {
+                if (other === call || other.nameAsString != method.nameAsString || other.arguments.size != 1) continue
+                val otherDecl = runCatching { Neo2612Resolution.method(other, types).declaringType().qualifiedName }.getOrNull() ?: continue
+                if (otherDecl == wrapperOwnerFqn || otherDecl in wrapperInterfaces) return false
+            }
+        }
+        return true
+    }
+
     private fun insideLegacyBlockEntityRender(call: MethodCallExpr): Boolean {
         var current: Node? = call.parentNode.orElse(null)
         while (current != null) {
@@ -2371,6 +3199,27 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
         val type = runCatching { Neo2612Resolution.type(expression, types) }.getOrNull()
             ?: runCatching { expression.calculateResolvedType() }.getOrNull() ?: return false
         return type.isReferenceType && type.asReferenceType().qualifiedName == "net.minecraft.client.renderer.MultiBufferSource.BufferSource"
+    }
+
+    private fun isMinecraftDispatcherBillboardMulPose(call: MethodCallExpr): Boolean {
+        val parent = call.parentNode.orElse(null) as? MethodCallExpr ?: return false
+        if (parent.nameAsString != "mulPose" || parent.arguments.size != 1 || parent.getArgument(0) !== call) return false
+        val poseOwner = parent.scope.orElse(null)?.let { runCatching { Neo2612Resolution.type(it, types).describe() }.getOrNull() }
+        if (poseOwner != POSE_STACK) return false
+        fun isMcDispatcherCall(expr: Expression): Boolean {
+            val mc = expr as? MethodCallExpr ?: return false
+            if (mc.nameAsString != "getEntityRenderDispatcher" || mc.arguments.isNonEmpty) return false
+            val sc = mc.scope.orElse(null) ?: return false
+            return runCatching { Neo2612Resolution.type(sc, types).describe() }.getOrNull() == "net.minecraft.client.Minecraft"
+        }
+        val scope = call.scope.orElse(null) ?: return false
+        if (isMcDispatcherCall(scope)) return true
+        val localName = (scope as? NameExpr)?.nameAsString ?: return false
+        val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+        val body = method.body.orElse(null) ?: return false
+        if (body.findAll(AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == localName }) return false
+        val decl = body.findAll(VariableDeclarator::class.java).singleOrNull { it.nameAsString == localName } ?: return false
+        return decl.initializer.map(::isMcDispatcherCall).orElse(false)
     }
 
     private fun insideLegacyRenderMethod(call: MethodCallExpr): Boolean {
@@ -2429,18 +3278,19 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
             type.isReferenceType -> {
                 val name = type.asReferenceType().qualifiedName
                 // The 1.21.1 hand and head interfaces of a model bound are legacy model contracts (LegacyArmedModel, HeadedModel).
-                if (name in MODELS || name == ARMED_MODEL || name == HEADED_MODEL) return
+                if (name in MODELS || name == ARMED_MODEL || name == HEADED_MODEL || name in linkedLegacyEntityModels) return
                 var declaration = type.asReferenceType().typeDeclaration.orElse(null)
                     ?: throw IllegalArgumentException("Cannot type entity model $name of $owner")
                 val path = mutableListOf(declaration.qualifiedName)
                 while (declaration.qualifiedName in sourceTypes) {
                     val superclass = runCatching { declaration.asClass().superClass.orElse(null) }.getOrNull()
                         ?: throw IllegalArgumentException("Entity model ${path.first()} of $owner is not a 1.21.1 entity model")
-                    if (superclass.qualifiedName in MODELS) return
+                    if (superclass.qualifiedName in MODELS || superclass.qualifiedName in linkedLegacyEntityModels) return
                     declaration = superclass.typeDeclaration.orElse(null)
                         ?: throw IllegalArgumentException("Cannot type entity model ${superclass.qualifiedName} of $owner")
                     path += declaration.qualifiedName
                 }
+                if (declaration.qualifiedName in linkedLegacyEntityModels) return
                 throw IllegalArgumentException("Entity model ${path.joinToString(" extends ")} of $owner has no 26.1.2 legacy model transport")
             }
             else -> throw IllegalArgumentException("Entity model argument of $owner is not a model type: $type")

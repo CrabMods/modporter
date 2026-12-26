@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Optional;
+import net.minecraft.core.Holder;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.item.crafting.Recipe;
+import net.minecraft.world.item.crafting.SmithingTrimRecipe;
+import net.minecraft.world.item.equipment.trim.TrimPattern;
+import net.minecraft.world.item.equipment.trim.TrimPatterns;
+
+/**
+ * Legacy 3-arg {@code SmithingTrimRecipe(Ingredient, Ingredient, Ingredient)} factory mapped to 26.1.2's
+ * 5-arg constructor with explicit {@link Recipe.CommonInfo} and {@link TrimPattern} holder.
+ */
+public final class LegacySmithingTrimAccess {
+    private LegacySmithingTrimAccess() {}
+
+    public static volatile RegistryAccess activeRegistryAccess;
+
+    public static SmithingTrimRecipe create(Ingredient template, Ingredient base, Ingredient addition) {
+        Identifier templateId = template != null
+            ? template.items().findFirst().flatMap(Holder::unwrapKey).map(ResourceKey::identifier).orElse(null)
+            : null;
+        Identifier patternId;
+        if (templateId != null && templateId.getPath().endsWith("_armor_trim_smithing_template")) {
+            String stem = templateId.getPath().substring(0, templateId.getPath().length() - "_armor_trim_smithing_template".length());
+            patternId = Identifier.fromNamespaceAndPath(templateId.getNamespace(), stem);
+        } else {
+            patternId = Identifier.withDefaultNamespace("sentry");
+        }
+        Holder<TrimPattern> pattern = resolvePattern(patternId);
+        return new SmithingTrimRecipe(new Recipe.CommonInfo(true), template, base, addition, pattern);
+    }
+
+    private static Holder<TrimPattern> resolvePattern(Identifier patternId) {
+        RegistryAccess access = activeRegistryAccess;
+        if (access != null) {
+            Optional<? extends HolderLookup.RegistryLookup<TrimPattern>> lookupOpt = access.lookup(Registries.TRIM_PATTERN);
+            if (lookupOpt.isPresent()) {
+                HolderLookup.RegistryLookup<TrimPattern> lookup = lookupOpt.get();
+                Optional<Holder.Reference<TrimPattern>> match = lookup.get(ResourceKey.create(Registries.TRIM_PATTERN, patternId));
+                if (match.isPresent()) {
+                    return match.get();
+                }
+                Optional<Holder.Reference<TrimPattern>> sentry = lookup.get(TrimPatterns.SENTRY);
+                if (sentry.isPresent()) {
+                    return sentry.get();
+                }
+                Optional<Holder.Reference<TrimPattern>> any = lookup.listElements().findFirst();
+                if (any.isPresent()) {
+                    return any.get();
+                }
+            }
+        }
+        return Holder.direct(new TrimPattern(
+            patternId,
+            Component.translatable("trim_pattern." + patternId.getNamespace() + "." + patternId.getPath()),
+            false
+        ));
+    }
+}

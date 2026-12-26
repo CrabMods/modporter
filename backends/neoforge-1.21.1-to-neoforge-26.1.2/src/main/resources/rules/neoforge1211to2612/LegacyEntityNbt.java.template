@@ -108,6 +108,13 @@ public final class LegacyEntityNbt {
         writer.accept(output);
     }
 
+    public static boolean writeParentReturn(CompoundTag pending, net.minecraft.world.level.storage.ValueOutput output,
+                                            java.util.function.Function<net.minecraft.world.level.storage.ValueOutput, Boolean> writer) {
+        output.store(pending);
+        for (String key : java.util.List.copyOf(pending.keySet())) pending.remove(key);
+        return writer.apply(output);
+    }
+
     /** Seed the writer with the caller's keys so removals also survive a direct compound call. */
     public static void save(CompoundTag tag, Entity entity, java.util.function.Consumer<net.minecraft.world.level.storage.ValueOutput> writer) {
         try (ProblemReporter.ScopedCollector reporter = new ProblemReporter.ScopedCollector(entity.problemPath(), LOGGER)) {
@@ -169,6 +176,13 @@ public final class LegacyEntityNbt {
     public static boolean saveEntity(Entity entity, CompoundTag tag) {
         boolean[] saved = new boolean[1];
         save(tag, entity, output -> saved[0] = entity.save(output));
+        return saved[0];
+    }
+
+    /** 1.21.1 Entity#saveAsPassenger(CompoundTag): 26.1.2 Entity#saveAsPassenger(ValueOutput), keys put into the compound. */
+    public static boolean saveAsPassengerEntity(Entity entity, CompoundTag tag) {
+        boolean[] saved = new boolean[1];
+        save(tag, entity, output -> saved[0] = entity.saveAsPassenger(output));
         return saved[0];
     }
 
@@ -295,6 +309,24 @@ public final class LegacyEntityNbt {
         try (ProblemReporter.ScopedCollector reporter = new ProblemReporter.ScopedCollector(blockEntity.problemPath(), LOGGER)) {
             blockEntity.loadWithComponents(TagValueInput.create(reporter, registries, tag));
         }
+    }
+
+    /** 1.21.1 Entity#newDoubleList(double...). */
+    public static ListTag newDoubleList(double... numbers) {
+        ListTag list = new ListTag();
+        for (double value : numbers) {
+            list.add(net.minecraft.nbt.DoubleTag.valueOf(value));
+        }
+        return list;
+    }
+
+    /** 1.21.1 Entity#newFloatList(float...). */
+    public static ListTag newFloatList(float... numbers) {
+        ListTag list = new ListTag();
+        for (float value : numbers) {
+            list.add(net.minecraft.nbt.FloatTag.valueOf(value));
+        }
+        return list;
     }
 
     /** 1.21.1 FoodData#getExhaustionLevel (FoodData.java:107-109). */

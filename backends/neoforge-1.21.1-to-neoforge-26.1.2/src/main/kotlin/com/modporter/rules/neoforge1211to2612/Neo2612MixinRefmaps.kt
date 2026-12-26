@@ -45,17 +45,47 @@ object Neo2612MixinRefmaps {
     data class Project(val path: String, val dir: Path, val extensions: List<String>, val sourceSets: List<SourceSet>)
     data class Build(val root: Path, val projects: List<Project>)
 
-    /** The configurations a mods.toml text declares in its `[[mixins]]` tables. */
-    fun declared(toml: String): List<String> {
+    /** The configurations a mods.toml text declares in its `[[mixins]]` tables, with optional `${key}` template expansion. */
+    fun declared(toml: String, properties: Map<String, String> = emptyMap()): List<String> {
         var inMixins = false
         val configs = mutableListOf<String>()
         for (line in toml.lineSequence()) {
             val trimmed = line.trim()
             if (trimmed.startsWith("#")) continue
             if (trimmed.startsWith("[")) { inMixins = trimmed.replace(" ", "") == "[[mixins]]"; continue }
-            if (inMixins) Regex("""^config\s*=\s*["']([^"']+)["']""").find(trimmed)?.let { configs += it.groupValues[1] }
+            if (inMixins) Regex("""^config\s*=\s*["']([^"']+)["']""").find(trimmed)?.let { match ->
+                val raw = match.groupValues[1]
+                configs += expandTemplate(raw, properties) ?: raw
+            }
         }
         return configs.distinct()
+    }
+
+    private fun expandTemplate(value: String, properties: Map<String, String>): String? {
+        if (!value.contains("\${")) return value
+        val placeholder = Regex("""\$\{([A-Za-z0-9_.-]+)\}""")
+        var allResolved = true
+        val expanded = placeholder.replace(value) { m ->
+            properties[m.groupValues[1]] ?: run {
+                allResolved = false
+                m.value
+            }
+        }
+        return if (allResolved && !expanded.contains("\${")) expanded else null
+    }
+
+    internal fun loadGradleProperties(module: Path): Map<String, String> {
+        val result = linkedMapOf<String, String>()
+        val candidates = listOfNotNull(module.parent?.resolve("gradle.properties"), module.resolve("gradle.properties")).distinct()
+        for (file in candidates) {
+            if (!file.isRegularFile()) continue
+            val props = java.util.Properties()
+            runCatching { file.inputStream().use(props::load) }
+            for (name in props.stringPropertyNames()) {
+                result[name] = props.getProperty(name)
+            }
+        }
+        return result
     }
 
     /**
@@ -66,7 +96,8 @@ object Neo2612MixinRefmaps {
                 update: (Path, String) -> Unit): List<ReportNote> {
         val notes = mutableListOf<ReportNote>()
         var resolved: Build? = null
-        for (config in tomls.flatMap { declared(it) }.distinct()) {
+        val properties = loadGradleProperties(module)
+        for (config in tomls.flatMap { declared(it, properties) }.distinct()) {
             val files = roots.map { it.resolve(config) }.filter { it.isRegularFile() }
             require(files.size <= 1) { "Mixin configuration $config exists in several resource roots: ${files.joinToString()}" }
             val file = files.singleOrNull() ?: continue
@@ -188,6 +219,11 @@ object Neo2612MixinRefmaps {
         throw IllegalArgumentException("Cannot remove the refmap member of the mixin configuration without rewriting it")
     }
 
+    internal fun scopedTask(root: Path, module: Path): List<String> {
+        val probed = Neo2612TargetRuntime.probeTask(root, module, "modporterMixinRefmapBuild")
+        return if (probed == listOf("modporterMixinRefmapBuild")) listOf(":modporterMixinRefmapBuild") else probed
+    }
+
     /** The migrated build of [module] (the build whose settings file is nearest at or above it), resolved by Gradle. */
     fun resolve(module: Path, offline: Boolean): Build {
         val dir = module.toAbsolutePath().normalize()
@@ -196,13 +232,22 @@ object Neo2612MixinRefmaps {
         } ?: throw IllegalArgumentException("No Gradle settings file at or up to two levels above $dir")
         val javaHome = Neo2612TargetRuntime.javaHome(25)
         val stage = root.resolve(".modporter/mixin-refmaps")
+        stage.resolve("projects").toFile().deleteRecursively()
         stage.createDirectories()
         val init = stage.resolve("refmap-build.init.gradle")
         init.writeBytes(requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/mixin-refmap-build.init.gradle")).use { it.readBytes() })
         val output = stage.resolve("refmap-build.json")
         if (output.exists()) output.deleteExisting()
-        val arguments = mutableListOf("--init-script", init.toAbsolutePath().toString(), ":modporterMixinRefmapBuild",
-            "-Dmodporter.refmapOutput=${output.toAbsolutePath()}", "-Dorg.gradle.java.home=$javaHome", "--console=plain", "--no-daemon")
+        val taskArgs = scopedTask(root, dir)
+        val arguments = mutableListOf("--init-script", init.toAbsolutePath().toString())
+        arguments += taskArgs
+        arguments += listOf(
+            "-Dmodporter.refmapOutput=${output.toAbsolutePath()}",
+            "-Dorg.gradle.java.home=$javaHome",
+            "--console=plain",
+            "--no-daemon"
+        )
+        if (taskArgs.size > 1) arguments += "-Dmodporter.refmapTargetProject=$dir"
         if (offline) arguments += "--offline"
         val log = stage.resolve("refmap-build.log")
         val builder = neoForgeGradleProcess(root, arguments, javaHome)

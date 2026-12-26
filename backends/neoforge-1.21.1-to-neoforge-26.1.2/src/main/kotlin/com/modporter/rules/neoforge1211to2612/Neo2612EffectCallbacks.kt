@@ -15,8 +15,10 @@ import java.util.IdentityHashMap
 internal class Neo2612EffectCallbacks(private val project: Path, private val units: List<CompilationUnit>, private val types: TypeSolver) {
     private val actions = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
     private val shapes = listOf(LIVING, "int", REASON)
-    private val pkg get() = "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.effects"
+    private val modId get() = Neo2612Datagen().modId(project)
+    private val pkg get() = "com.modporter.generated.$modId.v2612.effects"
     private var helperUsed = false
+    private var clientHookUsed = false
     private var bridges = 0
     private fun add(unit: CompilationUnit, action: () -> Unit) { actions.getOrPut(unit) { mutableListOf() } += action }
     private fun parameters(method: com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration) =
@@ -26,6 +28,7 @@ internal class Neo2612EffectCallbacks(private val project: Path, private val uni
 
     init {
         val hooks = mutableListOf<Triple<CompilationUnit, ClassOrInterfaceDeclaration, MethodDeclaration>>()
+        val clientBridgedOwners = linkedSetOf<String>()
         for (unit in units) for (method in unit.findAll(MethodDeclaration::class.java)) {
             if (method.nameAsString != "onMobRemoved" || method.parameters.size != 3 || method.isStatic) continue
             val resolved = method.resolve()
@@ -39,16 +42,27 @@ internal class Neo2612EffectCallbacks(private val project: Path, private val uni
             require(resolved.declaringType().allMethods.none { it.name == "onMobRemoved" && parameters(it.declaration) == listOf(SERVER) + shapes }) {
                 "Effect class already has the native ServerLevel removal callback: $method"
             }
-            require(serverOnlyRemoval(method)) {
+            val serverOnly = serverOnlyRemoval(method)
+            val clientBridgeable = !serverOnly && clientBridgeableSelfEntityRemoval(method)
+            require(serverOnly || clientBridgeable) {
                 "Source onMobRemoved has client-visible work; the native callback now runs only on ServerLevel: $method"
+            }
+            if (clientBridgeable) {
+                clientHookUsed = true
+                clientBridgedOwners += resolved.declaringType().qualifiedName
             }
             hooks += Triple(unit, owner, method)
         }
         val owners = hooks.map { it.second.resolve().qualifiedName }.toSet()
         for ((unit, owner, method) in hooks) {
+            val ownerQName = owner.resolve().qualifiedName
             val root = owner.resolve().allAncestors.none { it.qualifiedName in owners }
+            val needsClientHook = ownerQName in clientBridgedOwners
             add(unit) {
                 method.annotations.removeIf { it.nameAsString in setOf("Override", "java.lang.Override") }
+                if (needsClientHook && owner.implementedTypes.none { it.asString().endsWith("LegacyClientEffectRemovalHook.Callback") }) {
+                    owner.addImplementedType("$pkg.LegacyClientEffectRemovalHook.Callback")
+                }
                 if (root) owner.addMember(StaticJavaParser.parseBodyDeclaration(
                     "@Override public void onMobRemoved($SERVER modporterLevel, $LIVING modporterEntity, int modporterAmplifier, " +
                         "$REASON modporterReason) { this.onMobRemoved(modporterEntity, modporterAmplifier, modporterReason); }"))
@@ -109,10 +123,55 @@ internal class Neo2612EffectCallbacks(private val project: Path, private val uni
             Neo2612Resolution.method(superCall, types).declaringType().qualifiedName == EFFECT
     }
 
+    /**
+     * Recognizes pure self-entity state/dimension cleanup on removal (for example `super.onMobRemoved(...)` plus
+     * `entity.refreshDimensions()` or `entity.setNoGravity(boolean)`), which can be safely dispatched on the client
+     * via `EntityLeaveLevelEvent` alongside the native `ServerLevel` hook.
+     */
+    private fun clientBridgeableSelfEntityRemoval(method: MethodDeclaration): Boolean {
+        val body = method.body.orElseThrow()
+        if (body.statements.isEmpty()) return false
+        val entityParam = method.getParameter(0).nameAsString
+        var hasSelfRefresh = false
+        for (stmt in body.statements) {
+            val call = (stmt as? ExpressionStmt)?.expression as? MethodCallExpr ?: return false
+            val isSuperRemoval = call.nameAsString == "onMobRemoved" && call.scope.orElse(null) is SuperExpr &&
+                call.arguments.map { (it as? NameExpr)?.nameAsString } == method.parameters.map { it.nameAsString } &&
+                Neo2612Resolution.method(call, types).declaringType().qualifiedName == EFFECT
+            if (isSuperRemoval) continue
+            val isSelfEntityCall = (call.scope.orElse(null) as? NameExpr)?.nameAsString == entityParam &&
+                when (call.nameAsString) {
+                    "refreshDimensions" -> call.arguments.isEmpty() &&
+                        Neo2612Resolution.method(call, types).declaringType().qualifiedName == ENTITY
+                    "setNoGravity" -> call.arguments.size == 1 && call.getArgument(0) is BooleanLiteralExpr &&
+                        Neo2612Resolution.method(call, types).declaringType().qualifiedName == ENTITY
+                    else -> false
+                }
+            if (!isSelfEntityCall) return false
+            hasSelfRefresh = true
+        }
+        return hasSelfRefresh
+    }
+
     fun plan(unit: CompilationUnit): List<() -> Unit> = actions[unit].orEmpty()
-    fun generated(): Map<Path, String> = if (!helperUsed) emptyMap() else mapOf(
-        project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyEffectCallbacks.java") to requireNotNull(javaClass.getResourceAsStream(
-            "/rules/neoforge1211to2612/LegacyEffectCallbacks.java.template")).bufferedReader().use { it.readText() }.replace("@PACKAGE@", pkg))
+    fun generated(): Map<Path, String> = buildMap {
+        if (helperUsed) {
+            put(
+                project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyEffectCallbacks.java"),
+                requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyEffectCallbacks.java.template"))
+                    .bufferedReader().use { it.readText() }.replace("@PACKAGE@", pkg)
+            )
+        }
+        if (clientHookUsed) {
+            put(
+                project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyClientEffectRemovalHook.java"),
+                requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyClientEffectRemovalHook.java.template"))
+                    .bufferedReader().use { it.readText() }
+                    .replace("@PACKAGE@", pkg)
+                    .replace("@MOD_ID@", modId)
+            )
+        }
+    }
     fun notes(): List<ReportNote> = if (bridges == 0) emptyList() else listOf(ReportNote("Effect removal callbacks",
         "$bridges source server-only effect callbacks retain their original virtual signatures and bodies behind the native ServerLevel entry. " +
             "Source empty base calls keep evaluated arguments; native 26.1.2 removal dispatch no longer invokes these callbacks on the client."))

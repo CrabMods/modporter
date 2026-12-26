@@ -75,4 +75,9 @@ public class LegacyArmorItem extends Item {
     public Identifier getArmorTexture(ItemStack stack, Entity entity, EquipmentSlot slot, LegacyArmorMaterial.Layer layer, boolean innerModel) {
         return null;
     }
+
+    /** 1.21.1 {@code ArmorItem#isValidRepairItem}: tests the material's 26.1.2 repair tag (exact 1.21.1 ingredient items). */
+    protected boolean modporterArmorRepairs(ItemStack repair) {
+        return repair.is(this.material.value().repairIngredient());
+    }
 }

@@ -86,13 +86,7 @@ internal object Neo2612ModMetadata {
         return null
     }
 
-    private fun tomlModId(module: Path, sourceSet: String = "main"): String? {
-        val toml = module.resolve("src/$sourceSet/resources/META-INF/neoforge.mods.toml")
-        if (!toml.isRegularFile()) return null
-        val text = toml.readText()
-        val id = descriptorId(text) ?: return null
-        if (id.matches(literal)) return id
-        if (sourceSet != "main" || !id.matches(Regex("""\$\{[A-Za-z_][A-Za-z0-9_]*}"""))) return null
+    internal fun processedDescriptor(module: Path, expectedTemplateId: String? = null): String? {
         val leaf = module.toAbsolutePath().normalize()
         val root = generateSequence(leaf) { it.parent }.take(3).firstOrNull { dir ->
             dir.resolve("settings.gradle").isRegularFile() || dir.resolve("settings.gradle.kts").isRegularFile()
@@ -100,9 +94,22 @@ internal object Neo2612ModMetadata {
         val evidence = root.resolve(".modporter/source-sdk/processed-mod.json")
         if (!evidence.isRegularFile(java.nio.file.LinkOption.NOFOLLOW_LINKS)) return null
         val binding = Json.parseToJsonElement(evidence.readText()).jsonObject
-        if (Path.of(binding.getValue("module").jsonPrimitive.content).toAbsolutePath().normalize() != leaf) return null
-        if (descriptorId(binding.getValue("template").jsonPrimitive.content) != id) return null
-        return descriptorId(binding.getValue("result").jsonPrimitive.content)?.takeIf { it.matches(literal) }
+        val recordedModule = binding["module"]?.jsonPrimitive?.contentOrNull ?: return null
+        if (Path.of(recordedModule).toAbsolutePath().normalize() != leaf) return null
+        val recordedTemplate = binding["template"]?.jsonPrimitive?.contentOrNull ?: return null
+        if (expectedTemplateId != null && descriptorId(recordedTemplate) != expectedTemplateId) return null
+        return binding["result"]?.jsonPrimitive?.contentOrNull
+    }
+
+    private fun tomlModId(module: Path, sourceSet: String = "main"): String? {
+        val toml = module.resolve("src/$sourceSet/resources/META-INF/neoforge.mods.toml")
+        if (!toml.isRegularFile()) return null
+        val text = toml.readText()
+        val id = descriptorId(text) ?: return null
+        if (id.matches(literal)) return id
+        if (sourceSet != "main" || !id.matches(Regex("""\$\{[A-Za-z_][A-Za-z0-9_]*}"""))) return null
+        val processed = processedDescriptor(module, expectedTemplateId = id) ?: return null
+        return descriptorId(processed)?.takeIf { it.matches(literal) }
     }
 
     private fun descriptorId(source: String): String? {

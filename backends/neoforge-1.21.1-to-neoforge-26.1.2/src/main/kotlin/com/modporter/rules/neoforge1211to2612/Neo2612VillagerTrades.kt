@@ -1099,6 +1099,7 @@ internal class Neo2612VillagerTrades(private val project: Path, private val unit
     }) + "\n"
 
     private fun guardHelperSource(): String = buildString {
+        appendLine("// SPDX-License-Identifier: Apache-2.0")
         appendLine("package com.modporter.generated.$modId.v2612.villagertrades;")
         appendLine()
         appendLine("import com.mojang.serialization.Codec;")

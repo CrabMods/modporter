@@ -38,6 +38,18 @@
     "java.util.HashMap#get(java.lang.Object)": "HashMap.java: getNode(key); reads table, hash, key and value fields without mutating map state (unlike access-ordered LinkedHashMap)",
     "com.mojang.blaze3d.systems.RenderSystem#getModelViewMatrix()": "RenderSystem.java:819-822 (static): assertOnRenderThread() (117-121: throws off the render thread, writes nothing); return modelViewMatrix;",
     "net.minecraft.world.item.Item#components()": "Item.java: returns this.components without mutating state (no override mutates state in the 1.21.1 sources)",
-    "net.minecraft.core.component.DataComponentMap#has(net.minecraft.core.component.DataComponentType<?>)": "DataComponentMap.java: default has(type) checks this.get(type) != null; backing map lookups read without mutating state"
+    "net.minecraft.core.component.DataComponentMap#has(net.minecraft.core.component.DataComponentType<?>)": "DataComponentMap.java: default has(type) checks this.get(type) != null; backing map lookups read without mutating state",
+    "net.minecraft.world.entity.LivingEntity#hasEffect(net.minecraft.core.Holder<net.minecraft.world.effect.MobEffect>)": "LivingEntity.java:958-960: return this.activeEffects.containsKey(effect); (no override in the sources)",
+    "net.minecraft.world.entity.LivingEntity#getEffect(net.minecraft.core.Holder<net.minecraft.world.effect.MobEffect>)": "LivingEntity.java:963-965: return this.activeEffects.get(effect); (no override in the sources)",
+    "net.minecraft.world.effect.MobEffectInstance#getEffect()": "MobEffectInstance.java:199-201: return this.effect; (no subclass in the sources)",
+    "net.minecraft.world.effect.MobEffectInstance#getDuration()": "MobEffectInstance.java:203-205: return this.duration; (no subclass in the sources)",
+    "net.minecraft.client.Minecraft#getTimer()": "Minecraft.java:2664-2666: return this.timer; (no subclass in the sources)",
+    "net.minecraft.client.DeltaTracker#getGameTimeDeltaPartialTick(boolean)": "DeltaTracker.java:14 (interface); DefaultValue:32-34: return this.value; Timer:114-119: reads frozen, paused, pausedDeltaTickResidual, deltaTickResidual (writes no field)",
+    "java.lang.Math#min(float, float)": "java.lang.Math: pure floating-point minimum with no field writes",
+    "java.lang.Math#max(float, float)": "java.lang.Math: pure floating-point maximum with no field writes",
+    "java.lang.Math#min(int, int)": "java.lang.Math: pure integer minimum with no field writes",
+    "java.lang.Math#max(int, int)": "java.lang.Math: pure integer maximum with no field writes",
+    "java.lang.Math#min(double, double)": "java.lang.Math: pure double minimum with no field writes",
+    "java.lang.Math#max(double, double)": "java.lang.Math: pure double maximum with no field writes"
   }
 }

@@ -24,7 +24,7 @@ import net.minecraft.world.level.material.Fluid;
 import net.neoforged.neoforge.fluids.FluidStack;
 
 /** Defaults of one data run; neither component prototypes nor tags are applied to global holders. */
-public final class LegacyDatagenDefaults {
+@SUBSCRIBER@public final class LegacyDatagenDefaults {
     private LegacyDatagenDefaults() {}
     private static final Map<HolderLookup.Provider, Map<ResourceKey<?>, DataComponentMap>> SNAPSHOTS = new WeakHashMap<>();
 
@@ -58,6 +58,22 @@ public final class LegacyDatagenDefaults {
 
     private static volatile java.util.concurrent.CompletableFuture<HolderLookup.Provider> fallbackFuture;
     private static volatile HolderLookup.Provider fallbackRegistries;
+    private static volatile HolderLookup.Provider serverReloadRegistries;
+
+    @net.neoforged.bus.api.SubscribeEvent(priority = net.neoforged.bus.api.EventPriority.HIGHEST)
+    public static void onAddServerReloadListeners(net.neoforged.neoforge.event.AddServerReloadListenersEvent event) {
+        HolderLookup.Provider lookup = event.getServerResources().getRegistryLookup();
+        if (lookup != null) {
+            serverReloadRegistries = lookup;
+        }
+    }
+
+    @net.neoforged.bus.api.SubscribeEvent(priority = net.neoforged.bus.api.EventPriority.LOWEST)
+    public static void onDefaultDataComponentsBound(net.neoforged.neoforge.event.DefaultDataComponentsBoundEvent event) {
+        if (event.shouldUpdateStaticData()) {
+            serverReloadRegistries = null;
+        }
+    }
 
     public static void registerFallback(java.util.concurrent.CompletableFuture<HolderLookup.Provider> lookup) {
         fallbackFuture = lookup;
@@ -65,6 +81,8 @@ public final class LegacyDatagenDefaults {
     }
 
     private static HolderLookup.Provider fallbackRegistries() {
+        HolderLookup.Provider reload = serverReloadRegistries;
+        if (reload != null) return reload;
         HolderLookup.Provider current = fallbackRegistries;
         if (current != null) return current;
         java.util.concurrent.CompletableFuture<HolderLookup.Provider> future = fallbackFuture;
@@ -131,6 +149,14 @@ public final class LegacyDatagenDefaults {
     public static ItemStack defaultInstance(HolderLookup.Provider registries, Item item) {
         if (item.builtInRegistryHolder().areComponentsBound()) return item.getDefaultInstance();
         return stack(registries, item, 1);
+    }
+
+    public static ItemStack createTemplate(net.minecraft.world.item.ItemStackTemplate template) {
+        if (template == null) return ItemStack.EMPTY;
+        if (template.item() instanceof Holder.Reference<Item> ref && !ref.areComponentsBound()) {
+            return stack(template.item().value(), template.count(), template.components());
+        }
+        return template.create();
     }
 
     public static FluidStack fluid(HolderLookup.Provider registries, Fluid fluid, int amount) {

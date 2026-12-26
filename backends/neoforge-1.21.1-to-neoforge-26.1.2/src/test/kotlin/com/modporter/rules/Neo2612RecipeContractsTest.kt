@@ -127,4 +127,28 @@ class Neo2612RecipeContractsTest {
         assertTrue(result.errors.any { it.contains("reassigns its 1.21.1 registry context") }, result.errors.joinToString())
         assertEquals(before, file.readText())
     }
+
+    @Test fun `CustomRecipe casts unresolved or wildcard getSerializer return with SuppressWarnings`() {
+        val (source, api) = fixture()
+        val file = put(source, "src/main/java/example/DoughRecipe.java", """
+            package example;
+            import java.util.function.Supplier;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.crafting.*;
+            class DoughRecipe extends CustomRecipe {
+                static final Supplier<RecipeSerializer<?>> DOUGH = null;
+                public DoughRecipe(CraftingBookCategory category) { super(category); }
+                @Override public boolean matches(CraftingInput input, net.minecraft.world.level.Level level) { return false; }
+                @Override public ItemStack assemble(CraftingInput input, HolderLookup.Provider registries) { return ItemStack.EMPTY; }
+                @Override public boolean canCraftInDimensions(int width, int height) { return true; }
+                @Override public RecipeSerializer<?> getSerializer() { return DOUGH.get(); }
+            }
+        """.trimIndent())
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = file.readText()
+        assertTrue("@SuppressWarnings(\"unchecked\")" in output, output)
+        assertTrue("(net.minecraft.world.item.crafting.RecipeSerializer<? extends net.minecraft.world.item.crafting.CustomRecipe>) (DOUGH.get())" in output, output)
+    }
 }

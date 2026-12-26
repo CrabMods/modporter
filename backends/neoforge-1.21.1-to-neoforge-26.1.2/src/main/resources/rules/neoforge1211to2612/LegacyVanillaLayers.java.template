@@ -311,6 +311,12 @@ public final class LegacyVanillaLayers {
         return event.getEntityTypes().stream().map(type -> (LegacyRenderLayerParent.Target) target(event, type, false)).filter(Objects::nonNull);
     }
 
+    /** Optional living layer target for dynamic EntityType<?> lookups in EntityRenderersEvent.AddLayers. */
+    @SuppressWarnings("rawtypes")
+    public static LegacyRenderLayerParent.@Nullable Target livingTarget(EntityRenderersEvent.AddLayers event, EntityType<?> type) {
+        return target(event, type, false);
+    }
+
     /** An attachment that must follow the 26.1.2 model actually drawn by its renderer. */
     @FunctionalInterface
     public interface NativeModelLayer {
@@ -387,9 +393,8 @@ public final class LegacyVanillaLayers {
             return null;
         }
         if (!required) {
-            return PARENTS.computeIfAbsent(living, ignored -> new Parent<LivingEntity, Opaque<LivingEntity>>(living, new Opaque<>(),
-                (model, state, entity, values) -> {
-                }, null, true));
+            return PARENTS.computeIfAbsent(living, ignored -> new Parent<LivingEntity, Opaque<LivingEntity>>(living, new Opaque<>(living),
+                (model, state, entity, values) -> { model.pose(state); }, null, true));
         }
         throw new IllegalStateException("A 1.21.1 layer is added to the living renderer " + renderer.getClass().getName() + " of " + type
             + ", whose 1.21.1 renderer hooks (model transform, bob, parent model) are unknown");
@@ -453,7 +458,8 @@ public final class LegacyVanillaLayers {
             if (type == EntityType.ENDERMAN) {
                 return posedParent(renderer, new LegacyAdditionalHumanoidModels.EndermanView(), kind);
             }
-            return new Parent<LivingEntity, Opaque<LivingEntity>>(renderer, new Opaque<>(), (model, state, entity, values) -> {
+            return new Parent<LivingEntity, Opaque<LivingEntity>>(renderer, new Opaque<>(renderer), (model, state, entity, values) -> {
+                model.pose(state);
             }, kind);
         });
     }
@@ -679,10 +685,30 @@ public final class LegacyVanillaLayers {
     }
 
     /**
-     * The parent model of a vanilla renderer without a 1.21.1 model view: only layers proven to use it in type tests against
-     * the project's own model classes receive it, so its geometry is never read.
+     * The parent model of a vanilla renderer without a 1.21.1 model view: layers proven to use it only in type tests
+     * against the project's own model classes or in renderToBuffer overlay passes draw through the posed 26.1.2 model.
      */
     static final class Opaque<T extends LivingEntity> extends LegacyEntityModel<T> {
+        private final @Nullable LivingEntityRenderer<?, ?, ?> renderer;
+
+        Opaque() {
+            this(null);
+        }
+
+        Opaque(@Nullable LivingEntityRenderer<?, ?, ?> renderer) {
+            this.renderer = renderer;
+        }
+
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        void pose(LivingEntityRenderState state) {
+            if (this.renderer != null) {
+                EntityModel model = this.renderer.getModel();
+                if (model != null) {
+                    model.setupAnim(state);
+                }
+            }
+        }
+
         @Override
         public void setupAnim(T entity, float limbSwing, float limbSwingAmount, float ageInTicks, float netHeadYaw, float headPitch) {
             throw new IllegalStateException("A vanilla renderer without a 1.21.1 model view has no posed parent model");
@@ -690,6 +716,13 @@ public final class LegacyVanillaLayers {
 
         @Override
         public void renderToBuffer(PoseStack poseStack, VertexConsumer buffer, int packedLight, int packedOverlay, int color) {
+            if (this.renderer != null) {
+                EntityModel<?> model = this.renderer.getModel();
+                if (model != null) {
+                    model.renderToBuffer(poseStack, buffer, packedLight, packedOverlay, color);
+                    return;
+                }
+            }
             throw new IllegalStateException("A vanilla renderer without a 1.21.1 model view has no parent model geometry");
         }
     }

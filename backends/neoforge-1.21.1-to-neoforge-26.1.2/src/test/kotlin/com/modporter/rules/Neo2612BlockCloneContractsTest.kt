@@ -190,6 +190,50 @@ class Neo2612BlockCloneContractsTest {
         assertEquals(before, fixture.printed().single())
     }
 
+    @Test fun `unannotated semantic BlockBehaviour clone overrides transport super calls and sibling delegation while non-block helpers stay untouched`() {
+        val fixture = blockMigrationFixture(temp, "semantic-override", mapOf(
+            "example/Vault.java" to """
+                package example;
+                class Vault extends net.minecraft.world.level.block.Block {
+                    public net.minecraft.world.item.ItemStack getCloneItemStack(net.minecraft.world.level.LevelReader level,
+                            net.minecraft.core.BlockPos pos, net.minecraft.world.level.block.state.BlockState state) {
+                        return super.getCloneItemStack(level, pos, state);
+                    }
+                    @Override public net.minecraft.world.item.ItemStack getCloneItemStack(net.minecraft.world.level.block.state.BlockState state,
+                            net.minecraft.world.phys.HitResult hit, net.minecraft.world.level.LevelReader level,
+                            net.minecraft.core.BlockPos pos, net.minecraft.world.entity.player.Player player) {
+                        return getCloneItemStack(level, pos, state);
+                    }
+                }
+            """,
+            "example/Plain.java" to """
+                package example;
+                class Plain {
+                    public net.minecraft.world.item.ItemStack getCloneItemStack(net.minecraft.world.level.LevelReader l,
+                            net.minecraft.core.BlockPos p, net.minecraft.world.level.block.state.BlockState s) {
+                        return net.minecraft.world.item.ItemStack.EMPTY;
+                    }
+                }
+            """
+        ))
+        val mixins = Neo2612GeneratedMixins()
+        val planner = Neo2612BlockCloneContracts(fixture.root, fixture.units, fixture.solver, mixins)
+        val plainBefore = fixture.printed()[1]
+        assertTrue(planner.plan(fixture.units[1]).isEmpty())
+        fixture.units.forEach { planner.plan(it).forEach { action -> action() } }
+        val vaultPrinted = fixture.printed()[0]
+        val normalized = vaultPrinted.replace(Regex("\\s+"), " ").replace("( ", "(").replace(" )", ")")
+        assertTrue(normalized.contains("getCloneItemStack(net.minecraft.world.level.LevelReader level, net.minecraft.core.BlockPos pos, net.minecraft.world.level.block.state.BlockState state, boolean includeData)"), vaultPrinted)
+        assertTrue(vaultPrinted.contains("return super.getCloneItemStack(level, pos, state, includeData);"), vaultPrinted)
+        assertTrue(vaultPrinted.contains("LegacyBlockCloneInvoker"), vaultPrinted)
+        assertTrue(normalized.contains("getCloneItemStack(net.minecraft.world.level.LevelReader level, net.minecraft.core.BlockPos pos, net.minecraft.world.level.block.state.BlockState state, boolean includeData, net.minecraft.world.entity.player.Player player)"), vaultPrinted)
+        assertEquals(plainBefore, fixture.printed()[1])
+
+        val second = Neo2612BlockCloneContracts(fixture.root, fixture.units, fixture.solver, mixins)
+        assertTrue(fixture.units.flatMap { second.plan(it) }.isEmpty())
+        assertEquals(vaultPrinted, fixture.printed()[0])
+    }
+
     @Test fun `unannotated authored overload remains untouched`() {
         val fixture = blockMigrationFixture(temp, "unannotated", mapOf("example/Cleaver.java" to """
             package example;

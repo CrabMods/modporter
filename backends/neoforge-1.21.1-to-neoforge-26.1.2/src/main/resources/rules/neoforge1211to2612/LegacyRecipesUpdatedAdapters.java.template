@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.world.item.crafting.RecipeManager;
+import net.minecraft.world.item.crafting.RecipeMap;
+import net.neoforged.neoforge.client.event.RecipesReceivedEvent;
+
+/**
+ * Compatibility helper exposing a populated client-side RecipeManager view from 26.1.2
+ * RecipesReceivedEvent for 1.21.1 listeners that called RecipesUpdatedEvent#getRecipeManager().
+ */
+public final class LegacyRecipesUpdatedAdapters {
+    private LegacyRecipesUpdatedAdapters() {}
+
+    private static final class ClientRecipeManagerView extends RecipeManager {
+        ClientRecipeManagerView(HolderLookup.Provider registries, RecipeMap recipeMap) {
+            super(registries);
+            apply(recipeMap, null, null);
+        }
+    }
+
+    public static RecipeManager getRecipeManager(RecipesReceivedEvent event) {
+        Minecraft mc = Minecraft.getInstance();
+        HolderLookup.Provider registries = RegistryAccess.EMPTY;
+        if (mc.getConnection() != null) {
+            registries = mc.getConnection().registryAccess();
+        } else if (mc.level != null) {
+            registries = mc.level.registryAccess();
+        }
+        return new ClientRecipeManagerView(registries, event.getRecipeMap());
+    }
+}

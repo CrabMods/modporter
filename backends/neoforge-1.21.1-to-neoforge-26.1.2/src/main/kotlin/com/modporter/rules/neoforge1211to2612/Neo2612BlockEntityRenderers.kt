@@ -7,9 +7,12 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Modifier
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.NodeList
+import com.github.javaparser.ast.body.CallableDeclaration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.*
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
@@ -33,10 +36,305 @@ class Neo2612LegacyItemModels {
      * through a vanilla parent.
      */
     @Volatile var customRendererItems: Set<String> = emptySet()
+    /**
+     * Complete set of literal item registration paths under the project namespace when every item registration in
+     * the project is closed-world proven via static final NeoForge DeferredRegister fields; null otherwise.
+     */
+    @Volatile var provenRegisteredItems: Set<String>? = null
+    /** Optional reason explaining why [provenRegisteredItems] could not be closed-world proven. */
+    @Volatile var provenRegisteredItemsReason: String? = null
+
+    companion object {
+        private const val NEO_DEFERRED_REGISTER = "net.neoforged.neoforge.registries.DeferredRegister"
+        private const val MC_REGISTRY = "net.minecraft.core.Registry"
+        private const val MC_ITEM = "net.minecraft.world.item.Item"
+        private val REGISTER_ENTRY_METHODS = setOf("register", "registerItem", "registerSimpleItem", "registerSimpleBlockItem")
+        private val SAFE_ZERO_ARG_METHODS = setOf("getEntries", "getRegistryName", "getNamespace")
+
+        /**
+         * Proves the complete set of item registration paths for [project]'s literal mod ID from [units], or returns
+         * null if any open-world registry hook, external/dynamic registration, escaping register reference, or
+         * non-literal item name exists.
+         */
+        fun provenRegisteredItemPaths(project: Path, units: List<CompilationUnit>): Set<String>? =
+            proveRegisteredItemPaths(project, units).first
+
+        /**
+         * Same as [provenRegisteredItemPaths], returning `(items, null)` on success or `(null, reason)` on refusal.
+         */
+        fun proveRegisteredItemPaths(project: Path, units: List<CompilationUnit>): Pair<Set<String>?, String?> {
+            fun fail(reason: String): Pair<Set<String>?, String?> = null to reason
+            val modId = Neo2612ModMetadata.modIdOrNull(project) ?: return fail("no literal mod_id")
+            if (units.isEmpty()) return fail("no source units")
+
+            // 1. Disqualify open-world registration events, standalone model hooks, Registrate, Architectury, and direct Registry.register calls.
+            for (unit in units) {
+                for (imp in unit.imports) {
+                    val name = imp.nameAsString
+                    if (name == "net.neoforged.neoforge.registries.RegisterEvent" ||
+                        name.startsWith("net.neoforged.neoforge.registries.RegisterEvent.") ||
+                        name == "net.neoforged.neoforge.client.event.ModelEvent.RegisterAdditional" ||
+                        name.startsWith("com.tterrag.registrate") ||
+                        name == "dev.architectury.registry.registries.DeferredRegister"
+                    ) return fail("disqualified import $name")
+                }
+                for (type in unit.findAll(ClassOrInterfaceType::class.java)) {
+                    val simple = type.nameAsString
+                    val scope = type.scope.map { it.asString() }.orElse("")
+                    if (simple == "RegisterEvent" || simple == "RegisterAdditional" || simple == "Registrate") {
+                        return fail("disqualified type $simple")
+                    }
+                    if (simple == "DeferredRegister" && scope == "dev.architectury.registry.registries") {
+                        return fail("disqualified Architectury DeferredRegister")
+                    }
+                }
+                for (call in unit.findAll(MethodCallExpr::class.java)) {
+                    if (call.nameAsString !in setOf("register", "registerForHolder")) continue
+                    val scopeText = call.scope.map { it.toString().trim() }.orElse("")
+                    val mayBeMcRegistry = scopeText.isEmpty() || scopeText == "Registry" || scopeText.endsWith(".Registry") ||
+                        scopeText.contains("BuiltInRegistries")
+                    if (!mayBeMcRegistry) continue
+                    val resolvedOwner = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull()
+                    if (resolvedOwner == MC_REGISTRY) return fail("direct Registry.${call.nameAsString} call: $call")
+                    if (resolvedOwner == null) {
+                        if (scopeText == "Registry" || scopeText.endsWith(".Registry") ||
+                            scopeText == "BuiltInRegistries.ITEM" || scopeText.endsWith(".BuiltInRegistries.ITEM")
+                        ) return fail("unresolved Registry.${call.nameAsString} call: $call")
+                    }
+                }
+            }
+
+            // 2. Index static final String literal constants across all units.
+            val fqnConstants = mutableMapOf<String, String>()
+            val simpleConstants = mutableMapOf<String, String>()
+            val ambiguousSimpleConstants = mutableSetOf<String>()
+            for (unit in units) {
+                for (cls in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                    val fqn = cls.fullyQualifiedName.orElse(null)
+                    val simple = cls.nameAsString
+                    for (field in cls.fields) {
+                        if (!field.isStatic || !field.isFinal || field.elementType.asString() != "String") continue
+                        for (variable in field.variables) {
+                            val lit = (variable.initializer.orElse(null) as? StringLiteralExpr)?.asString() ?: continue
+                            if (fqn != null) fqnConstants["$fqn.${variable.nameAsString}"] = lit
+                            val simpleKey = "$simple.${variable.nameAsString}"
+                            val prev = simpleConstants.putIfAbsent(simpleKey, lit)
+                            if (prev != null && prev != lit) ambiguousSimpleConstants += simpleKey
+                        }
+                    }
+                }
+            }
+            ambiguousSimpleConstants.forEach(simpleConstants::remove)
+
+            fun resolveLiteralString(expr: Expression, enclosingClass: ClassOrInterfaceDeclaration?): String? = when (expr) {
+                is StringLiteralExpr -> expr.asString()
+                is EnclosedExpr -> resolveLiteralString(expr.inner, enclosingClass)
+                is NameExpr -> {
+                    val fqn = enclosingClass?.fullyQualifiedName?.orElse(null)
+                    val simple = enclosingClass?.nameAsString
+                    (fqn?.let { fqnConstants["$it.${expr.nameAsString}"] })
+                        ?: (simple?.let { simpleConstants["$it.${expr.nameAsString}"] })
+                }
+                is FieldAccessExpr -> {
+                    val scopeText = expr.scope.toString().trim()
+                    fqnConstants["$scopeText.${expr.nameAsString}"]
+                        ?: simpleConstants["$scopeText.${expr.nameAsString}"]
+                        ?: runCatching { expr.resolve() }.getOrNull()?.takeIf { it.isField }?.asField()?.let {
+                            fqnConstants["${it.declaringType().qualifiedName}.${it.name}"]
+                        }
+                }
+                else -> null
+            }
+
+            // 3. Discover all item DeferredRegister static final fields.
+            data class RegisterField(
+                val ownerFqn: String,
+                val ownerSimple: String,
+                val fieldName: String,
+                val ownerClass: ClassOrInterfaceDeclaration,
+                val fieldDecl: FieldDeclaration
+            )
+            val itemRegisters = mutableListOf<RegisterField>()
+            val matchedFields = Collections.newSetFromMap(IdentityHashMap<FieldDeclaration, Boolean>())
+
+            for (unit in units) {
+                val importsNeoDeferred = unit.imports.any {
+                    it.nameAsString == NEO_DEFERRED_REGISTER ||
+                        (it.isAsterisk && it.nameAsString == "net.neoforged.neoforge.registries")
+                }
+                for (call in unit.findAll(MethodCallExpr::class.java)) {
+                    val isCreateItems = call.nameAsString == "createItems" && call.arguments.size == 1
+                    val isCreateItem = call.nameAsString == "create" && call.arguments.size == 2 &&
+                        call.getArgument(0).toString().trim().let {
+                            it.endsWith("Registries.ITEM") || it.endsWith("BuiltInRegistries.ITEM") || it.endsWith("ForgeRegistries.ITEMS")
+                        }
+                    if (!isCreateItems && !isCreateItem) continue
+
+                    val scopeText = call.scope.map { it.toString().trim() }.orElse("")
+                    if (scopeText != "DeferredRegister" && !scopeText.endsWith(".DeferredRegister")) continue
+
+                    val resolvedOwner = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull()
+                    val isNeoDeferred = resolvedOwner == NEO_DEFERRED_REGISTER ||
+                        (resolvedOwner == null && (scopeText == NEO_DEFERRED_REGISTER || (scopeText == "DeferredRegister" && importsNeoDeferred)))
+                    if (!isNeoDeferred) return fail("non-NeoForge DeferredRegister creation: $call")
+
+                    val ownerClass = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                        ?: return fail("DeferredRegister outside class: $call")
+                    val nsArg = if (isCreateItems) call.getArgument(0) else call.getArgument(1)
+                    val resolvedNs = resolveLiteralString(nsArg, ownerClass)
+                    if (resolvedNs != modId) return fail("DeferredRegister namespace $resolvedNs != $modId: $call")
+
+                    val variable = call.parentNode.orElse(null) as? VariableDeclarator
+                        ?: return fail("DeferredRegister not assigned to field: $call")
+                    val field = variable.parentNode.orElse(null) as? FieldDeclaration
+                        ?: return fail("DeferredRegister not a field declaration: $call")
+                    if (!field.isStatic || !field.isFinal || field.variables.size != 1 || field.parentNode.orElse(null) !== ownerClass) {
+                        return fail("DeferredRegister field is not static final single-variable: ${variable.nameAsString}")
+                    }
+                    val ownerFqn = ownerClass.fullyQualifiedName.orElse(null)
+                        ?: return fail("DeferredRegister owner class has no FQN: ${ownerClass.nameAsString}")
+                    itemRegisters += RegisterField(ownerFqn, ownerClass.nameAsString, variable.nameAsString, ownerClass, field)
+                    matchedFields += field
+                }
+            }
+
+            // Ensure no other field in the project declares an item DeferredRegister.
+            for (unit in units) {
+                for (field in unit.findAll(FieldDeclaration::class.java)) {
+                    if (field in matchedFields) continue
+                    val raw = field.elementType.asString().replace(" ", "")
+                    if (!raw.contains("DeferredRegister") && !raw.endsWith(".Items")) continue
+                    val isSyntacticItemReg = raw == "DeferredRegister.Items" || raw == "$NEO_DEFERRED_REGISTER.Items" ||
+                        raw == "DeferredRegister<Item>" || raw == "DeferredRegister<$MC_ITEM>" ||
+                        raw == "$NEO_DEFERRED_REGISTER<Item>" || raw == "$NEO_DEFERRED_REGISTER<$MC_ITEM>"
+                    val isResolvedItemReg = isSyntacticItemReg || runCatching {
+                        val rt = field.elementType.resolve().asReferenceType()
+                        rt.qualifiedName == "$NEO_DEFERRED_REGISTER.Items" ||
+                            (rt.qualifiedName == NEO_DEFERRED_REGISTER &&
+                                rt.typeParametersValues().singleOrNull()?.describe() == MC_ITEM)
+                    }.getOrDefault(false)
+                    if (isResolvedItemReg) return fail("unmatched item DeferredRegister field: $field")
+                }
+            }
+            if (itemRegisters.isEmpty()) return fail("no item DeferredRegister field found")
+
+            // 4. Verify every use of every discovered item DeferredRegister field across all units.
+            fun isShadowed(expr: NameExpr): Boolean {
+                val name = expr.nameAsString
+                val callable = expr.findAncestor(CallableDeclaration::class.java).orElse(null) ?: return false
+                if (callable.parameters.any { it.nameAsString == name }) return true
+                return callable.findAll(VariableDeclarator::class.java).any {
+                    it.nameAsString == name && it.parentNode.orElse(null) is VariableDeclarationExpr &&
+                        it.begin.isPresent && expr.begin.isPresent && it.begin.get().isBefore(expr.begin.get())
+                }
+            }
+
+            val registered = linkedSetOf<String>()
+            for (reg in itemRegisters) {
+                val uses = mutableListOf<Expression>()
+                for (unit in units) {
+                    val hasStaticImport = unit.imports.any {
+                        it.isStatic && (it.nameAsString == "${reg.ownerFqn}.${reg.fieldName}" ||
+                            (it.isAsterisk && it.nameAsString == reg.ownerFqn))
+                    }
+                    for (nameExpr in unit.findAll(NameExpr::class.java)) {
+                        if (nameExpr.nameAsString != reg.fieldName) continue
+                        val parent = nameExpr.parentNode.orElse(null)
+                        if (parent is FieldAccessExpr && parent.nameAsString == reg.fieldName && parent.scope === nameExpr) continue
+                        if (isShadowed(nameExpr)) continue
+                        val enclosing = nameExpr.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                        val matches = if (enclosing === reg.ownerClass) {
+                            true
+                        } else if (hasStaticImport) {
+                            val resolvedField = runCatching { nameExpr.resolve() }.getOrNull()?.takeIf { it.isField }?.asField()
+                            resolvedField == null ||
+                                (resolvedField.declaringType().qualifiedName == reg.ownerFqn && resolvedField.name == reg.fieldName)
+                        } else {
+                            false
+                        }
+                        if (matches) uses += nameExpr
+                    }
+                    for (fieldExpr in unit.findAll(FieldAccessExpr::class.java)) {
+                        if (fieldExpr.nameAsString != reg.fieldName) continue
+                        val scopeText = fieldExpr.scope.toString().trim()
+                        val enclosing = fieldExpr.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                        val matches = when {
+                            scopeText == reg.ownerFqn -> true
+                            scopeText == "this" && enclosing === reg.ownerClass -> true
+                            scopeText == reg.ownerSimple -> {
+                                val resolvedField = runCatching { fieldExpr.resolve() }.getOrNull()?.takeIf { it.isField }?.asField()
+                                if (resolvedField != null) {
+                                    resolvedField.declaringType().qualifiedName == reg.ownerFqn && resolvedField.name == reg.fieldName
+                                } else {
+                                    val samePkg = unit.packageDeclaration.map { it.nameAsString }.orElse("") ==
+                                        reg.ownerFqn.substringBeforeLast('.', "")
+                                    samePkg || unit.imports.any { it.nameAsString == reg.ownerFqn }
+                                }
+                            }
+                            else -> false
+                        }
+                        if (matches) uses += fieldExpr
+                    }
+                }
+                for (use in uses) {
+                    val call = use.parentNode.orElse(null) as? MethodCallExpr
+                        ?: return fail("item register ${reg.fieldName} escapes without method call: $use")
+                    if (call.scope.orElse(null) !== use) {
+                        return fail("item register ${reg.fieldName} passed as argument: $call")
+                    }
+                    when {
+                        call.nameAsString in SAFE_ZERO_ARG_METHODS && call.arguments.isEmpty() -> Unit
+                        call.nameAsString == "register" && call.arguments.size == 1 -> Unit
+                        call.nameAsString in REGISTER_ENTRY_METHODS && call.arguments.size >= 2 -> {
+                            val enclosingClass = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                            val direct = resolveLiteralString(call.getArgument(0), enclosingClass)
+                            if (direct != null) {
+                                registered += direct
+                            } else {
+                                val argName = call.getArgument(0) as? NameExpr
+                                    ?: return fail("non-literal item name in ${reg.fieldName}.${call.nameAsString}: ${call.getArgument(0)}")
+                                val helper = call.findAncestor(MethodDeclaration::class.java).orElse(null)
+                                    ?: return fail("non-literal item name outside method: $call")
+                                if (!helper.isPrivate || !helper.isStatic || enclosingClass !== reg.ownerClass) {
+                                    return fail("item register helper is not private static in owner class: ${helper.nameAsString}")
+                                }
+                                val pIdx = helper.parameters.indexOfFirst { it.nameAsString == argName.nameAsString }
+                                if (pIdx < 0) return fail("item name variable is not a helper parameter: $argName")
+                                if (reg.ownerClass.findAll(MethodReferenceExpr::class.java).any { it.identifier == helper.nameAsString }) {
+                                    return fail("item register helper used as method reference: ${helper.nameAsString}")
+                                }
+                                val overloads = reg.ownerClass.methods.filter {
+                                    it.nameAsString == helper.nameAsString && it.parameters.size == helper.parameters.size
+                                }
+                                if (overloads.size != 1) {
+                                    return fail("item register helper overloaded: ${helper.nameAsString}")
+                                }
+                                val callSites = reg.ownerClass.findAll(MethodCallExpr::class.java).filter { site ->
+                                    site.nameAsString == helper.nameAsString && site.arguments.size == helper.parameters.size &&
+                                        site.scope.map { it.toString().trim() }.orElse("").let { s ->
+                                            s.isEmpty() || s == reg.ownerSimple || s == reg.ownerFqn
+                                        }
+                                }
+                                for (site in callSites) {
+                                    val resolved = resolveLiteralString(site.getArgument(pIdx), reg.ownerClass)
+                                        ?: return fail("non-literal helper call site for ${helper.nameAsString}: ${site.getArgument(pIdx)}")
+                                    registered += resolved
+                                }
+                            }
+                        }
+                        else -> return fail("unsupported item register call: $call")
+                    }
+                }
+            }
+            return registered.toSet() to null
+        }
+    }
 }
 
 class Neo2612BlockEntityRenderers(private val project: Path, units: List<CompilationUnit>, private val types: TypeSolver? = null) {
     private var renderers = false
+    private var signRenderers = false
+    private var hangingSignRenderers = false
     private var items = false
     private var itemModels = false
     private val dispatch = linkedSetOf<String>()
@@ -73,6 +371,9 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
         const val BLOCK = "net.minecraft.world.level.block.Block"
         const val CLIENT_BLOCK_EXTENSIONS = "java.util.function.Consumer<net.neoforged.neoforge.client.extensions.common.IClientBlockExtensions>"
         const val DISPATCHER = "net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher"
+        const val SIGN_RENDERER = "net.minecraft.client.renderer.blockentity.SignRenderer"
+        const val HANGING_SIGN_RENDERER = "net.minecraft.client.renderer.blockentity.HangingSignRenderer"
+        const val MODEL_LAYERS = "net.minecraft.client.model.geom.ModelLayers"
         val ITEM_RENDERER_OWNERS = setOf("net.minecraft.client.Minecraft", "net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider.Context")
         val RENDER = listOf("float", "com.mojang.blaze3d.vertex.PoseStack", BUFFERS, "int", "int")
         val RENDER_STATIC = listOf("net.minecraft.world.item.ItemStack", "net.minecraft.world.item.ItemDisplayContext", "int", "int",
@@ -152,6 +453,7 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
                 boundsDefaults.forEach { it.setTypeName(StaticJavaParser.parseName("$pkg.LegacyBlockEntityRenderer")) }
             }
         }
+        bindSignRenderers(units, legacyTypes)
         val legacyTypeFqns = legacyTypes.mapNotNull { runCatching { it.resolve().qualifiedName }.getOrNull() }.toSet()
         val legacySubtypes = Collections.newSetFromMap(IdentityHashMap<ClassOrInterfaceDeclaration, Boolean>())
         if (legacyTypeFqns.isNotEmpty()) {
@@ -325,6 +627,13 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
             var rewrittenItemRenderer = false
             for (call in unit.findAll(MethodCallExpr::class.java)) {
                 when (call.nameAsString) {
+                    "getBlockEntityRenderer" -> {
+                        if (call.arguments.isNonEmpty) continue
+                        val resolved = runCatching { call.resolve() }.getOrNull() ?: continue
+                        if (resolved.declaringType().qualifiedName != ITEM_RENDERER) continue
+                        itemModels = true
+                        unitActions += { call.replace(StaticJavaParser.parseExpression("$pkg.LegacyItemStackRenderer.vanillaDefault()")) }
+                    }
                     "getItemRenderer" -> {
                         if (call.arguments.isNonEmpty || !inLegacy(call) || call.resolve().declaringType().qualifiedName !in ITEM_RENDERER_OWNERS) continue
                         val scope = call.scope.orElse(null)
@@ -756,6 +1065,113 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
         }
     }
 
+    private fun bindSignRenderers(
+        units: List<CompilationUnit>,
+        legacyTypes: MutableSet<ClassOrInterfaceDeclaration>
+    ) {
+        val signClasses = setOf(SIGN_RENDERER, HANGING_SIGN_RENDERER)
+        for (unit in units) {
+            val unitActions = actions.getOrPut(unit) { mutableListOf() }
+            var unitUsesSignBridge = false
+            for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                if (type.isInterface) continue
+                val extIdx = type.extendedTypes.indexOfFirst { ext ->
+                    val qn = runCatching { ext.resolve().asReferenceType().qualifiedName }.getOrNull()
+                    qn in signClasses || ext.nameAsString in setOf("SignRenderer", "HangingSignRenderer")
+                }
+                if (extIdx < 0) continue
+                val ext = type.extendedTypes[extIdx]
+                val resolvedExt = runCatching { ext.resolve().asReferenceType().qualifiedName }.getOrNull()
+                val isHanging = resolvedExt == HANGING_SIGN_RENDERER || ext.nameAsString == "HangingSignRenderer"
+                val targetName = if (isHanging) "$pkg.LegacyHangingSignRenderer" else "$pkg.LegacySignRenderer"
+                legacyTypes += type
+                renderers = true
+                signRenderers = true
+                if (isHanging) hangingSignRenderers = true
+                unitUsesSignBridge = true
+                unitActions += {
+                    type.extendedTypes[extIdx] = StaticJavaParser.parseClassOrInterfaceType(targetName)
+                }
+            }
+            val signModelUses = unit.findAll(ClassOrInterfaceType::class.java).filter { t ->
+                val qn = runCatching { t.resolve().asReferenceType().qualifiedName }.getOrNull()
+                qn in setOf("$SIGN_RENDERER.SignModel", "$HANGING_SIGN_RENDERER.HangingSignModel", SIGN_RENDERER, HANGING_SIGN_RENDERER) ||
+                    (t.nameAsString in setOf("SignModel", "HangingSignModel") &&
+                        unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString in signClasses })
+            }
+            if (signModelUses.isNotEmpty() || unitUsesSignBridge) {
+                for (t in signModelUses) {
+                    val parentDecl = t.parentNode.orElse(null) as? ClassOrInterfaceDeclaration
+                    if (parentDecl != null && parentDecl.extendedTypes.any { it === t }) continue
+                    val simple = t.nameAsString
+                    val resolved = runCatching { t.resolve().asReferenceType().qualifiedName }.getOrNull()
+                    val targetType = when {
+                        resolved == "$HANGING_SIGN_RENDERER.HangingSignModel" || simple == "HangingSignModel" -> {
+                            renderers = true
+                            signRenderers = true
+                            hangingSignRenderers = true
+                            "$pkg.LegacyHangingSignRenderer.HangingSignModel"
+                        }
+                        resolved == "$SIGN_RENDERER.SignModel" || simple == "SignModel" -> {
+                            renderers = true
+                            signRenderers = true
+                            "$pkg.LegacySignRenderer.SignModel"
+                        }
+                        resolved == HANGING_SIGN_RENDERER || simple == "HangingSignRenderer" -> {
+                            renderers = true
+                            signRenderers = true
+                            hangingSignRenderers = true
+                            "$pkg.LegacyHangingSignRenderer"
+                        }
+                        resolved == SIGN_RENDERER || simple == "SignRenderer" -> {
+                            renderers = true
+                            signRenderers = true
+                            "$pkg.LegacySignRenderer"
+                        }
+                        else -> continue
+                    }
+                    unitUsesSignBridge = true
+                    unitActions += { t.replace(StaticJavaParser.parseClassOrInterfaceType(targetType)) }
+                }
+                for (call in unit.findAll(MethodCallExpr::class.java)) {
+                    val scopeStr = call.scope.orElse(null)?.toString()
+                    when (call.nameAsString) {
+                        "createSignModel" -> if (scopeStr == "SignRenderer" || scopeStr == SIGN_RENDERER ||
+                            runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() == SIGN_RENDERER) {
+                            renderers = true; signRenderers = true; unitUsesSignBridge = true
+                            unitActions += { call.setScope(StaticJavaParser.parseExpression("$pkg.LegacySignRenderer")) }
+                        }
+                        "createHangingSignModel" -> if (scopeStr == "HangingSignRenderer" || scopeStr == HANGING_SIGN_RENDERER ||
+                            runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() == HANGING_SIGN_RENDERER) {
+                            renderers = true; signRenderers = true; hangingSignRenderers = true; unitUsesSignBridge = true
+                            unitActions += { call.setScope(StaticJavaParser.parseExpression("$pkg.LegacyHangingSignRenderer")) }
+                        }
+                    }
+                }
+            }
+            if (unitUsesSignBridge) {
+                for (imp in unit.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString in signClasses }) {
+                    unitActions += { imp.remove() }
+                }
+                for (call in unit.findAll(MethodCallExpr::class.java)) {
+                    if (call.arguments.size != 1) continue
+                    val scopeStr = call.scope.orElse(null)?.toString()
+                    val isModelLayers = scopeStr == "ModelLayers" || scopeStr == MODEL_LAYERS ||
+                        runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() == MODEL_LAYERS
+                    if (!isModelLayers) continue
+                    when (call.nameAsString) {
+                        "createSignModelName" -> unitActions += { call.setName("createStandingSignModelName") }
+                        "createHangingSignModelName" -> unitActions += {
+                            call.addArgument(
+                                StaticJavaParser.parseExpression("net.minecraft.world.level.block.HangingSignBlock.Attachment.CEILING")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun bindCustomItemExtensionInstanceOf(units: List<CompilationUnit>) {
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_25))
         for (unit in units) for (test in unit.findAll(InstanceOfExpr::class.java)) {
@@ -786,6 +1202,8 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
 
     fun generated(): Map<Path, String> {
         val names = (if (renderers || items || itemModels) listOf("LegacyBlockEntityRenderer") else emptyList()) +
+            (if (signRenderers || hangingSignRenderers) listOf("LegacySignRenderer") else emptyList()) +
+            (if (hangingSignRenderers) listOf("LegacyHangingSignRenderer") else emptyList()) +
             (if (virtualBlockEntities || renderers || items || itemModels) listOf("LegacyVirtualBlockEntities") else emptyList()) +
             (if (items) listOf("LegacyItemRenderer") else emptyList()) +
             (if (itemModels) listOf("LegacyItemStackRenderer", "LegacyClientItemExtensions", "LegacyItemRendererModel") else emptyList()) +

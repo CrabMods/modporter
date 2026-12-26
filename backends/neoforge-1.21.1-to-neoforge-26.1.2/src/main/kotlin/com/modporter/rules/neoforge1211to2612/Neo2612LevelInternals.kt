@@ -135,7 +135,7 @@ internal class Neo2612LevelInternals(
         borders(unit, actions, helper, use)
         carvers(unit, types, actions)
         structures(unit, types, actions)
-        tickets(unit, types, actions, note)
+        tickets(unit, types, actions, helper, use, note)
         dayTimeAndWeather(unit, types, actions, helper, use, note)
         legacyData.plan(unit, types, actions, helper, use, note)
     }
@@ -241,13 +241,21 @@ internal class Neo2612LevelInternals(
                     if (owner == LEVEL || owner == SERVER_LEVEL) return@run "a replaced level data field: $assignment"
                 }
                 for (literal in unit.findAll(StringLiteralExpr::class.java)) {
-                    if ((literal.value == "levelData" || literal.value == "serverLevelData") && !legacyData.accessorLiteral(literal))
+                    if ((literal.value == "levelData" || literal.value == "serverLevelData") &&
+                        !legacyData.accessorLiteral(literal) && !isNonMixinAnnotationLiteral(literal))
                         return@run "a reflective level data field name: $literal"
                 }
             }
             null
         }
         return levelProof
+    }
+
+    /** Non-Mixin annotation metadata strings (e.g. scripting/JSON member names) do not reflectively address Level fields. */
+    private fun isNonMixinAnnotationLiteral(literal: StringLiteralExpr): Boolean {
+        val annotation = literal.findAncestor(com.github.javaparser.ast.expr.AnnotationExpr::class.java).orElse(null) ?: return false
+        val qname = runCatching { annotation.resolve().qualifiedName }.getOrNull() ?: return false
+        return !qname.startsWith("org.spongepowered.asm.mixin.") && !qname.startsWith("com.llamalad7.mixinextras.")
     }
 
     /** `<server>.getWorldData().overworldData()`: the primary level data of 1.21.1 `MinecraftServer#createLevels`. */
@@ -547,7 +555,8 @@ internal class Neo2612LevelInternals(
 
     // ---- chunk tickets ----
 
-    private fun tickets(unit: CompilationUnit, types: TypeSolver, actions: MutableList<Pair<Node, () -> Unit>>, note: (Node, String, String) -> Unit) {
+    private fun tickets(unit: CompilationUnit, types: TypeSolver, actions: MutableList<Pair<Node, () -> Unit>>,
+                        helper: () -> String, use: () -> Unit, note: (Node, String, String) -> Unit) {
         val fields = ticketFields(types)
         val locals = Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
         for (create in looseTickets.filter { it.findCompilationUnit().orElse(null) === unit }) {
@@ -596,16 +605,24 @@ internal class Neo2612LevelInternals(
             val key = field?.let { "${it.declaringType().qualifiedName}.${it.name}" }
             val project = key?.let { fields[it] }
             val vanilla = field?.takeIf { it.declaringType().qualifiedName == TICKET_TYPE && it.isStatic }?.name
-            require(regionCall(call) && (call in locals || project != null || (vanilla in KEPT_TICKETS && name == "addRegionTicket" && pure(call.getArgument(3))))) {
-                "$TICKET_EVIDENCE: only a project ticket type held in a static final field, or an added vanilla DRAGON, FORCED, PORTAL or UNKNOWN " +
+            val postTeleport = vanilla == "POST_TELEPORT" && name == "addRegionTicket" && pure(call.getArgument(3))
+            require(regionCall(call) && (call in locals || project != null || postTeleport || (vanilla in KEPT_TICKETS && name == "addRegionTicket" && pure(call.getArgument(3))))) {
+                "$TICKET_EVIDENCE: only a project ticket type held in a static final field, or an added vanilla DRAGON, FORCED, PORTAL, POST_TELEPORT or UNKNOWN " +
                     "ticket with an effect-free key, has an exact 26.1.2 form: $call"
             }
-            if (vanilla != null && project == null) {
+            if (postTeleport) {
+                use()
+                note(call, TICKET_SECTION, "adds the 1.21.1 POST_TELEPORT ticket (timeout 5, loading + simulation + expire-if-unloaded) through " +
+                    "LegacyServerApis.POST_TELEPORT_TICKET, matching 1.21.1 TicketType.POST_TELEPORT (TicketType.java:18) keyless on 26.1.2")
+            } else if (vanilla != null && project == null) {
                 note(call, TICKET_SECTION, "adds the 26.1.2 vanilla TicketType.$vanilla (TicketType.java:21-29) as 26.1.2 vanilla does: keyless, and with " +
                     "that type's 26.1.2 flags and timeout rules (1.21.1 TicketType.java:13-19 keyed it and counted its timeout down unconditionally)")
             }
             transported += call
             actions += call to {
+                if (postTeleport) {
+                    call.setArgument(0, StaticJavaParser.parseExpression("${helper()}.POST_TELEPORT_TICKET"))
+                }
                 call.setName(if (name == "addRegionTicket") "addTicketWithRadius" else "removeTicketWithRadius")
                 while (call.arguments.size > 3) call.arguments.removeAt(3)
             }
@@ -708,8 +725,11 @@ internal class Neo2612LevelInternals(
         is ObjectCreationExpr -> expression.anonymousClassBody.isEmpty && expression.type.nameAsString in VALUE_TYPES &&
             runCatching { expression.resolve().declaringType().qualifiedName }.getOrNull()?.let { it in VALUE_TYPES.values } == true &&
             expression.arguments.all { pure(it) }
-        is MethodCallExpr -> expression.arguments.isEmpty() && expression.nameAsString in VALUE_GETTERS && expression.scope.map { pure(it) }.orElse(false) &&
-            runCatching { expression.resolve().declaringType().qualifiedName }.getOrNull() in VALUE_OWNERS
+        is MethodCallExpr -> expression.arguments.isEmpty() && expression.scope.map { pure(it) }.orElse(false) && run {
+            val owner = runCatching { expression.resolve().declaringType().qualifiedName }.getOrNull()
+            (expression.nameAsString in VALUE_GETTERS && owner in VALUE_OWNERS) ||
+                (expression.nameAsString == "getId" && owner == "net.minecraft.world.entity.Entity")
+        }
         is BinaryExpr -> pure(expression.left) && pure(expression.right)
         else -> false
     }

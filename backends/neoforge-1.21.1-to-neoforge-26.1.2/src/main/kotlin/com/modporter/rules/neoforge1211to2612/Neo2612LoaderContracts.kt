@@ -125,7 +125,11 @@ internal object Neo2612LoaderContracts {
         for (literal in unit.findAll(ClassExpr::class.java)) {
             if (!literal.type.asString().endsWith("TriState")) continue
             val type = runCatching { literal.type.resolve() }.getOrNull() ?: continue
-            require(!(type.isReferenceType && type.asReferenceType().qualifiedName == TRI_STATE)) {
+            if (!(type.isReferenceType && type.asReferenceType().qualifiedName == TRI_STATE)) continue
+            val annotation = literal.findAncestor(com.github.javaparser.ast.expr.AnnotationExpr::class.java).orElse(null)
+            val nonMixinAnnotation = annotation != null && runCatching { annotation.resolve().qualifiedName }.getOrNull()
+                ?.let { !it.startsWith("org.spongepowered.asm.mixin.") && !it.startsWith("com.llamalad7.mixinextras.") } == true
+            require(nonMixinAnnotation) {
                 "TriState constant order differs in 26.1.2 (TRUE, FALSE, DEFAULT); its enum class has no order-preserving equivalent: $literal"
             }
         }

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
     /** Catnip 1.21.1 lists keep one compound per slot, including empty stacks. */
     public static ListTag writeItemList(Iterable<ItemStack> items, HolderLookup.Provider registries) {
         ListTag result = new ListTag();

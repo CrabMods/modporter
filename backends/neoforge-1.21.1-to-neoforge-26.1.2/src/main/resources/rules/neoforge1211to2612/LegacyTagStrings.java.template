@@ -20,6 +20,10 @@ public final class LegacyTagStrings {
         Objects.requireNonNull(tag);
         return tag instanceof StringTag text ? text.asString().orElseThrow() : snbt(tag);
     }
+    /** Unambiguous single-overload target for `Tag::getAsString` / `StringTag::getAsString` method references. */
+    public static String tagAsString(Tag tag) {
+        return getAsString(tag);
+    }
     private static String snbt(Tag tag) {
         if(tag instanceof StringTag text)return quote(text.asString().orElseThrow());
         if(tag instanceof NumericTag number) {

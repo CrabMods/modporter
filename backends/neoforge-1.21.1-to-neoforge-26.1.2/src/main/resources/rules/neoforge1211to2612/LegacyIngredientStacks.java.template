@@ -44,26 +44,26 @@ public final class LegacyIngredientStacks {
             return Stream.empty();
         }
         var stack = LegacyEmptyIngredient.stackValue(ingredient);
-        if (stack != null) return Stream.of(stack.create());
+        if (stack != null) return Stream.of(@DATAGEN_PACKAGE@.LegacyDatagenDefaults.createTemplate(stack));
         var custom = ingredient.getCustomIngredient();
         if (custom == null) {
             HolderSet<Item> values = ingredient.getValues();
             if (values instanceof HolderSet.Named<Item> named && values.size() == 0) {
-                ItemStack placeholder = new ItemStack(Items.BARRIER);
+                ItemStack placeholder = @DATAGEN_PACKAGE@.LegacyDatagenDefaults.stack(Items.BARRIER, 1);
                 placeholder.set(DataComponents.CUSTOM_NAME, Component.literal("Empty Tag: " + named.key().location()));
                 return Stream.of(placeholder);
             }
-            return values.stream().map(ItemStack::new);
+            return values.stream().map(holder -> @DATAGEN_PACKAGE@.LegacyDatagenDefaults.stack(holder, 1));
         }
         return switch (custom) {
             case DataComponentIngredient components -> components.itemSet().stream()
-                .map(item -> new ItemStack(item, 1, components.components()));
+                .map(item -> @DATAGEN_PACKAGE@.LegacyDatagenDefaults.stack(item, 1, components.components()));
             case CompoundIngredient compound -> compound.children().stream().flatMap(LegacyIngredientStacks::childStacks);
             case DifferenceIngredient difference -> childStacks(difference.base()).filter(difference.subtracted().negate());
             case IntersectionIngredient intersection -> intersection.children().stream()
                 .flatMap(LegacyIngredientStacks::childStacks).filter(intersection::test);
             @CUSTOM_INGREDIENT_STACK_CASES@
-            default -> custom.items().map(ItemStack::new);
+            default -> custom.items().map(holder -> @DATAGEN_PACKAGE@.LegacyDatagenDefaults.stack(holder, 1));
         };
     }
 

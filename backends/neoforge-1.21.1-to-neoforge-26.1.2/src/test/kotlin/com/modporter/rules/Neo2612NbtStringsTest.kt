@@ -66,4 +66,28 @@ class Neo2612NbtStringsTest {
         assertTrue(parser.parse(text).isSuccessful)
         assertTrue(root.resolve("src/main/java/com/modporter/generated/example/v2612/nbt/LegacyTagStrings.java").exists())
     }
+
+    @Test fun `provable Gson var receivers in standalone classes are left untouched without generating LegacyTagStrings`() {
+        val solver = CombinedTypeSolver(ReflectionTypeSolver())
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(solver))
+        val parser = com.github.javaparser.JavaParser(config)
+        put(temp, "gradle.properties", "mod_id=example\n")
+        val rule = com.modporter.rules.neoforge1211to2612.Neo2612NbtStrings(temp)
+        val unit = parser.parse("""
+            package example;
+            import com.google.gson.*;
+            class StandaloneProjection {
+                void read(JsonObject b) {
+                    for (var item : b.getAsJsonArray("strings")) {
+                        var v = item.getAsJsonObject();
+                        String s = v.get("utf16").getAsString();
+                    }
+                }
+            }
+        """.trimIndent()).result.get()
+        rule.plan(unit, solver).forEach { it() }
+        assertFalse(unit.toString().contains("LegacyTagStrings"), unit.toString())
+        assertTrue(rule.generated().isEmpty(), "Standalone Gson file must not generate LegacyTagStrings")
+    }
 }

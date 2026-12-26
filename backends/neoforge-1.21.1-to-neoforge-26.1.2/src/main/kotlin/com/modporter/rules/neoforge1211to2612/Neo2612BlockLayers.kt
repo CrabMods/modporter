@@ -3,9 +3,13 @@ package com.modporter.rules.neoforge1211to2612
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.*
+import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
+import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.resolution.TypeSolver
 import kotlinx.serialization.json.*
 import java.nio.file.Files
@@ -43,6 +47,146 @@ class Neo2612BlockLayers {
     private var fluidOwner: Neo2612GeneratedMixins.Owner? = null
     private var fluidOwnerKnown = false
     private var customItemRenderer: Boolean? = null
+
+    private data class LayerMapInfo(
+        val ownerQualifiedName: String,
+        val field: VariableDeclarator,
+        val renderTypeNode: ClassOrInterfaceType,
+        val puts: List<Pair<MethodCallExpr, String>>,
+        val initValues: List<Pair<Expression, String>>,
+        val reads: List<Pair<MethodCallExpr, Boolean>>
+    ) {
+        val layers: Set<String> get() = (puts.map { it.second } + initValues.map { it.second }).toSet()
+        val hasFluidRead: Boolean get() = reads.any { it.second }
+    }
+
+    private var analyzedLayerMapsFor: Collection<CompilationUnit>? = null
+    private var analyzedLayerMaps: List<LayerMapInfo> = emptyList()
+
+    private fun factoryLayer(expression: Expression): String? {
+        val call = expression as? MethodCallExpr ?: return null
+        if (call.arguments.isNotEmpty()) return null
+        val declaring = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() ?: return null
+        if (declaring != RENDER_TYPE) return null
+        return FACTORIES[call.nameAsString]
+    }
+
+    private fun layerMaps(project: Path, units: Collection<CompilationUnit>, types: TypeSolver): List<LayerMapInfo> {
+        if (Neo2612LibraryClientContracts.isLibrary(project) || units.isEmpty()) return emptyList()
+        if (analyzedLayerMapsFor === units) return analyzedLayerMaps
+        analyzedLayerMapsFor = units
+        val candidates = mutableListOf<LayerMapInfo>()
+        for (declUnit in units) {
+            for (fieldDecl in declUnit.findAll(FieldDeclaration::class.java)) {
+                if (!fieldDecl.isFinal || fieldDecl.variables.size != 1) continue
+                val variable = fieldDecl.variables.single()
+                val owner = fieldDecl.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: continue
+                val ownerFqn = owner.fullyQualifiedName.orElse(null) ?: continue
+                val fieldType = variable.type as? ClassOrInterfaceType ?: continue
+                val typeArgs = fieldType.typeArguments.orElse(null) ?: continue
+                if (typeArgs.size != 2) continue
+                val resolvedFieldType = runCatching { fieldType.resolve() }.getOrNull()?.takeIf { it.isReferenceType }?.asReferenceType() ?: continue
+                if (resolvedFieldType.qualifiedName != "java.util.Map" &&
+                    runCatching { resolvedFieldType.allAncestors.none { it.qualifiedName == "java.util.Map" } }.getOrDefault(true)) continue
+                val valueTypeNode = typeArgs[1] as? ClassOrInterfaceType ?: continue
+                if (valueTypeNode.nameAsString != "RenderType" || ClientContracts.qualified(valueTypeNode) != RENDER_TYPE) continue
+                val init = variable.initializer.orElse(null) ?: continue
+                val initValues = mutableListOf<Pair<Expression, String>>()
+                val validInit = when (init) {
+                    is ObjectCreationExpr -> {
+                        val initType = runCatching { init.type.resolve().asReferenceType().qualifiedName }.getOrNull()
+                        init.anonymousClassBody.isEmpty && initType in setOf(
+                            "java.util.EnumMap", "java.util.HashMap", "java.util.IdentityHashMap", "java.util.LinkedHashMap"
+                        ) && (init.arguments.isEmpty() || (initType == "java.util.EnumMap" && init.arguments.size == 1 && init.getArgument(0) is ClassExpr))
+                    }
+                    is MethodCallExpr -> {
+                        val initOwner = runCatching { init.resolve().declaringType().qualifiedName }.getOrNull()
+                        if (initOwner == "java.util.Map" && init.nameAsString == "of" && init.arguments.size >= 2 && init.arguments.size % 2 == 0) {
+                            (1 until init.arguments.size step 2).all { idx ->
+                                val layer = factoryLayer(init.getArgument(idx))
+                                if (layer != null) { initValues += init.getArgument(idx) to layer; true } else false
+                            }
+                        } else false
+                    }
+                    else -> false
+                }
+                if (!validInit) continue
+
+                val fieldName = variable.nameAsString
+                val puts = mutableListOf<Pair<MethodCallExpr, String>>()
+                val reads = mutableListOf<Pair<MethodCallExpr, Boolean>>()
+                var escaped = false
+                outer@ for (scanUnit in units) {
+                    val refs = scanUnit.findAll(Expression::class.java).filter { expr ->
+                        (expr is NameExpr && expr.nameAsString == fieldName) ||
+                            (expr is FieldAccessExpr && expr.nameAsString == fieldName)
+                    }
+                    for (ref in refs) {
+                        val resolved = runCatching {
+                            when (ref) {
+                                is NameExpr -> ref.resolve()
+                                is FieldAccessExpr -> ref.resolve()
+                                else -> null
+                            }
+                        }.getOrNull()
+                        if (resolved == null) {
+                            val enclosing = ref.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                            val inheritsOwner = enclosing != null && runCatching {
+                                val r = enclosing.resolve()
+                                r.qualifiedName == ownerFqn || r.allAncestors.any { it.qualifiedName == ownerFqn }
+                            }.getOrDefault(false)
+                            if (inheritsOwner) { escaped = true; break@outer }
+                            continue
+                        }
+                        if (!resolved.isField) continue
+                        val resolvedField = resolved.asField()
+                        if (resolvedField.name != fieldName || resolvedField.declaringType().qualifiedName != ownerFqn) continue
+                        val parentCall = ref.parentNode.orElse(null) as? MethodCallExpr
+                        if (parentCall == null || parentCall.scope.orElse(null) !== ref) {
+                            escaped = true; break@outer
+                        }
+                        when (parentCall.nameAsString) {
+                            "put" -> {
+                                if (parentCall.arguments.size != 2 || parentCall.parentNode.orElse(null) !is ExpressionStmt) {
+                                    escaped = true; break@outer
+                                }
+                                val layer = factoryLayer(parentCall.getArgument(1))
+                                if (layer == null) { escaped = true; break@outer }
+                                puts += parentCall to layer
+                            }
+                            "get" -> {
+                                if (parentCall.arguments.size != 1) { escaped = true; break@outer }
+                                val setCall = parentCall.parentNode.orElse(null) as? MethodCallExpr
+                                val resolvedSet = setCall?.takeIf {
+                                    it.nameAsString == "setRenderLayer" && it.arguments.size == 2 && it.getArgument(1) === parentCall
+                                }?.let { runCatching { Neo2612Resolution.method(it, types) }.getOrNull() }
+                                if (resolvedSet == null || resolvedSet.declaringType().qualifiedName != RENDER_TYPES) {
+                                    escaped = true; break@outer
+                                }
+                                val target = resolvedSet.getParam(0).type.describe()
+                                val isFluid = target == FLUID
+                                if (target != "net.minecraft.world.level.block.Block" && !isFluid) {
+                                    escaped = true; break@outer
+                                }
+                                reads += setCall to isFluid
+                            }
+                            else -> { escaped = true; break@outer }
+                        }
+                    }
+                }
+                if (escaped || (puts.isEmpty() && initValues.isEmpty()) || reads.isEmpty()) continue
+                val info = LayerMapInfo(ownerFqn, variable, valueTypeNode, puts, initValues, reads)
+                if (info.hasFluidRead && info.layers.any { it != "SOLID" && it != "TRANSLUCENT" }) continue
+                candidates += info
+            }
+        }
+        analyzedLayerMaps = candidates
+        return candidates
+    }
+
+    /** Chunk RenderType type arguments of proven constant-factory layer map fields claimed by this rule. */
+    fun claims(project: Path, unit: CompilationUnit, units: Collection<CompilationUnit>, types: TypeSolver): List<ClassOrInterfaceType> =
+        layerMaps(project, units, types).filter { it.field.findCompilationUnit().orElse(null) === unit }.map { it.renderTypeNode }
 
     private companion object {
         const val RENDER_TYPES = "net.minecraft.client.renderer.ItemBlockRenderTypes"
@@ -147,8 +291,40 @@ class Neo2612BlockLayers {
         used = true
     }
 
-    fun plan(project: Path, unit: CompilationUnit, types: TypeSolver): List<() -> Unit> {
+    fun plan(project: Path, unit: CompilationUnit, types: TypeSolver, units: Collection<CompilationUnit> = emptyList()): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
+        val maps = layerMaps(project, units, types)
+        val mapSetCalls = java.util.IdentityHashMap<MethodCallExpr, LayerMapInfo>()
+        for (info in maps) {
+            for ((readCall, _) in info.reads) mapSetCalls[readCall] = info
+        }
+        var touchedRenderTypes = false
+        for (info in maps) {
+            if (info.field.findCompilationUnit().orElse(null) === unit) {
+                val pkg = pkg(project)
+                val allLayers = info.layers
+                if (info.hasFluidRead) {
+                    claimFluidOwner(null)
+                    fluids = true
+                }
+                if ("CUTOUT" in allLayers) cutoutTargets += null
+                if (allLayers.any { it != "SOLID" }) nonSolidTargets += null
+                used = true
+                touchedRenderTypes = true
+                val originalType = ClientContracts.declaredType(info.field)
+                actions += { ClientContracts.retype(info.field, "RenderType", "$pkg.LegacyBlockLayers.Layer", originalType) }
+                for ((valueExpr, layer) in info.initValues) {
+                    actions += { valueExpr.replace(StaticJavaParser.parseExpression("$pkg.LegacyBlockLayers.Layer.$layer")) }
+                }
+            }
+            for ((putCall, layer) in info.puts) {
+                if (putCall.findCompilationUnit().orElse(null) !== unit) continue
+                val pkg = pkg(project)
+                used = true
+                touchedRenderTypes = true
+                actions += { putCall.setArgument(1, StaticJavaParser.parseExpression("$pkg.LegacyBlockLayers.Layer.$layer")) }
+            }
+        }
         // A library's own registrations are recorded in its generated table (Neo2612LibraryClientContracts).
         val calls = if (Neo2612LibraryClientContracts.isLibrary(project)) emptyList()
             else unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "setRenderLayer" }
@@ -160,6 +336,20 @@ class Neo2612BlockLayers {
             val target = resolved.getParam(0).type.describe()
             val fluid = target == FLUID
             require(target == "net.minecraft.world.level.block.Block" || fluid) { "Block render layer registration needs a block and a constant chunk type: $call" }
+            val mapped = mapSetCalls[call]
+            if (mapped != null) {
+                if (fluid) {
+                    claimFluidOwner(null)
+                    fluids = true
+                }
+                used = true
+                touchedRenderTypes = true
+                actions += {
+                    call.setScope(StaticJavaParser.parseExpression("$pkg.LegacyBlockLayers"))
+                    call.setName(if (fluid) "fluid" else "block")
+                }
+                continue
+            }
             val type = call.getArgument(1) as? MethodCallExpr
             val factory = type?.takeIf { it.arguments.isEmpty() && runCatching { it.resolve().declaringType().qualifiedName }.getOrNull() == RENDER_TYPE }?.nameAsString
             val layer = FACTORIES[factory] ?: throw IllegalArgumentException("Block render layer is not a constant chunk type with a 26.1.2 pipeline counterpart: $call")
@@ -180,8 +370,8 @@ class Neo2612BlockLayers {
                 call.setArgument(1, StaticJavaParser.parseExpression("$pkg.LegacyBlockLayers.Layer.$layer"))
             }
         }
-        if (calls.isNotEmpty()) actions += {
-            if (unit.findAll(NameExpr::class.java).none { it.nameAsString == "ItemBlockRenderTypes" }) unit.imports.filter { it.nameAsString == RENDER_TYPES }.forEach { it.remove() }
+        if (calls.isNotEmpty() || touchedRenderTypes) actions += {
+            ClientContracts.dropUnused(unit, setOf("ItemBlockRenderTypes", "RenderType"))
         }
         // Scan literal-named block registrations to know which blocks are proven not to extend LeavesBlock.
         for (call in unit.findAll(MethodCallExpr::class.java)) {
@@ -745,6 +935,8 @@ class Neo2612BlockLayers {
         """.trimIndent() + "\n"
     }
 
+    fun requireForBakedModels() { used = true }
+
     fun generated(project: Path): Map<Path, String> {
         if (!used && !hasBlocks(project)) return emptyMap()
         val owner = runtimeOwner(project)
@@ -752,23 +944,88 @@ class Neo2612BlockLayers {
         val pkg = pkg(project, owner)
         val layers = if (owner == null) analyse(project).first else emptyMap()
         if (owner != null) return mapOf(project.resolve("src/${owner.sourceSet}/java/${pkg.replace('.', '/')}/LegacyBlockLayers.java") to ownedFluidSource(pkg, modId))
+        val mapBuilders = mutableListOf<String>()
+        fun chunkedMap(
+            methodSuffix: String,
+            valueType: String,
+            entries: List<String>,
+            maxChars: Int = 16_000,
+            maxEntries: Int = 32
+        ): String {
+            if (entries.isEmpty()) return "Map.of()"
+            if (entries.size <= maxEntries && entries.sumOf { it.length } <= maxChars) {
+                return "Map.ofEntries(\n        ${entries.joinToString(",\n        ")}\n    )"
+            }
+            val chunks = mutableListOf<List<String>>()
+            var current = mutableListOf<String>()
+            var currentChars = 0
+            for (entry in entries) {
+                if (current.isNotEmpty() && (current.size >= maxEntries || currentChars + entry.length > maxChars)) {
+                    chunks += current
+                    current = mutableListOf()
+                    currentChars = 0
+                }
+                current += entry
+                currentChars += entry.length
+            }
+            if (current.isNotEmpty()) chunks += current
+            val builder = buildString {
+                append("\n\n    private static Map<String, ").append(valueType).append("> build").append(methodSuffix).append("() {\n")
+                append("        Map<String, ").append(valueType).append("> map = new java.util.HashMap<>();\n")
+                for (index in chunks.indices) {
+                    append("        populate").append(methodSuffix).append(index).append("(map);\n")
+                }
+                append("        return Collections.unmodifiableMap(map);\n")
+                append("    }")
+                for ((index, chunk) in chunks.withIndex()) {
+                    append("\n\n    private static void populate").append(methodSuffix).append(index)
+                        .append("(Map<String, ").append(valueType).append("> map) {\n")
+                    append("        putEntries(map,\n            ")
+                    append(chunk.joinToString(",\n            "))
+                    append("\n        );\n")
+                    append("    }")
+                }
+            }
+            mapBuilders += builder
+            return "build$methodSuffix()"
+        }
+        val modelEntries = layers.entries.map { (block, layer) -> "Map.entry(\"$block\", Layer.$layer)" }
+        val variantEntries = variantLayers.entries.map { (block, variants) ->
+            "Map.entry(\"$block\", Map.ofEntries(" + variants.entries.joinToString(", ") { (key, layer) ->
+                "Map.entry(\"${key.replace("\\", "\\\\").replace("\"", "\\\"")}\", \"$layer\")"
+            } + "))"
+        }
+        val multipartEntries = multipartLayers.entries.map { (block, selectors) ->
+            "Map.entry(\"$block\", List.of(" + selectors.joinToString(", ") { sel ->
+                "new MultipartSelector(\"${sel.whenJson.replace("\\", "\\\\").replace("\"", "\\\"")}\", \"${sel.layer}\")"
+            } + "))"
+        }
+        val stateShapeEntries = stateShapes.entries.map { (binary, canonical) ->
+            "Map.entry(\"$binary\", (java.util.function.Function<BlockState, String>) $canonical::${Neo2612RenderShapeTwins.TWIN})"
+        }
+        val modelLayersInit = chunkedMap("ModelLayers", "Layer", modelEntries)
+        val variantLayersInit = chunkedMap("VariantLayers", "Map<String, String>", variantEntries)
+        val multipartLayersInit = chunkedMap("MultipartLayers", "List<MultipartSelector>", multipartEntries)
+        val stateShapesInit = chunkedMap("StateShapes", "java.util.function.Function<BlockState, String>", stateShapeEntries)
+        val mapBuildersText = if (mapBuilders.isEmpty()) "" else {
+            "\n\n    @SafeVarargs\n" +
+                "    private static <K, V> void putEntries(Map<K, V> out, Map.Entry<K, V>... entries) {\n" +
+                "        for (Map.Entry<K, V> entry : entries) {\n" +
+                "            out.put(entry.getKey(), entry.getValue());\n" +
+                "        }\n" +
+                "    }" + mapBuilders.joinToString("")
+        }
         val text = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyBlockLayers.java.template")).bufferedReader().use { it.readText() }
             .replace("@PACKAGE@", pkg).replace("@MODID@", modId)
             .replace("@COPY_NATIVE_CUTOUT@", if (usesNativeCutoutSprites) "\n                if (layer == Layer.CUTOUT) quad = " +
                 "com.modporter.generated.$modId.v2612.client.model.LegacyCutoutSprites.binarized(quad);" else "")
-            .replace("@MODEL_LAYERS@", layers.entries.joinToString(",\n        ") { (block, layer) -> "Map.entry(\"$block\", Layer.$layer)" })
+            .replace("@MODEL_LAYERS_INIT@", modelLayersInit)
             .replace("@PER_QUAD_MODELS@", perQuadModels.joinToString(", ") { "\"$it\"" })
-            .replace("@VARIANT_LAYERS@", variantLayers.entries.joinToString(",\n        ") { (block, variants) ->
-                "Map.entry(\"$block\", Map.ofEntries(" + variants.entries.joinToString(", ") { (key, layer) -> "Map.entry(\"${key.replace("\\", "\\\\").replace("\"", "\\\"")}\", \"$layer\")" } + "))"
-            })
-            .replace("@MULTIPART_LAYERS@", multipartLayers.entries.joinToString(",\n        ") { (block, selectors) ->
-                "Map.entry(\"$block\", List.of(" + selectors.joinToString(", ") { sel ->
-                    "new MultipartSelector(\"${sel.whenJson.replace("\\", "\\\\").replace("\"", "\\\"")}\", \"${sel.layer}\")"
-                } + "))"
-            })
+            .replace("@VARIANT_LAYERS_INIT@", variantLayersInit)
+            .replace("@MULTIPART_LAYERS_INIT@", multipartLayersInit)
             .replace("@ENTITY_BLOCK_ANIMATED@", animated.joinToString(", ") { "\"$it\"" })
-            .replace("@STATE_RENDER_SHAPES@", stateShapes.entries.joinToString(",\n        ") { (binary, canonical) ->
-                "Map.entry(\"$binary\", (java.util.function.Function<BlockState, String>) $canonical::${Neo2612RenderShapeTwins.TWIN})" })
+            .replace("@STATE_RENDER_SHAPES_INIT@", stateShapesInit)
+            .replace("@MAP_BUILDERS@", mapBuildersText)
             .replace("@LINKED_FLUID_LAYER@", linkedFluids.joinToString("") { table ->
                 "\n        {\n" +
                 "            $table.Layer linked = $table.fluid(fluid);\n" +

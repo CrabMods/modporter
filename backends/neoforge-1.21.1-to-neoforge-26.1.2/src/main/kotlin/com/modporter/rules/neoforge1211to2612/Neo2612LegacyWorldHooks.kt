@@ -119,14 +119,7 @@ internal class Neo2612LegacyWorldHooks(private val project: Path? = null) {
             }
         }
 
-        // CollectionTag<?> -> CollectionTag in NBT list casts/locals (e.g. fromNBTTag).
-        if (owner.getMethodsByName("fromNBTTag").isNotEmpty()) {
-            val listTypes = owner.getMethodsByName("fromNBTTag").single().findAll(ClassOrInterfaceType::class.java)
-                .filter { it.toString() == "CollectionTag<?>" }
-            if (listTypes.isNotEmpty()) {
-                actions += { listTypes.forEach { check(it.replace(StaticJavaParser.parseClassOrInterfaceType("CollectionTag"))) } }
-            }
-        }
+        // CollectionTag<?> -> CollectionTag is now handled generically via api-types.json (dropTypeArguments: true).
 
         // BlockStatePos record field access (pos/stack) -> accessor method calls pos()/stack().
         for (entry in owner.findAll(FieldAccessExpr::class.java).filter {

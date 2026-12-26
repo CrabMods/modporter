@@ -78,6 +78,16 @@ public final class LegacyArmorModelAdapter extends Model<Object> {
         return new LegacyArmorModelAdapter(legacy, original, slot, group(legacy.headParts()), group(legacy.bodyParts()), true);
     }
 
+    /** As {@link #of}, falling back to {@code original} when the 1.21.1 hook returns {@code null}. */
+    public static Model<?> ofOrOriginal(@Nullable LegacyHumanoidModel<?> legacy, Model<?> original, EquipmentSlot slot) {
+        return legacy == null ? original : of(legacy, original, slot);
+    }
+
+    /** As {@link #drawing}, falling back to {@code original} when the 1.21.1 hook returns {@code null}. */
+    public static Model<?> drawingOrOriginal(@Nullable LegacyHumanoidModel<?> legacy, Model<?> original, EquipmentSlot slot) {
+        return legacy == null ? original : drawing(legacy, original, slot);
+    }
+
     private static ModelPart group(Iterable<ModelPart> parts) {
         Map<String, ModelPart> children = new java.util.LinkedHashMap<>();
         int index = 0;

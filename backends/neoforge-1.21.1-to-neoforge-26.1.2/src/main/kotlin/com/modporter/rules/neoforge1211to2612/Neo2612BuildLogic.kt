@@ -79,14 +79,56 @@ internal class Neo2612BuildLogic(private val targetBuildPlugin: String, private 
         }
     }
 
+    /**
+     * Kotlin `object` string/int `const val` declarations under `buildSrc/` (`const val MOD_JAVA = "21"`) whose
+     * qualified reference (`Versions.MOD_JAVA`) flows into a Java release sink (`options.release` or
+     * `JavaLanguageVersion.of`, optionally via `.toInt()`). Only constants whose literal equals the source Java
+     * release are rewritten; unrelated constants (e.g. a subproject's Java 8 target) remain untouched.
+     */
+    fun releaseConstants(files: List<Path>): Set<Pair<String, String>> {
+        val buildScripts = files.filter { it.name.endsWith(".gradle.kts") || it.extension == "kt" }
+        val sinkPatterns = listOf(
+            Regex("""options\.release\.set\(\s*([A-Z]\w*)\.([A-Z0-9_]+)(?:\.toInt\(\))?\s*\)"""),
+            Regex("""options\.release\s*=\s*([A-Z]\w*)\.([A-Z0-9_]+)(?:\.toInt\(\))?\b"""),
+            Regex("""JavaLanguageVersion\.of\(\s*([A-Z]\w*)\.([A-Z0-9_]+)(?:\.toInt\(\))?\s*\)""")
+        )
+        return buildScripts.flatMap { file ->
+            val code = SourceMask.mask(file.readText())
+            sinkPatterns.flatMap { pattern ->
+                pattern.findAll(code).map { it.groupValues[1] to it.groupValues[2] }.toList()
+            }
+        }.toSet()
+    }
+
     /** Whole-literal platform versions and Java release arguments of the source platform, in any build file. */
     fun migratePlatformLiterals(source: String, versions: Map<String, String>, release: Pair<Int, Int>,
-                                releaseParameters: Set<Pair<String, String>>): String {
+                                releaseParameters: Set<Pair<String, String>>,
+                                releaseConstants: Set<Pair<String, String>> = emptySet()): String {
         var result = source
         val code = SourceMask.mask(result, literals = false)
         for (match in Regex("""(['"])([^'"\r\n]+)\1""").findAll(code).toList().asReversed()) {
             val replacement = versions[match.groupValues[2]] ?: continue
             result = result.replaceRange(match.range.first + 1, match.range.last, replacement)
+        }
+        if (releaseConstants.isNotEmpty()) {
+            val active = SourceMask.mask(result, literals = false)
+            for (obj in Regex("""\bobject\s+([A-Z]\w*)\s*\{""").findAll(active).toList().asReversed()) {
+                val objName = obj.groupValues[1]
+                val wanted = releaseConstants.filter { it.first == objName }.map { it.second }.toSet()
+                if (wanted.isEmpty()) continue
+                var depth = 1
+                var end = obj.range.last + 1
+                while (end < active.length && depth > 0) when (active[end++]) { '{' -> depth++; '}' -> depth-- }
+                val bodyRange = obj.range.last + 1 until (end - 1).coerceAtLeast(obj.range.last + 1)
+                val body = active.substring(bodyRange)
+                val constPattern = Regex("""\bconst\s+val\s+([A-Z0-9_]+)\s*(?::\s*(?:String|Int)\s*)?=\s*("${release.first}"|${release.first}\b)""")
+                for (decl in constPattern.findAll(body).toList().asReversed()) {
+                    if (decl.groupValues[1] !in wanted) continue
+                    val literal = requireNotNull(decl.groups[2])
+                    val replacement = if (literal.value.startsWith("\"")) "\"${release.second}\"" else release.second.toString()
+                    result = result.replaceRange(bodyRange.first + literal.range.first, bodyRange.first + literal.range.last + 1, replacement)
+                }
+            }
         }
         for ((function, parameter) in releaseParameters) {
             val masked = SourceMask.mask(result)
@@ -103,8 +145,13 @@ internal class Neo2612BuildLogic(private val targetBuildPlugin: String, private 
         return result
     }
 
-    fun migrate(source: String): String {
+    fun migrate(source: String, kotlinDsl: Boolean = true): String {
         var result = source
+        fun mapModuleVersion(module: String, version: String): Pair<String, String>? = when {
+            module == "net.neoforged:moddev-gradle" && targetBuildPlugin == "net.neoforged.moddev" -> module to targetBuildPluginVersion
+            module == "org.jetbrains.kotlin:kotlin-gradle-plugin" && version.startsWith("1.") -> module to data.embeddedKotlin
+            else -> data.plugins.firstOrNull { it.fromModule == module }?.let { it.toModule to it.version }
+        }
         fun literals(transform: (String) -> String?) {
             val code = SourceMask.mask(result, literals = false) // comments masked, literals kept
             for (match in Regex("""(['"])([^'"\r\n]+)\1""").findAll(code).toList().asReversed()) {
@@ -117,22 +164,249 @@ internal class Neo2612BuildLogic(private val targetBuildPlugin: String, private 
             val parts = value.split(':')
             val module = parts.take(2).joinToString(":")
             when {
-                parts.size == 3 && module == "net.neoforged:moddev-gradle" && targetBuildPlugin == "net.neoforged.moddev" -> "$module:$targetBuildPluginVersion"
-                parts.size == 3 && module == "org.jetbrains.kotlin:kotlin-gradle-plugin" && parts[2].startsWith("1.") -> "$module:${data.embeddedKotlin}"
-                parts.size == 3 -> data.plugins.firstOrNull { it.fromModule == module }?.let { "${it.toModule}:${it.version}" }
+                parts.size == 3 -> mapModuleVersion(module, parts[2])?.let { (toModule, toVersion) -> "$toModule:$toVersion" }
                 else -> data.plugins.firstOrNull { value in it.fromIds }?.toId
             }
         }
+        result = migrateNamedDependencies(result, ::mapModuleVersion)
         for (plugin in data.plugins) {
-            result = versionOf(result, Regex("""\bid\s*\(?\s*(['"])${Regex.escape(plugin.toId)}\1\s*\)?\s*version\s*(['"])([^'"]+)\2"""), plugin.version)
+            result = versionOf(result, Regex("""\bid\s*\(?\s*(['"])${Regex.escape(plugin.toId)}\1\s*\)?\s*version\s*(?:\(\s*)?(['"])([^'"]+)\2(?:\s*\))?"""), plugin.version)
             plugin.packageRenames.forEach { (from, to) -> result = result.replace(Regex("""\b${Regex.escape(from)}\.(?=[A-Za-z*])"""), "$to.") }
+        }
+        // Remove stale Gradle 8 precompiled-script Kotlin DSL accessor imports (IDE auto-imports whose hash changes under Gradle 9).
+        val activeImports = SourceMask.mask(result)
+        for (match in Regex("""(?m)^[ \t]*import[ \t]+gradle\.kotlin\.dsl\.accessors\._[0-9a-f]{32}\.[A-Za-z0-9_.*]+[ \t]*\r?\n?""").findAll(activeImports).toList().asReversed()) {
+            result = result.removeRange(match.range)
         }
         result = versionOf(result, Regex("""\bkotlin\s*\(\s*(['"])jvm\1\s*\)\s*version\s*(['"])(1\.[^'"]+)\2"""), data.embeddedKotlin)
         result = versionOf(result, Regex("""\bid\s*\(?\s*(['"])org\.jetbrains\.kotlin\.jvm\1\s*\)?\s*version\s*(['"])(1\.[^'"]+)\2"""), data.embeddedKotlin)
         result = Regex("""\bkotlinOptions\.jvmTarget\s*=\s*(['"])(1\.8|9|1[0-9]|2[0-9])\1""").replace(result) { match ->
             "compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_${match.groupValues[2].replace('.', '_')})"
         }
-        return shadowConfigurations(result)
+        return gradle9AnnotationProcessorFork(
+            modDevAdditionalRuntimeClasspath(
+                projectDependencyCapabilityGroup(gradleModUtilsChangelog(modDevDataFileCollections(projectExecOperations(shadowConfigurations(result))), kotlinDsl))
+            ),
+            kotlinDsl
+        )
+    }
+
+    /**
+     * ModDevGradle 2.0 for Minecraft 26.1+ removed the `additionalRuntimeClasspath` configuration ("there is no
+     * additional classpath anymore for Minecraft 26.1.2. Add the dependency to a standard configuration such as
+     * implementation or runtimeOnly"). Rewrite `additionalRuntimeClasspath` dependency declarations inside
+     * `dependencies { ... }` blocks to `runtimeOnly`.
+     */
+    private fun modDevAdditionalRuntimeClasspath(source: String): String {
+        if (targetBuildPlugin != "net.neoforged.moddev") return source
+        val active = SourceMask.mask(source)
+        val depBlocks = Regex("""(?<![.\w])dependencies\s*\{""").findAll(active).mapNotNull { match ->
+            var depth = 1
+            var end = match.range.last + 1
+            while (end < active.length && depth > 0) when (active[end++]) { '{' -> depth++; '}' -> depth-- }
+            if (depth != 0) null else match.range.last until end
+        }.toList()
+        if (depBlocks.isEmpty()) return source
+        val literalsKept = SourceMask.mask(source, literals = false)
+        val callPattern = Regex("""(?<![.\w])(additionalRuntimeClasspath)\b(?=[ \t]*\(|[ \t]+['"\w])""")
+        val addCallPattern = Regex("""(?<![.\w])add(?:\s*\(\s*|[ \t]+)(['"])(additionalRuntimeClasspath)\1(?=\s*,)""")
+        val quotedInvokePattern = Regex("""(?m)(?:^[ \t]*|[;{}]\s*|\)\s*)(['"])(additionalRuntimeClasspath)\1(?=[ \t]*\()""")
+        val replacements = buildList {
+            for (block in depBlocks) {
+                val blockActive = active.substring(block)
+                if (Regex("""\b(?:def|val|var)\s+additionalRuntimeClasspath\b""").containsMatchIn(blockActive)) continue
+                val blockLiterals = literalsKept.substring(block)
+                callPattern.findAll(blockLiterals).forEach { match ->
+                    val g = requireNotNull(match.groups[1]).range
+                    if (blockActive[g.first] == 'a') {
+                        add((block.first + g.first)..(block.first + g.last))
+                    }
+                }
+                addCallPattern.findAll(blockLiterals).forEach { match ->
+                    val g = requireNotNull(match.groups[2]).range
+                    add((block.first + g.first)..(block.first + g.last))
+                }
+                quotedInvokePattern.findAll(blockLiterals).forEach { match ->
+                    val g = requireNotNull(match.groups[2]).range
+                    add((block.first + g.first)..(block.first + g.last))
+                }
+            }
+        }.distinct().sortedByDescending { it.first }
+        var result = source
+        for (range in replacements) {
+            result = result.replaceRange(range, "runtimeOnly")
+        }
+        return result
+    }
+
+    /**
+     * Gradle 9 switched its internal compiler worker logging to SLF4J 2 (`StaticLoggerProvider`), which collides
+     * (`ServiceConfigurationError`) with annotation processors that bundle `slf4j-api` 2.x. Forking external `javac`
+     * via `options.forkOptions.executable` isolates annotation processors from Gradle's internal worker classpath.
+     */
+    private fun gradle9AnnotationProcessorFork(source: String, kotlinDsl: Boolean): String {
+        val marker = "// modporter-gradle9-ap-fork-v1"
+        if (marker in source) return source
+        val active = SourceMask.mask(source)
+        val hasDependenciesBlock = Regex("""\bdependencies\s*\{""").containsMatchIn(active)
+        val hasAnnotationProcessor = Regex("""\bannotationProcessor\s*[\(\s"']""").containsMatchIn(active)
+        if (!hasDependenciesBlock || !hasAnnotationProcessor) return source
+        val snippet = if (kotlinDsl) """
+            $marker
+            tasks.withType<org.gradle.api.tasks.compile.JavaCompile>().configureEach {
+                options.isFork = true
+                doFirst {
+                    if (javaCompiler.isPresent) {
+                        options.forkOptions.executable = javaCompiler.get().executablePath.asFile.absolutePath
+                    }
+                }
+            }
+        """.trimIndent() else """
+            $marker
+            tasks.withType(org.gradle.api.tasks.compile.JavaCompile).configureEach { t ->
+                t.options.fork = true
+                t.doFirst {
+                    if (t.javaCompiler.isPresent()) {
+                        t.options.forkOptions.executable = t.javaCompiler.get().executablePath.asFile.absolutePath
+                    }
+                }
+            }
+        """.trimIndent()
+        return source.trimEnd() + "\n\n" + snippet + "\n"
+    }
+
+    /**
+     * Under Gradle 9's decoupled `ProjectDependency` and `--configure-on-demand`, inside a
+     * `compileOnly(project(":...")) { capabilities { requireCapability("$group:...") } }` block an unqualified `$group`
+     * resolves to `ProjectDependency#getGroup()` of the not-yet-configured target project (defaulting to
+     * `rootProject.name`) rather than the consuming project's `group`. Qualify it as `${project.group}`.
+     */
+    private fun projectDependencyCapabilityGroup(source: String): String {
+        val code = SourceMask.mask(source, literals = false)
+        val pattern = Regex("""\brequireCapability\s*\(\s*"(\$(?:group\b|\{group\}))""")
+        var result = source
+        for (match in pattern.findAll(code).toList().asReversed()) {
+            result = result.replaceRange(requireNotNull(match.groups[1]).range, "\${project.group}")
+        }
+        return result
+    }
+
+    /** Migrate named-argument Gradle dependency notations (`group = ..., name = ..., version = ...` or Groovy map syntax). */
+    private fun migrateNamedDependencies(source: String, mapModuleVersion: (String, String) -> Pair<String, String>?): String {
+        val code = SourceMask.mask(source, literals = false)
+        val pattern = Regex(
+            """(\bgroup\s*[:=]\s*)(['"])([^'"\r\n]+)\2(\s*,\s*name\s*[:=]\s*)(['"])([^'"\r\n]+)\5(\s*,\s*version\s*[:=]\s*)(['"])([^'"\r\n]+)\8"""
+        )
+        var result = source
+        for (match in pattern.findAll(code).toList().asReversed()) {
+            val module = "${match.groupValues[3]}:${match.groupValues[6]}"
+            val (toModule, toVersion) = mapModuleVersion(module, match.groupValues[9]) ?: continue
+            val (toGroup, toName) = toModule.split(':', limit = 2)
+            val replacement = "${match.groupValues[1]}${match.groupValues[2]}$toGroup${match.groupValues[2]}" +
+                "${match.groupValues[4]}${match.groupValues[5]}$toName${match.groupValues[5]}" +
+                "${match.groupValues[7]}${match.groupValues[8]}$toVersion${match.groupValues[8]}"
+            result = result.replaceRange(match.range, replacement)
+        }
+        return result
+    }
+
+    /**
+     * `com.blamejared:gradle-mod-utils:1.0.6` removed `GMUtils.smallChangelog(project, repo)` (which called Gradle 8's
+     * removed `Project#exec`) and replaced it with `ValueSource` `com.blamejared.gradle.mod.utils.values.GitChangelogValue`.
+     */
+    private fun gradleModUtilsChangelog(source: String, kotlinDsl: Boolean): String {
+        val code = SourceMask.mask(source)
+        val imported = Regex("""(?m)^\s*import\s+com\.blamejared\.gradle\.mod\.utils\.(?:GMUtils|\*)\b""").containsMatchIn(code)
+        val pattern = Regex("""\b(?:(com\.blamejared\.gradle\.mod\.utils\.)?GMUtils)\.smallChangelog\s*\(""")
+        val matches = pattern.findAll(code).toList()
+        if (matches.isEmpty()) return source
+        var result = source
+        for (match in matches.asReversed()) {
+            val qualified = match.groupValues[1].isNotEmpty()
+            if (!qualified && !imported) continue
+            var depth = 1
+            var end = match.range.last + 1
+            var comma = -1
+            while (end < code.length && depth > 0) {
+                when (code[end]) {
+                    '(' -> depth++
+                    ')' -> depth--
+                    ',' -> if (depth == 1 && comma < 0) comma = end else if (depth == 1) { comma = -2 }
+                }
+                end++
+            }
+            if (depth != 0 || comma < 0) continue
+            val projectArg = result.substring(match.range.last + 1, comma).trim()
+            val repoArg = result.substring(comma + 1, end - 1).trim()
+            if (projectArg.isEmpty() || repoArg.isEmpty()) continue
+            val valueSource = "com.blamejared.gradle.mod.utils.values.GitChangelogValue"
+            val replacement = if (kotlinDsl) {
+                "runCatching { ($projectArg).providers.of($valueSource::class.java) { parameters.repository.set($repoArg) }.get() }.getOrDefault(\"\")"
+            } else {
+                "({ try { ($projectArg).providers.of($valueSource) { it.parameters.repository.set($repoArg) }.get() } catch (Exception ignored) { \"\" } })()"
+            }
+            result = result.replaceRange(match.range.first, end, replacement)
+        }
+        return result
+    }
+
+    /**
+     * ModDevGradle 2.0 changed `neoForge.accessTransformers` and `neoForge.interfaceInjectionData` from
+     * `ListProperty<String>` (`add` / `addAll`) to `DataFileCollection` (`from(Object...)`).
+     */
+    private fun modDevDataFileCollections(source: String): String {
+        if (targetBuildPlugin != "net.neoforged.moddev") return source
+        val code = SourceMask.mask(source)
+        val blocks = Regex("""(?:\bneoForge\b|\bconfigure\s*<\s*(?:[\w.]+\.)?NeoForgeExtension\s*>\s*\(\s*\)|\bconfigure\s*\(\s*(?:[\w.]+\.)?NeoForgeExtension(?:::class(?:\.java)?|\.class)\s*\))[^{};\r\n]*\{""")
+            .findAll(code).mapNotNull { match ->
+                var depth = 1
+                var end = match.range.last + 1
+                while (end < code.length && depth > 0) when (code[end++]) { '{' -> depth++; '}' -> depth-- }
+                if (depth != 0) null else match.range.last until end
+            }.toList()
+        var result = source
+        val dotted = Regex("""\bneoForge\s*\.\s*(accessTransformers|interfaceInjectionData)\s*\.\s*(addAll|add)(?=\s*(?:\(|['"\w]))""")
+        val scoped = Regex("""(?<![.\w])(accessTransformers|interfaceInjectionData)\s*\.\s*(addAll|add)(?=\s*(?:\(|['"\w]))""")
+        val replacements = buildList {
+            dotted.findAll(code).forEach { add(requireNotNull(it.groups[2]).range) }
+            scoped.findAll(code).forEach { match ->
+                val prop = match.groupValues[1]
+                val block = blocks.firstOrNull { match.range.first in it } ?: return@forEach
+                if (Regex("""\b(?:def|val|var)\s+${Regex.escape(prop)}\b""").containsMatchIn(code.substring(block))) return@forEach
+                add(requireNotNull(match.groups[2]).range)
+            }
+        }.distinct().sortedByDescending { it.first }
+        for (range in replacements) {
+            result = result.replaceRange(range, "from")
+        }
+        return result
+    }
+
+    /**
+     * Gradle 9 removed `Project#exec(Action<ExecSpec>)` and `Project#javaexec(Action<JavaExecSpec>)`.
+     * Replace active `exec { ... }` / `project.exec { ... }` / `rootProject.exec { ... }` (and `javaexec`) calls
+     * with `providers.exec { ... }.result.get().assertNormalExitValue()`, preserving exit-code checking in both
+     * Groovy and Kotlin DSL without extra imports.
+     */
+    private fun projectExecOperations(source: String): String {
+        val code = SourceMask.mask(source)
+        val pattern = Regex("""(?<![.\w])(?:(project|rootProject)\.)?(exec|javaexec)\s*\{""")
+        val matches = pattern.findAll(code).toList()
+        if (matches.isEmpty()) return source
+        var result = source
+        for (match in matches.asReversed()) {
+            val prefixBefore = code.substring(0, match.range.first).trimEnd()
+            if (Regex("""\b(?:fun|def|val|var|class|interface)\s*$""").containsMatchIn(prefixBefore)) continue
+            var depth = 1
+            var end = match.range.last + 1
+            while (end < code.length && depth > 0) when (code[end++]) { '{' -> depth++; '}' -> depth-- }
+            if (depth != 0) continue
+            val receiver = match.groupValues[1].ifEmpty { "project" }
+            val kind = match.groupValues[2]
+            val body = result.substring(match.range.last + 1, end - 1)
+            result = result.replaceRange(match.range.first, end, "$receiver.providers.$kind {$body}.result.get().assertNormalExitValue()")
+        }
+        return result
     }
 
     private fun versionOf(source: String, pattern: Regex, version: String): String {

@@ -44,6 +44,72 @@ class LegacyMixinMemberMovesTest {
     private fun migrate() = LegacyMixinMemberMoves.migrate(StructuralRefactorPass(), directory, dryRun = false)
 
     @Test
+    fun `initial screen action stays behind the loader and vanilla screen chain`() {
+        config(emptyList(), listOf("Launch"))
+        val at = write("src/main/resources/META-INF/accesstransformer.cfg", "# existing")
+        val text = """
+            package example.mixin;
+            import com.mojang.realmsclient.client.RealmsClient;
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.client.main.GameConfig;
+            import net.minecraft.server.packs.resources.ReloadInstance;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+            @Mixin(Minecraft.class)
+            public abstract class Launch {
+                @Inject(method = "setInitialScreen", at = @At("HEAD"), cancellable = true)
+                private void launch(RealmsClient realms, ReloadInstance reload, GameConfig.QuickPlayData data, CallbackInfo ci) {
+                    show(data, realms);
+                    ci.cancel();
+                }
+            }
+        """.trimIndent()
+        val file = java("example.mixin.Launch", text)
+        for (negative in listOf(
+            text.replace("show(data, realms)", "show(data, realms, reload)"),
+            text.replace("ci.cancel()", "if (test()) ci.cancel()"),
+            text.replace("Minecraft.class", "net.minecraft.world.entity.Entity.class"),
+            text.replace("@At(\"HEAD\")", "@At(\"RETURN\")")
+        )) {
+            file.writeText(negative)
+            assertTrue(migrate().isEmpty())
+            assertEquals(negative, file.readText())
+            assertEquals("# existing\n", at.readText())
+        }
+        file.writeText(text)
+        migrate()
+        val out = file.readText()
+        assertTrue(out.contains("ModifyVariable("), out)
+        assertTrue(out.contains("method = \"buildInitialScreens\""), out)
+        assertTrue(out.contains("if (modporter\$loadCookie == null) return modporter\$initialAction;"), out)
+        assertTrue(out.contains("var data = modporter\$loadCookie.quickPlayData();"), out)
+        assertTrue(out.contains("var realms = modporter\$loadCookie.realmsClient();"), out)
+        assertTrue(out.substringAfter("return () -> {", "").contains("show(data, realms);"), out)
+        assertFalse(out.contains("ci.cancel()"), out)
+        val access = "public net.minecraft.client.Minecraft\$GameLoadCookie\n" +
+            "public net.minecraft.client.Minecraft\$GameLoadCookie <init>(Lcom/mojang/realmsclient/client/RealmsClient;Lnet/minecraft/client/main/GameConfig\$QuickPlayData;)V\n"
+        assertEquals("# existing\n$access", at.readText())
+        assertTrue(migrate().isEmpty())
+
+        val fresh = directory.resolve("fresh")
+        val config = fresh.resolve("src/main/resources/example.mixins.json")
+        val newAt = config.parent.resolve("META-INF/accesstransformer.cfg")
+        newAt.parent.createDirectories()
+        config.writeText(directory.resolve("src/main/resources/example.mixins.json").readText())
+        val freshMixin = fresh.resolve("src/main/java/example/mixin/Launch.java")
+        freshMixin.parent.createDirectories()
+        freshMixin.writeText(text)
+        assertEquals(2, LegacyMixinMemberMoves.migrate(StructuralRefactorPass(), fresh, dryRun = true).size)
+        assertFalse(newAt.exists())
+        assertEquals(text, freshMixin.readText())
+        LegacyMixinMemberMoves.migrate(StructuralRefactorPass(), fresh, dryRun = false)
+        assertEquals(access, newAt.readText())
+        assertTrue(freshMixin.readText().contains("ModifyVariable("))
+    }
+
+    @Test
     fun `curated member moves agree with the platform tables`() {
         assertTrue(LegacyMixinTargetFacts.injectorMoves.isNotEmpty() && LegacyMixinTargetFacts.injectorMoves.all { it.proven })
         assertTrue(LegacyMixinTargetFacts.staticFieldMethods.isNotEmpty() && LegacyMixinTargetFacts.staticFieldMethods.all { it.proven })

@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.AbstractList;
+import java.util.List;
+import java.util.RandomAccess;
+import net.minecraft.nbt.ByteArrayTag;
+import net.minecraft.nbt.ByteTag;
+import net.minecraft.nbt.CollectionTag;
+import net.minecraft.nbt.IntArrayTag;
+import net.minecraft.nbt.IntTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.LongArrayTag;
+import net.minecraft.nbt.LongTag;
+import net.minecraft.nbt.Tag;
+
+/** NeoForge 1.21.1 NBT CollectionTag / typed array list contracts mapped onto 26.1.2 CollectionTag. */
+public final class LegacyNbtCollections {
+    private LegacyNbtCollections() {
+    }
+
+    public static byte getElementType(CollectionTag tag) {
+        if (tag instanceof ByteArrayTag) {
+            return Tag.TAG_BYTE;
+        }
+        if (tag instanceof IntArrayTag) {
+            return Tag.TAG_INT;
+        }
+        if (tag instanceof LongArrayTag) {
+            return Tag.TAG_LONG;
+        }
+        if (tag instanceof ListTag list) {
+            byte homogeneousType = Tag.TAG_END;
+            for (Tag element : list) {
+                byte elementType = element.getId();
+                if (homogeneousType == Tag.TAG_END) {
+                    homogeneousType = elementType;
+                } else if (homogeneousType != elementType) {
+                    return Tag.TAG_COMPOUND;
+                }
+            }
+            return homogeneousType;
+        }
+        return Tag.TAG_END;
+    }
+
+    public static boolean add(CollectionTag tag, Tag element) {
+        if (tag instanceof ListTag list) {
+            return list.add(element);
+        }
+        return tag.addTag(tag.size(), element);
+    }
+
+    public static boolean contains(CollectionTag tag, Object element) {
+        if (tag instanceof ListTag list) {
+            return list.contains(element);
+        }
+        if (tag instanceof ByteArrayTag arr && element instanceof ByteTag b) {
+            byte target = b.byteValue();
+            for (byte candidate : arr.getAsByteArray()) {
+                if (candidate == target) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (tag instanceof IntArrayTag arr && element instanceof IntTag i) {
+            int target = i.intValue();
+            for (int candidate : arr.getAsIntArray()) {
+                if (candidate == target) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (tag instanceof LongArrayTag arr && element instanceof LongTag l) {
+            long target = l.longValue();
+            for (long candidate : arr.getAsLongArray()) {
+                if (candidate == target) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return false;
+    }
+
+    public static List<ByteTag> asList(ByteArrayTag tag) {
+        return new ByteArrayListView(tag);
+    }
+
+    public static List<IntTag> asList(IntArrayTag tag) {
+        return new IntArrayListView(tag);
+    }
+
+    public static List<LongTag> asList(LongArrayTag tag) {
+        return new LongArrayListView(tag);
+    }
+
+    private static final class ByteArrayListView extends AbstractList<ByteTag> implements RandomAccess {
+        private final ByteArrayTag tag;
+
+        private ByteArrayListView(ByteArrayTag tag) {
+            this.tag = tag;
+        }
+
+        @Override
+        public ByteTag get(int index) {
+            return this.tag.get(index);
+        }
+
+        @Override
+        public int size() {
+            return this.tag.size();
+        }
+
+        @Override
+        public ByteTag set(int index, ByteTag element) {
+            ByteTag previous = this.tag.get(index);
+            if (!this.tag.setTag(index, element)) {
+                throw new IllegalArgumentException("Failed to set ByteTag at index " + index);
+            }
+            return previous;
+        }
+
+        @Override
+        public void add(int index, ByteTag element) {
+            if (!this.tag.addTag(index, element)) {
+                throw new IllegalArgumentException("Failed to add ByteTag at index " + index);
+            }
+        }
+
+        @Override
+        public ByteTag remove(int index) {
+            return this.tag.remove(index);
+        }
+    }
+
+    private static final class IntArrayListView extends AbstractList<IntTag> implements RandomAccess {
+        private final IntArrayTag tag;
+
+        private IntArrayListView(IntArrayTag tag) {
+            this.tag = tag;
+        }
+
+        @Override
+        public IntTag get(int index) {
+            return this.tag.get(index);
+        }
+
+        @Override
+        public int size() {
+            return this.tag.size();
+        }
+
+        @Override
+        public IntTag set(int index, IntTag element) {
+            IntTag previous = this.tag.get(index);
+            if (!this.tag.setTag(index, element)) {
+                throw new IllegalArgumentException("Failed to set IntTag at index " + index);
+            }
+            return previous;
+        }
+
+        @Override
+        public void add(int index, IntTag element) {
+            if (!this.tag.addTag(index, element)) {
+                throw new IllegalArgumentException("Failed to add IntTag at index " + index);
+            }
+        }
+
+        @Override
+        public IntTag remove(int index) {
+            return this.tag.remove(index);
+        }
+    }
+
+    private static final class LongArrayListView extends AbstractList<LongTag> implements RandomAccess {
+        private final LongArrayTag tag;
+
+        private LongArrayListView(LongArrayTag tag) {
+            this.tag = tag;
+        }
+
+        @Override
+        public LongTag get(int index) {
+            return this.tag.get(index);
+        }
+
+        @Override
+        public int size() {
+            return this.tag.size();
+        }
+
+        @Override
+        public LongTag set(int index, LongTag element) {
+            LongTag previous = this.tag.get(index);
+            if (!this.tag.setTag(index, element)) {
+                throw new IllegalArgumentException("Failed to set LongTag at index " + index);
+            }
+            return previous;
+        }
+
+        @Override
+        public void add(int index, LongTag element) {
+            if (!this.tag.addTag(index, element)) {
+                throw new IllegalArgumentException("Failed to add LongTag at index " + index);
+            }
+        }
+
+        @Override
+        public LongTag remove(int index) {
+            return this.tag.remove(index);
+        }
+    }
+}

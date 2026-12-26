@@ -9,8 +9,18 @@ import net.minecraft.world.entity.Entity;
  * {@code legacyModel()}: a legacy living renderer is a 26.1.2 renderer whose {@code getModel()}
  * answers the 26.1.2 model slot.
  */
-public interface LegacyRenderLayerParent<T extends Entity, M extends LegacyEntityModel<T>> {
+public interface LegacyRenderLayerParent<T extends Entity, M extends LegacyEntityModel<T>> extends LegacyEntityModel.Carrier {
     M legacyModel();
+
+    @Override
+    default LegacyEntityModel<?> modporter$legacyModel() {
+        return legacyModel();
+    }
+
+    /** Optional hook for 1.21.1 RenderLivingEvent.Pre listeners that swap the renderer's model field. */
+    default boolean modporterSwapModel(LegacyEntityModel<?> model) {
+        return false;
+    }
 
     Identifier getTextureLocation(T entity);
 

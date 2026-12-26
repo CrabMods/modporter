@@ -743,6 +743,123 @@ class Neo2612ClientBoundaryContractsTest {
         assertFalse(result.errors.any { "OnlyIn instance method" in it }, result.errors.joinToString())
     }
 
+    @Test fun `OnlyIn interface client parameters erase consistently across interface and annotated or unannotated overrides`() {
+        fun setupCase(name: String, extraFile: Pair<String, String>? = null, callerAnnotated: Boolean = true): Pair<Path, Path> {
+            val source = temp.resolve(name).createDirectories()
+            put(source, "gradle.properties", "mod_id=example\n")
+            val api = temp.resolve("$name-api")
+            clientApi(api)
+            put(api, "net/minecraft/client/player/LocalPlayer.java", """
+                package net.minecraft.client.player;
+                public class LocalPlayer { public int level() { return 42; } }
+            """.trimIndent())
+            put(source, "src/main/java/example/IHandler.java", """
+                package example;
+                import net.minecraft.client.player.LocalPlayer;
+                import net.neoforged.api.distmarker.*;
+                public interface IHandler {
+                    @OnlyIn(Dist.CLIENT)
+                    int compute(LocalPlayer player, int base);
+                    @OnlyIn(Dist.CLIENT)
+                    default int onTick(LocalPlayer player, int current) { return current + player.level(); }
+                    default boolean isShared() { return true; }
+                }
+            """.trimIndent())
+            put(source, "src/main/java/example/AnnotatedImpl.java", """
+                package example;
+                import net.minecraft.client.player.LocalPlayer;
+                import net.neoforged.api.distmarker.*;
+                public class AnnotatedImpl implements IHandler {
+                    @Override @OnlyIn(Dist.CLIENT)
+                    public int compute(LocalPlayer player, int base) { return base + player.level(); }
+                }
+            """.trimIndent())
+            // Overrides default method onTick WITHOUT @OnlyIn annotation!
+            put(source, "src/main/java/example/UnannotatedOverrideImpl.java", """
+                package example;
+                import net.minecraft.client.player.LocalPlayer;
+                import net.neoforged.api.distmarker.*;
+                public class UnannotatedOverrideImpl implements IHandler {
+                    private int factor() { return 2; }
+                    @Override @OnlyIn(Dist.CLIENT)
+                    public int compute(LocalPlayer player, int base) { return base * factor(); }
+                    @Override
+                    public int onTick(LocalPlayer player, int current) { return current + player.level() * factor(); }
+                }
+            """.trimIndent())
+            put(source, "src/main/java/example/ClientCaller.java", """
+                package example;
+                import net.minecraft.client.player.LocalPlayer;
+                import net.neoforged.api.distmarker.*;
+                ${if (callerAnnotated) "@OnlyIn(Dist.CLIENT)" else ""}
+                public class ClientCaller {
+                    public static int run(IHandler handler, LocalPlayer player) {
+                        return handler.compute(player, 10) + handler.onTick(player, 5);
+                    }
+                }
+            """.trimIndent())
+            extraFile?.let { put(source, it.first, it.second) }
+            return api to source
+        }
+
+        val (okApi, okSource) = setupCase("iface-ok")
+        val ok = runPass(okApi, okSource)
+        assertTrue(ok.errors.isEmpty(), ok.errors.joinToString("\n"))
+        val ifaceText = okSource.resolve("src/main/java/example/IHandler.java").readText()
+        assertFalse(ifaceText.contains("@OnlyIn"), ifaceText)
+        assertTrue(ifaceText.contains("int compute(java.lang.Object player, int base);"), ifaceText)
+        assertTrue(ifaceText.contains("int onTick(java.lang.Object player, int current)"), ifaceText)
+        val unannotatedText = okSource.resolve("src/main/java/example/UnannotatedOverrideImpl.java").readText()
+        assertTrue(unannotatedText.contains("public int onTick(java.lang.Object player, int current)"), unannotatedText)
+        assertTrue(unannotatedText.contains("ModporterClientOnly"), unannotatedText)
+        // Compile all migrated sources with real javac against 26.1.2 stubs and execute on CLIENT + DEDICATED_SERVER dists!
+        val classes = temp.resolve("iface-ok-classes").createDirectories()
+        val files = listOf(okApi, okSource.resolve("src/main/java")).flatMap { dir ->
+            java.nio.file.Files.walk(dir).use { s -> s.filter { it.isRegularFile() && it.extension == "java" }.map { it.toFile() }.toList() }
+        }
+        val compiler = javax.tools.ToolProvider.getSystemJavaCompiler()
+        val diag = javax.tools.DiagnosticCollector<javax.tools.JavaFileObject>()
+        compiler.getStandardFileManager(diag, null, null).use { fm ->
+            assertTrue(compiler.getTask(null, fm, diag, listOf("-d", classes.toString()), null, fm.getJavaFileObjectsFromFiles(files)).call(),
+                diag.diagnostics.joinToString("\n"))
+        }
+        java.net.URLClassLoader(arrayOf(classes.toUri().toURL()), javaClass.classLoader).use { loader ->
+            val fml = loader.loadClass("net.neoforged.fml.loading.FMLLoader")
+            val dist = loader.loadClass("net.neoforged.api.distmarker.Dist")
+            val client = dist.enumConstants.first { it.toString() == "CLIENT" }
+            val server = dist.enumConstants.first { it.toString() == "DEDICATED_SERVER" }
+            fml.getField("dist").set(null, client)
+            val player = loader.loadClass("net.minecraft.client.player.LocalPlayer").getDeclaredConstructor().newInstance()
+            val impl = loader.loadClass("example.UnannotatedOverrideImpl").getDeclaredConstructor().newInstance()
+            val caller = loader.loadClass("example.ClientCaller")
+            val sum = caller.getMethod("run", loader.loadClass("example.IHandler"), player.javaClass).invoke(null, impl, player) as Int
+            assertEquals((10 * 2) + (5 + 42 * 2), sum)
+            fml.getField("dist").set(null, server)
+            val err = assertFailsWith<java.lang.reflect.InvocationTargetException> {
+                loader.loadClass("example.IHandler").getMethod("onTick", Any::class.java, Int::class.javaPrimitiveType).invoke(impl, Any(), 1)
+            }
+            assertTrue(err.targetException is NoSuchMethodError, err.targetException.toString())
+        }
+
+        // Negative 1: non-client caller fails closed.
+        val (badCallerApi, badCallerSrc) = setupCase("iface-bad-caller", callerAnnotated = false)
+        assertTrue(runPass(badCallerApi, badCallerSrc).errors.isNotEmpty(), "Expected server caller of client interface to fail closed")
+
+        // Negative 2: anonymous implementation fails closed.
+        val (anonApi, anonSrc) = setupCase("iface-anon", extraFile = "src/main/java/example/Anon.java" to """
+            package example;
+            import net.minecraft.client.player.LocalPlayer;
+            public class Anon {
+                IHandler make() {
+                    return new IHandler() {
+                        @Override public int compute(LocalPlayer player, int base) { return base; }
+                    };
+                }
+            }
+        """.trimIndent())
+        assertTrue(runPass(anonApi, anonSrc).errors.isNotEmpty(), "Expected anonymous implementation of client interface to fail closed")
+    }
+
     @Test fun `non-event-bus one-arg register call does not expose OnlyIn method reflectively`() {
         val source = temp.resolve("non-bus-register").createDirectories()
         put(source, "gradle.properties", "mod_id=example\n")
@@ -769,5 +886,78 @@ class Neo2612ClientBoundaryContractsTest {
         """.trimIndent())
         val result = runPass(api, source)
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+    }
+
+    @Test fun `clientInterfaceContract applies target type renames to erased parameter locals and casts`() {
+        val source = temp.resolve("iface-rename").createDirectories()
+        put(source, "gradle.properties", "mod_id=example\n")
+        val api = temp.resolve("iface-rename-api")
+        clientApi(api)
+        put(api, "net/minecraft/client/gui/GuiGraphics.java", "package net.minecraft.client.gui; public class GuiGraphics {}")
+        put(api, "net/minecraft/client/gui/GuiGraphicsExtractor.java", "package net.minecraft.client.gui; public class GuiGraphicsExtractor {}")
+        put(source, "src/main/java/example/IDrawable.java", """
+            package example;
+            import net.minecraft.client.gui.GuiGraphics;
+            import net.neoforged.api.distmarker.*;
+            public interface IDrawable {
+                @OnlyIn(Dist.CLIENT)
+                default boolean renderIcon(GuiGraphics graphics, int x, int y) { return false; }
+            }
+        """.trimIndent())
+        put(source, "src/main/java/example/ClockDrawable.java", """
+            package example;
+            import net.minecraft.client.gui.GuiGraphics;
+            public class ClockDrawable implements IDrawable {
+                @Override
+                public boolean renderIcon(GuiGraphics graphics, int x, int y) { return graphics != null; }
+            }
+        """.trimIndent())
+        put(source, "src/main/java/example/Drawer.java", """
+            package example;
+            import net.minecraft.client.gui.GuiGraphics;
+            import net.neoforged.api.distmarker.*;
+            @OnlyIn(Dist.CLIENT)
+            public class Drawer {
+                public static boolean draw(IDrawable d, GuiGraphics g) { return d.renderIcon(g, 0, 0); }
+            }
+        """.trimIndent())
+
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(api, config))
+        solver.add(JavaParserTypeSolver(source.resolve("src/main/java"), config))
+        solver.add(ReflectionTypeSolver())
+        val parser = com.github.javaparser.JavaParser(config)
+        val unitMap = listOf("IDrawable.java", "ClockDrawable.java", "Drawer.java").associateWith { name ->
+            parser.parse(source.resolve("src/main/java/example/$name")).result.orElseThrow()
+        }
+        val renames = mapOf("net.minecraft.client.gui.GuiGraphics" to "net.minecraft.client.gui.GuiGraphicsExtractor")
+        val reflection = com.modporter.rules.neoforge1211to2612.Neo2612ClientBoundaries.ReflectionSites(unitMap.values)
+        val posActions = unitMap.values.flatMap { unit ->
+            com.modporter.rules.neoforge1211to2612.Neo2612ClientBoundaries.plan(
+                unit, setOf("net.minecraft.client.gui.GuiGraphics"), unitMap.values, source, reflection, typeRenames = renames
+            )
+        }
+        posActions.forEach { it() }
+        val ifaceOut = unitMap.getValue("IDrawable.java").toString()
+        val implOut = unitMap.getValue("ClockDrawable.java").toString()
+        assertTrue(ifaceOut.contains("net.minecraft.client.gui.GuiGraphicsExtractor graphics = (net.minecraft.client.gui.GuiGraphicsExtractor) modporterArgument0;"), ifaceOut)
+        assertTrue(implOut.contains("net.minecraft.client.gui.GuiGraphicsExtractor graphics = (net.minecraft.client.gui.GuiGraphicsExtractor) modporterArgument0;"), implOut)
+        assertFalse(ifaceOut.contains("GuiGraphics graphics"), ifaceOut)
+        assertFalse(implOut.contains("GuiGraphics graphics"), implOut)
+
+        // Negative: unrenamed client-only parameter type stays verbatim (not dropped or altered).
+        val unrenamedUnits = listOf("IDrawable.java", "ClockDrawable.java", "Drawer.java").associateWith { name ->
+            parser.parse(source.resolve("src/main/java/example/$name")).result.orElseThrow()
+        }
+        val refl2 = com.modporter.rules.neoforge1211to2612.Neo2612ClientBoundaries.ReflectionSites(unrenamedUnits.values)
+        val negActions = unrenamedUnits.values.flatMap { unit ->
+            com.modporter.rules.neoforge1211to2612.Neo2612ClientBoundaries.plan(
+                unit, emptySet(), unrenamedUnits.values, source, refl2, typeRenames = emptyMap()
+            )
+        }
+        negActions.forEach { it() }
+        val unrenamedOut = unrenamedUnits.getValue("ClockDrawable.java").toString()
+        assertTrue(unrenamedOut.contains("net.minecraft.client.gui.GuiGraphics graphics = (net.minecraft.client.gui.GuiGraphics) modporterArgument0;"), unrenamedOut)
     }
 }

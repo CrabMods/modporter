@@ -4,9 +4,11 @@ import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.ConstructorDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
@@ -14,9 +16,11 @@ import com.github.javaparser.ast.expr.CastExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.NullLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.UnaryExpr
@@ -311,16 +315,22 @@ internal class Neo2612EntityPhysicalContracts(
             declarations += method to freshName(method, "other")
         }
         val migrated = declarations.map { (method, _) -> resolve(method, "collision declaration").qualifiedSignature }.toSet()
+        val declarationParamByMethod = IdentityHashMap<MethodDeclaration, String>()
+        declarations.forEach { (method, name) -> declarationParamByMethod[method] = name }
 
         for (unit in units) {
             for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == COLLISION && it.arguments.isEmpty() }) {
                 val target = resolve(call, "collision call")
                 if (parameters(target).isEmpty() &&
                     (target.declaringType().qualifiedName == ENTITY || target.qualifiedSignature in migrated)) {
-                    val otherParam = vehicleCollisionOtherEntity(call) ?: entityCollisionPeer(call)
-                    if (otherParam != null) {
-                        add(unit) { call.addArgument(NameExpr(otherParam)) }
-                        used += "Passed the proven collision counterpart to the new `$COLLISION(Entity)` signature."
+                    val counterpartArg = collisionCounterpartArgument(call, declarationParamByMethod)
+                    if (counterpartArg != null) {
+                        add(unit) { call.addArgument(counterpartArg) }
+                        used += if (counterpartArg is NullLiteralExpr) {
+                            "Passed `null` to single-entity `$COLLISION(@Nullable Entity)` query matching 26.1.2 `EntitySelector.CAN_BE_COLLIDED_WITH`."
+                        } else {
+                            "Passed the proven collision counterpart to the new `$COLLISION(Entity)` signature."
+                        }
                     } else {
                         throw IllegalArgumentException("A zero-argument migrated 1.21.1 Entity#$COLLISION call has no proven 26.1.2 other entity: $call")
                     }
@@ -389,6 +399,117 @@ internal class Neo2612EntityPhysicalContracts(
                 .none { it.declaringType().qualifiedName == ENTITY }) return null
         if (enclosing.findAll(AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == peer }) return null
         return peer
+    }
+
+    private fun collisionCounterpartArgument(
+        call: MethodCallExpr,
+        declarationParamByMethod: Map<MethodDeclaration, String>
+    ): Expression? {
+        val scope = call.scope.orElse(null)
+        val isSelfScope = scope == null || (scope is ThisExpr && scope.typeName.isEmpty) ||
+            (scope is SuperExpr && scope.typeName.isEmpty)
+        if (isSelfScope) {
+            val enclosing = call.findAncestor(MethodDeclaration::class.java).orElse(null)
+            if (enclosing != null && owned(call, enclosing)) {
+                declarationParamByMethod[enclosing]?.let { return NameExpr(it) }
+            }
+            entityCollisionPeer(call)?.let { return NameExpr(it) }
+        } else {
+            vehicleCollisionOtherEntity(call)?.let { return NameExpr(it) }
+            if (isPeerCollisionSelfCall(call)) return ThisExpr()
+        }
+        return if (isSingleEntityCollisionQuery(call, isSelfScope)) NullLiteralExpr() else null
+    }
+
+    /**
+     * Mojang's `Entity#canCollideWith(Entity entity)` checks `entity.canBeCollidedWith(this)` (26.1.2 Entity.java:2300).
+     */
+    private fun isPeerCollisionSelfCall(call: MethodCallExpr): Boolean {
+        val receiverName = (call.scope.orElse(null) as? NameExpr)?.nameAsString ?: return false
+        val enclosing = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+        if (enclosing.nameAsString != "canCollideWith" || enclosing.isStatic || !owned(call, enclosing)) return false
+        val peer = enclosing.parameters.singleOrNull()?.nameAsString ?: return false
+        if (peer != receiverName) return false
+        val override = resolve(enclosing, "entity collision counterpart")
+        if (parameters(override) != listOf(ENTITY) || override.returnType.describe() != "boolean" ||
+            inheritedMethods(override.declaringType(), "canCollideWith", listOf(ENTITY), "boolean")
+                .none { it.declaringType().qualifiedName == ENTITY }) return false
+        return enclosing.findAll(AssignExpr::class.java).none { (it.target as? NameExpr)?.nameAsString == peer }
+    }
+
+    /**
+     * In 26.1.2, `Entity#canBeCollidedWith(@Nullable Entity other)` accepts `null` when no colliding entity exists,
+     * as in Mojang's `EntitySelector.CAN_BE_COLLIDED_WITH = NO_SPECTATORS.and(entity -> entity.canBeCollidedWith(null))`
+     * (EntitySelector.java:18). Fail closed whenever another Entity-typed candidate (or unresolvable binding) is in scope.
+     */
+    private fun isSingleEntityCollisionQuery(call: MethodCallExpr, isSelfScope: Boolean): Boolean {
+        val receiverName = if (isSelfScope) null else (call.scope.orElse(null) as? NameExpr)?.nameAsString
+        val enclosingType = call.findAncestor(TypeDeclaration::class.java).orElse(null)
+        val enclosingTypeIsEntity = enclosingType != null && runCatching {
+            val resolved = enclosingType.resolve()
+            resolved is ResolvedReferenceTypeDeclaration && isA(resolved, ENTITY)
+        }.getOrDefault(true)
+
+        val enclosingMethod = call.findAncestor(MethodDeclaration::class.java).orElse(null)
+        val enclosingCtor = call.findAncestor(ConstructorDeclaration::class.java).orElse(null)
+        val callableIsStatic = enclosingMethod?.isStatic ?: (enclosingCtor == null)
+        if (!isSelfScope && !callableIsStatic && enclosingTypeIsEntity) return false
+
+        fun maybeEntityType(node: Node, type: com.github.javaparser.ast.type.Type): Boolean {
+            if (type.isUnknownType) {
+                val parent = node.parentNode.orElse(null)
+                if (parent is LambdaExpr && node is Parameter) {
+                    val resolved = runCatching { node.resolve().type }.getOrNull() ?: return true
+                    return !resolved.isPrimitive && (
+                        !resolved.isReferenceType ||
+                            resolved.asReferenceType().typeDeclaration.map { isA(it, ENTITY) }.orElse(true)
+                        )
+                }
+                return true
+            }
+            if (type.isVarType && node is VariableDeclarator) {
+                val init = node.initializer.orElse(null) ?: return true
+                val resolved = runCatching { init.calculateResolvedType() }.getOrNull() ?: return true
+                return !resolved.isPrimitive && (
+                    !resolved.isReferenceType ||
+                        resolved.asReferenceType().typeDeclaration.map { isA(it, ENTITY) }.orElse(true)
+                    )
+            }
+            val resolved = runCatching { type.resolve() }.getOrNull() ?: return true
+            if (resolved.isPrimitive) return false
+            if (!resolved.isReferenceType) return true
+            return resolved.asReferenceType().typeDeclaration.map { isA(it, ENTITY) }.orElse(true)
+        }
+
+        var current: Node? = call.parentNode.orElse(null)
+        while (current != null && current !== enclosingType) {
+            when (current) {
+                is LambdaExpr -> {
+                    for (param in current.parameters) {
+                        if (param.nameAsString != receiverName && maybeEntityType(param, param.type)) return false
+                    }
+                }
+                is MethodDeclaration -> {
+                    for (param in current.parameters) {
+                        if (param.nameAsString != receiverName && maybeEntityType(param, param.type)) return false
+                    }
+                }
+                is ConstructorDeclaration -> {
+                    for (param in current.parameters) {
+                        if (param.nameAsString != receiverName && maybeEntityType(param, param.type)) return false
+                    }
+                }
+            }
+            current = current.parentNode.orElse(null)
+        }
+
+        val scopeOwner: Node? = enclosingMethod ?: enclosingCtor
+        if (scopeOwner != null) {
+            for (local in scopeOwner.findAll(VariableDeclarator::class.java)) {
+                if (local.nameAsString != receiverName && maybeEntityType(local, local.type)) return false
+            }
+        }
+        return true
     }
 
     private fun planNoPhysicsEmptyChecks() {

@@ -16,6 +16,8 @@ import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import java.nio.file.Path
+import java.util.Collections
+import java.util.IdentityHashMap
 import java.util.Locale
 import kotlin.io.path.readText
 import kotlin.io.path.isRegularFile
@@ -342,7 +344,8 @@ internal class Neo2612RecipeJsonFields(private val project: Path) {
                 g.nameAsString == "group" && (g.parentNode.orElse(null) as? MethodCallExpr)?.nameAsString == "apply"
             }
         }
-        if (groups.isEmpty()) return "serializer has neither a recipe class literal nor a RecordCodecBuilder.mapCodec group"
+        if (groups.isEmpty()) return legacyJsonReaderContract(serializer, chain)
+            ?: "serializer has neither a recipe class literal nor a RecordCodecBuilder.mapCodec group"
         val singles = mutableListOf<String>()
         val lists = mutableListOf<String>()
         val stacks = mutableListOf<String>()
@@ -350,15 +353,56 @@ internal class Neo2612RecipeJsonFields(private val project: Path) {
         val maps = mutableListOf<String>()
         val legacyIngredientFields = linkedSetOf<String>()
         val singleIngredientBases = setOf(
-            "Ingredient.CODEC", "Ingredient.CODEC_NONEMPTY",
-            "$INGREDIENT.CODEC", "$INGREDIENT.CODEC_NONEMPTY"
+            "Ingredient.CODEC", "Ingredient.CODEC_NONEMPTY", "Ingredient.MAP_CODEC_NONEMPTY",
+            "$INGREDIENT.CODEC", "$INGREDIENT.CODEC_NONEMPTY", "$INGREDIENT.MAP_CODEC_NONEMPTY"
         )
-        val emptyIngredientBases = emptyBridge?.let { setOf("$it.CODEC", "$it.CODEC_NONEMPTY") }.orEmpty()
+        val emptyIngredientBases = emptyBridge?.let { setOf("$it.CODEC", "$it.CODEC_NONEMPTY", "$it.MAP_CODEC_NONEMPTY") }.orEmpty()
+        val listIngredientBases = setOf(
+            "Ingredient.LIST_CODEC", "Ingredient.LIST_CODEC_NONEMPTY",
+            "$INGREDIENT.LIST_CODEC", "$INGREDIENT.LIST_CODEC_NONEMPTY"
+        )
+        val emptyIngredientListBases = emptyBridge?.let { setOf("$it.LIST_CODEC", "$it.LIST_CODEC_NONEMPTY") }.orEmpty()
         val bareIngredientWord = Regex("""\b(?:Ingredient|LegacyEmptyIngredient)\b""")
-        val standaloneIngredientCodec = Regex("""\bIngredient\.CODEC(?:_NONEMPTY)?\b""")
+        val codecCombinators = setOf("xmap", "flatXmap", "comapFlatMap", "flatComapMap", "validate", "orElse", "orElseGet")
+        val mapCodecCombinators = codecCombinators + "forGetter"
+        fun unwrapCombinators(expression: Expression, combinators: Set<String>): Expression {
+            var current = expression
+            while (true) {
+                val call = current as? MethodCallExpr ?: return current
+                if (call.nameAsString !in combinators || call.scope.isEmpty) return current
+                current = call.scope.orElseThrow()
+            }
+        }
+        fun unwrapSingleBase(expression: Expression): String {
+            var current = unwrapCombinators(expression, codecCombinators)
+            while (true) {
+                val call = current as? MethodCallExpr ?: break
+                if (call.nameAsString != "codec" || call.arguments.isNotEmpty() || call.scope.isEmpty) break
+                current = unwrapCombinators(call.scope.orElseThrow(), codecCombinators)
+            }
+            return current.toString().trim()
+        }
+        fun listElementExpr(expression: Expression): Expression? {
+            val initial = unwrapCombinators(expression, codecCombinators)
+            val unwrapped = (initial as? MethodCallExpr)?.takeIf {
+                it.nameAsString == "nonEmptyList" && it.arguments.size == 1 &&
+                    it.scope.map { scope -> scope.toString().substringAfterLast('.') == "ExtraCodecs" }.orElse(false)
+            }?.let { unwrapCombinators(it.getArgument(0), codecCombinators) } ?: initial
+            val call = unwrapped as? MethodCallExpr ?: return null
+            return when {
+                call.nameAsString == "listOf" && call.arguments.isEmpty() && call.scope.isPresent ->
+                    call.scope.orElseThrow()
+                call.nameAsString == "codecOf" && call.arguments.size == 1 &&
+                    call.scope.map { it.toString() in setOf("NonNullList", "net.minecraft.core.NonNullList") }.orElse(false) ->
+                    call.getArgument(0)
+                call.nameAsString == "list" && call.arguments.size == 1 &&
+                    call.scope.map { it.toString() in setOf("Codec", "com.mojang.serialization.Codec") }.orElse(false) ->
+                    call.getArgument(0)
+                else -> null
+            }
+        }
         for (group in groups) for (entry in group.arguments) {
-            val codecExpr = (entry as? MethodCallExpr)?.takeIf { it.nameAsString == "forGetter" && it.arguments.size == 1 }
-                ?.scope?.orElse(null) ?: entry
+            val codecExpr = unwrapCombinators(entry, mapCodecCombinators)
             if (codecExpr is FieldAccessExpr && codecExpr.nameAsString == "MAP_CODEC" &&
                 isType(codecExpr.scope, "net.minecraft.world.item.crafting.ShapedRecipe")) {
                 maps += "key"
@@ -369,21 +413,29 @@ internal class Neo2612RecipeJsonFields(private val project: Path) {
                 maps += "key"
                 continue
             }
-            if (codecExpr is MethodCallExpr && codecExpr.nameAsString in setOf("fieldOf", "optionalFieldOf") && codecExpr.arguments.isNotEmpty()) {
+            if (codecExpr is MethodCallExpr && codecExpr.nameAsString in setOf("fieldOf", "optionalFieldOf", "lenientOptionalFieldOf") && codecExpr.arguments.isNotEmpty()) {
                 val key = (codecExpr.getArgument(0) as? StringLiteralExpr)?.asString()
                     ?: return "non-literal codec field in $codecExpr"
                 val scopeExpr = codecExpr.scope.orElse(null)
-                val base = scopeExpr?.toString().orEmpty()
-                val unbounded = (scopeExpr as? MethodCallExpr)?.takeIf {
+                val unwrappedScope = scopeExpr?.let { unwrapCombinators(it, codecCombinators) }
+                val base = unwrappedScope?.let(::unwrapSingleBase).orEmpty()
+                val rawBase = scopeExpr?.toString().orEmpty()
+                val unbounded = (unwrappedScope as? MethodCallExpr)?.takeIf {
                     it.nameAsString == "unboundedMap" && it.arguments.size == 2 &&
                         it.scope.map { s -> s.toString() in setOf("Codec", "com.mojang.serialization.Codec") }.orElse(false) &&
                         it.getArgument(0).toString().trim() in setOf("Codec.STRING", "com.mojang.serialization.Codec.STRING")
                 }
-                val mapValue = unbounded?.getArgument(1)?.toString()?.trim()
+                val mapValue = unbounded?.getArgument(1)?.let(::unwrapSingleBase)
+                val listElemBase = unwrappedScope?.let(::listElementExpr)?.let(::unwrapSingleBase)
                 when {
                     base in singleIngredientBases -> singles += key
                     base in emptyIngredientBases -> {
                         singles += key
+                        legacyIngredientFields += key
+                    }
+                    base in listIngredientBases -> lists += key
+                    base in emptyIngredientListBases -> {
+                        lists += key
                         legacyIngredientFields += key
                     }
                     mapValue != null && mapValue in singleIngredientBases -> maps += key
@@ -391,22 +443,246 @@ internal class Neo2612RecipeJsonFields(private val project: Path) {
                         maps += key
                         legacyIngredientFields += key
                     }
-                    (base.endsWith(".listOf()") || base.startsWith("NonNullList.codecOf(") || base.startsWith("net.minecraft.core.NonNullList.codecOf(")) &&
-                        emptyBridge != null && base.contains("$emptyBridge.CODEC") -> {
+                    listElemBase != null && listElemBase in emptyIngredientBases -> {
                         lists += key
                         legacyIngredientFields += key
                     }
-                    (base.endsWith(".listOf()") || base.startsWith("NonNullList.codecOf(") || base.startsWith("net.minecraft.core.NonNullList.codecOf(")) &&
-                        standaloneIngredientCodec.containsMatchIn(base) -> lists += key
+                    listElemBase != null && listElemBase in singleIngredientBases -> lists += key
                     bareIngredientWord.containsMatchIn(codecExpr.toString()) -> return "unrecognized Ingredient codec in $codecExpr"
-                    codecExpr.toString().contains("ItemStack") || (stackBridge != null && codecExpr.toString().contains("$stackBridge.CODEC")) ->
-                        if (base.contains("listOf") || base.contains("codecOf")) stackLists += key else stacks += key
+                    codecExpr.toString().contains("ItemStack") || (stackBridge != null && (codecExpr.toString().contains("$stackBridge.CODEC") || codecExpr.toString().contains("$stackBridge.STRICT_CODEC"))) ->
+                        if (listElemBase != null || rawBase.contains("listOf") || rawBase.contains("codecOf")) stackLists += key else stacks += key
                 }
             } else if (bareIngredientWord.containsMatchIn(codecExpr.toString())) {
                 return "unrecognized Ingredient codec entry $codecExpr"
             }
         }
         return Contract(singles, lists, legacyIngredientFields, stacks, stackLists, maps)
+    }
+
+    /**
+     * Codec contract for hop-1 generated `LegacyRecipeCodecs.codec(this::fromJson, ...)` serializers whose reader
+     * binds literal `GsonHelper` JSON keys directly or through a 1-arg `JsonArray` helper.
+     */
+    private fun legacyJsonReaderContract(
+        serializer: ClassOrInterfaceDeclaration,
+        chain: List<ClassOrInterfaceDeclaration>
+    ): Any? {
+        val mod = Neo2612ModMetadata.modIdOrNull(project) ?: return null
+        val ops = opsBridge ?: return null
+        val codecMethod = chain.firstNotNullOfOrNull { decl ->
+            decl.getMethodsByName("codec").singleOrNull { it.parameters.isEmpty() }
+        } ?: return null
+        val codecUnit = codecMethod.findCompilationUnit().orElse(null) ?: return null
+        val returnStmt = codecMethod.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt ?: return null
+        val call = returnStmt.expression.orElse(null) as? MethodCallExpr ?: return null
+        if (call.nameAsString != "codec" || call.arguments.size != 2) return null
+        val callScope = call.scope.orElse(null) ?: return null
+        val codecsClass = resolveType(codecUnit, call, callScope.toString()) ?: return null
+        val codecsUnit = codecsClass.findCompilationUnit().orElse(null) ?: return null
+        if (codecsClass.nameAsString != "LegacyRecipeCodecs" ||
+            codecsUnit.packageDeclaration.map { it.nameAsString }.orElse("") != "com.modporter.generated.$mod.compat"
+        ) return null
+        val codecsSource = codecsClass.toString()
+        if ("$ops.push(ops)" !in codecsSource || "reader.read(" !in codecsSource) return null
+
+        val methodRef = call.getArgument(0) as? MethodReferenceExpr ?: return null
+        val refScope = methodRef.scope
+        val chainNames = chain.map { it.nameAsString }.toSet()
+        if (refScope !is ThisExpr && refScope.toString() !in chainNames) return null
+        val reader = chain.firstNotNullOfOrNull { decl ->
+            decl.getMethodsByName(methodRef.identifier).singleOrNull {
+                it.parameters.size == 2 && it.getParameter(1).type.asString().substringAfterLast('.') == "JsonObject"
+            }
+        } ?: return null
+        val jsonParam = reader.getParameter(1).nameAsString
+
+        fun isLegacyIngredientCodec(scope: Expression): Boolean {
+            val bridge = emptyBridge ?: return false
+            val text = scope.toString().trim()
+            return text in setOf("$bridge.CODEC", "$bridge.CODEC_NONEMPTY") ||
+                (text in setOf("LegacyEmptyIngredient.CODEC", "LegacyEmptyIngredient.CODEC_NONEMPTY") && imports(scope, bridge))
+        }
+
+        fun isNativeIngredientCodec(scope: Expression): Boolean {
+            val text = scope.toString().trim()
+            return text in setOf(
+                "Ingredient.CODEC", "Ingredient.CODEC_NONEMPTY",
+                "$INGREDIENT.CODEC", "$INGREDIENT.CODEC_NONEMPTY"
+            )
+        }
+
+        fun gsonArrayKey(expr: Expression): String? {
+            val m = expr as? MethodCallExpr ?: return null
+            if (m.nameAsString != "getAsJsonArray" || m.arguments.size != 2) return null
+            val sc = m.scope.orElse(null) ?: return null
+            if (!isType(sc, "net.minecraft.util.GsonHelper")) return null
+            if ((m.getArgument(0) as? NameExpr)?.nameAsString != jsonParam) return null
+            return (m.getArgument(1) as? StringLiteralExpr)?.asString()
+        }
+
+        fun gsonElementKey(expr: Expression): String? {
+            val m = expr as? MethodCallExpr ?: return null
+            return when {
+                m.nameAsString in setOf("getAsJsonObject", "getNonNull") && m.arguments.size == 2 &&
+                    m.scope.orElse(null)?.let { isType(it, "net.minecraft.util.GsonHelper") } == true &&
+                    (m.getArgument(0) as? NameExpr)?.nameAsString == jsonParam ->
+                    (m.getArgument(1) as? StringLiteralExpr)?.asString()
+                m.nameAsString == "get" && m.arguments.size == 1 &&
+                    (m.scope.orElse(null) as? NameExpr)?.nameAsString == jsonParam ->
+                    (m.getArgument(0) as? StringLiteralExpr)?.asString()
+                else -> null
+            }
+        }
+
+        val assignedNames = reader.findAll(AssignExpr::class.java)
+            .mapNotNull { (it.target as? NameExpr)?.nameAsString }.toSet()
+        val arrayVars = linkedMapOf<String, String>()
+        val elementVars = linkedMapOf<String, String>()
+        for (decl in reader.findAll(VariableDeclarator::class.java)) {
+            if (decl.nameAsString in assignedNames) continue
+            val init = decl.initializer.orElse(null) ?: continue
+            gsonArrayKey(init)?.let { arrayVars[decl.nameAsString] = it }
+            gsonElementKey(init)?.let { elementVars[decl.nameAsString] = it }
+        }
+
+        fun loopArrayKey(expr: NameExpr, keyForIterable: (Expression) -> String?): String? {
+            var node = expr.parentNode.orElse(null)
+            while (node != null && node !== reader) {
+                if (node is ForEachStmt) {
+                    val loopVar = node.variable.variables.singleOrNull()?.nameAsString
+                    if (loopVar == expr.nameAsString) {
+                        return keyForIterable(node.iterable)
+                    }
+                }
+                node = node.parentNode.orElse(null)
+            }
+            return null
+        }
+
+        val singles = linkedSetOf<String>()
+        val lists = linkedSetOf<String>()
+        val legacyFields = linkedSetOf<String>()
+        val boundCalls = Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
+
+        // Direct parse/decode calls inside reader.
+        for (c in reader.findAll(MethodCallExpr::class.java)) {
+            if (c.nameAsString !in setOf("parse", "decode") || c.arguments.size != 2) continue
+            val scope = c.scope.orElse(null) ?: continue
+            val legacy = isLegacyIngredientCodec(scope)
+            val native = isNativeIngredientCodec(scope)
+            if (!legacy && !native) continue
+            if (!jsonOps(c.getArgument(0))) {
+                return "LegacyRecipeCodecs reader decodes ingredient without JsonOps/LegacyRecipeOps: $c"
+            }
+            val arg1 = c.getArgument(1)
+            val arrayKey = when (arg1) {
+                is MethodCallExpr -> if (arg1.nameAsString == "get" && arg1.arguments.size == 1) {
+                    (arg1.scope.orElse(null) as? NameExpr)?.let { arrayVars[it.nameAsString] }
+                } else null
+                is NameExpr -> loopArrayKey(arg1) { iter ->
+                    (iter as? NameExpr)?.let { arrayVars[it.nameAsString] } ?: gsonArrayKey(iter)
+                }
+                else -> null
+            }
+            if (arrayKey != null) {
+                lists += arrayKey
+                if (legacy) legacyFields += arrayKey
+                boundCalls += c
+                continue
+            }
+            val singleKey = gsonElementKey(arg1) ?: (arg1 as? NameExpr)?.let { elementVars[it.nameAsString] }
+            if (singleKey != null) {
+                singles += singleKey
+                if (legacy) legacyFields += singleKey
+                boundCalls += c
+                continue
+            }
+            return "cannot bind JSON key for ingredient decode in LegacyRecipeCodecs reader: $c"
+        }
+
+        // Build helper search hierarchy: serializer chain + enclosing recipe class and its source superclasses.
+        fun hierarchyOf(start: ClassOrInterfaceDeclaration?): List<ClassOrInterfaceDeclaration> {
+            val list = mutableListOf<ClassOrInterfaceDeclaration>()
+            val seen = Collections.newSetFromMap(IdentityHashMap<ClassOrInterfaceDeclaration, Boolean>())
+            var cur = start
+            while (cur != null && seen.add(cur)) {
+                list += cur
+                val u = cur.findCompilationUnit().orElse(null)
+                val next = cur.extendedTypes.firstOrNull()?.nameWithScope
+                cur = if (u != null && next != null) resolveType(u, cur, next) else null
+            }
+            return list
+        }
+        val helperHierarchy = mutableListOf<ClassOrInterfaceDeclaration>()
+        val seenDecls = Collections.newSetFromMap(IdentityHashMap<ClassOrInterfaceDeclaration, Boolean>())
+        (chain.flatMap(::hierarchyOf) + hierarchyOf(serializer.parentNode.orElse(null) as? ClassOrInterfaceDeclaration)).forEach {
+            if (seenDecls.add(it)) helperHierarchy += it
+        }
+
+        val readerUnit = reader.findCompilationUnit().orElse(null) ?: return null
+        for (helperCall in reader.findAll(MethodCallExpr::class.java)) {
+            if (helperCall.arguments.size != 1) continue
+            val key = gsonArrayKey(helperCall.getArgument(0))
+                ?: (helperCall.getArgument(0) as? NameExpr)?.let { arrayVars[it.nameAsString] }
+                ?: continue
+            val searchTargets = helperCall.scope.orElse(null)?.takeIf { it !is ThisExpr }?.let { sc ->
+                hierarchyOf(resolveType(readerUnit, helperCall, sc.toString()))
+            } ?: helperHierarchy
+            val helper = searchTargets.firstNotNullOfOrNull { decl ->
+                decl.getMethodsByName(helperCall.nameAsString).singleOrNull {
+                    it.parameters.size == 1 && it.getParameter(0).type.asString().substringAfterLast('.') == "JsonArray"
+                }
+            } ?: continue
+            val helperDecodes = helper.findAll(MethodCallExpr::class.java).filter { c ->
+                if (c.nameAsString !in setOf("parse", "decode") || c.arguments.size != 2) return@filter false
+                val sc = c.scope.orElse(null) ?: return@filter false
+                isLegacyIngredientCodec(sc) || isNativeIngredientCodec(sc)
+            }
+            if (helperDecodes.isEmpty()) continue
+            val arrParam = helper.getParameter(0).nameAsString
+            var sawLegacy = false
+            var sawNative = false
+            for (c in helperDecodes) {
+                if (!jsonOps(c.getArgument(0))) {
+                    return "cannot bind JsonArray helper ${helper.nameAsString} ingredient decode: $c"
+                }
+                val arg1 = c.getArgument(1)
+                val readsParam = (arg1 is MethodCallExpr && arg1.nameAsString == "get" && arg1.arguments.size == 1 &&
+                    (arg1.scope.orElse(null) as? NameExpr)?.nameAsString == arrParam) ||
+                    (arg1 is NameExpr && run {
+                        var node = arg1.parentNode.orElse(null)
+                        var ok = false
+                        while (node != null && node !== helper) {
+                            val currentNode = node
+                            if (currentNode is ForEachStmt &&
+                                currentNode.variable.variables.singleOrNull()?.nameAsString == arg1.nameAsString &&
+                                (currentNode.iterable as? NameExpr)?.nameAsString == arrParam
+                            ) { ok = true; break }
+                            node = currentNode.parentNode.orElse(null)
+                        }
+                        ok
+                    })
+                if (!readsParam) return "cannot bind JsonArray helper ${helper.nameAsString} ingredient decode: $c"
+                if (isLegacyIngredientCodec(c.scope.orElseThrow())) sawLegacy = true else sawNative = true
+            }
+            if (sawLegacy && sawNative) {
+                return "cannot bind JsonArray helper ${helper.nameAsString}: mixes legacy and native ingredient codecs"
+            }
+            lists += key
+            if (sawLegacy) legacyFields += key
+        }
+
+        // Fail closed on any remaining unbound Ingredient/LegacyEmptyIngredient parse/decode/fromJson call in reader.
+        for (c in reader.findAll(MethodCallExpr::class.java)) {
+            if (c in boundCalls) continue
+            if (c.nameAsString !in setOf("parse", "decode", "fromJson")) continue
+            val scText = c.scope.map { it.toString() }.orElse("")
+            if (Regex("""\b(?:Ingredient|LegacyEmptyIngredient)\b""").containsMatchIn(scText)) {
+                return "unbound Ingredient call in LegacyRecipeCodecs reader: $c"
+            }
+        }
+        if (singles.isEmpty() && lists.isEmpty()) return null
+        return Contract(singles.toList(), lists.toList(), legacyFields)
     }
 
     /** A nested serializer can return a single static codec field of its enclosing recipe class. */

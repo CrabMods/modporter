@@ -81,7 +81,13 @@ import org.jspecify.annotations.Nullable;
      */
     public static java.util.Map<net.minecraft.world.level.block.Block, BlockColor> blockColorsView(
             net.neoforged.neoforge.client.event.RegisterColorHandlersEvent.BlockTintSources event) {
-        BlockColors colors = event.getBlockColors();
+        return blockColorsView(event.getBlockColors());
+    }
+
+    /**
+     * Read-only view of a BlockColors registry backed directly by its 26.1.2 BlockTintSource lists (zero reflection).
+     */
+    public static java.util.Map<net.minecraft.world.level.block.Block, BlockColor> blockColorsView(BlockColors colors) {
         return new java.util.AbstractMap<>() {
             @Override
             public @Nullable BlockColor get(Object key) {

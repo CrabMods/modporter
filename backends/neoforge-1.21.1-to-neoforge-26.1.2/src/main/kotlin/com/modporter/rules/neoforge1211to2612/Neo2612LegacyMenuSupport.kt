@@ -60,6 +60,36 @@ internal class Neo2612LegacyMenuSupport(
 
     fun retires(unit: CompilationUnit): Boolean = used && retiredTypes.any { types[it] === unit }
 
+    /** Migrate a non-retired hop-1 LegacyPanoramaRendererMixin to 26.1.2 Panorama (only `spin` remains). */
+    fun planUnretiredPanoramaMixin(unit: CompilationUnit): List<() -> Unit> {
+        if (retires(unit)) return emptyList()
+        val pkgName = unit.packageDeclaration.map { it.nameAsString }.orElse("")
+        if (!pkgName.startsWith("com.modporter.generated.") || !pkgName.endsWith(".compat.mixin")) return emptyList()
+        val cls = owner(unit) ?: return emptyList()
+        if (cls.nameAsString != "LegacyPanoramaRendererMixin") return emptyList()
+        val method = cls.getMethodsByName("modporter\$renderLegacyPanoramaBase").singleOrNull { it.parameters.size == 2 } ?: return emptyList()
+        val p0 = method.getParameter(0).nameAsString
+        return listOf {
+            cls.fields.filter { f ->
+                f.variables.any { it.nameAsString in setOf("minecraft", "cubeMap", "bob") }
+            }.toList().forEach { it.remove() }
+            unit.imports.removeIf { !it.isStatic && !it.isAsterisk && it.nameAsString == "net.minecraft.client.renderer.CubeMap" }
+            method.setBody(
+                StaticJavaParser.parseBlock(
+                    """
+                    {
+                        net.minecraft.client.Minecraft modporter${'$'}mc = net.minecraft.client.Minecraft.getInstance();
+                        float step = (float) ((double) $p0 * modporter${'$'}mc.options.panoramaSpeed().get());
+                        this.spin = modporter${'$'}wrapLegacyPanorama(this.spin + step * 0.1F, 360.0F);
+                        modporter${'$'}mc.gameRenderer.getGameRenderState().guiRenderState.panoramaRenderState =
+                            new net.minecraft.client.renderer.state.gui.PanoramaRenderState(-this.spin);
+                    }
+                    """.trimIndent()
+                )
+            )
+        }
+    }
+
     fun plan(unit: CompilationUnit): List<() -> Unit> {
         if (!used) return emptyList()
         val declaration = owner(unit) ?: return emptyList()

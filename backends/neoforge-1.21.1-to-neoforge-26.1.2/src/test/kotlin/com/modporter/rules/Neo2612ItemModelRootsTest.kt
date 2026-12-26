@@ -45,4 +45,23 @@ class Neo2612ItemModelRootsTest {
         file.parent.createDirectories(); file.writeText("class Models extends com.modporter.generated.library.datagen.LegacyItemModelProvider {}")
         assertEquals(2, rule.generated().size)
     }
+
+    @Test fun `standalone patchouli book models stay unwrapped while registered items wrap normally`() {
+        val bookJson = temp.resolve("src/main/resources/data/example/patchouli_books/guide/book.json")
+        bookJson.parent.createDirectories()
+        bookJson.writeText("""{"model":"example:guide_book"}""")
+        val badBookJson = temp.resolve("src/main/resources/assets/example/patchouli_books/broken/book.json")
+        badBookJson.parent.createDirectories()
+        badBookJson.writeText("{not-json")
+        val rule = rule()
+
+        val bookDef = """{"model":{"type":"minecraft:model","model":"example:item/guide_book"}}"""
+        val bookFile = temp.resolve("src/main/resources/assets/example/items/guide_book.json")
+        assertEquals(bookDef, rule.definition(bookFile, bookDef))
+
+        val normalDef = """{"model":{"type":"minecraft:model","model":"example:item/wand"}}"""
+        val normalFile = temp.resolve("src/main/resources/assets/example/items/wand.json")
+        val wrapped = Json.parseToJsonElement(rule.definition(normalFile, normalDef)).jsonObject
+        assertEquals("example:modporter_legacy_registered_item", wrapped.getValue("model").jsonObject.getValue("type").jsonPrimitive.content)
+    }
 }

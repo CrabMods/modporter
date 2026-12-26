@@ -20,6 +20,31 @@
       "from": "journeymap.client.api.model.IFullscreen",
       "to": "journeymap.api.v2.client.fullscreen.IFullscreen",
       "notes": "JourneyMap: journeymap/client/api/model/IFullscreen.class in journeymap-1.20.1-5.9.24 is journeymap/api/v2/client/fullscreen/IFullscreen.class in journeymap-api-neoforge-2.0.0-1.21.1; every v1 method (updateMapType, toggleMapType, zoomIn, zoomOut, centerOn, close, getUiState, getMinecraft, getScreen) is kept with the relocated parameter and return types; v2 adds getMouseDrag and getCenterBlockX/Z(boolean)."
+    },
+    {
+      "from": "com.github.tartaricacid.touhoulittlemaid.network.message.SyncBaubleMessage",
+      "to": "com.github.tartaricacid.touhoulittlemaid.network.message.SyncBaublePackage",
+      "notes": "Touhou Little Maid 1.5.4 (NeoForge 1.21.1): renamed from SyncBaubleMessage to SyncBaublePackage with identical fullSync(int, Int2ObjectSortedMap<ItemStack>) factory."
+    },
+    {
+      "from": "com.github.tartaricacid.touhoulittlemaid.network.message.SpawnParticleMessage",
+      "to": "com.github.tartaricacid.touhoulittlemaid.network.message.SpawnParticlePackage",
+      "notes": "Touhou Little Maid 1.5.4 (NeoForge 1.21.1): renamed from SpawnParticleMessage to SpawnParticlePackage with identical (int, Type) constructor."
+    },
+    {
+      "from": "com.github.tartaricacid.touhoulittlemaid.network.message.ai.TTSAudioToClientMessage",
+      "to": "com.github.tartaricacid.touhoulittlemaid.network.message.ai.TTSAudioToClientPackage",
+      "notes": "Touhou Little Maid 1.5.4 (NeoForge 1.21.1): renamed from TTSAudioToClientMessage to TTSAudioToClientPackage with identical (int, byte[]) constructor."
+    },
+    {
+      "from": "com.github.tartaricacid.touhoulittlemaid.network.message.ai.TTSSystemAudioToClientMessage",
+      "to": "com.github.tartaricacid.touhoulittlemaid.network.message.ai.TTSSystemAudioToClientPackage",
+      "notes": "Touhou Little Maid 1.5.4 (NeoForge 1.21.1): renamed from TTSSystemAudioToClientMessage to TTSSystemAudioToClientPackage with identical (String, String, TTSConfig, TTSSystemServices) constructor."
+    },
+    {
+      "from": "com.github.tartaricacid.touhoulittlemaid.network.message.OpenMaidGuiMessage",
+      "to": "com.github.tartaricacid.touhoulittlemaid.network.message.OpenMaidGuiPackage",
+      "notes": "Touhou Little Maid 1.5.4 (NeoForge 1.21.1): renamed from OpenMaidGuiMessage to OpenMaidGuiPackage while preserving private static stillValid(Player, EntityMaid)Z."
     }
   ]
 }

@@ -77,9 +77,24 @@ internal object Neo2612ClientBoundaries {
     /** Class queries that read a class literal's name without enumerating its methods. */
     private val NAME_QUERIES = setOf("getName", "getSimpleName", "getCanonicalName", "getTypeName", "getPackageName")
 
-    internal class ReflectionSites(projectUnits: Collection<CompilationUnit>) {
+    private fun hasClientOnlyIn(m: MethodDeclaration): Boolean = m.annotations.any { ann ->
+        ann.name.identifier == "OnlyIn" &&
+            runCatching { ann.resolve().qualifiedName }.getOrNull() == "net.neoforged.api.distmarker.OnlyIn" &&
+            annotationMarksClient(ann)
+    }
+
+    internal class ReflectionSites(internal val units: Collection<CompilationUnit>) {
+        internal val projectTypes: Map<String, ClassOrInterfaceDeclaration> by lazy {
+            units.flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java) }
+                .mapNotNull { decl -> decl.fullyQualifiedName.orElse(null)?.let { it to decl } }.toMap()
+        }
+        internal val clientOnlyInterfaces: Set<String> by lazy {
+            projectTypes.entries.filter { (_, decl) ->
+                decl.isInterface && decl.methods.any { m -> !m.isStatic && hasClientOnlyIn(m) }
+            }.map { it.key }.toSet()
+        }
         private val sites by lazy {
-            projectUnits.map { unit ->
+            units.map { unit ->
                 val literals = unit.findAll(ClassExpr::class.java).groupBy {
                     (it.type as? ClassOrInterfaceType)?.nameAsString
                 }
@@ -145,12 +160,15 @@ internal object Neo2612ClientBoundaries {
              project: java.nio.file.Path? = null, reflection: ReflectionSites = ReflectionSites(projectUnits.ifEmpty { listOf(unit) }),
              layeredClientParameters: (MethodDeclaration) -> Map<Int, String> = { emptyMap() },
              layeredClaims: Set<com.github.javaparser.ast.Node> = emptySet(),
-             nativeClientMethod: MethodDeclaration? = null): List<() -> Unit> {
+             nativeClientMethod: MethodDeclaration? = null,
+             typeRenames: Map<String, String> = emptyMap()): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         val copycatAppearance = Neo2612CopycatAppearance.plan(unit, project)
         actions += copycatAppearance
         actions += trackOverlayCall(unit)
         var replacesSpriteProvider = false
+        val units = projectUnits.ifEmpty { listOf(unit) }
+        val handledMethods = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<MethodDeclaration, Boolean>())
         for (annotation in unit.findAll(AnnotationExpr::class.java).filter { it.name.identifier == "OnlyIn" }) {
             if (nativeClientMethod != null && annotation.parentNode.orElse(null) === nativeClientMethod) continue
             if (annotation.resolve().qualifiedName != "net.neoforged.api.distmarker.OnlyIn") continue
@@ -176,11 +194,16 @@ internal object Neo2612ClientBoundaries {
                 }
             }
             val annotated = annotation.parentNode.orElse(null)
+            // Overrides of a client-erased project interface method must still erase their client-only parameter types
+            // even when declared inside an already client-only class, so every override matches the erased interface descriptor.
+            val interfaceOverride = (annotated as? MethodDeclaration)?.let {
+                clientInterfaceContract(it, units, reflection, changingTypes, typeRenames)
+            }
             // Such a class already requires an unchanged SDK client superclass
             // or interface to link, or sits inside an already client-only method/type/anonymous class.
             // The legacy annotation adds no server-side loadability; remove it from that class and its members.
             val clientOwner = (annotated as? TypeDeclaration<*>) ?: annotation.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
-            if ((clientOwner != null && linksClientSdk(clientOwner)) || hasClientEnclosingScope(annotated)) {
+            if (interfaceOverride == null && ((clientOwner != null && linksClientSdk(clientOwner)) || hasClientEnclosingScope(annotated))) {
                 actions += { annotation.remove() }
                 continue
             }
@@ -243,7 +266,6 @@ internal object Neo2612ClientBoundaries {
                 actions += { annotation.remove() }
                 continue
             }
-            val units = projectUnits.ifEmpty { listOf(unit) }
             val clientPose = clientPoseParameter(method, project)
             val particleFactory = particleFactory(method, project)
             if (particleFactory == ParticleFactory.SPRITE) replacesSpriteProvider = true
@@ -255,8 +277,9 @@ internal object Neo2612ClientBoundaries {
                 })
                 clientPose != null -> ClientTransport(listOf(ErasedParameter(clientPose, POSE_STACK, "modporterPose")))
                 particleFactory != null -> particleFactoryTransport(method, particleFactory)
-                else -> particleRegistration(method, project)
+                else -> particleRegistration(method, project) ?: interfaceOverride
             }
+            handledMethods.add(method)
             if (method.body.isEmpty) {
                 val menuEntry = menuClientEntry(method, project)
                 require(transport != null || menuEntry != null ||
@@ -280,6 +303,19 @@ internal object Neo2612ClientBoundaries {
                 else serverPath(method, units, reflection, copycatAppearance.isNotEmpty() &&
                     (declaring as? ClassOrInterfaceDeclaration)?.let { Neo2612CopycatAppearance.isCopycatBlock(it) } == true)
             actions += relocate(method, annotation, server, reflection, transport, if (layered.isEmpty()) emptySet() else layeredClaims)
+        }
+        // Unannotated overrides of an @OnlyIn(Dist.CLIENT) project interface method whose client-only parameter types
+        // were erased to java.lang.Object must receive the exact same parameter erasure and client body relocation.
+        for (method in unit.findAll(MethodDeclaration::class.java)) {
+            if (method in handledMethods || method.isStatic) continue
+            if (nativeClientMethod != null && method === nativeClientMethod) continue
+            val ifaceTransport = clientInterfaceContract(method, units, reflection, changingTypes, typeRenames) ?: continue
+            handledMethods.add(method)
+            if (method.body.isEmpty) {
+                actions += { ifaceTransport.erase(method) }
+            } else {
+                actions += relocate(method, null, Missing("java.lang.NoSuchMethodError"), reflection, ifaceTransport)
+            }
         }
         if (actions.isNotEmpty()) actions += {
             if (unit.findAll(AnnotationExpr::class.java).none { it.name.identifier == "OnlyIn" }) {
@@ -328,7 +364,9 @@ internal object Neo2612ClientBoundaries {
                         runCatching { decl.resolve().allAncestors.any { it.qualifiedName == "mezz.jei.api.recipe.category.IRecipeCategory" } }
                             .getOrDefault(false)
                     } == true
-                is TypeDeclaration<*> -> enclosing.resolve().allAncestors.any {
+                is TypeDeclaration<*> -> enclosing.annotations.any { annotation -> annotation.name.identifier == "OnlyIn" &&
+                    runCatching { annotation.resolve().qualifiedName }.getOrNull() == "net.neoforged.api.distmarker.OnlyIn" &&
+                    annotationMarksClient(annotation) } || enclosing.resolve().allAncestors.any {
                     it.qualifiedName.startsWith("net.minecraft.client.") && it.qualifiedName !in changingTypes
                 }
                 else -> false
@@ -650,7 +688,174 @@ internal object Neo2612ClientBoundaries {
      * override can share a server-linkable parameter. Otherwise, a missing client type in a reflectively enumerated
      * common declaration fails closed.
      */
-    private fun relocate(method: MethodDeclaration, annotation: AnnotationExpr, server: Server,
+    /**
+     * Erases server-absent parameter types to {@code java.lang.Object} on a project interface's {@code @OnlyIn(Dist.CLIENT)}
+     * method and all its project overrides when return/throws types are server-linkable, no overload collision occurs,
+     * no reflective exposure exists, no anonymous class implements the interface, and every call/reference site is client-only.
+     */
+    private fun targetTypeDescription(type: ResolvedType, typeRenames: Map<String, String>): String = when {
+        type.isReferenceType -> {
+            val ref = type.asReferenceType()
+            val base = typeRenames[ref.qualifiedName] ?: ref.qualifiedName
+            val args = ref.typeParametersValues()
+            if (args.isEmpty()) base
+            else "$base<${args.joinToString(", ") { targetTypeDescription(it, typeRenames) }}>"
+        }
+        type.isWildcard -> {
+            val w = type.asWildcard()
+            when {
+                w.isExtends -> "? extends ${targetTypeDescription(w.boundedType, typeRenames)}"
+                w.isSuper -> "? super ${targetTypeDescription(w.boundedType, typeRenames)}"
+                else -> "?"
+            }
+        }
+        type.isArray -> "${targetTypeDescription(type.asArrayType().componentType, typeRenames)}[]"
+        else -> type.describe()
+    }
+
+    private fun clientInterfaceContract(method: MethodDeclaration, units: Collection<CompilationUnit>,
+                                        reflection: ReflectionSites, changingTypes: Set<String>,
+                                        typeRenames: Map<String, String> = emptyMap()): ClientTransport? {
+        if (method.isStatic || method.typeParameters.isNotEmpty() || method.parameters.isEmpty() || method.parameters.any { it.isVarArgs }) return null
+        val declaringNode = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return null
+        val projectTypes = if (units === reflection.units) reflection.projectTypes else {
+            units.flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java) }
+                .mapNotNull { decl -> decl.fullyQualifiedName.orElse(null)?.let { it to decl } }.toMap()
+        }
+        val clientOnlyInterfaces = if (units === reflection.units) reflection.clientOnlyInterfaces else {
+            projectTypes.entries.filter { (_, decl) ->
+                decl.isInterface && decl.methods.any { m -> !m.isStatic && hasClientOnlyIn(m) }
+            }.map { it.key }.toSet()
+        }
+        if (clientOnlyInterfaces.isEmpty()) return null
+        val resolved = runCatching { method.resolve() }.getOrNull() ?: return null
+        val declaring = resolved.declaringType()
+        val erasures = runCatching { (0 until resolved.numberOfParams).map { resolved.getParam(it).type.erasure().describe() } }.getOrNull() ?: return null
+        val rootPair: Pair<ClassOrInterfaceDeclaration, MethodDeclaration> = if (declaringNode.isInterface && hasClientOnlyIn(method)) {
+            declaringNode to method
+        } else {
+            val candidates = declaring.allAncestors.filter { ancestor ->
+                ancestor.qualifiedName in clientOnlyInterfaces
+            }.mapNotNull { ancestor ->
+                val ifaceDecl = projectTypes[ancestor.qualifiedName] ?: return@mapNotNull null
+                val found = ifaceDecl.methods.filter { candidate ->
+                    !candidate.isStatic && candidate.nameAsString == method.nameAsString &&
+                        candidate.parameters.size == erasures.size && hasClientOnlyIn(candidate) &&
+                        runCatching { overrides(candidate.resolve(), ancestor, method.nameAsString, erasures) }.getOrDefault(false)
+                }.singleOrNull() ?: return@mapNotNull null
+                ifaceDecl to found
+            }.distinctBy { it.first.fullyQualifiedName.orElse("") + "#" + it.second.nameAsString }
+            if (candidates.size != 1) return null
+            candidates.single()
+        }
+        val (rootInterface, rootMethod) = rootPair
+        val rootQualified = rootInterface.fullyQualifiedName.orElse(null) ?: return null
+        if (rootMethod.typeParameters.isNotEmpty() || rootMethod.parameters.any { it.isVarArgs }) return null
+        // No external/SDK ancestor may declare this signature (cannot erase an external supertype's ABI).
+        val checkAncestors = (declaring.allAncestors + rootInterface.resolve().allAncestors).distinctBy { it.qualifiedName }
+        for (ancestor in checkAncestors) {
+            if (ancestor.qualifiedName in projectTypes) continue
+            val ancestorDecl = ancestor.typeDeclaration.orElse(null) ?: return null
+            if (ancestorDecl.declaredMethods.any { overrides(it, ancestor, method.nameAsString, erasures) }) return null
+        }
+        // Fail closed if any anonymous class implements the interface (cannot relocate anonymous overrides without a named holder).
+        val hasAnonymousImpl = units.any { u ->
+            u.findAll(ObjectCreationExpr::class.java).any { creation ->
+                creation.anonymousClassBody.isPresent && runCatching {
+                    val ref = creation.type.resolve().asReferenceType()
+                    ref.qualifiedName == rootQualified || ref.allAncestors.any { it.qualifiedName == rootQualified }
+                }.getOrDefault(false)
+            }
+        }
+        if (hasAnonymousImpl) return null
+        if (reflection.exposure(rootInterface) != null || reflection.exposure(declaringNode) != null) return null
+        // Return type and thrown exceptions must remain server-linkable.
+        val returnAndThrows = listOf(rootMethod.type, method.type) + rootMethod.thrownExceptions + method.thrownExceptions
+        if (returnAndThrows.any { t -> runCatching { serverAbsent(t.resolve()) }.getOrDefault(true) }) return null
+        // Identify server-absent parameter indices; all must be concrete non-wildcard reference types.
+        val clientIndices = mutableListOf<Int>()
+        for (i in 0 until rootMethod.parameters.size) {
+            val rootType = runCatching { rootMethod.getParameter(i).type.resolve() }.getOrNull() ?: return null
+            val ownType = runCatching { method.getParameter(i).type.resolve() }.getOrNull() ?: return null
+            val rootAbsent = runCatching { serverAbsent(rootType) }.getOrDefault(true)
+            val ownAbsent = runCatching { serverAbsent(ownType) }.getOrDefault(true)
+            if (rootAbsent != ownAbsent) return null
+            if (rootAbsent) {
+                if (!ownType.isReferenceType || ownType.asReferenceType().typeParametersValues().any { it.isWildcard }) return null
+                clientIndices += i
+            }
+        }
+        if (clientIndices.isEmpty()) return null
+        val erasedDescriptor = erasures.mapIndexed { idx, desc -> if (idx in clientIndices) "java.lang.Object" else desc }
+        // Check overload collision across rootInterface and every project subtype of rootInterface.
+        val familyTypes = projectTypes.values.filter { decl ->
+            decl === rootInterface || runCatching { decl.resolve().allAncestors.any { it.qualifiedName == rootQualified } }.getOrDefault(false)
+        }
+        val familySignatures = mutableSetOf<String>()
+        for (memberType in familyTypes) {
+            for (candidate in memberType.methods) {
+                if (candidate.nameAsString != method.nameAsString || candidate.parameters.size != erasures.size) continue
+                val candResolved = runCatching { candidate.resolve() }.getOrNull() ?: return null
+                val candErasures = (0 until candResolved.numberOfParams).map { candResolved.getParam(it).type.erasure().describe() }
+                if (candErasures == erasures && !candidate.isStatic) {
+                    familySignatures += candResolved.qualifiedSignature
+                } else if (candErasures == erasedDescriptor) {
+                    return null
+                }
+            }
+        }
+        // Every project call site and method reference targeting the interface family must be client-only.
+        fun clientOnlySite(site: Node): Boolean = generateSequence(site.parentNode.orElse(null)) { it.parentNode.orElse(null) }.any { enclosing ->
+            when (enclosing) {
+                is IfStmt -> enclosing.thenStmt.isAncestorOf(site) && physicalClientGuard(enclosing.condition)
+                is MethodDeclaration -> hasClientOnlyIn(enclosing)
+                is TypeDeclaration<*> -> enclosing.annotations.any { ann ->
+                    ann.name.identifier == "OnlyIn" &&
+                        runCatching { ann.resolve().qualifiedName }.getOrNull() == "net.neoforged.api.distmarker.OnlyIn" &&
+                        annotationMarksClient(ann)
+                } || runCatching {
+                    enclosing.resolve().allAncestors.any { it.qualifiedName.startsWith("net.minecraft.client.") && it.qualifiedName !in changingTypes }
+                }.getOrDefault(false)
+                else -> false
+            }
+        }
+        fun mayTargetFamily(scope: Expression?, site: Node): Boolean {
+            if (scope == null) {
+                val enc = site.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return true
+                return enc === rootInterface || runCatching { enc.resolve().allAncestors.any { it.qualifiedName == rootQualified } }.getOrDefault(true)
+            }
+            val scopeType = runCatching { scope.calculateResolvedType() }.getOrNull() ?: return true
+            if (!scopeType.isReferenceType) return false
+            val ref = scopeType.asReferenceType()
+            return ref.qualifiedName == rootQualified || runCatching { ref.allAncestors.any { it.qualifiedName == rootQualified } }.getOrDefault(true)
+        }
+        val allCallsClientOnly = units.all { u ->
+            u.findAll(MethodCallExpr::class.java).asSequence()
+                .filter { it.nameAsString == method.nameAsString && it.arguments.size == method.parameters.size }
+                .all calls@{ call ->
+                    val called = runCatching { call.resolve().qualifiedSignature }.getOrNull()
+                    if (called == null) return@calls !mayTargetFamily(call.scope.orElse(null), call)
+                    called !in familySignatures || clientOnlySite(call)
+                } &&
+            u.findAll(MethodReferenceExpr::class.java).asSequence()
+                .filter { it.identifier == method.nameAsString }
+                .all refs@{ ref ->
+                    val called = runCatching { ref.resolve().qualifiedSignature }.getOrNull()
+                    if (called == null) return@refs !mayTargetFamily(ref.scope, ref)
+                    called !in familySignatures || clientOnlySite(ref)
+                }
+        }
+        if (!allCallsClientOnly) return null
+        val erased = clientIndices.map { i ->
+            val parameter = method.getParameter(i)
+            val paramType = parameter.type.resolve().asReferenceType()
+            ErasedParameter(parameter, targetTypeDescription(paramType, typeRenames), "modporterArgument$i")
+        }
+        val unchecked = clientIndices.any { i -> method.getParameter(i).type.resolve().asReferenceType().typeParametersValues().isNotEmpty() }
+        return ClientTransport(erased, unchecked = unchecked)
+    }
+
+    private fun relocate(method: MethodDeclaration, annotation: AnnotationExpr?, server: Server,
                          reflection: ReflectionSites,
                          transport: ClientTransport? = null,
                          replacedNodes: Set<com.github.javaparser.ast.Node> = emptySet()): () -> Unit {
@@ -678,7 +883,7 @@ internal object Neo2612ClientBoundaries {
         }
         val body = method.body.orElseThrow()
         val holderMethods = declaring.methods.filter { candidate ->
-            candidate.body.isPresent && candidate.annotations.any { it.name.identifier == "OnlyIn" }
+            candidate.body.isPresent && (candidate === method || candidate.annotations.any { it.name.identifier == "OnlyIn" })
         }.map(::holderMethodName).toSet()
         require(declaring.methods.none { it.nameAsString == name || it.nameAsString == accessor } && body.findAll(MethodCallExpr::class.java).none {
             !it.scope.isPresent && it.nameAsString in holderMethods }) {
@@ -725,6 +930,11 @@ internal object Neo2612ClientBoundaries {
         val erasedParameters = clientParameters.map { parameter ->
             val holderName = generateSequence(parameter.holderName) { it + "_" }.first(holderNames::add)
             parameter to holderName
+        }
+        if (erasedParameters.isNotEmpty()) {
+            require(!receiver.superAccessor) {
+                "OnlyIn method with erased client parameters cannot synthesize a super accessor naming client types: ${method.declarationAsString}"
+            }
         }
         return {
             receiver.edits.forEach { it() }
@@ -776,7 +986,7 @@ internal object Neo2612ClientBoundaries {
                 (if (void) "" else "return ") + "$call\n}"))
             moved.setBody(body)
             holder.addMember(moved)
-            annotation.remove()
+            annotation?.remove()
         }
     }
 

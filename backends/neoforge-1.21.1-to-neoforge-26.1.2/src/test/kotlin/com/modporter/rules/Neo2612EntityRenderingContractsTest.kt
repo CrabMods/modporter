@@ -585,6 +585,33 @@ class Neo2612EntityRenderingContractsTest {
         val late = renderer.replace("super.render(orb, yaw, partialTicks, pose, buffers, light);", "super.render(orb, yaw, 1.0F, pose, buffers, light);")
         val (other, otherApi) = fixture("late", mapOf("OrbModel.java" to model, "OrbRenderer.java" to late))
         assertTrue(run(other, otherApi).errors.any { it.contains("Legacy super render must pass the render body's own entity, partial tick and buffers") })
+
+        val genericRenderer = """
+            package example;
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import net.minecraft.client.renderer.MultiBufferSource;
+            import net.minecraft.client.renderer.entity.EntityRenderer;
+            import net.minecraft.client.renderer.entity.EntityRendererProvider;
+            import net.minecraft.resources.ResourceLocation;
+            public class GenericOrbRenderer<T extends Orb> extends EntityRenderer<T> {
+                public GenericOrbRenderer(EntityRendererProvider.Context context) { super(context); }
+                @Override
+                public void render(Orb orb, float yaw, float partialTicks, PoseStack pose, MultiBufferSource buffers, int light) {
+                    super.render((T) orb, yaw, partialTicks, pose, buffers, light);
+                }
+                @Override
+                public ResourceLocation getTextureLocation(T orb) { return null; }
+            }
+        """
+        val (genRoot, genApi) = fixture("generic-super-cast", mapOf("GenericOrbRenderer.java" to genericRenderer))
+        val genResult = run(genRoot, genApi)
+        assertTrue(genResult.errors.isEmpty(), genResult.errors.joinToString())
+
+        val subOrb = "package example; public class SubOrb extends Orb {}"
+        val narrowingRenderer = genericRenderer
+            .replace("super.render((T) orb,", "super.render((SubOrb) orb,")
+        val (narrowRoot, narrowApi) = fixture("narrow-super-cast", mapOf("SubOrb.java" to subOrb, "GenericOrbRenderer.java" to narrowingRenderer))
+        assertTrue(run(narrowRoot, narrowApi).errors.any { it.contains("Legacy super render must pass the render body's own entity, partial tick and buffers") })
     }
 
     @Test fun `legacy item rendering submits into the entity submission through private helpers`() {
@@ -2906,5 +2933,342 @@ class Neo2612EntityRenderingContractsTest {
             public class Loader { static void load() { top.theillusivec4.curios.api.client.CuriosRendererRegistry.load(); } }
         """))
         assertTrue(load.contains("No public 1.21.1 CuriosRendererRegistry member for project code"), load)
+    }
+
+    @Test fun `pure AddLayers forwarding wrapper is accepted without unproven callers and fails closed when called on an unregistered entity`() {
+        fun addLayersApi(apiRoot: Path) {
+            put(apiRoot, "net/minecraft/world/entity/EntityType.java", "package net.minecraft.world.entity; public class EntityType<T extends Entity> {}")
+            put(apiRoot, "net/neoforged/neoforge/client/event/EntityRenderersEvent.java", """
+                package net.neoforged.neoforge.client.event;
+                public abstract class EntityRenderersEvent {
+                    public static class AddLayers extends EntityRenderersEvent {
+                        public <T extends net.minecraft.world.entity.Entity, R extends net.minecraft.client.renderer.entity.EntityRenderer<T>> R getRenderer(
+                            net.minecraft.world.entity.EntityType<? extends T> type) { return null; }
+                    }
+                }
+            """)
+        }
+        val wrapperSrc = """
+            package example;
+            import net.minecraft.client.renderer.entity.EntityRenderer;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.entity.EntityType;
+            import net.neoforged.neoforge.client.event.EntityRenderersEvent;
+            public record LayersWrapper(EntityRenderersEvent.AddLayers e) {
+                public <T extends Entity, R extends EntityRenderer<T>> R getRenderer(EntityType<? extends T> entityType) {
+                    return e.getRenderer(entityType);
+                }
+            }
+        """
+        val (root, apiRoot) = fixture("add-layers-wrapper", mapOf("LayersWrapper.java" to wrapperSrc))
+        addLayersApi(apiRoot)
+        val result = run(root, apiRoot)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+
+        val callerSrc = """
+            package example;
+            import net.minecraft.world.entity.EntityType;
+            public class Caller {
+                static final EntityType<Golem> UNKNOWN = null;
+                static Object bad(LayersWrapper w) { return w.getRenderer(UNKNOWN); }
+            }
+        """
+        val (badRoot, badApi) = fixture("add-layers-wrapper-called", mapOf("LayersWrapper.java" to wrapperSrc, "Caller.java" to callerSrc))
+        addLayersApi(badApi)
+        val failed = run(badRoot, badApi)
+        assertTrue(failed.errors.any { it.contains("AddLayers#getRenderer") }, failed.errors.joinToString())
+    }
+
+    @Test fun `pure RenderLivingEvent and RenderPlayerEvent wrapper classes transport with paired class literals and fail closed on stray literals`() {
+        fun wrapperApi(apiRoot: Path) {
+            renderEventApi(apiRoot)
+            put(apiRoot, "net/minecraft/client/renderer/entity/player/PlayerRenderer.java", """
+                package net.minecraft.client.renderer.entity.player;
+                public class PlayerRenderer extends net.minecraft.client.renderer.entity.LivingEntityRenderer<net.minecraft.world.entity.player.Player,
+                    net.minecraft.client.model.PlayerModel<net.minecraft.world.entity.player.Player>> {}
+            """)
+            put(apiRoot, "net/neoforged/neoforge/client/event/RenderPlayerEvent.java", """
+                package net.neoforged.neoforge.client.event;
+                public abstract class RenderPlayerEvent extends RenderLivingEvent<net.minecraft.world.entity.player.Player,
+                    net.minecraft.client.model.PlayerModel<net.minecraft.world.entity.player.Player>> {
+                    public net.minecraft.client.renderer.entity.player.PlayerRenderer getRenderer() { return null; }
+                    public static class Pre extends RenderPlayerEvent {}
+                    public static class Post extends RenderPlayerEvent {}
+                }
+            """)
+        }
+        val files = mapOf(
+            "PlayerEventApi.java" to """
+                package example;
+                import net.minecraft.client.renderer.entity.player.PlayerRenderer;
+                public interface PlayerEventApi {
+                    PlayerRenderer getRenderer();
+                }
+            """,
+            "LivingWrapper.java" to """
+                package example;
+                import com.mojang.blaze3d.vertex.PoseStack;
+                import net.minecraft.client.renderer.MultiBufferSource;
+                import net.minecraft.world.entity.LivingEntity;
+                import net.neoforged.neoforge.client.event.RenderLivingEvent;
+                public class LivingWrapper {
+                    private final RenderLivingEvent<?, ?> e;
+                    public LivingWrapper(RenderLivingEvent<?, ?> e) { this.e = e; }
+                    public LivingEntity getEntity() { return e.getEntity(); }
+                    public PoseStack getPoseStack() { return e.getPoseStack(); }
+                    public MultiBufferSource getMultiBufferSource() { return e.getMultiBufferSource(); }
+                    public int getPackedLight() { return e.getPackedLight(); }
+                    public void setCanceled(boolean canceled) { e.setCanceled(canceled); }
+                    public static class Pre extends LivingWrapper { public Pre(RenderLivingEvent.Pre<?, ?> e) { super(e); } }
+                    public static class Post extends LivingWrapper { public Post(RenderLivingEvent.Post<?, ?> e) { super(e); } }
+                }
+            """,
+            "PlayerWrapper.java" to """
+                package example;
+                import net.minecraft.client.renderer.entity.player.PlayerRenderer;
+                import net.minecraft.world.entity.player.Player;
+                import net.neoforged.neoforge.client.event.RenderPlayerEvent;
+                public class PlayerWrapper implements PlayerEventApi {
+                    private final RenderPlayerEvent e;
+                    public PlayerWrapper(RenderPlayerEvent e) { this.e = e; }
+                    public Player getEntity() { return e.getEntity(); }
+                    @Override public PlayerRenderer getRenderer() { return e.getRenderer(); }
+                    public static class Pre extends PlayerWrapper { public Pre(RenderPlayerEvent.Pre e) { super(e); } }
+                }
+            """,
+            "Registrar.java" to """
+                package example;
+                import java.util.function.Function;
+                import net.neoforged.neoforge.client.event.RenderLivingEvent;
+                import net.neoforged.neoforge.client.event.RenderPlayerEvent;
+                public class Registrar {
+                    static <E, W> void map(Class<E> cls, Function<E, W> ctor) {}
+                    static void init() {
+                        map(RenderLivingEvent.Pre.class, LivingWrapper.Pre::new);
+                        map(RenderLivingEvent.Post.class, LivingWrapper.Post::new);
+                        map(RenderPlayerEvent.Pre.class, PlayerWrapper.Pre::new);
+                    }
+                }
+            """
+        )
+        val (root, apiRoot) = fixture("render-event-wrappers", files)
+        wrapperApi(apiRoot)
+        val result = run(root, apiRoot)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val pkg = "com.modporter.generated.example.v2612.client.entity"
+        val living = root.resolve("src/main/java/example/LivingWrapper.java").readText()
+        assertTrue(living.contains("RenderLivingEvent<?, ?, ?> e;"), living)
+        assertTrue(living.contains("public Pre(RenderLivingEvent.Pre<?, ?, ?> e)"), living)
+        assertTrue(living.contains("return $pkg.LegacyRenderEvents.entity(e);"), living)
+        assertTrue(living.contains("return $pkg.LegacyRenderEvents.light(e);"), living)
+        assertTrue(living.contains("return $pkg.LegacyRenderEvents.wrapperBuffers(e);"), living)
+        assertTrue(living.contains("e.setCanceled(canceled);"), living)
+        val player = root.resolve("src/main/java/example/PlayerWrapper.java").readText()
+        assertTrue(player.contains("net.minecraft.client.renderer.entity.player.AvatarRenderer<?> getRenderer()"), player)
+        val iface = root.resolve("src/main/java/example/PlayerEventApi.java").readText()
+        assertTrue(iface.contains("net.minecraft.client.renderer.entity.player.AvatarRenderer<?> getRenderer()"), iface)
+        val helper = root.resolve("src/main/java/com/modporter/generated/example/v2612/client/entity/LegacyRenderEvents.java").readText()
+        assertTrue(helper.contains("wrapperBuffers("), helper)
+
+        // Stray RenderLivingEvent.Post.class without a paired wrapper constructor ref still fails closed.
+        val (badRoot, badApi) = fixture("render-event-stray-literal", mapOf(
+            "Stray.java" to """
+                package example;
+                import net.neoforged.neoforge.client.event.RenderLivingEvent;
+                public class Stray { static Class<?> c() { return RenderLivingEvent.Post.class; } }
+            """
+        ))
+        wrapperApi(badApi)
+        assertFalse(run(badRoot, badApi).errors.isEmpty())
+    }
+
+    @Test fun `wildcard type arguments inside method type parameter bounds project cleanly`() {
+        val files = mapOf(
+            "AddLayersApi.java" to """
+                package example;
+                import net.minecraft.client.model.EntityModel;
+                import net.minecraft.client.renderer.entity.LivingEntityRenderer;
+                import net.minecraft.world.entity.EntityType;
+                import net.minecraft.world.entity.LivingEntity;
+                public interface AddLayersApi {
+                    <T extends LivingEntity, R extends LivingEntityRenderer<T, ? extends EntityModel<T>>> R getRenderer(EntityType<? extends T> entityType);
+                }
+            """,
+            "AddLayersWrapper.java" to """
+                package example;
+                import net.minecraft.client.model.EntityModel;
+                import net.minecraft.client.renderer.entity.LivingEntityRenderer;
+                import net.minecraft.world.entity.EntityType;
+                import net.minecraft.world.entity.LivingEntity;
+                import net.neoforged.neoforge.client.event.EntityRenderersEvent;
+                public record AddLayersWrapper(EntityRenderersEvent.AddLayers e) implements AddLayersApi {
+                    @Override
+                    public <T extends LivingEntity, R extends LivingEntityRenderer<T, ? extends EntityModel<T>>> R getRenderer(EntityType<? extends T> entityType) {
+                        return e.getRenderer(entityType);
+                    }
+                }
+            """
+        )
+        val (root, apiRoot) = fixture("wildcard-type-param-bound", files)
+        put(apiRoot, "net/minecraft/client/renderer/entity/LivingEntityRenderer.java", """
+            package net.minecraft.client.renderer.entity;
+            public abstract class LivingEntityRenderer<T extends net.minecraft.world.entity.LivingEntity, M extends net.minecraft.client.model.EntityModel<T>>
+                extends EntityRenderer<T> implements RenderLayerParent<T, M> {
+                public LivingEntityRenderer(EntityRendererProvider.Context context, M model, float shadow) { super(context); }
+            }
+        """)
+        put(apiRoot, "net/minecraft/world/entity/EntityType.java", "package net.minecraft.world.entity; public class EntityType<T> {}")
+        put(apiRoot, "net/neoforged/neoforge/client/event/EntityRenderersEvent.java", """
+            package net.neoforged.neoforge.client.event;
+            public class EntityRenderersEvent {
+                public static class AddLayers {
+                    public <T extends net.minecraft.world.entity.LivingEntity, R extends net.minecraft.client.renderer.entity.LivingEntityRenderer<T, ? extends net.minecraft.client.model.EntityModel<T>>> R getRenderer(net.minecraft.world.entity.EntityType<? extends T> type) { return null; }
+                }
+            }
+        """)
+        val result = run(root, apiRoot)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val apiText = root.resolve("src/main/java/example/AddLayersApi.java").readText()
+        val wrapperText = root.resolve("src/main/java/example/AddLayersWrapper.java").readText()
+        assertTrue(apiText.contains("<T extends LivingEntity, R extends "), apiText)
+        assertTrue(wrapperText.contains("<T extends LivingEntity, R extends "), wrapperText)
+        assertTrue(apiText.contains("LegacyEntityModel<T>"), apiText)
+        assertTrue(wrapperText.contains("LegacyEntityModel<T>"), wrapperText)
+    }
+
+    @Test fun `non-humanoid MobRenderer ItemInHandLayer and FallingBlockRenderer migrate to legacy templates`() {
+        val files = mapOf(
+            "ArmedMobRenderer.java" to """
+                package example;
+                import net.minecraft.client.model.HumanoidModel;
+                import net.minecraft.client.renderer.entity.EntityRendererProvider;
+                import net.minecraft.client.renderer.entity.MobRenderer;
+                import net.minecraft.client.renderer.entity.layers.ItemInHandLayer;
+                import net.minecraft.resources.ResourceLocation;
+                public class ArmedMobRenderer extends MobRenderer<Golem, HumanoidModel<Golem>> {
+                    public ArmedMobRenderer(EntityRendererProvider.Context context) {
+                        super(context, new HumanoidModel<>(null), 0.5F);
+                        this.addLayer(new ItemInHandLayer<>(this, context.getItemInHandRenderer()));
+                    }
+                    public ResourceLocation getTextureLocation(Golem golem) { return null; }
+                }
+            """,
+            "CustomFallingRenderer.java" to """
+                package example;
+                import com.mojang.blaze3d.vertex.PoseStack;
+                import net.minecraft.client.renderer.MultiBufferSource;
+                import net.minecraft.client.renderer.entity.EntityRendererProvider;
+                import net.minecraft.client.renderer.entity.FallingBlockRenderer;
+                import net.minecraft.world.entity.item.FallingBlockEntity;
+                public class CustomFallingRenderer extends FallingBlockRenderer {
+                    public CustomFallingRenderer(EntityRendererProvider.Context context) { super(context); }
+                    @Override
+                    public void render(FallingBlockEntity entity, float yaw, float partialTicks, PoseStack pose, MultiBufferSource buffers, int light) {
+                        super.render(entity, yaw, partialTicks, pose, buffers, light);
+                    }
+                }
+            """
+        )
+        val (root, apiRoot) = fixture("item-in-hand-and-falling", files)
+        put(apiRoot, "net/minecraft/client/model/ArmedModel.java", "package net.minecraft.client.model; public interface ArmedModel {}")
+        put(apiRoot, "net/minecraft/client/model/HumanoidModel.java", """
+            package net.minecraft.client.model;
+            public class HumanoidModel<T> extends EntityModel<T> implements ArmedModel {
+                public HumanoidModel(net.minecraft.client.model.geom.ModelPart root) {}
+            }
+        """)
+        put(apiRoot, "net/minecraft/world/entity/item/FallingBlockEntity.java", "package net.minecraft.world.entity.item; public class FallingBlockEntity extends net.minecraft.world.entity.Entity {}")
+        put(apiRoot, "net/minecraft/client/renderer/entity/FallingBlockRenderer.java", """
+            package net.minecraft.client.renderer.entity;
+            public class FallingBlockRenderer extends EntityRenderer<net.minecraft.world.entity.item.FallingBlockEntity> {
+                public FallingBlockRenderer(EntityRendererProvider.Context context) { super(context); }
+            }
+        """)
+        val result = run(root, apiRoot)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val armedOut = root.resolve("src/main/java/example/ArmedMobRenderer.java").readText()
+        assertTrue(armedOut.contains("LegacyItemInHandLayer<>(this)"), armedOut)
+        assertTrue(root.resolve("src/main/java/com/modporter/generated/example/v2612/client/entity/LegacyItemInHandLayer.java").toFile().exists())
+        val fallingOut = root.resolve("src/main/java/example/CustomFallingRenderer.java").readText()
+        assertTrue(fallingOut.contains("LegacyFallingBlockRenderer"), fallingOut)
+        assertTrue(root.resolve("src/main/java/com/modporter/generated/example/v2612/client/entity/LegacyFallingBlockRenderer.java").toFile().exists())
+    }
+
+    @Test fun `bindNativeHumanoidCarriers excludes RenderLayer instanceof against legacy EntityModel while keeping plain carrier native`() {
+        val files = mapOf(
+            "PoseMixin.java" to """
+                package example;
+                import net.minecraft.client.model.HumanoidModel;
+                import org.spongepowered.asm.mixin.Mixin;
+                import org.spongepowered.asm.mixin.injection.At;
+                import org.spongepowered.asm.mixin.injection.Inject;
+                import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                @Mixin(HumanoidModel.class)
+                public abstract class PoseMixin {
+                    @Inject(method = "poseRightArm", at = @At("HEAD"))
+                    private void modporter${'$'}pose(Object entity, CallbackInfo ci) {
+                        NativePoseHelper.adjust((HumanoidModel<?>) (Object) this);
+                    }
+                }
+            """,
+            "NativePoseHelper.java" to """
+                package example;
+                import net.minecraft.client.model.HumanoidModel;
+                public class NativePoseHelper {
+                    public static void adjust(HumanoidModel<?> model) {
+                        model.body.x = 1.0F;
+                    }
+                }
+            """,
+            "BackLayer.java" to """
+                package example;
+                import com.mojang.blaze3d.vertex.PoseStack;
+                import net.minecraft.client.model.EntityModel;
+                import net.minecraft.client.model.HumanoidModel;
+                import net.minecraft.client.renderer.MultiBufferSource;
+                import net.minecraft.client.renderer.entity.RenderLayerParent;
+                import net.minecraft.client.renderer.entity.layers.RenderLayer;
+                import net.minecraft.world.entity.LivingEntity;
+                public class BackLayer<T extends LivingEntity, M extends EntityModel<T>> extends RenderLayer<T, M> {
+                    public BackLayer(RenderLayerParent<T, M> parent) { super(parent); }
+                    @Override
+                    public void render(PoseStack ms, MultiBufferSource buf, int light, T entity, float a, float b, float c, float d, float e, float f) {
+                        M entityModel = getParentModel();
+                        if (!(entityModel instanceof HumanoidModel<?> model)) return;
+                        model.body.x = 2.0F;
+                    }
+                }
+            """
+        )
+        val (root, apiRoot) = fixture("native-carrier-vs-legacy-layer", files)
+        put(apiRoot, "net/minecraft/client/model/HumanoidModel.java", """
+            package net.minecraft.client.model;
+            public class HumanoidModel<T extends net.minecraft.world.entity.LivingEntity> extends EntityModel<T> {
+                public final net.minecraft.client.model.geom.ModelPart head = null, hat = null, body = null, rightArm = null, leftArm = null, rightLeg = null, leftLeg = null;
+                public HumanoidModel() {}
+                public HumanoidModel(net.minecraft.client.model.geom.ModelPart root) {}
+                public void setupAnim(T entity, float a, float b, float c, float d, float e) {}
+                public void renderToBuffer(com.mojang.blaze3d.vertex.PoseStack pose, com.mojang.blaze3d.vertex.VertexConsumer buffer, int light, int overlay, int color) {}
+            }
+        """)
+        put(apiRoot, "net/minecraft/client/renderer/entity/layers/RenderLayer.java", """
+            package net.minecraft.client.renderer.entity.layers;
+            public abstract class RenderLayer<T extends net.minecraft.world.entity.Entity, M extends net.minecraft.client.model.EntityModel<T>> {
+                public RenderLayer(net.minecraft.client.renderer.entity.RenderLayerParent<T, M> parent) {}
+                public M getParentModel() { return null; }
+                public abstract void render(com.mojang.blaze3d.vertex.PoseStack ms, net.minecraft.client.renderer.MultiBufferSource buf, int light, T entity, float a, float b, float c, float d, float e, float f);
+            }
+        """)
+        put(apiRoot, "org/spongepowered/asm/mixin/injection/At.java", "package org.spongepowered.asm.mixin.injection; public @interface At { String value(); }")
+        put(apiRoot, "org/spongepowered/asm/mixin/injection/Inject.java", "package org.spongepowered.asm.mixin.injection; public @interface Inject { String[] method(); At[] at(); }")
+        put(apiRoot, "org/spongepowered/asm/mixin/injection/callback/CallbackInfo.java", "package org.spongepowered.asm.mixin.injection.callback; public class CallbackInfo {}")
+        val result = run(root, apiRoot)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        val layerOut = root.resolve("src/main/java/example/BackLayer.java").readText()
+        assertTrue(layerOut.contains("LegacyEntityModel<T>"), layerOut)
+        assertTrue(layerOut.contains("instanceof LegacyHumanoidModel<?> model"), layerOut)
+        val helperOut = root.resolve("src/main/java/example/NativePoseHelper.java").readText()
+        assertTrue(helperOut.contains("HumanoidModel<?> model"), helperOut)
+        assertFalse(helperOut.contains("LegacyHumanoidModel"), helperOut)
     }
 }

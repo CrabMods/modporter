@@ -21,17 +21,27 @@ internal class Neo2612EmptyIngredients(private val project: Path, units: List<Co
     private val claimedCalls = java.util.Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
     private var used = required
     private var stacksUsed = false
+    val usesStacks: Boolean get() = stacksUsed
     fun requireEmpty() { used = true }
     fun ownsCall(call: MethodCallExpr): Boolean = call in claimedCalls
+    private val removedCodecFields = setOf("CODEC_NONEMPTY", "MAP_CODEC_NONEMPTY", "LIST_CODEC", "LIST_CODEC_NONEMPTY")
+    private val codecFields = removedCodecFields + setOf("CODEC", "CONTENTS_STREAM_CODEC")
+    private val emptyAndCodecFields = codecFields + "EMPTY"
     private val target by lazy { "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.recipes.LegacyEmptyIngredient" }
     private val stackAdapter by lazy { "${target.substringBeforeLast('.')}.LegacyIngredientStacks" }
     private val customIngredientOwners = mutableListOf<String>()
 
     init {
         for (unit in units) {
-            for (declaration in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
-                if (declaration.isInterface) continue
-                val implementsCustom = declaration.implementedTypes.any {
+            for (declaration in unit.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java)) {
+                if (declaration is ClassOrInterfaceDeclaration && declaration.isInterface) continue
+                if (declaration !is ClassOrInterfaceDeclaration && declaration !is com.github.javaparser.ast.body.RecordDeclaration) continue
+                val implementedTypes = when (declaration) {
+                    is ClassOrInterfaceDeclaration -> declaration.implementedTypes
+                    is com.github.javaparser.ast.body.RecordDeclaration -> declaration.implementedTypes
+                    else -> emptyList()
+                }
+                val implementsCustom = implementedTypes.any {
                     it.toString() == customIngredientInterface || it.nameAsString == "ICustomIngredient"
                 } || runCatching {
                     declaration.resolve().allAncestors.any { it.qualifiedName == customIngredientInterface }
@@ -42,7 +52,9 @@ internal class Neo2612EmptyIngredients(private val project: Path, units: List<Co
                         it.typeAsString == "java.util.stream.Stream<net.minecraft.world.item.ItemStack>")
                 } ?: continue
                 if (declaration.getMethodsByName("items").isNotEmpty()) continue
-                declaration.fullyQualifiedName.orElse(null)?.let { customIngredientOwners += it }
+                if (declaration.isPublic) {
+                    declaration.fullyQualifiedName.orElse(null)?.let { customIngredientOwners += it }
+                }
                 planCustomIngredientStacks(unit, declaration, stacks)
             }
         }
@@ -123,7 +135,19 @@ internal class Neo2612EmptyIngredients(private val project: Path, units: List<Co
         if (units.any { unit -> unit.findAll(MethodCallExpr::class.java).any { call ->
                 call.nameAsString == "fromValues" && runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull() == owner
             } }) used = true
-        if (referenceFields.any { it.third.first == "EMPTY" }) used = true
+        val codecExprs = mutableListOf<Triple<CompilationUnit, Expression, String>>()
+        for (unit in units) for (value in unit.findAll(Expression::class.java)) {
+            val name = when (value) { is NameExpr -> value.nameAsString; is FieldAccessExpr -> value.nameAsString; else -> continue }
+            if (name !in codecFields) continue
+            if (value is FieldAccessExpr && !ingredientScope(value.scope)) continue
+            if (value is NameExpr && unit.imports.none { it.isStatic && (it.nameAsString == "$owner.$name" || it.isAsterisk && it.nameAsString == owner) }) continue
+            val field = if (value is NameExpr) value.resolve() else Neo2612Resolution.field(value as FieldAccessExpr, types)
+            if (field.isField && field.asField().declaringType().qualifiedName == owner) {
+                codecExprs += Triple(unit, value, name)
+                if (name in removedCodecFields) used = true
+            }
+        }
+        if (referenceFields.any { it.third.first == "EMPTY" || it.third.first in removedCodecFields }) used = true
         if (used) {
             require(!Neo2612GeneratedMixins().isLibrary(project)) { "A library's legacy empty ingredient needs a consuming mod to own its native ingredient type registration" }
             for ((unit, reference, field) in referenceFields) {
@@ -134,15 +158,8 @@ internal class Neo2612EmptyIngredients(private val project: Path, units: List<Co
                     reference.setScope(scope)
                 }
             }
+            for ((unit, value, name) in codecExprs) planField(unit, value, name)
             for (unit in units) {
-                for (value in unit.findAll(Expression::class.java)) {
-                    val name = when (value) { is NameExpr -> value.nameAsString; is FieldAccessExpr -> value.nameAsString; else -> continue }
-                    if (name !in setOf("CODEC", "CODEC_NONEMPTY", "CONTENTS_STREAM_CODEC")) continue
-                    if (value is FieldAccessExpr && !ingredientScope(value.scope)) continue
-                    if (value is NameExpr && unit.imports.none { it.isStatic && (it.nameAsString == "$owner.$name" || it.isAsterisk && it.nameAsString == owner) }) continue
-                    val field = if (value is NameExpr) value.resolve() else Neo2612Resolution.field(value as FieldAccessExpr, types)
-                    if (field.isField && field.asField().declaringType().qualifiedName == owner) planField(unit, value, name)
-                }
                 for (call in unit.findAll(MethodCallExpr::class.java).filter { it.arguments.isEmpty() && it.nameAsString in setOf("isEmpty", "isCustom", "getCustomIngredient") }) {
                     if (call.scope.isEmpty || !ingredientScope(call.scope.orElseThrow())) continue
                     if (Neo2612Resolution.method(call, types).declaringType().qualifiedName != owner) continue
@@ -168,8 +185,8 @@ internal class Neo2612EmptyIngredients(private val project: Path, units: List<Co
                         reference.setScope(scope)
                     }
                 }
-                for (imported in unit.imports.filter { it.isStatic && !it.isAsterisk && it.nameAsString in
-                        setOf("$owner.EMPTY", "$owner.CODEC", "$owner.CODEC_NONEMPTY", "$owner.CONTENTS_STREAM_CODEC") }) {
+                for (imported in unit.imports.filter { it.isStatic && !it.isAsterisk &&
+                        it.nameAsString in emptyAndCodecFields.map { name -> "$owner.$name" } }) {
                     actions.getOrPut(unit) { mutableListOf() } += imported to { imported.remove() }
                 }
             }
@@ -181,7 +198,7 @@ internal class Neo2612EmptyIngredients(private val project: Path, units: List<Co
 
     private fun planCustomIngredientStacks(
         unit: CompilationUnit,
-        declaration: ClassOrInterfaceDeclaration,
+        declaration: com.github.javaparser.ast.body.TypeDeclaration<*>,
         stacks: com.github.javaparser.ast.body.MethodDeclaration
     ) {
         val tagLookups = declaration.findAll(MethodCallExpr::class.java).filter { call ->
@@ -219,7 +236,7 @@ internal class Neo2612EmptyIngredients(private val project: Path, units: List<Co
     }
     private fun referenceField(reference: MethodReferenceExpr): Pair<String, Expression?>? {
         val scope = (reference.scope as? TypeExpr)?.type as? com.github.javaparser.ast.type.ClassOrInterfaceType ?: return null
-        if (scope.nameAsString !in setOf("EMPTY", "CODEC", "CODEC_NONEMPTY", "CONTENTS_STREAM_CODEC") || scope.scope.isEmpty) return null
+        if (scope.nameAsString !in emptyAndCodecFields || scope.scope.isEmpty) return null
         val prefix = TypeExpr(scope.scope.orElseThrow().clone()).also { it.setParentNode(reference) }
         val type = Neo2612Resolution.referenceScope(prefix, types)
         if (!type.isReferenceType || type.asReferenceType().qualifiedName != owner) return null
@@ -253,7 +270,10 @@ internal class Neo2612EmptyIngredients(private val project: Path, units: List<Co
         return helpers.associate { qualified ->
             val name = qualified.substringAfterLast('.')
             val source = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template"))
-                .bufferedReader().use { it.readText() }.replace("@PACKAGE@", qualified.substringBeforeLast('.')).replace("@MODID@", mod)
+                .bufferedReader().use { it.readText() }
+                .replace("@PACKAGE@", qualified.substringBeforeLast('.'))
+                .replace("@DATAGEN_PACKAGE@", "com.modporter.generated.$mod.v2612.datagen")
+                .replace("@MODID@", mod)
             val customCases = customIngredientOwners.joinToString("\n            ") { owner ->
                 "case $owner customStacks -> customStacks.getItems();"
             }

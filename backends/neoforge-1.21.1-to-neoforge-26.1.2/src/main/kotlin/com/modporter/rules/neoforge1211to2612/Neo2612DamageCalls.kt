@@ -144,9 +144,25 @@ internal class Neo2612DamageCalls(private val units: List<CompilationUnit>, priv
                                     }
                                 }
                             }
+                            scope is SuperExpr && scope.typeName.isEmpty && stmt != null -> {
+                                val targetName = freshVarName(call, "modporterTarget", listOf(arg.toString()))
+                                val slName = freshVarName(call, "modporterSl", listOf(arg.toString(), targetName))
+                                add(unit) {
+                                    check(stmt.replace(parseJava17Stmt(
+                                        "{ $ENTITY $targetName = $arg; if (this.level() instanceof $SERVER_LEVEL $slName) { super.doHurtTarget($slName, $targetName); } }")))
+                                }
+                            }
                             inGoalContext(call) && (scope == null || pureSideFreeExpr(scope)) && pureSideFreeExpr(arg) -> {
                                 val receiver = if (scope == null) "this" else scope.toString()
                                 add(unit) { call.arguments.addFirst(StaticJavaParser.parseExpression("($SERVER_LEVEL)$receiver.level()")) }
+                            }
+                            inGoalContext(call) && (scope == null || pureSideFreeExpr(scope)) && stmt != null -> {
+                                val receiver = if (scope == null) "this" else scope.toString()
+                                val targetName = freshVarName(call, "modporterTarget", listOf(receiver, arg.toString()))
+                                add(unit) {
+                                    check(stmt.replace(parseJava17Stmt(
+                                        "{ $ENTITY $targetName = $arg; $receiver.doHurtTarget(($SERVER_LEVEL)$receiver.level(), $targetName); }")))
+                                }
                             }
                             scope != null && scope !is ThisExpr && pureSideFreeExpr(scope) && pureSideFreeExpr(arg) &&
                                 call.findAncestor(MethodDeclaration::class.java).orElse(null) in attackMethods -> {
@@ -162,12 +178,51 @@ internal class Neo2612DamageCalls(private val units: List<CompilationUnit>, priv
                                     }
                                 }
                             }
+                            isStaticLivingDoHurtForwarder(call, method, scope, arg) -> {
+                                val returnStmt = call.parentNode.orElse(null) as com.github.javaparser.ast.stmt.ReturnStmt
+                                val slName = freshLocalName(call, scope, arg)
+                                add(unit) {
+                                    check(returnStmt.replace(parseJava17Stmt(
+                                        "if ($scope.level() instanceof $SERVER_LEVEL $slName) { return $scope.doHurtTarget($slName, $arg); } else { $scope.setLastHurtMob($arg); return false; }")))
+                                }
+                                calls++
+                            }
+                            method.declaringType().qualifiedName == LIVING_ENTITY &&
+                                scope != null && scope !is ThisExpr && scope !is SuperExpr &&
+                                pureSideFreeExpr(scope) && pureSideFreeExpr(arg) && stmt != null -> {
+                                val slName = freshLocalName(call, scope, arg)
+                                val wrapped = stmt.parentNode.orElse(null) !is com.github.javaparser.ast.stmt.BlockStmt
+                                val body = "if ($scope.level() instanceof $SERVER_LEVEL $slName) { $scope.doHurtTarget($slName, $arg); } else { $scope.setLastHurtMob($arg); }"
+                                add(unit) {
+                                    check(stmt.replace(parseJava17Stmt(if (wrapped) "{ $body }" else body)))
+                                }
+                                calls++
+                            }
+                            (scope == null || scope is ThisExpr && scope.typeName.isEmpty) &&
+                                arg is NameExpr && serverContext(call, mutableSetOf()) -> {
+                                add(unit) { call.arguments.addFirst(StaticJavaParser.parseExpression("($SERVER_LEVEL)this.level()")) }
+                            }
+                            (scope == null || scope is ThisExpr && scope.typeName.isEmpty) && stmt != null -> {
+                                val slName = freshVarName(call, "modporterSl", listOf(arg.toString()))
+                                val wrapped = stmt.parentNode.orElse(null) !is com.github.javaparser.ast.stmt.BlockStmt
+                                if (pureSideFreeExpr(arg)) {
+                                    val body = "if (this.level() instanceof $SERVER_LEVEL $slName) { this.doHurtTarget($slName, $arg); }"
+                                    add(unit) {
+                                        check(stmt.replace(parseJava17Stmt(if (wrapped) "{ $body }" else body)))
+                                    }
+                                } else {
+                                    val targetName = freshVarName(call, "modporterTarget", listOf(arg.toString(), slName))
+                                    add(unit) {
+                                        check(stmt.replace(parseJava17Stmt(
+                                            "{ $ENTITY $targetName = $arg; if (this.level() instanceof $SERVER_LEVEL $slName) { this.doHurtTarget($slName, $targetName); } }")))
+                                    }
+                                }
+                                calls++
+                            }
                             else -> {
-                                require((scope == null || scope is ThisExpr && scope.typeName.isEmpty) &&
-                                    arg is NameExpr && serverContext(call, mutableSetOf())) {
+                                require(false) {
                                     "A native mob attack call needs a proven ServerLevel or a source-compatible native body: $call"
                                 }
-                                add(unit) { call.arguments.addFirst(StaticJavaParser.parseExpression("($SERVER_LEVEL)this.level()")) }
                             }
                         }
                     }
@@ -191,6 +246,51 @@ internal class Neo2612DamageCalls(private val units: List<CompilationUnit>, priv
         require(calls == 0 || levelOverrides.isEmpty()) {
             "An Entity#level override needs its own split damage-dispatch proof: ${levelOverrides.first()}"
         }
+    }
+
+    /**
+     * A public static forwarding wrapper `public static boolean f(LivingEntity a, Entity b) { return a.doHurtTarget(b); }`
+     * preserves 1.21.1 LivingEntity#doHurtTarget semantics on both sides: ServerLevel dispatches to
+     * `a.doHurtTarget(serverLevel, b)` (covering Mob and subclass overrides), while non-server levels
+     * execute 1.21.1 LivingEntity#doHurtTarget's exact body (`a.setLastHurtMob(b); return false;`).
+     */
+    private fun isStaticLivingDoHurtForwarder(
+        call: MethodCallExpr,
+        method: ResolvedMethodDeclaration,
+        scope: Expression?,
+        arg: Expression
+    ): Boolean {
+        if (method.declaringType().qualifiedName != LIVING_ENTITY) return false
+        if (scope !is NameExpr || arg !is NameExpr) return false
+        val returnStmt = call.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ReturnStmt ?: return false
+        if (returnStmt.expression.orElse(null) !== call) return false
+        val enclosing = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+        if (!enclosing.isPublic || !enclosing.isStatic || enclosing.type.asString() != "boolean") return false
+        if (enclosing.parameters.size != 2) return false
+        val body = enclosing.body.orElse(null) ?: return false
+        if (body.statements.size != 1 || body.statements[0] !== returnStmt) return false
+        val recvParam = enclosing.getParameter(0)
+        val targetParam = enclosing.getParameter(1)
+        if (scope.nameAsString != recvParam.nameAsString || arg.nameAsString != targetParam.nameAsString) return false
+        val resolvedEnclosing = runCatching { enclosing.resolve() }.getOrNull() ?: return false
+        return parameters(resolvedEnclosing) == listOf(LIVING_ENTITY, ENTITY)
+    }
+
+    private fun freshLocalName(call: MethodCallExpr, scope: Expression, arg: Expression): String =
+        freshVarName(call, "modporterSl", listOf(scope.toString(), arg.toString()), fallbackPrefix = "modporterServerLevel")
+
+    private fun freshVarName(
+        call: MethodCallExpr,
+        base: String,
+        extra: List<String>,
+        fallbackPrefix: String = base
+    ): String {
+        val used = call.findAncestor(MethodDeclaration::class.java).orElse(null)
+            ?.findAll(SimpleName::class.java)?.map { it.identifier }?.toSet().orEmpty() + extra
+        if (base !in used) return base
+        var index = 1
+        while ("$fallbackPrefix$index" in used) index++
+        return "$fallbackPrefix$index"
     }
 
     /** Follow only private source helper callers; the source Entity.level() guard is the authority, not a tick name. */

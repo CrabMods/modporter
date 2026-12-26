@@ -11,8 +11,18 @@ public final class LegacyWaterQueries {
         return entity.isInWater() || entity.getInBlockState().is(Blocks.BUBBLE_COLUMN);
     }
 
+    /** Client-safe overload: avoids JVM verifier loading of client-only Entity subclasses on dedicated servers. */
+    public static boolean isInWaterOrBubble(Object entity) {
+        return isInWaterOrBubble((Entity) entity);
+    }
+
     public static boolean isInWaterRainOrBubble(Entity entity) {
         return entity.isInWater() || ((@RAIN_ACCESSOR@) (Object) entity).@RAIN_METHOD@()
             || entity.getInBlockState().is(Blocks.BUBBLE_COLUMN);
+    }
+
+    /** Client-safe overload: avoids JVM verifier loading of client-only Entity subclasses on dedicated servers. */
+    public static boolean isInWaterRainOrBubble(Object entity) {
+        return isInWaterRainOrBubble((Entity) entity);
     }
 }

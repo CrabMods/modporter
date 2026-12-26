@@ -739,15 +739,15 @@ class Neo2612BlockContractsTest {
 
     @Test fun `a block under a vanilla ancestor with its own 1_21_1 onRemove aborts every Java edit`() {
         val (source, api) = fixture()
-        put(api, "net/minecraft/world/level/block/HopperBlock.java", """
+        put(api, "net/minecraft/world/level/block/ComposterBlock.java", """
             package net.minecraft.world.level.block;
             import net.minecraft.core.BlockPos; import net.minecraft.world.level.Level; import net.minecraft.world.level.block.state.BlockState;
-            public class HopperBlock extends BaseEntityBlock {
+            public class ComposterBlock extends Block {
                 protected void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean moving) {} }
         """.trimIndent())
-        val block = put(source, "src/main/java/example/Funnel.java", """
+        val block = put(source, "src/main/java/example/BarrelBin.java", """
             package example;
-            class Funnel extends net.minecraft.world.level.block.HopperBlock {}
+            class BarrelBin extends net.minecraft.world.level.block.ComposterBlock {}
         """.trimIndent())
         val other = put(source, "src/main/java/example/Fridge.java", """
             package example;
@@ -755,13 +755,65 @@ class Neo2612BlockContractsTest {
         """.trimIndent())
         val before = block.readText() to other.readText()
         val result = pass(source, api)
-        assertTrue(result.errors.any { "Funnel extends net.minecraft.world.level.block.HopperBlock, whose 1.21.1 onRemove logic has no exact 26.1.2 transport" in it },
+        assertTrue(result.errors.any { "BarrelBin extends net.minecraft.world.level.block.ComposterBlock, whose 1.21.1 onRemove logic has no exact 26.1.2 transport" in it },
             result.errors.joinToString())
         assertEquals(before, block.readText() to other.readText())
         assertFalse(removalMixin(source).exists())
     }
 
-    /** The five vanilla ancestors whose 1.21.1 onRemove has a proven transport, each declaring its 1.21.1 onRemove. */
+    @Test fun `HopperBlock and LeverBlock onRemove and live Level updateShape transport cleanly`() {
+        val (source, api) = fixture()
+        put(api, "net/minecraft/world/level/block/HopperBlock.java", """
+            package net.minecraft.world.level.block;
+            import net.minecraft.core.BlockPos; import net.minecraft.world.level.Level; import net.minecraft.world.level.block.state.BlockState;
+            public class HopperBlock extends BaseEntityBlock {
+                protected void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean moving) {} }
+        """.trimIndent())
+        put(api, "net/minecraft/world/level/block/LeverBlock.java", """
+            package net.minecraft.world.level.block;
+            import net.minecraft.core.BlockPos; import net.minecraft.world.level.Level; import net.minecraft.world.level.block.state.BlockState;
+            public class LeverBlock extends Block {
+                protected void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean moving) {} }
+        """.trimIndent())
+        put(api, "net/minecraft/core/Direction.java", "package net.minecraft.core; public enum Direction { NORTH }")
+        put(api, "net/minecraft/world/level/LevelAccessor.java", "package net.minecraft.world.level; public interface LevelAccessor {}")
+        put(api, "net/minecraft/world/level/Level.java", "package net.minecraft.world.level; public class Level implements LevelAccessor { public net.minecraft.world.level.block.state.BlockState getBlockState(net.minecraft.core.BlockPos pos) { return null; } }")
+        put(source, "src/main/java/example/CustomHopper.java", """
+            package example;
+            class CustomHopper extends net.minecraft.world.level.block.HopperBlock {}
+        """.trimIndent())
+        put(source, "src/main/java/example/CustomLever.java", """
+            package example;
+            class CustomLever extends net.minecraft.world.level.block.LeverBlock {}
+        """.trimIndent())
+        val framed = put(source, "src/main/java/example/Framed.java", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.core.Direction;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.level.LevelAccessor;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.state.BlockState;
+            public class Framed extends Block {
+                public BlockState updateShape(BlockState state, Direction dir, BlockState neighbour, LevelAccessor level, BlockPos pos, BlockPos neighbourPos) {
+                    return state;
+                }
+                public void neighborChanged(BlockState state, Level level, BlockPos pos, Block block, BlockPos pos2, boolean moving) {
+                    this.updateShape(state, Direction.NORTH, level.getBlockState(pos2), level, pos, pos2);
+                }
+                public void onPlace(BlockState state, Level level, BlockPos pos, BlockState oldState, boolean moving) {
+                    this.updateShape(state, Direction.NORTH, oldState, level, pos, pos);
+                }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val out = framed.readText()
+        assertContains(out, "LegacyBlockShapeUpdates.updateShape(this::updateShape, state, Direction.NORTH, level.getBlockState(pos2), level, pos, pos2);")
+        assertContains(out, "LegacyBlockShapeUpdates.updateShape(this::updateShape, state, Direction.NORTH, oldState, level, pos, pos);")
+    }
+
+    /** Vanilla ancestors with a proven transport, each declaring its 1.21.1 onRemove. */
     private fun vanillaAncestors(api: Path) {
         fun ancestor(name: String, parent: String, members: String = "") = put(api, "net/minecraft/world/level/block/$name.java", """
             package net.minecraft.world.level.block;
@@ -775,6 +827,8 @@ class Neo2612BlockContractsTest {
         ancestor("LecternBlock", "BaseEntityBlock")
         ancestor("DiodeBlock", "Block", "protected void updateNeighborsInFront(Level level, BlockPos pos, BlockState state) {}")
         ancestor("BaseRailBlock", "Block", "public boolean isStraight() { return false; }")
+        ancestor("ButtonBlock", "Block")
+        ancestor("BasePressurePlateBlock", "Block", "protected int getSignalForState(BlockState s) { return 0; } protected void updateNeighbours(Level l, BlockPos p) {}")
     }
 
     private val removalParameters = "(net.minecraft.world.level.block.state.BlockState state, net.minecraft.world.level.Level level, " +
@@ -845,6 +899,36 @@ class Neo2612BlockContractsTest {
         }
         assertTrue(output.indexOf("lectern.clearContent();") < output.indexOf("$legacyOnRemove.super.modporterOnRemove(") &&
             output.indexOf("$legacyOnRemove.super.modporterOnRemove(") < output.indexOf("level.updateNeighborsAt(pos.below(), this);"), output)
+    }
+
+    @Test fun `buttons and plates notify once at removal with the original power, support and virtual hooks`() {
+        val (source, api) = fixture()
+        vanillaAncestors(api)
+        val button = put(source, "src/main/java/example/Key.java", """
+            package example;
+            class Key extends net.minecraft.world.level.block.ButtonBlock {}
+        """.trimIndent())
+        val plate = put(source, "src/main/java/example/Pad.java", """
+            package example;
+            class Pad extends net.minecraft.world.level.block.BasePressurePlateBlock {
+                @Override protected int getSignalForState(net.minecraft.world.level.block.state.BlockState state) { return 7; }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val key = button.readText()
+        val pad = plate.readText()
+        for (text in listOf(key, pad)) {
+            assertTrue("if (movedByPiston || state.is(newState.getBlock()))" in text, text)
+            assertTrue("protected void affectNeighborsAfterRemoval(" in text, text)
+            assertEquals(1, Regex(Regex.escape("$legacyOnRemove.super.modporterOnRemove(")).findAll(text).count(), text)
+        }
+        assertTrue("ButtonBlock.POWERED" in key && "FaceAttachedHorizontalDirectionalBlock.getConnectedDirection(state).getOpposite()" in key, key)
+        val here = key.indexOf("level.updateNeighborsAt(pos, this)")
+        val adjacent = key.indexOf("level.updateNeighborsAt(pos.relative(support), this)")
+        assertTrue(here >= 0 && adjacent > here && adjacent < key.indexOf("$legacyOnRemove.super.modporterOnRemove("), key)
+        assertTrue("this.getSignalForState(state) > 0" in pad && "return 7;" in pad, pad)
+        assertTrue(pad.indexOf("this.updateNeighbours(level, pos)") in 0 until pad.indexOf("$legacyOnRemove.super.modporterOnRemove("), pad)
     }
 
     @Test fun `diode, rail and furnace ancestors take their transported 1_21_1 removal bodies`() {
@@ -1322,5 +1406,87 @@ class Neo2612BlockContractsTest {
         assertTrue(output.contains("$io.setBlockEntityData(stack, type, tag);"), output)
         assertTrue(output.contains("$nbt.loadWithComponents(be, tag, registries);"), output)
         assertTrue(subFile.readText().contains("$nbt.loadWithComponents(sub, null, lookup);"), subFile.readText())
+    }
+
+    @Test fun `dominating non-null local LevelReader supplies interaction result side and ambiguous or unproven locals refuse`() {
+        val (source, api) = fixture()
+        val wrapper = put(source, "src/main/java/example/CustomUseEvent.java", """
+            package example;
+            import net.minecraft.world.InteractionResult;
+            import net.minecraft.world.level.Level;
+            interface CustomUseEvent {
+                Level getLevel();
+                void setCancellationResult(InteractionResult result);
+            }
+        """.trimIndent())
+        val handler = put(source, "src/main/java/example/CustomHandler.java", """
+            package example;
+            import net.minecraft.world.InteractionResult;
+            import net.minecraft.world.level.Level;
+            class CustomHandler {
+                static void onUse(CustomUseEvent event, boolean flag) {
+                    if (flag) {
+                        Level world = event.getLevel();
+                        if (!world.isClientSide) {
+                            event.setCancellationResult(InteractionResult.SUCCESS);
+                        }
+                        event.setCancellationResult(InteractionResult.SUCCESS);
+                    }
+                }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = handler.readText()
+        assertContains(output, "event.setCancellationResult(InteractionResult.SUCCESS_SERVER);")
+        assertContains(output, "event.setCancellationResult((world.isClientSide() ? InteractionResult.SUCCESS : InteractionResult.SUCCESS_SERVER));")
+
+        // Negative cases: two dominating levels, reassigned local, and unverified nullable local must refuse atomically.
+        val refusals = listOf(
+            "ambiguous" to """
+                package example;
+                import net.minecraft.world.InteractionResult;
+                import net.minecraft.world.level.Level;
+                class BadHandler {
+                    static void onUse(CustomUseEvent a, CustomUseEvent b) {
+                        Level w1 = a.getLevel();
+                        Level w2 = b.getLevel();
+                        if (w1.isClientSide && w2.isClientSide) a.setCancellationResult(InteractionResult.SUCCESS);
+                    }
+                }
+            """.trimIndent(),
+            "reassigned" to """
+                package example;
+                import net.minecraft.world.InteractionResult;
+                import net.minecraft.world.level.Level;
+                class BadHandler {
+                    static void onUse(CustomUseEvent a, CustomUseEvent b) {
+                        Level w = a.getLevel();
+                        if (w.isClientSide) w = b.getLevel();
+                        a.setCancellationResult(InteractionResult.SUCCESS);
+                    }
+                }
+            """.trimIndent(),
+            "unproven-null" to """
+                package example;
+                import net.minecraft.world.InteractionResult;
+                import net.minecraft.world.level.Level;
+                class BadHandler {
+                    static void onUse(CustomUseEvent a) {
+                        Level w = a.getLevel();
+                        a.setCancellationResult(InteractionResult.SUCCESS);
+                    }
+                }
+            """.trimIndent()
+        )
+        for ((label, code) in refusals) {
+            val (badSrc, badApi) = fixture()
+            put(badSrc, "src/main/java/example/CustomUseEvent.java", wrapper.readText())
+            val bad = put(badSrc, "src/main/java/example/BadHandler.java", code)
+            val before = bad.readText()
+            val badResult = pass(badSrc, badApi)
+            assertTrue(badResult.errors.any { "interaction's level in scope" in it }, "$label: " + badResult.errors.joinToString())
+            assertEquals(before, bad.readText(), label)
+        }
     }
 }

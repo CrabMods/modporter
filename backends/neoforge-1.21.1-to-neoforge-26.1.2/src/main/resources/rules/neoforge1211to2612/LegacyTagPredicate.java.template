@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Objects;
+import java.util.function.Predicate;
+import net.minecraft.tags.TagKey;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+
+/** Predicate-only transport for 1.21.1 {@code Ingredient.of(TagKey<Item>)} when consumed solely as {@code Predicate<ItemStack>}. */
+public final class LegacyTagPredicate {
+    private LegacyTagPredicate() {}
+
+    public static Predicate<ItemStack> of(TagKey<Item> tag) {
+        Objects.requireNonNull(tag, "tag");
+        return stack -> stack != null && !stack.isEmpty() && stack.is(tag);
+    }
+}

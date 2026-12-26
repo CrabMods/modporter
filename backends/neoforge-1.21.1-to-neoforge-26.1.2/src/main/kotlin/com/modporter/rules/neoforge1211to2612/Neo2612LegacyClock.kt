@@ -59,6 +59,16 @@ internal class Neo2612LegacyClock(private val units: List<CompilationUnit>, priv
     fun clocks(project: Path): List<Clock> = proof(project).first
     fun failure(project: Path): String? = proof(project).second
 
+    fun ownsLevelDataDayTimeCall(project: Path, call: MethodCallExpr, types: TypeSolver): Boolean {
+        if (clocks(project).isEmpty()) return false
+        if (call.nameAsString !in setOf("getDayTime", "setDayTime")) return false
+        val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: return false
+        if (resolved.declaringType().qualifiedName !in DATA_TYPES) return false
+        val scope = call.scope.orElse(null) ?: return false
+        if (scope is SuperExpr) return false
+        return serverData(scope, types)
+    }
+
     /** Whether [node] lies in a shape this transport replaces as a whole (the game rule gates skip it). */
     fun transported(node: Node): Boolean {
         var current: Node? = node

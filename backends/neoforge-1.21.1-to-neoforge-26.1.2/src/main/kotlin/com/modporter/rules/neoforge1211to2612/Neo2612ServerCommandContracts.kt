@@ -72,11 +72,12 @@ internal class Neo2612ServerCommandContracts(
         mixins.register(project, mixin)
     }
     internal val legacyLevelData: Neo2612LegacyLevelData get() = serverApis.legacyLevelData
+    internal val legacyClock: Neo2612LegacyClock get() = serverApis.legacyClock
     internal fun ownsMirrorEffects(unit: CompilationUnit, types: TypeSolver): Boolean = serverApis.ownsMirrorEffects(unit, types)
     private val savedData = Neo2612SavedData(mixins, units)
     private val gameRules = Neo2612GameRules(units, mixins, gameRuleFunctions, serverApis::gameRulesTransported, serverApis::dataRules)
     private val entityNbt = Neo2612EntityNbt(mixins, units)
-    private val attachments = Neo2612DataAttachments()
+    private val attachments = Neo2612DataAttachments(units)
     private enum class Support(val area: String, val classes: List<String>) {
         PLAYERS("server", listOf("LegacyServerPlayers")),
         COMMAND_BLOCKS("commands", listOf("LegacyCommandBlocks", "LegacyCommandBlockSource", "LegacyCommandBlockOwner")),

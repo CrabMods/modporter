@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.common.collect.ImmutableList;
+import com.google.common.collect.Maps;
+import com.google.gson.JsonDeserializationContext;
+import com.google.gson.JsonDeserializer;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import java.lang.reflect.Type;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.GsonHelper;
+
+/** 1.21.1 ItemOverride data model and Gson Deserializer for legacy model JSON readers. */
+public class LegacyItemOverride {
+    private final Identifier model;
+    private final List<Predicate> predicates;
+
+    public LegacyItemOverride(Identifier model, List<Predicate> predicates) {
+        this.model = model;
+        this.predicates = ImmutableList.copyOf(predicates);
+    }
+
+    public Identifier getModel() {
+        return this.model;
+    }
+
+    public Stream<Predicate> getPredicates() {
+        return this.predicates.stream();
+    }
+
+    public static class Predicate {
+        private final Identifier property;
+        private final float value;
+
+        public Predicate(Identifier property, float value) {
+            this.property = property;
+            this.value = value;
+        }
+
+        public Identifier getProperty() {
+            return this.property;
+        }
+
+        public float getValue() {
+            return this.value;
+        }
+    }
+
+    public static class Deserializer implements JsonDeserializer<LegacyItemOverride> {
+        @Override
+        public LegacyItemOverride deserialize(JsonElement json, Type type, JsonDeserializationContext context) throws JsonParseException {
+            JsonObject obj = json.getAsJsonObject();
+            Identifier model = Identifier.parse(GsonHelper.getAsString(obj, "model"));
+            List<Predicate> predicates = this.getPredicates(obj);
+            return new LegacyItemOverride(model, predicates);
+        }
+
+        protected List<Predicate> getPredicates(JsonObject obj) {
+            Map<Identifier, Float> map = Maps.newLinkedHashMap();
+            JsonObject predObj = GsonHelper.getAsJsonObject(obj, "predicate");
+            for (Map.Entry<String, JsonElement> entry : predObj.entrySet()) {
+                map.put(Identifier.parse(entry.getKey()), GsonHelper.convertToFloat(entry.getValue(), entry.getKey()));
+            }
+            return map.entrySet().stream()
+                .map(entry -> new Predicate(entry.getKey(), entry.getValue()))
+                .collect(ImmutableList.toImmutableList());
+        }
+    }
+}

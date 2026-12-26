@@ -4,6 +4,7 @@ package @PACKAGE@;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -61,17 +62,27 @@ import org.jspecify.annotations.Nullable;
 public final class LegacyRecipeLookup {
     private final RecipeMap recipes;
     private final @Nullable Set<RecipeType<?>> synced;
+    private final boolean unregisteredSynced;
     /** Every recipe in 26.1.2's RecipeMap#values order (recipe id): the server map's, or the client payload's. */
     private final Collection<RecipeHolder<?>> values;
 
     LegacyRecipeLookup(RecipeMap recipes, @Nullable Set<RecipeType<?>> synced) {
-        this(recipes, synced, recipes.values());
+        this(recipes, synced, recipes.values(), false);
     }
 
     LegacyRecipeLookup(RecipeMap recipes, @Nullable Set<RecipeType<?>> synced, Collection<RecipeHolder<?>> values) {
+        this(recipes, synced, values, false);
+    }
+
+    LegacyRecipeLookup(RecipeMap recipes, @Nullable Set<RecipeType<?>> synced, Collection<RecipeHolder<?>> values, boolean unregisteredSynced) {
         this.recipes = recipes;
         this.synced = synced;
         this.values = values;
+        this.unregisteredSynced = unregisteredSynced;
+    }
+
+    public static LegacyRecipeLookup of(RecipeMap recipes) {
+        return new LegacyRecipeLookup(recipes, null);
     }
 
     public static LegacyRecipeLookup of(Level level) {
@@ -153,6 +164,9 @@ public final class LegacyRecipeLookup {
 
     private void requireSynced(RecipeType<?> type) {
         if (this.synced != null && !this.synced.contains(type)) {
+            if (this.unregisteredSynced && BuiltInRegistries.RECIPE_TYPE.getKey(type) == null) {
+                return;
+            }
             throw new IllegalStateException("Recipe type " + BuiltInRegistries.RECIPE_TYPE.getKey(type) + " was not synchronized to this client");
         }
     }
@@ -199,11 +213,20 @@ public final class LegacyRecipeLookup {
             .forEach(player -> PacketDistributor.sendToPlayer(player, order));
     }
 
-    /** The server's per-type order for every type whose payload order (RecipeMap#values) differs from it. */
+    /** The server's per-type order for every type whose payload order (RecipeMap#values) differs from it, plus recipes of unregistered types. */
     static RecipeOrder order(RecipeMap recipes) {
         Map<RecipeType<?>, List<ResourceKey<Recipe<?>>>> sent = new LinkedHashMap<>();
+        Set<RecipeType<?>> seenUnregistered = new HashSet<>();
+        List<RecipeHolder<?>> unregistered = new ArrayList<>();
         for (RecipeHolder<?> holder : recipes.values()) {
-            sent.computeIfAbsent(holder.value().getType(), ignored -> new ArrayList<>()).add(holder.id());
+            RecipeType<?> type = holder.value().getType();
+            if (BuiltInRegistries.RECIPE_TYPE.getKey(type) == null) {
+                if (seenUnregistered.add(type)) {
+                    unregistered.addAll(anyType(recipes, type));
+                }
+                continue;
+            }
+            sent.computeIfAbsent(type, ignored -> new ArrayList<>()).add(holder.id());
         }
         List<TypeOrder> changed = new ArrayList<>();
         for (Map.Entry<RecipeType<?>, List<ResourceKey<Recipe<?>>>> entry : sent.entrySet()) {
@@ -215,7 +238,7 @@ public final class LegacyRecipeLookup {
                 changed.add(new TypeOrder(entry.getKey(), List.copyOf(server)));
             }
         }
-        return new RecipeOrder(List.copyOf(changed));
+        return new RecipeOrder(List.copyOf(changed), List.copyOf(unregistered));
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -230,11 +253,13 @@ public final class LegacyRecipeLookup {
             TypeOrder::new);
     }
 
-    public record RecipeOrder(List<TypeOrder> types) implements CustomPacketPayload {
+    public record RecipeOrder(List<TypeOrder> types, List<RecipeHolder<?>> unregisteredRecipes) implements CustomPacketPayload {
         public static final CustomPacketPayload.Type<RecipeOrder> TYPE =
             new CustomPacketPayload.Type<>(Identifier.fromNamespaceAndPath("@MODID@", "modporter_recipe_order"));
-        public static final StreamCodec<RegistryFriendlyByteBuf, RecipeOrder> STREAM_CODEC =
-            TypeOrder.STREAM_CODEC.apply(ByteBufCodecs.list()).map(RecipeOrder::new, RecipeOrder::types);
+        public static final StreamCodec<RegistryFriendlyByteBuf, RecipeOrder> STREAM_CODEC = StreamCodec.composite(
+            TypeOrder.STREAM_CODEC.apply(ByteBufCodecs.list()), RecipeOrder::types,
+            RecipeHolder.STREAM_CODEC.apply(ByteBufCodecs.list()), RecipeOrder::unregisteredRecipes,
+            RecipeOrder::new);
 
         @Override
         public CustomPacketPayload.Type<RecipeOrder> type() {

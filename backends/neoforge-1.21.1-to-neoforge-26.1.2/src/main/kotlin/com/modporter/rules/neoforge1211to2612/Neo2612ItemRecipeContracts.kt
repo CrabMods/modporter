@@ -4,6 +4,7 @@ import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.ConstructorDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.VariableDeclarator
@@ -49,7 +50,9 @@ import java.util.IdentityHashMap
  */
 internal class Neo2612ItemRecipeContracts(private val project: Path, private val units: List<CompilationUnit>,
     private val mixins: Neo2612GeneratedMixins = Neo2612GeneratedMixins(), private val types: com.github.javaparser.resolution.TypeSolver? = null,
-    private val hitTransport: Neo2612ItemHitTransport = Neo2612ItemHitTransport(project, mixins)) {
+    private val hitTransport: Neo2612ItemHitTransport = Neo2612ItemHitTransport(project, mixins),
+    private val useDatagenSafeRemainder: (MethodCallExpr) -> Boolean = { false }) {
+    private val datagenDefaultsHelper by lazy { "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.datagen.LegacyDatagenDefaults" }
     private val crossUnit = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
     private val projectileFoodCodecs = Neo2612ProjectileFoodCodecs(project, units)
     private val descriptionPlans = IdentityHashMap<CompilationUnit, List<() -> Unit>>()
@@ -60,9 +63,22 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
     /** Prove fixed description overrides before sibling families classify their old virtual declarations. */
     fun prepareDescriptions() {
         if (descriptionsPrepared) return
+        val sourceClassByName = linkedMapOf<String, Pair<CompilationUnit, ClassOrInterfaceDeclaration>>()
+        for (unit in units) {
+            for (decl in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                if (!decl.isInterface) {
+                    val fqn = decl.fullyQualifiedName.orElse(null) ?: continue
+                    sourceClassByName[fqn] = unit to decl
+                }
+            }
+        }
+        val blockDescFlagOverrides = IdentityHashMap<ConstructorDeclaration, String>()
+        for (unit in units) {
+            planSourceSuperclassDescriptions(unit, sourceClassByName, blockDescFlagOverrides)
+        }
         for (unit in units) {
             val planned = mutableListOf<() -> Unit>()
-            descriptions(unit, planned)
+            descriptions(unit, planned, sourceClassByName, blockDescFlagOverrides)
             descriptionPlans[unit] = planned
         }
         descriptionsPrepared = true
@@ -125,6 +141,10 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
     private val configFoods = Neo2612ConfigDefaultFoods(project, helperPackage, types)
     /** 1.21.1 DataComponents.FIRE_RESISTANT reads, as 26.1.2 DAMAGE_RESISTANT(#minecraft:is_fire). */
     private val fireResistance = Neo2612FireResistance(helperPackage, types)
+    /** 1.21.1 Ingredient.Value/ItemValue/TagValue API & mixin accessors, as pure 26.1.2 LegacyIngredientValues. */
+    private val legacyIngredientValues = Neo2612LegacyIngredientValues(project, units, helperPackage, mixins)
+    /** Coherent 1.21.1 FoodProperties facade / expansion classes, via weak-identity LegacyFoodPropertiesBridge. */
+    private val foodFacade = Neo2612FoodFacade(project, units, helperPackage)
     /** 1.21.1 TieredItem tests and tier reads, answered by the generated LegacyTieredItems. */
     private val tiers = Neo2612TieredQueries(project, units, helperPackage, sourceTypes, materials)
 
@@ -159,7 +179,11 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         smithingTemplates(unit, actions)
         val projectileFood = projectileFoodCodecs.plan(unit)
         actions += projectileFood?.edits.orEmpty()
+        foodFacade.plan(unit, actions) { type ->
+            staticFoods.ownsPossibleEffect(type) || (projectileFood?.claimedPossibleEffects?.any { it === type } == true)
+        }
         foods(unit, actions, projectileFood?.replacedCodec)
+        legacyIngredientValues.plan(unit, actions, late.getOrPut(unit) { mutableListOf() })
         if (Neo2612LegacyBlueprintIngredients.matches(unit)) {
             late.getOrPut(unit) { mutableListOf() } += Neo2612LegacyBlueprintIngredients.plan(unit, Neo2612Datagen().modId(project))
         } else ingredientValues(unit, actions)
@@ -185,7 +209,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         for (creation in unit.findAll(ObjectCreationExpr::class.java).filter { it.type.nameAsString == "FoodProperties" }) {
             if (replacedCodec?.isAncestorOf(creation) == true) continue
             if (runCatching { creation.type.resolve().asReferenceType().qualifiedName }.getOrNull() != FOOD_PROPERTIES) continue
-            if (creation.arguments.size == 3 || creation in handledFoodConstructors) continue
+            if (creation.arguments.size == 3 || creation in handledFoodConstructors || foodFacade.handles(creation)) continue
             val food = componentFood(creation)
             require(food != null) {
                 "1.21.1 FoodProperties(nutrition, saturation, canAlwaysEat, eatSeconds, usingConvertsTo, effects) has no 26.1.2 record; " +
@@ -199,7 +223,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         }
         for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString in setOf("fast", "effect", "usingConvertsTo") }) {
             if (replacedCodec?.isAncestorOf(call) == true) continue
-            if (call in transported || dynamicFoods.inHook(call)) continue
+            if (call in transported || dynamicFoods.inHook(call) || foodFacade.handles(call)) continue
             val owner = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() ?: continue
             require(owner != "$FOOD_PROPERTIES.Builder") {
                 "1.21.1 FoodProperties.Builder#${call.nameAsString} has no 26.1.2 builder step; it belongs to the Consumable component: $call"
@@ -394,6 +418,38 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString in setOf("createArmorTrimTemplate", "createNetheriteUpgradeTemplate") }) {
             if (runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() == SMITHING_TEMPLATE) helpers += "LegacySmithingTemplateItem"
         }
+        for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (type.extendedTypes.none { runCatching { it.resolve().asReferenceType().qualifiedName }.getOrNull() == SMITHING_TEMPLATE }) continue
+            helpers += "LegacySmithingTemplateItem"
+            // Rewrite vanilla 1.21.1 item/empty_* slot icon constants declared on SmithingTemplateItem subclasses.
+            for (field in type.fields.filter { it.isStatic && it.isFinal }) {
+                for (variable in field.variables) {
+                    val init = variable.initializer.orElse(null)?.let(::strip) as? MethodCallExpr ?: continue
+                    if (runCatching { init.resolve().declaringType().qualifiedName }.getOrNull() != RESOURCE_LOCATION) continue
+                    if (init.nameAsString !in setOf("parse", "withDefaultNamespace", "fromNamespaceAndPath") || init.arguments.any { it !is StringLiteralExpr }) continue
+                    val literals = init.arguments.map { it as StringLiteralExpr }
+                    val (namespace, path, literal) = when (init.nameAsString) {
+                        "parse" -> literals.single().value.let { value -> Triple(value.substringBefore(':', "minecraft"), value.substringAfter(':'), literals.single()) }
+                        "withDefaultNamespace" -> Triple("minecraft", literals.single().value, literals.single())
+                        else -> Triple(literals[0].value, literals[1].value, literals[1])
+                    }
+                    if (namespace != "minecraft") continue
+                    val target = SMITHING_ICONS[path] ?: continue
+                    actions += { literal.setValue(if (literal.value.contains(':')) "minecraft:$target" else target) }
+                }
+            }
+            for (ctor in type.constructors) {
+                val superCall = ctor.body.statements.firstOrNull() as? com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt ?: continue
+                if (superCall.isThis || superCall.arguments.size < 7) continue
+                for (index in 5..6) {
+                    val arg = strip(superCall.getArgument(index))
+                    if (arg is MethodCallExpr && arg.nameAsString == "of" &&
+                        runCatching { arg.resolve().declaringType().qualifiedName }.getOrNull() == "java.util.List") {
+                        iconList(unit, arg, actions)
+                    }
+                }
+            }
+        }
     }
 
     private fun iconList(unit: CompilationUnit, argument: Expression, actions: MutableList<() -> Unit>) {
@@ -562,6 +618,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
             }
         }
         for (type in unit.findAll(ClassOrInterfaceType::class.java).filter { it.nameAsString in values }) {
+            if (legacyIngredientValues.ownsType(type)) continue
             val qualified = runCatching { type.resolve().asReferenceType().qualifiedName }.getOrNull() ?: continue
             if (qualified !in setOf("$INGREDIENT.TagValue", "$INGREDIENT.ItemValue", "$INGREDIENT.Value")) continue
             require((type.parentNode.orElse(null) as? ObjectCreationExpr)?.let { it in accepted } == true) {
@@ -1184,13 +1241,103 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         else -> false
     }
 
+    private fun isNullBlockExpression(expression: Expression): Boolean {
+        var current = expression
+        while (true) {
+            current = when (current) {
+                is EnclosedExpr -> current.inner
+                is com.github.javaparser.ast.expr.CastExpr -> current.expression
+                else -> break
+            }
+        }
+        return current is com.github.javaparser.ast.expr.NullLiteralExpr
+    }
+
+    private fun resolveSourceConstructor(
+        parentDecl: ClassOrInterfaceDeclaration,
+        invocation: ExplicitConstructorInvocationStmt
+    ): ConstructorDeclaration? {
+        val target = runCatching { Neo2612Resolution.constructor(invocation) }.getOrNull() ?: return null
+        val targetParams = (0 until target.numberOfParams).map { target.getParam(it).type.erasure().describe() }
+        return parentDecl.constructors.singleOrNull { ctor ->
+            ctor.parameters.size == targetParams.size &&
+                runCatching { ctor.parameters.map { it.type.resolve().erasure().describe() } }.getOrNull() == targetParams
+        }
+    }
+
+    private fun validateSourceSuperclassConstructor(
+        parentDecl: ClassOrInterfaceDeclaration,
+        parentCtor: ConstructorDeclaration,
+        propsIndex: Int
+    ): Boolean {
+        if (parentCtor.typeParameters.isNotEmpty() || parentCtor.thrownExceptions.isNotEmpty()) return false
+        if (parentDecl.methods.any { it.nameAsString == "getDescriptionId" && it.parameters.isEmpty() }) return false
+        val grandType = parentDecl.extendedTypes.singleOrNull() ?: return false
+        val grand = runCatching { grandType.resolve().asReferenceType() }.getOrNull() ?: return false
+        if (grand.qualifiedName in sourceTypes) return false
+        if (grand.qualifiedName != ITEM && runCatching { grand.allAncestors.none { it.qualifiedName == ITEM } }.getOrDefault(true)) return false
+        val superCall = parentCtor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt ?: return false
+        if (superCall.isThis || superCall.expression.isPresent) return false
+        val grandCtor = runCatching { Neo2612Resolution.constructor(superCall) }.getOrNull() ?: return false
+        val grandParams = (0 until grandCtor.numberOfParams).map { grandCtor.getParam(it).type.describe() }
+        val grandPropsIndex = grandParams.indexOf(ITEM_PROPERTIES)
+        if (grandPropsIndex < 0 || grandParams.count { it == ITEM_PROPERTIES } != 1) return false
+        val propsParamName = parentCtor.getParameter(propsIndex).nameAsString
+        val forwarded = superCall.getArgument(grandPropsIndex) as? NameExpr ?: return false
+        if (forwarded.nameAsString != propsParamName) return false
+        if (grand.qualifiedName == BLOCK_ITEM) {
+            if (grandCtor.declaringType().qualifiedName != BLOCK_ITEM || grandParams != listOf(BLOCK, ITEM_PROPERTIES)) return false
+            val parentParamTypes = runCatching { parentCtor.parameters.map { it.type.resolve().erasure().describe() } }.getOrNull() ?: return false
+            val colliding = parentDecl.constructors.any { existing ->
+                existing.parameters.size == parentParamTypes.size + 1 &&
+                    runCatching { existing.parameters.map { it.type.resolve().erasure().describe() } }.getOrNull() == parentParamTypes + "boolean"
+            }
+            if (colliding) return false
+        }
+        return true
+    }
+
+    private fun planSourceSuperclassDescriptions(
+        unit: CompilationUnit,
+        sourceClassByName: Map<String, Pair<CompilationUnit, ClassOrInterfaceDeclaration>>,
+        blockDescFlagOverrides: MutableMap<ConstructorDeclaration, String>
+    ) {
+        for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java).filter { !it.isInterface }) {
+            val override = type.methods.singleOrNull { it.nameAsString == "getDescriptionId" && it.parameters.isEmpty() } ?: continue
+            val parentType = type.extendedTypes.singleOrNull() ?: continue
+            val parent = runCatching { parentType.resolve().asReferenceType() }.getOrNull() ?: continue
+            if (parent.qualifiedName !in sourceTypes) continue
+            if (parent.qualifiedName != ITEM && runCatching { parent.allAncestors.none { it.qualifiedName == ITEM } }.getOrDefault(true)) continue
+            val (parentUnit, parentDecl) = sourceClassByName[parent.qualifiedName] ?: continue
+            val grandType = parentDecl.extendedTypes.singleOrNull() ?: continue
+            val grand = runCatching { grandType.resolve().asReferenceType() }.getOrNull() ?: continue
+            if (grand.qualifiedName != BLOCK_ITEM) continue
+            for (constructor in type.constructors) {
+                val invocation = constructor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt ?: continue
+                if (invocation.isThis || invocation.expression.isPresent) continue
+                val target = runCatching { Neo2612Resolution.constructor(invocation) }.getOrNull() ?: continue
+                val parameters = (0 until target.numberOfParams).map { target.getParam(it).type.describe() }
+                val index = parameters.indexOf(ITEM_PROPERTIES)
+                if (index < 0 || parameters.count { it == ITEM_PROPERTIES } != 1) continue
+                val parentCtor = resolveSourceConstructor(parentDecl, invocation) ?: continue
+                if (!validateSourceSuperclassConstructor(parentDecl, parentCtor, index)) continue
+                blockDescFlagOverrides.putIfAbsent(parentCtor, fresh(parentUnit, "modporterApplyBlockDescription"))
+            }
+        }
+    }
+
     /**
      * 1.21.1 BlockItem#getDescriptionId() returned getBlock().getDescriptionId(), and an Item subclass could
      * override getDescriptionId(). 26.1.2 Item#getDescriptionId() is final and returns the id fixed by
      * Item.Properties (default ITEM_DESCRIPTION_ID); Item.Properties#overrideDescription(String) fixes the
      * string the source returned, and 26.1.2 BlockBehaviour#getDescriptionId() is set at block construction.
      */
-    private fun descriptions(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+    private fun descriptions(
+        unit: CompilationUnit,
+        actions: MutableList<() -> Unit>,
+        sourceClassByName: Map<String, Pair<CompilationUnit, ClassOrInterfaceDeclaration>>,
+        blockDescFlagOverrides: Map<ConstructorDeclaration, String>
+    ) {
         fun described(properties: Expression, description: Expression): Expression =
             MethodCallExpr(properties.clone(), "overrideDescription").addArgument(description)
         for (creation in unit.findAll(ObjectCreationExpr::class.java).filter { it.type.nameAsString == "BlockItem" && it.arguments.size == 2 }) {
@@ -1199,7 +1346,11 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
             require(creation.anonymousClassBody.map { body -> body.none { it is MethodDeclaration && it.nameAsString == "getDescriptionId" } }.orElse(true)) {
                 "Anonymous BlockItem needs explicit description transport: $creation"
             }
-            if (!idempotent(creation.getArgument(0))) {
+            if (isNullBlockExpression(creation.getArgument(0))) {
+                actions += {
+                    creation.setArgument(1, MethodCallExpr(creation.getArgument(1).clone(), "useBlockDescriptionPrefix"))
+                }
+            } else if (!idempotent(creation.getArgument(0))) {
                 val lateActions = late.getOrPut(unit) { mutableListOf() }
                 if (creation.anonymousClassBody.isPresent) {
                     val body = creation.parentNode.orElse(null) as? ExpressionStmt
@@ -1252,7 +1403,8 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
             require(override == null || returned != null && (ownId || dynamic != null || constantString(returned))) {
                 "Item description override is final in 26.1.2 and does not have a proven translation-key transport: ${type.nameAsString}#getDescriptionId"
             }
-            require(parent.qualifiedName !in sourceTypes) {
+            val sourceParent = if (parent.qualifiedName in sourceTypes) sourceClassByName[parent.qualifiedName]?.second else null
+            require(parent.qualifiedName !in sourceTypes || (override != null && sourceParent != null)) {
                 "Item description needs transport through a source superclass constructor: ${type.nameAsString}"
             }
             require(type.constructors.isNotEmpty()) { "Item description needs an explicit constructor: ${type.nameAsString}" }
@@ -1264,8 +1416,66 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
                 val parameters = (0 until target.numberOfParams).map { target.getParam(it).type.describe() }
                 val index = parameters.indexOf(ITEM_PROPERTIES)
                 require(index >= 0 && parameters.count { it == ITEM_PROPERTIES } == 1) { "Item description has no properties operand: $invocation" }
+                val sourceParentCtor = if (sourceParent != null) {
+                    val resolved = resolveSourceConstructor(sourceParent, invocation)
+                    require(resolved != null && validateSourceSuperclassConstructor(sourceParent, resolved, index)) {
+                        "Item description needs transport through a source superclass constructor: ${type.nameAsString}"
+                    }
+                    resolved
+                } else null
+                val passFalseToParent = sourceParentCtor != null && sourceParentCtor in blockDescFlagOverrides
                 if (ownId) {
-                    actions += { invocation.setArgument(index, MethodCallExpr(invocation.getArgument(index).clone(), "useItemDescriptionPrefix")) }
+                    actions += {
+                        invocation.setArgument(index, MethodCallExpr(invocation.getArgument(index).clone(), "useItemDescriptionPrefix"))
+                        if (passFalseToParent) invocation.addArgument(BooleanLiteralExpr(false))
+                    }
+                    continue
+                }
+                val flagName = if (override == null && blockItem) blockDescFlagOverrides[constructor] else null
+                if (flagName != null) {
+                    require(target.declaringType().qualifiedName == BLOCK_ITEM && parameters == listOf(BLOCK, ITEM_PROPERTIES)) {
+                        "BlockItem description needs the vanilla block and properties operands: $invocation"
+                    }
+                    val nullBlock = isNullBlockExpression(invocation.getArgument(0))
+                    val blockVar = if (!nullBlock && !idempotent(invocation.getArgument(0))) fresh(unit, "modporterBlock") else null
+                    actions += {
+                        val overloadBody = constructor.body.clone()
+                        val overloadSuper = overloadBody.statements.first() as ExplicitConstructorInvocationStmt
+                        if (blockVar != null) {
+                            val declaration = VariableDeclarationExpr(
+                                VariableDeclarator(StaticJavaParser.parseType(BLOCK), blockVar, overloadSuper.getArgument(0).clone())
+                            ).setFinal(true)
+                            overloadBody.addStatement(0, ExpressionStmt(declaration))
+                            overloadSuper.setArgument(0, NameExpr(blockVar))
+                        }
+                        val origProps = overloadSuper.getArgument(index).clone()
+                        val appliedProps: Expression = if (nullBlock) {
+                            MethodCallExpr(origProps.clone(), "useBlockDescriptionPrefix")
+                        } else {
+                            described(origProps, MethodCallExpr(overloadSuper.getArgument(0).clone(), "getDescriptionId"))
+                        }
+                        overloadSuper.setArgument(
+                            index,
+                            com.github.javaparser.ast.expr.ConditionalExpr(NameExpr(flagName), appliedProps, origProps)
+                        )
+                        val overloadParams = (constructor.parameters.map { it.toString() } + "boolean $flagName").joinToString(", ")
+                        val overloadDecl = StaticJavaParser.parseBodyDeclaration(
+                            "protected ${type.nameAsString}($overloadParams) $overloadBody"
+                        )
+                        val delegateArgs = (constructor.parameters.map { it.nameAsString } + "true").joinToString(", ")
+                        constructor.setBody(StaticJavaParser.parseBlock("{ this($delegateArgs); }"))
+                        val at = type.members.indexOf(constructor)
+                        if (at >= 0) type.members.add(at + 1, overloadDecl) else type.addMember(overloadDecl)
+                    }
+                    continue
+                }
+                if (override == null && isNullBlockExpression(invocation.getArgument(0))) {
+                    require(target.declaringType().qualifiedName == BLOCK_ITEM && parameters == listOf(BLOCK, ITEM_PROPERTIES)) {
+                        "BlockItem description needs the vanilla block and properties operands: $invocation"
+                    }
+                    actions += {
+                        invocation.setArgument(index, MethodCallExpr(invocation.getArgument(index).clone(), "useBlockDescriptionPrefix"))
+                    }
                     continue
                 }
                 val description: () -> Expression = if (dynamic != null) ({ dynamic.initial(invocation, index) }) else if (returned != null) ({ returned.clone() }) else {
@@ -1288,7 +1498,10 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
                     }
                     ({ MethodCallExpr(invocation.getArgument(0).clone(), "getDescriptionId") })
                 }
-                actions += { invocation.setArgument(index, described(invocation.getArgument(index), description())) }
+                actions += {
+                    invocation.setArgument(index, described(invocation.getArgument(index), description()))
+                    if (passFalseToParent) invocation.addArgument(BooleanLiteralExpr(false))
+                }
             }
             if (override != null) {
                 descriptionClaims += override
@@ -1399,14 +1612,18 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
             val resolved = runCatching { call.resolve() }.getOrNull() ?: continue
             if (resolved.declaringType().qualifiedName != ITEM_EXTENSION || resolved.getParam(0).type.describe() != ITEM_STACK) continue
             val has = call.nameAsString == "hasCraftingRemainingItem"
+            val datagenSafe = !has && useDatagenSafeRemainder(call)
             actions += {
                 val receiver = call.scope.orElse(null)
                 val argument = call.getArgument(0)
                 val template = MethodCallExpr(null, "getCraftingRemainder")
-                val replacement: Expression = if (has) EnclosedExpr(BinaryExpr(template, NullLiteralExpr(), BinaryExpr.Operator.NOT_EQUALS))
-                    else MethodCallExpr(MethodCallExpr(MethodCallExpr(StaticJavaParser.parseExpression("java.util.Optional"), "ofNullable").addArgument(template), "map")
+                val replacement: Expression = when {
+                    has -> EnclosedExpr(BinaryExpr(template, NullLiteralExpr(), BinaryExpr.Operator.NOT_EQUALS))
+                    datagenSafe -> MethodCallExpr(StaticJavaParser.parseExpression(datagenDefaultsHelper), "createTemplate").addArgument(template)
+                    else -> MethodCallExpr(MethodCallExpr(MethodCallExpr(StaticJavaParser.parseExpression("java.util.Optional"), "ofNullable").addArgument(template), "map")
                         .addArgument(StaticJavaParser.parseExpression("$ITEM_STACK_TEMPLATE::create")), "orElse")
                         .addArgument(StaticJavaParser.parseExpression("$ITEM_STACK.EMPTY"))
+                }
                 call.replace(replacement)
                 receiver?.let { template.setScope(it) }
                 template.addArgument(argument)
@@ -1422,14 +1639,21 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
             if (owner !in setOf(ITEM_STACK, STACK_EXTENSION)) continue
             require(call.scope.isPresent) { "Crafting remainder call needs an explicit stack receiver: $call" }
             val has = call.nameAsString == "hasCraftingRemainingItem"
+            val datagenSafe = !has && useDatagenSafeRemainder(call)
             actions += {
                 val template: Expression = MethodCallExpr(call.scope.orElseThrow().clone(), "getCraftingRemainder")
-                val optional: Expression = StaticJavaParser.parseExpression("java.util.Optional")
-                val create: Expression = StaticJavaParser.parseExpression("$ITEM_STACK_TEMPLATE::create")
-                val empty: Expression = StaticJavaParser.parseExpression("$ITEM_STACK.EMPTY")
-                call.replace(if (has) EnclosedExpr(BinaryExpr(template, NullLiteralExpr(), BinaryExpr.Operator.NOT_EQUALS))
-                    else MethodCallExpr(MethodCallExpr(MethodCallExpr(optional, "ofNullable").addArgument(template), "map").addArgument(create),
-                        "orElse").addArgument(empty))
+                val replacement: Expression = when {
+                    has -> EnclosedExpr(BinaryExpr(template, NullLiteralExpr(), BinaryExpr.Operator.NOT_EQUALS))
+                    datagenSafe -> MethodCallExpr(StaticJavaParser.parseExpression(datagenDefaultsHelper), "createTemplate").addArgument(template)
+                    else -> {
+                        val optional: Expression = StaticJavaParser.parseExpression("java.util.Optional")
+                        val create: Expression = StaticJavaParser.parseExpression("$ITEM_STACK_TEMPLATE::create")
+                        val empty: Expression = StaticJavaParser.parseExpression("$ITEM_STACK.EMPTY")
+                        MethodCallExpr(MethodCallExpr(MethodCallExpr(optional, "ofNullable").addArgument(template), "map").addArgument(create),
+                            "orElse").addArgument(empty)
+                    }
+                }
+                call.replace(replacement)
             }
         }
     }
@@ -1646,21 +1870,54 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
 
     private fun lootModifiers(units: List<CompilationUnit>) {
         val declarations = units.flatMap { unit -> unit.findAll(ClassOrInterfaceDeclaration::class.java).map { unit to it } }
-        val modifiers = declarations.filter { (_, type) -> type.extendedTypes.any {
-            it.nameAsString == "LootModifier" && it.resolve().asReferenceType().qualifiedName == LOOT_MODIFIER
-        } }
-        if (modifiers.isEmpty()) return
+        val modifierSpecs = declarations.mapNotNull { (unit, type) ->
+            val directSuper = type.extendedTypes.singleOrNull()?.let { ext ->
+                runCatching { ext.resolve().asReferenceType().qualifiedName }.getOrNull()
+            }
+            when (directSuper) {
+                LOOT_MODIFIER -> Triple(unit, type, 1)
+                ADD_TABLE_LOOT_MODIFIER -> Triple(unit, type, 2)
+                else -> null
+            }
+        }
+        val modifiers = modifierSpecs.map { it.first to it.second }
+        for ((unit, type) in declarations) {
+            if (type.isInterface || type.isAbstract) continue
+            val resolved = runCatching { type.resolve() }.getOrNull() ?: continue
+            val ancestors = runCatching { resolved.allAncestors.map { it.qualifiedName }.toSet() }.getOrNull() ?: continue
+            if (GLOBAL_LOOT_MODIFIER !in ancestors || LOOT_MODIFIER in ancestors) continue
+            val hasPriority = type.methods.any { it.nameAsString == "priority" && it.parameters.isEmpty() } ||
+                runCatching {
+                    resolved.allMethods.any { m ->
+                        m.name == "priority" && m.declaration.numberOfParams == 0 && !m.declaration.isAbstract
+                    }
+                }.getOrDefault(false)
+            if (!hasPriority) {
+                add(unit) {
+                    type.addMember(
+                        StaticJavaParser.parseBodyDeclaration(
+                            "@Override public int priority() { return $GLOBAL_LOOT_MODIFIER.DEFAULT_PRIORITY; }"
+                        )
+                    )
+                }
+            }
+        }
         val owned = modifiers.associate { (_, type) -> type.resolve().qualifiedName to type }
         val simple = owned.values.map { it.nameAsString }.toSet()
-        fun ownedType(type: ClassOrInterfaceType) = type.nameAsString in simple && type.resolve().asReferenceType().qualifiedName in owned
+        fun ownedType(type: ClassOrInterfaceType) = type.nameAsString in simple &&
+            runCatching { type.resolve().asReferenceType().qualifiedName in owned }.getOrDefault(false)
+        fun isDirectAddTable(type: ClassOrInterfaceType) = type.nameAsString == "AddTableLootModifier" &&
+            runCatching { type.resolve().asReferenceType().qualifiedName == ADD_TABLE_LOOT_MODIFIER }.getOrDefault(false)
+        fun takesInsertedPriority(type: ClassOrInterfaceType) = ownedType(type) || isDirectAddTable(type)
+        if (modifiers.isEmpty() && units.none { u -> u.findAll(ObjectCreationExpr::class.java).any { isDirectAddTable(it.type) } }) return
         for ((_, type) in declarations) require(type.extendedTypes.none { ownedType(it) }) {
             "Loot modifier subclass needs priority constructor transport: ${type.nameAsString}"
         }
-        for ((unit, type) in modifiers) {
+        for ((unit, type, expectedSuperArgs) in modifierSpecs) {
             require(type.constructors.isNotEmpty()) { "Loot modifier has no source constructor to receive its codec priority: ${type.nameAsString}" }
             for (constructor in type.constructors) {
                 val invocation = constructor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt
-                require(invocation != null && !invocation.isThis && invocation.expression.isEmpty && invocation.arguments.size == 1 &&
+                require(invocation != null && !invocation.isThis && invocation.expression.isEmpty && invocation.arguments.size == expectedSuperArgs &&
                     constructor.parameters.isNotEmpty() && constructor.parameters.none { it.isVarArgs } &&
                     constructor.getParameter(0).type.resolve().describe() == "$LOOT_CONDITION[]") {
                     "Loot modifier constructor needs a leading conditions parameter and a direct super call: $constructor"
@@ -1672,39 +1929,202 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
                 val parameter = priority
                 add(unit) {
                     constructor.parameters.add(1, Parameter(PrimitiveType.intType(), parameter))
-                    invocation.addArgument(NameExpr(parameter))
+                    invocation.arguments.add(1, NameExpr(parameter))
                 }
             }
             lootStackTemplate(unit, type)
         }
         val glmPriorities = Neo2612GlobalLootResources.selectionPriorities(project)
         val modId = Neo2612ModMetadata.modIdOrNull(project)
+        val directCreationPriority = IdentityHashMap<ObjectCreationExpr, Int>()
+        val helperCreationParam = IdentityHashMap<ObjectCreationExpr, String>()
+        if (glmPriorities != null && modId != null) {
+            fun ownReturns(method: MethodDeclaration): List<ReturnStmt> =
+                method.findAll(ReturnStmt::class.java).filter {
+                    it.findAncestor(MethodDeclaration::class.java).orElse(null) === method &&
+                        !it.findAncestor(LambdaExpr::class.java).isPresent
+                }
+            val providerFqn = "net.neoforged.neoforge.common.data.GlobalLootModifierProvider"
+            val providers = declarations.filter { (_, type) ->
+                !type.isInterface && runCatching {
+                    type.resolve().allAncestors.any { it.qualifiedName == providerFqn }
+                }.getOrDefault(false)
+            }
+            val addHelperCalls = linkedMapOf<MethodCallExpr, Pair<Int, String>>()
+            val delegatingHelperCalls = linkedMapOf<MethodCallExpr, Pair<MethodDeclaration, String>>()
+            val helperUnits = linkedMapOf<String, Pair<CompilationUnit, MethodDeclaration>>()
+            val neededHelpers = linkedSetOf<String>()
+            val allUnitResolvedCalls by lazy {
+                units.flatMap { u ->
+                    u.findAll(MethodCallExpr::class.java).mapNotNull { call ->
+                        runCatching { (types?.let { Neo2612Resolution.method(call, it) } ?: call.resolve()).qualifiedSignature }.getOrNull()?.let { call to it }
+                    }
+                }
+            }
+            val providerSelfCalls = linkedMapOf<String, MutableList<MethodCallExpr>>()
+            val allUnitMethodRefs by lazy {
+                units.flatMap { u ->
+                    u.findAll(MethodReferenceExpr::class.java).mapNotNull { ref ->
+                        runCatching { ref.resolve().qualifiedSignature }.getOrNull()
+                    }
+                }.toSet()
+            }
+            for ((provUnit, provType) in providers) {
+                val methods = provType.methods.filter { it.nameAsString != "start" }
+                    .mapNotNull { m -> runCatching { m.resolve().qualifiedSignature }.getOrNull()?.let { it to m } }
+                    .toMap()
+                methods.forEach { (sig, m) -> helperUnits[sig] = provUnit to m }
+                val eligible = linkedSetOf<String>()
+                fun isProviderSelfCall(call: MethodCallExpr): Boolean =
+                    call.scope.map { it.isThisExpr || it.toString() == provType.nameAsString }.orElse(true)
+                fun insideDirectProvider(call: MethodCallExpr): Boolean {
+                    var node = call.parentNode.orElse(null)
+                    while (node != null) {
+                        if (node === provType) return true
+                        if (node is ObjectCreationExpr && node.anonymousClassBody.isPresent ||
+                            node is com.github.javaparser.ast.stmt.LocalClassDeclarationStmt ||
+                            node is ClassOrInterfaceDeclaration) return false
+                        node = node.parentNode.orElse(null)
+                    }
+                    return false
+                }
+                fun resolveProviderCall(call: MethodCallExpr): String? {
+                    runCatching { (types?.let { Neo2612Resolution.method(call, it) } ?: call.resolve()).qualifiedSignature }.getOrNull()
+                        ?.takeIf { it in methods }?.let { return it }
+                    if (!isProviderSelfCall(call) || !insideDirectProvider(call)) return null
+                    val named = methods.entries.filter { it.value.nameAsString == call.nameAsString }
+                    if (named.isEmpty() || named.any { it.value.parameters.any { p -> p.isVarArgs } }) return null
+                    return named.singleOrNull { it.value.parameters.size == call.arguments.size }?.key
+                }
+                for (c in provType.findAll(MethodCallExpr::class.java)) {
+                    resolveProviderCall(c)?.let { sig -> providerSelfCalls.getOrPut(sig) { mutableListOf() } += c }
+                }
+                var changed: Boolean
+                do {
+                    changed = false
+                    for ((sig, method) in methods) {
+                        if (sig in eligible || method.body.isEmpty) continue
+                        val rets = ownReturns(method)
+                        if (rets.isEmpty()) continue
+                        val ok = rets.all { ret ->
+                            val expr = ret.expression.orElse(null)
+                            when (expr) {
+                                is ObjectCreationExpr -> takesInsertedPriority(expr.type) && expr.anonymousClassBody.isEmpty && expr.arguments.isNotEmpty()
+                                is MethodCallExpr -> isProviderSelfCall(expr) && resolveProviderCall(expr) in eligible
+                                else -> false
+                            }
+                        }
+                        if (ok) { eligible += sig; changed = true }
+                    }
+                } while (changed)
+
+                for (call in provType.findAll(MethodCallExpr::class.java).filter {
+                    it.nameAsString == "add" && it.arguments.size >= 2 && it.scope.map { s -> s.isThisExpr || s.isSuperExpr }.orElse(true)
+                }) {
+                    val id = (call.getArgument(0) as? StringLiteralExpr)?.asString() ?: continue
+                    val priority = glmPriorities["$modId:$id"] ?: continue
+                    val arg1 = call.getArgument(1)
+                    when (arg1) {
+                        is ObjectCreationExpr -> if (takesInsertedPriority(arg1.type)) directCreationPriority[arg1] = priority
+                        is MethodCallExpr -> if (isProviderSelfCall(arg1)) {
+                            val targetSig = resolveProviderCall(arg1)
+                            if (targetSig != null && targetSig in eligible) {
+                                addHelperCalls[arg1] = priority to targetSig
+                                neededHelpers += targetSig
+                            }
+                        }
+                    }
+                }
+                val queue = ArrayDeque(neededHelpers.filter { it in methods })
+                while (queue.isNotEmpty()) {
+                    val sig = queue.removeFirst()
+                    val method = methods[sig] ?: continue
+                    for (ret in ownReturns(method)) {
+                        val delegateCall = ret.expression.orElse(null) as? MethodCallExpr ?: continue
+                        val targetSig = resolveProviderCall(delegateCall) ?: continue
+                        if (targetSig in eligible) {
+                            delegatingHelperCalls[delegateCall] = method to targetSig
+                            if (neededHelpers.add(targetSig)) queue.addLast(targetSig)
+                        }
+                    }
+                }
+            }
+            if (neededHelpers.isNotEmpty()) {
+                val allowedHelperCalls = java.util.Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
+                allowedHelperCalls.addAll(addHelperCalls.keys)
+                allowedHelperCalls.addAll(delegatingHelperCalls.keys)
+                val disallowed = neededHelpers.filterTo(mutableSetOf()) { sig ->
+                    sig in allUnitMethodRefs ||
+                        allUnitResolvedCalls.any { (c, target) -> target == sig && c !in allowedHelperCalls } ||
+                        providerSelfCalls[sig].orEmpty().any { c -> c !in allowedHelperCalls }
+                }
+                var pruned: Boolean
+                do {
+                    pruned = false
+                    for ((call, pair) in delegatingHelperCalls) {
+                        val callerSig = runCatching { pair.first.resolve().qualifiedSignature }.getOrNull()
+                        if (pair.second in disallowed && callerSig != null && disallowed.add(callerSig)) pruned = true
+                    }
+                } while (pruned)
+                neededHelpers.removeAll(disallowed)
+            }
+            val helperParamNames = IdentityHashMap<MethodDeclaration, String>()
+            for (sig in neededHelpers) {
+                val (hUnit, method) = helperUnits[sig] ?: continue
+                val names = method.findAll(SimpleName::class.java).map { it.identifier }.toSet()
+                var pName = "modporterPriority"
+                var suffix = 0
+                while (pName in names) pName = "modporterPriority${++suffix}"
+                helperParamNames[method] = pName
+                add(hUnit) {
+                    method.parameters.add(0, Parameter(PrimitiveType.intType(), pName))
+                }
+                for (ret in ownReturns(method)) {
+                    val creation = ret.expression.orElse(null) as? ObjectCreationExpr ?: continue
+                    if (takesInsertedPriority(creation.type)) helperCreationParam[creation] = pName
+                }
+            }
+            for ((call, pair) in addHelperCalls) {
+                val (priority, targetSig) = pair
+                if (targetSig !in neededHelpers) continue
+                val callUnit = call.findCompilationUnit().orElse(null) ?: continue
+                add(callUnit) {
+                    call.arguments.add(0, StaticJavaParser.parseExpression(priority.toString()))
+                }
+            }
+            for ((call, pair) in delegatingHelperCalls) {
+                val (caller, targetSig) = pair
+                if (targetSig !in neededHelpers) continue
+                val callerParam = helperParamNames[caller] ?: continue
+                val callUnit = call.findCompilationUnit().orElse(null) ?: continue
+                add(callUnit) {
+                    call.arguments.add(0, NameExpr(callerParam))
+                }
+            }
+        }
         for (unit in units) {
-            for (creation in unit.findAll(ObjectCreationExpr::class.java).filter { ownedType(it.type) }) {
+            for (creation in unit.findAll(ObjectCreationExpr::class.java).filter { takesInsertedPriority(it.type) }) {
                 require(creation.anonymousClassBody.isEmpty && creation.arguments.isNotEmpty()) {
                     "Loot modifier construction needs explicit priority transport: $creation"
                 }
-                val glmPriority = if (glmPriorities != null && modId != null) {
-                    val call = creation.parentNode.orElse(null) as? MethodCallExpr
-                    val ownerProvider = call?.findAncestor(ClassOrInterfaceDeclaration::class.java)?.orElse(null)?.let { enclosing ->
-                        runCatching { enclosing.resolve().allAncestors.any { it.qualifiedName == "net.neoforged.neoforge.common.data.GlobalLootModifierProvider" } }.getOrDefault(false)
-                    } == true
-                    if (ownerProvider && call!!.nameAsString == "add" && call.arguments.size >= 2 && call.getArgument(1) === creation &&
-                        call.scope.map { it.isThisExpr || it.isSuperExpr }.orElse(true)) {
-                        (call.getArgument(0) as? StringLiteralExpr)?.asString()?.let { glmPriorities["$modId:$it"] }
-                    } else null
-                } else null
+                val priorityExpr = directCreationPriority[creation]?.toString()
+                    ?: helperCreationParam[creation]
+                    ?: "$GLOBAL_LOOT_MODIFIER.DEFAULT_PRIORITY"
                 add(unit) {
-                    creation.arguments.add(1, StaticJavaParser.parseExpression(glmPriority?.toString() ?: "$GLOBAL_LOOT_MODIFIER.DEFAULT_PRIORITY"))
+                    creation.arguments.add(1, StaticJavaParser.parseExpression(priorityExpr))
                 }
             }
             for (reference in unit.findAll(MethodReferenceExpr::class.java).filter { it.identifier == "new" }) {
                 val type = (reference.scope as? TypeExpr)?.type as? ClassOrInterfaceType ?: continue
                 if (!ownedType(type)) continue
-                // Only codecStart(...)[.and(...)].apply(instance, Type::new) widens with the codec's priority field.
+                // Either codecStart(...)[.and(...)].apply(instance, Type::new) or an inline
+                // instance.group(IGlobalLootModifier.LOOT_CONDITIONS_CODEC.fieldOf("conditions").forGetter(m -> m.conditions), ...).apply(instance, Type::new)
+                // widens with the codec's priority field.
                 val apply = reference.parentNode.orElse(null) as? MethodCallExpr
-                require(apply != null && apply.nameAsString == "apply" && apply.arguments.size == 2 && apply.getArgument(1) === reference &&
-                    codecStart(apply.scope.orElse(null))) {
+                val applyScope = apply?.scope?.orElse(null)
+                val bound = apply != null && apply.nameAsString == "apply" && apply.arguments.size == 2 && apply.getArgument(1) === reference &&
+                    (codecStart(applyScope) || rewriteInlineConditionsGroup(unit, apply, applyScope))
+                require(bound) {
                     "Loot modifier constructor reference is not bound to the base codec fields: $reference"
                 }
             }
@@ -1724,6 +2144,12 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
     private fun identityContext(type: ClassOrInterfaceType): Boolean {
         var owner: com.github.javaparser.ast.Node? = type.parentNode.orElse(null)
         while (owner is com.github.javaparser.ast.type.Type) owner = owner.parentNode.orElse(null)
+        if (owner is ClassExpr) {
+            val annotation = owner.findAncestor(com.github.javaparser.ast.expr.AnnotationExpr::class.java).orElse(null)
+            val nonMixinAnnotation = annotation != null && runCatching { annotation.resolve().qualifiedName }.getOrNull()
+                ?.let { !it.startsWith("org.spongepowered.asm.mixin.") && !it.startsWith("com.llamalad7.mixinextras.") } == true
+            if (nonMixinAnnotation) return false
+        }
         return owner is InstanceOfExpr || owner is CastExpr || owner is ClassExpr || owner is TypePatternExpr
     }
 
@@ -1770,6 +2196,28 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
                     helpers += "LegacyDiggerItem"
                     helpers += "LegacyTieredItem"
                 }
+                else if (kind in setOf(ToolKind.PICKAXE, ToolKind.SWORD) && invocation.arguments.size == 2 &&
+                    callerSuppliedToolProperties(unit, constructor, invocation.getArgument(0), invocation.getArgument(1), kind)) {
+                    // Preserve caller-owned Properties or custom attributes while applying the
+                    // 1.21.1 tool components (durability, repairable, enchantable, mining/sword rules).
+                    helpers += kind.target!!
+                    helpers += "LegacyTieredItem"
+                    if (kind == ToolKind.PICKAXE) {
+                        helpers += "LegacyDiggerItem"
+                        late.getOrPut(unit) { mutableListOf() } += {
+                            invocation.arguments.add(StaticJavaParser.parseExpression("$helperPackage.LegacyTieredItem.TieredProperties.APPLY"))
+                        }
+                    } else {
+                        helpers += "LegacySwordProperties"
+                        late.getOrPut(unit) { mutableListOf() } += {
+                            val current = invocation.arguments
+                            val tierClone = current[0].clone()
+                            val propsArg = current[1].clone()
+                            current[1] = MethodCallExpr(StaticJavaParser.parseExpression("$helperPackage.LegacySwordProperties"), "apply")
+                                .addArgument(tierClone).addArgument(propsArg)
+                        }
+                    }
+                }
                 else accepted += toolSite(unit, invocation.arguments, kind, invocation) { invocation.arguments }
             }
             // A 1.21.1 TieredItem keeps Item#hurtEnemy; only diggers and swords reported every hit.
@@ -1815,6 +2263,41 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         helpers += "LegacyTieredItem"
         late.getOrPut(unit) { mutableListOf() } += {
             live().add(StaticJavaParser.parseExpression("$helperPackage.LegacyTieredItem.TieredProperties.APPLY"))
+        }
+    }
+
+    /**
+     * Whether a PickaxeItem/SwordItem subclass super(...) properties argument is either a caller-owned
+     * Item.Properties constructor parameter or an Item.Properties#attributes(customModifiers) chain that does
+     * not invoke DiggerItem/SwordItem#createAttributes (so tool components must be applied without overwriting
+     * caller attributes).
+     */
+    private fun callerSuppliedToolProperties(
+        unit: CompilationUnit,
+        constructor: com.github.javaparser.ast.body.ConstructorDeclaration,
+        tier: Expression,
+        argument: Expression,
+        kind: ToolKind
+    ): Boolean {
+        if (kind == ToolKind.SWORD && !pure(tier)) return false
+        if (argument is NameExpr && constructor.parameters.any { parameter ->
+                parameter.nameAsString == argument.nameAsString &&
+                    runCatching { parameter.type.resolve().describe() }.getOrNull() == ITEM_PROPERTIES
+            }) return true
+        val call = argument as? MethodCallExpr ?: return false
+        if (call.nameAsString != "attributes" || call.arguments.size != 1) return false
+        if (runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() != ITEM_PROPERTIES) return false
+        fun unwrap(expr: Expression): Expression = if (expr is EnclosedExpr) unwrap(expr.inner) else expr
+        val attrArg = call.getArgument(0)
+        val visibility = (attrArg as? MethodCallExpr)?.takeIf { c ->
+            c.nameAsString == "withTooltip" && c.arguments.singleOrNull() is BooleanLiteralExpr &&
+                runCatching { c.resolve().declaringType().qualifiedName }.getOrNull() == ITEM_ATTRIBUTE_MODIFIERS
+        }
+        val unwrapped = visibility?.scope?.orElse(null)?.let(::unwrap) ?: unwrap(attrArg)
+        if (attributeShape(unit, unwrapped) != null) return false
+        return argument.findAll(MethodCallExpr::class.java).none { inner ->
+            inner.nameAsString == "createAttributes" &&
+                runCatching { inner.resolve().declaringType().qualifiedName }.getOrNull() in setOf(DIGGER_ITEM, SWORD_ITEM)
         }
     }
 
@@ -2161,6 +2644,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         project.resolve("src/main/java/${helperPackage.replace('.', '/')}/$name.java") to template
     } + materials.generated() + lookups.generated() + dynamicFoods.generated() + staticFoods.generated() + configFoods.generated() + itemUse.generated() +
         useEffects.also { it.dynamicFoods = dynamicFoods.used }.generated() + tiers.generated("LegacyDigActions" in helpers) + itemParticles.generated(project) + fireResistance.generated(project) +
+        legacyIngredientValues.generated() + foodFacade.generated() +
         entitySounds.generated(project) + itemUseResults.generated() + dynamicDescriptions.generated()
 
     /**
@@ -2293,6 +2777,50 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         }
     }
 
+    private fun rewriteInlineConditionsGroup(unit: CompilationUnit, apply: MethodCallExpr, scope: Expression?): Boolean {
+        val group = scope as? MethodCallExpr ?: return false
+        if (group.nameAsString != "group" || group.arguments.isEmpty()) return false
+        val instName = (apply.getArgument(0) as? NameExpr)?.nameAsString ?: return false
+        if ((group.scope.orElse(null) as? NameExpr)?.nameAsString != instName) return false
+        val owner = group.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return false
+        val ancestors = runCatching { owner.resolve().allAncestors }.getOrNull() ?: return false
+        val canCallCodecStart = owner.methods.none { it.nameAsString == "codecStart" } &&
+            ancestors.any { it.qualifiedName == LOOT_MODIFIER } &&
+            ancestors.filter { it.qualifiedName != LOOT_MODIFIER }.none { ancestor -> ancestor.declaredMethods.any { it.name == "codecStart" } }
+        if (!canCallCodecStart) return false
+        val forGetter = group.getArgument(0) as? MethodCallExpr ?: return false
+        if (forGetter.nameAsString != "forGetter" || forGetter.arguments.size != 1) return false
+        val getterLambda = forGetter.getArgument(0) as? LambdaExpr ?: return false
+        val paramName = getterLambda.parameters.singleOrNull()?.nameAsString ?: return false
+        val getterField = getterLambda.expressionBody.orElse(null) as? FieldAccessExpr ?: return false
+        if (getterField.nameAsString != "conditions" || (getterField.scope as? NameExpr)?.nameAsString != paramName) return false
+        val fieldOf = forGetter.scope.orElse(null) as? MethodCallExpr ?: return false
+        if (fieldOf.nameAsString != "fieldOf" || fieldOf.arguments.size != 1) return false
+        if ((fieldOf.getArgument(0) as? StringLiteralExpr)?.asString() != "conditions") return false
+        val codecRef = fieldOf.scope.orElse(null) ?: return false
+        val isConditionsCodec = when (codecRef) {
+            is FieldAccessExpr -> codecRef.nameAsString == "LOOT_CONDITIONS_CODEC" && (
+                runCatching { codecRef.resolve().asField().declaringType().qualifiedName }.getOrNull() in setOf(GLOBAL_LOOT_MODIFIER, LOOT_MODIFIER) ||
+                    codecRef.scope.toString() in setOf("IGlobalLootModifier", GLOBAL_LOOT_MODIFIER, "LootModifier", LOOT_MODIFIER)
+                )
+            is NameExpr -> codecRef.nameAsString == "LOOT_CONDITIONS_CODEC" &&
+                runCatching { codecRef.resolve().asField().declaringType().qualifiedName }.getOrNull() in setOf(GLOBAL_LOOT_MODIFIER, LOOT_MODIFIER)
+            else -> false
+        }
+        if (!isConditionsCodec) return false
+        add(unit) {
+            val instExpr = apply.getArgument(0).clone()
+            val rest = group.arguments.drop(1).toList()
+            rest.forEach { it.remove() }
+            var chain: Expression = MethodCallExpr("codecStart").addArgument(instExpr)
+            for (arg in rest) {
+                chain = MethodCallExpr(chain, "and").addArgument(arg)
+            }
+            group.replace(chain)
+        }
+        return true
+    }
+
     private fun codecStart(scope: Expression?): Boolean {
         var current = scope
         while (current is MethodCallExpr) {
@@ -2357,6 +2885,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         const val RECIPE_MANAGER = "net.minecraft.world.item.crafting.RecipeManager"
         const val RESOURCE_LOCATION = "net.minecraft.resources.ResourceLocation"
         const val LOOT_MODIFIER = "net.neoforged.neoforge.common.loot.LootModifier"
+        const val ADD_TABLE_LOOT_MODIFIER = "net.neoforged.neoforge.common.loot.AddTableLootModifier"
         const val GLOBAL_LOOT_MODIFIER = "net.neoforged.neoforge.common.loot.IGlobalLootModifier"
         const val LOOT_CONDITION = "net.minecraft.world.level.storage.loot.predicates.LootItemCondition"
     }

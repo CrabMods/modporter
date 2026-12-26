@@ -53,7 +53,7 @@ internal object Neo2612RetainedResources {
                 }
                 for (file in jsonFiles(namespace.resolve("recipe"))) {
                     val recipe = Json.parseToJsonElement(read(file)) as? JsonObject ?: continue
-                    Neo2612RecipeData.referencedTags(recipe).mapNotNullTo(pendingTags, ::tagId)
+                    Neo2612RecipeData.referencedTags(recipe, includeExternalStandard = true).mapNotNullTo(pendingTags, ::tagId)
                 }
             }
         }

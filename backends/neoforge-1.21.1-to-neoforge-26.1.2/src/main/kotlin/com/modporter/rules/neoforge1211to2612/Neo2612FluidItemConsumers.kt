@@ -197,9 +197,10 @@ internal object Neo2612FluidItemConsumers {
                         }
                     } else {
                         val localFluid = initializedBy(method)
+                        val asCallArg = (method.parentNode.orElse(null) as? MethodCallExpr)?.arguments?.any { it === method } == true
                         if (localFluid != null) {
                             if (!pureFluidStackReads(body, localFluid, types)) return UseKind.ESCAPES
-                        } else if (!allowFluidStackArg) {
+                        } else if (!allowFluidStackArg && !asCallArg) {
                             return UseKind.ESCAPES
                         }
                     }

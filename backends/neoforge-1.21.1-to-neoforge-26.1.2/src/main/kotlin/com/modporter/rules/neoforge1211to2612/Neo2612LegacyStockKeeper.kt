@@ -14,9 +14,14 @@ import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.type.PrimitiveType
 import java.nio.file.Path
+import java.util.Collections
+import java.util.IdentityHashMap
 
 /** The request screen draws both keeper previews behind the frame and preserves the item list's decoration order. */
 internal class Neo2612LegacyStockKeeper(private val project: Path, private val batch: () -> String) {
+    private val claimedBufferSources = Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
+
+    fun ownsBufferSource(call: MethodCallExpr): Boolean = call in claimedBufferSources
     fun matches(unit: CompilationUnit): Boolean {
         val owner = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
         val backdrop = owner.getMethodsByName("renderBackground").singleOrNull()?.body?.orElse(null) ?: return false
@@ -69,6 +74,7 @@ internal class Neo2612LegacyStockKeeper(private val project: Path, private val b
         require(draw[2].toString().startsWith("BlazeBurnerRenderer.renderShared("))
         val buffers = draw.flatMap { it.findAll(MethodCallExpr::class.java) }.filter { it.toString() == "graphics.bufferSource()" }
         require(buffers.size == 2 && draw.flatMap { it.findAll(NameExpr::class.java) }.count { it.nameAsString == "ms" } == 2)
+        claimedBufferSources.addAll(buffers)
         val sizeLocal = body.findAll(VariableDeclarator::class.java).single {
             it.nameAsString == "entitySizeOffset" && it.initializer.orElse(null)?.toString() == "0"
         }

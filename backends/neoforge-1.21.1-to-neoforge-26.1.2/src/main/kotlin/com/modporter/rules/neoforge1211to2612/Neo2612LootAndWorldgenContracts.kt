@@ -344,8 +344,15 @@ internal class Neo2612LootAndWorldgenContracts {
                     if (call.arguments.isNotEmpty()) continue
                     val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
                     val decl = resolved.declaringType()
-                    if (!isSubtype(decl, INT_PROVIDER) && !isSubtype(decl, FLOAT_PROVIDER)) continue
-                    val replacement = if (name == "getMinValue") "minInclusive" else "maxInclusive"
+                    val isFloat = isSubtype(decl, FLOAT_PROVIDER)
+                    val isInt = !isFloat && isSubtype(decl, INT_PROVIDER)
+                    if (!isFloat && !isInt) continue
+                    val replacement = when {
+                        isFloat && name == "getMinValue" -> "min"
+                        isFloat -> "max"
+                        name == "getMinValue" -> "minInclusive"
+                        else -> "maxInclusive"
+                    }
                     actions += call to { call.setName(replacement) }
                 }
             }
@@ -504,6 +511,43 @@ internal class Neo2612LootAndWorldgenContracts {
             actions += call to {
                 call.setName("belowTrunkProvider")
                 call.addArgument(StaticJavaParser.parseExpression("$BLOCK_STATE_PROVIDER.simple(net.minecraft.world.level.block.Blocks.DIRT)"))
+            }
+        }
+
+        // TreeConfiguration 10-arg subclass super(...) -> 9-arg (dirtProvider moves to index 8 as belowTrunkProvider)
+        for (cls in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            if (cls.isInterface) continue
+            val resolved = runCatching { cls.resolve() }.getOrNull() ?: continue
+            if (!isSubtype(resolved, "net.minecraft.world.level.levelgen.feature.configurations.TreeConfiguration")) continue
+            for (ctor in cls.constructors) {
+                val inv = ctor.body.statements.firstOrNull() as? com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt ?: continue
+                if (inv.isThis || inv.arguments.size != 10) continue
+                val dirtExpr = inv.getArgument(5)
+                val forceDirtExpr = inv.getArgument(9)
+                val simpleDirt = dirtExpr is NameExpr
+                val belowTrunkText = when {
+                    forceDirtExpr.isBooleanLiteralExpr && forceDirtExpr.asBooleanLiteralExpr().value -> dirtExpr.toString()
+                    forceDirtExpr.isBooleanLiteralExpr -> "net.minecraft.world.level.levelgen.feature.stateproviders.RuleBasedStateProvider.ifTrueThenProvide(" +
+                        "net.minecraft.world.level.levelgen.feature.configurations.TreeConfiguration.CAN_PLACE_BELOW_OVERWORLD_TRUNKS, $dirtExpr)"
+                    simpleDirt -> "(($forceDirtExpr) ? $dirtExpr : net.minecraft.world.level.levelgen.feature.stateproviders.RuleBasedStateProvider.ifTrueThenProvide(" +
+                        "net.minecraft.world.level.levelgen.feature.configurations.TreeConfiguration.CAN_PLACE_BELOW_OVERWORLD_TRUNKS, $dirtExpr))"
+                    else -> continue
+                }
+                actions += inv to {
+                    val belowTrunk = StaticJavaParser.parseExpression<Expression>(belowTrunkText)
+                    val newArgs = NodeList<Expression>(
+                        inv.getArgument(0).clone(),
+                        inv.getArgument(1).clone(),
+                        inv.getArgument(2).clone(),
+                        inv.getArgument(3).clone(),
+                        inv.getArgument(4).clone(),
+                        inv.getArgument(6).clone(),
+                        inv.getArgument(7).clone(),
+                        inv.getArgument(8).clone(),
+                        belowTrunk
+                    )
+                    inv.setArguments(newArgs)
+                }
             }
         }
 

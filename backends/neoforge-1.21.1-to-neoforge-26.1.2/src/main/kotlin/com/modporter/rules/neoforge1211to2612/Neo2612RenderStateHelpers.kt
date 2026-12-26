@@ -184,7 +184,7 @@ class Neo2612WithheldMembers(private val candidates: PortCandidateCatalog, priva
                              private val modules: () -> List<ResolvedSourceModule>) {
     private val members by lazy {
         val keys = modules().map { it.key }.toSet()
-        candidates.verifyFor(target).filter { it.entry.sourceModule in keys }.flatMap { pin ->
+        candidates.verifyFor(target).filter { it.entry.sourceModules().any(keys::contains) }.flatMap { pin ->
             ZipFile(pin.artifact.toFile()).use { jar ->
                 val entry = jar.getEntry(WithheldMembers.MANIFEST) ?: return@use emptyList()
                 val manifest = jar.getInputStream(entry).use { Json.decodeFromString(WithheldMemberManifest.serializer(), it.readBytes().decodeToString()) }

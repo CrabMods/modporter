@@ -35,4 +35,27 @@ public abstract class LegacyEntityModel<T extends Entity> extends LegacyModel {
         other.riding = this.riding;
         other.young = this.young;
     }
+
+    public interface Carrier {
+        LegacyEntityModel<?> modporter$legacyModel();
+    }
+
+    public static LegacyEntityModel<?> fromRenderer(Object renderer, net.minecraft.client.model.EntityModel<?> vanilla) {
+        if (renderer instanceof Carrier carrier) {
+            return carrier.modporter$legacyModel();
+        }
+        if (vanilla == null) {
+            return null;
+        }
+        return new LegacyEntityModel<>() {
+            @Override
+            public void setupAnim(Entity entity, float limbSwing, float limbSwingAmount, float ageInTicks, float netHeadYaw, float headPitch) {
+            }
+
+            @Override
+            public void renderToBuffer(com.mojang.blaze3d.vertex.PoseStack poseStack, com.mojang.blaze3d.vertex.VertexConsumer buffer, int packedLight, int packedOverlay, int color) {
+                vanilla.renderToBuffer(poseStack, buffer, packedLight, packedOverlay, color);
+            }
+        };
+    }
 }

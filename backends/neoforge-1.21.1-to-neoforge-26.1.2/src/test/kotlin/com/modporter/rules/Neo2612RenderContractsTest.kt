@@ -562,4 +562,66 @@ class Neo2612RenderContractsTest {
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21))
         generated.values.forEach { parser.parse(it).result.orElseThrow() }
     }
+
+    @Test fun `Vec3 toVector3f from fresh or unreassigned local Vec3 converts while nullable parameter refuses`() {
+        val vecStub = "net/minecraft/world/phys/Vec3.java" to """
+            package net.minecraft.world.phys;
+            public class Vec3 {
+                public final double x, y, z;
+                public Vec3(double x, double y, double z) { this.x = x; this.y = y; this.z = z; }
+                public org.joml.Vector3f toVector3f() { return new org.joml.Vector3f((float) x, (float) y, (float) z); }
+            }
+        """
+        val api = temp.resolve("vec3-api").createDirectories()
+        vecStub.let { (p, c) -> api.resolve(p).also { it.parent.createDirectories() }.writeText(c.trimIndent()) }
+        api.resolve("org/joml/Vector3f.java").also { it.parent.createDirectories() }.writeText("package org.joml; public class Vector3f { public Vector3f(float x, float y, float z) {} }")
+        api.resolve("net/minecraft/core/particles/DustParticleOptions.java").also { it.parent.createDirectories() }.writeText(
+            "package net.minecraft.core.particles; public class DustParticleOptions { public DustParticleOptions(org.joml.Vector3f color, float scale) {} }"
+        )
+        fun bindWithVec(label: String, body: String): Bound {
+            val root = temp.resolve(label).createDirectories()
+            root.resolve("gradle.properties").writeText("mod_id=example\n")
+            val src = root.resolve("src/main/java/example/VecDust.java").also { it.parent.createDirectories() }
+            src.writeText(body.trimIndent())
+            val solver = CombinedTypeSolver()
+            val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+            solver.add(JavaParserTypeSolver(api, config))
+            solver.add(JavaParserTypeSolver(root.resolve("src/main/java"), config))
+            solver.add(ReflectionTypeSolver())
+            val unit = JavaParser(config).parse(src).result.orElseThrow()
+            LexicalPreservingPrinter.setup(unit)
+            return Bound(root, listOf(unit), solver)
+        }
+        val ok = bindWithVec("vec3-ok", """
+            package example;
+            import net.minecraft.core.particles.DustParticleOptions;
+            import net.minecraft.world.phys.Vec3;
+            public class VecDust {
+                void emit() {
+                    Vec3 color = new Vec3(0.85D, 0.655D, 0.0D);
+                    new DustParticleOptions(color.toVector3f(), 1.0F);
+                    new DustParticleOptions(new Vec3(1.0D, 0.0D, 0.0D).toVector3f(), 0.5F);
+                }
+            }
+        """)
+        val (printed, _) = run(ok)
+        assertTrue(printed.contains("LegacyRenderColors.dust(color.toVector3f(), 1.0F)"), printed)
+        assertTrue(printed.contains("LegacyRenderColors.dust(new Vec3(1.0D, 0.0D, 0.0D).toVector3f(), 0.5F)"), printed)
+
+        val bad = bindWithVec("vec3-param", """
+            package example;
+            import net.minecraft.core.particles.DustParticleOptions;
+            import net.minecraft.world.phys.Vec3;
+            public class VecDust {
+                void emit(Vec3 color) {
+                    new DustParticleOptions(color.toVector3f(), 1.0F);
+                }
+            }
+        """)
+        val unit = bad.units.single()
+        val failure = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException::class.java) {
+            Neo2612RenderContracts(bad.project, bad.units, bad.solver).plan(unit)
+        }
+        assertTrue(failure.message.orEmpty().contains("no retained aliases"), failure.message)
+    }
 }

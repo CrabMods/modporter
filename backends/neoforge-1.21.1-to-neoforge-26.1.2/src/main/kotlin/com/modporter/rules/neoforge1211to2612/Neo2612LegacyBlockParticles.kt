@@ -21,10 +21,12 @@ internal class Neo2612LegacyBlockParticles(
         if (!enabled) return emptyList()
         val actions = mutableListOf<() -> Unit>()
         for (call in unit.findAll(MethodCallExpr::class.java)) {
-            if (call.nameAsString == "setPos" && call.arguments.size == 1 && call.getArgument(0) is NameExpr) {
+            if (call.nameAsString == "setPos" && call.arguments.size == 1) {
                 val particle = call.scope.orElse(null) as? ObjectCreationExpr ?: continue
-                if (particle.type.nameAsString == "BlockParticleOption" && particle.arguments.size == 2 &&
-                    particle.getArgument(0).toString() == "ParticleTypes.BLOCK" && particle.anonymousClassBody.isEmpty) {
+                val particleType = runCatching { particle.type.resolve().erasure().describe() }.getOrNull()
+                if ((particleType == "net.minecraft.core.particles.BlockParticleOption" ||
+                        (particleType == null && particle.type.nameAsString == "BlockParticleOption")) &&
+                    particle.arguments.size == 2 && particle.anonymousClassBody.isEmpty) {
                     actions += {
                         val replacement = particle.clone()
                         replacement.addArgument(call.getArgument(0).clone())

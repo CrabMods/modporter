@@ -110,7 +110,7 @@ class Neo2612LibraryMixinGuards(private val candidates: PortCandidateCatalog, pr
     /** The generated mixins of the linked library ports, in source module order. */
     internal fun linked(): List<LibraryMixins.Shipped> {
         val keys = modules().map { it.key }.toSet()
-        val shipped = candidates.verifyFor(target).filter { it.entry.sourceModule in keys }.sortedBy { it.entry.sourceModule }
+        val shipped = candidates.verifyFor(target).filter { it.entry.sourceModules().any(keys::contains) }.sortedBy { it.entry.sourceModule }
             .flatMap { LibraryMixins.shipped(it.entry.sourceModule, it.artifact) }
         val duplicates = shipped.groupBy { it.library }.filterValues { it.size > 1 }.keys
         require(duplicates.isEmpty()) { "Several linked library ports ship generated mixins for the same library: $duplicates" }

@@ -75,6 +75,7 @@ internal fun sharedResourceRoots(project: Path, sharedJava: List<Path>, packaged
 class NeoForgeSourceClasspath(
     private val profile: PlatformProfile,
     private val offline: Boolean,
+    private val resolveMissingJar: (Path, Path) -> ResolvedMissingJar? = { _, _ -> null },
     private val required: (Path) -> Boolean
 ) : ProjectScopedPass {
     override val name = "${profile.platform} source classpath"
@@ -93,6 +94,9 @@ class NeoForgeSourceClasspath(
     /** Declared Java source roots bound by [solver]: main first, then every other source set with Java sources. */
     var javaRoots: List<Path> = emptyList()
         private set
+    /** Main Java source roots (module main + shared common main roots) compiled into the primary artifact. */
+    var mainJavaRoots: Set<Path> = emptySet()
+        private set
     var sharedResources: List<Path> = emptyList()
         private set
     /** Module identities of the resolved 1.21.1 compile and runtime artifacts of every source set. */
@@ -102,7 +106,7 @@ class NeoForgeSourceClasspath(
     var resolution: JsonObject? = null
         private set
     override fun finishProject(projectDir: Path) {
-        solver = null; artifacts = emptyList(); javaRoots = emptyList(); sharedResources = emptyList()
+        solver = null; artifacts = emptyList(); javaRoots = emptyList(); mainJavaRoots = emptySet(); sharedResources = emptyList()
         modules = emptyList(); resolution = null
     }
     override fun analyze(projectDir: Path) = PassResult(name, emptyList(), errors = if (required(GradleModLayout.modModule(projectDir))) listOf(
@@ -188,9 +192,15 @@ class NeoForgeSourceClasspath(
             mainRoots.filter { it.isDirectory() }.forEach { types.add(JavaParserTypeSolver(it, configuration)) }
             val fingerprints = mutableListOf<JsonObject>()
             val jars = mutableListOf<Path>()
+            val substitutedModules = mutableListOf<ResolvedSourceModule>()
             for (element in document.getValue("classpath").jsonArray) {
-                val original = Path.of(element.jsonPrimitive.content).toAbsolutePath().normalize()
-                require(original.exists()) { "Resolved classpath member is missing: $original" }
+                val declaredPath = Path.of(element.jsonPrimitive.content).toAbsolutePath().normalize()
+                val substituted = if (!declaredPath.exists() && declaredPath.extension.equals("jar", ignoreCase = true)) {
+                    resolveMissingJar(leaf, declaredPath)
+                } else null
+                val original = substituted?.file ?: declaredPath
+                require(original.exists()) { "Resolved classpath member is missing: $declaredPath" }
+                substituted?.sourceModule?.let { substitutedModules += it }
                 if (original.isDirectory()) {
                     // A sibling module of this build (worldedit-core for worldedit-neoforge) contributes its
                     // compiled classes directory: the project's own build output, packed into a staged JAR.
@@ -239,8 +249,13 @@ class NeoForgeSourceClasspath(
                 if (roots.none { root -> Files.walk(root).use { files -> files.anyMatch { it.isRegularFile() && it.extension == "java" } } }) continue
                 roots.forEach { types.add(JavaParserTypeSolver(it, configuration)); extraRoots.add(it) }
                 for (element in set.getValue("classpath").jsonArray) {
-                    val original = Path.of(element.jsonPrimitive.content).toAbsolutePath().normalize()
-                    require(original.exists()) { "Source set '$setName' classpath member is missing: $original" }
+                    val declaredPath = Path.of(element.jsonPrimitive.content).toAbsolutePath().normalize()
+                    val substituted = if (!declaredPath.exists() && declaredPath.extension.equals("jar", ignoreCase = true)) {
+                        resolveMissingJar(leaf, declaredPath)
+                    } else null
+                    val original = substituted?.file ?: declaredPath
+                    require(original.exists()) { "Source set '$setName' classpath member is missing: $declaredPath" }
+                    substituted?.sourceModule?.let { substitutedModules += it }
                     if (original in boundJars) continue
                     val member = if (original.isDirectory()) {
                         require(original.startsWith(projectDir.toAbsolutePath().normalize())) {
@@ -315,15 +330,17 @@ class NeoForgeSourceClasspath(
                 }
             }) + "\n")
             solver = types
-            javaRoots = mainRoots.filter { it.isDirectory() } + extraRoots
+            val activeMainRoots = mainRoots.filter { it.isDirectory() }
+            mainJavaRoots = activeMainRoots.toSet()
+            javaRoots = activeMainRoots + extraRoots
             sharedResources = packaged
             artifacts = jars.toList()
-            modules = document["modules"]?.jsonArray.orEmpty().map { element ->
+            modules = (document["modules"]?.jsonArray.orEmpty().map { element ->
                 val record = element.jsonObject
                 fun field(name: String) = record.getValue(name).jsonPrimitive.content
                 ResolvedSourceModule(field("group"), field("module"), field("version"), Path.of(field("file")).toAbsolutePath().normalize(),
                     field("configuration"), record["introducedBy"]?.jsonArray.orEmpty().map { it.jsonPrimitive.content }.toSet())
-            }.filter { it.file.isRegularFile() }
+            }.filter { it.file.isRegularFile() } + substitutedModules).distinctBy { Triple(it.key, it.configuration, it.file) }
             receipt = bound
             PassResult(name, emptyList())
         } catch (failure: Exception) {
@@ -407,6 +424,8 @@ class NeoForgeSourceClasspath(
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 }
+
+data class ResolvedMissingJar(val file: Path, val sourceModule: ResolvedSourceModule? = null)
 
 /** One resolved module artifact of the 1.21.1 build: its identity, the configuration that resolved it, and the file. */
 data class ResolvedSourceModule(val group: String, val module: String, val version: String, val file: Path, val configuration: String,

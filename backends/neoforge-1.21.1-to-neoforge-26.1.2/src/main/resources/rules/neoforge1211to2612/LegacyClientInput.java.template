@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Objects;
+import net.minecraft.client.player.ClientInput;
+import net.minecraft.world.entity.player.Input;
+
+/** Zero-reflection mutator helpers for 1.21.1 {@code ClientInput} boolean fields backed by immutable {@code Input} records in 26.1.2. */
+public final class LegacyClientInput {
+    private LegacyClientInput() {}
+
+    public static boolean setForward(ClientInput input, boolean value) {
+        Input cur = Objects.requireNonNull(input).keyPresses;
+        input.keyPresses = new Input(value, cur.backward(), cur.left(), cur.right(), cur.jump(), cur.shift(), cur.sprint());
+        return value;
+    }
+
+    public static boolean orForward(ClientInput input, boolean value) {
+        Input cur = Objects.requireNonNull(input).keyPresses;
+        boolean next = cur.forward() | value;
+        input.keyPresses = new Input(next, cur.backward(), cur.left(), cur.right(), cur.jump(), cur.shift(), cur.sprint());
+        return next;
+    }
+
+    public static boolean andForward(ClientInput input, boolean value) {
+        Input cur = Objects.requireNonNull(input).keyPresses;
+        boolean next = cur.forward() & value;
+        input.keyPresses = new Input(next, cur.backward(), cur.left(), cur.right(), cur.jump(), cur.shift(), cur.sprint());
+        return next;
+    }
+
+    public static boolean xorForward(ClientInput input, boolean value) {
+        Input cur = Objects.requireNonNull(input).keyPresses;
+        boolean next = cur.forward() ^ value;
+        input.keyPresses = new Input(next, cur.backward(), cur.left(), cur.right(), cur.jump(), cur.shift(), cur.sprint());
+        return next;
+    }
+
+    public static boolean setBackward(ClientInput input, boolean value) {
+        Input cur = Objects.requireNonNull(input).keyPresses;
+        input.keyPresses = new Input(cur.forward(), value, cur.left(), cur.right(), cur.jump(), cur.shift(), cur.sprint());
+        return value;
+    }
+
+    public static boolean orBackward(ClientInput input, boolean value) {
+        Input cur = Objects.requireNonNull(input).keyPresses;
+        boolean next = cur.backward() | value;
+        input.keyPresses = new Input(cur.forward(), next, cur.left(), cur.right(), cur.jump(), cur.shift(), cur.sprint());
+        return next;
+    }
+
+    public static boolean andBackward(ClientInput input, boolean value) {
+        Input cur = Objects.requireNonNull(input).keyPresses;
+        boolean next = cur.backward() & value;
+        input.keyPresses = new Input(cur.forward(), next, cur.left(), cur.right(), cur.jump(), cur.shift(), cur.sprint());
+        return next;
+    }
+
+    public static boolean xorBackward(ClientInput input, boolean value) {
+        Input cur = Objects.requireNonNull(input).keyPresses;
+        boolean next = cur.backward() ^ value;
+        input.keyPresses = new Input(cur.forward(), next, cur.left(), cur.right(), cur.jump(), cur.shift(), cur.sprint());
+        return next;
+    }
+
+    public static boolean setLeft(ClientInput input, boolean value) {
+        Input cur = Objects.requireNonNull(input).keyPresses;
+        input.keyPresses = new Input(cur.forward(), cur.backward(), value, cur.right(), cur.jump(), cur.shift(), cur.sprint());
+        return value;
+    }
+
+    public static boolean orLeft(ClientInput input, boolean value) {
+        Input cur = Objects.requireNonNull(input).keyPresses;
+        boolean next = cur.left() | value;
+        input.keyPresses = new Input(cur.forward(), cur.backward(), next, cur.right(), cur.jump(), cur.shift(), cur.sprint());
+        return next;
+    }
+
+    public static boolean andLeft(ClientInput input, boolean value) {
+        Input cur = Objects.requireNonNull(input).keyPresses;
+        boolean next = cur.left() & value;
+        input.keyPresses = new Input(cur.forward(), cur.backward(), next, cur.right(), cur.jump(), cur.shift(), cur.sprint());
+        return next;
+    }
+
+    public static boolean xorLeft(ClientInput input, boolean value) {
+        Input cur = Objects.requireNonNull(input).keyPresses;
+        boolean next = cur.left() ^ value;
+        input.keyPresses = new Input(cur.forward(), cur.backward(), next, cur.right(), cur.jump(), cur.shift(), cur.sprint());
+        return next;
+    }
+
+    public static boolean setRight(ClientInput input, boolean value) {
+        Input cur = Objects.requireNonNull(input).keyPresses;
+        input.keyPresses = new Input(cur.forward(), cur.backward(), cur.left(), value, cur.jump(), cur.shift(), cur.sprint());
+        return value;
+    }
+
+    public static boolean orRight(ClientInput input, boolean value) {
+        Input cur = Objects.requireNonNull(input).keyPresses;
+        boolean next = cur.right() | value;
+        input.keyPresses = new Input(cur.forward(), cur.backward(), cur.left(), next, cur.jump(), cur.shift(), cur.sprint());
+        return next;
+    }
+
+    public static boolean andRight(ClientInput input, boolean value) {
+        Input cur = Objects.requireNonNull(input).keyPresses;
+        boolean next = cur.right() & value;
+        input.keyPresses = new Input(cur.forward(), cur.backward(), cur.left(), next, cur.jump(), cur.shift(), cur.sprint());
+        return next;
+    }
+
+    public static boolean xorRight(ClientInput input, boolean value) {
+        Input cur = Objects.requireNonNull(input).keyPresses;
+        boolean next = cur.right() ^ value;
+        input.keyPresses = new Input(cur.forward(), cur.backward(), cur.left(), next, cur.jump(), cur.shift(), cur.sprint());
+        return next;
+    }
+
+    public static boolean setJump(ClientInput input, boolean value) {
+        Input cur = Objects.requireNonNull(input).keyPresses;
+        input.keyPresses = new Input(cur.forward(), cur.backward(), cur.left(), cur.right(), value, cur.shift(), cur.sprint());
+        return value;
+    }
+
+    public static boolean orJump(ClientInput input, boolean value) {
+        Input cur = Objects.requireNonNull(input).keyPresses;
+        boolean next = cur.jump() | value;
+        input.keyPresses = new Input(cur.forward(), cur.backward(), cur.left(), cur.right(), next, cur.shift(), cur.sprint());
+        return next;
+    }
+
+    public static boolean andJump(ClientInput input, boolean value) {
+        Input cur = Objects.requireNonNull(input).keyPresses;
+        boolean next = cur.jump() & value;
+        input.keyPresses = new Input(cur.forward(), cur.backward(), cur.left(), cur.right(), next, cur.shift(), cur.sprint());
+        return next;
+    }
+
+    public static boolean xorJump(ClientInput input, boolean value) {
+        Input cur = Objects.requireNonNull(input).keyPresses;
+        boolean next = cur.jump() ^ value;
+        input.keyPresses = new Input(cur.forward(), cur.backward(), cur.left(), cur.right(), next, cur.shift(), cur.sprint());
+        return next;
+    }
+
+    public static boolean setShift(ClientInput input, boolean value) {
+        Input cur = Objects.requireNonNull(input).keyPresses;
+        input.keyPresses = new Input(cur.forward(), cur.backward(), cur.left(), cur.right(), cur.jump(), value, cur.sprint());
+        return value;
+    }
+
+    public static boolean orShift(ClientInput input, boolean value) {
+        Input cur = Objects.requireNonNull(input).keyPresses;
+        boolean next = cur.shift() | value;
+        input.keyPresses = new Input(cur.forward(), cur.backward(), cur.left(), cur.right(), cur.jump(), next, cur.sprint());
+        return next;
+    }
+
+    public static boolean andShift(ClientInput input, boolean value) {
+        Input cur = Objects.requireNonNull(input).keyPresses;
+        boolean next = cur.shift() & value;
+        input.keyPresses = new Input(cur.forward(), cur.backward(), cur.left(), cur.right(), cur.jump(), next, cur.sprint());
+        return next;
+    }
+
+    public static boolean xorShift(ClientInput input, boolean value) {
+        Input cur = Objects.requireNonNull(input).keyPresses;
+        boolean next = cur.shift() ^ value;
+        input.keyPresses = new Input(cur.forward(), cur.backward(), cur.left(), cur.right(), cur.jump(), next, cur.sprint());
+        return next;
+    }
+}

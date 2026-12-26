@@ -111,6 +111,8 @@ internal class Neo2612LegacyTintViews(private val enabled: Boolean = true) {
 
         val usesLightView = owner.findAll(MethodCallExpr::class.java).any {
             it.nameAsString in LIGHT_METHODS
+        } || owner.findAll(com.github.javaparser.ast.expr.ClassExpr::class.java).any {
+            it.type.asString().substringAfterLast('.') == SIMPLE
         }
         return if (usesLightView) LIGHT_VIEW else COMMON_VIEW
     }

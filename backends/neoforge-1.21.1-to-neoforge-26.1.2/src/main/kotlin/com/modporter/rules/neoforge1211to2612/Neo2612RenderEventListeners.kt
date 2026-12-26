@@ -67,8 +67,13 @@ internal class Neo2612RenderEventListeners(units: List<CompilationUnit>,
     private val firstPersonBuffers = java.util.Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
     private val claimedNodes = java.util.Collections.newSetFromMap(IdentityHashMap<Node, Boolean>())
     private val visibilityPatterns = java.util.Collections.newSetFromMap(IdentityHashMap<InstanceOfExpr, Boolean>())
+    private val modelSwapPatterns = java.util.Collections.newSetFromMap(IdentityHashMap<InstanceOfExpr, Boolean>())
     private val operandRewrites = IdentityHashMap<InstanceOfExpr, String>()
     private val visibilityUnitSet = java.util.Collections.newSetFromMap(IdentityHashMap<CompilationUnit, Boolean>())
+    /** Proven render-event wrapper classes (and static nested subclasses) qualified names -> wrapped 1.21.1 event FQN. */
+    private val wrapperEventTypes = mutableMapOf<String, String>()
+    private val wrapperOwnedTypes = java.util.Collections.newSetFromMap(IdentityHashMap<ClassOrInterfaceType, Boolean>())
+    private val wrapperOwnedParams = java.util.Collections.newSetFromMap(IdentityHashMap<Parameter, Boolean>())
     val claims: Set<Node> get() = claimedNodes
     fun patternOperandRewrites(unit: CompilationUnit): Map<InstanceOfExpr, String> =
         operandRewrites.filterKeys { it.findCompilationUnit().orElse(null) === unit }
@@ -84,12 +89,165 @@ internal class Neo2612RenderEventListeners(units: List<CompilationUnit>,
         private set
 
     init {
+        discoverWrappers(units)
         for (unit in units) {
             if (Neo2612EntityRendering.isMixinUnit(unit)) continue
             try {
                 bind(unit)
             } catch (failure: RuntimeException) {
                 failures[unit] = failure.message ?: failure.toString()
+            }
+        }
+    }
+
+    /**
+     * Discovers pure render-event wrapper classes (e.g. cross-loader event abstraction layers) that hold a final
+     * RenderLivingEvent or RenderPlayerEvent field initialized in a 1-arg constructor and only expose delegating
+     * getters (getEntity, getPoseStack, getPartialTick, getPackedLight, isCanceled, setCanceled, getRenderer,
+     * getMultiBufferSource), together with any static nested Pre/Post subclasses calling `super(e)`.
+     */
+    private fun discoverWrappers(units: List<CompilationUnit>) {
+        val playerRendererInterfaceMethods = mutableSetOf<Pair<String, String>>()
+        for (unit in units) {
+            if (Neo2612EntityRendering.isMixinUnit(unit)) continue
+            val text = com.modporter.platforms.SourceMask.mask(unit.toString())
+            if (!text.contains("RenderLivingEvent") && !text.contains("RenderPlayerEvent")) continue
+            for (cls in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                if (cls.isInterface) continue
+                val fieldDecl = cls.fields.singleOrNull { fd ->
+                    fd.isFinal && fd.variables.size == 1 &&
+                        qualified(fd.variables.single().type)?.let { it in LIVING || it in PLAYER } == true
+                } ?: continue
+                val fieldVar = fieldDecl.variables.single()
+                val fieldType = fieldVar.type as? ClassOrInterfaceType ?: continue
+                val eventFqn = qualified(fieldType) ?: continue
+                val isPlayer = eventFqn in PLAYER
+                val ctor = cls.constructors.singleOrNull { c ->
+                    c.parameters.size == 1 && qualified(c.getParameter(0).type) == eventFqn
+                } ?: continue
+                val ctorParam = ctor.getParameter(0)
+                val ctorParamType = ctorParam.type as? ClassOrInterfaceType ?: continue
+                val ctorStmt = ctor.body.statements.singleOrNull() as? ExpressionStmt ?: continue
+                val ctorAssign = ctorStmt.expression as? AssignExpr ?: continue
+                if (ctorAssign.operator != AssignExpr.Operator.ASSIGN ||
+                    (ctorAssign.value as? NameExpr)?.nameAsString != ctorParam.nameAsString) continue
+                val fieldName = fieldVar.nameAsString
+
+                // Validate every method in cls only delegates supported members of fieldName.
+                val entityCalls = mutableListOf<MethodCallExpr>()
+                val lightCalls = mutableListOf<MethodCallExpr>()
+                val bufferCalls = mutableListOf<MethodCallExpr>()
+                val rendererMethods = mutableListOf<MethodDeclaration>()
+                var valid = true
+                for (method in cls.methods) {
+                    val uses = method.findAll(NameExpr::class.java).filter { it.nameAsString == fieldName }
+                    if (uses.isEmpty()) continue
+                    val singleStmt = method.body.orElse(null)?.statements?.singleOrNull()
+                    if (uses.size != 1 || singleStmt == null) { valid = false; break }
+                    if (singleStmt is ExpressionStmt) {
+                        val voidCall = singleStmt.expression as? MethodCallExpr
+                        if (voidCall != null && voidCall.scope.orElse(null) === uses.single() &&
+                            voidCall.nameAsString == "setCanceled" && voidCall.arguments.size == 1 &&
+                            method.parameters.size == 1 && (voidCall.getArgument(0) as? NameExpr)?.nameAsString == method.getParameter(0).nameAsString
+                        ) continue
+                        valid = false; break
+                    }
+                    val ret = singleStmt as? com.github.javaparser.ast.stmt.ReturnStmt
+                    val singleCall = ret?.expression?.orElse(null) as? MethodCallExpr
+                    if (singleCall == null || singleCall.scope.orElse(null) !== uses.single() || singleCall.arguments.isNotEmpty()) {
+                        valid = false; break
+                    }
+                    when (singleCall.nameAsString) {
+                        "getEntity" -> entityCalls += singleCall
+                        "getPackedLight" -> lightCalls += singleCall
+                        "getMultiBufferSource" -> bufferCalls += singleCall
+                        "getPoseStack", "getPartialTick", "isCanceled" -> Unit
+                        "getRenderer" -> {
+                            if (isPlayer && qualified(method.type) == "net.minecraft.client.renderer.entity.player.PlayerRenderer") {
+                                rendererMethods += method
+                            } else {
+                                valid = false; break
+                            }
+                        }
+                        else -> { valid = false; break }
+                    }
+                }
+                if (!valid) continue
+
+                // Collect static nested subclasses wrapping Pre / Post via single-arg constructor calling super(e).
+                val subWrappers = mutableListOf<Triple<ClassOrInterfaceDeclaration, Parameter, String>>()
+                for (member in cls.members.filterIsInstance<ClassOrInterfaceDeclaration>()) {
+                    if (!member.isStatic || member.isInterface) continue
+                    val ext = member.extendedTypes.singleOrNull()?.let(::qualified) ?: continue
+                    val clsFqn = cls.fullyQualifiedName.orElse(null) ?: continue
+                    if (ext != clsFqn) continue
+                    val subCtor = member.constructors.singleOrNull() ?: continue
+                    if (subCtor.parameters.size != 1) continue
+                    val subParam = subCtor.getParameter(0)
+                    val subFqn = qualified(subParam.type) ?: continue
+                    if (if (isPlayer) subFqn !in PLAYER else subFqn !in LIVING) continue
+                    val superInv = subCtor.body.statements.singleOrNull() as? com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt ?: continue
+                    if (superInv.isThis || superInv.arguments.size != 1 || (superInv.getArgument(0) as? NameExpr)?.nameAsString != subParam.nameAsString) continue
+                    if (member.methods.isNotEmpty() || member.fields.isNotEmpty()) continue
+                    subWrappers += Triple(member, subParam, subFqn)
+                }
+
+                // Register wrapper & plan rewrites.
+                cls.fullyQualifiedName.ifPresent { wrapperEventTypes[it] = eventFqn }
+                wrapperOwnedTypes += fieldType
+                wrapperOwnedTypes += ctorParamType
+                wrapperOwnedParams += ctorParam
+                for ((subCls, subParam, subFqn) in subWrappers) {
+                    subCls.fullyQualifiedName.ifPresent { wrapperEventTypes[it] = subFqn }
+                    (subParam.type as? ClassOrInterfaceType)?.let { wrapperOwnedTypes += it }
+                    wrapperOwnedParams += subParam
+                }
+                for (rm in rendererMethods) {
+                    for (iface in cls.implementedTypes) {
+                        qualified(iface)?.let { playerRendererInterfaceMethods += it to rm.nameAsString }
+                    }
+                }
+                used = true
+                actions.getOrPut(unit) { mutableListOf() } += {
+                    if (!isPlayer) {
+                        fieldVar.setType(StaticJavaParser.parseClassOrInterfaceType(fieldType.nameWithScope + "<?, ?, ?>"))
+                        ctorParam.setType(StaticJavaParser.parseClassOrInterfaceType(ctorParamType.nameWithScope + "<?, ?, ?>"))
+                        for ((_, subParam, _) in subWrappers) {
+                            val st = subParam.type as ClassOrInterfaceType
+                            subParam.setType(StaticJavaParser.parseClassOrInterfaceType(st.nameWithScope + "<?, ?, ?>"))
+                        }
+                    }
+                    for (c in entityCalls) c.replace(StaticJavaParser.parseExpression<Expression>("${pkg()}.LegacyRenderEvents.entity($fieldName)"))
+                    for (c in lightCalls) c.replace(StaticJavaParser.parseExpression<Expression>("${pkg()}.LegacyRenderEvents.light($fieldName)"))
+                    for (c in bufferCalls) c.replace(StaticJavaParser.parseExpression<Expression>("${pkg()}.LegacyRenderEvents.wrapperBuffers($fieldName)"))
+                    for (rm in rendererMethods) {
+                        rm.setType(StaticJavaParser.parseClassOrInterfaceType("net.minecraft.client.renderer.entity.player.AvatarRenderer<?>"))
+                    }
+                    if (rendererMethods.isNotEmpty()) {
+                        unit.imports.removeIf { !it.isAsterisk && it.nameAsString == "net.minecraft.client.renderer.entity.player.PlayerRenderer" }
+                    }
+                }
+            }
+        }
+        // Retype PlayerRenderer -> AvatarRenderer<?> on the interface methods implemented by discovered RenderPlayerEvent wrappers.
+        if (playerRendererInterfaceMethods.isNotEmpty()) {
+            for (unit in units) {
+                for (iface in unit.findAll(ClassOrInterfaceDeclaration::class.java).filter { it.isInterface }) {
+                    val ifaceFqn = iface.fullyQualifiedName.orElse(null) ?: continue
+                    val matched = iface.methods.filter { m ->
+                        (ifaceFqn to m.nameAsString) in playerRendererInterfaceMethods &&
+                            qualified(m.type) == "net.minecraft.client.renderer.entity.player.PlayerRenderer"
+                    }
+                    if (matched.isEmpty()) continue
+                    actions.getOrPut(unit) { mutableListOf() } += {
+                        for (m in matched) {
+                            m.setType(StaticJavaParser.parseClassOrInterfaceType("net.minecraft.client.renderer.entity.player.AvatarRenderer<?>"))
+                        }
+                        if (unit.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == "PlayerRenderer" }) {
+                            unit.imports.removeIf { !it.isAsterisk && it.nameAsString == "net.minecraft.client.renderer.entity.player.PlayerRenderer" }
+                        }
+                    }
+                }
             }
         }
     }
@@ -107,6 +265,9 @@ internal class Neo2612RenderEventListeners(units: List<CompilationUnit>,
 
     /** Whether [test] is a HeadedModel/HumanoidModel pattern test on `event.getRenderer().getModel()` owned here. */
     fun ownsVisibilityPattern(test: InstanceOfExpr): Boolean = test in visibilityPatterns
+
+    /** Whether [test] is a LivingEntityRenderer pattern test on `event.getRenderer()` for model-swap handling owned here. */
+    fun ownsModelSwapPattern(test: InstanceOfExpr): Boolean = test in modelSwapPatterns
 
     fun notes(fileOf: (CompilationUnit) -> String): List<ReportNote> =
         notes.filter { (unit, _) -> unit !in failures }.map { (unit, text) -> ReportNote(NOTES, fileOf(unit) + text) }
@@ -134,6 +295,7 @@ internal class Neo2612RenderEventListeners(units: List<CompilationUnit>,
         if (names.none { text.contains(it) }) return
         val instanceTests = java.util.Collections.newSetFromMap(IdentityHashMap<ClassOrInterfaceType, Boolean>())
         for (parameter in unit.findAll(Parameter::class.java)) {
+            if (parameter in wrapperOwnedParams) continue
             val name = qualified(parameter.type) ?: continue
             val method = parameter.parentNode.orElse(null) as? MethodDeclaration
             if (name in FIRST_PERSON) {
@@ -215,10 +377,33 @@ internal class Neo2612RenderEventListeners(units: List<CompilationUnit>,
                 }
             }
         }
+        // Wrapper registration class literals paired with a discovered wrapper's constructor reference (e.g. registerWrapper(..., RenderLivingEvent.Post.class, Wrapper.Post::new, ...)).
+        if (wrapperEventTypes.isNotEmpty()) {
+            for (classExpr in unit.findAll(ClassExpr::class.java)) {
+                val type = classExpr.type as? ClassOrInterfaceType ?: continue
+                val eventFqn = qualified(type) ?: continue
+                if (eventFqn !in LIVING && eventFqn !in PLAYER) continue
+                val parentCall = classExpr.parentNode.orElse(null) as? MethodCallExpr ?: continue
+                val hasMatchingWrapper = parentCall.arguments.any { arg ->
+                    when (arg) {
+                        is MethodReferenceExpr -> arg.identifier == "new" &&
+                            (arg.scope as? TypeExpr)?.type?.let(::qualified)?.let { wrapperEventTypes[it] == eventFqn } == true
+                        is LambdaExpr -> arg.findAll(ObjectCreationExpr::class.java).any { creation ->
+                            qualified(creation.type)?.let { wrapperEventTypes[it] == eventFqn } == true
+                        }
+                        else -> false
+                    }
+                }
+                if (hasMatchingWrapper) {
+                    type.findAll(ClassOrInterfaceType::class.java).forEach { instanceTests += it }
+                    instanceTests += type
+                }
+            }
+        }
         // Any other reference to the 1.21.1 event types (a field, a local, a lambda parameter, a cast) has no transport.
         for (type in unit.findAll(ClassOrInterfaceType::class.java)) {
             if (type.nameAsString !in setOf("Pre", "Post", "RenderLivingEvent", "RenderPlayerEvent")) continue
-            if (type in instanceTests) continue
+            if (type in instanceTests || type in wrapperOwnedTypes) continue
             val name = qualified(type) ?: continue
             if (name !in LIVING && name !in PLAYER) continue
             if (type.parentNode.orElse(null) is ClassOrInterfaceType) continue
@@ -320,10 +505,29 @@ internal class Neo2612RenderEventListeners(units: List<CompilationUnit>,
         val entityCalls = mutableListOf<MethodCallExpr>()
         val lightCalls = mutableListOf<MethodCallExpr>()
         val bufferCalls = mutableListOf<MethodCallExpr>()
+        val postFromPreCreations = java.util.Collections.newSetFromMap(IdentityHashMap<ObjectCreationExpr, Boolean>())
+        val postFromPreInnerCalls = java.util.Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
         var hasVisibilityReads = false
         val instanceTests = mutableListOf<ClassOrInterfaceType>()
         val eventClass = runCatching { parameter.type.resolve().asReferenceType() }.getOrNull()
         val isPre = (parameter.type as ClassOrInterfaceType).nameAsString == "Pre" && !player
+        if (isPre) {
+            for (creation in method.findAll(ObjectCreationExpr::class.java)) {
+                if (creation.anonymousClassBody.isPresent || creation.arguments.size != 6) continue
+                if (qualified(creation.type) != "${EVENTS}RenderLivingEvent.Post") continue
+                val expected = listOf("getEntity", "getRenderer", "getPartialTick", "getPoseStack", "getMultiBufferSource", "getPackedLight")
+                val matches = creation.arguments.zip(expected).all { (arg, name) ->
+                    arg is MethodCallExpr && arg.nameAsString == name && arg.arguments.isEmpty() &&
+                        (arg.scope.orElse(null) as? NameExpr)?.let { it.nameAsString == event && declarationOf(it) === parameter } == true
+                }
+                if (!matches) continue
+                postFromPreCreations += creation
+                creation.arguments.filterIsInstance<MethodCallExpr>().forEach { postFromPreInnerCalls += it }
+                creation.type.findAll(ClassOrInterfaceType::class.java).forEach { instanceTests += it }
+                instanceTests += creation.type
+                claimedNodes += creation
+            }
+        }
         for (use in method.findAll(NameExpr::class.java).filter { it.nameAsString == event }) {
             // `event instanceof` its own class or a superclass, without a pattern: always true for the posted (non-null) event, and
             // the same test of the 26.1.2 raw event class.
@@ -341,6 +545,7 @@ internal class Neo2612RenderEventListeners(units: List<CompilationUnit>,
             require(call != null && call.scope.orElse(null) === use) {
                 "The 1.21.1 render event of ${method.nameAsString} is used other than as the receiver of its members: ${use.parentNode.orElse(use)}"
             }
+            if (call in postFromPreInnerCalls) continue
             when {
                 call.nameAsString == "getEntity" && call.arguments.isEmpty() -> entityCalls += call
                 call.nameAsString == "getPackedLight" && call.arguments.isEmpty() -> lightCalls += call
@@ -350,6 +555,7 @@ internal class Neo2612RenderEventListeners(units: List<CompilationUnit>,
                 }
                 call.nameAsString == "getRenderer" && call.arguments.isEmpty() -> {
                     if (bindShadowHelperRendererRead(unit, method, call)) continue
+                    if (bindModelSwapRead(unit, method, call, isPre)) continue
                     require(bindVisibilityModelRead(unit, method, call, isPre, event)) {
                         "The 1.21.1 render event member ${call.nameAsString} of ${method.nameAsString} has no 26.1.2 transport: ${REFUSED.getValue("getRenderer")}: $call"
                     }
@@ -365,6 +571,9 @@ internal class Neo2612RenderEventListeners(units: List<CompilationUnit>,
         val dropped = if (player) emptyList() else eventTypeParameters(method, parameter)
         val line = method.begin.map { it.line }.orElse(0)
         actions.getOrPut(unit) { mutableListOf() } += {
+            for (creation in postFromPreCreations) {
+                creation.replace(StaticJavaParser.parseExpression<Expression>("${pkg()}.LegacyRenderEvents.postFromPre($event)"))
+            }
             for (call in entityCalls) {
                 call.replace(StaticJavaParser.parseExpression<Expression>("${pkg()}.LegacyRenderEvents.entity($event)"))
             }
@@ -491,6 +700,84 @@ internal class Neo2612RenderEventListeners(units: List<CompilationUnit>,
         operandRewrites[test] = "${pkg()}.LegacyRenderEvents.modelForVisibility($event)"
         visibilityMixins = true
         visibilityUnitSet += unit
+        return true
+    }
+
+    /**
+     * Proves `event.getRenderer() instanceof LivingEntityRenderer r` in a `RenderLivingEvent.Pre` listener
+     * whose pattern variable `r` only tests `r.model instanceof ...` and assigns `r.model = new LegacyModel(...)`:
+     * keeps the pattern on native 26.1.2 `LivingEntityRenderer<?, ?, ?>` and routes model reads/writes through
+     * `LegacyRenderEvents.swappedModel` / `LegacyRenderEvents.swapModel`.
+     */
+    private fun bindModelSwapRead(unit: CompilationUnit, method: MethodDeclaration, rendererCall: MethodCallExpr, isPre: Boolean): Boolean {
+        if (!isPre || deferred(rendererCall, method)) return false
+        val test = (rendererCall.parentNode.orElse(null) as? InstanceOfExpr)
+            ?.takeIf { it.expression === rendererCall && it.pattern.isPresent } ?: return false
+        val patternVar = test.pattern.get() as? TypePatternExpr ?: return false
+        val testedType = qualified(test.type)
+            ?: (test.type as? ClassOrInterfaceType)?.nameAsString?.takeIf { it == "LivingEntityRenderer" }
+                ?.let { "net.minecraft.client.renderer.entity.LivingEntityRenderer" }
+            ?: return false
+        if (testedType != "net.minecraft.client.renderer.entity.LivingEntityRenderer") return false
+        val varName = patternVar.nameAsString
+        val sameNamedDeclarations = method.findAll(Node::class.java).count { node ->
+            node is Parameter && node.nameAsString == varName ||
+                node is VariableDeclarator && node.nameAsString == varName ||
+                node is TypePatternExpr && node.nameAsString == varName
+        }
+        val uses = method.findAll(NameExpr::class.java).filter { nameExpr ->
+            nameExpr.nameAsString == varName && run {
+                val decl = declarationOf(nameExpr)
+                decl === patternVar || (decl == null && sameNamedDeclarations == 1)
+            }
+        }
+        if (uses.isEmpty() || uses.any { deferred(it, method) }) return false
+        val modelReads = mutableListOf<FieldAccessExpr>()
+        val modelWrites = mutableListOf<AssignExpr>()
+        val valid = uses.all { use ->
+            val fa = use.parentNode.orElse(null) as? FieldAccessExpr ?: return@all false
+            if (fa.scope !== use || fa.nameAsString != "model") return@all false
+            when (val host = fa.parentNode.orElse(null)) {
+                is InstanceOfExpr -> {
+                    if (host.expression !== fa) return@all false
+                    modelReads += fa
+                    true
+                }
+                is AssignExpr -> {
+                    if (host.target !== fa || host.operator != AssignExpr.Operator.ASSIGN || host.parentNode.orElse(null) !is ExpressionStmt) {
+                        return@all false
+                    }
+                    modelWrites += host
+                    true
+                }
+                else -> false
+            }
+        }
+        if (!valid) return false
+        claimedNodes += rendererCall
+        claimedNodes += test
+        claimedNodes += test.type
+        modelSwapPatterns += test
+        livingSubmissions = true
+        actions.getOrPut(unit) { mutableListOf() } += {
+            for (fa in modelReads) {
+                fa.replace(StaticJavaParser.parseExpression<Expression>("${pkg()}.LegacyRenderEvents.swappedModel($varName)"))
+            }
+            for (assign in modelWrites) {
+                val rhs = assign.value.clone()
+                assign.replace(MethodCallExpr(StaticJavaParser.parseExpression("${pkg()}.LegacyRenderEvents"), "swapModel")
+                    .addArgument(NameExpr(varName))
+                    .addArgument(rhs))
+            }
+            val java21 = com.github.javaparser.JavaParser(
+                com.github.javaparser.ParserConfiguration().setLanguageLevel(com.github.javaparser.ParserConfiguration.LanguageLevel.JAVA_21)
+            )
+            val parsed = java21.parseExpression<InstanceOfExpr>(
+                "x instanceof net.minecraft.client.renderer.entity.LivingEntityRenderer<?, ?, ?> $varName"
+            ).result.orElseThrow()
+            parsed.setExpression(test.expression.clone())
+            test.replace(parsed)
+        }
         return true
     }
 }

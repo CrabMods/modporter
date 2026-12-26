@@ -40,8 +40,12 @@ public final class LegacyReflectiveGameTests {
     }
 
     private static Identifier identity(LegacyTestDefinition test) {
+        String lowerName = test.testName().toLowerCase(Locale.ROOT);
+        if (lowerName.indexOf(':') >= 0) {
+            return Identifier.parse(lowerName);
+        }
         Identifier structure = Identifier.parse(test.structureName());
-        return Identifier.fromNamespaceAndPath(structure.getNamespace(), test.testName().toLowerCase(Locale.ROOT));
+        return Identifier.fromNamespaceAndPath(structure.getNamespace(), lowerName);
     }
 
     public static boolean isLegacy(GameTestInfo info) {

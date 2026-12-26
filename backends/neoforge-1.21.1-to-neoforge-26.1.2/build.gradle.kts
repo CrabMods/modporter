@@ -21,7 +21,7 @@ dependencies {
 kotlin { jvmToolchain(17) }
 tasks.test {
     useJUnitPlatform()
-    maxHeapSize = "1g"
+    maxHeapSize = "3g"
     testLogging { events("passed", "skipped", "failed") }
 }
 tasks.processResources {

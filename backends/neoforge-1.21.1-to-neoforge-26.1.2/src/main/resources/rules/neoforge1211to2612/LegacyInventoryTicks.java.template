@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package @PACKAGE@;
 
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 
@@ -12,6 +15,14 @@ public final class LegacyInventoryTicks {
     public static void tick(ItemStack stack, Level level, Entity owner, int slot, boolean selected) {
         if (stack.getPopTime() > 0) stack.setPopTime(stack.getPopTime() - 1);
         ((LegacyInventoryTick) stack.getItem()).modporterInventoryTick(stack, level, owner, slot, selected);
+    }
+    /** Virtual 1.21.1 Item#inventoryTick dispatch for containers/helpers ticking arbitrary stacks. */
+    public static void invoke(Item item, ItemStack stack, Level level, Entity owner, int slot, boolean selected) {
+        if (item instanceof LegacyInventoryTick legacy) {
+            legacy.modporterInventoryTick(stack, level, owner, slot, selected);
+        } else if (level instanceof ServerLevel serverLevel) {
+            item.inventoryTick(stack, serverLevel, owner, selected ? EquipmentSlot.MAINHAND : null);
+        }
     }
     /** The source Item method did nothing; invoking this retains argument evaluation and super-call ordering. */
     public static void emptySuper(ItemStack stack, Level level, Entity owner, int slot, boolean selected) {}

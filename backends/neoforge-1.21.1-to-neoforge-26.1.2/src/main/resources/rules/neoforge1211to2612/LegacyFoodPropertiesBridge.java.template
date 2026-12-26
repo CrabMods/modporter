@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.google.common.collect.ImmutableList;
+import com.google.common.collect.MapMaker;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentMap;
+import java.util.function.Supplier;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.food.FoodConstants;
+import net.minecraft.world.food.FoodProperties;
+import net.minecraft.world.item.ItemStack;
+
+/**
+ * Zero-reflection, leak-free bridge preserving the removed 1.21.1 FoodProperties fields
+ * (`eatSeconds`, `usingConvertsTo`, `effects`) alongside real 26.1.2 `net.minecraft.world.food.FoodProperties`
+ * instances via weak identity keys. Uses only vanilla Minecraft + Guava classes.
+ */
+public final class LegacyFoodPropertiesBridge {
+    private LegacyFoodPropertiesBridge() {}
+
+    private record Extra(float eatSeconds, Optional<ItemStack> usingConvertsTo, List<PossibleEffect> effects) {}
+
+    private static final ConcurrentMap<FoodProperties, Extra> EXTRAS = new MapMaker().weakKeys().makeMap();
+
+    public static FoodProperties create(
+            int nutrition,
+            float saturation,
+            boolean canAlwaysEat,
+            float eatSeconds,
+            Optional<ItemStack> usingConvertsTo,
+            List<PossibleEffect> effects) {
+        FoodProperties food = new FoodProperties(nutrition, saturation, canAlwaysEat);
+        EXTRAS.put(food, new Extra(eatSeconds, usingConvertsTo == null ? Optional.empty() : usingConvertsTo,
+            effects == null ? List.of() : List.copyOf(effects)));
+        return food;
+    }
+
+    public static float eatSeconds(FoodProperties food) {
+        Extra extra = EXTRAS.get(food);
+        return extra != null ? extra.eatSeconds() : 1.6F;
+    }
+
+    public static Optional<ItemStack> usingConvertsTo(FoodProperties food) {
+        Extra extra = EXTRAS.get(food);
+        return extra != null ? extra.usingConvertsTo() : Optional.empty();
+    }
+
+    public static List<PossibleEffect> effects(FoodProperties food) {
+        Extra extra = EXTRAS.get(food);
+        return extra != null ? extra.effects() : List.of();
+    }
+
+    public record PossibleEffect(Supplier<MobEffectInstance> effectSupplier, float probability) {
+        public MobEffectInstance effect() {
+            return new MobEffectInstance(this.effectSupplier.get());
+        }
+    }
+
+    public static class Builder {
+        private int nutrition;
+        private float saturationModifier;
+        private boolean canAlwaysEat;
+        private float eatSeconds = 1.6F;
+        private Optional<ItemStack> usingConvertsTo = Optional.empty();
+        private final ImmutableList.Builder<PossibleEffect> effects = ImmutableList.builder();
+
+        public Builder nutrition(int nutrition) {
+            this.nutrition = nutrition;
+            return this;
+        }
+
+        public Builder saturationModifier(float saturationModifier) {
+            this.saturationModifier = saturationModifier;
+            return this;
+        }
+
+        public Builder alwaysEdible() {
+            this.canAlwaysEat = true;
+            return this;
+        }
+
+        public Builder fast() {
+            this.eatSeconds = 0.8F;
+            return this;
+        }
+
+        public Builder usingConvertsTo(net.minecraft.world.level.ItemLike item) {
+            this.usingConvertsTo = Optional.of(new ItemStack(item));
+            return this;
+        }
+
+        public Builder effect(MobEffectInstance effect, float probability) {
+            this.effects.add(new PossibleEffect(() -> effect, probability));
+            return this;
+        }
+
+        public Builder effect(Supplier<MobEffectInstance> effect, float probability) {
+            this.effects.add(new PossibleEffect(effect, probability));
+            return this;
+        }
+
+        public FoodProperties build() {
+            float saturation = FoodConstants.saturationByModifier(this.nutrition, this.saturationModifier);
+            return create(this.nutrition, saturation, this.canAlwaysEat, this.eatSeconds, this.usingConvertsTo, this.effects.build());
+        }
+    }
+}

@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.AnvilMenu;
+import net.minecraft.world.item.ItemStack;
+import net.neoforged.neoforge.common.NeoForge;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Constant;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.ModifyConstant;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+/** Fires {@code LegacyAnvilRepairEvent} and feeds its breakChance into 26.1.2 {@code AnvilMenu#onTake}. */
+@Mixin(AnvilMenu.class)
+public abstract class LegacyAnvilRepairMixin {
+    @Unique
+    private ItemStack modporter$leftSnapshot = ItemStack.EMPTY;
+    @Unique
+    private ItemStack modporter$rightSnapshot = ItemStack.EMPTY;
+
+    @Inject(method = "onTake(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;)V", at = @At("HEAD"))
+    private void modporter$captureAnvilInputs(Player player, ItemStack carried, CallbackInfo ci) {
+        AbstractContainerMenu self = (AbstractContainerMenu) (Object) this;
+        this.modporter$leftSnapshot = self.getSlot(0).getItem().copy();
+        this.modporter$rightSnapshot = self.getSlot(1).getItem().copy();
+    }
+
+    @Inject(
+        method = "onTake(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;)V",
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/minecraft/world/inventory/ContainerLevelAccess;execute(Ljava/util/function/BiConsumer;)V"
+        )
+    )
+    private void modporter$postLegacyAnvilRepair(Player player, ItemStack carried, CallbackInfo ci) {
+        @EVENT@ event = new @EVENT@(player, this.modporter$leftSnapshot, this.modporter$rightSnapshot, carried);
+        NeoForge.EVENT_BUS.post(event);
+        @EVENT@.beginBreakChance(event.getBreakChance());
+    }
+
+    @ModifyConstant(
+        method = "lambda$onTake$0(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V",
+        constant = @Constant(floatValue = 0.12F)
+    )
+    private static float modporter$applyAnvilBreakChance(float original) {
+        return @EVENT@.currentBreakChance();
+    }
+
+    @Inject(method = "onTake(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;)V", at = @At("RETURN"))
+    private void modporter$clearAnvilBreakChance(Player player, ItemStack carried, CallbackInfo ci) {
+        @EVENT@.clearBreakChance();
+        this.modporter$leftSnapshot = ItemStack.EMPTY;
+        this.modporter$rightSnapshot = ItemStack.EMPTY;
+    }
+}

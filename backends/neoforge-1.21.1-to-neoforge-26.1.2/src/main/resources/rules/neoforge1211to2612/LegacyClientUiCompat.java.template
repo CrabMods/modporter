@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package @PACKAGE@;
 
-import java.lang.reflect.Field;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.client.Minecraft;
@@ -24,7 +23,6 @@ import org.jspecify.annotations.Nullable;
 /** 1.21.1 {@code StringSplitter#componentStyleAtWidth}, {@code KeyMapping.Category}, screen/skin/inventory helpers on 26.1.2. */
 public final class LegacyClientUiCompat {
     private static final ConcurrentHashMap<String, net.minecraft.client.KeyMapping.Category> KEY_CATEGORIES = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<Class<?>, Field> SLIM_FIELDS = new ConcurrentHashMap<>();
 
     private LegacyClientUiCompat() {}
 
@@ -123,32 +121,5 @@ public final class LegacyClientUiCompat {
 
     public static ClientAsset.@Nullable Texture skinTexture(@Nullable Identifier id) {
         return id == null ? null : new ClientAsset.ResourceTexture(id);
-    }
-
-    public static boolean isSlimModel(@Nullable Object model) {
-        if (model == null) {
-            return false;
-        }
-        Field field = SLIM_FIELDS.computeIfAbsent(model.getClass(), cls -> {
-            Class<?> cur = cls;
-            while (cur != null) {
-                try {
-                    Field f = cur.getDeclaredField("slim");
-                    f.setAccessible(true);
-                    return f;
-                } catch (NoSuchFieldException ignored) {
-                    cur = cur.getSuperclass();
-                }
-            }
-            return null;
-        });
-        if (field == null) {
-            return false;
-        }
-        try {
-            return field.getBoolean(model);
-        } catch (IllegalAccessException e) {
-            return false;
-        }
     }
 }

@@ -34,15 +34,24 @@ internal class Neo2612JeiCallbacks(private val enabled: Boolean) {
         if (isCategory) {
             if (declaresLegacyBackground(owner) && owner.getMethodsByName("getWidth").isEmpty()) {
                 actions += categoryBounds(owner)
-            } else if (inheritsLegacyBackground(owner)) {
-                for (method in unit.findAll(MethodDeclaration::class.java)) {
-                    if (!isCategoryDraw(method)) continue
-                    val parents = method.findAll(MethodCallExpr::class.java).filter {
-                        it.nameAsString == "draw" && it.arguments.size == 5 && it.scope.orElse(null)?.isSuperExpr == true
+            } else {
+                if (declaresLegacyBackground(owner)) {
+                    for (bg in owner.getMethodsByName("getBackground").filter { !it.isStatic && it.parameters.isEmpty() }) {
+                        if (bg.annotations.any { it.nameAsString in setOf("Override", "java.lang.Override") }) {
+                            actions += { bg.annotations.removeIf { it.nameAsString in setOf("Override", "java.lang.Override") } }
+                        }
                     }
-                    actions += {
-                        method.setName(DRAW_CONTENTS)
-                        parents.forEach { it.setName(DRAW_CONTENTS) }
+                }
+                if (inheritsLegacyBackground(owner)) {
+                    for (method in unit.findAll(MethodDeclaration::class.java)) {
+                        if (!isCategoryDraw(method)) continue
+                        val parents = method.findAll(MethodCallExpr::class.java).filter {
+                            it.nameAsString == "draw" && it.arguments.size == 5 && it.scope.orElse(null)?.isSuperExpr == true
+                        }
+                        actions += {
+                            method.setName(DRAW_CONTENTS)
+                            parents.forEach { it.setName(DRAW_CONTENTS) }
+                        }
                     }
                 }
             }

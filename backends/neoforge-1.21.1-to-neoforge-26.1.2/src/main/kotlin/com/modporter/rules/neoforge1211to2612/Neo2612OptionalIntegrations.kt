@@ -160,14 +160,60 @@ internal class Neo2612OptionalIntegrations(private val module: Path) {
 
         // JavaParser nodes compare structurally; guards belong to the node instance.
         val guards = java.util.IdentityHashMap<Node, GuardSite?>()
-        fun site(unit: SourceUnit, node: Node) = guards.getOrPut(node) { guardSite(unit, node) ?: registeredSite(unit, node) ?: carriedSite(unit, node) }
-        // 3. Integration units: unguarded dependency references, then units used only by integration units.
+        val deadMethods = units.indices.associateWith { java.util.Collections.newSetFromMap(java.util.IdentityHashMap<MethodDeclaration, Boolean>()) }
+        fun deadMethodSite(unit: SourceUnit, node: Node): GuardSite? {
+            val method = generateSequence<Node>(node) { it.parentNode.orElse(null) }.firstOrNull { it is MethodDeclaration } as? MethodDeclaration ?: return null
+            if (method !in deadMethods.getValue(unit.index)) return null
+            return GuardSite(Shape.DEAD_METHOD, method, proof = "method `${method.nameAsString}` requires an unavailable dependency and has no live callers")
+        }
+        fun site(unit: SourceUnit, node: Node) = deadMethodSite(unit, node)
+            ?: guards.getOrPut(node) { guardSite(unit, node) ?: registeredSite(unit, node) ?: carriedSite(unit, node) }
+        // 3. Integration units: unguarded dependency references (unless confined to dead non-override methods whose
+        //    only callers live inside integration units or guarded sites), then units used only by integration units.
         val integration = linkedMapOf<Int, String>()
+        val candidateMethodOnlyUnits = mutableListOf<Int>()
         refs.forEachIndexed { index, list ->
-            list.firstOrNull { it.target is DependencyTarget && site(units[index], it.node) == null }?.let { ref ->
+            val unguarded = list.filter { it.target is DependencyTarget && site(units[index], it.node) == null }
+            if (unguarded.isEmpty()) return@forEachIndexed
+            val allInPrunableSignature = unguarded.all { ref ->
+                val method = generateSequence<Node>(ref.node) { it.parentNode.orElse(null) }.firstOrNull { it is MethodDeclaration } as? MethodDeclaration
+                    ?: return@all false
+                val body = method.body.orElse(null)
+                (body == null || !contains(body, ref.node)) && isStructurallyPrunableMethod(units[index], method)
+            }
+            if (allInPrunableSignature) {
+                candidateMethodOnlyUnits += index
+            } else {
+                val ref = unguarded.first()
                 val target = ref.target as DependencyTarget
                 integration[index] = "references ${target.name} (${units[index].display}:${units[index].line(ref.node)})"
             }
+        }
+        // Promote candidate units to dead-method pruning only when every caller of those methods is inside an
+        // integration unit or behind a guard; otherwise fail closed by classifying the unit as an integration class.
+        var resolvedCandidates = true
+        while (resolvedCandidates) {
+            resolvedCandidates = false
+            val iter = candidateMethodOnlyUnits.iterator()
+            while (iter.hasNext()) {
+                val index = iter.next()
+                val unit = units[index]
+                val unguarded = refs[index].filter { it.target is DependencyTarget && site(unit, it.node) == null }
+                val methods = unguarded.mapNotNull { ref ->
+                    generateSequence<Node>(ref.node) { it.parentNode.orElse(null) }.firstOrNull { it is MethodDeclaration } as? MethodDeclaration
+                }.distinctBy { System.identityHashCode(it) }
+                if (methods.all { m -> hasOnlyDeadCallers(unit, m, integration.keys, ::site) }) {
+                    deadMethods.getValue(index).addAll(methods)
+                    iter.remove()
+                    resolvedCandidates = true
+                }
+            }
+        }
+        for (index in candidateMethodOnlyUnits) {
+            val unit = units[index]
+            val ref = refs[index].first { it.target is DependencyTarget && site(unit, it.node) == null }
+            val target = ref.target as DependencyTarget
+            integration[index] = "references ${target.name} (${unit.display}:${unit.line(ref.node)})"
         }
         val referrers = units.indices.associateWith { mutableSetOf<Int>() }
         refs.forEachIndexed { from, list -> list.forEach { ref -> (ref.target as? ProjectTarget)?.unit?.takeIf { it != from }?.let { referrers.getValue(it) += from } } }
@@ -292,6 +338,7 @@ internal class Neo2612OptionalIntegrations(private val module: Path) {
             output[unit.file] = applied
             outermost(list).forEach { edit -> note(edit.dependency, "${unit.display}:${edit.line}: ${edit.description}") }
         }
+        pruneSourceAssertionTests(integration, output, edits, errors, ::owner, ::note)
         for ((index, reason) in integration) {
             val dependency = owner(index)
             note(dependency, "removed integration class ${units[index].display} (${reason})")
@@ -304,6 +351,171 @@ internal class Neo2612OptionalIntegrations(private val module: Path) {
     }
 
     private fun dependencyOf(unit: Int, refs: List<List<Ref>>) = refs[unit].firstNotNullOfOrNull { (it.target as? DependencyTarget)?.dependency }
+
+    private sealed interface TestReadTarget {
+        data class Retired(val display: String, val dependency: Int?) : TestReadTarget
+        data class KeptEdited(val unit: SourceUnit, val afterText: String) : TestReadTarget
+        data object Unrelated : TestReadTarget
+    }
+
+    /**
+     * Updates JUnit source-assertion tests when optional integrations without a 26.1.2 build are excluded:
+     * 1) Clears a `@Test` body whose only resolved source inputs are deleted integration files.
+     * 2) Prunes `() -> assertTrue(var.contains("RetiredClass"), ...)` arms inside `assertAll(...)` when the kept
+     *    subject file lost that uniquely-owned integration class via exclusion.
+     */
+    private fun pruneSourceAssertionTests(
+        integration: Map<Int, String>,
+        output: MutableMap<Path, String>,
+        edits: Map<Int, MutableList<Edit>>,
+        errors: MutableList<String>,
+        owner: (Int) -> Int?,
+        note: (Int?, String) -> Unit
+    ) {
+        if (integration.isEmpty()) return
+        val unitsByDisplay = units.associateBy { it.display }
+        val allTopLevelBySimple = linkedMapOf<String, MutableList<Pair<SourceUnit, String>>>()
+        for (u in units) {
+            for (t in u.cu.types) {
+                val fqn = t.fullyQualifiedName.orElse(null) ?: continue
+                allTopLevelBySimple.getOrPut(t.nameAsString) { mutableListOf() } += u to fqn
+            }
+        }
+        val retiredUniqueTypes = linkedMapOf<String, Int?>()
+        for ((simple, decls) in allTopLevelBySimple) {
+            val single = decls.singleOrNull() ?: continue
+            val (u, fqn) = single
+            if (u.index in integration) {
+                val dep = owner(u.index)
+                retiredUniqueTypes[simple] = dep
+                retiredUniqueTypes[fqn] = dep
+            }
+        }
+
+        fun unwrapLiteralPath(expr: Expression): String? = when (val u = unwrap(expr)) {
+            is StringLiteralExpr -> u.asString()
+            is MethodCallExpr -> when {
+                u.nameAsString == "of" && u.arguments.size == 1 && u.scope.map { it.toString() in setOf("Path", "java.nio.file.Path") }.orElse(false) ->
+                    (unwrap(u.getArgument(0)) as? StringLiteralExpr)?.asString()
+                u.nameAsString == "get" && u.arguments.size == 1 && u.scope.map { it.toString() in setOf("Paths", "java.nio.file.Paths") }.orElse(false) ->
+                    (unwrap(u.getArgument(0)) as? StringLiteralExpr)?.asString()
+                else -> null
+            }
+            else -> null
+        }
+
+        fun resolveTarget(rawPath: String): TestReadTarget {
+            val norm = rawPath.replace('\\', '/').trimStart('/')
+            if (!norm.endsWith(".java")) return TestReadTarget.Unrelated
+            val matched = unitsByDisplay[norm]
+                ?: (if ("src/" !in norm) units.singleOrNull { it.display.endsWith("/$norm") } else null)
+                ?: return TestReadTarget.Unrelated
+            if (matched.index in integration) return TestReadTarget.Retired(matched.display, owner(matched.index))
+            val editedText = output[matched.file]
+            return if (editedText != null) TestReadTarget.KeptEdited(matched, editedText) else TestReadTarget.Unrelated
+        }
+
+        fun isFilesReadString(call: MethodCallExpr): Boolean =
+            call.nameAsString == "readString" && call.arguments.size in 1..2 &&
+                call.scope.map { it.toString() in setOf("Files", "java.nio.file.Files") }.orElse(false)
+
+        fun isReadHelperMethod(decl: MethodDeclaration): Boolean {
+            if (decl.typeAsString != "String" || decl.parameters.size != 1) return false
+            if (decl.getParameter(0).typeAsString !in setOf("String", "java.lang.String", "Path", "java.nio.file.Path")) return false
+            val ret = decl.body.orElse(null)?.statements?.singleOrNull()?.let { it as? ReturnStmt }?.expression?.orElse(null) ?: return false
+            val inner = unwrap(ret) as? MethodCallExpr ?: return false
+            if (!isFilesReadString(inner)) return false
+            val pName = decl.getParameter(0).nameAsString
+            return when (val arg = unwrap(inner.getArgument(0))) {
+                is NameExpr -> arg.nameAsString == pName
+                is MethodCallExpr -> arg.arguments.size == 1 && (unwrap(arg.getArgument(0)) as? NameExpr)?.nameAsString == pName &&
+                    ((arg.nameAsString == "of" && arg.scope.map { it.toString() in setOf("Path", "java.nio.file.Path") }.orElse(false)) ||
+                        (arg.nameAsString == "get" && arg.scope.map { it.toString() in setOf("Paths", "java.nio.file.Paths") }.orElse(false)))
+                else -> false
+            }
+        }
+
+        for (unit in units) {
+            if (unit.index in integration || !unit.display.startsWith("src/test/java/") || "org.junit.jupiter" !in unit.text) continue
+            val newEdits = mutableListOf<Edit>()
+            for (cls in unit.cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                val readHelpers = cls.methods.filter(::isReadHelperMethod).map { it.nameAsString }.toSet()
+                for (method in cls.methods) {
+                    if (method.annotations.none { it.nameAsString.substringAfterLast('.') == "Test" }) continue
+                    if (method.parameters.isNotEmpty() || method.type.asString() != "void") continue
+                    val body = method.body.orElse(null) ?: continue
+
+                    val reads = mutableListOf<TestReadTarget>()
+                    var hasUnresolvedRead = false
+                    for (call in body.findAll(MethodCallExpr::class.java)) {
+                        val isRead = isFilesReadString(call) || (!call.scope.isPresent && call.arguments.size == 1 && call.nameAsString in readHelpers)
+                        if (!isRead) continue
+                        val lit = unwrapLiteralPath(call.getArgument(0))
+                        if (lit != null) reads += resolveTarget(lit) else hasUnresolvedRead = true
+                    }
+                    if (!hasUnresolvedRead && reads.isNotEmpty() && reads.all { it is TestReadTarget.Retired } &&
+                        body.findAll(MethodCallExpr::class.java).none { it.nameAsString in setOf("assertFalse", "assertThrows") }) {
+                        val retired = reads.filterIsInstance<TestReadTarget.Retired>()
+                        newEdits += Edit(
+                            unit.range(body),
+                            "{}",
+                            "cleared assertions reading retired integration file ${retired.joinToString { it.display }}",
+                            unit.line(method),
+                            retired.firstNotNullOfOrNull { it.dependency }
+                        )
+                        continue
+                    }
+
+                    val editedSubjects = reads.filterIsInstance<TestReadTarget.KeptEdited>()
+                    if (editedSubjects.isEmpty() || retiredUniqueTypes.isEmpty()) continue
+                    for (call in body.findAll(MethodCallExpr::class.java)) {
+                        if (call.nameAsString != "assertAll" || call.arguments.size < 2) continue
+                        if (!call.arguments.all { it is LambdaExpr && it.parameters.isEmpty() }) continue
+                        val deadIndices = linkedSetOf<Int>()
+                        val removedSyms = linkedSetOf<String>()
+                        var firstDep: Int? = null
+                        for ((idx, arg) in call.arguments.withIndex()) {
+                            val lam = arg as LambdaExpr
+                            val stmt = (lam.body as? BlockStmt)?.statements?.singleOrNull() ?: lam.body
+                            val assertCall = (stmt as? ExpressionStmt)?.expression?.let(::unwrap) as? MethodCallExpr ?: continue
+                            if (assertCall.nameAsString != "assertTrue" || assertCall.arguments.size !in 1..2) continue
+                            val containsCall = unwrap(assertCall.getArgument(0)) as? MethodCallExpr ?: continue
+                            if (containsCall.nameAsString != "contains" || containsCall.arguments.size != 1) continue
+                            val sym = (unwrap(containsCall.getArgument(0)) as? StringLiteralExpr)?.asString() ?: continue
+                            if (sym !in retiredUniqueTypes) continue
+                            val stripped = editedSubjects.any { sym in it.unit.text && sym !in it.afterText }
+                            if (!stripped) continue
+                            deadIndices += idx
+                            removedSyms += sym
+                            if (firstDep == null) firstDep = retiredUniqueTypes[sym]
+                        }
+                        if (deadIndices.isNotEmpty() && deadIndices.size < call.arguments.size) {
+                            val keptArgs = call.arguments.indices
+                                .filter { it !in deadIndices }
+                                .joinToString(", ") { unit.text.substring(unit.range(call.getArgument(it))) }
+                            newEdits += Edit(
+                                unit.range(call),
+                                "${call.nameAsString}($keptArgs)",
+                                "removed assertions checking retired integration symbol(s) ${removedSyms.joinToString()}",
+                                unit.line(call),
+                                firstDep
+                            )
+                        }
+                    }
+                }
+            }
+            if (newEdits.isEmpty()) continue
+            val combined = edits.getValue(unit.index) + newEdits
+            val applied = apply(unit.text, combined)
+            val reparsed = parser.parse(applied)
+            if (!reparsed.isSuccessful) {
+                errors += "${unit.display}: pruning retired integration assertions leaves unparsable source: ${reparsed.problems.firstOrNull()}"
+                continue
+            }
+            output[unit.file] = applied
+            outermost(newEdits).forEach { edit -> note(edit.dependency, "${unit.display}:${edit.line}: ${edit.description}") }
+        }
+    }
 
     private fun sourceFiles(language: String): List<Path> {
         val src = module.resolve("src")
@@ -468,31 +680,359 @@ internal class Neo2612OptionalIntegrations(private val module: Path) {
         .filter { it.isStatic && it.isFinal }.flatMap { it.variables }.filter { it.nameAsString == name }.mapNotNull { it.initializer.orElse(null) }
 
     /** Whether [expression] is a guard: false whenever a mod without a 26.1.2 build is absent. */
-    private fun isGuard(unit: SourceUnit, expression: Expression, depth: Int = 0): Boolean {
-        if (depth > 4) return false
+    private fun isGuard(unit: SourceUnit, expression: Expression, depth: Int = 0, allowImpure: Boolean = false): Boolean {
+        if (depth > 8) return false
         val e = unwrap(expression)
-        fun modList(scope: Expression?) = scope is MethodCallExpr && scope.nameAsString == "get" && scope.arguments.isEmpty() &&
-            scope.scope.map { names(unit, it, "net.neoforged.fml.ModList") }.orElse(false)
-        fun loadingList(scope: Expression?) = scope is MethodCallExpr && scope.arguments.isEmpty() && (
-            (scope.nameAsString == "get" && scope.scope.map { names(unit, it, "net.neoforged.fml.loading.LoadingModList") }.orElse(false)) ||
-            (scope.nameAsString == "getLoadingModList" && scope.scope.map { names(unit, it, "net.neoforged.fml.loading.FMLLoader") }.orElse(false)))
         fun guardedId(argument: Expression) = constant(unit, argument) in guardIds
         return when (e) {
             is MethodCallExpr -> when {
-                e.nameAsString == "isLoaded" && e.arguments.size == 1 && modList(e.scope.orElse(null)) -> guardedId(e.arguments[0])
-                e.nameAsString == "isPresent" && e.arguments.isEmpty() -> e.scope.orElse(null).let { inner ->
-                    inner is MethodCallExpr && inner.nameAsString == "getModContainerById" && inner.arguments.size == 1 && modList(inner.scope.orElse(null)) && guardedId(inner.arguments[0])
+                isDirectModCall(unit, e, ::guardedId) -> true
+                e.arguments.isEmpty() -> {
+                    staticMethod(unit, e)?.let { (owner, body) -> isGuard(owner, body, depth + 1, allowImpure) }
+                        ?: instanceGuardCall(unit, e, depth + 1, allowImpure)
                 }
-                e.arguments.isEmpty() -> staticMethod(unit, e)?.let { (owner, body) -> isGuard(owner, body, depth + 1) } ?: false
-                else -> false
+                else -> {
+                    paramStaticGuardCall(unit, e, allowImpure)
+                        || instanceGuardCall(unit, e, depth + 1, allowImpure)
+                }
             }
-            is BinaryExpr -> e.operator == BinaryExpr.Operator.NOT_EQUALS && listOf(e.left to e.right, e.right to e.left).any { (call, other) ->
-                unwrap(other) is NullLiteralExpr && unwrap(call).let { it is MethodCallExpr && it.nameAsString == "getModFileById" && it.arguments.size == 1 &&
-                    loadingList(it.scope.orElse(null)) && guardedId(it.arguments[0]) }
-            }
-            is NameExpr, is FieldAccessExpr -> staticFinal(unit, e)?.let { (owner, initializer) -> isGuard(owner, initializer, depth + 1) } ?: false
+            is BinaryExpr -> isDirectModBinary(unit, e, ::guardedId)
+            is NameExpr, is FieldAccessExpr -> staticFinal(unit, e)?.let { (owner, initializer) -> isGuard(owner, initializer, depth + 1, allowImpure = true) } ?: false
             else -> false
         }
+    }
+
+    private fun isModListCall(unit: SourceUnit, scope: Expression?): Boolean =
+        scope is MethodCallExpr && scope.nameAsString == "get" && scope.arguments.isEmpty() &&
+            scope.scope.map { names(unit, it, "net.neoforged.fml.ModList") }.orElse(false)
+
+    private fun isLoadingListCall(unit: SourceUnit, scope: Expression?): Boolean =
+        scope is MethodCallExpr && scope.arguments.isEmpty() && (
+            (scope.nameAsString == "get" && scope.scope.map { names(unit, it, "net.neoforged.fml.loading.LoadingModList") }.orElse(false)) ||
+                (scope.nameAsString == "getLoadingModList" && scope.scope.map { names(unit, it, "net.neoforged.fml.loading.FMLLoader") }.orElse(false)))
+
+    private fun isDirectModCall(unit: SourceUnit, call: MethodCallExpr, matchesId: (Expression) -> Boolean): Boolean = when {
+        call.nameAsString == "isLoaded" && call.arguments.size == 1 && isModListCall(unit, call.scope.orElse(null)) -> matchesId(call.arguments[0])
+        call.nameAsString == "isPresent" && call.arguments.isEmpty() -> call.scope.orElse(null).let { inner ->
+            inner is MethodCallExpr && inner.nameAsString == "getModContainerById" && inner.arguments.size == 1 &&
+                isModListCall(unit, inner.scope.orElse(null)) && matchesId(inner.arguments[0])
+        }
+        else -> false
+    }
+
+    private fun isModFileLookup(unit: SourceUnit, expr: Expression, matchesId: (Expression) -> Boolean): Boolean =
+        unwrap(expr).let {
+            it is MethodCallExpr && it.nameAsString == "getModFileById" && it.arguments.size == 1 &&
+                (isLoadingListCall(unit, it.scope.orElse(null)) || isModListCall(unit, it.scope.orElse(null))) &&
+                matchesId(it.arguments[0])
+        }
+
+    private fun isDirectModBinary(unit: SourceUnit, expr: BinaryExpr, matchesId: (Expression) -> Boolean): Boolean =
+        expr.operator == BinaryExpr.Operator.NOT_EQUALS && listOf(expr.left to expr.right, expr.right to expr.left).any { (call, other) ->
+            unwrap(other) is NullLiteralExpr && isModFileLookup(unit, call, matchesId)
+        }
+
+    private fun isDirectModCheckExpr(unit: SourceUnit, expr: Expression, matchesId: (Expression) -> Boolean): Boolean = when (val u = unwrap(expr)) {
+        is MethodCallExpr -> isDirectModCall(unit, u, matchesId)
+        is BinaryExpr -> isDirectModBinary(unit, u, matchesId) ||
+            (u.operator == BinaryExpr.Operator.AND && (isDirectModCheckExpr(unit, u.left, matchesId) || isDirectModCheckExpr(unit, u.right, matchesId)))
+        else -> false
+    }
+
+    private fun isAbsentCheckExpr(unit: SourceUnit, expr: Expression, matchesId: (Expression) -> Boolean, modFileLocals: Set<String>): Boolean = when (val u = unwrap(expr)) {
+        is UnaryExpr -> u.operator == UnaryExpr.Operator.LOGICAL_COMPLEMENT && isDirectModCheckExpr(unit, u.expression, matchesId)
+        is BinaryExpr -> u.operator == BinaryExpr.Operator.EQUALS && listOf(u.left to u.right, u.right to u.left).any { (lhs, rhs) ->
+            unwrap(rhs) is NullLiteralExpr && (isModFileLookup(unit, lhs, matchesId) || (unwrap(lhs) as? NameExpr)?.nameAsString in modFileLocals)
+        }
+        is MethodCallExpr -> u.nameAsString == "isEmpty" && u.arguments.isEmpty() && u.scope.orElse(null).let { inner ->
+            inner is MethodCallExpr && inner.nameAsString == "getModContainerById" && inner.arguments.size == 1 &&
+                isModListCall(unit, inner.scope.orElse(null)) && matchesId(inner.arguments[0])
+        }
+        else -> false
+    }
+
+    private fun returnsOnlyFalse(stmt: Statement): Boolean = when (stmt) {
+        is ReturnStmt -> (stmt.expression.orElse(null)?.let(::unwrap) as? BooleanLiteralExpr)?.value == false
+        is BlockStmt -> stmt.statements.lastOrNull()?.let(::returnsOnlyFalse) == true &&
+            stmt.findAll(ReturnStmt::class.java).all { (it.expression.orElse(null)?.let(::unwrap) as? BooleanLiteralExpr)?.value == false }
+        else -> false
+    }
+
+    private fun isReassigned(scope: Node, name: String): Boolean =
+        scope.findAll(AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == name }
+
+    private data class ParamGuard(val paramIndex: Int, val pure: Boolean)
+    private val paramGuardCache = java.util.IdentityHashMap<MethodDeclaration, ParamGuard?>()
+    private val paramGuardActive = java.util.IdentityHashMap<MethodDeclaration, Boolean>()
+
+    /**
+     * A project static boolean method `m(..., String modId, ...)` that provably returns false whenever `modId` is
+     * absent (via a direct check, delegation to another guard method, or an early `return false` before any other return).
+     * Never caches inconclusive results caused by recursion cycles or depth cutoffs.
+     */
+    private fun paramStaticGuard(owner: SourceUnit, method: MethodDeclaration, depth: Int = 0): Pair<ParamGuard?, Boolean> {
+        if (paramGuardCache.containsKey(method)) return paramGuardCache[method] to true
+        if (depth > 8 || paramGuardActive.containsKey(method)) return null to false
+        if (!method.isStatic || method.type.asString() != "boolean" || method.parameters.isEmpty()) return null to true
+        val statements = method.body.orElse(null)?.statements ?: return null to true
+        paramGuardActive[method] = true
+        var cacheable = true
+        val result = try {
+            run {
+                for ((idx, param) in method.parameters.withIndex()) {
+                    if (param.isVarArgs || param.type.asString() !in setOf("String", "java.lang.String")) continue
+                    val paramName = param.nameAsString
+                    if (isReassigned(method, paramName)) continue
+                    val matchesParam: (Expression) -> Boolean = { (unwrap(it) as? NameExpr)?.nameAsString == paramName }
+                    // Direct single-statement return or delegation.
+                    (statements.singleOrNull() as? ReturnStmt)?.expression?.orElse(null)?.let { ret ->
+                        val unwrapped = unwrap(ret)
+                        if (isDirectModCheckExpr(owner, unwrapped, matchesParam)) return@run ParamGuard(idx, pure = true)
+                        if (unwrapped is MethodCallExpr && unwrapped.arguments.isNotEmpty()) {
+                            val callee = resolveStaticMethod(owner, unwrapped)
+                            if (callee != null && callee.second !== method) {
+                                val (delegated, calleeCacheable) = paramStaticGuard(callee.first, callee.second, depth + 1)
+                                if (!calleeCacheable) cacheable = false
+                                if (delegated != null && delegated.paramIndex < unwrapped.arguments.size &&
+                                    matchesParam(unwrapped.arguments[delegated.paramIndex])) {
+                                    return@run ParamGuard(idx, pure = delegated.pure)
+                                }
+                            }
+                        }
+                    }
+                    // Early-return guard before any non-false return statement.
+                    val modFileLocals = mutableSetOf<String>()
+                    var sawNonTrivialBeforeCheck = false
+                    var proven = false
+                    for (stmt in statements) {
+                        if (stmt is IfStmt && stmt.elseStmt.isEmpty &&
+                            isAbsentCheckExpr(owner, stmt.condition, matchesParam, modFileLocals) &&
+                            returnsOnlyFalse(stmt.thenStmt)) {
+                            proven = true
+                            break
+                        }
+                        // No non-false return may execute before the absent-mod check.
+                        if (stmt.findAll(ReturnStmt::class.java).any { (it.expression.orElse(null)?.let(::unwrap) as? BooleanLiteralExpr)?.value != false }) {
+                            break
+                        }
+                        var recordedLookup = false
+                        if (stmt is ExpressionStmt) {
+                            val decl = stmt.expression as? VariableDeclarationExpr
+                            if (decl != null && decl.variables.size == 1) {
+                                val variable = decl.variables[0]
+                                val init = variable.initializer.orElse(null)
+                                if (init != null && isModFileLookup(owner, init, matchesParam) && !isReassigned(method, variable.nameAsString)) {
+                                    modFileLocals += variable.nameAsString
+                                    recordedLookup = true
+                                }
+                            }
+                        }
+                        if (!recordedLookup) sawNonTrivialBeforeCheck = true
+                    }
+                    if (proven) return@run ParamGuard(idx, pure = !sawNonTrivialBeforeCheck)
+                }
+                null
+            }
+        } finally {
+            paramGuardActive.remove(method)
+        }
+        val finalCacheable = cacheable || result != null
+        if (finalCacheable) paramGuardCache[method] = result
+        return result to finalCacheable
+    }
+
+    private fun resolveStaticMethod(unit: SourceUnit, call: MethodCallExpr): Pair<SourceUnit, MethodDeclaration>? {
+        val owner = call.scope.map { scope -> if (pureName(scope)) (resolveDotted(unit, scope.toString()) as? ProjectTarget)?.unit else null }
+            .orElse(unit.staticSingle[call.nameAsString]?.let { projectTypes[it] } ?: unit.index) ?: return null
+        val candidates = units[owner].cu.findAll(MethodDeclaration::class.java).filter {
+            it.nameAsString == call.nameAsString && it.isStatic && it.parameters.size == call.arguments.size
+        }
+        return candidates.singleOrNull()?.let { units[owner] to it }
+    }
+
+    private fun paramStaticGuardCall(unit: SourceUnit, call: MethodCallExpr, allowImpure: Boolean): Boolean {
+        val (owner, method) = resolveStaticMethod(unit, call) ?: return false
+        val guard = paramStaticGuard(owner, method, depth = 0).first ?: return false
+        if (!allowImpure && !guard.pure) return false
+        val arg = call.arguments.getOrNull(guard.paramIndex) ?: return false
+        return constant(unit, arg) in guardIds
+    }
+
+    /** A base class storing a modId passed to `super(modId)` and an installed flag set only from a mod-list lookup on it. */
+    private data class BaseModFlag(val unitIndex: Int, val type: ClassOrInterfaceDeclaration, val getter: String, val modIdParamIndex: Int, val constructorArity: Int)
+
+    private val baseModFlags: List<BaseModFlag> by lazy {
+        units.flatMap { unit ->
+            unit.declared.filterIsInstance<ClassOrInterfaceDeclaration>().filter { !it.isInterface }.mapNotNull { type ->
+                findBaseModFlag(unit, type)
+            }
+        }
+    }
+
+    private fun findBaseModFlag(unit: SourceUnit, type: ClassOrInterfaceDeclaration): BaseModFlag? {
+        val modIdFields = type.fields.filter { !it.isStatic && it.isFinal && it.elementType.asString() in setOf("String", "java.lang.String") }
+            .flatMap { it.variables }.filter { it.initializer.isEmpty }.map { it.nameAsString }
+        val flagFields = type.fields.filter { !it.isStatic && !it.isFinal && it.isPrivate && it.elementType.asString() == "boolean" }
+            .flatMap { it.variables }.filter { v -> v.initializer.map { (unwrap(it) as? BooleanLiteralExpr)?.value == false }.orElse(true) }
+            .map { it.nameAsString }
+        if (modIdFields.isEmpty() || flagFields.isEmpty()) return null
+        for (modIdField in modIdFields) {
+            val ctor = type.constructors.singleOrNull() ?: continue
+            val modIdParamIndex = ctor.parameters.indexOfFirst { param ->
+                param.type.asString() in setOf("String", "java.lang.String") &&
+                    ctor.body.statements.any { stmt ->
+                        val assign = (stmt as? ExpressionStmt)?.expression as? AssignExpr ?: return@any false
+                        val targetName = when (val t = assign.target) {
+                            is NameExpr -> t.nameAsString
+                            is FieldAccessExpr -> if (t.scope is ThisExpr) t.nameAsString else null
+                            else -> null
+                        }
+                        targetName == modIdField && (assign.value as? NameExpr)?.nameAsString == param.nameAsString
+                    }
+            }
+            if (modIdParamIndex < 0) continue
+            val matchesModIdField: (Expression) -> Boolean = { expr ->
+                when (val u = unwrap(expr)) {
+                    is NameExpr -> u.nameAsString == modIdField
+                    is FieldAccessExpr -> u.scope is ThisExpr && u.nameAsString == modIdField
+                    else -> false
+                }
+            }
+            for (flagField in flagFields) {
+                val assignments = type.findAll(AssignExpr::class.java).filter { a ->
+                    when (val t = a.target) {
+                        is NameExpr -> t.nameAsString == flagField
+                        is FieldAccessExpr -> t.scope is ThisExpr && t.nameAsString == flagField
+                        else -> false
+                    }
+                }
+                if (assignments.size != 1) continue
+                val assign = assignments.single()
+                val assignMethod = assign.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
+                val modFileLocals = assignMethod.body.orElse(null)?.statements.orEmpty().mapNotNull { stmt ->
+                    val decl = (stmt as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: return@mapNotNull null
+                    val v = decl.variables.singleOrNull() ?: return@mapNotNull null
+                    val init = v.initializer.orElse(null) ?: return@mapNotNull null
+                    if (isModFileLookup(unit, init, matchesModIdField) && !isReassigned(assignMethod, v.nameAsString)) v.nameAsString else null
+                }.toSet()
+                val rhsValid = isDirectModCheckExpr(unit, assign.value, matchesModIdField) ||
+                    (unwrap(assign.value) as? BinaryExpr)?.let { b ->
+                        b.operator == BinaryExpr.Operator.NOT_EQUALS && listOf(b.left to b.right, b.right to b.left).any { (l, r) ->
+                            unwrap(r) is NullLiteralExpr && (unwrap(l) as? NameExpr)?.nameAsString in modFileLocals
+                        }
+                    } == true
+                if (!rhsValid) continue
+                val getter = type.methods.singleOrNull { m ->
+                    !m.isStatic && !m.isAbstract && m.parameters.isEmpty() && m.type.asString() == "boolean" &&
+                        (m.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt)?.expression?.orElse(null)?.let { ret ->
+                            when (val u = unwrap(ret)) {
+                                is NameExpr -> u.nameAsString == flagField
+                                is FieldAccessExpr -> u.scope is ThisExpr && u.nameAsString == flagField
+                                else -> false
+                            }
+                        } == true
+                } ?: continue
+                return BaseModFlag(unit.index, type, getter.nameAsString, modIdParamIndex, ctor.parameters.size)
+            }
+        }
+        return null
+    }
+
+    /** If [type] extends a [BaseModFlag] and every constructor passes a guarded modId to `super(...)`, returns its getter name. */
+    private fun guardedSubclassFlagGetter(unit: SourceUnit, type: ClassOrInterfaceDeclaration): String? {
+        if (type.isInterface) return null
+        val extended = type.extendedTypes.singleOrNull() ?: return null
+        val target = resolveDotted(unit, extended.nameWithScope) as? ProjectTarget ?: return null
+        val base = baseModFlags.firstOrNull { it.unitIndex == target.unit && it.type.nameAsString == extended.nameAsString } ?: return null
+        if (type.methods.any { it.nameAsString == base.getter && it.parameters.isEmpty() }) return null
+        val typeName = type.nameAsString
+        val hasSubclassOverriding = units.any { u ->
+            u.declared.filterIsInstance<ClassOrInterfaceDeclaration>().any { sub ->
+                sub !== type && sub.extendedTypes.any { it.nameAsString == typeName } &&
+                    sub.methods.any { it.nameAsString == base.getter && it.parameters.isEmpty() }
+            }
+        }
+        if (hasSubclassOverriding) return null
+        val ctors = type.constructors
+        if (ctors.isEmpty()) return null
+        val allGuarded = ctors.all { ctor ->
+            val superCall = ctor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt ?: return@all false
+            !superCall.isThis && superCall.arguments.size == base.constructorArity &&
+                constant(unit, superCall.arguments[base.modIdParamIndex]) in guardIds
+        }
+        return if (allGuarded) base.getter else null
+    }
+
+    private fun instanceGuardCall(unit: SourceUnit, call: MethodCallExpr, depth: Int, allowImpure: Boolean): Boolean {
+        if (depth > 4) return false
+        val scope = call.scope.orElse(null)
+        if (scope != null && scope !is ThisExpr) return false
+        val enclosing = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return false
+        val flagGetter = guardedSubclassFlagGetter(unit, enclosing) ?: return false
+        if (call.nameAsString == flagGetter && call.arguments.isEmpty()) return true
+        // Instance helper on the same guarded subclass whose body exits with `return false` when `!flagGetter()`.
+        val helper = enclosing.methods.singleOrNull {
+            !it.isStatic && it.nameAsString == call.nameAsString && it.parameters.size == call.arguments.size && it.type.asString() == "boolean"
+        } ?: return false
+        // Require no subclass overriding this helper.
+        val typeName = enclosing.nameAsString
+        if (units.any { u -> u.declared.filterIsInstance<ClassOrInterfaceDeclaration>().any { sub ->
+                sub !== enclosing && sub.extendedTypes.any { it.nameAsString == typeName } &&
+                    sub.methods.any { it.nameAsString == helper.nameAsString && it.parameters.size == helper.parameters.size }
+            } }) return false
+        // Call arguments may have side effects: allow as a leading guard only when zero-arg (otherwise allowImpure / conjunction only).
+        if (!allowImpure && call.arguments.isNotEmpty()) return false
+        val stmts = helper.body.orElse(null)?.statements ?: return false
+        val first = stmts.firstOrNull() ?: return false
+        fun isNegatedFlag(expr: Expression): Boolean {
+            val u = unwrap(expr) as? UnaryExpr ?: return false
+            if (u.operator != UnaryExpr.Operator.LOGICAL_COMPLEMENT) return false
+            val inner = unwrap(u.expression) as? MethodCallExpr ?: return false
+            return inner.nameAsString == flagGetter && inner.arguments.isEmpty() && inner.scope.map { it is ThisExpr }.orElse(true)
+        }
+        return first is IfStmt && first.elseStmt.isEmpty && isNegatedFlag(first.condition) && returnsOnlyFalse(first.thenStmt)
+    }
+
+    private fun isStructurallyPrunableMethod(unit: SourceUnit, method: MethodDeclaration): Boolean {
+        val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+        if (owner.isInterface || method.isAbstract || method.isPublic || method.isProtected) return false
+        if (method.annotations.any { externalNames(unit, it.nameAsString).contains("java.lang.Override") }) return false
+        // Must carry no loading/event annotations.
+        val hasLoadingAnnotation = method.annotations.any { ann ->
+            val name = ann.nameAsString
+            when (resolveDotted(unit, name)) {
+                is DependencyTarget -> false
+                is ProjectTarget -> true
+                null -> externalNames(unit, name).none { it in inertAnnotations || inertPrefixes.any { prefix -> it.startsWith(prefix) } } ||
+                    externalNames(unit, name).contains("net.neoforged.bus.api.SubscribeEvent")
+            }
+        }
+        if (hasLoadingAnnotation) return false
+        // Cannot prune methods that might override a superclass or interface contract.
+        if (owner.implementedTypes.isNotEmpty()) return false
+        for (ext in owner.extendedTypes) {
+            val superTarget = resolveDotted(unit, ext.nameWithScope) as? ProjectTarget ?: return false
+            if (units[superTarget.unit].cu.findAll(MethodDeclaration::class.java).any { it.nameAsString == method.nameAsString }) return false
+        }
+        return true
+    }
+
+    private fun hasOnlyDeadCallers(owner: SourceUnit, method: MethodDeclaration, integrationUnits: Set<Int>, site: (SourceUnit, Node) -> GuardSite?): Boolean {
+        val name = method.nameAsString
+        for (u in units) {
+            if (u.index in integrationUnits) continue
+            for (call in u.cu.findAll(MethodCallExpr::class.java)) {
+                if (call.nameAsString != name) continue
+                if (u === owner && contains(method, call)) continue
+                if (site(u, call) == null) return false
+            }
+            for (ref in u.cu.findAll(MethodReferenceExpr::class.java)) {
+                if (ref.identifier != name) continue
+                if (u === owner && contains(method, ref)) continue
+                if (site(u, ref) == null) return false
+            }
+        }
+        return true
     }
 
     /** The returned expression of a project no-argument static method whose body is `return <expression>;`. */
@@ -530,12 +1070,12 @@ internal class Neo2612OptionalIntegrations(private val module: Path) {
     }
 
     private fun conjunctionGuard(unit: SourceUnit, expression: Expression): Boolean = unwrap(expression).let {
-        isGuard(unit, it) || (it is BinaryExpr && it.operator == BinaryExpr.Operator.AND && (conjunctionGuard(unit, it.left) || conjunctionGuard(unit, it.right)))
+        isGuard(unit, it, allowImpure = true) || (it is BinaryExpr && it.operator == BinaryExpr.Operator.AND && (conjunctionGuard(unit, it.left) || conjunctionGuard(unit, it.right)))
     }
 
     /** The guard is evaluated first, so a false guard short-circuits everything else. */
     private fun leadingGuard(unit: SourceUnit, expression: Expression): Boolean = unwrap(expression).let {
-        isGuard(unit, it) || (it is BinaryExpr && it.operator == BinaryExpr.Operator.AND && leadingGuard(unit, it.left))
+        isGuard(unit, it, allowImpure = false) || (it is BinaryExpr && it.operator == BinaryExpr.Operator.AND && leadingGuard(unit, it.left))
     }
 
     /** True, with no other evaluation, whenever the guarded mod is absent. */
@@ -550,9 +1090,10 @@ internal class Neo2612OptionalIntegrations(private val module: Path) {
         else -> false
     }
 
-    private enum class Shape { IF_THEN, IF_ELSE, AND_RIGHT, OR_RIGHT, TERNARY_THEN, TERNARY_ELSE, EARLY_EXIT, REGISTERED, CARRIED }
+    private enum class Shape { IF_THEN, IF_ELSE, AND_RIGHT, OR_RIGHT, TERNARY_THEN, TERNARY_ELSE, EARLY_EXIT, REGISTERED, CARRIED, DEAD_METHOD }
     private inner class GuardSite(val shape: Shape, val node: Node, val block: BlockStmt? = null, val leading: Boolean = true, val proof: String = "") {
         fun edit(unit: SourceUnit): Edit = when (shape) {
+            Shape.DEAD_METHOD -> removal(unit, node, "removed dead integration method `${(node as MethodDeclaration).nameAsString}`: $proof")
             Shape.REGISTERED -> Edit(unit.range(node), "() -> {}", "replaced the registered action `${unit.snippet(node)}` with a no-op: $proof", unit.line(node))
             Shape.CARRIED -> removal(unit, node, "skipped the data generator statement `${unit.snippet(node)}`: $proof")
             Shape.IF_THEN -> {
@@ -1260,6 +1801,63 @@ internal class Neo2612OptionalIntegrations(private val module: Path) {
             val superclass = input.readUnsignedShort()
             val interfaces = List(input.readUnsignedShort()) { input.readUnsignedShort() }
             return (listOf(superclass).filter { it != 0 } + interfaces).map { requireNotNull(utf8[classes[it]]).replace('/', '.').replace('$', '.') }
+        }
+
+        internal data class ClassSurface(
+            val isInterface: Boolean,
+            val fields: List<Pair<String, String>>,
+            val methods: List<Pair<String, String>>
+        )
+
+        /** Field and method names + JVM descriptors read directly from a classfile (JVMS 4.1/4.5/4.6). */
+        internal fun classSurface(bytes: ByteArray): ClassSurface {
+            val input = java.io.DataInputStream(bytes.inputStream())
+            require(input.readInt() == 0xCAFEBABE.toInt()) { "Not a class file" }
+            input.readUnsignedShort(); input.readUnsignedShort()
+            val count = input.readUnsignedShort()
+            val utf8 = arrayOfNulls<String>(count)
+            var index = 1
+            while (index < count) {
+                when (val tag = input.readUnsignedByte()) {
+                    1 -> utf8[index] = input.readUTF()
+                    7, 8, 16, 19, 20 -> input.readUnsignedShort()
+                    3, 4, 9, 10, 11, 12, 17, 18 -> input.readInt()
+                    5, 6 -> { input.readLong(); index++ }
+                    15 -> { input.readUnsignedByte(); input.readUnsignedShort() }
+                    else -> throw IllegalArgumentException("Unknown constant pool tag $tag")
+                }
+                index++
+            }
+            val accessFlags = input.readUnsignedShort()
+            input.readUnsignedShort() // this_class
+            input.readUnsignedShort() // super_class
+            val interfacesCount = input.readUnsignedShort()
+            repeat(interfacesCount) { input.readUnsignedShort() }
+            fun readMembers(): List<Pair<String, String>> {
+                val memberCount = input.readUnsignedShort()
+                return List(memberCount) {
+                    input.readUnsignedShort() // access_flags
+                    val nameIndex = input.readUnsignedShort()
+                    val descIndex = input.readUnsignedShort()
+                    val attrCount = input.readUnsignedShort()
+                    repeat(attrCount) {
+                        input.readUnsignedShort() // attribute_name_index
+                        val len = input.readInt()
+                        val toSkip = Integer.toUnsignedLong(len)
+                        var skipped = 0L
+                        while (skipped < toSkip) {
+                            val step = input.skip(toSkip - skipped)
+                            if (step > 0) skipped += step
+                            else if (input.read() < 0) throw java.io.EOFException("Unexpected EOF skipping classfile attribute")
+                            else skipped += 1
+                        }
+                    }
+                    requireNotNull(utf8[nameIndex]) to requireNotNull(utf8[descIndex])
+                }
+            }
+            val fields = readMembers()
+            val methods = readMembers()
+            return ClassSurface((accessFlags and 0x0200) != 0, fields, methods)
         }
     }
 }

@@ -39,8 +39,10 @@ class Neo2612BlockEntityContracts {
         val actions = mutableListOf<() -> Unit>()
         builders(unit, types, actions)
         val io = lazy { helper(project) }
+        dataComponents(unit, actions)
         for (method in unit.findAll(MethodDeclaration::class.java)) {
             if (packetReader(method)) { convertPacket(method, io, actions); continue }
+            if (componentRemover(method)) { convertComponentRemover(method, actions); continue }
             val kind = dataKind(method) ?: continue
             convert(method, kind, io, actions)
         }
@@ -330,8 +332,100 @@ class Neo2612BlockEntityContracts {
         }
     }
 
+    /**
+     * BlockEntity.DataComponentInput was replaced by net.minecraft.core.component.DataComponentGetter in 26.1.2
+     * with the exact same get / getOrDefault lookup methods.
+     */
+    private fun dataComponents(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+        val types = unit.findAll(ClassOrInterfaceType::class.java).filter { type ->
+            runCatching { type.resolve().asReferenceType().qualifiedName }.getOrNull() == DATA_COMPONENT_INPUT
+        }
+        val imports = unit.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString == DATA_COMPONENT_INPUT }
+        if (types.isEmpty() && imports.isEmpty()) return
+        val canShortName = unit.types.none { it.nameAsString == "DataComponentGetter" } &&
+            unit.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString != DATA_COMPONENT_INPUT &&
+                it.nameAsString != DATA_COMPONENT_GETTER && it.nameAsString.substringAfterLast('.') == "DataComponentGetter" }
+        actions += {
+            if (types.isNotEmpty() && canShortName) {
+                unit.addImport(DATA_COMPONENT_GETTER)
+            }
+            for (imp in imports) {
+                if (types.isEmpty() || unit.imports.any { it !== imp && !it.isStatic && !it.isAsterisk && it.nameAsString == DATA_COMPONENT_GETTER }) {
+                    imp.remove()
+                } else {
+                    imp.setName(DATA_COMPONENT_GETTER)
+                }
+            }
+            for (type in types) {
+                val parsed = StaticJavaParser.parseClassOrInterfaceType(if (canShortName) "DataComponentGetter" else DATA_COMPONENT_GETTER)
+                type.typeArguments.ifPresent { parsed.setTypeArguments(it) }
+                type.replace(parsed)
+            }
+        }
+    }
+
+    /**
+     * BlockEntity#removeComponentsFromTag(CompoundTag) became removeComponentsFromTag(ValueOutput) in 26.1.2,
+     * where ValueOutput#discard(String) replaces CompoundTag#remove(String).
+     */
+    private fun componentRemover(method: MethodDeclaration): Boolean {
+        if (method.nameAsString != "removeComponentsFromTag" || method.parameters.size != 1 || method.isStatic || !method.body.isPresent) return false
+        val paramType = runCatching { method.parameters[0].type.resolve().describe() }.getOrNull() ?: return false
+        if (paramType != TAG) return false
+        val owner = method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return false
+        return owner.resolve().allAncestors.any { it.qualifiedName == BLOCK_ENTITY }
+    }
+
+    private fun convertComponentRemover(method: MethodDeclaration, actions: MutableList<() -> Unit>) {
+        val param = method.parameters[0]
+        val body = method.body.orElseThrow()
+        require(!reassigned(method, param.nameAsString)) {
+            "Block entity removeComponentsFromTag parameter is reassigned: ${method.declarationAsString}"
+        }
+        val uses = body.findAll(NameExpr::class.java).filter { it.nameAsString == param.nameAsString }
+        val discards = mutableListOf<MethodCallExpr>()
+        val superDelegates = mutableListOf<MethodCallExpr>()
+        for (use in uses) {
+            val parent = use.parentNode.orElse(null) as? MethodCallExpr
+            when {
+                parent != null && parent.scope.orElse(null) === use && parent.nameAsString == "remove" && parent.arguments.size == 1 ->
+                    discards += parent
+                parent != null && parent.scope.orElse(null) is SuperExpr &&
+                    parent.scope.orElseThrow().asSuperExpr().typeName.isEmpty &&
+                    parent.nameAsString == "removeComponentsFromTag" && parent.arguments.size == 1 &&
+                    parent.getArgument(0) === use &&
+                    runCatching { parent.resolve().declaringType().allAncestors.any { it.qualifiedName == BLOCK_ENTITY } ||
+                        parent.resolve().declaringType().qualifiedName == BLOCK_ENTITY }.getOrDefault(false) ->
+                    superDelegates += parent
+                else -> throw IllegalArgumentException("Block entity removeComponentsFromTag uses tag beyond remove/super: ${use.parentNode.orElse(use)}")
+            }
+        }
+        val used = body.findAll(NameExpr::class.java).map { it.nameAsString }.toSet() +
+            body.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java).map { it.nameAsString } +
+            method.parameters.map { it.nameAsString }
+        var candidate = "output"
+        var index = 0
+        while (candidate in used && candidate != param.nameAsString) candidate = "output" + ++index
+        val unit = method.findAncestor(CompilationUnit::class.java).orElse(null)
+        val canShortName = unit != null && unit.types.none { it.nameAsString == "ValueOutput" } &&
+            unit.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString != VALUE_OUTPUT &&
+                it.nameAsString.substringAfterLast('.') == "ValueOutput" }
+        actions += {
+            if (canShortName && unit != null) unit.addImport(VALUE_OUTPUT)
+            discards.forEach { it.setName("discard") }
+            uses.forEach { it.setName(candidate) }
+            method.setParameters(NodeList(Parameter(
+                StaticJavaParser.parseClassOrInterfaceType(if (canShortName) "ValueOutput" else VALUE_OUTPUT),
+                candidate
+            )))
+        }
+    }
+
     companion object {
         private const val TAG = "net.minecraft.nbt.CompoundTag"
+        private const val DATA_COMPONENT_INPUT = "net.minecraft.world.level.block.entity.BlockEntity.DataComponentInput"
+        private const val DATA_COMPONENT_GETTER = "net.minecraft.core.component.DataComponentGetter"
+        private const val VALUE_OUTPUT = "net.minecraft.world.level.storage.ValueOutput"
         private const val PROVIDER = "net.minecraft.core.HolderLookup.Provider"
         private const val BLOCK_ENTITY = "net.minecraft.world.level.block.entity.BlockEntity"
         private const val EXTENSION = "net.neoforged.neoforge.common.extensions.IBlockEntityExtension"

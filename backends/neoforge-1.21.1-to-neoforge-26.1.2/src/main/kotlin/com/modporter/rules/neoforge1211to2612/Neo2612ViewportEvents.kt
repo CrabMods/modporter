@@ -44,7 +44,9 @@ class Neo2612ViewportEvents(private val units: Collection<CompilationUnit>,
     /** The 1.21.1 source type solver: library window conditions resolve the vanilla owners they name. */
     private val types: () -> com.github.javaparser.resolution.TypeSolver? = { null },
     /** Whether this mod links ported libraries' client contract tables (their rule then retypes its ItemColor references). */
-    private val linkedClientContracts: () -> Boolean = { false }) {
+    private val linkedClientContracts: () -> Boolean = { false },
+    /** Whether item-color wrapper transport requires generating LegacyItemColors even without other ItemColor refs. */
+    private val forceItemColors: () -> Boolean = { false }) {
     companion object {
         const val VIEWPORT = "net.neoforged.neoforge.client.event.ViewportEvent"
         const val RENDER_FOG = "$VIEWPORT.RenderFog"
@@ -143,6 +145,44 @@ class Neo2612ViewportEvents(private val units: Collection<CompilationUnit>,
     private var helper = false
     /** Every 1.21.1 RenderFog listener parameter of the project: 1.21.1 cancellation ordered them, 26.1.2 has none. */
     private val fogListeners = units.flatMap { it.findAll(Parameter::class.java) }.filter { eventType(it.type) == RENDER_FOG }
+    /** Proven `NeoForge.EVENT_BUS.register(arg)` calls registering an instance RenderFog listener owner, keyed by unit. */
+    private val fogInstanceRegistrations: Map<CompilationUnit, List<MethodCallExpr>> by lazy {
+        val param = fogListeners.singleOrNull() ?: return@lazy emptyMap()
+        val method = param.parentNode.orElse(null) as? MethodDeclaration ?: return@lazy emptyMap()
+        val owner = method.parentNode.orElse(null) as? com.github.javaparser.ast.body.ClassOrInterfaceDeclaration ?: return@lazy emptyMap()
+        if (method.isStatic || !method.isPublic ||
+            method.annotations.none { it.nameAsString.substringAfterLast('.') == "SubscribeEvent" } ||
+            owner.annotations.any { it.nameAsString.substringAfterLast('.') == "EventBusSubscriber" } ||
+            (!owner.isTopLevelType && !owner.isStatic)) return@lazy emptyMap()
+        val ownerFqn = owner.fullyQualifiedName.orElse(null) ?: return@lazy emptyMap()
+        val hasSubclass = units.any { u ->
+            u.findAll(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java).any { decl ->
+                decl !== owner && decl.extendedTypes.any { ext ->
+                    runCatching { ext.resolve().asReferenceType().qualifiedName }.getOrNull() == ownerFqn
+                }
+            }
+        }
+        if (hasSubclass) return@lazy emptyMap()
+        val found = linkedMapOf<CompilationUnit, MutableList<MethodCallExpr>>()
+        var valid = true
+        for (u in units) {
+            for (call in u.findAll(MethodCallExpr::class.java)) {
+                if (call.nameAsString !in setOf("register", "unregister") || call.arguments.size != 1) continue
+                val resolved = runCatching { call.resolve() }.getOrNull()
+                if (resolved?.declaringType()?.qualifiedName != "net.neoforged.bus.api.IEventBus") continue
+                val argType = runCatching { call.getArgument(0).calculateResolvedType().asReferenceType().qualifiedName }.getOrNull()
+                if (argType != ownerFqn) continue
+                if (call.nameAsString == "unregister") { valid = false; break }
+                val scopeField = call.scope.orElse(null) as? FieldAccessExpr
+                val isGameBus = scopeField != null && scopeField.nameAsString == "EVENT_BUS" &&
+                    runCatching { scopeField.resolve().asField().declaringType().qualifiedName }.getOrNull() == "net.neoforged.neoforge.common.NeoForge"
+                if (!isGameBus) { valid = false; break }
+                found.getOrPut(u) { mutableListOf() } += call
+            }
+            if (!valid) break
+        }
+        if (valid && found.isNotEmpty()) found else emptyMap()
+    }
 
     private fun pkg(project: Path) = "com.modporter.generated.${requireNotNull(Neo2612ModMetadata.supportOwner(project)) {
         "ViewportEvent contracts need a mod id or rootProject.name"
@@ -350,6 +390,16 @@ class Neo2612ViewportEvents(private val units: Collection<CompilationUnit>,
                 "parameter (`${type.parentNode.orElse(type)}`): its uses cannot be proven against the 26.1.2 event")
         }
         legacyEnums(project, unit, unit, FOG_MODE, "FogMode", actions)
+        // Wrap NeoForge.EVENT_BUS.register(instance) for a proven bus-registered RenderFog listener instance.
+        fogInstanceRegistrations[unit]?.let { calls ->
+            val pkg = pkg(project)
+            for (call in calls) {
+                actions += {
+                    val arg = call.getArgument(0).clone()
+                    call.setArgument(0, MethodCallExpr(StaticJavaParser.parseExpression("$pkg.LegacyRenderFog"), "registerListener").addArgument(arg))
+                }
+            }
+        }
         // The client family's other per-unit render state contract (lead decision 2, round 15).
         actions += toggles.plan(project, unit, units)
         // Vanilla texture path literals with a proven 26.1.2 rename (task 3, round 15); lateActions refuses the rest.
@@ -361,7 +411,11 @@ class Neo2612ViewportEvents(private val units: Collection<CompilationUnit>,
 
     private val toggles = Neo2612RenderStateToggles()
     private val literals = Neo2612VanillaLiterals { units }
-    private val itemColors = Neo2612ProjectItemColors(linkedClientContracts)
+    private val itemColors = Neo2612ProjectItemColors(linkedClientContracts, forceItemColors)
+
+    /** Retire `@Mixin(ItemColors.class)` map-accessor interfaces replaced by `LegacyItemColors#entries()`. */
+    fun retiresItemColorsAccessor(project: Path, unit: CompilationUnit, mixins: Neo2612GeneratedMixins): Boolean =
+        itemColors.retires(project, unit, mixins)
 
     /** The client family's checks of each unit after every other edit: vanilla texture path literals (task 3, round 15). */
     fun lateActions(project: Path, unit: CompilationUnit): List<() -> Unit> = literals.lateActions(project, unit)
@@ -441,12 +495,16 @@ class Neo2612ViewportEvents(private val units: Collection<CompilationUnit>,
         }
         val method = parameter.parentNode.orElse(null) as? MethodDeclaration
         val owner = method?.parentNode?.orElse(null) as? com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
-        require(method != null && method.isStatic && method.annotations.any { it.nameAsString.substringAfterLast('.') == "SubscribeEvent" } &&
+        val staticSubscriber = method != null && method.isStatic && method.annotations.any { it.nameAsString.substringAfterLast('.') == "SubscribeEvent" } &&
             owner != null && owner.annotations.any { it.nameAsString.substringAfterLast('.') == "EventBusSubscriber" } &&
-            (owner.isTopLevelType || owner.isStatic)) {
-            "$where: a 1.21.1 RenderFog listener other than a static @SubscribeEvent method of an @EventBusSubscriber class: the generated " +
-                "LegacyRenderFog calls it in place of the event bus, which needs its registration to be that annotation"
+            (owner.isTopLevelType || owner.isStatic)
+        val instanceRegistered = !staticSubscriber && method != null && owner != null && fogInstanceRegistrations.isNotEmpty()
+        require(staticSubscriber || instanceRegistered) {
+            "$where: a 1.21.1 RenderFog listener other than a static @SubscribeEvent method of an @EventBusSubscriber class or an instance " +
+                "@SubscribeEvent method registered via NeoForge.EVENT_BUS.register(...): the generated LegacyRenderFog calls it in place of the " +
+                "event bus, which needs its registration to be statically provable"
         }
+        val listenerMethod = requireNotNull(method) { "$where: RenderFog listener is not a method" }
         val name = parameter.nameAsString
         for (use in uses(body, name, parameter)) {
             val call = use.parentNode.orElse(null) as? MethodCallExpr
@@ -466,7 +524,7 @@ class Neo2612ViewportEvents(private val units: Collection<CompilationUnit>,
                     "generated adapter posts a frame's passes together at the 26.1.2 RenderFog post, which is exact only for project state, proven " +
                     "queries and library state the loaded bytecode proves idempotent memoization")
             }
-            interleavedWrite(project, method)?.let { write ->
+            interleavedWrite(project, listenerMethod)?.let { write ->
                 throw IllegalArgumentException("$where writes state that `$write` also writes, and that code runs between 1.21.1's first sky and its terrain " +
                     "fog setup (LevelRenderer 953-959: DimensionSpecialEffects#renderSky and getSunriseColor overrides, IClientFluidTypeExtensions#modifyFogRender " +
                     "overrides, RenderLevelStageEvent AFTER_SKY listeners, LevelRenderer mixins); the adapter posts a frame's passes together at the 26.1.2 " +
@@ -490,7 +548,12 @@ class Neo2612ViewportEvents(private val units: Collection<CompilationUnit>,
             }
         }
         val pkg = pkg(project)
-        fogAdapter = "${owner.fullyQualifiedName.orElseThrow()}.${method.nameAsString}"
+        val ownerFqn = owner!!.fullyQualifiedName.orElseThrow()
+        fogAdapter = "$ownerFqn.${method!!.nameAsString}"
+        if (instanceRegistered) {
+            fogInstanceClass = ownerFqn
+            fogInstanceMethod = method.nameAsString
+        }
         allPasses = state != null
         closerWaterFog = closerWaterFog(project)
         notes += ReportNote("Viewport events", "$where: ViewportEvent.RenderFog posted by the generated LegacyRenderFog as 1.21.1 posted it: " +
@@ -525,6 +588,8 @@ class Neo2612ViewportEvents(private val units: Collection<CompilationUnit>,
     }
 
     private var fogAdapter: String? = null
+    private var fogInstanceClass: String? = null
+    private var fogInstanceMethod: String? = null
     private var allPasses = false
     private var closerWaterFog: Set<String> = emptySet()
 
@@ -766,9 +831,18 @@ class Neo2612ViewportEvents(private val units: Collection<CompilationUnit>,
             val modId = requireNotNull(Neo2612ModMetadata.modIdOrNull(project)) { "The RenderFog adapter subscribes for a literal owning mod_id" }
             // The 1.21.1 renderSky run count (dimension family contract) is generated only for a listener that sees every pass.
             val passes = Regex("""/\*@ALL_PASSES\{\*/(.*?)/\*}@\*/""", RegexOption.DOT_MATCHES_ALL)
+            val instanceBlock = Regex("""/\*@INSTANCE_REG\{\*/(.*?)/\*}@\*/""", RegexOption.DOT_MATCHES_ALL)
+            val instanceClass = fogInstanceClass
+            val dispatch = if (instanceClass != null) {
+                "for ($instanceClass modporterFogListener : INSTANCES) { modporterFogListener.${fogInstanceMethod!!}(event); }"
+            } else {
+                "$listener(event);"
+            }
             result[project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyRenderFog.java")] = template("LegacyRenderFog")
                 .replace(passes) { if (allPasses) it.groupValues[1] else "" }
-                .replace("@PACKAGE@", pkg).replace("@MODID@", modId).replace("@LISTENER@", listener).replace("@ALL_PASSES@", allPasses.toString())
+                .replace(instanceBlock) { if (instanceClass != null) it.groupValues[1].replace("@INSTANCE_TYPE@", instanceClass) else "" }
+                .replace("@PACKAGE@", pkg).replace("@MODID@", modId).replace("@LISTENER_DISPATCH@", dispatch)
+                .replace("@LISTENER@", listener).replace("@ALL_PASSES@", allPasses.toString())
                 // The dimension family's 1.21.1 isFoggyAt contract (vanilla, project and linked-library dimension types).
                 .replace("@DIMENSION_EFFECTS@", "com.modporter.generated.$modId.v2612.client.LegacyDimensionEffects")
                 .replace("@CLOSER_WATER_FOG@", closerWaterFog.joinToString(", ") { "\"$it\"" })

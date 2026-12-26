@@ -15,13 +15,27 @@ internal object Neo2612PlayerContracts {
      * the ChatListener routes vanilla 26.1.2 uses for its own client messages). ServerPlayer receivers stay with
      * Neo2612ServerApis (sendSystemMessage(m, overlay)).
      */
+    fun generated(project: java.nio.file.Path, dynamicMessageUsed: Boolean): Map<java.nio.file.Path, String> {
+        if (!dynamicMessageUsed) return emptyMap()
+        val pkg = "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.player"
+        val source = requireNotNull(
+            javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyPlayerMessages.java.template")
+        ) { "Missing LegacyPlayerMessages template" }.bufferedReader().use { it.readText() }.replace("@PACKAGE@", pkg)
+        return mapOf(project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyPlayerMessages.java") to source)
+    }
+
     private val DECLARING = setOf("net.minecraft.world.entity.player.Player", "net.minecraft.client.player.LocalPlayer")
     private const val PLAYER = "net.minecraft.world.entity.player.Player"
     private const val ENTITY = "net.minecraft.world.entity.Entity"
     private const val HAND = "net.minecraft.world.InteractionHand"
     private const val VEC3 = "net.minecraft.world.phys.Vec3"
 
-    fun plan(project: java.nio.file.Path, unit: CompilationUnit, types: TypeSolver): List<() -> Unit> {
+    fun plan(
+        project: java.nio.file.Path,
+        unit: CompilationUnit,
+        types: TypeSolver,
+        onDynamicMessage: () -> Unit = {}
+    ): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString != "displayClientMessage" || call.arguments.size != 2) continue
@@ -33,9 +47,27 @@ internal object Neo2612PlayerContracts {
             }
             if (method.declaringType().qualifiedName !in DECLARING) continue
             val overlay = call.getArgument(1)
-            require(overlay.isBooleanLiteralExpr) { "Player message mode needs single-evaluation transport: $call" }
-            val target = if (overlay.asBooleanLiteralExpr().value) "sendOverlayMessage" else "sendSystemMessage"
-            actions += { call.setName(target); call.arguments.removeAt(1) }
+            if (overlay.isBooleanLiteralExpr) {
+                val target = if (overlay.asBooleanLiteralExpr().value) "sendOverlayMessage" else "sendSystemMessage"
+                actions += { call.setName(target); call.arguments.removeAt(1) }
+            } else {
+                require(call.scope.orElse(null) !is SuperExpr) {
+                    "Player message mode needs single-evaluation transport: $call"
+                }
+                val helperPkg = "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.player"
+                onDynamicMessage()
+                actions += {
+                    val receiver = call.scope.map { it.clone() }.orElseGet { ThisExpr() }
+                    val message = call.getArgument(0).clone()
+                    val flag = call.getArgument(1).clone()
+                    val replacement = MethodCallExpr(
+                        StaticJavaParser.parseExpression("$helperPkg.LegacyPlayerMessages"),
+                        "displayClientMessage",
+                        com.github.javaparser.ast.NodeList(receiver, message, flag)
+                    )
+                    check(call.replace(replacement))
+                }
+            }
         }
         // Anonymous Player(Level, BlockPos, float, GameProfile) -> (Level, GameProfile) + gameMode().
         for (creation in unit.findAll(ObjectCreationExpr::class.java)) {

@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import it.unimi.dsi.fastutil.objects.ReferenceSortedSets;
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import net.minecraft.advancements.criterion.DataComponentMatchers;
+import net.minecraft.advancements.criterion.ItemPredicate;
+import net.minecraft.core.Holder;
+import net.minecraft.core.component.DataComponentExactPredicate;
+import net.minecraft.core.component.DataComponentGetter;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.LockCode;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.item.Instrument;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.ItemStackTemplate;
+import net.minecraft.world.item.component.Bees;
+import net.minecraft.world.item.component.BundleContents;
+import net.minecraft.world.item.component.ChargedProjectiles;
+import net.minecraft.world.item.component.CustomData;
+import net.minecraft.world.item.component.CustomModelData;
+import net.minecraft.world.item.component.InstrumentComponent;
+import net.minecraft.world.item.component.ItemContainerContents;
+import net.minecraft.world.item.component.OminousBottleAmplifier;
+import net.minecraft.world.item.component.ResolvableProfile;
+import net.minecraft.world.item.component.TooltipDisplay;
+import net.minecraft.world.item.component.TypedEntityData;
+import net.minecraft.world.item.component.WrittenBookContent;
+import net.minecraft.world.item.crafting.Recipe;
+import net.minecraft.world.level.block.entity.BeehiveBlockEntity;
+import net.minecraft.world.level.block.entity.BlockEntityType;
+import org.jspecify.annotations.Nullable;
+
+/** NeoForge 1.21.1 DataComponent value and wrapper adapters onto 26.1.2 component types. */
+public final class LegacyDataComponents {
+    private static final long CUSTOM_MODEL_DATA_LIMIT = 16_777_216L;
+
+    private LegacyDataComponents() {
+    }
+
+    public static <T> T withTooltip(T component, boolean ignored) {
+        return component;
+    }
+
+    public static @Nullable WrittenBookContent tryCraftCopy(WrittenBookContent content) {
+        return content.generation() >= 2 ? null : content.craftCopy();
+    }
+
+    public static Optional<UUID> profileId(ResolvableProfile profile) {
+        return Optional.ofNullable(profile.partialProfile().id());
+    }
+
+    public static CustomModelData customModelData(int value) {
+        if (value < -CUSTOM_MODEL_DATA_LIMIT || value > CUSTOM_MODEL_DATA_LIMIT) {
+            throw new IllegalArgumentException(
+                "CustomModelData value out of exact float24 range [-16777216, 16777216]: " + value
+            );
+        }
+        return new CustomModelData(List.of((float) value), List.of(), List.of(), List.of());
+    }
+
+    public static int customModelDataValue(CustomModelData data) {
+        Float first = data.getFloat(0);
+        return first == null ? 0 : new BigDecimal((double) first).intValueExact();
+    }
+
+    public static ChargedProjectiles chargedProjectileOf(ItemStack stack) {
+        return stack.isEmpty()
+            ? ChargedProjectiles.EMPTY
+            : ChargedProjectiles.of(ItemStackTemplate.fromNonEmptyStack(stack));
+    }
+
+    public static ChargedProjectiles chargedProjectilesOf(List<ItemStack> items) {
+        List<ItemStack> nonEmpty = items.stream().filter(stack -> !stack.isEmpty()).toList();
+        return ChargedProjectiles.ofNonEmpty(nonEmpty);
+    }
+
+    public static BundleContents bundleContentsOf(List<ItemStack> items) {
+        return new BundleContents(
+            items.stream()
+                .filter(stack -> !stack.isEmpty())
+                .map(ItemStackTemplate::fromNonEmptyStack)
+                .toList()
+        );
+    }
+
+    public static List<ItemStack> bundleItemsCopy(BundleContents contents) {
+        return contents.itemCopyStream().toList();
+    }
+
+    public static List<ItemStack> containerNonEmptyItemsCopy(ItemContainerContents contents) {
+        return contents.nonEmptyItemCopyStream().toList();
+    }
+
+    public static LockCode lockCode(@Nullable String key) {
+        if (key == null || key.isEmpty()) {
+            return LockCode.NO_LOCK;
+        }
+        return new LockCode(
+            ItemPredicate.Builder.item()
+                .withComponents(
+                    DataComponentMatchers.Builder.components()
+                        .exact(DataComponentExactPredicate.expect(DataComponents.CUSTOM_NAME, Component.literal(key)))
+                        .build()
+                )
+                .build()
+        );
+    }
+
+    public static String lockCodeKey(LockCode lock) {
+        Optional<Component> name = lock.predicate().components().exact().asPatch().getPatch(DataComponents.CUSTOM_NAME);
+        return name != null && name.isPresent() ? name.get().getString() : "";
+    }
+
+    public static TooltipDisplay hideTooltipDisplay() {
+        return new TooltipDisplay(true, ReferenceSortedSets.emptySet());
+    }
+
+    public static TooltipDisplay hideAdditionalTooltipDisplay() {
+        return TooltipDisplay.DEFAULT
+            .withHidden(DataComponents.BANNER_PATTERNS, true)
+            .withHidden(DataComponents.BEES, true)
+            .withHidden(DataComponents.BLOCK_ENTITY_DATA, true)
+            .withHidden(DataComponents.BLOCK_STATE, true)
+            .withHidden(DataComponents.BUNDLE_CONTENTS, true)
+            .withHidden(DataComponents.CHARGED_PROJECTILES, true)
+            .withHidden(DataComponents.CONTAINER, true)
+            .withHidden(DataComponents.CONTAINER_LOOT, true)
+            .withHidden(DataComponents.FIREWORK_EXPLOSION, true)
+            .withHidden(DataComponents.FIREWORKS, true)
+            .withHidden(DataComponents.INSTRUMENT, true)
+            .withHidden(DataComponents.MAP_ID, true)
+            .withHidden(DataComponents.PAINTING_VARIANT, true)
+            .withHidden(DataComponents.POT_DECORATIONS, true)
+            .withHidden(DataComponents.POTION_CONTENTS, true)
+            .withHidden(DataComponents.TROPICAL_FISH_PATTERN, true)
+            .withHidden(DataComponents.WRITTEN_BOOK_CONTENT, true);
+    }
+
+    public static boolean hasHideTooltip(DataComponentGetter getter) {
+        return getter.getOrDefault(DataComponents.TOOLTIP_DISPLAY, TooltipDisplay.DEFAULT).hideTooltip();
+    }
+
+    public static OminousBottleAmplifier toOminousBottleAmplifier(int value) {
+        return new OminousBottleAmplifier(value);
+    }
+
+    public static @Nullable OminousBottleAmplifier toOminousBottleAmplifier(@Nullable Integer value) {
+        return value == null ? null : new OminousBottleAmplifier(value);
+    }
+
+    public static @Nullable Integer fromOminousBottleAmplifier(@Nullable OminousBottleAmplifier value) {
+        return value == null ? null : value.value();
+    }
+
+    public static @Nullable InstrumentComponent toInstrument(@Nullable Holder<Instrument> value) {
+        return value == null ? null : new InstrumentComponent(value);
+    }
+
+    public static @Nullable Holder<Instrument> fromInstrument(@Nullable InstrumentComponent value) {
+        return value == null ? null : value.instrument();
+    }
+
+    public static @Nullable Bees toBees(@Nullable List<BeehiveBlockEntity.Occupant> value) {
+        return value == null ? null : new Bees(value);
+    }
+
+    public static @Nullable List<BeehiveBlockEntity.Occupant> fromBees(@Nullable Bees value) {
+        return value == null ? null : value.bees();
+    }
+
+    public static @Nullable List<ResourceKey<Recipe<?>>> toRecipeKeys(@Nullable List<Identifier> ids) {
+        return ids == null ? null : ids.stream().map(id -> ResourceKey.create(Registries.RECIPE, id)).toList();
+    }
+
+    public static @Nullable List<Identifier> fromRecipeKeys(@Nullable List<ResourceKey<Recipe<?>>> keys) {
+        return keys == null ? null : keys.stream().map(ResourceKey::identifier).toList();
+    }
+
+    public static @Nullable TypedEntityData<EntityType<?>> toEntityData(@Nullable CustomData data) {
+        if (data == null) {
+            return null;
+        }
+        CompoundTag tag = data.copyTag();
+        String rawId = tag.getString("id").orElse("");
+        if (rawId.isEmpty()) {
+            throw new IllegalArgumentException("ENTITY_DATA requires an 'id' entry specifying the EntityType");
+        }
+        Identifier key = Identifier.tryParse(rawId);
+        if (key == null) {
+            throw new IllegalArgumentException("Invalid EntityType id in ENTITY_DATA: " + rawId);
+        }
+        EntityType<?> type = BuiltInRegistries.ENTITY_TYPE.getOptional(key)
+            .orElseThrow(() -> new IllegalArgumentException("Unknown EntityType id in ENTITY_DATA: " + key));
+        return TypedEntityData.of(type, tag);
+    }
+
+    public static @Nullable CustomData fromTypedEntityData(@Nullable TypedEntityData<EntityType<?>> typed) {
+        if (typed == null) {
+            return null;
+        }
+        CompoundTag tag = typed.copyTagWithoutId();
+        Identifier id = BuiltInRegistries.ENTITY_TYPE.getKey(typed.type());
+        if (id != null) {
+            tag.putString("id", id.toString());
+        }
+        return CustomData.of(tag);
+    }
+
+    public static @Nullable TypedEntityData<BlockEntityType<?>> toBlockEntityData(@Nullable CustomData data) {
+        if (data == null) {
+            return null;
+        }
+        CompoundTag tag = data.copyTag();
+        String rawId = tag.getString("id").orElse("");
+        if (rawId.isEmpty()) {
+            throw new IllegalArgumentException("BLOCK_ENTITY_DATA requires an 'id' entry specifying the BlockEntityType");
+        }
+        Identifier key = Identifier.tryParse(rawId);
+        if (key == null) {
+            throw new IllegalArgumentException("Invalid BlockEntityType id in BLOCK_ENTITY_DATA: " + rawId);
+        }
+        BlockEntityType<?> type = BuiltInRegistries.BLOCK_ENTITY_TYPE.getOptional(key)
+            .orElseThrow(() -> new IllegalArgumentException("Unknown BlockEntityType id in BLOCK_ENTITY_DATA: " + key));
+        return TypedEntityData.of(type, tag);
+    }
+
+    public static @Nullable CustomData fromTypedBlockEntityData(@Nullable TypedEntityData<BlockEntityType<?>> typed) {
+        if (typed == null) {
+            return null;
+        }
+        CompoundTag tag = typed.copyTagWithoutId();
+        Identifier id = BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(typed.type());
+        if (id != null) {
+            tag.putString("id", id.toString());
+        }
+        return CustomData.of(tag);
+    }
+}

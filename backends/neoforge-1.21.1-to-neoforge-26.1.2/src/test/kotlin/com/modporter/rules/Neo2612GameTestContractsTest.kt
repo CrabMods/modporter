@@ -73,6 +73,9 @@ class Neo2612GameTestContractsTest {
             package net.minecraft.resources;
             public record Identifier(String namespace, String path) {
                 public static Identifier parse(String id) { int i = id.indexOf(':'); return i < 0 ? new Identifier("minecraft", id) : new Identifier(id.substring(0, i), id.substring(i + 1)); }
+                public static Identifier fromNamespaceAndPath(String namespace, String path) { return new Identifier(namespace, path); }
+                public String getNamespace() { return namespace; }
+                public String getPath() { return path; }
                 @Override public String toString() { return namespace + ":" + path; }
             }
         """,
@@ -118,6 +121,7 @@ class Neo2612GameTestContractsTest {
         """,
         "net/minecraft/gametest/framework/TestEnvironmentDefinition.java" to "package net.minecraft.gametest.framework; public interface TestEnvironmentDefinition<T> {}",
         "net/minecraft/gametest/framework/GameTestInstance.java" to "package net.minecraft.gametest.framework; public abstract class GameTestInstance {}",
+        "net/minecraft/gametest/framework/GameTestInfo.java" to "package net.minecraft.gametest.framework; public class GameTestInfo { private final net.minecraft.resources.Identifier id; public GameTestInfo(net.minecraft.resources.Identifier id) { this.id = id; } public net.minecraft.resources.Identifier id() { return id; } }",
         "net/minecraft/gametest/framework/TestData.java" to """
             package net.minecraft.gametest.framework;
             public record TestData<E>(E environment, net.minecraft.resources.Identifier structure, int maxTicks, int setupTicks, boolean required,
@@ -218,16 +222,17 @@ class Neo2612GameTestContractsTest {
         return root
     }
 
-    private fun run(root: Path, structures: Neo2612GameTestStructures = Neo2612GameTestStructures()): Pair<com.modporter.core.pipeline.PassResult, com.modporter.core.pipeline.PassResult> {
+    private fun run(root: Path, structures: Neo2612GameTestStructures = Neo2612GameTestStructures(), extraJavaRoots: List<Path> = emptyList()): Pair<com.modporter.core.pipeline.PassResult, com.modporter.core.pipeline.PassResult> {
         val api = temp.resolve("api-1211").also { dir -> if (!dir.exists()) sourceApi.forEach { (path, code) -> put(dir, path, code) } }
         val solver = CombinedTypeSolver()
         val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
         solver.add(JavaParserTypeSolver(api, config))
-        Files.list(root.resolve("src")).use { sets -> sets.toList() }.map { it.resolve("java") }.filter { it.isDirectory() }
-            .forEach { solver.add(JavaParserTypeSolver(it, config)) }
+        val localRoots = Files.list(root.resolve("src")).use { sets -> sets.toList() }.map { it.resolve("java") }.filter { it.isDirectory() }
+        val allRoots = (localRoots + extraJavaRoots).distinct()
+        allRoots.forEach { solver.add(JavaParserTypeSolver(it, config)) }
         solver.add(ReflectionTypeSolver())
         val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
-        val apiResult = Neo2612ApiTypesPass(context, { config }, { solver }, gameTestStructures = structures).apply(root)
+        val apiResult = Neo2612ApiTypesPass(context, { config }, { solver }, javaRoots = { allRoots }, gameTestStructures = structures).apply(root)
         val resources = Neo2612ResourcesPass(context, null, structures).apply(root)
         return apiResult to resources
     }
@@ -542,6 +547,230 @@ class Neo2612GameTestContractsTest {
         assertTrue(migrated.contains("helper.assertTrue(actual == 3955, \"unrelated literal 3955 outside current-version check\")"), migrated)
         assertTrue(migrated.contains("int actual = SharedConstants.getCurrentVersion().dataVersion().version();"), migrated)
         assertTrue(migrated.contains("new Snapshot(\"26.1.3\", 4900)"), migrated)
+    }
+
+    @Test fun `multiloader common event-registered GameTestGenerator and assert shim split vanilla and NeoForge outputs cleanly`() {
+        val workspace = temp.resolve("multiloader-gametest").createDirectories()
+        val commonJava = workspace.resolve("common/src/main/java")
+        val neo = workspace.resolve("neoforge").createDirectories()
+        put(neo, "gradle.properties", "mod_id=example\n")
+        put(neo, "src/main/java/example/DummyEvent.java", "package example; public class DummyEvent {}")
+        put(workspace, "common/src/main/java/example/gametest/ITester.java", """
+            package example.gametest;
+            import net.minecraft.gametest.framework.TestFunction;
+            import java.util.List;
+            public interface ITester {
+                List<TestFunction> collectTests();
+            }
+        """)
+        put(workspace, "common/src/main/java/example/gametest/CommonGameTests.java", """
+            package example.gametest;
+            import net.minecraft.gametest.framework.GameTestGenerator;
+            import net.minecraft.gametest.framework.TestFunction;
+            import java.util.ArrayList;
+            import java.util.List;
+            public class CommonGameTests {
+                public static ITester tester = ArrayList::new;
+                @GameTestGenerator
+                public static List<TestFunction> getTests() {
+                    return new ArrayList<>(tester.collectTests());
+                }
+            }
+        """)
+        put(workspace, "common/src/main/java/example/gametest/CommonLogger.java", """
+            package example.gametest;
+            import net.minecraft.gametest.framework.GameTestAssertException;
+            public final class CommonLogger {
+                public static void fail(String msg) {
+                    throw new GameTestAssertException(msg);
+                }
+            }
+        """)
+        put(neo, "src/main/java/example/event/ModEventHandler.java", """
+            package example.event;
+            import example.DummyEvent;
+            import example.gametest.CommonGameTests;
+            import net.neoforged.bus.api.SubscribeEvent;
+            import net.neoforged.fml.common.EventBusSubscriber;
+            import net.neoforged.neoforge.event.RegisterGameTestsEvent;
+            @EventBusSubscriber(modid = "example")
+            public class ModEventHandler {
+                @SubscribeEvent
+                public static void onDummy(DummyEvent event) {}
+
+                @SubscribeEvent
+                public static void onRegisterGameTests(RegisterGameTestsEvent event) {
+                    event.register(CommonGameTests.class);
+                }
+            }
+        """)
+        val api = temp.resolve("api-1211-ml").createDirectories()
+        sourceApi.forEach { (path, code) -> put(api, path, code) }
+        put(api, "net/neoforged/bus/api/SubscribeEvent.java", "package net.neoforged.bus.api; public @interface SubscribeEvent {}")
+        put(api, "net/neoforged/fml/common/EventBusSubscriber.java", "package net.neoforged.fml.common; public @interface EventBusSubscriber { String modid(); }")
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(api, config))
+        val allRoots = listOf(neo.resolve("src/main/java"), commonJava)
+        allRoots.forEach { solver.add(JavaParserTypeSolver(it, config)) }
+        solver.add(ReflectionTypeSolver())
+        val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
+        val result = Neo2612ApiTypesPass(context, { config }, { solver }, javaRoots = { allRoots }).apply(neo)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+
+        val genPkg = "com/modporter/generated/example/v2612/gametest"
+        // Pure-vanilla helpers live ONLY in common/src/main/java; NeoForge registrar lives ONLY in neoforge/src/main/java.
+        assertTrue(commonJava.resolve("$genPkg/LegacyGameTestAssertException.java").isRegularFile())
+        assertTrue(commonJava.resolve("$genPkg/LegacyTestDefinition.java").isRegularFile())
+        assertFalse(neo.resolve("src/main/java/$genPkg/LegacyGameTestAssertException.java").exists())
+        assertFalse(neo.resolve("src/main/java/$genPkg/LegacyTestDefinition.java").exists())
+        assertFalse(commonJava.resolve("$genPkg/LegacyReflectiveGameTests.java").exists())
+        assertTrue(neo.resolve("src/main/java/$genPkg/LegacyReflectiveGameTests.java").isRegularFile())
+
+        val handlerText = neo.resolve("src/main/java/example/event/ModEventHandler.java").readText()
+        assertFalse(handlerText.contains("onRegisterGameTests"), handlerText)
+        assertFalse(handlerText.contains("RegisterGameTestsEvent"), handlerText)
+        assertTrue(handlerText.contains("import net.neoforged.bus.api.SubscribeEvent;"), handlerText)
+        assertTrue(handlerText.contains("onDummy(DummyEvent event)"), handlerText)
+
+        // Verify common compiles purely against vanilla target API (without any net.neoforged classes!)
+        val vanillaTarget = temp.resolve("api-2612-vanilla").createDirectories()
+        val fullTarget = temp.resolve("api-2612-full").createDirectories()
+        targetApi.forEach { (path, code) ->
+            put(fullTarget, path, code)
+            if (!path.startsWith("net/neoforged/")) put(vanillaTarget, path, code)
+        }
+        val commonClasses = temp.resolve("ml-common-classes").createDirectories()
+        val commonFiles = listOf(commonJava, vanillaTarget).flatMap { dir ->
+            Files.walk(dir).use { s -> s.filter { it.extension == "java" }.toList() }
+        }
+        val javac = assertNotNull(ToolProvider.getSystemJavaCompiler())
+        val diagCommon = java.io.ByteArrayOutputStream()
+        assertEquals(
+            0,
+            javac.run(null, diagCommon, diagCommon, *(listOf("-encoding", "UTF-8", "-d", commonClasses.toString()) + commonFiles.map { it.toString() }).toTypedArray()),
+            diagCommon.toString("UTF-8")
+        )
+        // Verify neoforge + common compile together with zero duplicate-class errors.
+        val neoClasses = temp.resolve("ml-neo-classes").createDirectories()
+        val neoFiles = listOf(commonJava, neo.resolve("src/main/java"), fullTarget).flatMap { dir ->
+            Files.walk(dir).use { s -> s.filter { it.extension == "java" }.toList() }
+        }
+        val diagNeo = java.io.ByteArrayOutputStream()
+        assertEquals(
+            0,
+            javac.run(null, diagNeo, diagNeo, *(listOf("-encoding", "UTF-8", "-d", neoClasses.toString()) + neoFiles.map { it.toString() }).toTypedArray()),
+            diagNeo.toString("UTF-8")
+        )
+    }
+
+    @Test fun `in-project secondary source set without neoforge mods toml still refuses`() {
+        val root = project("missing-toml-gametest", mapOf(
+            "src/gametest/java/example/ExtraFail.java" to """
+                package example;
+                import net.minecraft.gametest.framework.GameTestAssertException;
+                public final class ExtraFail {
+                    public static void fail() { throw new GameTestAssertException("boom"); }
+                }
+            """
+        ))
+        val before = snapshot(root)
+        val (api, _) = run(root)
+        assertTrue(api.errors.isNotEmpty(), "In-project secondary source set without neoforge.mods.toml must refuse")
+        assertTrue(api.errors.any { it.contains("has no META-INF/neoforge.mods.toml") }, api.errors.joinToString())
+        assertEquals(before, snapshot(root))
+    }
+
+    @Test fun `hop-1 generated gametest shims are replaced for reflective generators and stay idempotent`() {
+        val shimCallback = """
+            package com.modporter.generated.gametest;
+            import java.util.Collection;
+            import java.util.function.Consumer;
+            import net.minecraft.gametest.framework.GameTestHelper;
+            import net.minecraft.gametest.framework.GameTestInfo;
+            import net.minecraft.gametest.framework.TestFunction;
+            public final class LegacyGameTestCallback implements Consumer<GameTestHelper> {
+                private final Consumer<GameTestHelper> delegate;
+                public LegacyGameTestCallback(Consumer<GameTestHelper> delegate) { this.delegate = delegate; }
+                @Override public void accept(GameTestHelper helper) { this.delegate.accept(helper); }
+                public static int initialPlacementDelay(GameTestInfo info, int delay) { return info.getTestFunction() != null ? 1 : delay; }
+                public static int serverOriginX(Collection<TestFunction> fns) { return fns.size(); }
+            }
+        """
+        val shimOrigin = """
+            package com.modporter.generated.gametest.mixin;
+            import java.util.List;
+            import net.minecraft.gametest.framework.GameTestServer;
+            import net.minecraft.gametest.framework.TestFunction;
+            import org.spongepowered.asm.mixin.Mixin;
+            @Mixin(GameTestServer.class)
+            public abstract class LegacyGameTestOriginMixin {
+                private List<TestFunction> testFunctions;
+            }
+        """
+        val shimWarmup = """
+            package com.modporter.generated.gametest.mixin;
+            import net.minecraft.gametest.framework.GameTestInfo;
+            import org.spongepowered.asm.mixin.Mixin;
+            @Mixin(GameTestInfo.class)
+            public abstract class LegacyGameTestWarmupMixin {}
+        """
+        val files = mapOf(
+            "src/main/java/example/gametest/ReflectiveTests.java" to """
+                package example.gametest;
+                import net.minecraft.gametest.framework.GameTest;
+                import net.minecraft.gametest.framework.GameTestHelper;
+                public class ReflectiveTests {
+                    @GameTest(template = "empty")
+                    public static void sample(GameTestHelper helper) { helper.succeed(); }
+                }
+            """,
+            "src/main/java/example/gametest/ReflectiveImporter.java" to """
+                package example.gametest;
+                import java.util.List;
+                import net.minecraft.gametest.framework.GameTestGenerator;
+                import net.minecraft.gametest.framework.TestFunction;
+                import net.neoforged.neoforge.event.RegisterGameTestsEvent;
+                public class ReflectiveImporter {
+                    private static final Class<?>[] HOLDERS = { ReflectiveTests.class };
+                    @GameTestGenerator
+                    public static List<TestFunction> generate() { return List.of(); }
+                    public static void register(RegisterGameTestsEvent event) { event.register(ReflectiveImporter.class); }
+                }
+            """,
+            "src/main/java/com/modporter/generated/gametest/LegacyGameTestCallback.java" to shimCallback,
+            "src/main/java/com/modporter/generated/gametest/mixin/LegacyGameTestOriginMixin.java" to shimOrigin,
+            "src/main/java/com/modporter/generated/gametest/mixin/LegacyGameTestWarmupMixin.java" to shimWarmup,
+            "src/main/resources/gameteststructures/empty.snbt" to "{size:[1,1,1],palette:[],blocks:[],entities:[]}"
+        )
+        val root = project("hop1-gametest-shims", files)
+        val (pass1, _) = run(root)
+        assertTrue(pass1.errors.isEmpty(), pass1.errors.joinToString("\n"))
+        val callbackPath = root.resolve("src/main/java/com/modporter/generated/gametest/LegacyGameTestCallback.java")
+        val originPath = root.resolve("src/main/java/com/modporter/generated/gametest/mixin/LegacyGameTestOriginMixin.java")
+        val warmupPath = root.resolve("src/main/java/com/modporter/generated/gametest/mixin/LegacyGameTestWarmupMixin.java")
+        val cb1 = callbackPath.readText()
+        val or1 = originPath.readText()
+        val wu1 = warmupPath.readText()
+        assertFalse(cb1.contains("TestFunction"), cb1)
+        assertFalse(or1.contains("TestFunction"), or1)
+        assertTrue(cb1.contains("GameTestBatch"), cb1)
+        assertTrue(or1.contains("GameTestBatch"), or1)
+        assertTrue(wu1.contains("LegacyReflectiveGameTests"), wu1)
+
+        // Second pass on the already-migrated shims must succeed idempotently without modifying them.
+        val (pass2, _) = run(root)
+        assertTrue(pass2.errors.isEmpty(), pass2.errors.joinToString("\n"))
+        assertEquals(cb1, callbackPath.readText())
+        assertEquals(or1, originPath.readText())
+        assertEquals(wu1, warmupPath.readText())
+
+        // Negative: Hop-1 shim naming TestFunction WITHOUT a reflective generator must fail closed.
+        val orphan = project("hop1-gametest-orphan", mapOf(
+            "src/main/java/com/modporter/generated/gametest/LegacyGameTestCallback.java" to shimCallback
+        ))
+        val (orphanRes, _) = run(orphan)
+        assertTrue(orphanRes.errors.isNotEmpty(), "Orphan Hop-1 LegacyGameTestCallback naming TestFunction must fail closed")
     }
 
     /** A compact SNBT-like rendering of a gzip binary NBT file, for exact structural assertions. */

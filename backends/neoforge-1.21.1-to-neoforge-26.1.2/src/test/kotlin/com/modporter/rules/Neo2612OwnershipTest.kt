@@ -181,6 +181,33 @@ class Neo2612OwnershipTest {
         """
         val bound = bind("refuse-reference", mapOf("example/References.java" to reference))
         assertFailsWith<IllegalArgumentException> { Neo2612Ownership(bound.root, bound.units, bound.solver) }
+
+        val nonOwnerPartner = """
+            package example;
+            import java.util.Optional;
+            import java.util.UUID;
+            import net.minecraft.network.syncher.EntityDataAccessor;
+            import net.minecraft.network.syncher.EntityDataSerializers;
+            import net.minecraft.network.syncher.SynchedEntityData;
+            import net.minecraft.world.entity.TamableAnimal;
+            import net.minecraft.world.level.Level;
+            public class PartnerPet extends TamableAnimal {
+                private static final EntityDataAccessor<Optional<UUID>> PARTNER_UUID =
+                    SynchedEntityData.defineId(PartnerPet.class, EntityDataSerializers.OPTIONAL_UUID);
+                public PartnerPet(Level level) { super(level); }
+                @Override protected void defineSynchedData(SynchedEntityData.Builder builder) {
+                    super.defineSynchedData(builder);
+                    builder.define(PARTNER_UUID, Optional.empty());
+                }
+                public UUID getPartnerUUID() { return this.entityData.get(PARTNER_UUID).orElse(null); }
+            }
+        """
+        val partnerBound = bind("non-owner-uuid", mapOf("example/PartnerPet.java" to nonOwnerPartner))
+        Neo2612Ownership(partnerBound.root, partnerBound.units, partnerBound.solver)
+
+        val unboundOwner = nonOwnerPartner.replace("PARTNER_UUID", "OWNER_UUID").replace("PartnerPet", "UnboundOwnerPet")
+        val unboundBound = bind("unbound-owner-uuid", mapOf("example/UnboundOwnerPet.java" to unboundOwner))
+        assertFailsWith<IllegalArgumentException> { Neo2612Ownership(unboundBound.root, unboundBound.units, unboundBound.solver) }
     }
 
     @Test fun `compiled model keeps receiver null mutation visibility and player only same level behavior`() {

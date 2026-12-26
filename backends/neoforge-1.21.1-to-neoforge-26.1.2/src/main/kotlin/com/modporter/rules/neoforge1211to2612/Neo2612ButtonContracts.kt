@@ -78,6 +78,20 @@ internal object Neo2612ButtonContracts {
             }
             actions += { call.addArgument(StaticJavaParser.parseExpression(NEUTRAL)) }
         }
+        // Button::onPress (or <ButtonSubtype>::onPress) passed as Button.OnPress (expects void(Button), whereas 26.1.2 onPress takes InputWithModifiers).
+        for (ref in unit.findAll(MethodReferenceExpr::class.java)) {
+            if (ref.identifier != "onPress") continue
+            val scope = ref.scope as? TypeExpr ?: continue
+            val scopeType = runCatching { scope.type.resolve() }.getOrNull()?.takeIf { it.isReferenceType }?.asReferenceType() ?: continue
+            val scopeDecl = scopeType.typeDeclaration.orElse(null) ?: continue
+            if (BUTTON !in lineage(scopeDecl)) continue
+            val resolved = runCatching { ref.resolve() }.getOrNull()
+            if (resolved != null && resolved.numberOfParams != 0) continue
+            actions += {
+                val param = "modporter\$btn"
+                ref.replace(StaticJavaParser.parseExpression("$param -> $param.onPress($NEUTRAL)"))
+            }
+        }
         for (method in unit.findAll(MethodDeclaration::class.java)) {
             if (method.nameAsString != "renderWidget" || method.parameters.size != 4 || method.isStatic || !method.type.isVoidType) continue
             val ownerClass = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: continue

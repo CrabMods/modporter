@@ -2,9 +2,13 @@ package com.modporter.rules
 
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
+import com.modporter.platforms.PlatformCoordinate
+import com.modporter.routes.MigrationEngine
+import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.neoforge1211to2612.Neo2612BlockModelAtlases
 import com.modporter.rules.neoforge1211to2612.Neo2612CutoutAtlas
 import com.modporter.rules.neoforge1211to2612.Neo2612GeneratedMixins
+import com.modporter.rules.neoforge1211to2612.Neo2612ResourcesPass
 import kotlinx.serialization.json.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -159,5 +163,60 @@ class Neo2612BlockModelAtlasesTest {
         assertEquals(JsonPrimitive(alias), textures["layer1"])
         val atlas = Json.parseToJsonElement(updates.getValue(atlasFile)).jsonObject
         assertEquals(Json.parseToJsonElement("""[{"type":"minecraft:single","resource":"example:item/flask_overlay","sprite":"$alias"}]"""), atlas["sources"])
+    }
+    @Test fun `embedded pack texture override and single-atlas item model do not break base atlas uniqueness`() {
+        fixture()
+        val embedded = root.resolve("resourcepacks/alt_textures").createDirectories()
+        embedded.resolve("pack.mcmeta").writeText("""{"pack":{"pack_format":34,"description":"alt"}}""")
+        val embeddedPng = embedded.resolve("assets/example/textures/item/food.png")
+        embeddedPng.parent.createDirectories()
+        val embeddedBytes = byteArrayOf(9, 8, 7, 6)
+        embeddedPng.writeBytes(embeddedBytes)
+        val embeddedItem = embedded.resolve("assets/example/models/item/alt_handheld.json")
+        embeddedItem.parent.createDirectories()
+        embeddedItem.writeText("""{"parent":"minecraft:item/handheld","textures":{"layer0":"example:item/food"}}""")
+
+        val updates = linkedMapOf<Path, String>()
+        Neo2612BlockModelAtlases.migrate(
+            temp, listOf(root), { updates[it] ?: it.readText() },
+            { it in updates || it.isRegularFile() }, null, emptyMap(), listOf(embedded)
+        ) { p, text -> updates[p] = text }
+        val alias = "example:block/modporter_legacy_atlas/example/item/food"
+        val atlas = Json.parseToJsonElement(updates.getValue(root.resolve(Neo2612CutoutAtlas.ATLAS))).jsonObject
+        assertEquals(Json.parseToJsonElement("""[{"type":"minecraft:single","resource":"example:item/food","sprite":"$alias"}]"""), atlas["sources"])
+        assertContentEquals(embeddedBytes, embeddedPng.readBytes())
+
+        val context = MigrationEngine.context(
+            MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")),
+            allowExperimental = true
+        )
+        val passResult = Neo2612ResourcesPass(context).apply(temp)
+        assertTrue(passResult.errors.isEmpty(), passResult.errors.toString())
+        assertContentEquals(embeddedBytes, embeddedPng.readBytes())
+        assertTrue(root.resolve(Neo2612CutoutAtlas.ATLAS).isRegularFile())
+    }
+    @Test fun `embedded pack block model referencing item sprite fails closed`() {
+        fixture()
+        val embedded = root.resolve("resourcepacks/alt_models").createDirectories()
+        embedded.resolve("pack.mcmeta").writeText("""{"pack":{"pack_format":34,"description":"alt"}}""")
+        val overrideModel = embedded.resolve("assets/example/models/block/override.json")
+        overrideModel.parent.createDirectories()
+        overrideModel.writeText("""{"textures":{"side":"example:item/food"}}""")
+        val error = assertFailsWith<IllegalArgumentException> {
+            Neo2612BlockModelAtlases.migrate(
+                temp, listOf(root), { it.readText() }, { it.isRegularFile() }, null, emptyMap(), listOf(embedded)
+            ) { _, _ -> }
+        }
+        assertTrue(error.message!!.contains("embedded-pack block-atlas transport is not proved"), error.message)
+    }
+    @Test fun `duplicate item texture across two base roots still fails closed`() {
+        fixture()
+        val generated = temp.resolve("src/generated/resources")
+        val dupPng = generated.resolve("assets/example/textures/item/food.png")
+        dupPng.parent.createDirectories()
+        dupPng.writeBytes(byteArrayOf(5, 4, 3, 2))
+        assertFailsWith<IllegalArgumentException> {
+            plan(extra = listOf(generated))
+        }
     }
 }

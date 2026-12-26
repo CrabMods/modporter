@@ -19,6 +19,8 @@ internal class Neo2612LegacyGuiWindows(private val project: Path, private val ba
     var usesBlockBatch = false
         private set
 
+    fun ownsBufferSource(call: MethodCallExpr): Boolean = stockKeeper.ownsBufferSource(call)
+
     private companion object {
         const val BATCH = "modporterBlockBatch"
     }

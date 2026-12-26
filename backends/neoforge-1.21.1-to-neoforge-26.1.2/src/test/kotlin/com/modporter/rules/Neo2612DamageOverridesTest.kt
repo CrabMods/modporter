@@ -439,6 +439,97 @@ class Neo2612DamageOverridesTest {
         assertContains(code, "this.isInvulnerableToBase(source)")
     }
 
+    @Test fun `multipart entity hurt bridges external LivingEntity invulnerability on server and via invoker on client`() {
+        val sources = mapOf(
+            "fixture/ParentMob.java" to """
+                package fixture;
+                import net.minecraft.world.damagesource.DamageSource;
+                import net.minecraft.world.entity.LivingEntity;
+                import net.minecraft.world.level.Level;
+                public class ParentMob extends LivingEntity {
+                    public ParentMob(Level level) { super(level); }
+                    @Override public boolean isInvulnerableTo(DamageSource source) { return super.isInvulnerableTo(source); }
+                    public boolean attackPart(DamageSource source, float amount) { return amount > 0; }
+                }
+            """,
+            "fixture/PartBody.java" to """
+                package fixture;
+                import net.minecraft.world.damagesource.DamageSource;
+                import net.minecraft.world.entity.Entity;
+                import net.minecraft.world.level.Level;
+                public class PartBody extends Entity {
+                    private final ParentMob parent;
+                    public PartBody(Level level, ParentMob parent) { super(level); this.parent = parent; }
+                    public ParentMob getParent() { return parent; }
+                    @Override public boolean hurt(DamageSource source, float amount) {
+                        if (this.level().isClientSide && this.getParent() != null && !this.getParent().isInvulnerableTo(source)) {
+                            Trace.add("client-send:" + amount);
+                        }
+                        return !this.isInvulnerableTo(source) && this.getParent().attackPart(source, amount);
+                    }
+                }
+            """,
+            "fixture/SubMob.java" to """
+                package fixture;
+                import net.minecraft.world.damagesource.DamageSource;
+                import net.minecraft.world.level.Level;
+                public class SubMob extends ParentMob {
+                    public SubMob(Level level) { super(level); }
+                    @Override public boolean hurt(DamageSource source, float amount) {
+                        if (this.isInvulnerableTo(source)) return false;
+                        return super.hurt(source, amount * 0.5F);
+                    }
+                }
+            """
+        )
+        val proj = project("multipart-invuln", oldApi(), sources)
+        put(proj.root, "gradle.properties", "mod_id=example\n")
+        val mixins = Neo2612GeneratedMixins()
+        val clientAmt = Neo2612ClientDamageAmount(proj.root, mixins)
+        val overrides = Neo2612DamageOverrides(proj.units, proj.solver, clientAmount = clientAmt)
+        proj.units.forEach { u -> (overrides.plan(u) + clientAmt.lateActions(u)).forEach { it() } }
+        val printed = proj.units.associate { unit ->
+            val relative = proj.root.resolve("src/main/java").relativize(unit.storage.orElseThrow().path).toString().replace('\\', '/')
+            relative to clientAmt.printed(unit, LexicalPreservingPrinter.print(unit))
+        }
+        val partCode = printed.getValue("fixture/PartBody.java")
+        assertContains(partCode, "this.getParent().isInvulnerableTo(serverLevel, source)")
+        assertContains(partCode, "LegacyEntityInvulnerabilityAccessor) (Object) (this.getParent())).modporter\$damage\$isInvulnerableToBase(source)")
+        assertContains(partCode, "!this.isInvulnerableToBase(source)")
+        val subCode = printed.getValue("fixture/SubMob.java")
+        assertContains(subCode, "if (this.isInvulnerableTo(serverLevel, source))")
+        assertContains(subCode, "if (this.isInvulnerableToBase(source))")
+        assertTrue(mixins.registered(proj.root).any { it.name == "LegacyEntityInvulnerabilityAccessor" && it.side == Neo2612GeneratedMixins.Side.COMMON })
+    }
+
+    @Test fun `plain non-living Entity subclass overriding isInvulnerableTo still fails closed inside hurt`() {
+        val sources = mapOf(
+            "fixture/CustomPlain.java" to """
+                package fixture;
+                import net.minecraft.world.damagesource.DamageSource;
+                import net.minecraft.world.entity.Entity;
+                import net.minecraft.world.level.Level;
+                public class CustomPlain extends Entity {
+                    public CustomPlain(Level level) { super(level); }
+                    @Override public boolean isInvulnerableTo(DamageSource source) { return true; }
+                    @Override public boolean hurt(DamageSource source, float amount) {
+                        return !this.isInvulnerableTo(source) && super.hurt(source, amount);
+                    }
+                }
+            """
+        )
+        val proj = project("custom-plain-invuln-neg", oldApi(), sources)
+        put(proj.root, "gradle.properties", "mod_id=example\n")
+        val mixins = Neo2612GeneratedMixins()
+        val clientAmt = Neo2612ClientDamageAmount(proj.root, mixins)
+        val before = print(proj)
+        assertFailsWith<IllegalArgumentException> {
+            Neo2612DamageOverrides(proj.units, proj.solver, clientAmount = clientAmt)
+        }
+        assertEquals(before, print(proj))
+        assertTrue(mixins.registered(proj.root).isEmpty())
+    }
+
     @Test fun `passive mixin entities are excluded and explicit mixin hurt overrides fail closed`() {
         val passiveSource = mapOf("fixture/ProjectileMixin.java" to """
             package fixture;

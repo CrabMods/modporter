@@ -3,7 +3,15 @@ package com.modporter.rules.neoforge1211to2612
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.UnaryExpr
+import com.github.javaparser.ast.stmt.ReturnStmt
 import com.modporter.core.pipeline.ReportNote
 import kotlinx.serialization.json.*
 import java.nio.file.Files
@@ -137,6 +145,68 @@ internal object Neo2612GlobalLootResources {
         default: Int
     ) {
         if (addCalls.isEmpty()) return
+        fun ownReturns(method: MethodDeclaration): List<ReturnStmt> =
+            method.findAll(ReturnStmt::class.java).filter {
+                it.findAncestor(MethodDeclaration::class.java).orElse(null) === method &&
+                    !it.findAncestor(LambdaExpr::class.java).isPresent
+            }
+        fun isMutated(method: MethodDeclaration, name: String): Boolean =
+            method.findAll(AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == name } ||
+                method.findAll(UnaryExpr::class.java).any {
+                    it.operator in setOf(
+                        UnaryExpr.Operator.PREFIX_INCREMENT, UnaryExpr.Operator.POSTFIX_INCREMENT,
+                        UnaryExpr.Operator.PREFIX_DECREMENT, UnaryExpr.Operator.POSTFIX_DECREMENT
+                    ) && (it.expression as? NameExpr)?.nameAsString == name
+                }
+        fun matchingOverloads(provider: ClassOrInterfaceDeclaration, name: String, argCount: Int): List<MethodDeclaration> {
+            val all = provider.getMethodsByName(name)
+            val exact = all.filter { m -> m.parameters.none { it.isVarArgs } && m.parameters.size == argCount }
+            return if (exact.isNotEmpty()) exact else all.filter { m ->
+                m.parameters.lastOrNull()?.isVarArgs == true && argCount >= m.parameters.size - 1
+            }
+        }
+        fun provenPriorityParamIndex(provider: ClassOrInterfaceDeclaration, method: MethodDeclaration, visited: Set<MethodDeclaration>): Int? {
+            if (method.body.isEmpty || method in visited) return null
+            val rets = ownReturns(method)
+            if (rets.isEmpty()) return null
+            val nextVisited = visited + method
+            val indices = mutableListOf<Int>()
+            for (ret in rets) {
+                val expr = ret.expression.orElse(null) ?: return null
+                val paramName = when (expr) {
+                    is ObjectCreationExpr -> (expr.arguments.getOrNull(1) as? NameExpr)?.nameAsString
+                    is MethodCallExpr -> if (expr.scope.map { it.isThisExpr || it.toString() == provider.nameAsString }.orElse(true)) {
+                        val candidates = matchingOverloads(provider, expr.nameAsString, expr.arguments.size)
+                            .filter { it !in nextVisited }
+                        if (candidates.isEmpty()) null else {
+                            val subIndices = candidates.map { provenPriorityParamIndex(provider, it, nextVisited) ?: return null }.distinct()
+                            val calleeIdx = subIndices.singleOrNull() ?: return null
+                            (expr.arguments.getOrNull(calleeIdx) as? NameExpr)?.nameAsString
+                        }
+                    } else null
+                    else -> null
+                } ?: return null
+                val idx = method.parameters.indexOfFirst { it.nameAsString == paramName }
+                if (idx < 0 || method.getParameter(idx).type.asString() != "int" || isMutated(method, paramName)) return null
+                indices += idx
+            }
+            return indices.distinct().singleOrNull()
+        }
+        fun extractPriorityExpr(provider: ClassOrInterfaceDeclaration, expr: Expression): Expression? {
+            return when (expr) {
+                is ObjectCreationExpr -> expr.arguments.getOrNull(1)
+                is MethodCallExpr -> if (expr.scope.map { it.isThisExpr || it.toString() == provider.nameAsString }.orElse(true)) {
+                    val candidates = matchingOverloads(provider, expr.nameAsString, expr.arguments.size)
+                    if (candidates.isEmpty()) null else {
+                        val indices = candidates.map { provenPriorityParamIndex(provider, it, emptySet()) ?: return null }.distinct()
+                        val idx = indices.singleOrNull() ?: return null
+                        expr.arguments.getOrNull(idx)
+                    }
+                } else null
+                else -> null
+            }
+        }
+
         val seenIds = mutableSetOf<String>()
         for ((provider, call) in addCalls) {
             fun fail(): Nothing = throw IllegalArgumentException("Global loot provider ${provider.nameAsString} emits data and needs source-id-bound datagen priority transport")
@@ -144,8 +214,7 @@ internal object Neo2612GlobalLootResources {
             val id = "$mod:${nameExpr.asString()}"
             val expected = priorities[id] ?: fail()
             if (!seenIds.add(id)) fail()
-            val creation = (call.arguments.getOrNull(1) as? com.github.javaparser.ast.expr.ObjectCreationExpr) ?: fail()
-            val arg1 = creation.arguments.getOrNull(1) ?: fail()
+            val arg1 = call.arguments.getOrNull(1)?.let { extractPriorityExpr(provider, it) } ?: fail()
             val matches = (arg1 as? com.github.javaparser.ast.expr.IntegerLiteralExpr)?.asNumber()?.toInt() == expected ||
                 (expected == default && arg1.toString().endsWith("DEFAULT_PRIORITY"))
             if (!matches) fail()

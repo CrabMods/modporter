@@ -6163,9 +6163,9 @@ class BuildSystemTest {
         val content = projectDir.resolve("build.gradle").readText()
 
         assertTrue(result.changes.any { it.ruleId == "build-resolve-dep" })
-        assertTrue(content.contains("""compileOnly "mezz.jei:jei-1.21.1-common-api:19.21.2.313""""))
-        assertTrue(content.contains("""compileOnly "mezz.jei:jei-1.21.1-neoforge:19.21.2.313""""))
-        assertTrue(content.contains("""runtimeOnly "mezz.jei:jei-1.21.1-neoforge:19.21.2.313""""))
+        assertTrue(content.contains("""compileOnly "mezz.jei:jei-1.21.1-common-api:19.25.1.328""""))
+        assertTrue(content.contains("""compileOnly "mezz.jei:jei-1.21.1-neoforge:19.25.1.328""""))
+        assertTrue(content.contains("""runtimeOnly "mezz.jei:jei-1.21.1-neoforge:19.25.1.328""""))
         assertFalse(content.contains("jei-1.20.1-forge"), content)
         assertFalse(content.contains("fg.deobf"), content)
     }
@@ -6197,9 +6197,9 @@ class BuildSystemTest {
 
         assertTrue(result.changes.any { it.ruleId == "build-resolve-dep" })
         assertTrue(result.changes.any { it.ruleId == "build-remove-dep" })
-        assertTrue(content.contains("""compileOnly "mezz.jei:jei-1.21.1-common-api:19.21.2.313""""))
-        assertTrue(content.contains("""compileOnly "mezz.jei:jei-1.21.1-neoforge:19.21.2.313""""))
-        assertTrue(content.contains("""runtimeOnly "mezz.jei:jei-1.21.1-neoforge:19.21.2.313""""))
+        assertTrue(content.contains("""compileOnly "mezz.jei:jei-1.21.1-common-api:19.25.1.328""""))
+        assertTrue(content.contains("""compileOnly "mezz.jei:jei-1.21.1-neoforge:19.25.1.328""""))
+        assertTrue(content.contains("""runtimeOnly "mezz.jei:jei-1.21.1-neoforge:19.25.1.328""""))
         assertTrue(content.contains("""compileOnly "curse.maven:farmers-delight-398521:8083481""""))
         assertTrue(content.contains("""runtimeOnly "curse.maven:farmers-delight-398521:8083481""""))
         assertTrue(content.contains("""runtimeOnly "maven.modrinth:better-combat:2.3.2+1.21.1-neoforge""""))
@@ -8307,6 +8307,202 @@ class BuildSystemTest {
         assertFalse(api.contains("Function"), api)
         assertFalse(api.contains("ITeleporter"), api)
         assertFalse(compatFile.exists())
+    }
+
+    @Test
+    fun `obfuscation method handle migration accepts Mojang remapped member names`() {
+        val projectDir = tempDir.resolve("methodhandle-mojang-names")
+        val srcDir = projectDir.resolve("src/main/java/com/example")
+        val metaInfDir = projectDir.resolve("src/main/resources/META-INF")
+        srcDir.createDirectories()
+        metaInfDir.createDirectories()
+        projectDir.resolve("build.gradle").writeText("""
+            plugins {
+                id("net.neoforged.moddev") version "2.0.140"
+            }
+        """.trimIndent())
+        metaInfDir.resolve("neoforge.mods.toml").writeText("""
+            modLoader="javafml"
+            loaderVersion="[1,)"
+
+            [[mods]]
+            modId="examplemod"
+        """.trimIndent())
+        srcDir.resolve("EntityUtil.java").writeText("""
+            package com.example;
+
+            import net.minecraft.core.Direction;
+            import net.minecraft.sounds.SoundEvent;
+            import net.minecraft.world.entity.LivingEntity;
+            import net.minecraft.world.entity.decoration.HangingEntity;
+            import net.neoforged.fml.util.ObfuscationReflectionHelper;
+            import org.jetbrains.annotations.Nullable;
+            import java.lang.invoke.MethodHandle;
+            import java.lang.invoke.MethodHandles;
+            import java.lang.reflect.Method;
+
+            public class EntityUtil {
+                private static final MethodHandles.Lookup LOOKUP = MethodHandles.lookup();
+                private static final Method reflectedDeathSound = ObfuscationReflectionHelper.findMethod(LivingEntity.class, "getDeathSound");
+                private static final MethodHandle boundDeathSound;
+                private static final Method reflectedDirectionSetter = ObfuscationReflectionHelper.findMethod(HangingEntity.class, "setDirection", Direction.class);
+                private static final MethodHandle boundDirectionSetter;
+
+                static {
+                    MethodHandle temporaryDeathSound = null;
+                    MethodHandle temporaryDirectionSetter = null;
+                    try {
+                        temporaryDeathSound = LOOKUP.unreflect(reflectedDeathSound);
+                        temporaryDirectionSetter = LOOKUP.unreflect(reflectedDirectionSetter);
+                    } catch (IllegalAccessException e) {
+                        e.printStackTrace();
+                    }
+                    boundDeathSound = temporaryDeathSound;
+                    boundDirectionSetter = temporaryDirectionSetter;
+                }
+
+                @Nullable
+                public static SoundEvent getDeathSound(LivingEntity living) {
+                    SoundEvent sound = null;
+                    if (boundDeathSound != null) {
+                        try {
+                            sound = (SoundEvent) boundDeathSound.invokeExact(living);
+                        } catch (Throwable e) {
+                        }
+                    }
+                    return sound;
+                }
+
+                public static void setPaintingDirection(HangingEntity painting, Direction direction) {
+                    try {
+                        boundDirectionSetter.invoke(painting, direction);
+                    } catch (Throwable throwable) {
+                        throwable.printStackTrace();
+                    }
+                }
+            }
+        """.trimIndent())
+
+        val result = pass.apply(projectDir)
+        val content = srcDir.resolve("EntityUtil.java").readText()
+        val livingInvoker = srcDir.resolve("modporter/mixin/ModPorterLivingEntityInvoker.java").readText()
+        val hangingInvoker = srcDir.resolve("modporter/mixin/ModPorterHangingEntityInvoker.java").readText()
+
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        assertTrue(result.changes.any { it.ruleId == "build-obfuscation-methodhandle-mixin-invoker" })
+        assertFalse(content.contains("ObfuscationReflectionHelper"), content)
+        assertFalse(content.contains("MethodHandle"), content)
+        assertTrue(content.contains("return ((ModPorterLivingEntityInvoker) living).modporter${'$'}getDeathSound();"), content)
+        assertTrue(content.contains("((ModPorterHangingEntityInvoker) painting).modporter${'$'}setDirection(direction);"), content)
+        assertTrue(livingInvoker.contains("@Invoker(\"getDeathSound\")"), livingInvoker)
+        assertTrue(hangingInvoker.contains("@Invoker(\"setDirection\")"), hangingInvoker)
+    }
+
+    @Test
+    fun `obfuscation method handle migration rejects mismatched arity or target for Mojang names`() {
+        val projectDir = tempDir.resolve("methodhandle-mojang-negative")
+        val srcDir = projectDir.resolve("src/main/java/com/example")
+        srcDir.createDirectories()
+        projectDir.resolve("build.gradle").writeText("""
+            plugins {
+                id("net.neoforged.moddev") version "2.0.140"
+            }
+        """.trimIndent())
+        srcDir.resolve("EntityUtil.java").writeText("""
+            package com.example;
+
+            import net.minecraft.core.Direction;
+            import net.minecraft.sounds.SoundEvent;
+            import net.minecraft.world.entity.LivingEntity;
+            import net.neoforged.fml.util.ObfuscationReflectionHelper;
+            import java.lang.invoke.MethodHandle;
+            import java.lang.invoke.MethodHandles;
+            import java.lang.reflect.Method;
+
+            public class EntityUtil {
+                private static final MethodHandles.Lookup LOOKUP = MethodHandles.lookup();
+                private static final Method wrongArity = ObfuscationReflectionHelper.findMethod(LivingEntity.class, "getDeathSound", Direction.class);
+                private static final MethodHandle boundWrongArity;
+                private static final Method wrongOwner = ObfuscationReflectionHelper.findMethod(OtherEntity.class, "getDeathSound");
+                private static final MethodHandle boundWrongOwner;
+
+                static {
+                    MethodHandle a = null;
+                    MethodHandle b = null;
+                    try {
+                        a = LOOKUP.unreflect(wrongArity);
+                        b = LOOKUP.unreflect(wrongOwner);
+                    } catch (IllegalAccessException e) {
+                    }
+                    boundWrongArity = a;
+                    boundWrongOwner = b;
+                }
+
+                public static SoundEvent getDeathSound(LivingEntity living) {
+                    try {
+                        return (SoundEvent) boundWrongArity.invokeExact(living);
+                    } catch (Throwable e) {
+                        return null;
+                    }
+                }
+
+                public static SoundEvent getOtherDeathSound(LivingEntity living) {
+                    try {
+                        return (SoundEvent) boundWrongOwner.invokeExact(living);
+                    } catch (Throwable e) {
+                        return null;
+                    }
+                }
+
+                private static class OtherEntity {}
+            }
+        """.trimIndent())
+
+        val result = pass.apply(projectDir)
+
+        assertFalse(result.changes.any { it.ruleId == "build-obfuscation-methodhandle-mixin-invoker" })
+        assertFalse(srcDir.resolve("modporter/mixin/ModPorterLivingEntityInvoker.java").exists())
+    }
+
+    @Test
+    fun `structure pool reflection migration accepts Mojang remapped field names`() {
+        val projectDir = tempDir.resolve("structure-pool-mojang-names")
+        val srcDir = projectDir.resolve("src/main/java/com/example")
+        srcDir.createDirectories()
+        srcDir.resolve("VillageStructures.java").writeText("""
+            package com.example;
+
+            import net.minecraft.world.level.levelgen.structure.pools.StructureTemplatePool;
+            import net.neoforged.fml.util.ObfuscationReflectionHelper;
+            import java.lang.reflect.Field;
+
+            public class VillageStructures {
+                void add(StructureTemplatePool pool) throws Exception {
+                    Field templatesField = ObfuscationReflectionHelper.findField(
+                            StructureTemplatePool.class, "templates");
+                    Field rawTemplatesField = ObfuscationReflectionHelper.findField(
+                            StructureTemplatePool.class, "rawTemplates");
+                    Object templates = templatesField.get(pool);
+                    Object rawTemplates = rawTemplatesField.get(pool);
+                    templatesField.set(pool, templates);
+                    rawTemplatesField.set(pool, rawTemplates);
+                }
+            }
+        """.trimIndent())
+
+        val result = pass.apply(projectDir)
+        val content = srcDir.resolve("VillageStructures.java").readText()
+        val at = projectDir.resolve("src/main/resources/META-INF/accesstransformer.cfg").readText()
+
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        assertTrue(result.changes.any { it.ruleId == "build-structure-pool-at-direct-fields" })
+        assertTrue(content.contains("Object templates = pool.templates;"), content)
+        assertTrue(content.contains("Object rawTemplates = pool.rawTemplates;"), content)
+        assertTrue(content.contains("pool.templates = templates;"), content)
+        assertTrue(content.contains("pool.rawTemplates = rawTemplates;"), content)
+        assertTrue(at.contains("public-f net.minecraft.world.level.levelgen.structure.pools.StructureTemplatePool templates"), at)
+        assertTrue(at.contains("public-f net.minecraft.world.level.levelgen.structure.pools.StructureTemplatePool rawTemplates"), at)
+        assertFalse(content.contains("ObfuscationReflectionHelper"), content)
     }
 
 

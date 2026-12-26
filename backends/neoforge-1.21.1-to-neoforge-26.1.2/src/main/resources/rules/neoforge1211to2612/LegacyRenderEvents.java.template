@@ -56,6 +56,85 @@ public final class LegacyRenderEvents {
     public static final ContextKey<VisibilityOverride> VISIBILITY_OVERRIDE =
         new ContextKey<>(Identifier.fromNamespaceAndPath("@MODID@", "modporter_model_visibility"));
 
+    /** 1.21.1 RenderLivingEvent.Pre listeners that replace a vanilla renderer's model field with a legacy model. */
+    private static final Map<LivingEntityRenderer<?, ?, ?>, LegacyEntityModel<?>> SWAPPED_MODELS = new java.util.WeakHashMap<>();
+
+    public static <T extends LivingEntity, S extends LivingEntityRenderState, M extends net.minecraft.client.model.EntityModel<? super S>>
+    RenderLivingEvent.Post<T, S, M> postFromPre(RenderLivingEvent.Pre<T, S, M> pre) {
+        return new RenderLivingEvent.Post<>(pre.getRenderState(), pre.getRenderer(), pre.getPartialTick(), pre.getPoseStack(), pre.getSubmitNodeCollector());
+    }
+
+    public static @Nullable Object swappedModel(LivingEntityRenderer<?, ?, ?> renderer) {
+        if (renderer instanceof LegacyRenderLayerParent<?, ?> legacy) {
+            return legacy.legacyModel();
+        }
+        LegacyEntityModel<?> swapped = SWAPPED_MODELS.get(renderer);
+        return swapped != null ? swapped : renderer.getModel();
+    }
+
+    public static void swapModel(LivingEntityRenderer<?, ?, ?> renderer, LegacyEntityModel<?> model) {
+        if (renderer instanceof LegacyRenderLayerParent<?, ?> legacy && legacy.modporterSwapModel(model)) {
+            return;
+        }
+        SWAPPED_MODELS.put(renderer, model);
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static void renderSwappedModel(RenderLivingEvent.Pre<?, ?, ?> event) {
+        if (event.isCanceled()) {
+            return;
+        }
+        LegacyEntityModel swapped = SWAPPED_MODELS.get(event.getRenderer());
+        if (swapped == null) {
+            return;
+        }
+        LivingEntity entity = event.getRenderState().getRenderData(LegacyVanillaLayers.ENTITY);
+        if (entity == null) {
+            return;
+        }
+        LivingEntityRenderer renderer = event.getRenderer();
+        LivingEntityRenderState state = event.getRenderState();
+        Identifier texture = renderer.getTextureLocation(state);
+        if (texture == null) {
+            return;
+        }
+        event.setCanceled(true);
+        float partialTick = event.getPartialTick();
+        float bob = (float) entity.tickCount + partialTick;
+        LegacyLivingValues values = LegacyLivingValues.of(entity, partialTick, entity.getAttackAnim(partialTick), bob,
+            LegacyLivingValues.isEntityUpsideDown(entity));
+        PoseStack poseStack = event.getPoseStack();
+        poseStack.pushPose();
+        float scale = entity.getScale();
+        poseStack.scale(scale, scale, scale);
+        poseStack.mulPose(com.mojang.math.Axis.YP.rotationDegrees(180.0F - values.bodyRot()));
+        if (entity.deathTime > 0) {
+            float fall = ((float) entity.deathTime + partialTick - 1.0F) / 20.0F * 1.6F;
+            fall = Math.min(net.minecraft.util.Mth.sqrt(fall), 1.0F);
+            poseStack.mulPose(com.mojang.math.Axis.ZP.rotationDegrees(fall * 90.0F));
+        }
+        poseStack.scale(-1.0F, -1.0F, 1.0F);
+        poseStack.translate(0.0F, -1.501F, 0.0F);
+        swapped.attackTime = values.attackTime();
+        swapped.riding = values.riding();
+        swapped.young = values.young();
+        swapped.prepareMobModel(entity, values.limbSwing(), values.limbSwingAmount(), partialTick);
+        swapped.setupAnim(entity, values.limbSwing(), values.limbSwingAmount(), values.bob(), values.netHeadYaw(), values.headPitch());
+        try (Body body = open(event)) {
+            net.minecraft.client.renderer.rendertype.RenderType rt = swapped.renderType(texture);
+            if (rt != null) {
+                int overlay = net.minecraft.client.renderer.texture.OverlayTexture.pack(
+                    net.minecraft.client.renderer.texture.OverlayTexture.u(0.0F),
+                    net.minecraft.client.renderer.texture.OverlayTexture.v(entity.hurtTime > 0 || entity.deathTime > 0));
+                swapped.renderToBuffer(poseStack, body.buffers().getBuffer(rt), state.lightCoords, overlay, -1);
+            }
+        } finally {
+            poseStack.popPose();
+        }
+        net.neoforged.neoforge.common.NeoForge.EVENT_BUS.post(postFromPre(event));
+    }
+
     public record VisibilityOverride(Object targetModel, Object returnedModel, @Nullable ModelPart head, @Nullable ModelPart hat,
                                      boolean savedHead, boolean savedHat, boolean isLegacy) {
     }
@@ -155,6 +234,11 @@ public final class LegacyRenderEvents {
         return !ADDED.contains(entity.getType());
     }
 
+    /** 1.21.1 RenderPlayerEvent#getEntity (Player / Avatar). */
+    public static net.minecraft.world.entity.player.Player entity(RenderPlayerEvent<?> event) {
+        return (net.minecraft.world.entity.player.Player) extracted(event);
+    }
+
     /** 1.21.1 RenderLivingEvent#getEntity (RenderPlayerEvent: the player). */
     @SuppressWarnings("unchecked")
     public static <E extends LivingEntity> E entity(RenderLivingEvent<?, ?, ?> event) {
@@ -164,6 +248,15 @@ public final class LegacyRenderEvents {
     /** 1.21.1 RenderLivingEvent#getPackedLight: the light 1.21.1 handed the render, which 26.1.2 extracts into the state. */
     public static int light(RenderLivingEvent<?, ?, ?> event) {
         return event.getRenderState().lightCoords;
+    }
+
+    /** Fallback buffer source for a render event wrapper class's getMultiBufferSource() delegator. */
+    public static MultiBufferSource wrapperBuffers(RenderLivingEvent<?, ?, ?> event) {
+        LegacySubmissions.Active active = LegacySubmissions.currentOrNull();
+        if (active != null && active.buffers() != null) {
+            return active.buffers();
+        }
+        return net.minecraft.client.Minecraft.getInstance().renderBuffers().bufferSource();
     }
 
     /**

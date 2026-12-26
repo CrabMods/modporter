@@ -134,8 +134,11 @@ internal object Neo2612BlockModelAtlases {
 
     fun migrate(project: Path, roots: List<Path>, read: (Path) -> String, exists: (Path) -> Boolean,
                 cutout: Neo2612CutoutAtlas?, standaloneAliases: Map<String, String> = emptyMap(),
+                embeddedRoots: List<Path> = emptyList(),
                 update: (Path, String) -> Unit): List<ReportNote> {
         val uniqueRoots = roots.distinct()
+        val uniqueEmbeddedRoots = embeddedRoots.distinct()
+        val collisionRoots = (uniqueRoots + uniqueEmbeddedRoots).distinct()
         val blockRoots = linkedSetOf<String>()
         val itemRoots = linkedSetOf<String>()
         fun applications(value: JsonElement) {
@@ -179,7 +182,7 @@ internal object Neo2612BlockModelAtlases {
             val texture = uniqueRoots.map { it.resolve("assets/${sprite.substringBefore(':')}/textures/${sprite.substringAfter(':')}.png") }.filter { it.isRegularFile() }
             require(texture.size == 1) { "Block model item sprite $sprite needs one source-bound texture resource (or a pinned runtime resource): $name" }
             val alias = "$owner:$prefix${sprite.substringBefore(':')}/${sprite.substringAfter(':')}"
-            require(uniqueRoots.none { it.resolve("assets/$owner/textures/${alias.substringAfter(':')}.png").exists() }) { "Block atlas alias collides with an authored texture: $alias" }
+            require(collisionRoots.none { it.resolve("assets/$owner/textures/${alias.substringAfter(':')}.png").exists() }) { "Block atlas alias collides with an authored texture: $alias" }
             return alias
         }
         fun rewriteSlot(name: String, slot: Slot, sprite: String) {
@@ -197,6 +200,73 @@ internal object Neo2612BlockModelAtlases {
                 else -> null
             } ?: return null
             return id(raw)
+        }
+        for (embedded in uniqueEmbeddedRoots) {
+            val assets = embedded.resolve("assets")
+            if (!assets.isDirectory()) continue
+            for (namespace in assets.listDirectoryEntries().filter { it.isDirectory() }) {
+                val blockModels = namespace.resolve("models/block")
+                if (blockModels.isDirectory()) {
+                    Files.walk(blockModels).use { paths ->
+                        paths.filter { it.isRegularFile() && it.extension == "json" }.sorted().forEach { path ->
+                            val modelJson = Json.parseToJsonElement(read(path)).jsonObject
+                            for (raw in (modelJson["textures"] as? JsonObject).orEmpty().values) {
+                                val text = when (raw) {
+                                    is JsonPrimitive -> raw.takeIf { it.isString }?.content
+                                    is JsonObject -> (raw["sprite"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                                    else -> null
+                                } ?: continue
+                                if (text.startsWith("#")) continue
+                                val sprite = id(text)
+                                if (sprite.substringAfter(':').startsWith(legacyPrefix)) {
+                                    throw IllegalArgumentException(
+                                        "Embedded pack model $path references item sprite $sprite; embedded-pack block-atlas transport is not proved"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                val itemModels = namespace.resolve("models/item")
+                if (itemModels.isDirectory()) {
+                    Files.walk(itemModels).use { paths ->
+                        paths.filter { it.isRegularFile() && it.extension == "json" }.sorted().forEach { path ->
+                            val modelJson = Json.parseToJsonElement(read(path)).jsonObject
+                            if ("elements" !in modelJson) return@forEach
+                            val textureMap = (modelJson["textures"] as? JsonObject).orEmpty()
+                            fun resolveTexture(key: String, visited: MutableSet<String> = mutableSetOf()): String? {
+                                if (!visited.add(key)) return null
+                                val raw = textureMap[key] ?: return null
+                                val text = when (raw) {
+                                    is JsonPrimitive -> raw.takeIf { it.isString }?.content
+                                    is JsonObject -> (raw["sprite"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                                    else -> null
+                                } ?: return null
+                                return if (text.startsWith("#")) resolveTexture(text.removePrefix("#"), visited) else id(text)
+                            }
+                            val faceSprites = linkedSetOf<String>()
+                            for (element in (modelJson["elements"] as? JsonArray).orEmpty()) {
+                                for (face in ((element as? JsonObject)?.get("faces") as? JsonObject).orEmpty().values) {
+                                    val ref = ((face as? JsonObject)?.get("texture") as? JsonPrimitive)?.takeIf { it.isString }?.content
+                                        ?: continue
+                                    resolveTexture(ref.removePrefix("#"))?.let { faceSprites += it }
+                                }
+                            }
+                            val hasItem = faceSprites.any { it.substringAfter(':').startsWith(legacyPrefix) }
+                            val hasBlock = faceSprites.any {
+                                val p = it.substringAfter(':')
+                                p.startsWith("block/") || p.startsWith(prefix)
+                            }
+                            if (hasItem && hasBlock) {
+                                val itemSprite = faceSprites.first { it.substringAfter(':').startsWith(legacyPrefix) }
+                                throw IllegalArgumentException(
+                                    "Embedded pack model $path references item sprite $itemSprite; embedded-pack block-atlas transport is not proved"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
         val seenRoots = mutableSetOf<String>()
         for (name in blockRoots.sorted()) {

@@ -17,6 +17,7 @@ import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.assertContains
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -493,5 +494,316 @@ class Neo2612WeightedRandomAndWorldgenTest {
             assertTrue(generated.exists(), "Missing generated helper: $generated")
             assertTrue(generated.readText().contains("SPDX-License-Identifier: Apache-2.0"), "Missing SPDX header in $generated")
         }
+    }
+
+    @Test
+    fun `LegacySpawnerData spawnerList mutates WeightedList Builder with unmodifiable getList without reflection`() {
+        val (source, api) = fixture()
+        put(
+            api,
+            "net/neoforged/neoforge/common/world/MobSpawnSettingsBuilder.java",
+            """
+            package net.neoforged.neoforge.common.world;
+            import java.util.List;
+            import net.minecraft.world.entity.MobCategory;
+            import net.minecraft.world.level.biome.MobSpawnSettings;
+            public class MobSpawnSettingsBuilder {
+                public List<MobSpawnSettings.SpawnerData> getSpawner(MobCategory c) { return null; }
+            }
+            """.trimIndent()
+        )
+        put(
+            source,
+            "src/main/java/example/SpawnModifier.java",
+            """
+            package example;
+            import java.util.List;
+            import net.minecraft.world.entity.MobCategory;
+            import net.minecraft.world.level.biome.MobSpawnSettings;
+            import net.neoforged.neoforge.common.world.MobSpawnSettingsBuilder;
+            public class SpawnModifier {
+                public static List<MobSpawnSettings.SpawnerData> spawns(MobSpawnSettingsBuilder builder) {
+                    return builder.getSpawner(MobCategory.MONSTER);
+                }
+            }
+            """.trimIndent()
+        )
+        val report = apply(source, api)
+        assertTrue(report.errors.isEmpty(), "Expected no migration errors: ${report.errors}")
+
+        val utilDir = source.resolve("src/main/java/com/modporter/generated/example/v2612/util")
+        val spawnerJava = utilDir.resolve("LegacySpawnerData.java")
+        assertTrue(spawnerJava.exists(), "Expected generated LegacySpawnerData.java")
+        val spawnerSrc = spawnerJava.readText()
+        assertFalse("java.lang.reflect" in spawnerSrc, spawnerSrc)
+        assertFalse("setAccessible" in spawnerSrc, spawnerSrc)
+        assertFalse("getDeclared" in spawnerSrc, spawnerSrc)
+        assertFalse("Class.forName" in spawnerSrc, spawnerSrc)
+        assertFalse("MethodHandles" in spawnerSrc, spawnerSrc)
+
+        val execDir = temp.resolve("spawner-exec")
+        val stubFiles = listOf(
+            put(
+                execDir,
+                "com/mojang/serialization/DataResult.java",
+                """
+                package com.mojang.serialization;
+                import java.util.function.Supplier;
+                public interface DataResult<R> {
+                    static <R> DataResult<R> success(R r) { return new DataResult<>() {}; }
+                    static <R> DataResult<R> error(Supplier<String> msg) { return new DataResult<>() {}; }
+                }
+                """.trimIndent()
+            ),
+            put(
+                execDir,
+                "com/mojang/serialization/MapCodec.java",
+                """
+                package com.mojang.serialization;
+                import com.mojang.serialization.codecs.RecordCodecBuilder;
+                import java.util.function.Function;
+                public class MapCodec<A> {
+                    public <O> RecordCodecBuilder.App<O, A> forGetter(Function<O, A> getter) { return new RecordCodecBuilder.App<>(); }
+                    public Codec<A> codec() { return new Codec<>() {}; }
+                }
+                """.trimIndent()
+            ),
+            put(
+                execDir,
+                "com/mojang/serialization/Codec.java",
+                """
+                package com.mojang.serialization;
+                import java.util.List;
+                import java.util.function.Function;
+                public interface Codec<A> {
+                    Codec<Integer> INT = new Codec<>() {};
+                    default MapCodec<A> fieldOf(String name) { return new MapCodec<>(); }
+                    default Codec<List<A>> listOf() { return new Codec<>() {}; }
+                    default <S> Codec<S> flatXmap(Function<? super A, ? extends DataResult<? extends S>> to, Function<? super S, ? extends DataResult<? extends A>> from) { return new Codec<>() {}; }
+                    default <S> Codec<S> xmap(Function<? super A, ? extends S> to, Function<? super S, ? extends A> from) { return new Codec<>() {}; }
+                }
+                """.trimIndent()
+            ),
+            put(
+                execDir,
+                "com/mojang/serialization/codecs/RecordCodecBuilder.java",
+                """
+                package com.mojang.serialization.codecs;
+                import com.mojang.serialization.Codec;
+                import com.mojang.serialization.MapCodec;
+                import java.util.function.BiFunction;
+                import java.util.function.Function;
+                public class RecordCodecBuilder<O, P> {
+                    public static final class App<O, A> {}
+                    public static <O> Codec<O> create(Function<Instance<O>, App<O, O>> f) { return new Codec<>() {}; }
+                    public static <O> MapCodec<O> mapCodec(Function<Instance<O>, App<O, O>> f) { return new MapCodec<>(); }
+                    public static final class Instance<O> {
+                        public <A, B> Group2<O, A, B> group(App<O, A> a, App<O, B> b) { return new Group2<>(); }
+                        public <A, B, C, D> Group4<O, A, B, C, D> group(App<O, A> a, App<O, B> b, App<O, C> c, App<O, D> d) { return new Group4<>(); }
+                    }
+                    public interface Func4<A, B, C, D, R> { R apply(A a, B b, C c, D d); }
+                    public static final class Group2<O, A, B> {
+                        public App<O, O> apply(Instance<O> inst, BiFunction<A, B, O> f) { return new App<>(); }
+                    }
+                    public static final class Group4<O, A, B, C, D> {
+                        public App<O, O> apply(Instance<O> inst, Func4<A, B, C, D, O> f) { return new App<>(); }
+                    }
+                }
+                """.trimIndent()
+            ),
+            put(
+                execDir,
+                "net/minecraft/util/ExtraCodecs.java",
+                "package net.minecraft.util; import com.mojang.serialization.Codec; public class ExtraCodecs { public static final Codec<Integer> POSITIVE_INT = Codec.INT; }"
+            ),
+            put(
+                execDir,
+                "net/minecraft/util/RandomSource.java",
+                "package net.minecraft.util; public interface RandomSource {}"
+            ),
+            put(
+                execDir,
+                "net/minecraft/world/entity/EntityType.java",
+                """
+                package net.minecraft.world.entity;
+                import com.mojang.serialization.Codec;
+                public class EntityType<T> {
+                    private final String id;
+                    public EntityType(String id) { this.id = id; }
+                    public static String getKey(EntityType<?> type) { return type == null ? "null" : type.id; }
+                    public Codec<EntityType<?>> byNameCodec() { return new Codec<>() {}; }
+                    @Override public String toString() { return this.id; }
+                }
+                """.trimIndent()
+            ),
+            put(
+                execDir,
+                "net/minecraft/core/registries/BuiltInRegistries.java",
+                """
+                package net.minecraft.core.registries;
+                import com.mojang.serialization.Codec;
+                import net.minecraft.world.entity.EntityType;
+                public class BuiltInRegistries {
+                    public static final EntityType<Object> ENTITY_TYPE = new EntityType<>("stub:registry");
+                }
+                """.trimIndent()
+            ),
+            put(
+                execDir,
+                "net/minecraft/util/random/Weighted.java",
+                "package net.minecraft.util.random; public record Weighted<T>(T value, int weight) {}"
+            ),
+            put(
+                execDir,
+                "net/minecraft/util/random/WeightedList.java",
+                """
+                package net.minecraft.util.random;
+                import java.util.ArrayList;
+                import java.util.Collection;
+                import java.util.Collections;
+                import java.util.List;
+                import java.util.Optional;
+                import java.util.function.Predicate;
+                import net.minecraft.util.RandomSource;
+                public class WeightedList<E> {
+                    private final List<Weighted<E>> items;
+                    public WeightedList(List<Weighted<E>> items) { this.items = List.copyOf(items); }
+                    public static <E> Builder<E> builder() { return new Builder<>(); }
+                    public List<Weighted<E>> unwrap() { return this.items; }
+                    public Optional<E> getRandom(RandomSource random) { return this.items.isEmpty() ? Optional.empty() : Optional.of(this.items.get(0).value()); }
+                    public static class Builder<E> {
+                        private final List<Weighted<E>> result = new ArrayList<>();
+                        public Builder<E> add(E val) { this.result.add(new Weighted<>(val, 1)); return this; }
+                        public Builder<E> add(E val, int weight) { this.result.add(new Weighted<>(val, weight)); return this; }
+                        public Builder<E> add(Weighted<E> weighted) { this.result.add(weighted); return this; }
+                        public Builder<E> addAll(WeightedList<E> other) { this.result.addAll(other.unwrap()); return this; }
+                        public Builder<E> addAll(Collection<Weighted<E>> other) { this.result.addAll(other); return this; }
+                        public Builder<E> remove(Weighted<E> weighted) { this.result.remove(weighted); return this; }
+                        public Builder<E> remove(E val) { this.result.removeIf(w -> java.util.Objects.equals(w.value(), val)); return this; }
+                        public Builder<E> removeIf(Predicate<Weighted<E>> pred) { this.result.removeIf(pred); return this; }
+                        public List<Weighted<E>> getList() { return Collections.unmodifiableList(this.result); }
+                        public WeightedList<E> build() { return new WeightedList<>(this.result); }
+                    }
+                }
+                """.trimIndent()
+            ),
+            put(
+                execDir,
+                "net/minecraft/world/level/biome/MobSpawnSettings.java",
+                """
+                package net.minecraft.world.level.biome;
+                import net.minecraft.world.entity.EntityType;
+                public class MobSpawnSettings {
+                    public record SpawnerData(EntityType<?> type, int minCount, int maxCount) {}
+                }
+                """.trimIndent()
+            ),
+            put(
+                execDir,
+                "example/SpawnerListProbe.java",
+                """
+                package example;
+                import com.modporter.generated.example.v2612.util.LegacySpawnerData;
+                import java.util.Iterator;
+                import java.util.List;
+                import net.minecraft.util.random.Weighted;
+                import net.minecraft.util.random.WeightedList;
+                import net.minecraft.world.entity.EntityType;
+                import net.minecraft.world.level.biome.MobSpawnSettings;
+                public class SpawnerListProbe {
+                    private static void check(boolean cond, String msg) {
+                        if (!cond) throw new AssertionError(msg);
+                    }
+                    public static void main(String[] args) {
+                        EntityType<?> tA = new EntityType<>("test:a");
+                        EntityType<?> tB = new EntityType<>("test:b");
+                        EntityType<?> tB2 = new EntityType<>("test:b2");
+                        EntityType<?> tC = new EntityType<>("test:c");
+                        LegacySpawnerData a = new LegacySpawnerData(tA, 10, 1, 2);
+                        LegacySpawnerData b = new LegacySpawnerData(tB, 20, 2, 3);
+                        LegacySpawnerData b2 = new LegacySpawnerData(tB2, 25, 2, 4);
+                        LegacySpawnerData c = new LegacySpawnerData(tC, 30, 3, 5);
+
+                        WeightedList.Builder<MobSpawnSettings.SpawnerData> builder = WeightedList.builder();
+                        List<LegacySpawnerData> view = LegacySpawnerData.spawnerList(builder);
+                        check(view.isEmpty(), "initially empty");
+
+                        // Append fast path
+                        check(view.add(a), "append a");
+                        check(view.add(c), "append c");
+                        check(view.size() == 2, "size 2");
+                        check(builder.getList().size() == 2, "builder size 2");
+                        check(builder.getList().get(0).weight() == 10 && builder.getList().get(1).weight() == 30, "weights preserved");
+
+                        // Mid-list insert
+                        view.add(1, b);
+                        check(view.equals(List.of(a, b, c)), "order [a, b, c]");
+
+                        // Replace via set
+                        LegacySpawnerData prev = view.set(1, b2);
+                        check(prev.equals(b), "set returned prev b");
+                        check(view.equals(List.of(a, b2, c)), "order [a, b2, c]");
+
+                        // Remove by index
+                        LegacySpawnerData rem = view.remove(0);
+                        check(rem.equals(a), "removed a");
+                        check(view.equals(List.of(b2, c)), "order [b2, c]");
+
+                        // Iterator remove + removeIf
+                        Iterator<LegacySpawnerData> it = view.iterator();
+                        check(it.next().equals(b2), "iter first b2");
+                        it.remove();
+                        check(view.equals(List.of(c)), "order [c]");
+                        check(view.add(a), "re-add a");
+                        check(view.removeIf(e -> e.type() == tC), "removeIf c");
+                        check(view.equals(List.of(a)), "order [a]");
+
+                        // Atomic out-of-bounds checks leave builder unchanged
+                        List<Weighted<MobSpawnSettings.SpawnerData>> snapshot = List.copyOf(builder.getList());
+                        for (Runnable bad : List.<Runnable>of(
+                            () -> view.add(-1, b),
+                            () -> view.add(view.size() + 1, b),
+                            () -> view.set(99, b),
+                            () -> view.remove(99)
+                        )) {
+                            boolean threw = false;
+                            try {
+                                bad.run();
+                            } catch (IndexOutOfBoundsException expected) {
+                                threw = true;
+                            }
+                            check(threw, "expected IndexOutOfBoundsException");
+                            check(builder.getList().equals(snapshot), "builder unchanged after OOB");
+                        }
+
+                        // Clear
+                        view.clear();
+                        check(view.isEmpty() && builder.getList().isEmpty(), "cleared");
+                    }
+                }
+                """.trimIndent()
+            )
+        )
+        val generatedUtilFiles = listOf(
+            utilDir.resolve("LegacyWeight.java"),
+            utilDir.resolve("LegacyWeightedEntry.java"),
+            utilDir.resolve("LegacyWeightedRandomList.java"),
+            spawnerJava
+        )
+        val classesDir = execDir.resolve("classes").createDirectories()
+        val diagnostics = java.io.ByteArrayOutputStream()
+        val javacArgs = listOf("-proc:none", "-d", classesDir.toString()) +
+            (stubFiles + generatedUtilFiles).map { it.toString() }
+        val compiler = kotlin.test.assertNotNull(javax.tools.ToolProvider.getSystemJavaCompiler())
+        val rc = compiler.run(null, diagnostics, diagnostics, *javacArgs.toTypedArray())
+        assertEquals(0, rc, "Expected zero javac errors:\n${diagnostics.toString("UTF-8")}")
+
+        val javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString()
+        val proc = ProcessBuilder(javaBin, "-cp", classesDir.toString(), "example.SpawnerListProbe")
+            .redirectErrorStream(true)
+            .start()
+        val output = proc.inputStream.bufferedReader().readText()
+        val exit = proc.waitFor()
+        assertEquals(0, exit, "SpawnerListProbe failed (exit=$exit):\n$output")
     }
 }

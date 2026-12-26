@@ -311,4 +311,70 @@ class Neo2612BlockOutlineContractsTest {
             assertEquals(text, refusedFile.readText())
         }
     }
+
+    @Test fun `unused LevelRenderer local is dropped while used getLevelRenderer still refuses`() {
+        val api = temp.resolve("dead-lr-api")
+        put(api, "com/mojang/blaze3d/vertex/PoseStack.java", "package com.mojang.blaze3d.vertex; public class PoseStack {}")
+        put(api, "com/mojang/blaze3d/vertex/VertexConsumer.java", "package com.mojang.blaze3d.vertex; public interface VertexConsumer {}")
+        put(api, "net/minecraft/client/renderer/RenderType.java", "package net.minecraft.client.renderer; public class RenderType { public static RenderType lines() { return null; } }")
+        put(api, "net/minecraft/client/renderer/MultiBufferSource.java", "package net.minecraft.client.renderer; public interface MultiBufferSource { com.mojang.blaze3d.vertex.VertexConsumer getBuffer(RenderType type); }")
+        put(api, "net/minecraft/world/phys/AABB.java", "package net.minecraft.world.phys; public class AABB {}")
+        put(api, "net/minecraft/client/renderer/LevelRenderer.java", """
+            package net.minecraft.client.renderer;
+            public class LevelRenderer {
+                public static void renderLineBox(com.mojang.blaze3d.vertex.PoseStack pose, com.mojang.blaze3d.vertex.VertexConsumer vc,
+                    net.minecraft.world.phys.AABB box, float r, float g, float b, float a) {}
+            }
+        """.trimIndent())
+        put(api, "net/neoforged/neoforge/client/event/RenderHighlightEvent.java", """
+            package net.neoforged.neoforge.client.event;
+            public class RenderHighlightEvent {
+                public static class Block {
+                    public com.mojang.blaze3d.vertex.PoseStack getPoseStack() { return null; }
+                    public net.minecraft.client.renderer.MultiBufferSource getMultiBufferSource() { return null; }
+                    public net.minecraft.client.renderer.LevelRenderer getLevelRenderer() { return null; }
+                    public void setCanceled(boolean canceled) {}
+                }
+            }
+        """.trimIndent())
+        fun run(root: Path): com.modporter.core.pipeline.PassResult {
+            val solver = CombinedTypeSolver()
+            val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+            solver.add(JavaParserTypeSolver(api, config)); solver.add(JavaParserTypeSolver(root.resolve("src/main/java"), config)); solver.add(ReflectionTypeSolver())
+            val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
+            return Neo2612ApiTypesPass(context, { config }, { solver }).apply(root)
+        }
+        val dead = """
+            package example;
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import com.mojang.blaze3d.vertex.VertexConsumer;
+            import net.minecraft.client.renderer.LevelRenderer;
+            import net.minecraft.client.renderer.MultiBufferSource;
+            import net.minecraft.client.renderer.RenderType;
+            import net.neoforged.neoforge.client.event.RenderHighlightEvent;
+            class DeadRendererLocal {
+                static void draw(RenderHighlightEvent.Block event) {
+                    PoseStack poseStack = event.getPoseStack();
+                    LevelRenderer unused = event.getLevelRenderer();
+                    MultiBufferSource buffers = event.getMultiBufferSource();
+                    VertexConsumer lines = buffers.getBuffer(RenderType.lines());
+                    LevelRenderer.renderLineBox(poseStack, lines, new net.minecraft.world.phys.AABB(), 1F, 1F, 0F, 1F);
+                }
+            }
+        """.trimIndent()
+        val source = temp.resolve("dead-level-renderer").createDirectories()
+        put(source, "gradle.properties", "mod_id=example\n")
+        val okFile = put(source, "src/main/java/example/DeadRendererLocal.java", dead)
+        val ok = run(source)
+        assertTrue(ok.errors.isEmpty(), ok.errors.joinToString())
+        assertFalse(okFile.readText().contains("getLevelRenderer"), okFile.readText())
+
+        val badSource = temp.resolve("used-level-renderer").createDirectories()
+        put(badSource, "gradle.properties", "mod_id=example\n")
+        val usedFile = put(badSource, "src/main/java/example/UsedRendererLocal.java", dead.replace("DeadRendererLocal", "UsedRendererLocal")
+            .replace("LevelRenderer.renderLineBox", "unused.hashCode(); LevelRenderer.renderLineBox"))
+        val bad = run(badSource)
+        assertTrue(bad.errors.any { "Block outline event escapes its extraction contract" in it }, bad.errors.joinToString())
+        assertTrue(usedFile.readText().contains("getLevelRenderer"), usedFile.readText())
+    }
 }

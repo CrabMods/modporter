@@ -74,6 +74,19 @@ internal class Neo2612InventoryTicks(private val project: Path, units: List<Comp
                     helperUsed = true
                     add(unit) { call.setName("emptySuper"); call.setScope(StaticJavaParser.parseExpression("$pkg.LegacyInventoryTicks")) }
                 }
+                resolved.declaringType().qualifiedName == item && !call.scope.map { it.isSuperExpr }.orElse(false) -> {
+                    // Virtual dispatch on an arbitrary Item (e.g. a backpack/pouch ticking contained stacks):
+                    // route project LegacyInventoryTick items to their 1.21.1 5-arg callback and other items
+                    // to 26.1.2 server-side Item#inventoryTick(ItemStack, ServerLevel, Entity, EquipmentSlot).
+                    require(owner != null) { "Inventory callback virtual dispatch needs an owning mod id: $call" }
+                    helperUsed = true
+                    add(unit) {
+                        val receiver = call.scope.map { it.clone() }.orElseGet { com.github.javaparser.ast.expr.ThisExpr() }
+                        call.setName("invoke")
+                        call.setScope(StaticJavaParser.parseExpression("$pkg.LegacyInventoryTicks"))
+                        call.arguments.addFirst(receiver)
+                    }
+                }
                 else -> throw IllegalArgumentException("Inventory callback call has no source-bound legacy owner: $call")
             }
         }

@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.List;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.MoverType;
+import net.minecraft.world.entity.PathfinderMob;
+import net.minecraft.world.entity.ai.goal.Goal;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.vehicle.boat.AbstractBoat;
+import net.minecraft.world.phys.Vec3;
+import org.jspecify.annotations.Nullable;
+
+/** 1.21.1 FollowBoatGoal compatibility goal targeting 26.1.2 AbstractBoat. */
+public class LegacyFollowBoatGoal extends Goal {
+    private enum Stage {
+        GO_TO_BOAT,
+        GO_IN_BOAT_DIRECTION
+    }
+
+    private int timeToRecalcPath;
+    private final PathfinderMob mob;
+    private @Nullable Player following;
+    private Stage currentGoal = Stage.GO_TO_BOAT;
+
+    public LegacyFollowBoatGoal(PathfinderMob mob) {
+        this.mob = mob;
+    }
+
+    @Override
+    public boolean canUse() {
+        List<AbstractBoat> boats = this.mob.level().getEntitiesOfClass(
+            AbstractBoat.class,
+            this.mob.getBoundingBox().inflate(5.0)
+        );
+        boolean paddling = false;
+        for (AbstractBoat boat : boats) {
+            Entity controller = boat.getControllingPassenger();
+            if (controller instanceof Player player
+                && (Mth.abs(player.xxa) > 0.0F || Mth.abs(player.zza) > 0.0F || boat.getPaddleState(0) || boat.getPaddleState(1))) {
+                paddling = true;
+                break;
+            }
+        }
+        return (this.following != null && (Mth.abs(this.following.xxa) > 0.0F || Mth.abs(this.following.zza) > 0.0F)) || paddling;
+    }
+
+    @Override
+    public boolean isInterruptable() {
+        return true;
+    }
+
+    @Override
+    public boolean canContinueToUse() {
+        return this.following != null
+            && this.following.isPassenger()
+            && this.following.getVehicle() instanceof AbstractBoat boat
+            && (Mth.abs(this.following.xxa) > 0.0F || Mth.abs(this.following.zza) > 0.0F || boat.getPaddleState(0) || boat.getPaddleState(1));
+    }
+
+    @Override
+    public void start() {
+        List<AbstractBoat> boats = this.mob.level().getEntitiesOfClass(
+            AbstractBoat.class,
+            this.mob.getBoundingBox().inflate(5.0)
+        );
+        for (AbstractBoat boat : boats) {
+            if (boat.getControllingPassenger() instanceof Player player) {
+                this.following = player;
+                break;
+            }
+        }
+        this.timeToRecalcPath = 0;
+        this.currentGoal = Stage.GO_TO_BOAT;
+    }
+
+    @Override
+    public void stop() {
+        this.following = null;
+    }
+
+    @Override
+    public void tick() {
+        if (this.following == null) {
+            return;
+        }
+        boolean active = Mth.abs(this.following.xxa) > 0.0F || Mth.abs(this.following.zza) > 0.0F;
+        if (this.following.getVehicle() instanceof AbstractBoat boat) {
+            active = active || boat.getPaddleState(0) || boat.getPaddleState(1);
+        }
+        float speed = this.currentGoal == Stage.GO_IN_BOAT_DIRECTION ? (active ? 0.01F : 0.0F) : 0.015F;
+        this.mob.moveRelative(speed, new Vec3(this.mob.xxa, this.mob.yya, this.mob.zza));
+        this.mob.move(MoverType.SELF, this.mob.getDeltaMovement());
+        if (--this.timeToRecalcPath <= 0) {
+            this.timeToRecalcPath = this.adjustedTickDelay(10);
+            if (this.currentGoal == Stage.GO_TO_BOAT) {
+                BlockPos target = this.following.blockPosition().relative(this.following.getDirection().getOpposite());
+                target = target.offset(0, -1, 0);
+                this.mob.getNavigation().moveTo(target.getX(), target.getY(), target.getZ(), 1.0);
+                if (this.mob.distanceTo(this.following) < 4.0F) {
+                    this.timeToRecalcPath = 0;
+                    this.currentGoal = Stage.GO_IN_BOAT_DIRECTION;
+                }
+            } else if (this.currentGoal == Stage.GO_IN_BOAT_DIRECTION) {
+                Direction dir = this.following.getMotionDirection();
+                BlockPos ahead = this.following.blockPosition().relative(dir, 10);
+                this.mob.getNavigation().moveTo(ahead.getX(), ahead.getY() - 1, ahead.getZ(), 1.0);
+                if (this.mob.distanceTo(this.following) > 12.0F) {
+                    this.timeToRecalcPath = 0;
+                    this.currentGoal = Stage.GO_TO_BOAT;
+                }
+            }
+        }
+    }
+}

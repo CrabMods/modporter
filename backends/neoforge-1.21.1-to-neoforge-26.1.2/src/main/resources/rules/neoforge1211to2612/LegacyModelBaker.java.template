@@ -33,6 +33,16 @@ public interface ModelBaker {
 
     /** The 1.21.1 UnbakedModel as a model baker names it. */
     interface UnbakedModel {
+        default java.util.Collection<Identifier> getDependencies() {
+            return java.util.List.of();
+        }
+
+        default void resolveParents(Function<Identifier, UnbakedModel> modelGetter) {
+        }
+
+        default @Nullable LegacyBakedModel bake(ModelBaker baker, Function<Material, TextureAtlasSprite> spriteGetter, ModelState state) {
+            return null;
+        }
     }
 
     /**

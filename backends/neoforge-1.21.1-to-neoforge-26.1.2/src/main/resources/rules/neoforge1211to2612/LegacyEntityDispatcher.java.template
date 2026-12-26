@@ -160,6 +160,68 @@ public final class LegacyEntityDispatcher {
         }
     }
 
+    /**
+     * 1.21.1 {@code dispatcher.getRenderer(entity).render(entity, yRot, partialTick, poseStack, buffers, packedLight)}:
+     * runs only the entity's own renderer (without dispatcher render offset, fire, shadow, or hitbox extras) into either
+     * the running legacy submission or a standalone {@link SubmitNodeStorage} forwarding into {@code buffers}.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static <E extends Entity> void renderRenderer(EntityRenderDispatcher dispatcher, E entity, float yRot, float partialTick,
+                                                         PoseStack poseStack, MultiBufferSource buffers, int packedLight) {
+        LegacySubmissions.Active active = LegacySubmissions.currentOrNull();
+        boolean sameSubmission = active != null && active.buffers() == buffers;
+        EntityRenderer renderer = dispatcher.getRenderer(entity);
+        EntityRenderState state = renderer.createRenderState(entity, partialTick);
+        if (state instanceof LegacySubmissions.Yawed yawed) {
+            yawed.modporterYaw(yRot);
+        } else if (!LegacyVanillaLayers.vanillaLiving(renderer, entity)
+                && !(renderer.getClass().getPackageName().startsWith("net.minecraft.client.renderer.entity") && yRot == 0.0F)) {
+            throw new IllegalStateException("The renderer " + renderer.getClass().getName() + " of " + entity.getType()
+                + " is neither a legacy renderer nor a vanilla living renderer, so a 1.21.1 direct renderer render's yaw has no exact 26.1.2 form");
+        }
+        state.lightCoords = packedLight;
+        state.outlineColor = sameSubmission ? active.buffers().outlineColor() : 0;
+        Minecraft minecraft = Minecraft.getInstance();
+        CameraRenderState camera = new CameraRenderState();
+        minecraft.gameRenderer.getMainCamera().extractRenderState(camera, partialTick);
+        if (sameSubmission) {
+            renderer.submit(state, poseStack, active.collector(), camera);
+        } else {
+            SubmitNodeStorage nodes = new SubmitNodeStorage();
+            ByteBufferBuilder unusedBuffer = new ByteBufferBuilder(1);
+            MultiBufferSource.BufferSource forwarding = new MultiBufferSource.BufferSource(unusedBuffer, new LinkedHashMap<>()) {
+                @Override
+                public VertexConsumer getBuffer(RenderType type) {
+                    return buffers.getBuffer(type);
+                }
+            };
+            FeatureRenderDispatcher features = new FeatureRenderDispatcher(nodes, minecraft.getModelManager(), forwarding,
+                minecraft.getAtlasManager(), minecraft.renderBuffers().outlineBufferSource(), forwarding, minecraft.font,
+                minecraft.gameRenderer.getGameRenderState());
+            LegacyEntityBuffers standaloneBuffers = new LegacyEntityBuffers(nodes, 0);
+            CameraRenderState submitCamera = LegacySubmissions.cameraFor(buffers);
+            if (submitCamera == null) {
+                submitCamera = camera;
+            }
+            LegacySubmissions.Active standaloneActive = LegacySubmissions.push(state, entity, nodes, submitCamera, standaloneBuffers);
+            try {
+                renderer.submit(state, poseStack, nodes, camera);
+                standaloneBuffers.submit();
+                features.renderAllFeatures();
+            } finally {
+                try {
+                    LegacySubmissions.pop(standaloneActive);
+                } finally {
+                    try {
+                        features.close();
+                    } finally {
+                        unusedBuffer.close();
+                    }
+                }
+            }
+        }
+    }
+
     /** 1.21.1 EntityRenderDispatcher.renderFlame: the fire sprites, cut-out on the block atlas, at the 1.21.1 fixed light 240. */
     private static void renderFlame(PoseStack poseStack, MultiBufferSource buffers, Entity entity, Quaternionf rotation) {
         TextureAtlasSprite fire0 = Minecraft.getInstance().getAtlasManager().get(ModelBakery.FIRE_0);

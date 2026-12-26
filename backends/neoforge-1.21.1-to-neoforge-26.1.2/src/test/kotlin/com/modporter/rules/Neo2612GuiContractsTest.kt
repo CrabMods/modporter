@@ -86,6 +86,10 @@ class Neo2612GuiContractsTest {
             import net.minecraft.resources.ResourceLocation;
             public class RegisterGuiLayersEvent { public void registerAbove(ResourceLocation other, ResourceLocation id, net.minecraft.client.gui.LayeredDraw.Layer layer) {} }
         """,
+        "net/neoforged/neoforge/client/event/RenderGuiLayerEvent.java" to """
+            package net.neoforged.neoforge.client.event;
+            public class RenderGuiLayerEvent { public net.minecraft.client.gui.GuiGraphics getGuiGraphics() { return null; } }
+        """,
         "net/neoforged/neoforge/client/IItemDecorator.java" to """
             package net.neoforged.neoforge.client;
             public interface IItemDecorator { boolean render(net.minecraft.client.gui.GuiGraphics g, net.minecraft.client.gui.Font f, net.minecraft.world.item.ItemStack s, int x, int y); }
@@ -803,6 +807,42 @@ class Neo2612GuiContractsTest {
         assertTrue(result.notes.any { it.section == "GUI pose" && "the positive factor 2.0" in it.text }, result.notes.joinToString())
     }
 
+    @Test fun `Neo2612GuiScreens skips bufferSource calls already owned by another GUI rule`() {
+        val api = temp.resolve("gui-buf-api").createDirectories()
+        put(api, "net/minecraft/client/gui/GuiGraphics.java", "package net.minecraft.client.gui; public class GuiGraphics { public Object bufferSource() { return null; } }")
+        val root = temp.resolve("gui-buf-proj").createDirectories()
+        put(root, "gradle.properties", "mod_id=example\n")
+        val solver = com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver(
+            com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver(api),
+            com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver()
+        )
+        val parser = com.github.javaparser.JavaParser(
+            com.github.javaparser.ParserConfiguration()
+                .setLanguageLevel(com.github.javaparser.ParserConfiguration.LanguageLevel.JAVA_21)
+                .setSymbolResolver(com.github.javaparser.symbolsolver.JavaSymbolSolver(solver))
+        )
+        val unit = parser.parse("""
+            package example;
+            import net.minecraft.client.gui.GuiGraphics;
+            class Sample {
+                void draw(GuiGraphics g) {
+                    Object owned = g.bufferSource();
+                    Object free = g.bufferSource();
+                }
+            }
+        """.trimIndent()).result.orElseThrow()
+        val calls = unit.findAll(com.github.javaparser.ast.expr.MethodCallExpr::class.java).filter { it.nameAsString == "bufferSource" }
+        assertEquals(2, calls.size)
+        val ownedCall = calls[0]
+        val screens = com.modporter.rules.neoforge1211to2612.Neo2612GuiScreens(
+            root, solver, com.modporter.rules.neoforge1211to2612.Neo2612GeneratedMixins(), { "Sample.java" }
+        ) { it === ownedCall }
+        screens.plan(unit).forEach { it() }
+        val out = unit.toString()
+        assertTrue(out.contains("Object owned = g.bufferSource();"), out)
+        assertTrue(out.contains("Object free = net.minecraft.client.Minecraft.getInstance().renderBuffers().bufferSource();"), out)
+    }
+
     private fun refuses(name: String, file: String, code: String, vararg expected: String) {
         // The other accepted sources stay beside the refused one, so every reference in it resolves.
         val root = project("refused-$name", mapOf("Overlay.java" to overlay, "Events.java" to events, "Decorator.java" to decorator, "Gate.java" to gate) + (file to code))
@@ -1011,5 +1051,53 @@ class Neo2612GuiContractsTest {
         assertFalse(out.contains("modelView"), out)
         assertFalse(out.contains("graphics.pose()"), out)
         assertTrue(out.contains("renderEntity();"), out)
+    }
+
+    @Test fun `isolated HUD overlay plane at z=-90 converts when called solely from RenderGuiLayerEvent with no surrounding draws`() {
+        val helper = """
+            package example;
+            import net.minecraft.client.gui.GuiGraphics;
+            public class HudHelper {
+                public static void displayOverlay(GuiGraphics graphics) {
+                    graphics.pose().pushPose();
+                    graphics.pose().translate(0.0F, 0.0F, -90.0F);
+                    graphics.pose().scale(0.5F, 0.5F, 0.5F);
+                    graphics.fill(10, 10, 74, 74, 0xFFFFFFFF);
+                    graphics.pose().popPose();
+                }
+            }
+        """.trimIndent()
+        val caller = """
+            package example;
+            import net.minecraft.client.gui.GuiGraphics;
+            import net.neoforged.neoforge.client.event.RenderGuiLayerEvent;
+            public class HudListener {
+                public static void onRender(RenderGuiLayerEvent event) {
+                    GuiGraphics graphics = event.getGuiGraphics();
+                    HudHelper.displayOverlay(graphics);
+                }
+            }
+        """.trimIndent()
+        val okRoot = project("hud-plane-ok", mapOf("HudHelper.java" to helper, "HudListener.java" to caller))
+        val okRes = pass(okRoot)
+        assertTrue(okRes.errors.isEmpty(), okRes.errors.joinToString())
+        val okOut = okRoot.resolve("src/main/java/example/HudHelper.java").readText()
+        assertTrue(okOut.contains("graphics.pose().translate(0.0F, 0.0F);"), okOut)
+        assertFalse(okOut.contains("-90.0F"), okOut)
+
+        val badZRoot = project("hud-plane-bad-z", mapOf(
+            "HudHelper.java" to helper.replace("-90.0F", "-10.0F"),
+            "HudListener.java" to caller
+        ))
+        assertTrue(pass(badZRoot).errors.any { "raises GUI geometry by -10.0 in z" in it })
+
+        val badCallerRoot = project("hud-plane-bad-caller", mapOf(
+            "HudHelper.java" to helper,
+            "HudListener.java" to caller.replace(
+                "HudHelper.displayOverlay(graphics);",
+                "graphics.fill(0, 0, 10, 10, 0xFF000000); HudHelper.displayOverlay(graphics);"
+            )
+        ))
+        assertTrue(pass(badCallerRoot).errors.any { "raises GUI geometry by -90.0 in z" in it })
     }
 }

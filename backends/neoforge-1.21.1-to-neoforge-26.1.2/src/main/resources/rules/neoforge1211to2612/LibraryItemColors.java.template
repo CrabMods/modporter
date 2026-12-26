@@ -24,12 +24,32 @@ public final class LegacyItemColors {
     }
 
     private static final Map<Item, ItemColor> COLORS = Collections.synchronizedMap(new IdentityHashMap<>());
+    private static final LegacyItemColors INSTANCE = new LegacyItemColors();
 
     private LegacyItemColors() {}
 
+    /** Singleton view for 1.21.1 ItemColors references (e.g. Minecraft#getItemColors, RegisterColorHandlersEvent.Item#getItemColors). */
+    public static LegacyItemColors instance() {
+        return INSTANCE;
+    }
+
     /** 1.21.1 RegisterColorHandlersEvent.Item.register(color, items). */
     public static void register(ItemColor color, ItemLike... items) {
-        for (ItemLike item : items) COLORS.put(item.asItem(), color);
+        for (ItemLike item : items) {
+            Item resolved = item.asItem();
+            if (resolved != net.minecraft.world.item.Items.AIR) COLORS.put(resolved, color);
+        }
+    }
+
+    /** 1.21.1 ItemColors.getColor(stack, tintIndex). */
+    public int getColor(ItemStack stack, int tintIndex) {
+        ItemColor color = COLORS.get(stack.getItem());
+        return color != null ? color.getColor(stack, tintIndex) : -1;
+    }
+
+    /** Read-only/backing item colour registry map for 1.21.1 ItemColors accessor patterns. */
+    public Map<Item, ItemColor> entries() {
+        return COLORS;
     }
 
     /** The registered colour of the item, or null where 1.21.1 ItemColors.getColor returned -1. */

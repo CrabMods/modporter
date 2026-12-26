@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.block.MovingBlockRenderState;
+import net.minecraft.client.renderer.entity.EntityRendererProvider;
+import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.core.BlockPos;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.item.FallingBlockEntity;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.RenderShape;
+import net.minecraft.world.level.block.state.BlockState;
+
+/** 1.21.1 FallingBlockRenderer (FallingBlockRenderer.java:20-66) on 26.1.2 MovingBlockRenderState submission. */
+public class LegacyFallingBlockRenderer extends LegacyEntityRenderer<FallingBlockEntity> {
+    public LegacyFallingBlockRenderer(EntityRendererProvider.Context context) {
+        super(context);
+        this.shadowRadius = 0.5F;
+    }
+
+    @Override
+    public void render(FallingBlockEntity entity, float entityYaw, float partialTicks, PoseStack poseStack,
+                       MultiBufferSource buffer, int packedLight) {
+        BlockState blockState = entity.getBlockState();
+        if (blockState.getRenderShape() == RenderShape.MODEL) {
+            Level level = entity.level();
+            if (blockState != level.getBlockState(entity.blockPosition()) && blockState.getRenderShape() != RenderShape.INVISIBLE) {
+                MovingBlockRenderState moving = new MovingBlockRenderState();
+                BlockPos pos = BlockPos.containing(entity.getX(), entity.getBoundingBox().maxY, entity.getZ());
+                moving.randomSeedPos = entity.getStartPos();
+                moving.blockPos = pos;
+                moving.blockState = blockState;
+                if (level instanceof ClientLevel clientLevel) {
+                    moving.biome = clientLevel.getBiome(pos);
+                    moving.cardinalLighting = clientLevel.cardinalLighting();
+                    moving.lightEngine = clientLevel.getLightEngine();
+                }
+                poseStack.pushPose();
+                poseStack.translate(-0.5, 0.0, -0.5);
+                LegacySubmissions.current().collector().submitMovingBlock(poseStack, moving);
+                poseStack.popPose();
+                super.render(entity, entityYaw, partialTicks, poseStack, buffer, packedLight);
+            }
+        }
+    }
+
+    @Override
+    public Identifier getTextureLocation(FallingBlockEntity entity) {
+        return TextureAtlas.LOCATION_BLOCKS;
+    }
+}

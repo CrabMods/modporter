@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @ENTITY_PACKAGE@.LegacyModel;
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.mojang.math.Axis;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.model.geom.EntityModelSet;
+import net.minecraft.client.model.geom.ModelLayers;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.Sheets;
+import net.minecraft.client.renderer.blockentity.AbstractSignRenderer;
+import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider;
+import net.minecraft.client.renderer.blockentity.StandingSignRenderer;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.client.resources.model.sprite.SpriteGetter;
+import net.minecraft.client.resources.model.sprite.SpriteId;
+import net.minecraft.core.BlockPos;
+import net.minecraft.util.FormattedCharSequence;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.item.DyeColor;
+import net.minecraft.world.level.block.SignBlock;
+import net.minecraft.world.level.block.StandingSignBlock;
+import net.minecraft.world.level.block.entity.SignBlockEntity;
+import net.minecraft.world.level.block.entity.SignText;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.WoodType;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * 1.21.1 SignRenderer immediate base class bridged onto 26.1.2 LegacyBlockEntityRenderer.
+ */
+public class LegacySignRenderer implements LegacyBlockEntityRenderer<SignBlockEntity> {
+    private static final int OUTLINE_RENDER_DISTANCE = Mth.square(16);
+    private final Map<WoodType, SignModel> signModels;
+    private final Font font;
+    private final SpriteGetter sprites;
+
+    public LegacySignRenderer(BlockEntityRendererProvider.Context context) {
+        this.signModels = new HashMap<>();
+        WoodType.values().forEach(wood ->
+            this.signModels.putIfAbsent(wood, new SignModel(StandingSignRenderer.createSignLayer(true).bakeRoot()))
+        );
+        this.font = context.font();
+        this.sprites = context.sprites();
+    }
+
+    public static SignModel createSignModel(EntityModelSet entityModelSet, WoodType woodType) {
+        try {
+            return new SignModel(entityModelSet.bakeLayer(ModelLayers.createStandingSignModelName(woodType)));
+        } catch (IllegalArgumentException missing) {
+            return new SignModel(StandingSignRenderer.createSignLayer(true).bakeRoot());
+        }
+    }
+
+    public float getSignModelRenderScale() {
+        return 0.6666667F;
+    }
+
+    public float getSignTextRenderScale() {
+        return 0.6666667F;
+    }
+
+    Vec3 getTextOffset() {
+        return new Vec3(0.0, 0.33333334F, 0.046666667F);
+    }
+
+    @Override
+    public void render(
+        SignBlockEntity blockEntity,
+        float partialTick,
+        PoseStack poseStack,
+        MultiBufferSource bufferSource,
+        int packedLight,
+        int packedOverlay
+    ) {
+        BlockState state = blockEntity.getBlockState();
+        SignBlock signBlock = (SignBlock) state.getBlock();
+        WoodType woodType = SignBlock.getWoodType(signBlock);
+        SignModel model = this.signModels.computeIfAbsent(
+            woodType,
+            wood -> new SignModel(StandingSignRenderer.createSignLayer(true).bakeRoot())
+        );
+        model.stick.visible = state.getBlock() instanceof StandingSignBlock;
+        this.renderSignWithText(blockEntity, poseStack, bufferSource, packedLight, packedOverlay, state, signBlock, woodType, model);
+    }
+
+    protected void renderSignWithText(
+        SignBlockEntity signEntity,
+        PoseStack poseStack,
+        MultiBufferSource buffer,
+        int packedLight,
+        int packedOverlay,
+        BlockState state,
+        SignBlock signBlock,
+        WoodType woodType,
+        LegacyModel model
+    ) {
+        poseStack.pushPose();
+        this.translateSign(poseStack, -signBlock.getYRotationDegrees(state), state);
+        this.renderSign(poseStack, buffer, packedLight, packedOverlay, woodType, model);
+        this.renderSignText(
+            signEntity.getBlockPos(),
+            signEntity.getFrontText(),
+            poseStack,
+            buffer,
+            packedLight,
+            signEntity.getTextLineHeight(),
+            signEntity.getMaxTextLineWidth(),
+            true
+        );
+        this.renderSignText(
+            signEntity.getBlockPos(),
+            signEntity.getBackText(),
+            poseStack,
+            buffer,
+            packedLight,
+            signEntity.getTextLineHeight(),
+            signEntity.getMaxTextLineWidth(),
+            false
+        );
+        poseStack.popPose();
+    }
+
+    protected void translateSign(PoseStack poseStack, float angle, BlockState state) {
+        poseStack.translate(0.5F, 0.75F * this.getSignModelRenderScale(), 0.5F);
+        poseStack.mulPose(Axis.YP.rotationDegrees(angle));
+        if (!(state.getBlock() instanceof StandingSignBlock)) {
+            poseStack.translate(0.0F, -0.3125F, -0.4375F);
+        }
+    }
+
+    protected SpriteId getSignSprite(WoodType woodType) {
+        return Sheets.getSignSprite(woodType);
+    }
+
+    protected void renderSign(
+        PoseStack poseStack,
+        MultiBufferSource bufferSource,
+        int packedLight,
+        int packedOverlay,
+        WoodType woodType,
+        LegacyModel model
+    ) {
+        poseStack.pushPose();
+        float scale = this.getSignModelRenderScale();
+        poseStack.scale(scale, -scale, -scale);
+        SpriteId sprite = this.getSignSprite(woodType);
+        VertexConsumer vertexConsumer = sprite.buffer(this.sprites, bufferSource, model::renderType);
+        this.renderSignModel(poseStack, packedLight, packedOverlay, model, vertexConsumer);
+        poseStack.popPose();
+    }
+
+    protected void renderSignModel(
+        PoseStack poseStack,
+        int packedLight,
+        int packedOverlay,
+        LegacyModel model,
+        VertexConsumer vertexConsumer
+    ) {
+        SignModel signModel = (SignModel) model;
+        signModel.root.render(poseStack, vertexConsumer, packedLight, packedOverlay);
+    }
+
+    protected void renderSignText(
+        BlockPos pos,
+        SignText text,
+        PoseStack poseStack,
+        MultiBufferSource bufferSource,
+        int packedLight,
+        int lineHeight,
+        int maxWidth,
+        boolean isFrontText
+    ) {
+        poseStack.pushPose();
+        Vec3 offset = this.getTextOffset();
+        poseStack.translate(offset.x, offset.y, offset.z);
+        if (!isFrontText) {
+            poseStack.mulPose(Axis.YP.rotationDegrees(180.0F));
+        }
+        float scale = 0.015625F * this.getSignTextRenderScale();
+        poseStack.scale(scale, -scale, scale);
+        int darkColor = AbstractSignRenderer.getDarkColor(text);
+        int offsetY = 4 * lineHeight / 2;
+        FormattedCharSequence[] lines = text.getRenderMessages(
+            Minecraft.getInstance().isTextFilteringEnabled(),
+            component -> {
+                List<FormattedCharSequence> split = this.font.split(component, maxWidth);
+                return split.isEmpty() ? FormattedCharSequence.EMPTY : split.get(0);
+            }
+        );
+        int textColor;
+        boolean drawOutline;
+        int light;
+        if (text.hasGlowingText()) {
+            textColor = text.getColor().getTextColor();
+            drawOutline = isOutlineVisible(pos, textColor);
+            light = 15728880;
+        } else {
+            textColor = darkColor;
+            drawOutline = false;
+            light = packedLight;
+        }
+        for (int i = 0; i < 4; i++) {
+            FormattedCharSequence line = lines[i];
+            float x = -this.font.width(line) / 2.0F;
+            float y = i * lineHeight - offsetY;
+            if (drawOutline) {
+                this.font.drawInBatch8xOutline(line, x, y, textColor, darkColor, poseStack.last().pose(), bufferSource, light);
+            } else {
+                this.font.drawInBatch(line, x, y, textColor, false, poseStack.last().pose(), bufferSource, Font.DisplayMode.POLYGON_OFFSET, 0, light);
+            }
+        }
+        poseStack.popPose();
+    }
+
+    protected static boolean isOutlineVisible(BlockPos pos, int textColor) {
+        if (textColor == DyeColor.BLACK.getTextColor()) {
+            return true;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        LocalPlayer player = mc.player;
+        if (player != null && mc.options.getCameraType().isFirstPerson() && player.isScoping()) {
+            return true;
+        }
+        Entity camera = mc.getCameraEntity();
+        return camera != null && camera.distanceToSqr(Vec3.atCenterOf(pos)) < (double) OUTLINE_RENDER_DISTANCE;
+    }
+
+    public static final class SignModel extends LegacyModel {
+        public final ModelPart root;
+        public final ModelPart stick;
+
+        public SignModel(ModelPart root) {
+            super(RenderTypes::entityCutout);
+            ModelPart actual = root.hasChild("stick") ? root : StandingSignRenderer.createSignLayer(true).bakeRoot();
+            this.root = actual;
+            this.stick = actual.getChild("stick");
+        }
+
+        @Override
+        public void renderToBuffer(PoseStack poseStack, VertexConsumer buffer, int packedLight, int packedOverlay, int color) {
+            this.root.render(poseStack, buffer, packedLight, packedOverlay, color);
+        }
+    }
+}

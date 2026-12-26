@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import net.minecraft.client.Camera;
+import net.minecraft.client.DeltaTracker;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.LevelRenderer;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.world.phys.BlockHitResult;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.Event;
+import net.neoforged.bus.api.ICancellableEvent;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.ExtractBlockOutlineRenderStateEvent;
+import net.neoforged.neoforge.common.NeoForge;
+
+/**
+ * 1.21.1 {@code RenderHighlightEvent.Block} bridged onto native 26.1.2 {@code ExtractBlockOutlineRenderStateEvent}
+ * custom outline renderers without reflection or mixins.
+ */
+@EventBusSubscriber(modid = "@MODID@", value = Dist.CLIENT)
+public final class LegacyBlockOutlineEvent extends Event implements ICancellableEvent {
+    private final LevelRenderer levelRenderer;
+    private final Camera camera;
+    private final BlockHitResult target;
+    private final PoseStack poseStack;
+    private final MultiBufferSource multiBufferSource;
+
+    public LegacyBlockOutlineEvent(
+        LevelRenderer levelRenderer,
+        Camera camera,
+        BlockHitResult target,
+        PoseStack poseStack,
+        MultiBufferSource multiBufferSource
+    ) {
+        this.levelRenderer = levelRenderer;
+        this.camera = camera;
+        this.target = target;
+        this.poseStack = poseStack;
+        this.multiBufferSource = multiBufferSource;
+    }
+
+    public LevelRenderer getLevelRenderer() {
+        return this.levelRenderer;
+    }
+
+    public Camera getCamera() {
+        return this.camera;
+    }
+
+    public BlockHitResult getTarget() {
+        return this.target;
+    }
+
+    public DeltaTracker getDeltaTracker() {
+        return Minecraft.getInstance().getDeltaTracker();
+    }
+
+    public PoseStack getPoseStack() {
+        return this.poseStack;
+    }
+
+    public MultiBufferSource getMultiBufferSource() {
+        return this.multiBufferSource;
+    }
+
+    @SubscribeEvent
+    static void onExtractBlockOutline(ExtractBlockOutlineRenderStateEvent event) {
+        final LevelRenderer renderer = event.getLevelRenderer();
+        final Camera camera = event.getCamera();
+        final BlockHitResult hit = event.getHitResult();
+        event.addCustomRenderer((state, bufferSource, poseStack, translucent, levelRenderState) -> {
+            if (state.isTranslucent() != translucent) {
+                return false;
+            }
+            LegacyBlockOutlineEvent legacy = new LegacyBlockOutlineEvent(renderer, camera, hit, poseStack, bufferSource);
+            NeoForge.EVENT_BUS.post(legacy);
+            return legacy.isCanceled();
+        });
+    }
+}

@@ -44,6 +44,21 @@ internal object Neo2612ItemContracts {
             }
         }
 
+    /** BlockStateBase#getTags queried getBlock().builtInRegistryHolder().tags(), identical to typeHolder().tags() in 26.1.2. */
+    private fun blockStateTags(unit: CompilationUnit, types: TypeSolver): List<() -> Unit> =
+        unit.findAll(MethodCallExpr::class.java).filter { call ->
+            call.nameAsString == "getTags" && call.arguments.isEmpty() && call.scope.isPresent &&
+                runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull() in
+                    setOf("net.minecraft.world.level.block.state.BlockBehaviour.BlockStateBase", "net.minecraft.world.level.block.state.BlockState")
+        }.map { call ->
+            {
+                val receiver = call.scope.orElseThrow()
+                call.removeScope()
+                call.setName("tags").setScope(MethodCallExpr(receiver, "typeHolder"))
+                Unit
+            }
+        }
+
     /** Helpers returning a holder to use() while also exposing getResult() / getObject() reads on callers. */
     fun retainedProducers(units: List<CompilationUnit>): Set<String> {
         val autoProducers = producers(units)
@@ -344,6 +359,7 @@ internal object Neo2612ItemContracts {
         val replaced: MutableSet<com.github.javaparser.ast.Node> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
         consumers(unit, producers, results, actions, replaced)
         actions += stackTags(unit, types)
+        actions += blockStateTags(unit, types)
         actions += results.portedLocals(unit)
         for (method in unit.findAll(MethodDeclaration::class.java)) {
             if (method.nameAsString !in setOf("use", "appendHoverText") &&

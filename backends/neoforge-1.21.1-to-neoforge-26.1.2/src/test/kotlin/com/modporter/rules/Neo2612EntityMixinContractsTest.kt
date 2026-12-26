@@ -513,21 +513,27 @@ class Neo2612EntityMixinContractsTest {
         // Compare the body itself, independently of the host printer's line ending.
         val original = fixture.units.first().getType(0).asClassOrInterfaceDeclaration().methods.single().body.orElseThrow().clone()
         fixture.units.forEach { unit -> fixture.planner.plan(unit).forEach { it() } }
-        val (helper, state) = fixture.printed()
-        assertEquals(original, fixture.units.first().getType(0).asClassOrInterfaceDeclaration().methods.single().body.orElseThrow())
+        val (retired, state) = fixture.printed()
+        assertFalse(retired.contains("@Mixin") || retired.contains("@Inject") || retired.contains("extends EntityRenderer") || retired.contains("decide("))
+        val generatedVeto = fixture.planner.generated().entries.single { it.key.fileName.toString() == "LegacyLivingNameVisibilityVeto.java" }
+        val helper = generatedVeto.value
+        assertEquals(original, com.github.javaparser.StaticJavaParser.parse(helper).getType(0).asClassOrInterfaceDeclaration().methods.single().body.orElseThrow())
         assertContains(helper, "public static void decide(")
-        assertFalse(helper.contains("@Mixin") || helper.contains("@Inject") || helper.contains("extends EntityRenderer"))
+        assertFalse(helper.contains("package example;"), "Helper must live outside the source mixin package")
         assertEquals(setOf("LegacyNametag"), fixture.mixins.retired(fixture.root).getValue("test.mixins.json"))
         val sources = fixture.mixins.registered(fixture.root)
         assertEquals(2, sources.size)
         assertTrue(sources.all { it.side == Neo2612GeneratedMixins.Side.CLIENT })
         val living = sources.single { it.name == "LegacyLivingNameVisibilityMixin" }.source
         val avatar = sources.single { it.name == "LegacyAvatarNameVisibilityMixin" }.source
+        assertTrue(living.startsWith("// SPDX-License-Identifier: Apache-2.0"), living)
+        assertTrue(avatar.startsWith("// SPDX-License-Identifier: Apache-2.0"), avatar)
         assertContains(living, "shouldShowName(Lnet/minecraft/world/entity/LivingEntity;D)Z")
         assertContains(living, "if ((Object) this instanceof net.minecraft.client.renderer.entity.player.AvatarRenderer<?>) return;")
         assertContains(avatar, "shouldShowName(Lnet/minecraft/world/entity/Avatar;D)Z")
         assertFalse(avatar.contains("instanceof"))
-        assertTrue(sources.all { it.source.contains("example.LegacyNametag.decide(entity, callback)") })
+        assertTrue(sources.all { it.source.contains("com.modporter.generated.example.v2612.client.entity.LegacyLivingNameVisibilityVeto.decide(entity, callback)") })
+        assertTrue(sources.all { !it.source.contains("example.LegacyNametag") })
         assertTrue(sources.all { !it.source.contains("CanRender") })
 
         val exactPrivateBody = { sourceText: String ->
@@ -570,7 +576,8 @@ class Neo2612EntityMixinContractsTest {
         """
         val generatedRoot = fixture.root.resolve("nameplateHarness")
         val files = listOf(
-            put(generatedRoot, source, helper),
+            put(generatedRoot, source, retired),
+            put(generatedRoot, "com/modporter/generated/example/v2612/client/entity/LegacyLivingNameVisibilityVeto.java", helper),
             put(generatedRoot, "example/Veto.java", state),
             put(generatedRoot, "example/Routes.java", model),
             put(generatedRoot, "net/minecraft/client/renderer/entity/player/AvatarRenderer.java",
@@ -652,11 +659,14 @@ class Neo2612EntityMixinContractsTest {
         assertFalse(migrated.contains("void deny"))
         val generated = fixture.planner.generated().entries.single()
         assertContains(generated.value, "Guard.blockJump(modporterJumpPlayer)")
+        assertTrue(generated.value.startsWith("// SPDX-License-Identifier: Apache-2.0"), generated.value)
         assertContains(generated.value, "callback.cancel()")
         val registered = fixture.mixins.registered(fixture.root)
         assertTrue(registered.all { it.side == Neo2612GeneratedMixins.Side.COMMON })
         val inherited = registered.single { it.name == "LegacyLivingPlayerJumpMixin" }.source
         val server = registered.single { it.name == "LegacyServerPlayerJumpMixin" }.source
+        assertTrue(inherited.startsWith("// SPDX-License-Identifier: Apache-2.0"), inherited)
+        assertTrue(server.startsWith("// SPDX-License-Identifier: Apache-2.0"), server)
         assertContains(inherited, "player instanceof net.minecraft.server.level.ServerPlayer")
         assertFalse(server.contains("instanceof"))
         val emittedJavaParser = com.github.javaparser.JavaParser(

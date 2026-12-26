@@ -1,25 +1,57 @@
 // SPDX-License-Identifier: Apache-2.0
 package @PACKAGE@;
 
+import com.mojang.datafixers.util.Either;
+import java.util.List;
+import java.util.Optional;
+import net.minecraft.core.Holder;
 import net.minecraft.core.HolderSet;
 import net.minecraft.core.component.DataComponentGetter;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.tags.DamageTypeTags;
+import net.minecraft.tags.TagKey;
+import net.minecraft.world.damagesource.DamageType;
 import net.minecraft.world.item.component.DamageResistant;
 
 /**
- * 1.21.1 `components.has(DataComponents.FIRE_RESISTANT)`: the Unit marker that Item.Properties#fireResistant set
- * (Item 1.21.1:419) and ItemStack#canBeHurtBy / ItemEntity#fireImmune read as "immune to #minecraft:is_fire" (ItemStack
- * 1.21.1:1097, ItemEntity 1.21.1:286). 26.1.2 has no such component: Item.Properties#fireResistant sets
- * DAMAGE_RESISTANT with the #minecraft:is_fire tag (Item 26.1.2:460-461), which ItemStack#canBeHurtBy reads (1204-1208),
- * and the 26.1.2 data fixers turn a saved fire_resistant marker into that same component. The marker is present exactly
- * when the components carry DAMAGE_RESISTANT of the named #minecraft:is_fire tag.
+ * 1.21.1 `DataComponents.FIRE_RESISTANT`: the Unit marker that Item.Properties#fireResistant set (Item 1.21.1:419)
+ * and ItemStack#canBeHurtBy / ItemEntity#fireImmune read as "immune to #minecraft:is_fire" (ItemStack 1.21.1:1097,
+ * ItemEntity 1.21.1:286). 26.1.2 keeps this as DAMAGE_RESISTANT with the #minecraft:is_fire tag.
  */
 public final class LegacyFireResistance {
     private LegacyFireResistance() {}
 
+    private static final HolderSet<DamageType> FIRE_TAG = new FireTagHolderSet();
+    private static final DamageResistant FIRE_RESISTANT = new DamageResistant(FIRE_TAG);
+
     public static boolean has(DataComponentGetter components) {
-        DamageResistant resistant = components.get(DataComponents.DAMAGE_RESISTANT);
-        return resistant != null && resistant.types() instanceof HolderSet.Named<?> named && named.key().equals(DamageTypeTags.IS_FIRE);
+        return isFireResistant(components.get(DataComponents.DAMAGE_RESISTANT));
+    }
+
+    public static boolean isFireResistant(DamageResistant resistant) {
+        if (resistant == null) return false;
+        if (resistant.types() instanceof HolderSet.Named<?> named && named.key().equals(DamageTypeTags.IS_FIRE)) return true;
+        return resistant.types().unwrapKey().filter(DamageTypeTags.IS_FIRE::equals).isPresent();
+    }
+
+    public static DamageResistant component() {
+        return FIRE_RESISTANT;
+    }
+
+    private static final class FireTagHolderSet extends HolderSet.ListBacked<DamageType> {
+        @Override public Either<TagKey<DamageType>, List<Holder<DamageType>>> unwrap() {
+            return Either.left(DamageTypeTags.IS_FIRE);
+        }
+        @Override public Optional<TagKey<DamageType>> unwrapKey() {
+            return Optional.of(DamageTypeTags.IS_FIRE);
+        }
+        @Override public boolean isImmediatelyResolvable() { return false; }
+        @Override public boolean isBound() { return true; }
+        @Override public boolean contains(Holder<DamageType> holder) { return holder.is(DamageTypeTags.IS_FIRE); }
+        @Override public List<Holder<DamageType>> contents() { return List.of(); }
+        @Override public boolean equals(Object other) {
+            return this == other || (other instanceof HolderSet<?> set && set.unwrapKey().filter(DamageTypeTags.IS_FIRE::equals).isPresent());
+        }
+        @Override public int hashCode() { return DamageTypeTags.IS_FIRE.hashCode(); }
     }
 }

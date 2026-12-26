@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.ItemAttributeModifiers;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.event.ItemAttributeModifierEvent;
+
+/**
+ * Preserves unconditional per-stack attribute modifier dispatch for Item subclasses whose base
+ * {@code DataComponents.ATTRIBUTE_MODIFIERS} component is non-empty, because NeoForge 26.1.2
+ * {@code IItemStackExtension#getAttributeModifiers()} skips {@code Item#getDefaultAttributeModifiers(ItemStack)}
+ * whenever the component already carries modifiers.
+ */
+@EventBusSubscriber(modid = "@MODID@")
+public final class LegacyDynamicItemAttributes {
+    private static final ThreadLocal<Boolean> ACTIVE = ThreadLocal.withInitial(() -> Boolean.FALSE);
+
+    private LegacyDynamicItemAttributes() {}
+
+    /** Marker interface implemented by Item subclasses overriding {@code getDefaultAttributeModifiers(ItemStack)}. */
+    public interface Provider {}
+
+    @SubscribeEvent
+    public static void onItemAttributeModifiers(ItemAttributeModifierEvent event) {
+        if (Boolean.TRUE.equals(ACTIVE.get())) {
+            return;
+        }
+        ItemStack stack = event.getItemStack();
+        if (!(stack.getItem() instanceof Provider)) {
+            return;
+        }
+        // Empty component already calls Item#getDefaultAttributeModifiers(stack) in IItemStackExtension.
+        if (stack.getOrDefault(DataComponents.ATTRIBUTE_MODIFIERS, ItemAttributeModifiers.EMPTY).modifiers().isEmpty()) {
+            return;
+        }
+        ACTIVE.set(Boolean.TRUE);
+        try {
+            ItemAttributeModifiers dynamic = stack.getItem().getDefaultAttributeModifiers(stack);
+            for (ItemAttributeModifiers.Entry entry : dynamic.modifiers()) {
+                event.replaceModifier(entry.attribute(), entry.modifier(), entry.slot());
+            }
+        } finally {
+            ACTIVE.set(Boolean.FALSE);
+        }
+    }
+}

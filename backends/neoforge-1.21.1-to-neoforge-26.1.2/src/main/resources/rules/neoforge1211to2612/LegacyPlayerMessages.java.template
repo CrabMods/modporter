@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Objects;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.entity.player.Player;
+
+/** Single-evaluation transport for 1.21.1 Player#displayClientMessage(Component, boolean) with a dynamic overlay flag. */
+public final class LegacyPlayerMessages {
+    private LegacyPlayerMessages() {}
+
+    public static void displayClientMessage(Player player, Component message, boolean overlay) {
+        Objects.requireNonNull(player);
+        if (overlay) {
+            player.sendOverlayMessage(message);
+        } else {
+            player.sendSystemMessage(message);
+        }
+    }
+}

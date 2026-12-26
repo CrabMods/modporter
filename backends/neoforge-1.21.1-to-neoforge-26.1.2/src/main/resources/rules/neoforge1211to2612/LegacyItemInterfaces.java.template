@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package @PACKAGE@;
 
+import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.sounds.SoundEvent;
 import net.minecraft.util.Unit;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.item.Item;
@@ -19,6 +21,19 @@ public final class LegacyItemInterfaces {
         return properties.component(
             DataComponents.EQUIPPABLE,
             Equippable.builder(slot)
+                .setDispensable(false)
+                .setSwappable(false)
+                .setDamageOnHurt(false)
+                .build()
+        );
+    }
+
+    /** Exact Equipable component transport preserving a constant vanilla equip sound. */
+    public static Item.Properties equipable(Item.Properties properties, EquipmentSlot slot, Holder<SoundEvent> equipSound) {
+        return properties.component(
+            DataComponents.EQUIPPABLE,
+            Equippable.builder(slot)
+                .setEquipSound(equipSound)
                 .setDispensable(false)
                 .setSwappable(false)
                 .setDamageOnHurt(false)

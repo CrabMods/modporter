@@ -36,16 +36,22 @@ internal object LegacyRecipeSerializerCodecs {
         val files = JavaSourceText.walkJavaSourceRoots(srcDir).use { paths -> paths.filter { it.extension == "java" }.toList() }
         val originalSources = files.associateWith { runCatching { it.readText() }.getOrDefault("") }
         val sources = originalSources.toMutableMap()
-        val hasCandidate = sources.values.any { source ->
+        val hasLegacySerializer = sources.values.any { source ->
             legacySerializer(JavaSourceText.maskCommentsAndLiterals(source)) != null ||
                 source.contains("extends ShapedRecipe") &&
                 source.contains("extends ShapedRecipe.Serializer") &&
                 source.contains("fromShaped(")
         }
-        if (!hasCandidate) return emptyList()
+        val hasJsonOrBufferLegacyCalls = sources.values.any { source ->
+            source.contains("itemStackFromJson(") ||
+                source.contains(".writeItemStack(") ||
+                source.contains("Ingredient.fromJson(")
+        }
+        if (!hasLegacySerializer && !hasJsonOrBufferLegacyCalls) return emptyList()
         val compatPackage = compatPackageSupplier()
         val changes = mutableListOf<Change>()
         val gatedCraftingContainers = linkedSetOf<String>()
+        var usedItemStackFromJson = false
 
         for ((file, source) in sources.toMap()) {
             val migrated = migrateShapedRecipeSubclass(source, compatPackage) ?: continue
@@ -87,21 +93,124 @@ internal object LegacyRecipeSerializerCodecs {
                     "ResourceLocation id set from the serializer", "LegacyRecipeCodecs.Identified", Confidence.HIGH, RULE_ID)
             }
         }
+        for ((file, source) in sources.toMap()) {
+            val migratedCalls = migrateLegacyJsonAndBufferHelpers(source, compatPackage)
+            if (migratedCalls.source != source) {
+                sources[file] = migratedCalls.source
+                if (migratedCalls.usedItemStackFromJson) usedItemStackFromJson = true
+                changes += Change(file, 1, "Migrate legacy recipe JSON/buffer item and ingredient helpers",
+                    "ShapedRecipe.itemStackFromJson / writeItemStack / Ingredient.fromJson",
+                    "LegacyRecipeCodecs / ItemStack.OPTIONAL_STREAM_CODEC / Ingredient.CODEC", Confidence.HIGH, RULE_ID)
+            }
+        }
         if (changes.isEmpty()) return emptyList()
         if (!dryRun) {
             for ((file, source) in sources) {
                 if (source != originalSources[file]) file.writeText(source)
             }
         }
+        val includeRecipeCodecs = serializers.isNotEmpty() || usedItemStackFromJson
         changes += compatSources(
             srcDir,
             compatPackage,
             modId(),
-            serializers.isNotEmpty(),
+            includeRecipeCodecs,
             gatedCraftingContainers.isNotEmpty(),
             dryRun
         )
         return changes
+    }
+
+    private data class JsonAndBufferMigration(val source: String, val usedItemStackFromJson: Boolean)
+
+    private fun migrateLegacyJsonAndBufferHelpers(source: String, compatPackage: String): JsonAndBufferMigration {
+        if (!source.contains("itemStackFromJson(") &&
+            !source.contains(".writeItemStack(") &&
+            !source.contains("Ingredient.fromJson(")
+        ) {
+            return JsonAndBufferMigration(source, false)
+        }
+        val masked = JavaSourceText.maskCommentsAndLiterals(source)
+        val hasShapedRecipe = Regex("""(?m)^\s*import\s+net\.minecraft\.world\.item\.crafting\.(?:ShapedRecipe|\*)\s*;""").containsMatchIn(masked)
+        val hasIngredient = Regex("""(?m)^\s*import\s+net\.minecraft\.world\.item\.crafting\.(?:Ingredient|\*)\s*;""").containsMatchIn(masked)
+        var result = source
+        var usedItemStackFromJson = false
+        var needsItemStackImport = false
+        var needsJsonOpsImport = false
+
+        if (hasShapedRecipe && result.contains("ShapedRecipe.itemStackFromJson(")) {
+            val replaced = replaceCallSitesOutsideComments(result, Regex("""\bShapedRecipe\s*\.\s*itemStackFromJson\s*\(""")) { _, args ->
+                if (args.size != 1) null
+                else {
+                    usedItemStackFromJson = true
+                    "LegacyRecipeCodecs.itemStackFromJson(${args[0].trim()})"
+                }
+            }
+            if (replaced != result) {
+                result = JavaSourceText.addImport(replaced, "$compatPackage.LegacyRecipeCodecs")
+            }
+        }
+
+        if (result.contains(".writeItemStack(") && result.contains("RegistryFriendlyByteBuf")) {
+            val bufVars = Regex("""\b(?:net\.minecraft\.network\.)?RegistryFriendlyByteBuf\s+($ID)\b""")
+                .findAll(JavaSourceText.maskCommentsAndLiterals(result))
+                .map { it.groupValues[1] }
+                .toSet()
+            for (bufVar in bufVars) {
+                val pattern = Regex("""(?<![.\w$])${Regex.escape(bufVar)}\s*\.\s*writeItemStack\s*\(""")
+                val replaced = replaceCallSitesOutsideComments(result, pattern) { _, args ->
+                    if (args.size != 2) null
+                    else {
+                        needsItemStackImport = true
+                        "ItemStack.OPTIONAL_STREAM_CODEC.encode($bufVar, ${args[0].trim()})"
+                    }
+                }
+                result = replaced
+            }
+        }
+
+        if (hasIngredient && result.contains("Ingredient.fromJson(")) {
+            val replaced = replaceCallSitesOutsideComments(result, Regex("""\bIngredient\s*\.\s*fromJson\s*\(""")) { _, args ->
+                if (args.size != 1) null
+                else {
+                    needsJsonOpsImport = true
+                    "Ingredient.CODEC.parse(JsonOps.INSTANCE, ${args[0].trim()}).getOrThrow()"
+                }
+            }
+            result = replaced
+        }
+
+        if (needsItemStackImport) {
+            result = JavaSourceText.addImport(result, "net.minecraft.world.item.ItemStack")
+        }
+        if (needsJsonOpsImport) {
+            result = JavaSourceText.addImport(result, "com.mojang.serialization.JsonOps")
+        }
+        return JsonAndBufferMigration(result, usedItemStackFromJson)
+    }
+
+    private fun replaceCallSitesOutsideComments(
+        source: String,
+        callPrefix: Regex,
+        transform: (MatchResult, List<String>) -> String?
+    ): String {
+        val masked = JavaSourceText.maskCommentsAndLiterals(source)
+        val edits = mutableListOf<Pair<IntRange, String>>()
+        for (match in callPrefix.findAll(masked)) {
+            val openParen = match.range.last
+            val closeParen = JavaSourceText.matchingParen(masked, openParen)
+            if (closeParen < 0) continue
+            val argsText = source.substring(openParen + 1, closeParen)
+            val args = if (argsText.isBlank()) emptyList() else JavaSourceText.splitTopLevelArgs(argsText)
+            val replacement = transform(match, args) ?: continue
+            edits += (match.range.first..closeParen) to replacement
+        }
+        if (edits.isEmpty()) return source
+        var updated = source
+        for ((range, replacement) in edits.sortedByDescending { it.first.first }) {
+            updated = updated.substring(0, range.first) + replacement + updated.substring(range.last + 1)
+        }
+        return updated
     }
 
     private data class ShapedRecipeMigration(val source: String, val gatedContainer: String?)
@@ -625,7 +734,11 @@ $indent}
                 codecs.writeText("""
                 package $compatPackage;
 
+                import com.google.gson.JsonElement;
                 import com.google.gson.JsonObject;
+                import com.google.gson.JsonParseException;
+                import com.google.gson.JsonSyntaxException;
+                import com.mojang.brigadier.exceptions.CommandSyntaxException;
                 import com.mojang.serialization.DataResult;
                 import com.mojang.serialization.DynamicOps;
                 import com.mojang.serialization.JsonOps;
@@ -636,9 +749,18 @@ $indent}
                 import java.util.function.BiFunction;
                 import java.util.stream.Stream;
                 import javax.annotation.Nullable;
+                import net.minecraft.core.component.DataComponents;
+                import net.minecraft.core.registries.BuiltInRegistries;
+                import net.minecraft.nbt.CompoundTag;
+                import net.minecraft.nbt.TagParser;
                 import net.minecraft.network.RegistryFriendlyByteBuf;
                 import net.minecraft.network.codec.StreamCodec;
                 import net.minecraft.resources.ResourceLocation;
+                import net.minecraft.util.GsonHelper;
+                import net.minecraft.world.item.Item;
+                import net.minecraft.world.item.ItemStack;
+                import net.minecraft.world.item.Items;
+                import net.minecraft.world.item.component.CustomData;
                 import net.minecraft.world.item.crafting.RecipeHolder;
                 import net.minecraft.world.item.crafting.RecipeManager;
 
@@ -699,6 +821,43 @@ $indent}
                             BiConsumer<? super RegistryFriendlyByteBuf, T> writer,
                             BiFunction<ResourceLocation, ? super RegistryFriendlyByteBuf, T> reader) {
                         return StreamCodec.of(writer::accept, buffer -> reader.apply(PENDING_ID, buffer));
+                    }
+
+                    /** Parses a 1.20.1 item-result JSON object using NeoForge 1.21 ItemStack / registry APIs. */
+                    public static ItemStack itemStackFromJson(JsonObject json) {
+                        String itemName = json.has("item")
+                            ? GsonHelper.getAsString(json, "item")
+                            : GsonHelper.getAsString(json, "id");
+                        Item item = BuiltInRegistries.ITEM.getOptional(ResourceLocation.parse(itemName))
+                            .orElseThrow(() -> new JsonSyntaxException("Unknown item '" + itemName + "'"));
+                        if (item == Items.AIR) {
+                            throw new JsonSyntaxException("Empty ingredient not allowed here");
+                        }
+                        int count = GsonHelper.getAsInt(json, "count", 1);
+                        if (count < 1) {
+                            throw new JsonSyntaxException("Invalid output count: " + count);
+                        }
+                        if (json.has("components")) {
+                            JsonObject normalized = json.deepCopy();
+                            if (!normalized.has("id") && normalized.has("item")) {
+                                normalized.add("id", normalized.get("item"));
+                                normalized.remove("item");
+                            }
+                            return ItemStack.STRICT_CODEC.parse(JsonOps.INSTANCE, normalized)
+                                .getOrThrow(JsonParseException::new);
+                        }
+                        ItemStack stack = new ItemStack(item, count);
+                        if (json.has("nbt")) {
+                            JsonElement nbtElement = json.get("nbt");
+                            try {
+                                CompoundTag tag = TagParser.parseTag(
+                                    nbtElement.isJsonPrimitive() ? nbtElement.getAsString() : nbtElement.toString());
+                                stack.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
+                            } catch (CommandSyntaxException e) {
+                                throw new JsonSyntaxException("Invalid nbt tag: " + e.getMessage());
+                            }
+                        }
+                        return stack;
                     }
 
                     /** Every loaded recipe that keeps its own id takes its holder's. */

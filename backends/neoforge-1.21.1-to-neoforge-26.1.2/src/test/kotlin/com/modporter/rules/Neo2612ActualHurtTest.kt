@@ -117,6 +117,46 @@ class Neo2612ActualHurtTest {
         }
     }
 
+    @Test fun `conditional single-branch armor-absorbing actuallyHurt forwards ServerLevel and rejects health or container mutation`() {
+        val source = """
+            package example;
+            import net.minecraft.world.damagesource.DamageSource;
+            import net.minecraft.world.entity.LivingEntity;
+            public class ArmoredMob extends LivingEntity {
+                private boolean canAbsorb(DamageSource s) { return true; }
+                private void damageArmor(float a) {}
+                @Override protected void actuallyHurt(DamageSource source, float amount) {
+                    if (!this.canAbsorb(source)) {
+                        super.actuallyHurt(source, amount);
+                    } else {
+                        this.damageArmor(amount);
+                    }
+                }
+            }
+        """.trimIndent()
+        val path = "example/ArmoredMob.java"
+        val project = fixture("conditional-delegate", sources = mapOf(path to source))
+        val applied = apply(project)
+        val output = applied.printed.getValue(path)
+        assertTrue(output.contains("actuallyHurt(net.minecraft.server.level.ServerLevel serverLevel, DamageSource source, float amount)"), output)
+        assertTrue(output.contains("super.actuallyHurt(serverLevel, source, amount);"), output)
+        assertTrue(applied.planner.generated().isEmpty(), output)
+
+        // Negative: else branch mutates health or damageContainers -> fail closed
+        val badHealth = source.replace("this.damageArmor(amount);", "this.setHealth(1.0f);")
+        assertFailsWith<IllegalArgumentException> {
+            apply(fixture("conditional-bad-health", sources = mapOf(path to badHealth)))
+        }
+        val badContainer = source.replace("this.damageArmor(amount);", "this.damageContainers.peek().setNewDamage(0f);")
+        assertFailsWith<IllegalArgumentException> {
+            apply(fixture("conditional-bad-container", sources = mapOf(path to badContainer)))
+        }
+        val badBothBranches = source.replace("this.damageArmor(amount);", "super.actuallyHurt(source, amount);")
+        assertFailsWith<IllegalArgumentException> {
+            apply(fixture("conditional-both-super", sources = mapOf(path to badBothBranches)))
+        }
+    }
+
     @Test fun `planner retains original bodies and call nodes with collision-safe level and legal printed source`() {
         val project = fixture(
             "identity",

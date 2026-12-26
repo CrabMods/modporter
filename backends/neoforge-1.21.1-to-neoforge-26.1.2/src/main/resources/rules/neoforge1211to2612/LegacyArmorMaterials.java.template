@@ -8,13 +8,24 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
+import net.minecraft.core.Holder;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.tags.ItemTags;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.item.equipment.ArmorMaterial;
 import net.minecraft.world.item.equipment.ArmorMaterials;
 import net.minecraft.world.item.equipment.ArmorType;
+import net.minecraft.world.item.equipment.EquipmentAsset;
 import net.minecraft.world.item.equipment.EquipmentAssets;
+import net.minecraft.world.item.equipment.trim.ArmorTrim;
+import net.minecraft.world.item.equipment.trim.MaterialAssetGroup;
+import net.minecraft.world.item.equipment.trim.TrimMaterial;
+import net.minecraft.world.item.equipment.trim.TrimPattern;
 
 /**
  * The 1.21.1 vanilla entries of the removed {@code minecraft:armor_material} registry
@@ -40,6 +51,7 @@ public final class LegacyArmorMaterials {
     public static final LegacyArmorMaterial ARMADILLO = vanilla("armadillo", () -> ArmorMaterials.ARMADILLO_SCUTE);
 
     private static final Map<Identifier, LegacyArmorMaterial> BY_ID = new LinkedHashMap<>();
+    private static volatile Map<ResourceKey<EquipmentAsset>, LegacyArmorMaterial> byAsset;
 
     static {
         for (LegacyArmorMaterial material : List.of(LEATHER, CHAIN, IRON, GOLD, DIAMOND, TURTLE, NETHERITE, ARMADILLO)) {
@@ -61,6 +73,81 @@ public final class LegacyArmorMaterials {
         material -> material.getKey().identifier());
 
     private LegacyArmorMaterials() {
+    }
+
+    private static Map<ResourceKey<EquipmentAsset>, LegacyArmorMaterial> byAsset() {
+        Map<ResourceKey<EquipmentAsset>, LegacyArmorMaterial> current = byAsset;
+        if (current == null) {
+            Map<ResourceKey<EquipmentAsset>, LegacyArmorMaterial> built = new LinkedHashMap<>();
+            for (LegacyArmorMaterial material : BY_ID.values()) {
+                built.putIfAbsent(material.value().assetId(), material);
+            }
+            byAsset = built;
+            current = built;
+        }
+        return current;
+    }
+
+    /** 1.21.1 {@code BuiltInRegistries.ARMOR_MATERIAL.getKey(material)}. */
+    public static Identifier getKey(LegacyArmorMaterial material) {
+        return material == null ? null : material.getKey().identifier();
+    }
+
+    /**
+     * 1.21.1 {@code TrimMaterial#overrideArmorMaterials()}: maps 26.1.2 equipment-asset overrides back to their
+     * known {@link LegacyArmorMaterial} entries and palette suffixes.
+     */
+    public static Map<LegacyArmorMaterial, String> overrideArmorMaterials(TrimMaterial material) {
+        Map<LegacyArmorMaterial, String> result = new LinkedHashMap<>();
+        if (material == null) {
+            return result;
+        }
+        Map<ResourceKey<EquipmentAsset>, LegacyArmorMaterial> assets = byAsset();
+        for (Map.Entry<ResourceKey<EquipmentAsset>, MaterialAssetGroup.AssetInfo> entry : material.assets().overrides().entrySet()) {
+            LegacyArmorMaterial armor = assets.get(entry.getKey());
+            if (armor != null) {
+                result.put(armor, entry.getValue().suffix());
+            }
+        }
+        return result;
+    }
+
+    /** 1.21.1 {@code TrimMaterial#ingredient()} via 26.1.2 {@code DataComponents.PROVIDES_TRIM_MATERIAL}. */
+    public static Holder<Item> trimIngredient(TrimMaterial material) {
+        if (material != null) {
+            for (Holder.Reference<Item> entry : BuiltInRegistries.ITEM.listElements().toList()) {
+                Holder<TrimMaterial> provides = entry.value().components().get(DataComponents.PROVIDES_TRIM_MATERIAL);
+                if (provides != null && material.equals(provides.value())) {
+                    return entry;
+                }
+            }
+        }
+        return BuiltInRegistries.ITEM.wrapAsHolder(Items.AIR);
+    }
+
+    /** 1.21.1 {@code TrimMaterial#itemModelIndex()} for the vanilla 1.21.1 trim asset names (0.0F otherwise). */
+    public static float trimItemModelIndex(TrimMaterial material) {
+        if (material == null) {
+            return 0.0F;
+        }
+        return switch (material.assets().base().suffix()) {
+            case "quartz" -> 0.1F;
+            case "iron" -> 0.2F;
+            case "netherite" -> 0.3F;
+            case "redstone" -> 0.4F;
+            case "copper" -> 0.5F;
+            case "gold" -> 0.6F;
+            case "emerald" -> 0.7F;
+            case "diamond" -> 0.8F;
+            case "lapis" -> 0.9F;
+            case "amethyst" -> 1.0F;
+            default -> 0.0F;
+        };
+    }
+
+    /** 1.21.1 {@code ArmorTrim#hasPatternAndMaterial(Holder, Holder)}. */
+    public static boolean hasPatternAndMaterial(ArmorTrim trim, Holder<TrimPattern> pattern, Holder<TrimMaterial> material) {
+        return trim.pattern().equals(pattern) && trim.material().equals(material);
     }
 
     private static LegacyArmorMaterial vanilla(String path, Supplier<ArmorMaterial> value) {

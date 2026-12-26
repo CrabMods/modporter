@@ -67,7 +67,12 @@ class Neo2612ArmorMaterialsTest {
         put(api, "org/spongepowered/asm/mixin/injection/callback/CallbackInfoReturnable.java",
             "package org.spongepowered.asm.mixin.injection.callback; public class CallbackInfoReturnable<R> extends CallbackInfo { public void setReturnValue(R value) {} }")
         put(api, "net/minecraft/world/item/armortrim/TrimPattern.java", "package net.minecraft.world.item.armortrim; public record TrimPattern(net.minecraft.resources.ResourceLocation assetId) {}")
-        put(api, "net/minecraft/world/item/armortrim/TrimMaterial.java", "package net.minecraft.world.item.armortrim; public record TrimMaterial(String assetName) {}")
+        put(api, "net/minecraft/world/item/armortrim/TrimMaterial.java", """
+            package net.minecraft.world.item.armortrim;
+            public record TrimMaterial(String assetName) {
+                public java.util.Map<net.minecraft.core.Holder<net.minecraft.world.item.ArmorMaterial>, String> overrideArmorMaterials() { return java.util.Map.of(); }
+            }
+        """)
         put(api, "net/minecraft/client/renderer/entity/layers/HumanoidArmorLayer.java", """
             package net.minecraft.client.renderer.entity.layers;
             public class HumanoidArmorLayer<T, M extends net.minecraft.client.model.HumanoidModel<T>, A extends net.minecraft.client.model.HumanoidModel<T>> {
@@ -105,10 +110,18 @@ class Neo2612ArmorMaterialsTest {
                 boolean is(net.minecraft.resources.ResourceKey<T> key);
                 boolean is(Holder<T> other);
                 java.util.Optional<net.minecraft.resources.ResourceKey<T>> unwrapKey();
+                default net.minecraft.resources.ResourceKey<T> getKey() { return null; }
+                static <T> Holder<T> direct(T value) { return null; }
             }
         """)
         put(api, "com/mojang/serialization/Codec.java", "package com.mojang.serialization; public interface Codec<A> {}")
-        put(api, "net/minecraft/core/Registry.java", "package net.minecraft.core; public interface Registry<T> { com.mojang.serialization.Codec<Holder<T>> holderByNameCodec(); }")
+        put(api, "net/minecraft/core/Registry.java", """
+            package net.minecraft.core;
+            public interface Registry<T> {
+                com.mojang.serialization.Codec<Holder<T>> holderByNameCodec();
+                net.minecraft.resources.ResourceLocation getKey(T value);
+            }
+        """)
         put(api, "net/minecraft/core/registries/BuiltInRegistries.java", """
             package net.minecraft.core.registries;
             public class BuiltInRegistries { public static final net.minecraft.core.Registry<net.minecraft.world.item.ArmorMaterial> ARMOR_MATERIAL = null; }
@@ -188,10 +201,17 @@ class Neo2612ArmorMaterialsTest {
                 public boolean test(net.minecraft.world.item.ItemStack stack) { return false; }
             }
         """)
+        put(api, "net/minecraft/Util.java", """
+            package net.minecraft;
+            public final class Util {
+                public static <T> T make(T object, java.util.function.Consumer<T> consumer) { consumer.accept(object); return object; }
+            }
+        """)
         put(api, "net/minecraft/world/item/ArmorMaterial.java", """
             package net.minecraft.world.item;
             public record ArmorMaterial(java.util.Map<ArmorItem.Type, Integer> defense, int enchantmentValue, net.minecraft.core.Holder<net.minecraft.sounds.SoundEvent> equipSound,
                 java.util.function.Supplier<net.minecraft.world.item.crafting.Ingredient> repairIngredient, java.util.List<ArmorMaterial.Layer> layers, float toughness, float knockbackResistance) {
+                public int getDefense(ArmorItem.Type type) { return 0; }
                 public static final class Layer {
                     public Layer(net.minecraft.resources.ResourceLocation asset, String suffix, boolean dyeable) {}
                     public Layer(net.minecraft.resources.ResourceLocation asset) {}
@@ -833,6 +853,47 @@ class Neo2612ArmorMaterialsTest {
         assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/client/entity/LegacyArmorWearer.java").isRegularFile())
     }
 
+    @Test
+    fun `armour piece HEAD skip accepts the canonical 6-arg 1 21 1 descriptor and normalizes it for 26 1 2`() {
+        val (source, api) = fixture("hidedesc")
+        materials(source)
+        items(source)
+        put(source, "src/main/java/example/mixin/HideDescMixin.java", """
+            package example.mixin;
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import net.minecraft.client.model.HumanoidModel;
+            import net.minecraft.client.renderer.MultiBufferSource;
+            import net.minecraft.client.renderer.entity.layers.HumanoidArmorLayer;
+            import net.minecraft.world.entity.EquipmentSlot;
+            import net.minecraft.world.entity.LivingEntity;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+            @Mixin(HumanoidArmorLayer.class)
+            public abstract class HideDescMixin {
+                @Inject(
+                    method = "renderArmorPiece(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/entity/EquipmentSlot;ILnet/minecraft/client/model/HumanoidModel;)V",
+                    at = @At("HEAD"),
+                    cancellable = true
+                )
+                private void hide(PoseStack poseStack, MultiBufferSource buffer, LivingEntity entity, EquipmentSlot slot, int light, HumanoidModel<?> model, CallbackInfo ci) {
+                    if (entity.getItemBySlot(slot) == null) {
+                        ci.cancel();
+                    }
+                }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val hide = source.resolve("src/main/java/example/mixin/HideDescMixin.java").readText()
+        assertContains(hide, "method = \"renderArmorPiece\"")
+        assertFalse(hide.contains("MultiBufferSource;Lnet/minecraft/world/entity/LivingEntity;"), hide)
+        assertContains(hide, "hide(PoseStack poseStack, net.minecraft.client.renderer.SubmitNodeCollector buffer, net.minecraft.world.item.ItemStack modporterItemStack, " +
+            "EquipmentSlot slot, int light, net.minecraft.client.renderer.entity.state.HumanoidRenderState model, CallbackInfo ci)")
+        assertContains(hide, "net.minecraft.world.entity.LivingEntity entity = com.modporter.generated.example.v2612.client.entity.LegacyArmorWearer.current();")
+    }
+
     @Test fun `generated armour registrations become 26 1 2 materials items and equipment assets`() {
         val (source, api) = fixture("accepted")
         val materials = materials(source)
@@ -894,7 +955,7 @@ class Neo2612ArmorMaterialsTest {
 
     @Test fun `armour shapes without an exact transport refuse with the material or item named`() {
         val cases = listOf(
-            Triple("dyeable", { source: Path -> materials(source, dyeable = true); items(source) }, "dyeable layers"),
+            Triple("dyeable_missing_overlay", { source: Path -> materials(source, dyeable = true); items(source, "return null;") }, "is not a project resource"),
             Triple("durability", { source: Path -> materials(source, helmetUnit = 12); items(source) }, "is not ArmorType#getDurability"),
             Triple("stack", { source: Path -> materials(source); items(source, "if (stack.getItem() == null) return null;") }, "registers no client extension"),
             Triple("wearer", { source: Path -> materials(source); items(source, "if (entity == null) return null;") }, "reads the wearer"),
@@ -1217,5 +1278,777 @@ class Neo2612ArmorMaterialsTest {
         assertTrue(generated.resolve("LegacyArmorTextures.java").isRegularFile())
         assertTrue(result.notes.any { it.text.contains("EquipmentDispenseItemBehavior.dispenseEquipment") })
         assertTrue(result.notes.any { it.text.contains("LegacyArmorItems.view") })
+    }
+
+    @Test fun `native 1_21_1 DeferredRegister armor materials recursive armor models and foreign-safe equipSound and getKey transport cleanly`() {
+        val (source, api) = fixture("native-1211-armor")
+        put(source, "src/main/resources/assets/example/textures/models/armor/pelt_layer_1.png", "p1")
+        put(source, "src/main/resources/assets/example/textures/models/armor/pelt_layer_2.png", "p2")
+        put(source, "src/main/java/example/ModArmorMaterials.java", """
+            package example;
+            import java.util.EnumMap;
+            import java.util.List;
+            import net.minecraft.Util;
+            import net.minecraft.core.registries.Registries;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.sounds.SoundEvents;
+            import net.minecraft.world.item.ArmorItem;
+            import net.minecraft.world.item.ArmorMaterial;
+            import net.minecraft.world.item.Items;
+            import net.minecraft.world.item.crafting.Ingredient;
+            import net.neoforged.neoforge.registries.DeferredHolder;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            public class ModArmorMaterials {
+                public static final DeferredRegister<ArmorMaterial> ARMOR_MATERIALS = DeferredRegister.create(Registries.ARMOR_MATERIAL, "example");
+                public static final DeferredHolder<ArmorMaterial, ArmorMaterial> PELT = ARMOR_MATERIALS.register("pelt", () -> new ArmorMaterial(
+                    Util.make(new EnumMap<>(ArmorItem.Type.class), map -> {
+                        map.put(ArmorItem.Type.HELMET, 2);
+                        map.put(ArmorItem.Type.CHESTPLATE, 5);
+                        map.put(ArmorItem.Type.LEGGINGS, 4);
+                        map.put(ArmorItem.Type.BOOTS, 1);
+                    }), 15, SoundEvents.ARMOR_EQUIP_IRON, () -> Ingredient.of(Items.COPPER_INGOT),
+                    List.of(new ArmorMaterial.Layer(ResourceLocation.fromNamespaceAndPath("example", "pelt"))),
+                    1.0F, 0.0F));
+            }
+        """)
+        put(source, "src/main/java/example/Init.java", """
+            package example;
+            public class Init {
+                public static void init(Object bus) { ModArmorMaterials.ARMOR_MATERIALS.register(bus); }
+            }
+        """)
+        put(source, "src/main/java/example/Models.java", """
+            package example;
+            public class Models {
+                public static class PeltModel {}
+                public static PeltModel HELMET_MODEL = null;
+                public static PeltModel CHEST_MODEL = null;
+                public static void init() {
+                    HELMET_MODEL = new PeltModel();
+                    CHEST_MODEL = new PeltModel();
+                }
+                public static Object pick(net.minecraft.world.entity.EquipmentSlot slot) {
+                    return switch (slot) {
+                        case HEAD -> HELMET_MODEL;
+                        case CHEST -> {
+                            PeltModel m = CHEST_MODEL;
+                            yield m;
+                        }
+                        default -> null;
+                    };
+                }
+            }
+        """)
+        put(source, "src/main/java/example/PeltArmorItem.java", """
+            package example;
+            import java.util.function.Consumer;
+            import net.minecraft.core.Holder;
+            import net.minecraft.world.entity.EquipmentSlot;
+            import net.minecraft.world.item.ArmorItem;
+            import net.minecraft.world.item.ArmorMaterial;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.ItemStack;
+            import net.neoforged.neoforge.client.extensions.common.IClientItemExtensions;
+            public class PeltArmorItem extends ArmorItem {
+                public PeltArmorItem(Holder<ArmorMaterial> material, Type type, Item.Properties properties) { super(material, type, properties); }
+                @Override public void initializeClient(Consumer<IClientItemExtensions> consumer) {
+                    consumer.accept(new IClientItemExtensions() {
+                        @Override public Object getHumanoidArmorModel(Object living, ItemStack stack, EquipmentSlot slot, Object model) {
+                            return Models.pick(slot);
+                        }
+                    });
+                }
+            }
+        """)
+        put(source, "src/main/java/example/ModItems.java", """
+            package example;
+            import net.minecraft.core.registries.Registries;
+            import net.minecraft.world.item.ArmorItem;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.ItemStack;
+            import net.neoforged.neoforge.registries.DeferredHolder;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            public class ModItems {
+                public static final DeferredRegister<Item> ITEMS = DeferredRegister.create(Registries.ITEM, "example");
+                public static final DeferredHolder<Item, Item> HELM = ITEMS.register("pelt_helmet", () -> new PeltArmorItem(ModArmorMaterials.PELT, ArmorItem.Type.HELMET, new Item.Properties()));
+                public static final DeferredHolder<Item, Item> LEGS = ITEMS.register("pelt_leggings", () -> new PeltArmorItem(ModArmorMaterials.PELT, ArmorItem.Type.LEGGINGS, new Item.Properties()));
+                public static Object inspectSound(ItemStack stack) {
+                    if (stack.getItem() instanceof ArmorItem armor) return armor.getMaterial().value().equipSound();
+                    return null;
+                }
+                public static String inspectKey(Item item) {
+                    return item instanceof ArmorItem armor ? armor.getMaterial().getKey().location().toString() : "";
+                }
+            }
+        """)
+        val assets = Neo2612EquipmentAssets()
+        val result = apply(source, api, assets)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val pkg = "com.modporter.generated.example.v2612.items"
+        val matText = source.resolve("src/main/java/example/ModArmorMaterials.java").readText()
+        assertContains(matText, "public static final $pkg.LegacyArmorMaterial PELT = new $pkg.LegacyArmorMaterial(\"example\", \"pelt\"")
+        assertFalse(matText.contains("ARMOR_MATERIALS"), matText)
+        assertFalse(source.resolve("src/main/java/example/Init.java").readText().contains("ARMOR_MATERIALS"))
+        val peltText = source.resolve("src/main/java/example/PeltArmorItem.java").readText()
+        assertContains(peltText, "LegacyArmorModelAdapter.ofOrOriginal(Models.pick(slot), modporterOriginal, slot)")
+        val itemsText = source.resolve("src/main/java/example/ModItems.java").readText()
+        assertContains(itemsText, "armor.getMaterial().equipSound()")
+        assertContains(itemsText, "armor.getMaterial().getKey()")
+        assertTrue(assets.outputs.any { it.file.toString().replace('\\', '/').endsWith("assets/example/equipment/pelt.json") })
+
+        // Negative: non-constant dyeable flag refuses without mutating.
+        val (bad, badApi) = fixture("native-1211-bad-layer")
+        put(bad, "src/main/java/example/BadMaterials.java", """
+            package example;
+            import java.util.EnumMap;
+            import java.util.List;
+            import net.minecraft.Util;
+            import net.minecraft.core.registries.Registries;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.sounds.SoundEvents;
+            import net.minecraft.world.item.ArmorItem;
+            import net.minecraft.world.item.ArmorMaterial;
+            import net.minecraft.world.item.Items;
+            import net.minecraft.world.item.crafting.Ingredient;
+            import net.neoforged.neoforge.registries.DeferredHolder;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            public class BadMaterials {
+                public static final DeferredRegister<ArmorMaterial> ARMOR_MATERIALS = DeferredRegister.create(Registries.ARMOR_MATERIAL, "example");
+                public static final DeferredHolder<ArmorMaterial, ArmorMaterial> DYED = ARMOR_MATERIALS.register("dyed", () -> new ArmorMaterial(
+                    Util.make(new EnumMap<>(ArmorItem.Type.class), map -> { map.put(ArmorItem.Type.HELMET, 1); }),
+                    10, SoundEvents.ARMOR_EQUIP_IRON, () -> Ingredient.of(Items.COPPER_INGOT),
+                    List.of(new ArmorMaterial.Layer(ResourceLocation.fromNamespaceAndPath("example", "dyed"), "", Boolean.getBoolean("example.dyed"))), 0F, 0F));
+            }
+        """)
+        val badRes = apply(bad, badApi)
+        assertTrue(badRes.errors.any { it.contains("dyeable flag is not a boolean constant") }, badRes.errors.joinToString())
+    }
+
+    @Test fun `bare ArmorMaterial value transport registry getKey trim overrides and non-mixin annotation ClassExpr work and still fail closed on Object escape`() {
+        val (source, api) = fixture("bare-armor-material")
+        put(source, "src/main/java/example/Meta.java", "package example; public @interface Meta { Class<?> value(); }")
+        put(source, "src/main/java/example/Lookup.java", """
+            package example;
+            import net.minecraft.core.Holder;
+            import net.minecraft.world.item.ArmorMaterial;
+            public class Lookup {
+                public static Holder<ArmorMaterial> holderOrThrow(Object registry, ArmorMaterial material) { return null; }
+            }
+        """)
+        put(source, "src/main/java/example/Expand.java", """
+            package example;
+            import java.util.HashMap;
+            import java.util.Map;
+            import net.minecraft.core.registries.BuiltInRegistries;
+            import net.minecraft.core.registries.Registries;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.world.item.ArmorItem;
+            import net.minecraft.world.item.ArmorMaterial;
+            import net.minecraft.world.item.ArmorMaterials;
+            import net.minecraft.world.item.armortrim.ArmorTrim;
+            import net.minecraft.world.item.armortrim.TrimMaterial;
+            @Meta(ArmorMaterial.class)
+            public class Expand {
+                @Meta(ArmorItem.class)
+                public static ArmorMaterial unwrap(ArmorItem item) { return item.getMaterial().value(); }
+                @Meta(ArmorMaterials.class)
+                public static int stats(ArmorMaterial m, ArmorItem.Type t) {
+                    return m.getDefense(t) + m.enchantmentValue() + (int) m.toughness() + (int) m.knockbackResistance()
+                        + (m.equipSound() != null && m.repairIngredient() != null ? 1 : 0);
+                }
+                public static ResourceLocation id(ArmorMaterial m) { return BuiltInRegistries.ARMOR_MATERIAL.getKey(m); }
+                public static ResourceLocation inner(ArmorTrim trim, ArmorMaterial m) {
+                    return trim.innerTexture(Lookup.holderOrThrow(Registries.ARMOR_MATERIAL, m));
+                }
+                public static Map<ArmorMaterial, String> overrides(TrimMaterial trim) {
+                    Map<ArmorMaterial, String> out = new HashMap<>();
+                    trim.overrideArmorMaterials().forEach((h, s) -> out.put(h.value(), s));
+                    return out;
+                }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val pkg = "com.modporter.generated.example.v2612.items"
+        val expand = source.resolve("src/main/java/example/Expand.java").readText()
+        assertContains(expand, "@Meta($pkg.LegacyArmorMaterial.class)")
+        assertContains(expand, "@Meta($pkg.LegacyArmorItem.class)")
+        assertContains(expand, "@Meta($pkg.LegacyArmorMaterials.class)")
+        assertContains(expand, "public static $pkg.LegacyArmorMaterial unwrap($pkg.LegacyArmorItem item)")
+        assertContains(expand, "return item.getMaterial();")
+        assertContains(expand, "$pkg.LegacyArmorMaterials.getKey(m)")
+        assertContains(expand, "trim.layerAssetId(net.minecraft.client.resources.model.EquipmentClientInfo.LayerType.HUMANOID_LEGGINGS.trimAssetPrefix(), java.util.Objects.requireNonNull(m).value().assetId())")
+        assertContains(expand, "$pkg.LegacyArmorMaterials.overrideArmorMaterials(trim)")
+        assertContains(expand, "out.put(h, s)")
+        assertTrue(source.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyArmorMaterial.java").isRegularFile())
+        assertTrue(source.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyArmorMaterials.java").isRegularFile())
+    }
+
+    @Test fun `standalone multi-layer dyeable armor, casts, classPredicate, AnimalArmorItem, ArmorTrim accessor, and EquipmentLayerRenderer glint mixin transport cleanly`() {
+        val (source, api) = fixture("standalone-dyeable-animal-glint")
+        put(api, "net/minecraft/world/item/AnimalArmorItem.java", """
+            package net.minecraft.world.item;
+            import net.minecraft.resources.ResourceLocation;
+            public class AnimalArmorItem extends ArmorItem {
+                public enum BodyType { EQUESTRIAN, CANINE }
+                public BodyType getBodyType() { return BodyType.CANINE; }
+                public ResourceLocation getOverlayTexture() { return null; }
+            }
+        """)
+        put(api, "net/minecraft/core/component/DataComponents.java", """
+            package net.minecraft.core.component;
+            public class DataComponents {
+                public static final Object TRIM = new Object();
+            }
+        """)
+        put(api, "net/minecraft/world/item/ItemStack.java", """
+            package net.minecraft.world.item;
+            public class ItemStack {
+                public boolean isEmpty() { return false; }
+                public Item getItem() { return null; }
+                public <T> T get(Object key) { return null; }
+            }
+        """)
+        put(api, "net/minecraft/client/renderer/RenderType.java", """
+            package net.minecraft.client.renderer;
+            public class RenderType {
+                public static RenderType armorEntityGlint() { return null; }
+            }
+        """)
+        put(api, "net/minecraft/client/model/HumanoidModel.java", "package net.minecraft.client.model; public class HumanoidModel<T> {}")
+        put(api, "org/spongepowered/asm/mixin/gen/Accessor.java", "package org.spongepowered.asm.mixin.gen; public @interface Accessor { String value() default \"\"; }")
+        put(api, "org/spongepowered/asm/mixin/injection/Group.java", "package org.spongepowered.asm.mixin.injection; public @interface Group { String name(); int min() default 0; int max() default -1; }")
+        put(api, "org/spongepowered/asm/mixin/injection/callback/CallbackInfoReturnable.java", "package org.spongepowered.asm.mixin.injection.callback; public class CallbackInfoReturnable<R> {}")
+        put(api, "com/llamalad7/mixinextras/injector/ModifyExpressionValue.java", "package com.llamalad7.mixinextras.injector; public @interface ModifyExpressionValue { String method(); org.spongepowered.asm.mixin.injection.At at(); }")
+        put(source, "src/main/resources/assets/example/textures/misc/pack_worn.png", "base")
+        put(source, "src/main/resources/assets/example/textures/misc/pack_worn_overlay.png", "over")
+        put(source, "src/main/java/example/Helper.java", """
+            package example;
+            import net.minecraft.resources.ResourceLocation;
+            public class Helper {
+                public static final String MOD_ID = "example";
+                public static ResourceLocation res(String path) { return ResourceLocation.fromNamespaceAndPath(MOD_ID, path); }
+                public static void registerDynamic(Object val, String path, Object reg) {}
+            }
+        """)
+        put(source, "src/main/java/example/PackItem.java", """
+            package example;
+            import java.util.EnumMap;
+            import java.util.List;
+            import net.minecraft.Util;
+            import net.minecraft.core.Holder;
+            import net.minecraft.core.registries.Registries;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.sounds.SoundEvents;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.entity.EquipmentSlot;
+            import net.minecraft.world.item.ArmorItem;
+            import net.minecraft.world.item.ArmorMaterial;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.Items;
+            import net.minecraft.world.item.crafting.Ingredient;
+            public class PackItem extends ArmorItem {
+                private static final ResourceLocation BASE_TEX = Helper.res("textures/misc/pack_worn.png");
+                private static final ResourceLocation OVER_TEX = Helper.res("textures/misc/pack_worn_overlay.png");
+                public static final ArmorMaterial PACK_MATERIAL = new ArmorMaterial(
+                    Util.make(new EnumMap<>(ArmorItem.Type.class), map -> {
+                        map.put(ArmorItem.Type.CHESTPLATE, 2);
+                        map.put(ArmorItem.Type.BODY, 0);
+                    }),
+                    0, SoundEvents.ARMOR_EQUIP_IRON, () -> Ingredient.of(Items.COPPER_INGOT),
+                    List.of(
+                        new ArmorMaterial.Layer(Helper.res("pack"), "", true),
+                        new ArmorMaterial.Layer(Helper.res("pack"), "_overlay", false)
+                    ), 0F, 0F);
+                public PackItem() {
+                    super(Holder.direct(PACK_MATERIAL), Type.CHESTPLATE, new Item.Properties());
+                    Helper.registerDynamic(PACK_MATERIAL, "pack", Registries.ARMOR_MATERIAL);
+                }
+                @Override
+                public ResourceLocation getArmorTexture(ItemStack stack, Entity entity, EquipmentSlot slot, ArmorMaterial.Layer layer, boolean innerModel) {
+                    return layer != null && layer.texture(innerModel).getPath().contains("overlay") ? OVER_TEX : BASE_TEX;
+                }
+                public static PackItem create() { return new PackItem(); }
+            }
+        """)
+        put(source, "src/main/java/example/Sorter.java", """
+            package example;
+            import java.util.function.Predicate;
+            import net.minecraft.world.entity.EquipmentSlot;
+            import net.minecraft.world.item.AnimalArmorItem;
+            import net.minecraft.world.item.ArmorItem;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.resources.ResourceLocation;
+            public class Sorter {
+                private static Predicate<ItemStack> classPredicate(Class<? extends Item> clazz) {
+                    return (ItemStack s) -> !s.isEmpty() && clazz.isInstance(s.getItem());
+                }
+                public static final Predicate<ItemStack> IS_ARMOR = classPredicate(ArmorItem.class);
+                public static int compareArmor(ItemStack s1, ItemStack s2) {
+                    ArmorItem a1 = (ArmorItem) s1.getItem();
+                    ArmorItem a2 = (ArmorItem) s2.getItem();
+                    EquipmentSlot slot1 = a1.getEquipmentSlot();
+                    EquipmentSlot slot2 = a2.getEquipmentSlot();
+                    if (slot1 == slot2) return a2.getMaterial().value().getDefense(a2.getType()) - a1.getMaterial().value().getDefense(a1.getType());
+                    return 0;
+                }
+                public static ResourceLocation checkAnimal(ItemStack stack) {
+                    if (stack.getItem() instanceof AnimalArmorItem armor && armor.getBodyType() == AnimalArmorItem.BodyType.CANINE) {
+                        return overlayOf(armor);
+                    }
+                    return null;
+                }
+                private static ResourceLocation overlayOf(AnimalArmorItem armorItem) {
+                    return armorItem.getOverlayTexture();
+                }
+            }
+        """)
+        put(source, "src/main/java/example/mixin/AccessorTrim.java", """
+            package example.mixin;
+            import net.minecraft.world.item.armortrim.ArmorTrim;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.gen.Accessor;
+            @Mixin(ArmorTrim.class)
+            public interface AccessorTrim {
+                @Accessor static Object getUPGRADE_TITLE() { throw new UnsupportedOperationException(); }
+                @Accessor("showInTooltip") boolean showInTooltip();
+            }
+        """)
+        put(source, "src/main/java/example/TrimTooltips.java", """
+            package example;
+            import example.mixin.AccessorTrim;
+            import net.minecraft.core.component.DataComponents;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.armortrim.ArmorTrim;
+            public class TrimTooltips {
+                public static boolean shown(ItemStack stack) {
+                    ArmorTrim trim = stack.get(DataComponents.TRIM);
+                    return trim != null && ((AccessorTrim) trim).showInTooltip();
+                }
+            }
+        """)
+        put(source, "src/main/java/example/mixin/ArmorGlintMixin.java", """
+            package example.mixin;
+            import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
+            import net.minecraft.client.model.HumanoidModel;
+            import net.minecraft.client.renderer.RenderType;
+            import net.minecraft.client.renderer.entity.layers.HumanoidArmorLayer;
+            import net.minecraft.world.entity.EquipmentSlot;
+            import net.minecraft.world.entity.LivingEntity;
+            import net.minecraft.world.item.ItemStack;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Group;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+            @Mixin(HumanoidArmorLayer.class)
+            public class ArmorGlintMixin<T extends LivingEntity, M extends HumanoidModel<T>, A extends HumanoidModel<T>> {
+                @Inject(method = "getArmorModelHook", at = @At("HEAD"), remap = false)
+                private void capture(T entity, ItemStack itemStack, EquipmentSlot slot, A model, CallbackInfoReturnable<A> cir) {
+                    example.GlintState.set(itemStack);
+                }
+                @Group(name = "glint_group", min = 1, max = 1)
+                @ModifyExpressionValue(method = "renderGlint(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;ILnet/minecraft/client/model/Model;)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/RenderType;armorEntityGlint()Lnet/minecraft/client/renderer/RenderType;"))
+                private RenderType glintVanilla(RenderType prev) { return example.GlintState.get(); }
+                @Group(name = "glint_group")
+                @ModifyExpressionValue(method = "renderGlint(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;ILnet/minecraft/client/model/HumanoidModel;)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/RenderType;armorEntityGlint()Lnet/minecraft/client/renderer/RenderType;"))
+                private RenderType glintAlt(RenderType prev) { return example.GlintState.get(); }
+            }
+        """)
+        put(source, "src/main/java/example/GlintState.java", """
+            package example;
+            import net.minecraft.client.renderer.RenderType;
+            import net.minecraft.world.item.ItemStack;
+            public class GlintState {
+                public static void set(ItemStack s) {}
+                public static RenderType get() { return null; }
+            }
+        """)
+        val assets = Neo2612EquipmentAssets()
+        val result = apply(source, api, assets)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val pkg = "com.modporter.generated.example.v2612.items"
+        val packText = source.resolve("src/main/java/example/PackItem.java").readText()
+        assertContains(packText, "public static final $pkg.LegacyArmorMaterial PACK_MATERIAL =")
+        assertContains(packText, "super(PACK_MATERIAL,")
+        assertFalse(packText.contains("Registries.ARMOR_MATERIAL"), packText)
+        assertFalse(packText.contains("getArmorTexture("), packText)
+        val equipJson = assets.outputs.single { it.file.toString().replace('\\', '/').endsWith("assets/example/equipment/pack.json") }.bytes.decodeToString()
+        assertContains(equipJson, "\"color_when_undyed\": -6265536")
+        assertContains(equipJson, "\"texture\": \"example:pack\"")
+        assertContains(equipJson, "\"texture\": \"example:pack_overlay\"")
+        assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/mixin/LegacyDyeableArmorMixin.java").isRegularFile())
+        val sorterText = source.resolve("src/main/java/example/Sorter.java").readText()
+        assertContains(sorterText, "$pkg.LegacyArmorItems.view(modporterStack.getItem()) != null")
+        assertContains(sorterText, "$pkg.LegacyArmorItems.View a1 = $pkg.LegacyArmorItems.requireView(s1.getItem())")
+        assertContains(sorterText, "a2.getMaterial().getDefense(a2.getType())")
+        assertContains(sorterText, "$pkg.LegacyArmorItems.animalView(stack.getItem()) instanceof $pkg.LegacyArmorItems.AnimalView armor")
+        assertContains(sorterText, "$pkg.LegacyArmorItems.BodyType.CANINE")
+        assertContains(sorterText, "private static Identifier overlayOf($pkg.LegacyArmorItems.AnimalView armorItem)")
+        val accessorText = source.resolve("src/main/java/example/mixin/AccessorTrim.java").readText()
+        assertContains(accessorText, "import net.minecraft.world.item.equipment.trim.ArmorTrim;")
+        assertContains(accessorText, "getUPGRADE_TITLE")
+        assertFalse(accessorText.contains("showInTooltip"), accessorText)
+        val tooltipsText = source.resolve("src/main/java/example/TrimTooltips.java").readText()
+        assertContains(tooltipsText, "TooltipDisplay.DEFAULT).shows(net.minecraft.core.component.DataComponents.TRIM)")
+        val glintText = source.resolve("src/main/java/example/mixin/ArmorGlintMixin.java").readText()
+        assertContains(glintText, "@Mixin(net.minecraft.client.renderer.entity.layers.EquipmentLayerRenderer.class)")
+        assertContains(glintText, "RenderTypes;armorEntityGlint()Lnet/minecraft/client/renderer/rendertype/RenderType;")
+        assertFalse(glintText.contains("glintAlt"), glintText)
+
+        // Negative: ArmorTrim accessor targeting nonexistent 26.1.2 field refuses fail-closed.
+        val (badTrim, badTrimApi) = fixture("bad-trim-accessor")
+        put(badTrimApi, "org/spongepowered/asm/mixin/gen/Accessor.java", "package org.spongepowered.asm.mixin.gen; public @interface Accessor { String value() default \"\"; }")
+        put(badTrim, "src/main/java/example/mixin/BadAccessorTrim.java", """
+            package example.mixin;
+            import net.minecraft.world.item.armortrim.ArmorTrim;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.gen.Accessor;
+            @Mixin(ArmorTrim.class)
+            public interface BadAccessorTrim {
+                @Accessor("innerTexture") Object getInnerTexture();
+            }
+        """)
+        val badTrimRes = apply(badTrim, badTrimApi)
+        assertTrue(badTrimRes.errors.any { it.contains("no 26.1.2 ArmorTrim counterpart") }, badTrimRes.errors.joinToString())
+
+        // Negative: non-private AnimalArmorItem parameter refuses fail-closed.
+        val (badAnimal, badAnimalApi) = fixture("bad-animal-param")
+        put(badAnimalApi, "net/minecraft/world/item/AnimalArmorItem.java", "package net.minecraft.world.item; public class AnimalArmorItem extends ArmorItem {}")
+        put(badAnimal, "src/main/java/example/PublicAnimal.java", """
+            package example;
+            import net.minecraft.world.item.AnimalArmorItem;
+            public class PublicAnimal {
+                public static void accept(AnimalArmorItem item) {}
+            }
+        """)
+        val badAnimalRes = apply(badAnimal, badAnimalApi)
+        assertTrue(badAnimalRes.errors.any { it.contains("non-private") }, badAnimalRes.errors.joinToString())
+    }
+
+    @Test fun `instance wrapper armor materials, armor repair dispatch, fluent model mutators, unwrapKey and disjoint block casts`() {
+        val (source, api) = fixture("wrapper-armor-full")
+        put(api, "net/minecraft/world/item/ArmorItem.java", """
+            package net.minecraft.world.item;
+            public class ArmorItem extends Item {
+                public ArmorItem(net.minecraft.core.Holder<ArmorMaterial> material, ArmorItem.Type type, Item.Properties properties) { super(properties); }
+                public net.minecraft.core.Holder<ArmorMaterial> getMaterial() { return null; }
+                public ArmorItem.Type getType() { return null; }
+                public net.minecraft.world.entity.EquipmentSlot getEquipmentSlot() { return null; }
+                public boolean isValidRepairItem(ItemStack toRepair, ItemStack repair) { return false; }
+                public static boolean dispenseArmor(Object source, ItemStack stack) { return false; }
+                public static enum Type { HELMET, CHESTPLATE, LEGGINGS, BOOTS, BODY; public boolean hasTrims() { return true; } }
+            }
+        """)
+        put(source, "src/main/resources/assets/example/textures/armor/runner_boots.png", "png-runner")
+        put(source, "src/main/resources/assets/example/textures/armor/glider_wings.png", "png-glider")
+        put(source, "src/main/java/example/ExampleMod.java", """
+            package example;
+            import net.minecraft.resources.ResourceLocation;
+            public class ExampleMod {
+                public static final String MODID = "example";
+                public ExampleMod(Object bus) {
+                    WrapperMaterial.ARMOR_MATERIALS.register(bus);
+                }
+                public static ResourceLocation prefix(String path) {
+                    return ResourceLocation.fromNamespaceAndPath(MODID, path);
+                }
+            }
+        """)
+        put(source, "src/main/java/example/WrapperMaterial.java", """
+            package example;
+            import net.minecraft.Util;
+            import net.minecraft.core.Holder;
+            import net.minecraft.core.registries.Registries;
+            import net.minecraft.sounds.SoundEvent;
+            import net.minecraft.world.item.ArmorItem;
+            import net.minecraft.world.item.ArmorMaterial;
+            import net.minecraft.world.item.crafting.Ingredient;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            import java.util.EnumMap;
+            import java.util.List;
+            import java.util.function.Supplier;
+            public class WrapperMaterial {
+                public static final DeferredRegister<ArmorMaterial> ARMOR_MATERIALS = DeferredRegister.create(Registries.ARMOR_MATERIAL, ExampleMod.MODID);
+                protected static final int[] MAX_DAMAGE = new int[]{13, 15, 16, 11};
+                private final String name;
+                private final int durability;
+                private final int[] defense;
+                private final int enchantability;
+                private final Holder<SoundEvent> sound;
+                private final float toughness;
+                private Supplier<Ingredient> ingredient = () -> Ingredient.EMPTY;
+                public float knockback = 0.0F;
+                private Holder<ArmorMaterial> holder;
+                public WrapperMaterial(String name, int durability, int[] defense, int enchantability, Holder<SoundEvent> sound, float toughness) {
+                    this.name = name;
+                    this.durability = durability;
+                    this.defense = defense;
+                    this.enchantability = enchantability;
+                    this.sound = sound;
+                    this.toughness = toughness;
+                    this.knockback = 0;
+                    registerMaterial();
+                }
+                private void registerMaterial() {
+                    this.holder = ARMOR_MATERIALS.register(this.name, () -> {
+                        EnumMap<ArmorItem.Type, Integer> map = Util.make(new EnumMap<>(ArmorItem.Type.class), m -> {
+                            m.put(ArmorItem.Type.BOOTS, this.defense[3]);
+                            m.put(ArmorItem.Type.LEGGINGS, this.defense[2]);
+                            m.put(ArmorItem.Type.CHESTPLATE, this.defense[1]);
+                            m.put(ArmorItem.Type.HELMET, this.defense[0]);
+                            m.put(ArmorItem.Type.BODY, this.defense[1]);
+                        });
+                        return new ArmorMaterial(map, this.enchantability, this.sound, this.ingredient,
+                            List.of(new ArmorMaterial.Layer(ExampleMod.prefix(this.name))), this.toughness, this.knockback);
+                    });
+                }
+                public int getDurabilityForType(ArmorItem.Type type) { return MAX_DAMAGE[type.ordinal()] * this.durability; }
+                public void setRepairMaterial(Ingredient ingredient) { this.ingredient = () -> ingredient; }
+                public Holder<ArmorMaterial> getHolder() { return holder; }
+            }
+        """)
+        put(source, "src/main/java/example/ModArmorItem.java", """
+            package example;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.entity.EquipmentSlot;
+            import net.minecraft.world.item.ArmorItem;
+            import net.minecraft.world.item.ArmorMaterial;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.ItemStack;
+            public class ModArmorItem extends ArmorItem {
+                private final WrapperMaterial mat;
+                public ModArmorItem(WrapperMaterial mat, ArmorItem.Type slot) {
+                    super(mat.getHolder(), slot, new Item.Properties().durability(mat.getDurabilityForType(slot)));
+                    this.mat = mat;
+                }
+                @Override
+                public ResourceLocation getArmorTexture(ItemStack stack, Entity entity, EquipmentSlot slot, ArmorMaterial.Layer layer, boolean innerModel) {
+                    if (this.mat == ModItems.RUNNER_MAT) {
+                        return ResourceLocation.parse("example:textures/armor/runner_boots.png");
+                    }
+                    return super.getArmorTexture(stack, entity, slot, layer, innerModel);
+                }
+            }
+        """)
+        put(source, "src/main/java/example/GliderArmorItem.java", """
+            package example;
+            import net.minecraft.core.Holder;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.entity.EquipmentSlot;
+            import net.minecraft.world.item.ArmorItem;
+            import net.minecraft.world.item.ArmorMaterial;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.ItemStack;
+            public class GliderArmorItem extends ArmorItem {
+                public GliderArmorItem(Item.Properties props, Holder<ArmorMaterial> mat) {
+                    super(mat, Type.CHESTPLATE, props);
+                }
+                @Override
+                public boolean isValidRepairItem(ItemStack toRepair, ItemStack repair) {
+                    return repair.getItem() == ModItems.FEATHER.get() || super.isValidRepairItem(toRepair, repair);
+                }
+                @Override
+                public ResourceLocation getArmorTexture(ItemStack stack, Entity entity, EquipmentSlot slot, ArmorMaterial.Layer layer, boolean innerModel) {
+                    return ExampleMod.prefix("textures/armor/glider_wings.png");
+                }
+            }
+        """)
+        put(source, "src/main/java/example/ModItems.java", """
+            package example;
+            import net.minecraft.core.registries.Registries;
+            import net.minecraft.sounds.SoundEvents;
+            import net.minecraft.world.item.ArmorItem;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.crafting.Ingredient;
+            import net.neoforged.neoforge.registries.DeferredHolder;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            public class ModItems {
+                public static final WrapperMaterial RUNNER_MAT = new WrapperMaterial("runner", 18, new int[]{3, 3, 3, 3}, 20, SoundEvents.ARMOR_EQUIP_IRON, 0);
+                public static final WrapperMaterial GLIDER_MAT = new WrapperMaterial("glider", 9, new int[]{3, 3, 3, 3}, 5, SoundEvents.ARMOR_EQUIP_IRON, 0);
+                public static final DeferredRegister<Item> ITEMS = DeferredRegister.create(Registries.ITEM, ExampleMod.MODID);
+                public static final DeferredHolder<Item, Item> FEATHER = ITEMS.register("feather", () -> new Item(new Item.Properties()));
+                public static final DeferredHolder<Item, Item> RUNNER_BOOTS = ITEMS.register("runner_boots", () -> new ModArmorItem(RUNNER_MAT, ArmorItem.Type.BOOTS));
+                public static final DeferredHolder<Item, Item> GLIDER = ITEMS.register("glider", () -> new GliderArmorItem(new Item.Properties().durability(400), GLIDER_MAT.getHolder()));
+                public static void init() {
+                    RUNNER_MAT.setRepairMaterial(Ingredient.of(FEATHER.get()));
+                }
+            }
+        """)
+        put(source, "src/main/java/example/AnimatedModel.java", """
+            package example;
+            import net.minecraft.client.model.HumanoidModel;
+            import net.minecraft.world.entity.LivingEntity;
+            public class AnimatedModel extends HumanoidModel<LivingEntity> {
+                public AnimatedModel() {}
+                public AnimatedModel withAnimations(LivingEntity entity) {
+                    return this;
+                }
+            }
+        """)
+        put(source, "src/main/java/example/CustomProps.java", """
+            package example;
+            import net.minecraft.client.model.HumanoidModel;
+            import net.minecraft.world.entity.EquipmentSlot;
+            import net.minecraft.world.entity.LivingEntity;
+            import net.minecraft.world.item.ItemStack;
+            import net.neoforged.neoforge.client.extensions.common.IClientItemExtensions;
+            public class CustomProps implements IClientItemExtensions {
+                public static AnimatedModel MODEL;
+                public static void init() { MODEL = new AnimatedModel(); }
+                @Override
+                public HumanoidModel<?> getHumanoidArmorModel(LivingEntity entityLiving, ItemStack itemStack, EquipmentSlot armorSlot, HumanoidModel<?> _default) {
+                    if (itemStack.getItem() == ModItems.GLIDER.get()) {
+                        return MODEL.withAnimations(entityLiving);
+                    }
+                    return _default;
+                }
+            }
+        """)
+        put(source, "src/main/java/example/ArmorLayerHelper.java", """
+            package example;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.world.entity.EquipmentSlot;
+            import net.minecraft.world.item.ArmorItem;
+            import net.minecraft.world.item.ItemStack;
+            public class ArmorLayerHelper {
+                public static ResourceLocation keyLoc(ItemStack stack) {
+                    ArmorItem item = (ArmorItem) stack.getItem();
+                    return item.getMaterial().unwrapKey().get().location();
+                }
+                public static boolean checkDisjoint(ItemStack head, ItemStack chest) {
+                    {
+                        if (head.getItem() instanceof ArmorItem) {
+                            ArmorItem armor = (ArmorItem) head.getItem();
+                            if (armor.getEquipmentSlot() == EquipmentSlot.HEAD) return true;
+                        }
+                    }
+                    {
+                        if (chest.getItem() instanceof ArmorItem) {
+                            ArmorItem armor = (ArmorItem) chest.getItem();
+                            if (armor.getEquipmentSlot() == EquipmentSlot.CHEST) return true;
+                        }
+                    }
+                    return false;
+                }
+            }
+        """)
+        val assets = Neo2612EquipmentAssets()
+        val result = apply(source, api, assets)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+
+        val pkg = "com.modporter.generated.example.v2612.items"
+        val wrapperText = source.resolve("src/main/java/example/WrapperMaterial.java").readText()
+        assertFalse(wrapperText.contains("ARMOR_MATERIALS"), wrapperText)
+        assertFalse(wrapperText.contains("registerMaterial"), wrapperText)
+        assertContains(wrapperText, "modporter\$withLegacyHolder($pkg.LegacyArmorMaterial")
+        assertContains(wrapperText, "public $pkg.LegacyArmorMaterial getHolder()")
+        assertContains(wrapperText, "net.minecraft.world.item.equipment.ArmorType type")
+
+        val modText = source.resolve("src/main/java/example/ExampleMod.java").readText()
+        assertFalse(modText.contains("ARMOR_MATERIALS.register"), modText)
+
+        val itemsText = source.resolve("src/main/java/example/ModItems.java").readText()
+        assertContains(itemsText, "modporter\$withLegacyHolder(new $pkg.LegacyArmorMaterial(\"example\", \"runner\"")
+        assertContains(itemsText, "modporter\$withLegacyHolder(new $pkg.LegacyArmorMaterial(\"example\", \"glider\"")
+
+        val armorItemText = source.resolve("src/main/java/example/ModArmorItem.java").readText()
+        assertFalse(armorItemText.contains("getArmorTexture("), armorItemText)
+
+        val gliderText = source.resolve("src/main/java/example/GliderArmorItem.java").readText()
+        assertContains(gliderText, "super.modporterArmorRepairs(repair)")
+        val predicatesText = source.resolve("src/main/java/com/modporter/generated/example/v2612/items/LegacyRepairPredicates.java").readText()
+        assertContains(predicatesText, "if (item instanceof example.GliderArmorItem source)")
+
+        val propsText = source.resolve("src/main/java/example/CustomProps.java").readText()
+        assertContains(propsText, "LegacyArmorModelAdapter.of(MODEL.withAnimations(entityLiving), modporterOriginal, armorSlot)")
+
+        val layerText = source.resolve("src/main/java/example/ArmorLayerHelper.java").readText()
+        assertContains(layerText, "$pkg.LegacyArmorItems.View item = $pkg.LegacyArmorItems.requireView(stack.getItem())")
+        assertContains(layerText, "$pkg.LegacyArmorItems.View armor = $pkg.LegacyArmorItems.requireView(head.getItem())")
+        assertContains(layerText, "$pkg.LegacyArmorItems.View armor = $pkg.LegacyArmorItems.requireView(chest.getItem())")
+
+        val runnerEquip = assets.outputs.single { it.file.toString().replace('\\', '/').endsWith("assets/example/equipment/runner.json") }.bytes.decodeToString()
+        assertContains(runnerEquip, "\"texture\": \"example:runner\"")
+        val gliderEquip = assets.outputs.single { it.file.toString().replace('\\', '/').endsWith("assets/example/equipment/glider.json") }.bytes.decodeToString()
+        assertContains(gliderEquip, "\"texture\": \"example:glider\"")
+
+        val legacyMaterialsText = source.resolve("src/main/java/com/modporter/generated/example/v2612/items/LegacyArmorMaterials.java").readText()
+        assertContains(legacyMaterialsText, "example.ModItems.RUNNER_MAT.getHolder()")
+
+        // Negative 1: dynamic construction of an instance-wrapper armor material fails closed.
+        val (badDyn, badDynApi) = fixture("bad-wrapper-dynamic")
+        put(badDyn, "src/main/java/example/DynWrapper.java", """
+            package example;
+            import net.minecraft.core.Holder;
+            import net.minecraft.core.registries.Registries;
+            import net.minecraft.sounds.SoundEvent;
+            import net.minecraft.world.item.ArmorMaterial;
+            import net.minecraft.world.item.crafting.Ingredient;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            import java.util.List;
+            import java.util.Map;
+            public class DynWrapper {
+                public static final DeferredRegister<ArmorMaterial> REG = DeferredRegister.create(Registries.ARMOR_MATERIAL, "example");
+                private Holder<ArmorMaterial> holder;
+                public DynWrapper(String name, Holder<SoundEvent> sound) {
+                    this.holder = REG.register(name, () -> new ArmorMaterial(Map.of(), 10, sound, () -> Ingredient.EMPTY, List.of(), 0F, 0F));
+                }
+                public Holder<ArmorMaterial> getHolder() { return holder; }
+                public static DynWrapper make(String n, Holder<SoundEvent> s) { return new DynWrapper(n, s); }
+            }
+        """)
+        val badDynRes = apply(badDyn, badDynApi)
+        assertTrue(badDynRes.errors.any { it.contains("outside a static final field initializer") }, badDynRes.errors.joinToString())
+
+        // Negative 2: instance method returning unproven model field in getHumanoidArmorModel fails closed.
+        val (badModel, badModelApi) = fixture("bad-fluent-model")
+        put(badModel, "src/main/java/example/BadModel.java", """
+            package example;
+            import net.minecraft.client.model.HumanoidModel;
+            import net.minecraft.world.entity.LivingEntity;
+            public class BadModel extends HumanoidModel<LivingEntity> {
+                public HumanoidModel<?> other;
+                public HumanoidModel<?> pick() { return this.other; }
+            }
+        """)
+        put(badModel, "src/main/java/example/BadProps.java", """
+            package example;
+            import net.minecraft.client.model.HumanoidModel;
+            import net.minecraft.world.entity.EquipmentSlot;
+            import net.minecraft.world.entity.LivingEntity;
+            import net.minecraft.world.item.ItemStack;
+            import net.neoforged.neoforge.client.extensions.common.IClientItemExtensions;
+            public class BadProps implements IClientItemExtensions {
+                public static BadModel MODEL = new BadModel();
+                @Override
+                public HumanoidModel<?> getHumanoidArmorModel(LivingEntity entity, ItemStack stack, EquipmentSlot slot, HumanoidModel<?> _default) {
+                    return MODEL.pick();
+                }
+            }
+        """)
+        val badModelRes = apply(badModel, badModelApi)
+        assertTrue(badModelRes.errors.any { it.contains("may be the 1.21.1 default model") }, badModelRes.errors.joinToString())
+
+        // Negative 3: non-public ArmorItem#isValidRepairItem still refuses fail-closed.
+        val (badRepair, badRepairApi) = fixture("bad-armor-repair")
+        put(badRepair, "src/main/java/example/BadRepairArmor.java", """
+            package example;
+            import net.minecraft.core.Holder;
+            import net.minecraft.world.item.ArmorItem;
+            import net.minecraft.world.item.ArmorMaterial;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.ItemStack;
+            public class BadRepairArmor extends ArmorItem {
+                public BadRepairArmor(Holder<ArmorMaterial> mat, Type type, Item.Properties props) { super(mat, type, props); }
+                protected boolean isValidRepairItem(ItemStack a, ItemStack b) { return false; }
+            }
+        """)
+        val badRepairRes = apply(badRepair, badRepairApi)
+        assertTrue(badRepairRes.errors.any { it.contains("isValidRepairItem") }, badRepairRes.errors.joinToString())
     }
 }

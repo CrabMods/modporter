@@ -32,12 +32,65 @@ internal class Neo2612FireResistance(private val helperPackage: String, private 
             val member = read?.let {
                 runCatching { if (types == null) it.resolve() else Neo2612Resolution.method(it, types) }.getOrNull()
             }
-            require(read != null && scope != null && member != null && !member.isStatic && member.declaringType().qualifiedName in HOLDERS) {
+            if (read != null && scope != null && member != null && !member.isStatic && member.declaringType().qualifiedName in HOLDERS) {
+                used = true
+                actions += { read.replace(MethodCallExpr(StaticJavaParser.parseExpression("$helperPackage.LegacyFireResistance"), "has", NodeList(scope.clone()))) }
+                continue
+            }
+            // Generic component-wrapper read (e.g. `_has(DataComponents.FIRE_RESISTANT)` alongside `_get(DataComponentType<U>)`).
+            if (call != null && call.arguments.singleOrNull() === reference && call.nameAsString in setOf("_has", "has")) {
+                val enclosingType = call.findAncestor(com.github.javaparser.ast.body.TypeDeclaration::class.java).orElse(null)
+                val getterName = if (call.nameAsString == "_has") "_get" else "get"
+                val hasMatchingGetter = enclosingType?.methods?.any { m ->
+                    m.nameAsString == getterName && m.parameters.size == 1 &&
+                        runCatching { m.getParameter(0).type.resolve().erasure().describe() }.getOrNull() == DATA_COMPONENT_TYPE
+                } == true
+                if (hasMatchingGetter) {
+                    used = true
+                    actions += {
+                        val damageResistant = StaticJavaParser.parseExpression<com.github.javaparser.ast.expr.Expression>("$DATA_COMPONENTS.DAMAGE_RESISTANT")
+                        val getCall = MethodCallExpr(call.scope.map { it.clone() }.orElse(null), getterName, NodeList(damageResistant))
+                        call.replace(MethodCallExpr(StaticJavaParser.parseExpression("$helperPackage.LegacyFireResistance"), "isFireResistant", NodeList(getCall)))
+                    }
+                    continue
+                }
+            }
+            // Exact Unit.INSTANCE write (`set(..., FIRE_RESISTANT, Unit.INSTANCE)` / `_with(FIRE_RESISTANT, Unit.INSTANCE)` / `setComponent(item, FIRE_RESISTANT, Unit.INSTANCE)`).
+            val refIndex = call?.arguments?.indexOfFirst { it === reference } ?: -1
+            if (call != null && refIndex >= 0 && refIndex + 1 == call.arguments.lastIndex) {
+                val valueArg = call.getArgument(refIndex + 1)
+                val isUnitInstance = runCatching {
+                    val resolved = when (valueArg) {
+                        is FieldAccessExpr -> valueArg.resolve()
+                        is NameExpr -> valueArg.resolve()
+                        else -> null
+                    }
+                    resolved != null && resolved.name == "INSTANCE" && (
+                        (resolved.isEnumConstant && resolved.asEnumConstant().type.asReferenceType().qualifiedName == UNIT) ||
+                        (resolved.isField && resolved.asField().declaringType().qualifiedName == UNIT)
+                    )
+                }.getOrDefault(false)
+                if (isUnitInstance) {
+                    used = true
+                    actions += {
+                        reference.replace(StaticJavaParser.parseExpression("$DATA_COMPONENTS.DAMAGE_RESISTANT"))
+                        valueArg.replace(MethodCallExpr(StaticJavaParser.parseExpression("$helperPackage.LegacyFireResistance"), "component"))
+                    }
+                    continue
+                }
+            }
+            // Exact removal (`remove(..., FIRE_RESISTANT)` / `_without(FIRE_RESISTANT)` / `without(..., FIRE_RESISTANT)`).
+            if (call != null && refIndex >= 0 && refIndex == call.arguments.lastIndex &&
+                call.nameAsString in setOf("remove", "_without", "without", "unset")) {
+                actions += {
+                    reference.replace(StaticJavaParser.parseExpression("$DATA_COMPONENTS.DAMAGE_RESISTANT"))
+                }
+                continue
+            }
+            throw IllegalArgumentException(
                 "1.21.1 DataComponents.FIRE_RESISTANT is only carried as a read `components.has(FIRE_RESISTANT)`; 26.1.2 keeps fire resistance " +
                     "as DAMAGE_RESISTANT(#minecraft:is_fire), which a write needs the registry's tag for: ${call ?: reference}"
-            }
-            used = true
-            actions += { read.replace(MethodCallExpr(StaticJavaParser.parseExpression("$helperPackage.LegacyFireResistance"), "has", NodeList(scope.clone()))) }
+            )
         }
     }
 
@@ -50,6 +103,8 @@ internal class Neo2612FireResistance(private val helperPackage: String, private 
 
     private companion object {
         const val DATA_COMPONENTS = "net.minecraft.core.component.DataComponents"
+        const val DATA_COMPONENT_TYPE = "net.minecraft.core.component.DataComponentType"
+        const val UNIT = "net.minecraft.util.Unit"
         val HOLDERS = setOf("net.minecraft.core.component.DataComponentHolder", "net.minecraft.core.component.DataComponentMap")
     }
 }

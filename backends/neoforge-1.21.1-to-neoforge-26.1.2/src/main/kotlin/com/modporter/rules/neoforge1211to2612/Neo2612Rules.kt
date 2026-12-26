@@ -15,7 +15,11 @@ object Neo2612Rules {
     fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
         // Typed API analysis, access transformer evidence and dependency decisions read the resolved source classpath.
         val dependencyEvidence = Neo2612Dependencies(context.target.coordinate, options.portCandidates)
-        val symbols = NeoForgeSourceClasspath(context.source, options.offline || !options.resolveDeps) { module ->
+        val symbols = NeoForgeSourceClasspath(
+            context.source,
+            options.offline || !options.resolveDeps,
+            resolveMissingJar = { module, missing -> dependencyEvidence.resolveMissingSourceClasspathJar(module, missing) }
+        ) { module ->
             Neo2612ApiTypesPass.needsSymbols(module) || Neo2612AccessTransformers.files(module).isNotEmpty() || dependencyEvidence.needsSourceEvidence(module) ||
                 Neo2612Coremods.declared(module)
         }
@@ -43,6 +47,7 @@ object Neo2612Rules {
             Neo2612ApiTypesPass(context, { symbols.parserConfiguration() }, { requireNotNull(symbols.solver) }, visuals, tags = tagProviders,
                 gameTestStructures = gameTestStructures,
                 javaRoots = { project -> symbols.javaRoots.ifEmpty { Neo2612SourceSets.conventionalJavaRoots(project) } },
+                mainJavaRoots = { project -> symbols.mainJavaRoots.ifEmpty { setOf(project.resolve("src/main/java").toAbsolutePath().normalize()) } },
                 legacyItemModels = itemModels, mixins = mixins, widenings = widenings,
                 withheld = Neo2612WithheldMembers(options.portCandidates, context.target.coordinate) { symbols.modules },
                 linked = Neo2612LinkedClientContracts(options.portCandidates, context.target.coordinate) { symbols.modules },
@@ -61,7 +66,7 @@ object Neo2612Rules {
                 targetGeckoLibPinned = targetGeckoLibPinned),
             // Same order as the API pass and after it: annotation uses of removed 1.21.1 annotation types.
             Neo2612RemovedAnnotationsPass(),
-            Neo2612AccessTransformerPass(sourceArtifacts = { symbols.artifacts }, widenings = widenings),
+            Neo2612AccessTransformerPass(sourceArtifacts = { symbols.artifacts }, widenings = widenings, sourceJavaRoots = { symbols.javaRoots }),
             // Same order as the access transformer pass and after it: the migrated build configures only once its entries are migrated.
             Neo2612StaticFieldProofPass(staticFields, targetRuntime),
             Neo2612ResourcesPass(context, visuals, gameTestStructures, itemModels, mixins, coremods, targetRuntime, equipment,

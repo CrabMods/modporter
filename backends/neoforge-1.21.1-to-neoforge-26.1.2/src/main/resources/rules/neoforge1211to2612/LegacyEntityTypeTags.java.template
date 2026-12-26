@@ -24,4 +24,25 @@ public final class LegacyEntityTypeTags {
     public static boolean is(EntityType<?> receiver, HolderSet<EntityType<?>> set) {
         return set.contains(holder(receiver));
     }
+
+    /** Captures the receiver once at method-reference creation time with JLS null check, matching {@code expr::is}. */
+    public static Bound bound(EntityType<?> receiver) {
+        return new Bound(java.util.Objects.requireNonNull(receiver));
+    }
+
+    public static final class Bound {
+        private final EntityType<?> receiver;
+
+        private Bound(EntityType<?> receiver) {
+            this.receiver = receiver;
+        }
+
+        public boolean is(TagKey<EntityType<?>> tag) {
+            return LegacyEntityTypeTags.is(this.receiver, tag);
+        }
+
+        public boolean is(HolderSet<EntityType<?>> set) {
+            return LegacyEntityTypeTags.is(this.receiver, set);
+        }
+    }
 }

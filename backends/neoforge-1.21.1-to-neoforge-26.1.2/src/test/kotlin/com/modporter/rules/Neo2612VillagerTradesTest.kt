@@ -400,6 +400,7 @@ class Neo2612VillagerTradesTest {
         val migration = Neo2612VillagerTrades(f.root, f.units)
         val generated = migration.generated()
         val guardJavaEntry = generated.entries.single { it.key.toString().replace('\\', '/').endsWith("/villagertrades/LegacyVillagerTradeGuards.java") }
+        assertTrue("// SPDX-License-Identifier: Apache-2.0" in guardJavaEntry.value, guardJavaEntry.value)
         assertTrue(JavaParser().parse(guardJavaEntry.value).isSuccessful, guardJavaEntry.value)
         assertTrue("example.TradeEvents.modporterVillagerTradeGuard_0()" in guardJavaEntry.value, guardJavaEntry.value)
         assertTrue("example.TradeEvents.modporterVillagerTradeGuard_1()" in guardJavaEntry.value, guardJavaEntry.value)

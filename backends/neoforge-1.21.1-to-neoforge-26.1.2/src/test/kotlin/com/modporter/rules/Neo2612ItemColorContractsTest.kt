@@ -47,10 +47,10 @@ class Neo2612ItemColorContractsTest {
         mapOf(
             "net/minecraft/world/level/ItemLike.java" to "package net.minecraft.world.level; public interface ItemLike {}",
             "net/minecraft/world/item/Item.java" to "package net.minecraft.world.item; public class Item implements net.minecraft.world.level.ItemLike { public Item() {} public Item(Properties properties) {} public static class Properties {} }",
-            "net/minecraft/world/item/ItemStack.java" to "package net.minecraft.world.item; public class ItemStack { public Item getItem() { return null; } public boolean isEmpty() { return false; } }",
+            "net/minecraft/world/item/ItemStack.java" to "package net.minecraft.world.item; public class ItemStack { public ItemStack() {} public ItemStack(Item item) {} public Item getItem() { return null; } public boolean isEmpty() { return false; } }",
             "net/minecraft/world/level/block/state/BlockBehaviour.java" to "package net.minecraft.world.level.block.state; public class BlockBehaviour { public static class Properties { public static Properties of() { return new Properties(); } } }",
             "net/minecraft/world/level/block/Block.java" to "package net.minecraft.world.level.block; public class Block implements net.minecraft.world.level.ItemLike { public Block() {} public Block(net.minecraft.world.level.block.state.BlockBehaviour.Properties properties) {} public net.minecraft.world.level.block.state.BlockState defaultBlockState() { return null; } }",
-            "net/minecraft/world/item/Items.java" to "package net.minecraft.world.item; public class Items { public static final Item AIR = new Item(); }",
+            "net/minecraft/world/item/Items.java" to "package net.minecraft.world.item; public class Items { public static final Item AIR = new Item(); public static final Item OAK_LEAVES = new Item(); public static final Item DIAMOND = new Item(); }",
             "net/minecraft/world/item/BlockItem.java" to "package net.minecraft.world.item; public class BlockItem extends Item { public BlockItem(net.minecraft.world.level.block.Block block, Properties properties) { super(properties); } }",
             "net/minecraft/world/item/DoubleHighBlockItem.java" to "package net.minecraft.world.item; public class DoubleHighBlockItem extends BlockItem { public DoubleHighBlockItem(net.minecraft.world.level.block.Block block, Properties properties) { super(block, properties); } }",
             "net/minecraft/world/item/PlaceOnWaterBlockItem.java" to "package net.minecraft.world.item; public class PlaceOnWaterBlockItem extends BlockItem { public PlaceOnWaterBlockItem(net.minecraft.world.level.block.Block block, Properties properties) { super(block, properties); } }",
@@ -77,6 +77,14 @@ class Neo2612ItemColorContractsTest {
             "net/minecraft/world/level/block/state/BlockState.java" to "package net.minecraft.world.level.block.state; public class BlockState {}",
             "net/minecraft/world/level/block/Blocks.java" to "package net.minecraft.world.level.block; public class Blocks { public static final Block SHORT_GRASS = new Block(); }",
             "net/minecraft/client/color/item/ItemColor.java" to "package net.minecraft.client.color.item; public interface ItemColor { int getColor(net.minecraft.world.item.ItemStack stack, int layer); }",
+            "net/minecraft/client/color/item/ItemColors.java" to "package net.minecraft.client.color.item; public class ItemColors { public int getColor(net.minecraft.world.item.ItemStack stack, int layer) { return -1; } }",
+            "net/minecraft/client/Minecraft.java" to "package net.minecraft.client; public class Minecraft { public static Minecraft getInstance() { return null; } public net.minecraft.client.color.item.ItemColors getItemColors() { return null; } }",
+            "net/minecraft/resources/ResourceLocation.java" to "package net.minecraft.resources; public class ResourceLocation { public static ResourceLocation parse(String s) { return null; } public static ResourceLocation withDefaultNamespace(String s) { return null; } public static ResourceLocation fromNamespaceAndPath(String n, String p) { return null; } }",
+            "net/minecraft/client/renderer/item/ItemPropertyFunction.java" to "package net.minecraft.client.renderer.item; public interface ItemPropertyFunction { float call(net.minecraft.world.item.ItemStack s, net.minecraft.client.multiplayer.ClientLevel l, net.minecraft.world.entity.LivingEntity e, int seed); }",
+            "net/minecraft/client/renderer/item/ClampedItemPropertyFunction.java" to "package net.minecraft.client.renderer.item; public interface ClampedItemPropertyFunction extends ItemPropertyFunction { float unclampedCall(net.minecraft.world.item.ItemStack s, net.minecraft.client.multiplayer.ClientLevel l, net.minecraft.world.entity.LivingEntity e, int seed); }",
+            "net/minecraft/client/renderer/item/ItemProperties.java" to "package net.minecraft.client.renderer.item; public class ItemProperties { public static void register(net.minecraft.world.item.Item item, net.minecraft.resources.ResourceLocation id, ItemPropertyFunction fn) {} }",
+            "net/minecraft/client/multiplayer/ClientLevel.java" to "package net.minecraft.client.multiplayer; public class ClientLevel {}",
+            "net/minecraft/world/entity/LivingEntity.java" to "package net.minecraft.world.entity; public class LivingEntity {}",
             "net/minecraft/client/color/block/BlockColor.java" to "package net.minecraft.client.color.block; public interface BlockColor { int getColor(net.minecraft.world.level.block.state.BlockState state, Object level, Object pos, int layer); }",
             "net/minecraft/client/color/block/BlockColors.java" to "package net.minecraft.client.color.block; public class BlockColors { public int getColor(net.minecraft.world.level.block.state.BlockState state, Object level, Object pos, int layer) { return 0; } }",
             "net/neoforged/neoforge/client/event/RegisterColorHandlersEvent.java" to """
@@ -84,6 +92,7 @@ class Neo2612ItemColorContractsTest {
                 public class RegisterColorHandlersEvent {
                     public static class Item {
                         public void register(net.minecraft.client.color.item.ItemColor color, net.minecraft.world.level.ItemLike... items) {}
+                        public net.minecraft.client.color.item.ItemColors getItemColors() { return null; }
                         public net.minecraft.client.color.block.BlockColors getBlockColors() { return null; }
                     }
                     public static class ItemTintSources {}
@@ -641,5 +650,164 @@ class Neo2612ItemColorContractsTest {
         """.trimIndent()))
         val failed = run(escapedRoot)
         assertFalse(failed.errors.isEmpty())
+    }
+
+    @Test fun `dynamic non-vanilla local item property ids and clamped local callbacks transport and fail closed on vanilla collision`() {
+        val valid = project("dynamic-item-prop", true, mapOf(
+            "Holder.java" to """
+                package example;
+                public class Holder {
+                    public final String modid;
+                    public Holder(String modid) { this.modid = modid; }
+                }
+            """.trimIndent(),
+            "Props.java" to """
+                package example;
+                import net.minecraft.client.renderer.item.ClampedItemPropertyFunction;
+                import net.minecraft.client.renderer.item.ItemProperties;
+                import net.minecraft.resources.ResourceLocation;
+                import net.minecraft.world.item.Item;
+                public class Props {
+                    public static void bind(Holder h, Item item) {
+                        ResourceLocation loc = ResourceLocation.withDefaultNamespace(h.modid + "_dyed");
+                        ClampedItemPropertyFunction fn = (stack, level, entity, seed) -> 0.5F;
+                        ItemProperties.register(item, loc, fn);
+                    }
+                }
+            """.trimIndent()
+        ))
+        val res = run(valid)
+        assertTrue(res.errors.isEmpty(), res.errors.joinToString())
+        val helpers = "com.modporter.generated.example.v2612.client.LegacyItemVisuals"
+        val out = valid.resolve("src/main/java/example/Props.java").readText()
+        assertTrue(out.contains("$helpers.PropertyFunction fn = $helpers.clamped((stack, level, entity, seed) -> 0.5F);"), out)
+        assertTrue(out.contains("$helpers.registerProperty(item, loc, fn);"), out)
+        assertFalse(out.contains("ClampedItemPropertyFunction"), out)
+        val generated = valid.resolve("src/main/java/com/modporter/generated/example/v2612/client/LegacyItemVisuals.java")
+        assertTrue(generated.exists(), "LegacyItemVisuals should be generated for dynamic property")
+
+        // Mutable field or vanilla-colliding suffix fails closed.
+        val mutableBad = project("dynamic-item-prop-mutable", true, mapOf(
+            "Holder.java" to "package example; public class Holder { public String modid; }",
+            "Props.java" to """
+                package example;
+                import net.minecraft.client.renderer.item.ItemProperties;
+                import net.minecraft.resources.ResourceLocation;
+                import net.minecraft.world.item.Item;
+                public class Props {
+                    public static void bind(Holder h, Item item) {
+                        ResourceLocation loc = ResourceLocation.withDefaultNamespace(h.modid + "_dyed");
+                        ItemProperties.register(item, loc, (stack, level, entity, seed) -> 1.0F);
+                    }
+                }
+            """.trimIndent()
+        ))
+        assertFalse(run(mutableBad).errors.isEmpty())
+
+        val vanillaSuffixBad = project("dynamic-item-prop-vanilla-suffix", true, mapOf(
+            "Holder.java" to "package example; public class Holder { public final String modid = \"x\"; }",
+            "Props.java" to """
+                package example;
+                import net.minecraft.client.renderer.item.ItemProperties;
+                import net.minecraft.resources.ResourceLocation;
+                import net.minecraft.world.item.Item;
+                public class Props {
+                    public static void bind(Holder h, Item item) {
+                        ResourceLocation loc = ResourceLocation.withDefaultNamespace(h.modid + "_type");
+                        ItemProperties.register(item, loc, (stack, level, entity, seed) -> 1.0F);
+                    }
+                }
+            """.trimIndent()
+        ))
+        assertFalse(run(vanillaSuffixBad).errors.isEmpty())
+    }
+
+    @Test fun `pure RegisterColorHandlersEvent Item wrapper classes transport onto LegacyItemColors and fail closed on extra event calls`() {
+        val valid = project("item-color-wrapper", true, mapOf(
+            "EventWrapper.java" to """
+                package example;
+                import net.minecraft.client.Minecraft;
+                import net.minecraft.client.color.item.ItemColor;
+                import net.minecraft.client.color.item.ItemColors;
+                import net.minecraft.world.level.ItemLike;
+                import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
+                public class EventWrapper {
+                    private final RegisterColorHandlersEvent.Item e;
+                    public EventWrapper(RegisterColorHandlersEvent.Item e) { this.e = e; }
+                    public void register(ItemColor c, ItemLike... items) { e.register(c, items); }
+                    public ItemColors getItemColors() { return e.getItemColors(); }
+                    public static ItemColors current() { return Minecraft.getInstance().getItemColors(); }
+                }
+            """.trimIndent()
+        ))
+        val res = run(valid)
+        assertTrue(res.errors.isEmpty(), res.errors.joinToString())
+        val pkg = "com.modporter.generated.example.v2612.client"
+        val out = valid.resolve("src/main/java/example/EventWrapper.java").readText()
+        assertTrue(out.contains("RegisterColorHandlersEvent.ItemTintSources e;"), out)
+        assertTrue(out.contains("public EventWrapper(net.neoforged.neoforge.client.event.RegisterColorHandlersEvent.ItemTintSources e)"), out)
+        assertTrue(out.contains("$pkg.LegacyItemColors.register(c, items);"), out)
+        assertTrue(out.contains("return $pkg.LegacyItemColors.instance();"), out)
+        assertTrue(out.contains("$pkg.LegacyItemColors.ItemColor c"), out)
+        assertTrue(out.contains("public $pkg.LegacyItemColors getItemColors()"), out)
+        assertTrue(valid.resolve("src/main/java/com/modporter/generated/example/v2612/client/LegacyItemColors.java").exists())
+        val visuals = valid.resolve("src/main/java/com/modporter/generated/example/v2612/client/LegacyItemVisuals.java").readText()
+        assertTrue(visuals.contains("$pkg.LegacyItemColors.get(item)"), visuals)
+
+        val badWrapper = project("item-color-wrapper-bad", true, mapOf(
+            "EventWrapper.java" to """
+                package example;
+                import net.minecraft.client.color.block.BlockColors;
+                import net.minecraft.client.color.item.ItemColor;
+                import net.minecraft.world.level.ItemLike;
+                import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
+                public class EventWrapper {
+                    private final RegisterColorHandlersEvent.Item e;
+                    public EventWrapper(RegisterColorHandlersEvent.Item e) { this.e = e; }
+                    public void register(ItemColor c, ItemLike... items) { e.register(c, items); }
+                    public BlockColors blocks() { return e.getBlockColors(); }
+                }
+            """.trimIndent()
+        ))
+        assertFalse(run(badWrapper).errors.isEmpty())
+    }
+
+    @Test fun `delegated vanilla block color read via event getItemColors converts while arbitrary item refuses`() {
+        val okRoot = project("item-colors-oak-leaves", true, mapOf(
+            "VanillaLeaves.java" to """
+                package example;
+                import net.minecraft.world.item.Item;
+                import net.minecraft.world.item.ItemStack;
+                import net.minecraft.world.item.Items;
+                import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
+                public class VanillaLeaves {
+                    static final Item CUSTOM = new Item();
+                    static void onItemColors(RegisterColorHandlersEvent.Item event) {
+                        event.register((stack, i) -> event.getItemColors().getColor(new ItemStack(Items.OAK_LEAVES), 0), CUSTOM);
+                    }
+                }
+            """.trimIndent()
+        ))
+        val okRes = run(okRoot)
+        assertTrue(okRes.errors.isEmpty(), okRes.errors.joinToString())
+        val okOut = okRoot.resolve("src/main/java/example/VanillaLeaves.java").readText()
+        assertTrue(okOut.contains("LegacyBlockTints.color(net.minecraft.world.level.block.Blocks.OAK_LEAVES.defaultBlockState(), 0)"), okOut)
+
+        val badRoot = project("item-colors-diamond", true, mapOf(
+            "VanillaLeaves.java" to """
+                package example;
+                import net.minecraft.world.item.Item;
+                import net.minecraft.world.item.ItemStack;
+                import net.minecraft.world.item.Items;
+                import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
+                public class VanillaLeaves {
+                    static final Item CUSTOM = new Item();
+                    static void onItemColors(RegisterColorHandlersEvent.Item event) {
+                        event.register((stack, i) -> event.getItemColors().getColor(new ItemStack(Items.DIAMOND), 0), CUSTOM);
+                    }
+                }
+            """.trimIndent()
+        ))
+        assertTrue(run(badRoot).errors.any { "Color event has non-registration behavior" in it })
     }
 }

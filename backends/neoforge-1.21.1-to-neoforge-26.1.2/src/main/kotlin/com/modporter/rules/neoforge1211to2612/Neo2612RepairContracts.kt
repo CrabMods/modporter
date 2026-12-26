@@ -37,6 +37,7 @@ internal class Neo2612RepairContracts(private val project: Path, private val uni
 
     fun plan(unit: CompilationUnit): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
+        val componentTests = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<MethodCallExpr, Boolean>())
         for (method in unit.findAll(MethodDeclaration::class.java).filter { it.nameAsString == "isValidRepairItem" && it.parameters.size == 2 }) {
             val resolved = method.resolve()
             if (resolved.declaringType().allAncestors.none { it.qualifiedName == ITEM }) continue
@@ -55,9 +56,31 @@ internal class Neo2612RepairContracts(private val project: Path, private val uni
                     runCatching { candidate.resolve().allAncestors.any { it.qualifiedName == owner } }.getOrDefault(true)
             }
             // A component set by this class's constructors answers for this class only; a dispatched superclass reaches the method virtually.
-            val component = if (value != null && overridden.isEmpty()) componentContract(method, value) else null
-            if (component != null) { actions += component; continue }
+            // ArmorItem subclasses apply LegacyArmorMaterial#armorProperties (which sets REPAIRABLE) inside super(...), so
+            // pre-super Properties#repairable(...) would be overwritten; always dispatch ArmorItem repair overrides through the anvil mixin.
+            val isArmorItem = type.resolve().allAncestors.any { it.qualifiedName == ARMOR_ITEM }
+            val component = if (value != null && overridden.isEmpty() && !isArmorItem) componentContract(method, value) else null
+            if (component != null) {
+                (value as? MethodCallExpr)?.let { componentTests += it }
+                actions += component
+                continue
+            }
             actions += dispatch(method, type, inherited)
+        }
+        fun isPureReceiver(expr: Expression?): Boolean =
+            expr is NameExpr || expr is ThisExpr || (expr is FieldAccessExpr && isPureReceiver(expr.scope))
+        for (test in unit.findAll(MethodCallExpr::class.java)) {
+            if (test in componentTests || test.nameAsString != "test" || test.arguments.size != 1) continue
+            val ingredient = test.scope.orElse(null) as? MethodCallExpr ?: continue
+            if (ingredient.nameAsString != "getRepairIngredient" || ingredient.arguments.isNotEmpty()) continue
+            val owner = runCatching { ingredient.resolve().declaringType().qualifiedName }.getOrNull()
+            if (owner !in setOf("net.minecraft.world.item.Tier", "net.minecraft.world.item.Tiers", "net.minecraft.world.item.ToolMaterial")) continue
+            val tierExpr = ingredient.scope.orElse(null)
+            require(isPureReceiver(tierExpr)) { "Tier repair ingredient receiver has evaluation effects: $test" }
+            val stackExpr = test.getArgument(0)
+            actions += {
+                test.replace(StaticJavaParser.parseExpression("(${stackExpr}).is((${tierExpr}).repairItems())"))
+            }
         }
         return actions
     }
@@ -182,6 +205,7 @@ internal class Neo2612RepairContracts(private val project: Path, private val uni
                     "super.modporterTierRepairs($repair)"
                 }
                 SHIELD_ITEM -> "$repair.is(net.minecraft.tags.ItemTags.PLANKS)"
+                ARMOR_ITEM -> "super.modporterArmorRepairs($repair)"
                 else -> throw IllegalArgumentException("1.21.1 $inherited#isValidRepairItem has no 26.1.2 repair contract: $call")
             }
             actions += { call.replace(StaticJavaParser.parseExpression(replacement)) }
@@ -229,6 +253,7 @@ internal class Neo2612RepairContracts(private val project: Path, private val uni
         const val ITEM_PROPERTIES = "net.minecraft.world.item.Item.Properties"
         const val TIERED_ITEM = "net.minecraft.world.item.TieredItem"
         const val SHIELD_ITEM = "net.minecraft.world.item.ShieldItem"
+        const val ARMOR_ITEM = "net.minecraft.world.item.ArmorItem"
         /** minecraft-patched-26.1.2.126 sources. */
         const val ANVIL_SHA256 = "3fef583b0eaacc3bb8a481e21d8c0c587de63cd7f097e1441bf28ffe31e727d6"
         val ANVIL_MIXIN = """

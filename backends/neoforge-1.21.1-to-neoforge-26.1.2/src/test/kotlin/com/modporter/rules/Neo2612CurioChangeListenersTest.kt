@@ -301,6 +301,63 @@ class Neo2612CurioChangeListenersTest {
         )
     }
 
+    @Test
+    fun `anonymous IEventBus register Object instance listener fans out to non-static wrappers while standalone anonymous refuses`() {
+        val anonSource = """
+            package example;
+            import net.neoforged.bus.api.IEventBus;
+            import net.neoforged.bus.api.SubscribeEvent;
+            import top.theillusivec4.curios.api.event.CurioChangeEvent;
+            public final class CurioListeners {
+                public static void register(IEventBus bus) {
+                    bus.register(new Object() {
+                        @SubscribeEvent
+                        public void onCurioChange(CurioChangeEvent event) {
+                            Probe.record(event, event.getEntity(), event.getFrom(), event.getTo());
+                        }
+                    });
+                }
+            }
+        """.trimIndent()
+        val fixture = fixture("anon-bus", anonSource)
+        val applied = apply(fixture)
+        val printed = applied.printed.getValue("example/CurioListeners.java")
+        assertContains(printed, "public void onCurioChange(CurioChangeEvent event)")
+        assertContains(printed, "this.onCurioChange((top.theillusivec4.curios.api.event.CurioChangeEvent) event);")
+        assertContains(printed, "top.theillusivec4.curios.api.event.CurioChangeEvent.Item")
+        assertContains(printed, "top.theillusivec4.curios.api.event.CurioChangeEvent.State")
+        assertFalse(printed.contains("public static void onCurioChange\$modporter"), printed)
+        assertFalse(printed.contains("java.lang.reflect"), printed)
+
+        val beforeSecond = LexicalPreservingPrinter.print(fixture.unit("example.CurioListeners"))
+        val second = Neo2612CurioChangeListeners(fixture.root, fixture.units.values.toList(), fixture.modules)
+        assertTrue(fixture.units.values.all { second.plan(it).isEmpty() && second.lateActions(it).isEmpty() })
+        assertEquals(beforeSecond, LexicalPreservingPrinter.print(fixture.unit("example.CurioListeners")))
+
+        // Negative: anonymous listener NOT directly passed to IEventBus.register must still fail closed
+        val detachedAnon = """
+            package example;
+            import net.neoforged.bus.api.SubscribeEvent;
+            import top.theillusivec4.curios.api.event.CurioChangeEvent;
+            public final class CurioListeners {
+                public static Object detached() {
+                    return new Object() {
+                        @SubscribeEvent
+                        public void onCurioChange(CurioChangeEvent event) {}
+                    };
+                }
+            }
+        """.trimIndent()
+        assertRefusal("detached-anon", detachedAnon)
+
+        // Negative: curse.maven:curios-309927 without matching CurioChangeEvent.class SHA-256 fails closed
+        assertRefusal(
+            "unverified-cursemaven-curios",
+            anonSource,
+            listOf(module("curse.maven", "curios-309927", "6529130"))
+        )
+    }
+
     private fun concreteWrappers(methods: List<MethodDeclaration>): Map<String, MethodDeclaration> = methods
         .filter { it.parameters.size == 1 && it.isAnnotationPresent("SubscribeEvent") }
         .associateBy { it.getParameter(0).type.resolve().describe() }
@@ -487,6 +544,7 @@ class Neo2612CurioChangeListenersTest {
             "net/neoforged/bus/api/IEventBus.java" to """
                 package net.neoforged.bus.api;
                 public interface IEventBus {
+                    void register(Object target);
                     <T> void addListener(java.util.function.Consumer<T> listener);
                     <T> void addListener(Class<T> type, java.util.function.Consumer<T> listener);
                 }

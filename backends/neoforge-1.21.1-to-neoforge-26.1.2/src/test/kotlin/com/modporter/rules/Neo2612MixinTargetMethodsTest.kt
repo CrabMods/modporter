@@ -251,4 +251,241 @@ class Neo2612MixinTargetMethodsTest {
             Neo2612MixinTargetMethods().plan(returnTrue.units.single { it.packageDeclaration.orElseThrow().nameAsString == "example" })
         }
     }
+
+    private fun blockDropStubs(): Map<String, String> = linkedMapOf(
+        "net/minecraft/world/level/block/state/BlockState.java" to "package net.minecraft.world.level.block.state; public class BlockState {}",
+        "net/minecraft/server/level/ServerLevel.java" to "package net.minecraft.server.level; public class ServerLevel {}",
+        "net/minecraft/world/level/Level.java" to "package net.minecraft.world.level; public class Level {}",
+        "net/minecraft/core/BlockPos.java" to "package net.minecraft.core; public class BlockPos {}",
+        "net/minecraft/world/level/block/entity/BlockEntity.java" to "package net.minecraft.world.level.block.entity; public class BlockEntity {}",
+        "net/minecraft/world/entity/Entity.java" to "package net.minecraft.world.entity; public class Entity {}",
+        "net/minecraft/world/item/ItemInstance.java" to "package net.minecraft.world.item; public interface ItemInstance {}",
+        "net/minecraft/world/item/ItemStack.java" to "package net.minecraft.world.item; public final class ItemStack implements ItemInstance {}",
+        "net/minecraft/world/level/block/Block.java" to """
+            package net.minecraft.world.level.block;
+            import java.util.List;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.server.level.ServerLevel;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.item.ItemInstance;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.state.BlockState;
+            public class Block {
+                public static List<ItemStack> getDrops(BlockState s, ServerLevel l, BlockPos p, BlockEntity be) { return List.of(); }
+                public static List<ItemStack> getDrops(BlockState s, ServerLevel l, BlockPos p, BlockEntity be, Entity e, ItemInstance t) { return List.of(); }
+            }
+        """.trimIndent(),
+        "org/spongepowered/asm/mixin/Shadow.java" to """
+            package org.spongepowered.asm.mixin;
+            import java.lang.annotation.*;
+            @Retention(RetentionPolicy.RUNTIME)
+            public @interface Shadow { String prefix() default "shadow${'$'}"; }
+        """.trimIndent(),
+        "org/spongepowered/asm/mixin/gen/Invoker.java" to """
+            package org.spongepowered.asm.mixin.gen;
+            import java.lang.annotation.*;
+            @Retention(RetentionPolicy.RUNTIME)
+            public @interface Invoker { String value() default ""; }
+        """.trimIndent(),
+        "org/spongepowered/asm/mixin/injection/Redirect.java" to """
+            package org.spongepowered.asm.mixin.injection;
+            import java.lang.annotation.*;
+            @Retention(RetentionPolicy.RUNTIME)
+            public @interface Redirect { String method(); At at(); }
+        """.trimIndent()
+    )
+
+    @Test fun `Shadow 6-arg Block getDrops widens ItemStack parameter while keeping 4-arg overload and dropResources intact`() {
+        val stubs = blockDropStubs()
+        val fixture = blockMigrationFixture(temp, "shadow-getdrops", stubs + ("example/DropMixin.java" to """
+            package example;
+            import java.util.List;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.server.level.ServerLevel;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.state.BlockState;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.Shadow;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+            @Mixin(Block.class)
+            public abstract class DropMixin {
+                @Shadow
+                public static List<ItemStack> getDrops(BlockState state, ServerLevel level, BlockPos pos, BlockEntity be) {
+                    throw new AssertionError();
+                }
+                @Shadow
+                public static List<ItemStack> getDrops(BlockState state, ServerLevel level, BlockPos pos, BlockEntity be, Entity entity, ItemStack tool) {
+                    throw new AssertionError();
+                }
+                @Inject(method = "dropResources(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/entity/BlockEntity;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/item/ItemStack;)V", at = @At("HEAD"))
+                private static void onDropResources(BlockState state, Level level, BlockPos pos, BlockEntity be, Entity entity, ItemStack tool, CallbackInfo ci) {
+                    getDrops(state, (ServerLevel) level, pos, be, entity, tool);
+                }
+            }
+        """.trimIndent()))
+        val unit = fixture.units.single { it.packageDeclaration.orElseThrow().nameAsString == "example" }
+        val planner = Neo2612MixinTargetMethods()
+        planner.plan(unit).single().invoke()
+        val printed = fixture.printed().single { "DropMixin" in it }
+        assertPrintMatches(unit, printed)
+        assertContains(printed, "net.minecraft.world.item.ItemInstance tool")
+        assertContains(printed, "getDrops(BlockState state, ServerLevel level, BlockPos pos, BlockEntity be)")
+        assertContains(printed, "Entity entity, ItemStack tool, CallbackInfo ci")
+        assertEquals(1, planner.notes().size)
+
+        val rerun = Neo2612MixinTargetMethods()
+        assertTrue(rerun.plan(unit).isEmpty())
+        assertTrue(rerun.notes().isEmpty())
+        assertEquals(printed, fixture.printed().single { "DropMixin" in it })
+    }
+
+    @Test fun `Invoker 6-arg Block getDrops widens explicit descriptor and inferred method`() {
+        val stubs = blockDropStubs()
+        val fixture = blockMigrationFixture(temp, "invoker-getdrops", stubs + ("example/DropInvokerMixin.java" to """
+            package example;
+            import java.util.List;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.server.level.ServerLevel;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.state.BlockState;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.gen.Invoker;
+            @Mixin(Block.class)
+            public interface DropInvokerMixin {
+                @Invoker("getDrops(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/entity/BlockEntity;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/item/ItemStack;)Ljava/util/List;")
+                static List<ItemStack> explicitDrops(BlockState state, ServerLevel level, BlockPos pos, BlockEntity be, Entity entity, ItemStack tool) {
+                    throw new AssertionError();
+                }
+                @Invoker
+                static List<ItemStack> invokeGetDrops(BlockState state, ServerLevel level, BlockPos pos, BlockEntity be, Entity entity, ItemStack tool) {
+                    throw new AssertionError();
+                }
+            }
+        """.trimIndent()))
+        val unit = fixture.units.single { it.packageDeclaration.orElseThrow().nameAsString == "example" }
+        val planner = Neo2612MixinTargetMethods()
+        planner.plan(unit).forEach { it() }
+        val printed = fixture.printed().single { "DropInvokerMixin" in it }
+        assertPrintMatches(unit, printed)
+        assertContains(printed, "Lnet/minecraft/world/item/ItemInstance;)Ljava/util/List;")
+        assertContains(printed, "explicitDrops(BlockState state, ServerLevel level, BlockPos pos, BlockEntity be, Entity entity, net.minecraft.world.item.ItemInstance tool)")
+        assertContains(printed, "invokeGetDrops(BlockState state, ServerLevel level, BlockPos pos, BlockEntity be, Entity entity, net.minecraft.world.item.ItemInstance tool)")
+        assertEquals(2, planner.notes().size)
+
+        val rerun = Neo2612MixinTargetMethods()
+        assertTrue(rerun.plan(unit).isEmpty())
+        assertEquals(printed, fixture.printed().single { "DropInvokerMixin" in it })
+    }
+
+    @Test fun `Inject 6-arg Block getDrops widens unused parameter and fails closed on unsafe shapes`() {
+        val stubs = blockDropStubs()
+        val okFixture = blockMigrationFixture(temp, "inject-getdrops-ok", stubs + ("example/DropInjectMixin.java" to """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.server.level.ServerLevel;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.state.BlockState;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+            @Mixin(Block.class)
+            public class DropInjectMixin {
+                @Inject(method = "getDrops(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/entity/BlockEntity;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/item/ItemStack;)Ljava/util/List;", at = @At("HEAD"))
+                private static void onGetDrops(BlockState state, ServerLevel level, BlockPos pos, BlockEntity be, Entity entity, ItemStack tool, CallbackInfoReturnable<?> cir) {
+                    if (pos == null) return;
+                }
+            }
+        """.trimIndent()))
+        val okUnit = okFixture.units.single { it.packageDeclaration.orElseThrow().nameAsString == "example" }
+        Neo2612MixinTargetMethods().plan(okUnit).single().invoke()
+        val printed = okFixture.printed().single { "DropInjectMixin" in it }
+        assertPrintMatches(okUnit, printed)
+        assertContains(printed, "Lnet/minecraft/world/item/ItemInstance;)Ljava/util/List;")
+        assertContains(printed, "Entity entity, net.minecraft.world.item.ItemInstance tool, CallbackInfoReturnable<?> cir")
+        assertTrue(Neo2612MixinTargetMethods().plan(okUnit).isEmpty())
+
+        // Fails closed when @Inject reads widened parameter.
+        val readParam = blockMigrationFixture(temp, "inject-getdrops-reads", stubs + ("example/DropInjectMixin.java" to """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.server.level.ServerLevel;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.state.BlockState;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+            @Mixin(Block.class)
+            public class DropInjectMixin {
+                @Inject(method = "getDrops", at = @At("HEAD"))
+                private static void onGetDrops(BlockState state, ServerLevel level, BlockPos pos, BlockEntity be, Entity entity, ItemStack tool, CallbackInfoReturnable<?> cir) {
+                    if (tool == null) return;
+                }
+            }
+        """.trimIndent()))
+        val readBefore = readParam.printed().single { "DropInjectMixin" in it }
+        assertFailsWith<IllegalArgumentException> {
+            Neo2612MixinTargetMethods().plan(readParam.units.single { it.packageDeclaration.orElseThrow().nameAsString == "example" })
+        }
+        assertEquals(readBefore, readParam.printed().single { "DropInjectMixin" in it })
+
+        // Fails closed on @Redirect targeting widened source descriptor.
+        val redirectFixture = blockMigrationFixture(temp, "redirect-getdrops", stubs + ("example/DropRedirectMixin.java" to """
+            package example;
+            import net.minecraft.world.level.block.Block;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Redirect;
+            @Mixin(Block.class)
+            public class DropRedirectMixin {
+                @Redirect(method = "getDrops(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/entity/BlockEntity;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/item/ItemStack;)Ljava/util/List;", at = @At("HEAD"))
+                private void redirectDrops() {}
+            }
+        """.trimIndent()))
+        assertFailsWith<IllegalArgumentException> {
+            Neo2612MixinTargetMethods().plan(redirectFixture.units.single { it.packageDeclaration.orElseThrow().nameAsString == "example" })
+        }
+
+        // Fails closed on multi-target @Mixin({Block.class, Object.class}).
+        val multiTarget = blockMigrationFixture(temp, "shadow-multitarget", stubs + ("example/DropMixin.java" to """
+            package example;
+            import java.util.List;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.server.level.ServerLevel;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.state.BlockState;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.Shadow;
+            @Mixin({Block.class, Object.class})
+            public abstract class DropMixin {
+                @Shadow
+                public static List<ItemStack> getDrops(BlockState state, ServerLevel level, BlockPos pos, BlockEntity be, Entity entity, ItemStack tool) {
+                    throw new AssertionError();
+                }
+            }
+        """.trimIndent()))
+        assertFailsWith<IllegalArgumentException> {
+            Neo2612MixinTargetMethods().plan(multiTarget.units.single { it.packageDeclaration.orElseThrow().nameAsString == "example" })
+        }
+    }
 }

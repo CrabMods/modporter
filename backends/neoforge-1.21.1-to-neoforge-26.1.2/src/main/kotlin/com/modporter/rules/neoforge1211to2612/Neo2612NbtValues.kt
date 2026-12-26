@@ -28,21 +28,23 @@ internal class Neo2612NbtValues {
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             val array = ARRAYS[call.nameAsString]
             val uuid = call.nameAsString in UUIDS
-            val standalone = UUID_UTILITY_PARAMETERS[call.nameAsString]
+            val standalone = NBT_UTILITY_PARAMETERS[call.nameAsString]
             if (array == null && !uuid && standalone == null) continue
-            if (call.arguments.size != (if (call.nameAsString == "putUUID") 2 else 1)) continue
+            val expectedArgs = standalone?.size ?: if (call.nameAsString == "putUUID") 2 else 1
+            if (call.arguments.size != expectedArgs) continue
             val sourceOwner = if (standalone == null) COMPOUND else NBT_UTILS
             val resolved = try { Neo2612Resolution.method(call, types) } catch (failure: RuntimeException) {
                 if (Neo2612Resolution.cannotBeOwnedBy(call, setOf(sourceOwner), types)) continue
-                // The UUID accessors have no 26.1.2 name, so the target compiler rejects them unbound.
+                // The UUID/BlockPos accessors have no 26.1.2 name, so the target compiler rejects them unbound.
                 if (uuid || standalone != null) continue
                 throw IllegalArgumentException("Cannot bind $call, whose 26.1.2 name returns an Optional: ${failure.message}")
             }
             if (resolved.declaringType().qualifiedName != sourceOwner) continue
             if (standalone != null) {
-                if (!resolved.isStatic || resolved.getParam(0).type.describe() != standalone) continue
+                if (!resolved.isStatic || resolved.numberOfParams != standalone.size ||
+                    standalone.indices.any { resolved.getParam(it).type.describe() != standalone[it] }) continue
                 require(call.scope.map { it.toString() in setOf("NbtUtils", NBT_UTILS) }.orElse(true)) {
-                    "Standalone UUID adapter cannot discard an evaluated receiver: $call"
+                    "Standalone NBT utility adapter cannot discard an evaluated receiver: $call"
                 }
                 users.add(project)
                 val helper = helper(project)
@@ -129,6 +131,16 @@ internal class Neo2612NbtValues {
             |        Tag value = tag.get(key);
             |        return value != null && value.getType() == IntArrayTag.TYPE && ((IntArrayTag) value).getAsIntArray().length == 4;
             |    }
+            |
+            |    public static java.util.Optional<net.minecraft.core.BlockPos> readBlockPos(CompoundTag tag, String key) {
+            |        return tag.getIntArray(key)
+            |            .filter(data -> data.length == 3)
+            |            .map(data -> new net.minecraft.core.BlockPos(data[0], data[1], data[2]));
+            |    }
+            |
+            |    public static IntArrayTag writeBlockPos(net.minecraft.core.BlockPos pos) {
+            |        return new IntArrayTag(new int[]{pos.getX(), pos.getY(), pos.getZ()});
+            |    }
             |}
             |""".trimMargin()
         return mapOf(project.resolve("src/main/java/${qualified.replace('.', '/')}.java") to source)
@@ -139,7 +151,12 @@ internal class Neo2612NbtValues {
         private const val NBT_UTILS = "net.minecraft.nbt.NbtUtils"
         private val ARRAYS = mapOf("getByteArray" to "byte", "getIntArray" to "int", "getLongArray" to "long")
         private val UUIDS = setOf("putUUID", "getUUID", "hasUUID")
-        private val UUID_UTILITY_PARAMETERS = mapOf("createUUID" to "java.util.UUID", "loadUUID" to "net.minecraft.nbt.Tag")
+        private val NBT_UTILITY_PARAMETERS = mapOf(
+            "createUUID" to listOf("java.util.UUID"),
+            "loadUUID" to listOf("net.minecraft.nbt.Tag"),
+            "readBlockPos" to listOf(COMPOUND, "java.lang.String"),
+            "writeBlockPos" to listOf("net.minecraft.core.BlockPos")
+        )
         val names = listOf(COMPOUND, NBT_UTILS)
     }
 }

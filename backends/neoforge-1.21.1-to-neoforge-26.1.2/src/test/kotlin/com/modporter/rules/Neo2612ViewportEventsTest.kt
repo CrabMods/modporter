@@ -29,6 +29,8 @@ class Neo2612ViewportEventsTest {
             "net/minecraft/world/level/material/FogType.java" to "package net.minecraft.world.level.material; public enum FogType { LAVA, WATER, POWDER_SNOW, NONE }",
             "net/minecraft/client/renderer/FogRenderer.java" to "package net.minecraft.client.renderer; public class FogRenderer { public enum FogMode { FOG_SKY, FOG_TERRAIN } }",
             "net/neoforged/bus/api/SubscribeEvent.java" to "package net.neoforged.bus.api; public @interface SubscribeEvent {}",
+            "net/neoforged/bus/api/IEventBus.java" to "package net.neoforged.bus.api; public interface IEventBus { void register(Object listener); void unregister(Object listener); }",
+            "net/neoforged/neoforge/common/NeoForge.java" to "package net.neoforged.neoforge.common; public class NeoForge { public static final net.neoforged.bus.api.IEventBus EVENT_BUS = null; }",
             "net/neoforged/fml/common/EventBusSubscriber.java" to "package net.neoforged.fml.common; public @interface EventBusSubscriber {}",
             "net/minecraft/client/renderer/DimensionSpecialEffects.java" to "package net.minecraft.client.renderer; public abstract class DimensionSpecialEffects {}",
             "net/neoforged/neoforge/client/event/RenderLevelStageEvent.java" to "package net.neoforged.neoforge.client.event; public class RenderLevelStageEvent {}",
@@ -585,5 +587,46 @@ class Neo2612ViewportEventsTest {
         // A caller outside a client render event listener: 1.21.1's render thread assertion is unproven.
         fails(project("thread", mapOf("Effects.java" to effects, "Stage.java" to stage, "Tick.java" to "package example; class Tick { static void tick() { Effects.SHIELDS.render(null, 0.0, 0.0, 0.0); } }")),
             "calls it outside a client render event listener")
+    }
+
+    @Test fun `instance RenderFog listener registered via NeoForge EVENT_BUS routes through LegacyRenderFog while unregistered or unregistered-later fails closed`() {
+        val listener = """
+            package example;
+            import net.neoforged.bus.api.SubscribeEvent;
+            import net.neoforged.neoforge.client.event.ViewportEvent;
+            public class ClientFog {
+                @SubscribeEvent
+                public void onFog(ViewportEvent.RenderFog event) {
+                    event.setNearPlaneDistance(-8.0F);
+                    event.setFarPlaneDistance(50.0F);
+                    event.setCanceled(true);
+                }
+            }
+        """
+        val proxy = """
+            package example;
+            import net.neoforged.neoforge.common.NeoForge;
+            public class ClientInit {
+                public static void init() {
+                    NeoForge.EVENT_BUS.register(new ClientFog());
+                }
+            }
+        """
+        val root = project("instance-fog", mapOf("ClientFog.java" to listener, "ClientInit.java" to proxy))
+        val result = run(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val fogOut = root.resolve("src/main/java/example/ClientFog.java").readText()
+        assertTrue(fogOut.contains("LegacyRenderFog event") && !fogOut.contains("@SubscribeEvent"), fogOut)
+        val proxyOut = root.resolve("src/main/java/example/ClientInit.java").readText()
+        assertTrue(proxyOut.contains("LegacyRenderFog.registerListener(new ClientFog())"), proxyOut)
+        val genFog = root.resolve("src/main/java/com/modporter/generated/example/v2612/client/render/LegacyRenderFog.java").readText()
+        assertTrue(genFog.contains("registerListener(") && genFog.contains("modporterFogListener.onFog(event)"), genFog)
+
+        // Negative: unregistered instance RenderFog listener fails closed.
+        fails(project("instance-fog-unreg", mapOf("ClientFog.java" to listener)), "statically provable")
+        // Negative: instance RenderFog listener that is later unregistered fails closed.
+        val unregProxy = proxy.replace("NeoForge.EVENT_BUS.register(new ClientFog());",
+            "ClientFog f = new ClientFog(); NeoForge.EVENT_BUS.register(f); NeoForge.EVENT_BUS.unregister(f);")
+        fails(project("instance-fog-unregister", mapOf("ClientFog.java" to listener, "ClientInit.java" to unregProxy)), "statically provable")
     }
 }

@@ -742,6 +742,44 @@ class Neo2612ParticleContractsTest {
         assertTrue(result.notes.any { it.text.contains("depth test LESS_THAN_OR_EQUAL (inherited in 1.21.1") }, result.notes.joinToString { it.text })
     }
 
+    @Test fun `a direct Particle subclass using ParticleRenderType CUSTOM routes through LegacyParticleGroups CUSTOM`() {
+        val (root, api) = fixture("custom-group")
+        geometryApi(api)
+        put(api, "net/minecraft/client/particle/ParticleRenderType.java", """
+            package net.minecraft.client.particle;
+            public interface ParticleRenderType {
+                ParticleRenderType CUSTOM = new ParticleRenderType() {};
+                ParticleRenderType PARTICLE_SHEET_OPAQUE = new ParticleRenderType() {};
+                ParticleRenderType PARTICLE_SHEET_TRANSLUCENT = new ParticleRenderType() {};
+                ParticleRenderType PARTICLE_SHEET_LIT = new ParticleRenderType() {};
+                ParticleRenderType TERRAIN_SHEET = new ParticleRenderType() {};
+                ParticleRenderType NO_RENDER = new ParticleRenderType() {};
+            }
+        """)
+        put(root, "src/main/java/example/CustomGeo.java", """
+            package example;
+            import com.mojang.blaze3d.vertex.VertexConsumer;
+            import net.minecraft.client.Camera;
+            import net.minecraft.client.multiplayer.ClientLevel;
+            import net.minecraft.client.particle.Particle;
+            import net.minecraft.client.particle.ParticleRenderType;
+            public class CustomGeo extends Particle {
+                public CustomGeo(ClientLevel level, double x, double y, double z) { super(level, x, y, z); }
+                @Override public ParticleRenderType getRenderType() { return ParticleRenderType.CUSTOM; }
+                @Override public void render(VertexConsumer buffer, Camera camera, float partial) {}
+            }
+        """)
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = root.resolve("src/main/java/example/CustomGeo.java").readText()
+        assertTrue(output.contains("extends com.modporter.generated.example.v2612.client.particle.LegacyParticle"), output)
+        assertTrue(output.contains("public net.minecraft.client.particle.ParticleRenderType getGroup()"), output)
+        assertTrue(output.contains("return com.modporter.generated.example.v2612.client.particle.LegacyParticleGroups.CUSTOM;"), output)
+        val groups = root.resolve("src/main/java/com/modporter/generated/example/v2612/client/particle/LegacyParticleGroups.java").readText()
+        assertTrue(groups.contains("public static final ParticleRenderType CUSTOM = new ParticleRenderType(\"example:custom\");"), groups)
+        assertTrue(groups.contains("event.register(CUSTOM, engine -> new CustomGroup(engine, CUSTOM));"), groups)
+    }
+
     @Test fun `particle geometry groups refuse unproven inherited state and mixed constants atomically`() {
         val modTypes = """
             package example;
@@ -944,5 +982,252 @@ class Neo2612ParticleContractsTest {
         assertTrue(output.contains("event.registerSpriteSet(a, sprites -> null);"), output)
         assertTrue(output.contains("event.registerSpriteSet(a, SpriteFactory::new);"), output)
         assertTrue(output.contains("event.registerSpecial(b, (type, lvl, x, y, z, xs, ys, zs) -> null);"), output)
+    }
+
+    @Test fun `effectively final translucent sprite render type with default src-alpha pair maps to Layer TRANSLUCENT and rejects reassignment or conflicting blend`() {
+        val transparentType = """
+            package example;
+            import com.mojang.blaze3d.platform.GlStateManager;
+            import com.mojang.blaze3d.systems.RenderSystem;
+            import com.mojang.blaze3d.vertex.BufferBuilder;
+            import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+            import com.mojang.blaze3d.vertex.Tesselator;
+            import com.mojang.blaze3d.vertex.VertexFormat;
+            import net.minecraft.client.particle.ParticleRenderType;
+            import net.minecraft.client.renderer.texture.TextureAtlas;
+            import net.minecraft.client.renderer.texture.TextureManager;
+            public class ModTypes {
+                public static ParticleRenderType SHEET_TRANSPARENT = new ParticleRenderType() {
+                    public BufferBuilder begin(Tesselator tesselator, TextureManager textures) {
+                        RenderSystem.depthMask(true);
+                        RenderSystem.setShaderTexture(0, TextureAtlas.LOCATION_PARTICLES);
+                        RenderSystem.enableBlend();
+                        RenderSystem.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
+                        return tesselator.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.PARTICLE);
+                    }
+                    public String toString() { return "SHEET_TRANSPARENT"; }
+                };
+            }
+        """.trimIndent()
+        val (root, api) = fixture("effectively-final-transparent", leaf.replace("return ParticleRenderType.PARTICLE_SHEET_OPAQUE;", "return ModTypes.SHEET_TRANSPARENT;"))
+        geometryApi(api)
+        put(root, "src/main/java/example/ModTypes.java", transparentType)
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val types = root.resolve("src/main/java/example/ModTypes.java").readText()
+        assertTrue(types.contains("public static net.minecraft.client.particle.SingleQuadParticle.Layer SHEET_TRANSPARENT = net.minecraft.client.particle.SingleQuadParticle.Layer.TRANSLUCENT;"), types)
+        assertFalse(types.contains("java.lang.reflect"), types)
+
+        // Negative 1: reassigned non-final static field refuses atomically.
+        val (r1, a1) = fixture("reassigned-static-type", leaf.replace("return ParticleRenderType.PARTICLE_SHEET_OPAQUE;", "return ModTypes.SHEET_TRANSPARENT;"))
+        geometryApi(a1)
+        put(r1, "src/main/java/example/ModTypes.java", transparentType.replace("public class ModTypes {", "public class ModTypes {\n    static void mutate() { SHEET_TRANSPARENT = null; }"))
+        val before1 = snapshot(r1)
+        assertTrue(run(r1, a1).errors.isNotEmpty())
+        assertEquals(before1, snapshot(r1))
+
+        // Negative 2: conflicting custom blendFunc(ONE, ONE) prevents default-blend cache proof and refuses atomically.
+        val (r2, a2) = fixture("conflicting-blend-type", leaf.replace("return ParticleRenderType.PARTICLE_SHEET_OPAQUE;", "return ModTypes.SHEET_TRANSPARENT;"))
+        geometryApi(a2)
+        put(r2, "src/main/java/example/ModTypes.java", transparentType)
+        put(r2, "src/main/java/example/Cube.java", cube)
+        val before2 = snapshot(r2)
+        assertTrue(run(r2, a2).errors.isNotEmpty())
+        assertEquals(before2, snapshot(r2))
+
+        // Negative 3: non-translucent (solid pass) with blendFunc(SRC_ALPHA, ONE_MINUS_SRC_ALPHA) refuses atomically.
+        val (r3, a3) = fixture("solid-pass-default-blend", leaf.replace("return ParticleRenderType.PARTICLE_SHEET_OPAQUE;", "return ModTypes.SHEET_TRANSPARENT;"))
+        geometryApi(a3)
+        put(r3, "src/main/java/example/ModTypes.java", transparentType.replace("public String toString() { return \"SHEET_TRANSPARENT\"; }", "public boolean isTranslucent() { return false; }\n        public String toString() { return \"SHEET_TRANSPARENT\"; }"))
+        val before3 = snapshot(r3)
+        assertTrue(run(r3, a3).errors.isNotEmpty())
+        assertEquals(before3, snapshot(r3))
+
+        // Optional mod JAR on compile classpath implementing ParticleRenderType is skipped when not required in neoforge.mods.toml,
+        // while a required mod JAR or non-mod library JAR implementing ParticleRenderType still fails closed.
+        val (r4, a4) = fixture("optional-vs-required-jar", leaf.replace("return ParticleRenderType.PARTICLE_SHEET_OPAQUE;", "return ModTypes.SHEET_TRANSPARENT;"))
+        geometryApi(a4)
+        put(r4, "src/main/java/example/ModTypes.java", transparentType)
+        val extraSrc = temp.resolve("extra-prt-src").createDirectories()
+        val extraOut = temp.resolve("extra-prt-cls").createDirectories()
+        val implFile = put(extraSrc, "other/OtherType.java", "package other; public class OtherType implements net.minecraft.client.particle.ParticleRenderType { public com.mojang.blaze3d.vertex.BufferBuilder begin(com.mojang.blaze3d.vertex.Tesselator t, net.minecraft.client.renderer.texture.TextureManager m) { return null; } }")
+        val apiPrt = a4.resolve("net/minecraft/client/particle/ParticleRenderType.java")
+        val apiBuf = a4.resolve("com/mojang/blaze3d/vertex/BufferBuilder.java")
+        val apiTes = a4.resolve("com/mojang/blaze3d/vertex/Tesselator.java")
+        val apiTex = a4.resolve("net/minecraft/client/renderer/texture/TextureManager.java")
+        val apiFmt = a4.resolve("com/mojang/blaze3d/vertex/VertexFormat.java")
+        assertEquals(0, requireNotNull(ToolProvider.getSystemJavaCompiler()).run(null, null, null,
+            "-proc:none", "-d", extraOut.toString(), implFile.toString(), apiPrt.toString(), apiBuf.toString(), apiTes.toString(), apiTex.toString(), apiFmt.toString()))
+        val implBytes = extraOut.resolve("other/OtherType.class").readBytes()
+        fun makeJar(name: String, modsToml: String?): Path {
+            val jar = temp.resolve(name)
+            java.util.zip.ZipOutputStream(Files.newOutputStream(jar)).use { zip ->
+                zip.putNextEntry(java.util.zip.ZipEntry("other/OtherType.class")); zip.write(implBytes); zip.closeEntry()
+                if (modsToml != null) {
+                    zip.putNextEntry(java.util.zip.ZipEntry("META-INF/neoforge.mods.toml")); zip.write(modsToml.toByteArray()); zip.closeEntry()
+                }
+            }
+            return jar
+        }
+        val optJar = makeJar("opt-mod.jar", "[[mods]]\nmodId=\"optmod\"\n")
+        val libJar = makeJar("bare-lib.jar", null)
+        put(r4, "src/main/resources/META-INF/neoforge.mods.toml", "[[mods]]\nmodId=\"example\"\n[[dependencies.example]]\nmodId=\"neoforge\"\nmandatory=true\n")
+        fun runWithJar(jar: Path): Neo2612ParticleContracts {
+            val solver = CombinedTypeSolver()
+            val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
+            solver.add(JavaParserTypeSolver(a4, config)); solver.add(JavaParserTypeSolver(r4.resolve("src/main/java"), config)); solver.add(ReflectionTypeSolver())
+            val parser = com.github.javaparser.JavaParser(config)
+            val units = listOf("Leaf", "ModTypes").map { parser.parse(r4.resolve("src/main/java/example/$it.java")).result.get() }
+            val mod = listOf(com.modporter.platforms.neoforge.ResolvedSourceModule("other", "other", "1.0", jar, "compileClasspath"))
+            return Neo2612ParticleContracts(r4, units, solver, { mod })
+        }
+        runWithJar(optJar) // Optional mod JAR ignored -> succeeds.
+        assertFailsWith<IllegalArgumentException> { runWithJar(libJar) } // Non-mod JAR still fails closed.
+        put(r4, "src/main/resources/META-INF/neoforge.mods.toml", "[[mods]]\nmodId=\"example\"\n[[dependencies.example]]\nmodId=\"optmod\"\ntype=\"required\"\n")
+        assertFailsWith<IllegalArgumentException> { runWithJar(optJar) } // Required mod JAR fails closed.
+    }
+
+    @Test fun `redundant light layer, balanced activeTexture toggle, and verified no-alpha-cutoff particle shader emit GLSL 330 pipeline`() {
+        val (root, api) = fixture("no-alpha-cutoff-shader", leaf.replace("return ParticleRenderType.PARTICLE_SHEET_OPAQUE;", "return ModTypes.ADDITIVE;"))
+        geometryApi(api)
+        put(api, "net/minecraft/client/renderer/LightTexture.java", "package net.minecraft.client.renderer; public class LightTexture { public void turnOnLightLayer() {} }")
+        put(api, "net/minecraft/client/renderer/ShaderInstance.java", """
+            package net.minecraft.client.renderer;
+            public class ShaderInstance {
+                public ShaderInstance(Object prov, net.minecraft.resources.ResourceLocation id, com.mojang.blaze3d.vertex.VertexFormat fmt) {}
+            }
+        """)
+        put(api, "net/minecraft/client/renderer/GameRenderer.java", """
+            package net.minecraft.client.renderer;
+            public class GameRenderer {
+                public LightTexture lightTexture() { return new LightTexture(); }
+                public static ShaderInstance getParticleShader() { return null; }
+            }
+        """)
+        put(api, "net/minecraft/client/Minecraft.java", """
+            package net.minecraft.client;
+            public class Minecraft {
+                public final net.minecraft.client.renderer.GameRenderer gameRenderer = new net.minecraft.client.renderer.GameRenderer();
+                public static Minecraft getInstance() { return new Minecraft(); }
+            }
+        """)
+        put(api, "net/minecraft/resources/ResourceLocation.java", """
+            package net.minecraft.resources;
+            public class ResourceLocation {
+                public static ResourceLocation fromNamespaceAndPath(String ns, String path) { return null; }
+            }
+        """)
+        put(api, "org/lwjgl/opengl/GL13.java", "package org.lwjgl.opengl; public class GL13 { public static final int GL_TEXTURE0 = 33984; public static final int GL_TEXTURE2 = 33986; }")
+        put(api, "net/neoforged/neoforge/client/event/RegisterShadersEvent.java", """
+            package net.neoforged.neoforge.client.event;
+            public class RegisterShadersEvent {
+                public Object getResourceProvider() { return null; }
+                public void registerShader(net.minecraft.client.renderer.ShaderInstance s, java.util.function.Consumer<net.minecraft.client.renderer.ShaderInstance> cb) {}
+            }
+        """)
+        put(api, "com/mojang/blaze3d/systems/RenderSystem.java", """
+            package com.mojang.blaze3d.systems;
+            import com.mojang.blaze3d.platform.GlStateManager;
+            import java.util.function.Supplier;
+            import net.minecraft.client.renderer.ShaderInstance;
+            import net.minecraft.resources.ResourceLocation;
+            public class RenderSystem {
+                public static void activeTexture(int unit) {}
+                public static void depthMask(boolean v) {}
+                public static void enableDepthTest() {}
+                public static void disableDepthTest() {}
+                public static void enableBlend() {}
+                public static void disableBlend() {}
+                public static void defaultBlendFunc() {}
+                public static void blendFunc(GlStateManager.SourceFactor s, GlStateManager.DestFactor d) {}
+                public static void setShader(Supplier<ShaderInstance> s) {}
+                public static void setShaderTexture(int unit, ResourceLocation loc) {}
+            }
+        """)
+        put(root, "src/main/resources/assets/example/shaders/core/no_cutoff.json", """
+            {"vertex":"particle","fragment":"example:no_cutoff"}
+        """)
+        put(root, "src/main/resources/assets/example/shaders/core/no_cutoff.fsh", """
+            #version 150
+            #moj_import <fog.glsl>
+            uniform sampler2D Sampler0;
+            uniform vec4 ColorModulator;
+            uniform float FogStart;
+            uniform float FogEnd;
+            uniform vec4 FogColor;
+            in float vertexDistance;
+            in vec2 texCoord0;
+            in vec4 vertexColor;
+            out vec4 fragColor;
+            void main() {
+                vec4 color = texture(Sampler0, texCoord0) * vertexColor * ColorModulator;
+                fragColor = linear_fog(color, vertexDistance, FogStart, FogEnd, FogColor);
+            }
+        """)
+        val modTypesSrc = """
+            package example;
+            import com.mojang.blaze3d.platform.GlStateManager;
+            import com.mojang.blaze3d.systems.RenderSystem;
+            import com.mojang.blaze3d.vertex.*;
+            import java.util.function.Supplier;
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.client.particle.ParticleRenderType;
+            import net.minecraft.client.renderer.GameRenderer;
+            import net.minecraft.client.renderer.ShaderInstance;
+            import net.minecraft.client.renderer.texture.TextureAtlas;
+            import net.minecraft.client.renderer.texture.TextureManager;
+            import net.minecraft.resources.ResourceLocation;
+            import net.neoforged.neoforge.client.event.RegisterShadersEvent;
+            import org.lwjgl.opengl.GL13;
+            public class ModTypes {
+                private static Supplier<ShaderInstance> SHADER = GameRenderer::getParticleShader;
+                public static final ParticleRenderType ADDITIVE = new ParticleRenderType() {
+                    @Override public BufferBuilder begin(Tesselator tesselator, TextureManager manager) {
+                        Minecraft.getInstance().gameRenderer.lightTexture().turnOnLightLayer();
+                        RenderSystem.activeTexture(GL13.GL_TEXTURE2);
+                        RenderSystem.activeTexture(GL13.GL_TEXTURE0);
+                        RenderSystem.depthMask(false);
+                        RenderSystem.setShader(SHADER);
+                        RenderSystem.setShaderTexture(0, TextureAtlas.LOCATION_PARTICLES);
+                        RenderSystem.enableBlend();
+                        RenderSystem.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE);
+                        return tesselator.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.PARTICLE);
+                    }
+                };
+                public static void onRegisterShaders(RegisterShadersEvent event) {
+                    ShaderInstance s = new ShaderInstance(event.getResourceProvider(), ResourceLocation.fromNamespaceAndPath("example", "no_cutoff"), DefaultVertexFormat.PARTICLE);
+                    event.registerShader(s, loaded -> SHADER = () -> loaded);
+                }
+            }
+        """.trimIndent()
+        put(root, "src/main/java/example/ModTypes.java", modTypesSrc)
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val updated = root.resolve("src/main/java/example/ModTypes.java").readText()
+        assertTrue(updated.contains("core/modporter_particle_no_alpha_cutoff"), updated)
+        assertTrue(updated.contains("SourceFactor.SRC_ALPHA"), updated)
+        val generatedFsh = root.resolve("src/main/resources/assets/example/shaders/core/modporter_particle_no_alpha_cutoff.fsh")
+        assertTrue(Files.isRegularFile(generatedFsh))
+        assertTrue(generatedFsh.readText().contains("#version 330") && !generatedFsh.readText().contains("discard"))
+
+        // Negative 1: unbalanced activeTexture left on GL_TEXTURE2 fails closed
+        val (rBadUnit, aBadUnit) = fixture("bad-active-unit", leaf.replace("return ParticleRenderType.PARTICLE_SHEET_OPAQUE;", "return ModTypes.ADDITIVE;"))
+        put(rBadUnit, "src/main/resources/assets/example/shaders/core/no_cutoff.json", """{"vertex":"particle","fragment":"example:no_cutoff"}""")
+        put(rBadUnit, "src/main/resources/assets/example/shaders/core/no_cutoff.fsh", root.resolve("src/main/resources/assets/example/shaders/core/no_cutoff.fsh").readText())
+        put(rBadUnit, "src/main/java/example/ModTypes.java", modTypesSrc.replace("RenderSystem.activeTexture(GL13.GL_TEXTURE0);", ""))
+        assertTrue(run(rBadUnit, aBadUnit).errors.isNotEmpty())
+
+        // Negative 2: custom shader with extra uniform / custom math fails closed
+        val (rBadShader, aBadShader) = fixture("bad-custom-shader", leaf.replace("return ParticleRenderType.PARTICLE_SHEET_OPAQUE;", "return ModTypes.ADDITIVE;"))
+        put(rBadShader, "src/main/resources/assets/example/shaders/core/no_cutoff.json", """{"vertex":"particle","fragment":"example:no_cutoff"}""")
+        put(rBadShader, "src/main/resources/assets/example/shaders/core/no_cutoff.fsh", """
+            #version 150
+            #moj_import <fog.glsl>
+            uniform sampler2D Sampler0;
+            uniform float CustomFactor;
+            void main() { vec4 color = texture(Sampler0, texCoord0) * CustomFactor; fragColor = color; }
+        """)
+        put(rBadShader, "src/main/java/example/ModTypes.java", modTypesSrc)
+        assertTrue(run(rBadShader, aBadShader).errors.isNotEmpty())
     }
 }

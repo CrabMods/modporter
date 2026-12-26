@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.List;
+import net.minecraft.core.HolderGetter;
+import net.minecraft.core.HolderSet;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ToolMaterial;
+import net.minecraft.world.item.component.Tool;
+import net.minecraft.world.item.component.Weapon;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+
+/**
+ * 1.21.1 SwordItem(Tier, Item.Properties) when the subclass supplies its own Properties or custom attributes:
+ * applies tier durability/repairable/enchantable and 26.1.2 sword mining/weapon components without overwriting
+ * caller-supplied ItemAttributeModifiers.
+ */
+public final class LegacySwordProperties {
+    private LegacySwordProperties() {}
+
+    public static Item.Properties apply(ToolMaterial material, Item.Properties properties) {
+        HolderGetter<Block> blocks = BuiltInRegistries.acquireBootstrapRegistrationLookup(BuiltInRegistries.BLOCK);
+        Item.Properties configured = properties
+            .durability(material.durability())
+            .repairable(material.repairItems())
+            .component(DataComponents.TOOL, new Tool(
+                List.of(
+                    Tool.Rule.minesAndDrops(HolderSet.direct(Blocks.COBWEB.builtInRegistryHolder()), 15.0F),
+                    Tool.Rule.overrideSpeed(blocks.getOrThrow(BlockTags.SWORD_INSTANTLY_MINES), Float.MAX_VALUE),
+                    Tool.Rule.overrideSpeed(blocks.getOrThrow(BlockTags.SWORD_EFFICIENT), 1.5F)
+                ),
+                1.0F,
+                2,
+                false
+            ))
+            .component(DataComponents.WEAPON, new Weapon(1));
+        return material.enchantmentValue() > 0 ? configured.enchantable(material.enchantmentValue()) : configured;
+    }
+}

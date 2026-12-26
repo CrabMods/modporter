@@ -126,6 +126,41 @@ class Neo2612ContainerContractsTest {
         assertTrue(supported.notes.any { "same source key selector pairs the item read and save" in it.text })
         val colliding = run("colliding-key", "DiscItem")
         assertTrue(colliding.errors.any { "no proven item data provenance" in it }, colliding.errors.joinToString("\n"))
+
+        // Literal prefix key (`"Slot" + i`) pairs item loadAdditional and saveAdditional, while colliding prefix write refuses.
+        fun runPrefix(name: String, extraKey: String): com.modporter.core.pipeline.PassResult {
+            val source = temp.resolve(name).createDirectories()
+            put(source, "gradle.properties", "mod_id=example\n")
+            put(source, "src/main/java/example/PrefixSlots.java", """
+                package example;
+                import net.minecraft.core.HolderLookup.Provider;
+                import net.minecraft.nbt.CompoundTag;
+                import net.minecraft.world.item.ItemStack;
+                import net.minecraft.world.level.block.entity.BlockEntity;
+                class PrefixSlots extends BlockEntity {
+                    ItemStack[] items = new ItemStack[2];
+                    @Override protected void loadAdditional(CompoundTag tag, Provider registry) {
+                        super.loadAdditional(tag, registry);
+                        for (int i = 0; i < 2; i++) {
+                            items[i] = ItemStack.parseOptional(registry, tag.getCompound("Slot" + i));
+                        }
+                    }
+                    @Override protected void saveAdditional(CompoundTag tag, Provider registry) {
+                        super.saveAdditional(tag, registry);
+                        tag.putInt("$extraKey", 1);
+                        for (int i = 0; i < 2; i++) {
+                            tag.put("Slot" + i, items[i].save(registry, new CompoundTag()));
+                        }
+                    }
+                }
+            """.trimIndent())
+            return pass(source, api)
+        }
+        val prefixOk = runPrefix("paired-prefix", "Count")
+        assertTrue(prefixOk.errors.isEmpty(), prefixOk.errors.joinToString("\n"))
+        assertTrue(prefixOk.notes.any { "literal key prefix \"Slot\"" in it.text }, prefixOk.notes.joinToString("\n"))
+        val prefixBad = runPrefix("colliding-prefix", "SlotExtra")
+        assertTrue(prefixBad.errors.any { "no proven item data provenance" in it }, prefixBad.errors.joinToString("\n"))
     }
 
     @Test fun `a freshly written native registry id and unit count use the current item codec`() {
@@ -1422,5 +1457,83 @@ class Neo2612ContainerContractsTest {
         """.trimIndent())
         val failed = pass(source2, api)
         assertTrue(failed.errors.any { "has no proven item data provenance" in it && "a parameter its method reassigns" in it }, failed.errors.joinToString())
+    }
+
+    @Test fun `local tag directly initialized from ItemStack saveOptional marks list entries while unmarked local fails closed`() {
+        val (source, api) = fixture()
+        put(api, "net/minecraft/nbt/Tag.java", "package net.minecraft.nbt; public interface Tag {}")
+        put(api, "net/minecraft/nbt/CompoundTag.java", """
+            package net.minecraft.nbt;
+            public class CompoundTag implements Tag {
+                public CompoundTag getCompound(String key) { return new CompoundTag(); }
+                public ListTag getList(String key, int type) { return new ListTag(); }
+                public void put(String key, Tag value) {}
+                public void putByte(String key, byte value) {}
+            }
+        """.trimIndent())
+        put(api, "net/minecraft/nbt/ListTag.java", """
+            package net.minecraft.nbt;
+            public class ListTag implements Tag {
+                public boolean add(Tag tag) { return true; }
+                public CompoundTag getCompound(int i) { return new CompoundTag(); }
+                public int size() { return 0; }
+            }
+        """.trimIndent())
+        put(api, "net/minecraft/world/item/ItemStack.java", """
+            package net.minecraft.world.item;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.nbt.*;
+            public class ItemStack {
+                public Tag save(HolderLookup.Provider registries, Tag tag) { return tag; }
+                public Tag saveOptional(HolderLookup.Provider registries) { return new CompoundTag(); }
+                public static ItemStack parseOptional(HolderLookup.Provider registries, CompoundTag tag) { return new ItemStack(); }
+            }
+        """.trimIndent())
+        put(source, "src/main/java/example/Pouch.java", """
+            package example;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.nbt.*;
+            import net.minecraft.world.item.ItemStack;
+            public class Pouch {
+                CompoundTag write(ItemStack stack, HolderLookup.Provider registries) {
+                    CompoundTag tag = new CompoundTag();
+                    ListTag list = new ListTag();
+                    Tag saved = stack.saveOptional(registries);
+                    list.add(saved);
+                    tag.put("Items", list);
+                    return tag;
+                }
+                ItemStack read(ItemStack stack, HolderLookup.Provider registries) {
+                    CompoundTag tag = write(stack, registries);
+                    return ItemStack.parseOptional(registries, tag.getList("Items", 10).getCompound(0));
+                }
+            }
+        """.trimIndent())
+        val ok = pass(source, api)
+        assertTrue(ok.errors.isEmpty(), ok.errors.joinToString())
+
+        val sourceBad = temp.resolve("bad-local-tag/input").createDirectories()
+        put(sourceBad, "gradle.properties", "mod_id=example\n")
+        put(sourceBad, "src/main/java/example/BadPouch.java", """
+            package example;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.nbt.*;
+            import net.minecraft.world.item.ItemStack;
+            public class BadPouch {
+                CompoundTag write(HolderLookup.Provider registries) {
+                    CompoundTag tag = new CompoundTag();
+                    ListTag list = new ListTag();
+                    Tag raw = new CompoundTag();
+                    list.add(raw);
+                    tag.put("Items", list);
+                    return tag;
+                }
+                ItemStack read(HolderLookup.Provider registries) {
+                    return ItemStack.parseOptional(registries, write(registries).getList("Items", 10).getCompound(0));
+                }
+            }
+        """.trimIndent())
+        val bad = pass(sourceBad, api)
+        assertTrue(bad.errors.any { "without the item data marker" in it }, bad.errors.joinToString())
     }
 }
