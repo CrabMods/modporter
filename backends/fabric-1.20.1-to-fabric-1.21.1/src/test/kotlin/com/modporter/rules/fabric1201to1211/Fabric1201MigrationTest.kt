@@ -834,7 +834,7 @@ class Fabric1201MigrationTest {
             put("com/synth/demo/mixin/DupBMixin.java", "package com.synth.demo.mixin; import org.spongepowered.asm.mixin.Mixin; @Mixin(targets = \"com.example.optb.ApiB\") public class DupBMixin {}")
         }
         val elevenList = (0..10).joinToString(",") { "\"ElevenMixin$it\"" }
-        val extraRes = mapOf(
+        val posExtraRes = mapOf(
             "demo.eleven.mixins.json" to """{"required":false,"package":"com.synth.demo.mixin","compatibilityLevel":"JAVA_17","client":[$elevenList]}""",
             "demo.mixunk.mixins.json" to """{"required":false,"package":"com.synth.demo.mixin","compatibilityLevel":"JAVA_17","client":["MixedUnknownMixin"]}""",
             "demo.mixcore.mixins.json" to """{"required":false,"package":"com.synth.demo.mixin","compatibilityLevel":"JAVA_17","client":["MixedCoreMixin"]}""",
@@ -842,16 +842,18 @@ class Fabric1201MigrationTest {
             "demo.unknown.mixins.json" to """{"required":false,"package":"com.synth.demo.mixin","compatibilityLevel":"JAVA_17","client":["UnknownOnlyMixin"]}""",
             "demo.dualjar.mixins.json" to """{"required":false,"package":"com.synth.demo.mixin","compatibilityLevel":"JAVA_17","client":["DualJarMixin"]}""",
             "demo.twoown.mixins.json" to """{"required":false,"package":"com.synth.demo.mixin","compatibilityLevel":"JAVA_17","client":["TwoOwnersMixin"]}""",
+        )
+        val collisionExtraRes = mapOf(
             "demo.collide.mixins.json" to """{"required":false,"package":"com.synth.demo.mixin","compatibilityLevel":"JAVA_17","client":["CollideMixin"]}""",
             "dup-mod.mixins.json" to """{"required":false,"package":"com.synth.demo.mixin","compatibilityLevel":"JAVA_17","client":["DupAMixin"]}""",
             "dup_mod.mixins.json" to """{"required":false,"package":"com.synth.demo.mixin","compatibilityLevel":"JAVA_17","client":["DupBMixin"]}""",
         )
-        writeSyntheticProject(proj, javaFiles, extraResources = extraRes)
+        writeSyntheticProject(proj, javaFiles, extraResources = posExtraRes)
         val fmj = proj.resolve("resources/fabric.mod.json")
         fmj.writeText(
             fmj.readText().replace(
                 "\"mixins\": [",
-                "\"mixins\": [${extraRes.keys.joinToString(",") { "\"$it\"" }},"
+                "\"mixins\": [${posExtraRes.keys.joinToString(",") { "\"$it\"" }},"
             )
         )
         val route = com.modporter.routes.MigrationRoutes.get("fabric-1.20.1-to-fabric-1.21.1")!!
@@ -863,7 +865,8 @@ class Fabric1201MigrationTest {
         val sdkCtx = Fabric1201SdkContext(com.modporter.registry.SdkPair.resolve(lockFile, ctx)!!)
         assertTrue(sdkCtx.resolveOptionalModOwnership("com/example/corejij/CoreSubApi") is Fabric1201SdkContext.OptionalTargetOwnership.CoreOrNonOptional)
         assertEquals(Fabric1201SdkContext.OptionalTargetOwnership.Unique("optjij"), sdkCtx.resolveOptionalModOwnership("com/example/optjij/OptSubApi"))
-        val res = Fabric1201ResourceAndValidationPass(sdkCtx).apply(proj)
+        val resPos = Fabric1201ResourceAndValidationPass(sdkCtx).apply(proj)
+        assertEquals(0, resPos.errorCount, "Unexpected refusals on non-colliding project: ${resPos.refusals}")
 
         val elevenCfg = proj.resolve("resources/demo.eleven.mixins.json").readText()
         assertTrue(elevenCfg.contains("\"plugin\": \"com.synth.demo.mixin.DemoElevenOptionalMixinPlugin\""), elevenCfg)
@@ -895,12 +898,27 @@ class Fabric1201MigrationTest {
             assertTrue(ok, "Generated 11-entry plugin failed javac: ${diagnostics.diagnostics.joinToString("\n")}")
         }
 
-        for (neg in listOf("demo.mixunk.mixins.json", "demo.mixcore.mixins.json", "demo.mixclass.mixins.json", "demo.unknown.mixins.json", "demo.dualjar.mixins.json", "demo.twoown.mixins.json", "demo.collide.mixins.json", "dup-mod.mixins.json", "dup_mod.mixins.json")) {
+        for (neg in listOf("demo.mixunk.mixins.json", "demo.mixcore.mixins.json", "demo.mixclass.mixins.json", "demo.unknown.mixins.json", "demo.dualjar.mixins.json", "demo.twoown.mixins.json")) {
             assertFalse(proj.resolve("resources/$neg").readText().contains("\"plugin\""), "$neg must not receive a generated plugin")
         }
-        assertTrue(proj.resolve("java/com/synth/demo/mixin/DemoCollideOptionalMixinPlugin.java").readText().contains("USER_SENTINEL_DO_NOT_OVERWRITE"))
-        assertFalse(java.nio.file.Files.exists(proj.resolve("java/com/synth/demo/mixin/DupModOptionalMixinPlugin.java")))
-        val collisionRefusals = res.refusals.filter { it.ruleId == "fabric.h1.optional-mixin-guard" }
+
+        // Separate collision-refusal project: must fail closed with 3 refusals AND leave all files untouched via atomic staging
+        val projCollide = tempDir.resolve("optional-mixin-guard-collide")
+        writeSyntheticProject(projCollide, javaFiles, extraResources = collisionExtraRes)
+        val fmjCol = projCollide.resolve("resources/fabric.mod.json")
+        fmjCol.writeText(
+            fmjCol.readText().replace(
+                "\"mixins\": [",
+                "\"mixins\": [${collisionExtraRes.keys.joinToString(",") { "\"$it\"" }},"
+            )
+        )
+        val resCol = Fabric1201ResourceAndValidationPass(Fabric1201SdkContext(com.modporter.registry.SdkPair.resolve(lockFile, ctx)!!)).apply(projCollide)
+        for (neg in listOf("demo.collide.mixins.json", "dup-mod.mixins.json", "dup_mod.mixins.json")) {
+            assertFalse(projCollide.resolve("resources/$neg").readText().contains("\"plugin\""), "$neg must not receive a generated plugin")
+        }
+        assertTrue(projCollide.resolve("java/com/synth/demo/mixin/DemoCollideOptionalMixinPlugin.java").readText().contains("USER_SENTINEL_DO_NOT_OVERWRITE"))
+        assertFalse(java.nio.file.Files.exists(projCollide.resolve("java/com/synth/demo/mixin/DupModOptionalMixinPlugin.java")))
+        val collisionRefusals = resCol.refusals.filter { it.ruleId == "fabric.h1.optional-mixin-guard" }
         assertEquals(3, collisionRefusals.size, "Expected 3 collision refusals (demo.collide, dup-mod, dup_mod), got: $collisionRefusals")
     }
 
@@ -2992,7 +3010,7 @@ class Fabric1201MigrationTest {
                     import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
                     @Mixin(ShulkerBoxBlock.class)
                     public class BadOnBreakCancelMixin {
-                        @Inject(method = "onBreak", at = @At("HEAD"), cancellable = true)
+                        @Inject(method = "onBreak", at = @At(value = "INVOKE", target = "Lnet/minecraft/block/entity/BlockEntity;setStackNbt(Lnet/minecraft/item/ItemStack;)V"), cancellable = true)
                         public void onBreak(World world, BlockPos pos, BlockState state, PlayerEntity player, CallbackInfo ci) {
                             ci.cancel();
                         }
@@ -3005,6 +3023,7 @@ class Fabric1201MigrationTest {
         assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.hud-render-callback" }, "Expected HudRenderCallback refusal: ${rBad.refusals}")
         assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.concrete-powder-shadow" }, "Expected ConcretePowderBlock shadow refusal: ${rBad.refusals}")
         assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.block-on-break-mixin" }, "Expected onBreak cancel refusal: ${rBad.refusals}")
+        assertTrue(badProj.resolve("java/com/synth/demo/BadOnBreakCancelMixin.java").readText().contains("setStackNbt"), "Refused onBreak mixin must remain untouched on disk")
     }
 
     @Test
@@ -3115,6 +3134,10 @@ class Fabric1201MigrationTest {
                                   "function": "minecraft:set_contents",
                                   "type": "minecraft:shulker_box",
                                   "entries": [{ "type": "minecraft:dynamic", "name": "minecraft:contents" }]
+                                },
+                                {
+                                  "function": "minecraft:looting_enchant",
+                                  "count": { "min": 0.0, "max": 1.0 }
                                 }
                               ]
                             }
@@ -3132,6 +3155,9 @@ class Fabric1201MigrationTest {
         assertTrue(outJson.contains("\"minecraft:lock\""), outJson)
         assertTrue(outJson.contains("\"minecraft:container_loot\""), outJson)
         assertTrue(outJson.contains("\"component\": \"minecraft:container\""), outJson)
+        assertTrue(outJson.contains("\"function\": \"minecraft:enchanted_count_increase\""), outJson)
+        assertTrue(outJson.contains("\"enchantment\": \"minecraft:looting\""), outJson)
+        assertFalse(outJson.contains("minecraft:looting_enchant"), outJson)
         assertFalse(outJson.contains("minecraft:copy_nbt"), outJson)
         assertFalse(outJson.contains("\"type\": \"minecraft:shulker_box\""), outJson)
 
@@ -3169,5 +3195,609 @@ class Fabric1201MigrationTest {
         )
         val rBad = Fabric1201ResourceAndValidationPass(Fabric1201SdkContext(null)).apply(badProj)
         assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.loot-table-schema" }, "Expected refusal on custom copy_nbt: ${rBad.refusals}")
+    }
+
+    @Test
+    fun `retires dead TexturedRenderLayers addDefaultTextures mixin only when atlas JSON covers all emitted sprites and refuses uncovered sprites`() {
+        val proj = tempDir.resolve("wave9-trl-pos")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/ModLayers.java" to """
+                    package com.synth.demo;
+                    import java.util.LinkedHashMap;
+                    import java.util.Map;
+                    import net.minecraft.client.render.TexturedRenderLayers;
+                    import net.minecraft.client.util.SpriteIdentifier;
+                    import net.minecraft.util.Identifier;
+                    public class ModLayers {
+                        public static final Map<String, SpriteIdentifier> MAP = new LinkedHashMap<>();
+                        public static SpriteIdentifier register(String ns, String mat) {
+                            SpriteIdentifier id = makeId(ns, mat);
+                            MAP.put(mat, id);
+                            return id;
+                        }
+                        private static SpriteIdentifier makeId(String ns, String mat) {
+                            Identifier tex = new Identifier(ns, "entity/custom_box/" + mat + "/box");
+                            return new SpriteIdentifier(TexturedRenderLayers.SHULKER_BOXES_ATLAS_TEXTURE, tex);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/TrlMixin.java" to """
+                    package com.synth.demo;
+                    import java.util.function.Consumer;
+                    import net.minecraft.client.render.TexturedRenderLayers;
+                    import net.minecraft.client.util.SpriteIdentifier;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(TexturedRenderLayers.class)
+                    public class TrlMixin {
+                        @Inject(at = @At("HEAD"), method = "addDefaultTextures")
+                        private static void addDefaultTextures(Consumer<SpriteIdentifier> adder, CallbackInfo info) {
+                            for (String mat : ModLayers.MAP.keySet()) {
+                                adder.accept(ModLayers.MAP.get(mat));
+                            }
+                        }
+                    }
+                """.trimIndent(),
+            ),
+            extraResources = mapOf(
+                "demo.client.mixins.json" to """
+                    {
+                      "required": true,
+                      "package": "com.synth.demo",
+                      "compatibilityLevel": "JAVA_17",
+                      "client": ["TrlMixin"]
+                    }
+                """.trimIndent(),
+                "assets/minecraft/atlases/shulker_boxes.json" to """
+                    {
+                      "sources": [
+                        { "type": "directory", "source": "entity/custom_box/copper", "prefix": "entity/custom_box/copper/" }
+                      ]
+                    }
+                """.trimIndent(),
+                "assets/demo/textures/entity/custom_box/copper/box.png" to "PNG",
+            ),
+        )
+        proj.resolve("resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","mixins":["demo.client.mixins.json"],"depends":{"fabricloader":">=0.15.0","minecraft":"~1.20.1"}}"""
+        )
+        val ctx = Fabric1201SdkContext(null)
+        val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
+        val r3 = Fabric1201ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, r2.errorCount, "Typed API errors: ${r2.refusals}")
+        assertEquals(0, r3.errorCount, "Resource errors: ${r3.refusals}")
+        val trlSrc = proj.resolve("java/com/synth/demo/TrlMixin.java").readText()
+        assertFalse(trlSrc.contains("addDefaultTextures"), trlSrc)
+        val mixinCfg = proj.resolve("resources/demo.client.mixins.json").readText()
+        assertFalse(mixinCfg.contains("TrlMixin"), mixinCfg)
+
+        // Negative: missing atlas JSON coverage must refuse fail-closed!
+        val badProj = tempDir.resolve("wave9-trl-neg")
+        writeSyntheticProject(
+            badProj,
+            mapOf(
+                "com/synth/demo/UncoveredTrlMixin.java" to """
+                    package com.synth.demo;
+                    import java.util.function.Consumer;
+                    import net.minecraft.client.render.TexturedRenderLayers;
+                    import net.minecraft.client.util.SpriteIdentifier;
+                    import net.minecraft.util.Identifier;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(TexturedRenderLayers.class)
+                    public class UncoveredTrlMixin {
+                        @Inject(at = @At("HEAD"), method = "addDefaultTextures")
+                        private static void addDefaultTextures(Consumer<SpriteIdentifier> adder, CallbackInfo info) {
+                            adder.accept(new SpriteIdentifier(TexturedRenderLayers.CHEST_ATLAS_TEXTURE, new Identifier("demo", "entity/chest/missing")));
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rBad = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(badProj)
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.textured-render-layers-atlas" }, "Expected refusal on uncovered sprite: ${rBad.refusals}")
+    }
+
+    @Test
+    fun `enforces intra-pass and cross-pass atomic staged writes across Passes 10 20 30 on refusal and flushes cleanly on success`() {
+        // 1. Cross-pass refusal in Pass 30 (pack.mcmeta overlays) must leave ALL Pass 10 + Pass 20 + Pass 30 files untouched on disk!
+        val atomicRefuse = tempDir.resolve("wave9-atomic-refuse")
+        writeSyntheticProject(
+            atomicRefuse,
+            mapOf(
+                "com/synth/demo/GoodId.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.util.Identifier;
+                    public class GoodId {
+                        public static final Identifier ID = new Identifier("demo", "good");
+                    }
+                """.trimIndent(),
+            ),
+            extraResources = mapOf(
+                "pack.mcmeta" to """{"pack":{"pack_format":15,"description":"x"},"overlays":{"entries":[]}}""",
+                "data/demo/recipes/r1.json" to """{"type":"minecraft:crafting_shaped","pattern":["A"],"key":{"A":{"item":"minecraft:stick"}},"result":{"item":"minecraft:torch"}}""",
+            ),
+        )
+        val buildBefore = atomicRefuse.resolve("build.gradle").readText()
+        val propsBefore = atomicRefuse.resolve("gradle.properties").readText()
+        val javaBefore = atomicRefuse.resolve("java/com/synth/demo/GoodId.java").readText()
+        val fmjBefore = atomicRefuse.resolve("resources/fabric.mod.json").readText()
+
+        val deferCtx = Fabric1201SdkContext(null, deferWritesToFinalPass = true)
+        val p1 = Fabric1201GradleBuildPass(deferCtx).apply(atomicRefuse)
+        val p2 = Fabric1201TypedApiPass(deferCtx).apply(atomicRefuse)
+        val p3 = Fabric1201ResourceAndValidationPass(deferCtx).apply(atomicRefuse)
+        assertEquals(0, p1.errorCount)
+        assertEquals(0, p2.errorCount)
+        assertTrue(p3.errorCount > 0, "Expected pack.mcmeta overlays refusal in Pass 30")
+        // Verify ZERO disk mutations occurred across ALL 3 passes!
+        assertEquals(buildBefore, atomicRefuse.resolve("build.gradle").readText())
+        assertEquals(propsBefore, atomicRefuse.resolve("gradle.properties").readText())
+        assertEquals(javaBefore, atomicRefuse.resolve("java/com/synth/demo/GoodId.java").readText())
+        assertEquals(fmjBefore, atomicRefuse.resolve("resources/fabric.mod.json").readText())
+        assertTrue(atomicRefuse.resolve("resources/data/demo/recipes/r1.json").isRegularFile())
+        assertFalse(atomicRefuse.resolve("resources/data/demo/recipe/r1.json").isRegularFile())
+
+        // 2. Cross-pass happy path (deferWritesToFinalPass = true, 0 refusals) flushes ALL 3 passes atomically at end of Pass 30
+        val atomicOk = tempDir.resolve("wave9-atomic-ok")
+        writeSyntheticProject(
+            atomicOk,
+            mapOf(
+                "com/synth/demo/GoodId.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.util.Identifier;
+                    public class GoodId {
+                        public static final Identifier ID = new Identifier("demo", "good");
+                    }
+                """.trimIndent(),
+            ),
+            extraResources = mapOf(
+                "data/demo/recipes/r1.json" to """{"type":"minecraft:crafting_shaped","pattern":["A"],"key":{"A":{"item":"minecraft:stick"}},"result":{"item":"minecraft:torch"}}""",
+            ),
+        )
+        val okCtx = Fabric1201SdkContext(null, deferWritesToFinalPass = true)
+        assertEquals(0, Fabric1201GradleBuildPass(okCtx).apply(atomicOk).errorCount)
+        assertEquals(0, Fabric1201TypedApiPass(okCtx).apply(atomicOk).errorCount)
+        // Before Pass 30 runs, Pass 10 & Pass 20 writes are still staged (not yet flushed)
+        assertTrue(atomicOk.resolve("java/com/synth/demo/GoodId.java").readText().contains("new Identifier"))
+        assertEquals(0, Fabric1201ResourceAndValidationPass(okCtx).apply(atomicOk).errorCount)
+        assertTrue(atomicOk.resolve("java/com/synth/demo/GoodId.java").readText().contains("Identifier.of(\"demo\", \"good\")"))
+        assertTrue(atomicOk.resolve("gradle.properties").readText().contains("minecraft_version=1.21.1"))
+        assertTrue(atomicOk.resolve("resources/data/demo/recipe/r1.json").readText().contains("\"id\": \"minecraft:torch\""))
+        assertFalse(atomicOk.resolve("resources/data/demo/recipes/r1.json").isRegularFile())
+    }
+
+    @Test
+    fun `hardens recipe-codec-api against Gson custom keys, non-literal keys, extra PacketByteBuf fields, and escaped RecipeInputInventory plus emits nested FQN`() {
+        // Positive: nested Outer.SubRecipe emits Outer.SubRecipe FQN
+        val pos = tempDir.resolve("wave9-recipe-nested")
+        writeSyntheticProject(
+            pos,
+            mapOf(
+                "com/synth/demo/Outer.java" to """
+                    package com.synth.demo;
+                    import com.google.gson.JsonObject;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.network.PacketByteBuf;
+                    import net.minecraft.recipe.Ingredient;
+                    import net.minecraft.recipe.RecipeSerializer;
+                    import net.minecraft.recipe.ShapedRecipe;
+                    import net.minecraft.recipe.book.CraftingRecipeCategory;
+                    import net.minecraft.util.Identifier;
+                    import net.minecraft.util.JsonHelper;
+                    import net.minecraft.util.collection.DefaultedList;
+                    public class Outer {
+                        public static class SubRecipe extends ShapedRecipe {
+                            public SubRecipe(Identifier id, String g, CraftingRecipeCategory c, int w, int h, DefaultedList<Ingredient> in, ItemStack out, boolean n) {
+                                super(id, g, c, w, h, in, out, n);
+                            }
+                        }
+                        public static class Ser implements RecipeSerializer<Outer.SubRecipe> {
+                            @Override public Outer.SubRecipe read(Identifier id, JsonObject json) {
+                                String g = JsonHelper.getString(json, "group", "");
+                                return null;
+                            }
+                            @Override public Outer.SubRecipe read(Identifier id, PacketByteBuf buf) { return null; }
+                            @Override public void write(PacketByteBuf buf, Outer.SubRecipe r) {}
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rPos = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(pos)
+        assertEquals(0, rPos.errorCount, "Unexpected errors: ${rPos.refusals}")
+        val outerSrc = pos.resolve("java/com/synth/demo/Outer.java").readText()
+        assertTrue(outerSrc.contains("MapCodec<com.synth.demo.Outer.SubRecipe> CODEC"), outerSrc)
+        assertTrue(outerSrc.contains("new com.synth.demo.Outer.SubRecipe("), outerSrc)
+
+        // Negatives: Gson json.get("extra"), JsonHelper.hasBoolean(json, "extra"), extra buf.readInt(), escaped RecipeInputInventory
+        val neg = tempDir.resolve("wave9-recipe-neg")
+        writeSyntheticProject(
+            neg,
+            mapOf(
+                "com/synth/demo/BadGsonRecipe.java" to """
+                    package com.synth.demo;
+                    import com.google.gson.JsonObject;
+                    import net.minecraft.inventory.Inventory;
+                    import net.minecraft.inventory.RecipeInputInventory;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.network.PacketByteBuf;
+                    import net.minecraft.recipe.Ingredient;
+                    import net.minecraft.recipe.RecipeSerializer;
+                    import net.minecraft.recipe.ShapedRecipe;
+                    import net.minecraft.recipe.book.CraftingRecipeCategory;
+                    import net.minecraft.registry.DynamicRegistryManager;
+                    import net.minecraft.util.Identifier;
+                    import net.minecraft.util.collection.DefaultedList;
+                    public class BadGsonRecipe extends ShapedRecipe {
+                        public BadGsonRecipe(Identifier id, String g, CraftingRecipeCategory c, int w, int h, DefaultedList<Ingredient> in, ItemStack out, boolean n) {
+                            super(id, g, c, w, h, in, out, n);
+                        }
+                        private static void helper(Inventory inv) {}
+                        @Override
+                        public ItemStack craft(RecipeInputInventory inv, DynamicRegistryManager reg) {
+                            helper(inv);
+                            return ItemStack.EMPTY;
+                        }
+                        public static class Ser implements RecipeSerializer<BadGsonRecipe> {
+                            @Override public BadGsonRecipe read(Identifier id, JsonObject json) {
+                                boolean f = json.has("custom_flag");
+                                return null;
+                            }
+                            @Override public BadGsonRecipe read(Identifier id, PacketByteBuf buf) {
+                                int extra = buf.readInt();
+                                return null;
+                            }
+                            @Override public void write(PacketByteBuf buf, BadGsonRecipe r) {
+                                buf.writeInt(1);
+                            }
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rNeg = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(neg)
+        assertTrue(rNeg.refusals.count { it.ruleId == "fabric.h1.recipe-codec-api" } >= 2, "Expected refusals for escaped inv + custom Gson/PacketByteBuf: ${rNeg.refusals}")
+    }
+
+    @Test
+    fun `migrates TameableEntity setTamed, Item getFoodComponent, TintableAnimalModel setColorMultiplier, 5-arg MobEntity initialize, and client mixin relocation while refusing private WolfEntity setCollarColor`() {
+        val proj = tempDir.resolve("wave9-wolf-client-reloc")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/WolfHelper.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.render.entity.model.WolfEntityModel;
+                    import net.minecraft.entity.EntityData;
+                    import net.minecraft.entity.EntityType;
+                    import net.minecraft.entity.SpawnReason;
+                    import net.minecraft.entity.passive.TameableEntity;
+                    import net.minecraft.entity.passive.WolfEntity;
+                    import net.minecraft.item.Item;
+                    import net.minecraft.nbt.NbtCompound;
+                    import net.minecraft.world.LocalDifficulty;
+                    import net.minecraft.world.ServerWorldAccess;
+                    import net.minecraft.world.World;
+                    public abstract class WolfHelper extends TameableEntity {
+                        protected WolfHelper(EntityType<? extends TameableEntity> t, World w) { super(t, w); }
+                        public int foodNutrition(Item item) {
+                            return item.getFoodComponent().getHunger();
+                        }
+                        public void tameNow(WolfEntity w) {
+                            w.setTamed(true);
+                        }
+                        public void tint(WolfEntityModel<WolfEntity> m, float h) {
+                            m.setColorMultiplier(h, h, h);
+                        }
+                        @Override
+                        public EntityData initialize(ServerWorldAccess world, LocalDifficulty difficulty, SpawnReason spawnReason, EntityData entityData, NbtCompound entityNbt) {
+                            return super.initialize(world, difficulty, spawnReason, entityData, entityNbt);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/ClientOnlyMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.render.entity.feature.SnowmanPumpkinFeatureRenderer;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    @Mixin(SnowmanPumpkinFeatureRenderer.class)
+                    public class ClientOnlyMixin {}
+                """.trimIndent(),
+            ),
+            extraResources = mapOf(
+                "demo.mixins.json" to """
+                    {
+                      "required": true,
+                      "package": "com.synth.demo",
+                      "compatibilityLevel": "JAVA_17",
+                      "mixins": ["ClientOnlyMixin"],
+                      "client": []
+                    }
+                """.trimIndent(),
+            ),
+        )
+        proj.resolve("resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","mixins":["demo.mixins.json"],"depends":{"fabricloader":">=0.15.0","minecraft":"~1.20.1"}}"""
+        )
+        val ctx = Fabric1201SdkContext(null, deferWritesToFinalPass = true)
+        val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
+        val r3 = Fabric1201ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, r2.errorCount, "Typed API errors: ${r2.refusals}")
+        assertEquals(0, r3.errorCount, "Resource errors: ${r3.refusals}")
+
+        val whSrc = proj.resolve("java/com/synth/demo/WolfHelper.java").readText()
+        assertTrue(whSrc.contains("item.getComponents().get(DataComponentTypes.FOOD).nutrition()"), whSrc)
+        assertTrue(whSrc.contains("w.setTamed(true, true)"), whSrc)
+        assertTrue(whSrc.contains("m.setColorMultiplier(net.minecraft.util.math.ColorHelper.Argb.fromFloats(1.0F, h, h, h))"), whSrc)
+        assertTrue(whSrc.contains("super.initialize(world, difficulty, spawnReason, entityData)"), whSrc)
+        assertFalse(whSrc.contains("NbtCompound entityNbt"), whSrc)
+
+        val mCfg = proj.resolve("resources/demo.mixins.json").readText()
+        val mJson = kotlinx.serialization.json.Json.parseToJsonElement(mCfg) as kotlinx.serialization.json.JsonObject
+        val commonMixins = (mJson["mixins"] as? kotlinx.serialization.json.JsonArray)?.map { it.toString() } ?: emptyList()
+        val clientMixins = (mJson["client"] as? kotlinx.serialization.json.JsonArray)?.map { it.toString() } ?: emptyList()
+        assertTrue(commonMixins.isEmpty() && clientMixins.contains("\"ClientOnlyMixin\""), mCfg)
+
+        // Negative: external WolfEntity.setCollarColor (private in 1.21.1) must refuse fail-closed
+        val badWolf = tempDir.resolve("wave9-wolf-neg")
+        writeSyntheticProject(
+            badWolf,
+            mapOf(
+                "com/synth/demo/BadWolfCollar.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.entity.passive.WolfEntity;
+                    import net.minecraft.util.DyeColor;
+                    public class BadWolfCollar {
+                        public void dye(WolfEntity wolf) {
+                            wolf.setCollarColor(DyeColor.BLUE);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rBad = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(badWolf)
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.tameable-wolf-api" }, "Expected refusal on private WolfEntity.setCollarColor: ${rBad.refusals}")
+    }
+
+    @Test
+    fun `migrates NbtIo readCompressed, StructureProcessorType MapCodec, AbstractBlock canPathfindThrough, ConfirmLinkScreen opening, subproject archivesBaseName, and mixed array minecraft depends with strict refusals`() {
+        val proj = tempDir.resolve("wave9b-pos")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/TowerHelper.java" to """
+                    package com.synth.demo;
+                    import com.mojang.serialization.Codec;
+                    import java.io.File;
+                    import java.io.InputStream;
+                    import net.minecraft.block.Block;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.client.gui.screen.ConfirmLinkScreen;
+                    import net.minecraft.client.gui.screen.Screen;
+                    import net.minecraft.entity.ai.pathing.NavigationType;
+                    import net.minecraft.nbt.NbtCompound;
+                    import net.minecraft.nbt.NbtIo;
+                    import net.minecraft.registry.Registries;
+                    import net.minecraft.registry.Registry;
+                    import net.minecraft.structure.processor.StructureProcessor;
+                    import net.minecraft.structure.processor.StructureProcessorType;
+                    import net.minecraft.text.Text;
+                    import net.minecraft.util.Identifier;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.world.BlockView;
+                    public class TowerHelper extends Block {
+                        public static final TowerHelper INSTANCE = new TowerHelper(Settings.create());
+                        public static final Codec<StructureProcessor> CODEC = Codec.unit(() -> null);
+                        public TowerHelper(Settings s) { super(s); }
+                        public NbtCompound loadStream(InputStream in) throws Exception { return NbtIo.readCompressed(in); }
+                        public NbtCompound loadFile(File f) throws Exception { return NbtIo.readCompressed(f); }
+                        public void reg() {
+                            Registry.register(Registries.STRUCTURE_PROCESSOR, new Identifier("demo", "proc"), (StructureProcessorType<StructureProcessor>) () -> CODEC);
+                        }
+                        @Override
+                        public boolean canPathfindThrough(BlockState state, BlockView world, BlockPos pos, NavigationType type) {
+                            return super.canPathfindThrough(state, world, pos, type);
+                        }
+                        public static class MyScreen extends Screen {
+                            public MyScreen() { super(Text.empty()); }
+                            public Object link() { return ConfirmLinkScreen.opening("https://example.org", this, true); }
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        proj.resolve("settings.gradle").writeText("rootProject.name = 'demo'\ninclude 'api'\n")
+        Files.createDirectories(proj.resolve("api"))
+        proj.resolve("api/build.gradle").writeText("archivesBaseName = project.archives_base_name + '-api'\n")
+        proj.resolve("resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.15.0","minecraft":["1.19.4","1.20.x"]}}"""
+        )
+
+        val ctx = Fabric1201SdkContext(null, deferWritesToFinalPass = true)
+        val r1 = Fabric1201GradleBuildPass(ctx).apply(proj)
+        val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
+        val r3 = Fabric1201ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, r1.errorCount, "Gradle errors: ${r1.refusals}")
+        assertEquals(0, r2.errorCount, "Typed API errors: ${r2.refusals}")
+        assertEquals(0, r3.errorCount, "Resource errors: ${r3.refusals}")
+
+        val src = proj.resolve("java/com/synth/demo/TowerHelper.java").readText()
+        assertTrue(src.contains("NbtIo.readCompressed(in, net.minecraft.nbt.NbtSizeTracker.ofUnlimitedBytes())"), src)
+        assertTrue(src.contains("NbtIo.readCompressed(f.toPath(), net.minecraft.nbt.NbtSizeTracker.ofUnlimitedBytes())"), src)
+        assertTrue(src.contains("MapCodec<StructureProcessor> CODEC = com.mojang.serialization.MapCodec.unit("), src)
+        assertTrue(src.contains("canPathfindThrough(BlockState state, NavigationType type)"), src)
+        assertTrue(src.contains("super.canPathfindThrough(state, type)"), src)
+        assertTrue(src.contains("ConfirmLinkScreen.opening(this, \"https://example.org\", true)"), src)
+        assertTrue(proj.resolve("api/build.gradle").readText().contains("base { archivesName = project.archives_base_name + '-api' }"))
+        assertTrue(proj.resolve("resources/fabric.mod.json").readText().contains("\"minecraft\": \"~1.21.1\""))
+
+        // Negatives: canPathfindThrough reading pos, side-effectful ConfirmLinkScreen args, and unproven NbtIo arg must refuse
+        val negProj = tempDir.resolve("wave9b-neg")
+        writeSyntheticProject(
+            negProj,
+            mapOf(
+                "com/synth/demo/BadBlock.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.block.Block;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.client.gui.screen.ConfirmLinkScreen;
+                    import net.minecraft.client.gui.screen.Screen;
+                    import net.minecraft.entity.ai.pathing.NavigationType;
+                    import net.minecraft.nbt.NbtIo;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.world.BlockView;
+                    public class BadBlock extends Block {
+                        public BadBlock(Settings s) { super(s); }
+                        @Override
+                        public boolean canPathfindThrough(BlockState state, BlockView world, BlockPos pos, NavigationType type) {
+                            return pos.getY() > 0;
+                        }
+                        public String url() { return "https://example.org"; }
+                        public Screen scr() { return null; }
+                        public Object badLink() { return ConfirmLinkScreen.opening(url(), scr(), false); }
+                        public void badNbt(Object unknown) throws Exception { NbtIo.readCompressed(unknown); }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rNeg = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(negProj)
+        assertTrue(rNeg.refusals.any { it.ruleId == "fabric.h1.block-pathfinding-api" }, "Expected refusal when pos is read: ${rNeg.refusals}")
+        assertTrue(rNeg.refusals.any { it.ruleId == "fabric.h1.confirm-link-screen" }, "Expected refusal on side-effectful swap: ${rNeg.refusals}")
+        assertTrue(rNeg.refusals.any { it.ruleId == "fabric.h1.nbt-io-size-tracker" }, "Expected refusal on unproven NbtIo arg: ${rNeg.refusals}")
+    }
+
+    @Test
+    fun `fails closed via mixin-shadow-validation when @Shadow method descriptor changed between 1_20_1 and 1_21_1 SDK while allowing unchanged shadows`() {
+        val lockDir = tempDir.resolve("wave9b-shadow-sdk").also { Files.createDirectories(it) }
+        fun sha256Hex(p: Path): String = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(Files.readAllBytes(p)).joinToString("") { "%02x".format(it) }
+        fun makeClassJar(jarPath: Path, methodSig: String): Path {
+            val pool = javassist.ClassPool(true)
+            val ct = pool.makeClass("net.minecraft.client.gui.hud.InGameHud")
+            ct.addMethod(javassist.CtNewMethod.make("public void tick() {}", ct))
+            ct.addMethod(javassist.CtNewMethod.make(methodSig, ct))
+            val bytes = ct.toBytecode()
+            ct.detach()
+            java.util.jar.JarOutputStream(Files.newOutputStream(jarPath)).use { jos ->
+                jos.putNextEntry(java.util.jar.JarEntry("net/minecraft/client/gui/hud/InGameHud.class"))
+                jos.write(bytes)
+                jos.closeEntry()
+            }
+            return jarPath
+        }
+        val srcJar = makeClassJar(lockDir.resolve("source.jar"), "protected void renderHotbarItem(int x, float delta) {}")
+        val tgtJar = makeClassJar(lockDir.resolve("target.jar"), "protected void renderHotbarItem(int x, double tickCounter) {}")
+        val lockFile = lockDir.resolve("sdk-lock.json")
+        lockFile.writeText(
+            """
+            {
+              "schema": "modporter.sdk-pair.v1",
+              "route": "fabric-1.20.1-to-fabric-1.21.1",
+              "source": {"path": "source.jar", "sha256": "${sha256Hex(srcJar)}"},
+              "target": {"path": "target.jar", "sha256": "${sha256Hex(tgtJar)}"},
+              "sourceClasspath": [],
+              "targetClasspath": []
+            }
+            """.trimIndent()
+        )
+        val route = com.modporter.routes.MigrationRoutes.get("fabric-1.20.1-to-fabric-1.21.1")!!
+        val mCtx = com.modporter.routes.MigrationContext(
+            route = route,
+            source = com.modporter.platforms.PlatformProfiles.get(route.source),
+            target = com.modporter.platforms.PlatformProfiles.get(route.target),
+        )
+        val sdkPair = com.modporter.registry.SdkPair.resolve(lockFile, mCtx)!!
+
+        // Positive: unchanged @Shadow tick() passes cleanly
+        val okProj = tempDir.resolve("wave9b-shadow-ok")
+        writeSyntheticProject(
+            okProj,
+            mapOf(
+                "com/synth/demo/GoodHudMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.gui.hud.InGameHud;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    @Mixin(InGameHud.class)
+                    public abstract class GoodHudMixin {
+                        @Shadow public abstract void tick();
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rOk = Fabric1201ResourceAndValidationPass(Fabric1201SdkContext(sdkPair)).apply(okProj)
+        assertEquals(0, rOk.errorCount, "Unchanged @Shadow should pass: ${rOk.refusals}")
+
+        // Negative: stale 1.20.1 @Shadow renderHotbarItem(int, float) must refuse fail-closed
+        val badProj = tempDir.resolve("wave9b-shadow-bad")
+        writeSyntheticProject(
+            badProj,
+            mapOf(
+                "com/synth/demo/BadHudMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.gui.hud.InGameHud;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    @Mixin(InGameHud.class)
+                    public abstract class BadHudMixin {
+                        @Shadow protected abstract void renderHotbarItem(int x, float delta);
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rBad = Fabric1201ResourceAndValidationPass(Fabric1201SdkContext(sdkPair)).apply(badProj)
+        assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.mixin-shadow-validation" }, "Expected stale @Shadow refusal: ${rBad.refusals}")
+    }
+
+    @Test
+    fun `migrates pure-Fabric subproject Java plus fabric_mod_json and 1_20_1 advancement display_icon_item while refusing legacy icon_nbt`() {
+        val proj = tempDir.resolve("wave9c-subproj-adv")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/RootMod.java" to "package com.synth.demo; import net.minecraft.util.Identifier; public class RootMod { public static final Identifier ID = new Identifier(\"demo\", \"root\"); }",
+            ),
+            extraResources = mapOf(
+                "data/demo/advancements/root.json" to """{"display":{"icon":{"item":"minecraft:lodestone"},"title":"Root"},"criteria":{"tick":{"trigger":"minecraft:tick"}}}""",
+            ),
+        )
+        proj.resolve("settings.gradle").writeText("rootProject.name = 'demo'\ninclude 'api'\n")
+        val apiJava = proj.resolve("api/src/main/java/com/synth/demo/api/ApiUtil.java")
+        Files.createDirectories(apiJava.parent)
+        apiJava.writeText("package com.synth.demo.api; import net.minecraft.util.Identifier; public class ApiUtil { public static Identifier id(String p) { return new Identifier(\"demo\", p); } }\n")
+        val apiFmj = proj.resolve("api/src/main/resources/fabric.mod.json")
+        Files.createDirectories(apiFmj.parent)
+        apiFmj.writeText("""{"schemaVersion":1,"id":"demo-api","version":"1.0.0","depends":{"fabricloader":">=0.14.0","minecraft":"1.20.1"}}""")
+
+        val ctx = Fabric1201SdkContext(null, deferWritesToFinalPass = true)
+        val r1 = Fabric1201GradleBuildPass(ctx).apply(proj)
+        val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
+        val r3 = Fabric1201ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, r1.errorCount + r2.errorCount + r3.errorCount, "Unexpected errors: ${r1.refusals + r2.refusals + r3.refusals}")
+
+        assertTrue(apiJava.readText().contains("Identifier.of(\"demo\", p)"), apiJava.readText())
+        assertTrue(apiFmj.readText().contains("\"minecraft\": \"~1.21.1\""), apiFmj.readText())
+        val movedAdv = proj.resolve("resources/data/demo/advancement/root.json")
+        assertTrue(Files.isRegularFile(movedAdv), "Expected advancements/ -> advancement/ rename")
+        val advText = movedAdv.readText()
+        assertTrue(advText.contains("\"id\": \"minecraft:lodestone\"") && !advText.contains("\"item\""), advText)
+
+        // Negative: advancement display.icon.nbt must refuse fail-closed
+        val negAdv = tempDir.resolve("wave9c-adv-neg")
+        writeSyntheticProject(
+            negAdv,
+            mapOf("com/synth/demo/Noop.java" to "package com.synth.demo; public class Noop {}"),
+            extraResources = mapOf(
+                "data/demo/advancements/bad.json" to """{"display":{"icon":{"item":"minecraft:diamond_sword","nbt":"{Damage:1}"},"title":"Bad"},"criteria":{"tick":{"trigger":"minecraft:tick"}}}""",
+            ),
+        )
+        val rNeg = Fabric1201ResourceAndValidationPass(Fabric1201SdkContext(null)).apply(negAdv)
+        assertTrue(rNeg.refusals.any { it.ruleId == "fabric.h1.advancement-json-schema" }, "Expected advancement icon.nbt refusal: ${rNeg.refusals}")
     }
 }

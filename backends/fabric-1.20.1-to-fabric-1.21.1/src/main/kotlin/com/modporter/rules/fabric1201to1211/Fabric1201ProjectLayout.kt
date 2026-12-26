@@ -143,6 +143,25 @@ internal object Fabric1201ProjectLayout {
             }
         }
 
+        // Discover pure-Fabric Gradle subprojects declared in settings.gradle (e.g. :api), excluding multi-loader modules
+        val settingsFile = root.resolve("settings.gradle").takeIf { it.isRegularFile() }
+            ?: root.resolve("settings.gradle.kts").takeIf { it.isRegularFile() }
+        if (settingsFile != null) {
+            val multiLoaderNames = setOf("forge", "neoforge", "common", "quilt", "xplat", "shared")
+            val includeRx = Regex("""(?m)^\s*include\s*\(?\s*([^\r\n)]+)""")
+            for (m in includeRx.findAll(settingsFile.readText())) {
+                for (q in QUOTED_LITERAL.findAll(m.groupValues[1])) {
+                    val sub = q.groupValues[1].trim().removePrefix(":").replace(':', '/')
+                    val segs = sub.split('/').map { it.lowercase() }
+                    if (sub.isBlank() || ".." in sub || segs.any { it in multiLoaderNames }) continue
+                    if (root.resolve("$sub/src/main/java").isDirectory()) javaRels.add("$sub/src/main/java")
+                    if (root.resolve("$sub/src/client/java").isDirectory()) javaRels.add("$sub/src/client/java")
+                    if (root.resolve("$sub/src/main/resources").isDirectory()) resRels.add("$sub/src/main/resources")
+                    if (root.resolve("$sub/src/client/resources").isDirectory()) resRels.add("$sub/src/client/resources")
+                }
+            }
+        }
+
         // Keep only existing directories, preferring authored non-default roots if default is absent
         val existingJava = javaRels.map { root.resolve(it) }.filter { it.isDirectory() }
         val existingRes = resRels.map { root.resolve(it) }.filter { it.isDirectory() }

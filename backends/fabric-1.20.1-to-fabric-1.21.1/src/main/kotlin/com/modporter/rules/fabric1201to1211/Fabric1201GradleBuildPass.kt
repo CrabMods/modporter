@@ -89,6 +89,7 @@ internal class Fabric1201GradleBuildPass(
     private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val info = Fabric1201ProjectLayout.inspect(root)
+        val staging = sdk.staging(root)
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
         val notes = mutableListOf<ReportNote>()
@@ -103,6 +104,10 @@ internal class Fabric1201GradleBuildPass(
                     "Ambiguous mapping configuration: both Yarn and officialMojangMappings declared."
                 )
             )
+            if (write) {
+                sdk.recordPassRefusals(root, refusals.size)
+                staging.clear()
+            }
             return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
         }
         if (info.mappingMode == Fabric1201ProjectLayout.MappingMode.OFFICIAL) {
@@ -114,6 +119,10 @@ internal class Fabric1201GradleBuildPass(
                     "This Yarn H1 backend does not accept official Mojang-mapped Fabric 1.20.1 projects."
                 )
             )
+            if (write) {
+                sdk.recordPassRefusals(root, refusals.size)
+                staging.clear()
+            }
             return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
         }
 
@@ -149,7 +158,7 @@ internal class Fabric1201GradleBuildPass(
                     )
                 )
                 accepted.add("fabric.h1.gradle-wrapper")
-                if (write) wrapperProps.writeText(updated)
+                if (write) staging.stageWrite(wrapperProps, updated)
             }
         }
 
@@ -211,7 +220,7 @@ internal class Fabric1201GradleBuildPass(
                 }
             }
             if (changed && write) {
-                propsFile.writeText(updatedLines.joinToString(nl))
+                staging.stageWrite(propsFile, updatedLines.joinToString(nl))
             }
         }
 
@@ -463,7 +472,87 @@ internal class Fabric1201GradleBuildPass(
             }
 
             if (updated != orig && write) {
-                buildFile.writeText(updated)
+                staging.stageWrite(buildFile, updated)
+            }
+        }
+
+        // 4. Migrate subproject build.gradle files declared in settings.gradle (Gradle 9 archivesBaseName + Java 21)
+        val settingsFile = root.resolve("settings.gradle")
+        if (settingsFile.isRegularFile()) {
+            val settingsText = settingsFile.readText()
+            val includeRx = Regex("""(?m)^\s*include\s*\(?\s*([^\r\n)]+)""")
+            val subNames = linkedSetOf<String>()
+            for (m in includeRx.findAll(settingsText)) {
+                for (q in Regex("""['"]([^'"]+)['"]""").findAll(m.groupValues[1])) {
+                    val sub = q.groupValues[1].trim().removePrefix(":").replace(':', '/')
+                    if (sub.isNotBlank() && ".." !in sub) subNames.add(sub)
+                }
+            }
+            for (sub in subNames) {
+                val subBuild = root.resolve(sub).resolve("build.gradle")
+                if (!subBuild.isRegularFile()) continue
+                val orig = subBuild.readText()
+                var updated = orig
+                val abnAssign = Regex("""(?m)^(\s*)archivesBaseName\s*=\s*(.+?)\s*$""")
+                if (abnAssign.containsMatchIn(updated)) {
+                    val before = abnAssign.find(updated)!!.value
+                    updated = abnAssign.replace(updated) { m ->
+                        "${m.groupValues[1]}base { archivesName = ${m.groupValues[2]} }"
+                    }
+                    changes.add(
+                        Change(
+                            subBuild,
+                            1,
+                            "Replace deprecated archivesBaseName assignment in subproject '$sub' with base.archivesName (Gradle 9)",
+                            before.trim(),
+                            "base { archivesName = ... }",
+                            Confidence.HIGH,
+                            "fabric.h1.archives-base-name",
+                        )
+                    )
+                    accepted.add("fabric.h1.archives-base-name")
+                }
+                if (updated.contains("project.archivesBaseName")) {
+                    updated = updated.replace("project.archivesBaseName", "project.base.archivesName.get()")
+                    changes.add(
+                        Change(
+                            subBuild,
+                            1,
+                            "Replace deprecated project.archivesBaseName read in subproject '$sub'",
+                            "project.archivesBaseName",
+                            "project.base.archivesName.get()",
+                            Confidence.HIGH,
+                            "fabric.h1.archives-base-name",
+                        )
+                    )
+                    accepted.add("fabric.h1.archives-base-name")
+                }
+                val subJavaRx = Regex("""options\.release\s*=\s*17\b""")
+                if (subJavaRx.containsMatchIn(updated)) {
+                    updated = subJavaRx.replace(updated, "options.release = $TARGET_JAVA")
+                    changes.add(
+                        Change(
+                            subBuild,
+                            1,
+                            "Upgrade Java release to $TARGET_JAVA in subproject '$sub'",
+                            "options.release = 17",
+                            "options.release = $TARGET_JAVA",
+                            Confidence.HIGH,
+                            "fabric.h1.java-release",
+                        )
+                    )
+                    accepted.add("fabric.h1.java-release")
+                }
+                if (updated != orig && write) {
+                    staging.stageWrite(subBuild, updated)
+                }
+            }
+        }
+
+        if (write) {
+            sdk.recordPassRefusals(root, refusals.size)
+            if (!sdk.deferWritesToFinalPass) {
+                if (refusals.isEmpty()) staging.flush() else staging.clear()
             }
         }
 

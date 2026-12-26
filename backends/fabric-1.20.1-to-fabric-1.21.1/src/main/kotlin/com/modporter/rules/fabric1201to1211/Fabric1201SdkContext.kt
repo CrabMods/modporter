@@ -25,7 +25,10 @@ import kotlin.io.path.isRegularFile
  * Shared paired SDK context for a single Fabric 1.20.1 -> Fabric 1.21.1 `--sdk-lock` run.
  * Uses Javassist bytecode indices, JavaParser symbol solvers, and in-memory nested JiJ scanning.
  */
-internal class Fabric1201SdkContext(val sdkPair: SdkPair? = null) {
+internal class Fabric1201SdkContext(
+    val sdkPair: SdkPair? = null,
+    val deferWritesToFinalPass: Boolean = false,
+) {
     data class GeneratedJava(
         val relPath: String,
         val source: String,
@@ -372,6 +375,179 @@ internal class Fabric1201SdkContext(val sdkPair: SdkPair? = null) {
     private val addedClientEntrypoints = ConcurrentHashMap<Path, MutableSet<String>>()
     private val addedClientMixins = ConcurrentHashMap<Path, MutableSet<String>>()
     private val migratedShapedRecipeTypes = ConcurrentHashMap<Path, MutableSet<String>>()
+    private val retiredMixinClasses = ConcurrentHashMap<Path, MutableSet<String>>()
+    private val stagedFiles = ConcurrentHashMap<Path, StagedFs>()
+    private val priorRefusalCounts = ConcurrentHashMap<Path, Int>()
+
+    /**
+     * In-memory staged filesystem supporting intra-pass and cross-pass atomic writes, moves,
+     * deletes, and empty-directory cleanups. Flushed ONCE strictly when write=true and
+     * total refusals across all passes == 0.
+     */
+    class StagedFs {
+        private val writes = linkedMapOf<Path, String>()
+        private val moves = linkedMapOf<Path, Path>() // dst -> original src on disk
+        private val movedSources = linkedSetOf<Path>()
+        private val deletes = linkedSetOf<Path>()
+        private val cleanupEmptyDirs = linkedSetOf<Path>()
+
+        private fun norm(path: Path): Path = path.toAbsolutePath().normalize()
+
+        fun stageWrite(path: Path, content: String) {
+            val n = norm(path)
+            deletes.remove(n)
+            writes[n] = content
+        }
+
+        fun stageMove(src: Path, dst: Path) {
+            val ns = norm(src)
+            val nd = norm(dst)
+            if (ns == nd) return
+            deletes.remove(nd)
+            val stagedContent = writes.remove(ns)
+            if (stagedContent != null) {
+                writes[nd] = stagedContent
+                val origSrc = moves.remove(ns)
+                if (origSrc != null) {
+                    moves[nd] = origSrc
+                } else if (Files.exists(ns)) {
+                    deletes.add(ns)
+                    movedSources.add(ns)
+                }
+            } else {
+                val origSrc = moves.remove(ns) ?: ns
+                moves[nd] = origSrc
+                movedSources.add(ns)
+                movedSources.add(origSrc)
+            }
+        }
+
+        fun stageDelete(path: Path) {
+            val n = norm(path)
+            writes.remove(n)
+            val origSrc = moves.remove(n)
+            if (origSrc != null) deletes.add(origSrc)
+            deletes.add(n)
+        }
+
+        fun stageCleanupEmptyDir(dir: Path) {
+            cleanupEmptyDirs.add(norm(dir))
+        }
+
+        fun exists(path: Path): Boolean {
+            val n = norm(path)
+            if (n in writes || n in moves) return true
+            if (n in deletes || n in movedSources) return false
+            return Files.exists(n)
+        }
+
+        fun isRegularFile(path: Path): Boolean {
+            val n = norm(path)
+            if (n in writes || n in moves) return true
+            if (n in deletes || n in movedSources) return false
+            return Files.isRegularFile(n)
+        }
+
+        fun readText(path: Path): String {
+            val n = norm(path)
+            writes[n]?.let { return it }
+            moves[n]?.let { return Files.readString(it, UTF_8) }
+            return Files.readString(n, UTF_8)
+        }
+
+        fun readBytes(path: Path): ByteArray {
+            val n = norm(path)
+            writes[n]?.let { return it.toByteArray(UTF_8) }
+            moves[n]?.let { return Files.readAllBytes(it) }
+            return Files.readAllBytes(n)
+        }
+
+        fun listRegularFilesUnder(dir: Path): List<Path> {
+            val nd = norm(dir)
+            val result = linkedSetOf<Path>()
+            if (Files.isDirectory(nd)) {
+                Files.walk(nd).use { s ->
+                    s.filter { Files.isRegularFile(it) }.forEach { p ->
+                        val np = norm(p)
+                        if (np !in deletes && np !in movedSources) result.add(np)
+                    }
+                }
+            }
+            for (p in writes.keys) {
+                if (p.startsWith(nd) && p != nd) result.add(p)
+            }
+            for (p in moves.keys) {
+                if (p.startsWith(nd) && p != nd) result.add(p)
+            }
+            return result.sorted()
+        }
+
+        fun allStagedJavaFiles(baseJavaFiles: List<Path>): List<Path> {
+            val result = linkedSetOf<Path>()
+            for (f in baseJavaFiles) {
+                val nf = norm(f)
+                if (nf !in deletes && nf !in movedSources) result.add(nf)
+            }
+            for (p in writes.keys) {
+                if (p.fileName.toString().endsWith(".java")) result.add(p)
+            }
+            for (p in moves.keys) {
+                if (p.fileName.toString().endsWith(".java")) result.add(p)
+            }
+            return result.sorted()
+        }
+
+        fun flush() {
+            for ((dst, src) in moves) {
+                if (dst in writes) {
+                    Files.deleteIfExists(src)
+                } else if (Files.exists(src)) {
+                    Files.createDirectories(dst.parent)
+                    Files.move(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                }
+            }
+            for ((path, content) in writes) {
+                Files.createDirectories(path.parent)
+                Files.writeString(path, content, UTF_8)
+            }
+            for (path in deletes) {
+                Files.deleteIfExists(path)
+            }
+            for (dir in cleanupEmptyDirs) {
+                if (Files.isDirectory(dir)) {
+                    Files.walk(dir).use { s ->
+                        s.sorted(Comparator.reverseOrder()).forEach { p ->
+                            if (Files.isDirectory(p) && Files.list(p).use { it.findAny().isEmpty }) {
+                                Files.deleteIfExists(p)
+                            }
+                        }
+                    }
+                }
+            }
+            clear()
+        }
+
+        fun clear() {
+            writes.clear()
+            moves.clear()
+            movedSources.clear()
+            deletes.clear()
+            cleanupEmptyDirs.clear()
+        }
+    }
+
+    fun staging(project: Path): StagedFs =
+        stagedFiles.computeIfAbsent(project.toAbsolutePath().normalize()) { StagedFs() }
+
+    fun recordPassRefusals(project: Path, count: Int) {
+        if (count > 0) {
+            val key = project.toAbsolutePath().normalize()
+            priorRefusalCounts.merge(key, count, Int::plus)
+        }
+    }
+
+    fun hasPriorRefusals(project: Path): Boolean =
+        (priorRefusalCounts[project.toAbsolutePath().normalize()] ?: 0) > 0
 
     fun recordGeneratedJava(project: Path, item: GeneratedJava) {
         generatedJava.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedMapOf() }[item.relPath] = item
@@ -414,4 +590,11 @@ internal class Fabric1201SdkContext(val sdkPair: SdkPair? = null) {
 
     fun migratedShapedRecipeTypeIds(project: Path): Set<String> =
         migratedShapedRecipeTypes[project.toAbsolutePath().normalize()].orEmpty()
+
+    fun recordRetiredMixinClass(project: Path, mixinFqn: String) {
+        retiredMixinClasses.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedSetOf() }.add(mixinFqn)
+    }
+
+    fun retiredMixinClasses(project: Path): Set<String> =
+        retiredMixinClasses[project.toAbsolutePath().normalize()].orEmpty()
 }

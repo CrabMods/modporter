@@ -44,14 +44,19 @@ internal class Fabric1201ResourceAndValidationPass(
         "fabric.h1.emit-generated-resource",
         "fabric.h1.fabric-mod-json",
         "fabric.h1.mixin-compat-level",
+        "fabric.h1.retire-empty-mixin-entry",
+        "fabric.h1.mixin-client-relocation",
         "fabric.h1.optional-mixin-guard",
         "fabric.h1.pack-mcmeta",
         "fabric.h1.datapack-singular-dirs",
         "fabric.h1.recipe-json-schema",
         "fabric.h1.loot-table-schema",
+        "fabric.h1.advancement-json-schema",
         "fabric.h1.validate-no-deleted-imports",
+        "fabric.h1.mixin-shadow-validation",
     )
 
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     private val prettyJson = Json { prettyPrint = true; prettyPrintIndent = "  " }
 
     private val deleted1201Imports = listOf(
@@ -125,6 +130,7 @@ internal class Fabric1201ResourceAndValidationPass(
     private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val info = Fabric1201ProjectLayout.inspect(root)
+        val staging = sdk.staging(root)
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
         val notes = mutableListOf<ReportNote>()
@@ -135,7 +141,7 @@ internal class Fabric1201ResourceAndValidationPass(
         for (gen in sdk.generatedJava(root)) {
             val targetRoot = if (gen.clientSide && info.isSplitEnvironment) info.clientJavaRoot else info.primaryJavaRoot
             val target = targetRoot.resolve(gen.relPath)
-            val collides = Files.exists(target) && (!target.isRegularFile() || target.readText() != gen.source)
+            val collides = staging.exists(target) && (!staging.isRegularFile(target) || staging.readText(target) != gen.source)
             if (collides) {
                 refusals.add(
                     RuleRefusal(
@@ -161,15 +167,14 @@ internal class Fabric1201ResourceAndValidationPass(
             )
             accepted.add(gen.ruleId)
             if (write) {
-                Files.createDirectories(target.parent)
-                target.writeText(gen.source)
+                staging.stageWrite(target, gen.source)
             }
         }
 
         // 1b. Write/merge generated resources (e.g., assets/minecraft/atlases/gui.json, data/<ns>/painting_variant/*.json)
         for (res in sdk.generatedResources(root)) {
             val target = info.primaryResourceRoot.resolve(res.relPath)
-            if (res.atlasSourceType == null && Files.exists(target) && (!target.isRegularFile() || target.readText() != res.content)) {
+            if (res.atlasSourceType == null && staging.exists(target) && (!staging.isRegularFile(target) || staging.readText(target) != res.content)) {
                 refusals.add(
                     RuleRefusal(
                         res.ruleId,
@@ -180,8 +185,8 @@ internal class Fabric1201ResourceAndValidationPass(
                 )
                 continue
             }
-            val contentToWrite = if (res.atlasSourceType != null && target.isRegularFile()) {
-                val existing = Json.parseToJsonElement(target.readText()).jsonObject.toMutableMap()
+            val contentToWrite = if (res.atlasSourceType != null && staging.isRegularFile(target)) {
+                val existing = Json.parseToJsonElement(staging.readText(target)).jsonObject.toMutableMap()
                 val existingSources = (existing["sources"] as? JsonArray)?.toMutableList() ?: mutableListOf()
                 val alreadyPresent = existingSources.any { el ->
                     (el as? JsonObject)?.get("type")?.jsonPrimitive?.content == res.atlasSourceType
@@ -199,7 +204,7 @@ internal class Fabric1201ResourceAndValidationPass(
                     target,
                     1,
                     res.description,
-                    if (target.isRegularFile()) res.relPath else "(generated)",
+                    if (staging.isRegularFile(target)) res.relPath else "(generated)",
                     res.relPath,
                     Confidence.HIGH,
                     "fabric.h1.emit-generated-resource",
@@ -207,20 +212,27 @@ internal class Fabric1201ResourceAndValidationPass(
             )
             accepted.add("fabric.h1.emit-generated-resource")
             if (write) {
-                Files.createDirectories(target.parent)
-                target.writeText(contentToWrite)
+                staging.stageWrite(target, contentToWrite)
             }
         }
 
-        // 2. Update fabric.mod.json (loader range + generated entrypoints)
-        val fmj = info.fabricModJson
-        if (fmj != null && fmj.isRegularFile()) {
+        // 2. Update fabric.mod.json across root and pure-Fabric subprojects (loader range + generated entrypoints)
+        val allFmjs = buildList {
+            info.fabricModJson?.let { add(it) }
+            for (rr in info.resourceRoots) {
+                val cand = rr.resolve("fabric.mod.json")
+                if (cand.isRegularFile() && cand !in this) add(cand)
+            }
+        }
+        for (fmj in allFmjs) {
+            if (!fmj.isRegularFile()) continue
+            val isPrimaryFmj = (fmj == info.fabricModJson)
             val orig = fmj.readText().removePrefix("\uFEFF")
             val obj = Json.parseToJsonElement(orig).jsonObject.toMutableMap()
             var changed = false
 
-            val mainEntries = sdk.mainEntrypoints(root)
-            val clientEntries = sdk.clientEntrypoints(root)
+            val mainEntries = if (isPrimaryFmj) sdk.mainEntrypoints(root) else emptyList()
+            val clientEntries = if (isPrimaryFmj) sdk.clientEntrypoints(root) else emptyList()
             if (mainEntries.isNotEmpty() || clientEntries.isNotEmpty()) {
                 val epMap = (obj["entrypoints"] as? JsonObject)?.toMutableMap() ?: linkedMapOf()
                 fun entryKey(el: JsonElement): String? = when (el) {
@@ -273,7 +285,11 @@ internal class Fabric1201ResourceAndValidationPass(
                     }
                     is JsonArray -> {
                         val elems = mcDep.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
-                        if (elems.isNotEmpty() && elems.size == mcDep.size && elems.all { is120LockedMinecraftRange(it) }) {
+                        val accepts121 = elems.any { s ->
+                            val t = s.trim()
+                            t == "*" || t.contains("1.21") || t.startsWith(">=") || (t.startsWith(">") && !t.contains("<"))
+                        }
+                        if (elems.isNotEmpty() && elems.size == mcDep.size && elems.any { is120LockedMinecraftRange(it) } && !accepts121) {
                             depsMap["minecraft"] = JsonPrimitive("~1.21.1")
                             depsChanged = true
                         }
@@ -314,19 +330,36 @@ internal class Fabric1201ResourceAndValidationPass(
                     )
                 )
                 accepted.add("fabric.h1.fabric-mod-json")
-                if (write) fmj.writeText(rendered)
+                if (write) staging.stageWrite(fmj, rendered)
             }
         }
 
-        // 3. Update *.mixins.json compatibilityLevel -> JAVA_21 and register generated client mixins
+        // Parse virtual (staged) project Java ASTs once for client-mixin relocation + optional mixin guard
+        val mixinParser = JavaParser(
+            ParserConfiguration()
+                .setCharacterEncoding(UTF_8)
+                .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
+        )
+        val stagedJavaAsts = linkedMapOf<Path, com.github.javaparser.ast.CompilationUnit>()
+        for (jf in staging.allStagedJavaFiles(info.allJavaFiles)) {
+            val res = mixinParser.parse(staging.readText(jf))
+            if (res.isSuccessful && res.result.isPresent) stagedJavaAsts[jf] = res.result.get()
+        }
+        val stagedAllTypes = Fabric1201AstResolver.collectProjectTypes(stagedJavaAsts)
+
+        // 3. Update *.mixins.json compatibilityLevel -> JAVA_21, register generated client mixins,
+        //    retire empty mixins, and relocate client-only-target mixins from common "mixins" to "client"
         val extraClientMixins = sdk.clientMixins(root)
+        val retiredMixins = sdk.retiredMixinClasses(root)
         var attachedClientMixins = false
         for (decl in info.mixinDeclarations) {
             val cfgPath = decl.configPath ?: continue
-            if (!cfgPath.isRegularFile()) continue
-            val orig = cfgPath.readText().removePrefix("\uFEFF")
+            if (!staging.isRegularFile(cfgPath)) continue
+            val orig = staging.readText(cfgPath).removePrefix("\uFEFF")
             val obj = Json.parseToJsonElement(orig).jsonObject.toMutableMap()
             var changed = false
+            val retiredRemoved = mutableListOf<String>()
+            val relocatedToClient = mutableListOf<String>()
 
             val oldCompat = obj["compatibilityLevel"]?.jsonPrimitive?.content
             if (oldCompat == "JAVA_17" || oldCompat == "JAVA_16" || oldCompat == "JAVA_8") {
@@ -346,21 +379,103 @@ internal class Fabric1201ResourceAndValidationPass(
                 attachedClientMixins = true
             }
 
-            if (changed) {
+            val mixinPkg = decl.packageName?.takeIf { it.isNotBlank() }
+            if (retiredMixins.isNotEmpty() && mixinPkg != null) {
+                for (sectionKey in listOf("mixins", "client", "server")) {
+                    val arr = obj[sectionKey] as? JsonArray ?: continue
+                    val kept = mutableListOf<JsonElement>()
+                    for (el in arr) {
+                        val name = (el as? JsonPrimitive)?.takeIf { it.isString }?.content
+                        val fqn = if (name != null) "$mixinPkg.$name" else null
+                        if (name != null && fqn != null && fqn in retiredMixins) {
+                            retiredRemoved.add(name)
+                        } else {
+                            kept.add(el)
+                        }
+                    }
+                    if (kept.size != arr.size) {
+                        obj[sectionKey] = JsonArray(kept)
+                    }
+                }
+            }
+
+            // Relocate strictly client-targeted mixins (all @Mixin targets under net.minecraft.client.*)
+            // out of common "mixins" into "client" so dedicated servers do not emit ClassNotFoundException warnings.
+            if (mixinPkg != null) {
+                val commonArr = obj["mixins"] as? JsonArray
+                if (commonArr != null && commonArr.isNotEmpty()) {
+                    val keptCommon = mutableListOf<JsonElement>()
+                    val clientList = (obj["client"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }?.toMutableList()
+                        ?: mutableListOf()
+                    for (el in commonArr) {
+                        val name = (el as? JsonPrimitive)?.takeIf { it.isString }?.content
+                        val fqn = if (name != null) "$mixinPkg.$name" else null
+                        val td = fqn?.let { stagedAllTypes[it] }
+                        val tdCu = td?.findCompilationUnit()?.orElse(null)
+                        val isClientOnlyTarget = if (td != null && tdCu != null) {
+                            val r = Fabric1201AstResolver(tdCu, stagedAllTypes, bytecodeIndex = sdk.targetIndex ?: sdk.sourceIndex)
+                            val targets = r.resolveExactMixinTargets(td)
+                            targets != null && targets.isNotEmpty() && targets.all { it.startsWith("net.minecraft.client.") }
+                        } else false
+                        if (isClientOnlyTarget && name != null) {
+                            relocatedToClient.add(name)
+                            if (name !in clientList) clientList.add(name)
+                        } else {
+                            keptCommon.add(el)
+                        }
+                    }
+                    if (relocatedToClient.isNotEmpty()) {
+                        obj["mixins"] = JsonArray(keptCommon)
+                        obj["client"] = buildJsonArray { clientList.forEach { add(JsonPrimitive(it)) } }
+                    }
+                }
+            }
+
+            if (changed || retiredRemoved.isNotEmpty() || relocatedToClient.isNotEmpty()) {
                 val rendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(obj)) + "\n"
-                changes.add(
-                    Change(
-                        cfgPath,
-                        1,
-                        "Update mixin config compatibilityLevel to JAVA_21 and register generated client accessors",
-                        decl.configName + " ($oldCompat)",
-                        decl.configName + " (JAVA_21)",
-                        Confidence.HIGH,
-                        "fabric.h1.mixin-compat-level",
+                if (changed) {
+                    changes.add(
+                        Change(
+                            cfgPath,
+                            1,
+                            "Update mixin config compatibilityLevel to JAVA_21 and register generated client accessors",
+                            decl.configName + " ($oldCompat)",
+                            decl.configName + " (JAVA_21)",
+                            Confidence.HIGH,
+                            "fabric.h1.mixin-compat-level",
+                        )
                     )
-                )
-                accepted.add("fabric.h1.mixin-compat-level")
-                if (write) cfgPath.writeText(rendered)
+                    accepted.add("fabric.h1.mixin-compat-level")
+                }
+                if (retiredRemoved.isNotEmpty()) {
+                    changes.add(
+                        Change(
+                            cfgPath,
+                            1,
+                            "Remove empty retired mixin entry ${retiredRemoved.joinToString(", ")} from ${decl.configName}",
+                            retiredRemoved.joinToString(", "),
+                            "(retired)",
+                            Confidence.HIGH,
+                            "fabric.h1.retire-empty-mixin-entry",
+                        )
+                    )
+                    accepted.add("fabric.h1.retire-empty-mixin-entry")
+                }
+                if (relocatedToClient.isNotEmpty()) {
+                    changes.add(
+                        Change(
+                            cfgPath,
+                            1,
+                            "Relocate client-only-target mixin(s) ${relocatedToClient.joinToString(", ")} from common 'mixins' to 'client' in ${decl.configName}",
+                            "mixins: [${relocatedToClient.joinToString(", ")}]",
+                            "client: [${relocatedToClient.joinToString(", ")}]",
+                            Confidence.HIGH,
+                            "fabric.h1.mixin-client-relocation",
+                        )
+                    )
+                    accepted.add("fabric.h1.mixin-client-relocation")
+                }
+                if (write) staging.stageWrite(cfgPath, rendered)
             }
         }
 
@@ -380,16 +495,7 @@ internal class Fabric1201ResourceAndValidationPass(
         //     unknown, core/non-optional, mixed, ambiguous owners, or plugin name collisions) and generate an
         //     IMixinConfigPlugin using Map.ofEntries(...) checking FabricLoader.isModLoaded(...).
         if (sdk.sdkPair != null) {
-            val optParserCfg = ParserConfiguration()
-                .setCharacterEncoding(UTF_8)
-                .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
-            val optParser = JavaParser(optParserCfg)
-            val optParsed = linkedMapOf<Path, com.github.javaparser.ast.CompilationUnit>()
-            for (jf in info.allJavaFiles) {
-                val res = optParser.parse(jf)
-                if (res.isSuccessful && res.result.isPresent) optParsed[jf] = res.result.get()
-            }
-            val optAllTypes = Fabric1201AstResolver.collectProjectTypes(optParsed)
+            val optAllTypes = stagedAllTypes
             val optTargetSolver = sdk.createTargetSolver(info)
             data class PlannedPlugin(
                 val cfgPath: Path,
@@ -407,8 +513,8 @@ internal class Fabric1201ResourceAndValidationPass(
                 if (decl.required) continue
                 val cfgPath = decl.configPath ?: continue
                 val mixinPkg = decl.packageName?.takeIf { it.isNotBlank() } ?: continue
-                if (!cfgPath.isRegularFile()) continue
-                val obj = Json.parseToJsonElement(cfgPath.readText()).jsonObject.toMutableMap()
+                if (!staging.isRegularFile(cfgPath)) continue
+                val obj = Json.parseToJsonElement(staging.readText(cfgPath).removePrefix("\uFEFF")).jsonObject.toMutableMap()
                 if (obj.containsKey("plugin")) continue
                 val mixinNames = (decl.commonMixins + decl.clientMixins + decl.serverMixins).distinct()
                 if (mixinNames.isEmpty()) continue
@@ -566,9 +672,8 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                 )
                 accepted.add("fabric.h1.optional-mixin-guard")
                 if (write) {
-                    Files.createDirectories(cand.pluginPath.parent)
-                    cand.pluginPath.writeText(pluginSrc)
-                    cand.cfgPath.writeText(rendered)
+                    staging.stageWrite(cand.pluginPath, pluginSrc)
+                    staging.stageWrite(cand.cfgPath, rendered)
                 }
             }
         }
@@ -644,7 +749,7 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                     )
                 )
                 accepted.add("fabric.h1.pack-mcmeta")
-                if (write) metadata.writeText(rendered)
+                if (write) staging.stageWrite(metadata, rendered)
             }
         }
 
@@ -657,17 +762,14 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
             }
             for (nsDir in namespaces) {
                 fun migratePluralDir(oldDir: Path, newDir: Path) {
-                    if (!Files.isDirectory(oldDir)) return
-                    val filesToMove = Files.walk(oldDir).use { s ->
-                        s.filter { Files.isRegularFile(it) }.sorted().toList()
-                    }
+                    val filesToMove = staging.listRegularFilesUnder(oldDir)
                     if (filesToMove.isEmpty()) return
                     var blocked = false
                     for (srcFile in filesToMove) {
                         val rel = oldDir.relativize(srcFile)
                         val dstFile = newDir.resolve(rel)
-                        if (Files.exists(dstFile)) {
-                            val same = dstFile.isRegularFile() && Files.readAllBytes(srcFile).contentEquals(Files.readAllBytes(dstFile))
+                        if (staging.exists(dstFile)) {
+                            val same = staging.isRegularFile(dstFile) && staging.readBytes(srcFile).contentEquals(staging.readBytes(dstFile))
                             if (!same) {
                                 refusals.add(
                                     RuleRefusal(
@@ -698,21 +800,13 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                         for (srcFile in filesToMove) {
                             val rel = oldDir.relativize(srcFile)
                             val dstFile = newDir.resolve(rel)
-                            Files.createDirectories(dstFile.parent)
-                            if (Files.exists(dstFile)) {
-                                Files.deleteIfExists(srcFile)
+                            if (staging.exists(dstFile)) {
+                                staging.stageDelete(srcFile)
                             } else {
-                                Files.move(srcFile, dstFile)
+                                staging.stageMove(srcFile, dstFile)
                             }
                         }
-                        // Clean up now-empty plural directories bottom-up
-                        Files.walk(oldDir).use { s ->
-                            s.sorted(Comparator.reverseOrder()).forEach { p ->
-                                if (Files.isDirectory(p) && Files.list(p).use { it.findAny().isEmpty }) {
-                                    Files.deleteIfExists(p)
-                                }
-                            }
-                        }
+                        staging.stageCleanupEmptyDir(oldDir)
                     }
                 }
                 for ((plural, singular) in singularDataDirs) {
@@ -745,15 +839,13 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
             val namespaces = Files.list(dataDir).use { s -> s.filter { Files.isDirectory(it) }.sorted().toList() }
             for (nsDir in namespaces) {
                 val recipeDirs = listOfNotNull(
-                    nsDir.resolve("recipe").takeIf { Files.isDirectory(it) },
-                    nsDir.resolve("recipes").takeIf { !write && Files.isDirectory(it) },
+                    nsDir.resolve("recipe"),
+                    nsDir.resolve("recipes").takeIf { !write },
                 )
                 for (rDir in recipeDirs) {
-                    val jsonFiles = Files.walk(rDir).use { s ->
-                        s.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".json") }.sorted().toList()
-                    }
+                    val jsonFiles = staging.listRegularFilesUnder(rDir).filter { it.fileName.toString().endsWith(".json") }
                     for (rf in jsonFiles) {
-                        val rootObj = runCatching { Json.parseToJsonElement(rf.readText().removePrefix("\uFEFF")).jsonObject }.getOrNull() ?: continue
+                        val rootObj = runCatching { Json.parseToJsonElement(staging.readText(rf).removePrefix("\uFEFF")).jsonObject }.getOrNull() ?: continue
                         val recipeType = (rootObj["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: continue
                         val normType = if (':' in recipeType) recipeType else "minecraft:$recipeType"
                         val resultEl = rootObj["result"] ?: continue
@@ -811,7 +903,7 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                                 )
                             )
                             accepted.add("fabric.h1.recipe-json-schema")
-                            if (write) rf.writeText(rendered)
+                            if (write) staging.stageWrite(rf, rendered)
                         }
                     }
                 }
@@ -834,15 +926,13 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                 val namespaces = Files.list(dataDir).use { s -> s.filter { Files.isDirectory(it) }.sorted().toList() }
                 for (nsDir in namespaces) {
                     val lootDirs = listOfNotNull(
-                        nsDir.resolve("loot_table").takeIf { Files.isDirectory(it) },
-                        nsDir.resolve("loot_tables").takeIf { !write && Files.isDirectory(it) },
+                        nsDir.resolve("loot_table"),
+                        nsDir.resolve("loot_tables").takeIf { !write },
                     )
                     for (lDir in lootDirs) {
-                        val jsonFiles = Files.walk(lDir).use { s ->
-                            s.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".json") }.sorted().toList()
-                        }
+                        val jsonFiles = staging.listRegularFilesUnder(lDir).filter { it.fileName.toString().endsWith(".json") }
                         for (lf in jsonFiles) {
-                            val rootObj = runCatching { Json.parseToJsonElement(lf.readText().removePrefix("\uFEFF")).jsonObject }.getOrNull() ?: continue
+                            val rootObj = runCatching { Json.parseToJsonElement(staging.readText(lf).removePrefix("\uFEFF")).jsonObject }.getOrNull() ?: continue
                             var changed = false
                             var refused = false
                             fun transformEl(el: JsonElement): JsonElement = when (el) {
@@ -851,6 +941,18 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                                     val fnRaw = (el["function"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                                     val fnNorm = fnRaw?.let { if (':' in it) it else "minecraft:$it" }
                                     when {
+                                        fnNorm == "minecraft:looting_enchant" -> {
+                                            changed = true
+                                            val mapped = linkedMapOf<String, JsonElement>()
+                                            mapped["function"] = JsonPrimitive("minecraft:enchanted_count_increase")
+                                            mapped["enchantment"] = JsonPrimitive("minecraft:looting")
+                                            for ((k, v) in el) {
+                                                if (k != "function" && k != "enchantment") {
+                                                    mapped[k] = transformEl(v)
+                                                }
+                                            }
+                                            JsonObject(mapped)
+                                        }
                                         fnNorm == "minecraft:set_contents" && "type" in el && "component" !in el -> {
                                             changed = true
                                             val mapped = linkedMapOf<String, JsonElement>()
@@ -931,7 +1033,7 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                                     )
                                 )
                                 accepted.add("fabric.h1.loot-table-schema")
-                                if (write) lf.writeText(rendered)
+                                if (write) staging.stageWrite(lf, rendered)
                             }
                         }
                     }
@@ -939,17 +1041,77 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
             }
         }
 
-        // 4. Validate zero deleted 1.20.1 imports, qualified refs, or Identifier constructors remain after apply
+        // 3f. Migrate 1.20.1 advancement JSON display.icon.item -> display.icon.id (refusing legacy icon.nbt)
+        run {
+            for (resRoot in info.resourceRoots) {
+                val dataDir = resRoot.resolve("data")
+                if (!Files.isDirectory(dataDir)) continue
+                val namespaces = Files.list(dataDir).use { s -> s.filter { Files.isDirectory(it) }.sorted().toList() }
+                for (nsDir in namespaces) {
+                    val advDirs = listOfNotNull(
+                        nsDir.resolve("advancement"),
+                        nsDir.resolve("advancements").takeIf { !write },
+                    )
+                    for (advDir in advDirs) {
+                    val advFiles = staging.listRegularFilesUnder(advDir).filter { it.fileName.toString().endsWith(".json") }
+                    for (af in advFiles) {
+                        val raw = staging.readText(af).removePrefix("\uFEFF")
+                        val rootObj = runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: continue
+                        val displayObj = rootObj["display"] as? JsonObject ?: continue
+                        val iconObj = displayObj["icon"] as? JsonObject ?: continue
+                        if (iconObj.containsKey("nbt")) {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h1.advancement-json-schema",
+                                    af,
+                                    1,
+                                    "[NON_LOSSLESS_FEATURE] Advancement '${info.relativeUnix(af)}' display.icon uses removed 1.20.1 'nbt' string field; cannot map losslessly to 1.21.1 DataComponents."
+                                )
+                            )
+                            continue
+                        }
+                        val itemVal = iconObj["item"]
+                        if (itemVal is JsonPrimitive && itemVal.isString && !iconObj.containsKey("id")) {
+                            val newIcon = linkedMapOf<String, JsonElement>()
+                            for ((k, v) in iconObj) {
+                                if (k == "item") newIcon["id"] = v else newIcon[k] = v
+                            }
+                            val newDisplay = displayObj.toMutableMap()
+                            newDisplay["icon"] = JsonObject(newIcon)
+                            val newRoot = rootObj.toMutableMap()
+                            newRoot["display"] = JsonObject(newDisplay)
+                            val rendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(newRoot)) + "\n"
+                            changes.add(
+                                Change(
+                                    af,
+                                    1,
+                                    "Migrate advancement display.icon.item to 1.21.1 display.icon.id",
+                                    "display.icon.item",
+                                    "display.icon.id",
+                                    Confidence.HIGH,
+                                    "fabric.h1.advancement-json-schema",
+                                )
+                            )
+                            accepted.add("fabric.h1.advancement-json-schema")
+                            if (write) staging.stageWrite(af, rendered)
+                        }
+                    }
+                    }
+                }
+            }
+        }
+
+        // 4. Validate zero deleted 1.20.1 imports, qualified refs, or Identifier constructors remain on staged virtual Java files BEFORE flushing
         if (write) {
-            val updatedInfo = Fabric1201ProjectLayout.inspect(root)
+            val allJavaFiles = staging.allStagedJavaFiles(info.allJavaFiles)
             val parser = JavaParser(
                 ParserConfiguration()
                     .setCharacterEncoding(UTF_8)
                     .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
             )
             val parsedUpdated = linkedMapOf<Path, com.github.javaparser.ast.CompilationUnit>()
-            for (file in updatedInfo.allJavaFiles) {
-                val res = parser.parse(file)
+            for (file in allJavaFiles) {
+                val res = parser.parse(staging.readText(file))
                 if (!res.isSuccessful || res.result.isEmpty) {
                     refusals.add(
                         RuleRefusal("fabric.h1.validate-no-deleted-imports", file, 1, "Failed to parse Java AST during validation.")
@@ -1017,7 +1179,111 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
             }
             if (refusals.none { it.ruleId == "fabric.h1.validate-no-deleted-imports" }) {
                 accepted.add("fabric.h1.validate-no-deleted-imports")
-                notes.add(ReportNote("Validation", "Verified zero deleted 1.20.1 imports, qualified refs, or Identifier constructors remain across ${updatedInfo.allJavaFiles.size} Java files."))
+                notes.add(ReportNote("Validation", "Verified zero deleted 1.20.1 imports, qualified refs, or Identifier constructors remain across ${allJavaFiles.size} Java files."))
+            }
+
+            // 4b. Paired-SDK @Shadow method descriptor validation on required net.minecraft.* mixins:
+            // Fails closed when a @Shadow method's exact JVM descriptor existed in 1.20.1 bytecode but is missing in 1.21.1.
+            val srcIdx = sdk.sourceIndex
+            val tgtIdx = sdk.targetIndex
+            if (srcIdx != null && tgtIdx != null) {
+                val optionalMixinFqns = buildSet {
+                    for (decl in info.mixinDeclarations) {
+                        if (decl.required) continue
+                        val pkg = decl.packageName?.takeIf { it.isNotBlank() } ?: continue
+                        for (m in decl.commonMixins + decl.clientMixins + decl.serverMixins) add("$pkg.$m")
+                    }
+                }
+                fun toJvmDesc(type: com.github.javaparser.ast.type.Type, r: Fabric1201AstResolver): String? {
+                    if (type.isVoidType) return "V"
+                    if (type.isPrimitiveType) {
+                        return when (type.asPrimitiveType().type) {
+                            com.github.javaparser.ast.type.PrimitiveType.Primitive.BOOLEAN -> "Z"
+                            com.github.javaparser.ast.type.PrimitiveType.Primitive.BYTE -> "B"
+                            com.github.javaparser.ast.type.PrimitiveType.Primitive.CHAR -> "C"
+                            com.github.javaparser.ast.type.PrimitiveType.Primitive.SHORT -> "S"
+                            com.github.javaparser.ast.type.PrimitiveType.Primitive.INT -> "I"
+                            com.github.javaparser.ast.type.PrimitiveType.Primitive.LONG -> "J"
+                            com.github.javaparser.ast.type.PrimitiveType.Primitive.FLOAT -> "F"
+                            com.github.javaparser.ast.type.PrimitiveType.Primitive.DOUBLE -> "D"
+                            null -> return null
+                        }
+                    }
+                    if (type.isArrayType) {
+                        val elem = toJvmDesc(type.asArrayType().componentType, r) ?: return null
+                        return "[$elem"
+                    }
+                    if (type.isClassOrInterfaceType) {
+                        val fqn = r.resolveTypeFqn(type.asClassOrInterfaceType()) ?: return null
+                        val ct = srcIdx.getClass(fqn) ?: tgtIdx.getClass(fqn)
+                        val jvmName = (ct?.name ?: fqn).replace('.', '/')
+                        return "L$jvmName;"
+                    }
+                    return null
+                }
+                fun hasMethodInHierarchy(idx: Fabric1201SdkContext.BytecodeIndex, ownerFqn: String, methodName: String, desc: String): Boolean {
+                    val visited = mutableSetOf<String>()
+                    val queue = ArrayDeque<String>()
+                    queue.add(ownerFqn)
+                    while (queue.isNotEmpty()) {
+                        val cur = queue.removeFirst()
+                        if (!visited.add(cur)) continue
+                        if (idx.hasMethod(cur, methodName, desc)) return true
+                        for (p in idx.directParents(cur)) queue.add(p)
+                    }
+                    return false
+                }
+                for ((file, cu) in parsedUpdated) {
+                    val r = Fabric1201AstResolver(cu, allTypes, bytecodeIndex = srcIdx)
+                    for (td in cu.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java)) {
+                        val tdFqn = r.typeDeclFqn(td).replace('$', '.')
+                        if (tdFqn in optionalMixinFqns) continue
+                        val mixinAnn = td.annotations.firstOrNull {
+                            it.nameAsString == "Mixin" || it.nameAsString == "org.spongepowered.asm.mixin.Mixin"
+                        } ?: continue
+                        val remapFalse = (mixinAnn as? com.github.javaparser.ast.expr.NormalAnnotationExpr)?.pairs
+                            ?.firstOrNull { it.nameAsString == "remap" }?.value?.toString() == "false"
+                        if (remapFalse) continue
+                        val targets = r.resolveExactMixinTargets(td) ?: continue
+                        if (targets.isEmpty() || !targets.all { it.startsWith("net.minecraft.") }) continue
+                        for (m in td.methods) {
+                            val shadowAnn = m.annotations.firstOrNull {
+                                it.nameAsString == "Shadow" || it.nameAsString == "org.spongepowered.asm.mixin.Shadow"
+                            } ?: continue
+                            if (m.nameAsString.startsWith("shadow\$")) continue
+                            val shadowNorm = shadowAnn as? com.github.javaparser.ast.expr.NormalAnnotationExpr
+                            if (shadowNorm?.pairs?.any { it.nameAsString == "aliases" || (it.nameAsString == "remap" && it.value.toString() == "false") } == true) {
+                                continue
+                            }
+                            val pDescs = m.parameters.map { toJvmDesc(it.type, r) }
+                            val rDesc = toJvmDesc(m.type, r)
+                            if (rDesc == null || pDescs.any { it == null }) continue
+                            val desc = "(${pDescs.joinToString("")})$rDesc"
+                            for (target in targets) {
+                                if (hasMethodInHierarchy(srcIdx, target, m.nameAsString, desc) &&
+                                    !hasMethodInHierarchy(tgtIdx, target, m.nameAsString, desc)
+                                ) {
+                                    refusals.add(
+                                        RuleRefusal(
+                                            "fabric.h1.mixin-shadow-validation",
+                                            file,
+                                            m.begin.map { it.line }.orElse(1),
+                                            "[NON_LOSSLESS_FEATURE] @Shadow method ${m.nameAsString}$desc on $target existed in 1.20.1 but changed or was removed in 1.21.1 target SDK."
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                if (refusals.none { it.ruleId == "fabric.h1.mixin-shadow-validation" }) {
+                    accepted.add("fabric.h1.mixin-shadow-validation")
+                }
+            }
+            if (refusals.isEmpty() && !sdk.hasPriorRefusals(root)) {
+                staging.flush()
+            } else {
+                staging.clear()
             }
         }
 
