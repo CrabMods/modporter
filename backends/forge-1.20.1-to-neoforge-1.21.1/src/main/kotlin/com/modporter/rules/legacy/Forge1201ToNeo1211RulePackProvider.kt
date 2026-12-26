@@ -10,6 +10,10 @@ import com.modporter.core.transforms.text.TextReplacementPass
 import com.modporter.mapping.MappingDatabase
 import com.modporter.registry.PipelineOptions
 import com.modporter.resources.ResourceMigrationPass
+import com.modporter.resources.BiomeMusicChoicesPass
+import com.modporter.resources.BotanyPotRecipesPass
+import com.modporter.resources.PatchouliBookDataPass
+import java.nio.file.Path
 import com.modporter.routes.MigrationContext
 import com.modporter.rules.MappedRulePackProvider
 import com.modporter.rules.RulePacks
@@ -27,13 +31,17 @@ internal class Forge1201ToNeo1211RulePackProvider : MappedRulePackProvider {
             targetProfile = context.target,
             portCandidates = options.portCandidates
         )
-        return listOf(
+        val choices = System.getenv("MODPORTER_BIOME_MUSIC_CHOICES")?.takeIf { it.isNotBlank() }
+        return listOfNotNull(
             LegacyMigrationInventoryPrepass(build),
             LegacySourceContractsPass(),
             TextReplacementPass(database),
             AstTransformPass(database),
             StructuralRefactorPass(),
+            BotanyPotRecipesPass(),
+            PatchouliBookDataPass(),
             build,
+            choices?.let { BiomeMusicChoicesPass(Path.of(it)) },
             ResourceMigrationPass(database, options.addToolCredit, options.toolCreditName, options.toolCreditUrl,
                 targetProfile = context.target)
         )

@@ -478,7 +478,7 @@ internal class JavaProjectTypeIndex private constructor(private val sourceRoot: 
 
         val seedNames = seedsBySignature.keys.mapTo(linkedSetOf()) { it.name }
         val callableToken = Regex("""\b([A-Za-z_$][\w$]*)\s*\(""")
-        Files.walk(sourceRoot).use { stream ->
+        com.modporter.core.transforms.util.JavaSourceText.walkJavaSourceRoots(sourceRoot).use { stream ->
             stream.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".java") }
                 .filter { file ->
                     runCatching {

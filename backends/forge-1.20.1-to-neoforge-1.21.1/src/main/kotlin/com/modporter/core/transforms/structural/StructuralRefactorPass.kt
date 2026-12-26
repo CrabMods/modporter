@@ -127,14 +127,13 @@ class StructuralRefactorPass : Pass {
         val moduleDir = GradleModLayout.modModule(projectDir)
         val mainJavaSourceRoot = moduleDir.resolve("src/main/java")
         val generatedCompatRoot = mainJavaSourceRoot.resolve("com/modporter/generated").toAbsolutePath().normalize()
-        val javaFiles = if (mainJavaSourceRoot.isDirectory()) {
-            walkJavaSourceRoots(mainJavaSourceRoot).use { paths ->
-                paths.filter { it.extension == "java" }
-                    .filter { !it.toAbsolutePath().normalize().startsWith(generatedCompatRoot) }
-                    .toList()
-            }
-        } else {
-            emptyList()
+        val javaFiles = walkJavaSourceRoots(mainJavaSourceRoot).use { paths ->
+            paths.filter { it.extension == "java" }
+                .filter { !it.toAbsolutePath().normalize().startsWith(generatedCompatRoot) }
+                .toList()
+        }
+        if (javaFiles.isEmpty() && !Files.isDirectory(mainJavaSourceRoot)) {
+            return PassResult(name, changes, errors, skipped)
         }
 
         try {
@@ -381,13 +380,6 @@ class StructuralRefactorPass : Pass {
             errors.add("FMLJavaModLoadingContext migration error: ${e.message}")
         }
 
-        try {
-            val fmlHelperChanges = migrateStaticFmlModEventBusHelperInitializers(projectDir, dryRun)
-            changes.addAll(fmlHelperChanges)
-        } catch (e: Exception) {
-            errors.add("Static FML mod event bus helper migration error: ${e.message}")
-        }
-
         // Keep only constructor-reachable, explicitly owned JavaFML registration calls.
         // Earlier structural phases own constructor injection and DistExecutor conversion.
         try {
@@ -401,6 +393,13 @@ class StructuralRefactorPass : Pass {
             ))
         } catch (e: Exception) {
             errors.add("Legacy Java FML bus migration error: ${e.message}")
+        }
+
+        try {
+            val fmlHelperChanges = migrateStaticFmlModEventBusHelperInitializers(projectDir, dryRun)
+            changes.addAll(fmlHelperChanges)
+        } catch (e: Exception) {
+            errors.add("Static FML mod event bus helper migration error: ${e.message}")
         }
 
         // Migrate legacy Item#initCapabilities fluid bucket providers to
@@ -543,6 +542,34 @@ class StructuralRefactorPass : Pass {
             }
         } catch (e: Exception) {
             errors.add("Legacy forced chunk ticket migration error: ${e.message}")
+        }
+
+        try {
+            val dynamicAttrModId = detectModId(projectDir) ?: projectMetadataModId(projectDir)
+            if (dynamicAttrModId != null) {
+                val dynamicAttrs = LegacyDynamicItemAttributes.migrate(projectDir, dynamicAttrModId,
+                    { detectRequiredGeneratedCompatPackage(projectDir, "legacy dynamic item attributes") }, dryRun)
+                changes.addAll(dynamicAttrs.changes)
+                errors.addAll(dynamicAttrs.gates)
+            }
+        } catch (e: Exception) {
+            errors.add("Legacy dynamic item attributes migration error: ${e.message}")
+        }
+
+        try {
+            val vanillaBeModId = detectModId(projectDir) ?: projectMetadataModId(projectDir)
+            if (vanillaBeModId != null) {
+                val vanillaBe = LegacyVanillaBlockEntityBlocks.migrate(
+                    projectDir,
+                    vanillaBeModId,
+                    { detectRequiredGeneratedCompatPackage(projectDir, "vanilla block entity block types") },
+                    dryRun
+                )
+                changes.addAll(vanillaBe.changes)
+                errors.addAll(vanillaBe.gates)
+            }
+        } catch (e: Exception) {
+            errors.add("Legacy vanilla block entity block migration error: ${e.message}")
         }
 
         // Rewrite legacy capability lookups through source-declared facade
@@ -1165,6 +1192,28 @@ class StructuralRefactorPass : Pass {
             errors.add("Legacy RecipeWrapper container migration error: ${e.message}")
         }
 
+        try {
+            changes.addAll(LegacyRecipeContainerContracts.migrate(
+                this,
+                projectDir,
+                { detectRequiredGeneratedCompatPackage(projectDir, "legacy recipe container contracts") },
+                dryRun
+            ))
+        } catch (e: Exception) {
+            errors.add("Legacy recipe container contract migration error: ${e.message}")
+        }
+
+        try {
+            changes.addAll(LegacyApiContracts121.migrate(
+                this,
+                projectDir,
+                { detectRequiredGeneratedCompatPackage(projectDir, "legacy 1.21 api contracts") },
+                dryRun
+            ))
+        } catch (e: Exception) {
+            errors.add("Legacy 1.21 API contract migration error: ${e.message}")
+        }
+
         // Recipe serializers no structured rule turned into record codecs keep their JSON and
         // network code behind codec()/streamCodec(); recipes keeping their own id learn it on load.
         // (Before the buffer propagation: their buffer methods no longer override anything.)
@@ -1450,6 +1499,42 @@ class StructuralRefactorPass : Pass {
             }, dryRun))
         } catch (e: Exception) {
             errors.add("Legacy Item string migration error: ${e.message}")
+        }
+
+        try {
+            val damageCallback = LegacyItemDamageCallbackMigration.migrate(this, projectDir, dryRun)
+            changes.addAll(damageCallback.changes)
+            errors.addAll(damageCallback.errors)
+        } catch (e: Exception) {
+            errors.add("Legacy item damage callback migration error: ${e.message}")
+        }
+
+        try {
+            changes.addAll(DeferredHolderOptionalCalls.migrate(this, projectDir, dryRun))
+        } catch (e: Exception) {
+            errors.add("DeferredHolder optional-style call migration error: ${e.message}")
+        }
+
+        try {
+            changes.addAll(LegacyEntityAndPotionApis.migrate(this, projectDir, dryRun))
+        } catch (e: Exception) {
+            errors.add("Legacy entity/potion API migration error: ${e.message}")
+        }
+
+        try {
+            val wrapperResult = LegacySimplePacketWrapperMigration.migrate(this, projectDir, dryRun)
+            changes.addAll(wrapperResult.changes)
+            errors.addAll(wrapperResult.errors)
+        } catch (e: Exception) {
+            errors.add("Legacy SimpleChannel packet wrapper migration error: ${e.message}")
+        }
+
+        try {
+            val batch3Result = LegacyBatch3GenericRules.migrate(this, projectDir, dryRun)
+            changes.addAll(batch3Result.changes)
+            errors.addAll(batch3Result.errors)
+        } catch (e: Exception) {
+            errors.add("Legacy batch3 generic rules error: ${e.message}")
         }
 
         return PassResult(name, changes, errors, skipped, notes)

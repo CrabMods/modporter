@@ -27,7 +27,7 @@ import kotlin.io.path.*
 internal fun StructuralRefactorPass.migrateCuriosItemCapabilities(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
 
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
@@ -571,7 +571,7 @@ internal data class WorldGenRegionStructureManagerAccessor(
 
 internal fun StructuralRefactorPass.migrateLegacyWorldGenRegionStructureManagerAccessor(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
 
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
@@ -870,7 +870,7 @@ internal fun StructuralRefactorPass.findMatchingJsonBracket(source: String, open
 
 internal fun StructuralRefactorPass.cleanupAttachmentRegistrationEventAnnotations(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val changes = mutableListOf<Change>()
     walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
@@ -983,7 +983,7 @@ internal fun StructuralRefactorPass.migrateProviderBackedEntityCapabilities(
     errors: MutableList<String>
 ): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
         .toList()
@@ -996,6 +996,10 @@ internal fun StructuralRefactorPass.migrateProviderBackedEntityCapabilities(
 
     val migrations = attachBindings.mapNotNull { binding ->
         val provider = providerDeclarations[binding.providerClass] ?: return@mapNotNull null
+        val namespace = providerNamespace(binding) ?: run {
+            errors.add("Cannot resolve provider namespace '${binding.modIdExpression}' in ${binding.attachFile.fileName}")
+            return emptyList()
+        }
         ProviderBackedEntityCapability(
             providerFile = provider.file,
             providerPackage = provider.packageName,
@@ -1004,7 +1008,7 @@ internal fun StructuralRefactorPass.migrateProviderBackedEntityCapabilities(
             apiType = provider.apiType,
             dataGetterName = provider.dataGetterName,
             idPath = binding.idPath,
-            modIdExpression = binding.modIdExpression,
+            modIdExpression = namespace,
             modIdImport = binding.modIdImport,
             attachFile = binding.attachFile,
             attachPackage = binding.attachPackage,
@@ -1012,7 +1016,7 @@ internal fun StructuralRefactorPass.migrateProviderBackedEntityCapabilities(
             guardExpression = binding.guardExpression,
             constructorExpression = binding.constructorExpression
         )
-    }
+    }.distinctBy { it.providerClass }
     if (migrations.isEmpty()) return emptyList()
 
     val attachOwners = migrations.groupBy { it.attachFile }
@@ -1174,7 +1178,14 @@ internal fun StructuralRefactorPass.providerBackedCapabilityDeclaration(file: Pa
     ).find(source) ?: return null
     val apiType = declaration.groupValues[1].ifBlank { declaration.groupValues[3] }.ifBlank { return null }
     val fieldName = declaration.groupValues[2]
-    val getter = Regex("""\b(?:private|protected|public)\s+${Regex.escape(apiType)}\s+(get[A-Za-z_$][\w$]*)\s*\(\s*\)""")
+    val lazyRefGetter = Regex("""LazyOptional\.of\s*\(\s*this::([A-Za-z_$][\w$]*)\s*\)""")
+        .find(source)
+        ?.groupValues
+        ?.get(1)
+    val getter = lazyRefGetter?.takeIf { candidate ->
+        Regex("""\b(?:private|protected|public)\s+${Regex.escape(apiType)}\s+${Regex.escape(candidate)}\s*\(\s*\)""")
+            .containsMatchIn(source)
+    } ?: Regex("""\b(?:private|protected|public)\s+${Regex.escape(apiType)}\s+(get[A-Za-z_$][\w$]*)\s*\(\s*\)""")
         .find(source)
         ?.groupValues
         ?.get(1)
@@ -1187,6 +1198,27 @@ internal fun StructuralRefactorPass.providerBackedCapabilityDeclaration(file: Pa
         apiType = apiType,
         dataGetterName = getter
     )
+}
+
+// Generated registry fields precede the owner's constants and providers may live
+// in another package. A bare name is portable only with a proven declaring owner.
+internal fun providerNamespace(binding: ProviderAttachBinding): String? {
+    val name = binding.modIdExpression
+    if (!Regex("""[A-Za-z_$][\w$]*""").matches(name)) return name
+    val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE))
+    val parsed = parser.parse(binding.attachFile.readText())
+    if (!parsed.isSuccessful) return null
+    val unit = parsed.result.orElse(null) ?: return null
+    val owner = unit.getClassByName(binding.attachClass).orElse(null) ?: return null
+    val field = owner.getFieldByName(name).orElse(null) ?: return null
+    if (!field.isPublic || !field.isStatic || !field.isFinal) return null
+    val constant = field.variables.singleOrNull { it.nameAsString == name } ?: return null
+    if (constant.type.asString() !in setOf("String", "java.lang.String") ||
+        constant.initializer.orElse(null)?.isStringLiteralExpr != true ||
+        unit.findAll(VariableDeclarator::class.java).any { it !== constant && it.nameAsString == name } ||
+        unit.findAll(Parameter::class.java).any { it.nameAsString == name }
+    ) return null
+    return listOf(binding.attachPackage, binding.attachClass, name).filter { it.isNotEmpty() }.joinToString(".")
 }
 
 internal fun StructuralRefactorPass.providerBackedAttachBindings(file: Path): List<ProviderAttachBinding> {
@@ -1452,7 +1484,7 @@ internal fun StructuralRefactorPass.migrateCustomEntityCapabilities(
     errors: MutableList<String>
 ): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
         .toList()
@@ -1878,8 +1910,9 @@ internal fun StructuralRefactorPass.removeAttachCapabilitiesEventMethods(source:
 
 internal fun StructuralRefactorPass.removeRegisterCapabilitiesEventMethod(source: String): String {
     val methodMatch = Regex(
-        """(?:public|protected|private)\s+static\s+void\s+[A-Za-z_$][\w$]*\s*\(\s*RegisterCapabilitiesEvent\s+[A-Za-z_$][\w$]*\s*\)"""
+        """(?:public|protected|private)\s+(?:static\s+)?void\s+[A-Za-z_$][\w$]*\s*\(\s*RegisterCapabilitiesEvent\s+([A-Za-z_$][\w$]*)\s*\)"""
     ).find(source) ?: return source
+    val eventParam = methodMatch.groupValues[1]
     val signatureStart = source.lastIndexOf('\n', methodMatch.range.first).let { if (it < 0) 0 else it + 1 }
     val start = Regex("""(?m)(?:^[ \t]*@[A-Za-z_$][\w$.]*(?:\([^)]*\))?[ \t]*\r?\n)+[ \t]*$""")
         .findAll(source.substring(0, signatureStart))
@@ -1891,10 +1924,17 @@ internal fun StructuralRefactorPass.removeRegisterCapabilitiesEventMethod(source
     if (openBrace < 0) return source
     val closeBrace = findMatchingBrace(source, openBrace)
     if (closeBrace <= openBrace) return source
+    val body = source.substring(openBrace + 1, closeBrace)
+    if (body.contains(".registerEntity(") || !body.contains("${eventParam}.register(")) return source
     var end = closeBrace + 1
     if (end < source.length && source[end] == '\r') end++
     if (end < source.length && source[end] == '\n') end++
-    return source.removeRange(start, end)
+    var updated = source.removeRange(start, end)
+    // Remove empty @EventBusSubscriber inner class if it no longer declares any members
+    updated = Regex(
+        """(?s)\r?\n?[ \t]*(?:@EventBusSubscriber[^\r\n]*\r?\n[ \t]*)?public\s+static\s+class\s+ModEvents\s*\{\s*\}"""
+    ).replace(updated, "")
+    return updated
 }
 
 internal fun StructuralRefactorPass.entityKindImport(entityKind: String): String? = when (entityKind) {
@@ -2063,7 +2103,7 @@ internal data class NitrogenAttachmentSupplier(
 
 internal fun StructuralRefactorPass.migrateNitrogenAttachmentApi(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val modId = detectModId(projectDir)
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
@@ -2162,7 +2202,7 @@ internal fun StructuralRefactorPass.migrateNitrogenAttachmentApi(projectDir: Pat
 
 internal fun StructuralRefactorPass.migrateQuarkBackpackInventoryWrappers(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
         .toList()
@@ -2697,7 +2737,7 @@ internal fun StructuralRefactorPass.detectRequiredGeneratedCompatPackage(project
 
 internal fun StructuralRefactorPass.migrateLegacyPackResourceApis(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
 
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
@@ -3289,7 +3329,7 @@ public class DelegatingPackResources extends AbstractPackResources {
 
 internal fun StructuralRefactorPass.rewriteUnusedLegacyEnchantmentSubclasses(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
         .toList()
@@ -3430,7 +3470,7 @@ internal data class BlockEntityFluidCapabilityMigration(
 internal fun StructuralRefactorPass.migrateBlockEntityFluidCapabilities(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
 
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
@@ -3590,7 +3630,7 @@ internal fun StructuralRefactorPass.migrateBlockEntityLegacyCapabilities(
 ): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
 
     val migrations = mutableListOf<BlockEntityLegacyCapabilityMigration>()
     val javaFiles = walkJavaSourceRoots(srcDir)
@@ -3795,10 +3835,18 @@ internal fun StructuralRefactorPass.removeDeadLazyOptionalFields(source: String)
     return result
 }
 
+internal fun StructuralRefactorPass.normalizeBlockEntityCapabilityToken(token: String): String =
+    when (token) {
+        "Capabilities.ITEM_HANDLER" -> "Capabilities.ItemHandler.BLOCK"
+        "Capabilities.FLUID_HANDLER" -> "Capabilities.FluidHandler.BLOCK"
+        "Capabilities.ENERGY" -> "Capabilities.EnergyStorage.BLOCK"
+        else -> token
+    }
+
 internal fun StructuralRefactorPass.legacyBlockEntityCapabilityTokens(methodText: String): List<String> =
     Regex("""Capabilities\.[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?""")
         .findAll(methodText)
-        .map { it.value }
+        .map { normalizeBlockEntityCapabilityToken(it.value) }
         .distinct()
         .toList()
 
@@ -3826,9 +3874,17 @@ internal fun StructuralRefactorPass.extractBlockEntityLegacyCapabilityProviders(
     val removedGuard = Regex("""!\s*(?:this\.)?isRemoved\s*\(\s*\)""").containsMatchIn(executableMethodText) ||
         Regex("""!\s*(?:this\.)?remove\b""").containsMatchIn(executableMethodText)
     val sideParameter = getCapabilityDirectionParameterName(executableMethodText)
-    return listOf("Capabilities.ItemHandler.BLOCK", "Capabilities.FluidHandler.BLOCK")
-        .mapNotNull { capability ->
-            val block = findIfBlockContainingToken(executableMethodText, capability) ?: return@mapNotNull null
+    val supportedCapabilities = listOf(
+        "Capabilities.ItemHandler.BLOCK" to listOf("Capabilities.ItemHandler.BLOCK", "Capabilities.ITEM_HANDLER"),
+        "Capabilities.FluidHandler.BLOCK" to listOf("Capabilities.FluidHandler.BLOCK", "Capabilities.FLUID_HANDLER"),
+        "Capabilities.EnergyStorage.BLOCK" to listOf("Capabilities.EnergyStorage.BLOCK", "Capabilities.ENERGY")
+    )
+    return supportedCapabilities
+        .mapNotNull { (canonicalCapability, tokenAliases) ->
+            val matched = tokenAliases.firstNotNullOfOrNull { alias ->
+                findIfBlockContainingToken(executableMethodText, alias)?.let { alias to it }
+            } ?: return@mapNotNull null
+            val (matchedToken, block) = matched
             val provider = extractBlockEntityCapabilityProviderExpression(
                 branchBody = block.body,
                 source = source,
@@ -3836,7 +3892,7 @@ internal fun StructuralRefactorPass.extractBlockEntityLegacyCapabilityProviders(
             ) ?: return@mapNotNull null
             val providerGuard = blockEntityCapabilityProviderGuard(
                 condition = block.condition,
-                capabilityExpression = capability,
+                capabilityExpression = matchedToken,
                 sideParameter = sideParameter
             )
             val guards = (if (removedGuard) listOf("!blockEntity.isRemoved()") else emptyList()) + providerGuard
@@ -3845,7 +3901,7 @@ internal fun StructuralRefactorPass.extractBlockEntityLegacyCapabilityProviders(
             } else {
                 provider.expression
             }
-            BlockEntityCapabilityProviderSpec(capability, guardedProvider, provider.consumedLazyOptionalFields)
+            BlockEntityCapabilityProviderSpec(canonicalCapability, guardedProvider, provider.consumedLazyOptionalFields)
         }
 }
 
@@ -4446,7 +4502,7 @@ internal data class LegacyCapabilityFacadeLookupSpec(
 internal fun StructuralRefactorPass.migrateLegacyCapabilityFacadeLookups(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
 
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
@@ -4634,7 +4690,7 @@ internal fun StructuralRefactorPass.migrateLegacyCapabilityFacadeToAttachment(
 ): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
 
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
@@ -5193,7 +5249,7 @@ internal data class LegacyAdvancementTriggerClass(
 internal fun StructuralRefactorPass.migrateAdvancementCriterionTriggers(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
 
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
@@ -5583,7 +5639,7 @@ internal data class LegacyConditionCodecRegistration(
 
 internal fun StructuralRefactorPass.migrateLegacyConditionCodecRegistrations(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val javaFiles = walkJavaSourceRoots(srcDir).filter { it.toString().endsWith(".java") }.toList()
     val conditionFiles = javaFiles.mapNotNull { file ->
         val text = file.readText()
@@ -6556,7 +6612,7 @@ internal fun StructuralRefactorPass.collectJavaClassNamesExtending(
 
 internal fun StructuralRefactorPass.collectJavaClassDeclarations(source: String): List<JavaClassDeclaration> {
     val classPattern = Regex(
-        """(?m)^[ \t]*(?:@[^\r\n]+\r?\n[ \t]*)*(?:(?:public|protected|private|abstract|final|static|sealed|non-sealed)\s+)*class\s+([A-Za-z_$][\w$]*)(?:\s*<[^>{}]+>)?(?:\s+extends\s+([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?))?\b[^{]*\{"""
+        """(?m)^[ \t]*(?:@[^\r\n]+\r?\n[ \t]*)*(?:(?:public|protected|private|abstract|final|static|sealed|non-sealed)\s+)*class\s+([A-Za-z_$][\w$]*)(?:\s*<[^>{}]+>)?(?:\s+extends\s+([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*))?\b[^{]*\{"""
     )
     return classPattern.findAll(source).mapNotNull { match ->
         val openBrace = source.indexOf('{', match.range.last)
@@ -6564,9 +6620,15 @@ internal fun StructuralRefactorPass.collectJavaClassDeclarations(source: String)
         if (openBrace < 0 || closeBrace < 0) {
             null
         } else {
+            val rawSuper = match.groupValues[2]
+            val normalizedSuper = if (rawSuper.isNotEmpty() && rawSuper[0].isLowerCase()) {
+                rawSuper.substringAfterLast('.')
+            } else {
+                rawSuper
+            }
             JavaClassDeclaration(
                 name = match.groupValues[1],
-                directSuper = match.groupValues[2],
+                directSuper = normalizedSuper,
                 bodyRange = openBrace..closeBrace
             )
         }

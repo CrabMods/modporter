@@ -44436,7 +44436,7 @@ bus.addListener(ActualListenerRegistry::register);
         assertTrue(projectileSource.contains("arrowItem.createArrow(level, ammo, player, weapon)"), projectileSource)
         assertTrue(projectileSource.contains("customArrow(arrow, ammo, weapon)"), projectileSource)
         assertFalse(projectileSource.contains("setKnockback"), projectileSource)
-        assertTrue(projectileSource.contains("BuiltInRegistries.ITEM.getRandomElementOf(ItemTags.create(ResourceLocation.parse(\"forge:crops\")), RandomSource.create()).map(holder -> holder.value()).orElse(Items.AIR)"), projectileSource)
+        assertTrue(projectileSource.contains("BuiltInRegistries.ITEM.getRandomElementOf(ItemTags.create(ResourceLocation.parse(\"c:crops\")), RandomSource.create()).map(holder -> holder.value()).orElse(Items.AIR)"), projectileSource)
         assertFalse(cropSource.contains("getPlant("), cropSource)
         assertTrue(cropSource.contains("getBaseSeedId()"), cropSource)
     }

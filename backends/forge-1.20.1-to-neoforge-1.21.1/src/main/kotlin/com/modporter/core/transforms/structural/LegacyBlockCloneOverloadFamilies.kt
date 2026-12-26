@@ -65,7 +65,8 @@ internal fun StructuralRefactorPass.migrateLegacyBlockCloneItemStackOverloadFami
 
         val methods = owner.methods.filter {
             it.nameAsString == "getCloneItemStack" &&
-                it.annotations.any { annotation -> annotation.name.identifier == "Override" } &&
+                !it.isStatic &&
+                it.isPublic &&
                 unit.isType(it.type.asString(), ITEM_STACK, projectValueFacts.types)
         }
         val threes = methods.filter {

@@ -40,6 +40,11 @@
       "blob": "3bfae141d3fca47ef8cb5f3a24cf7a87c7eb0a03",
       "routes": [],
       "reason": "Additive opt-in multi-hop composition executor with 26.2 ladder, cross-loader adjacency proofs, --explain-plan JSON schema validation, strict replay Merkle checks, and bundle export/verify (not invoked by existing single-step routes)."
+    },
+    "src/main/kotlin/com/modporter/core/pipeline/GradleDslParser.kt": {
+      "blob": "994650883cfefa03739819c1a673e7930df15728",
+      "routes": [],
+      "reason": "Additive shared pure Gradle Groovy/Kotlin DSL lexer, block-scope tree parser, and disjoint span TextEdit utility not yet wired into any existing production route."
     }
   }
 }

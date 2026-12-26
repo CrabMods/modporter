@@ -1863,7 +1863,7 @@
         {
           "kind": "source-file",
           "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/kotlin/com/modporter/core/transforms/ast/AstTransformPass.kt",
-          "sha256": "420dd338af9edb0c2f3b8c4d57a6627042fa5c235a269d33aba8cb52bd6c822d"
+          "sha256": "2964c4cffaec9f44ab8725269141705a39e8a9f7b1e0f1b987d72bb94a91f55a"
         }
       ],
       "guards": [
@@ -1908,7 +1908,7 @@
         {
           "kind": "source-file",
           "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/kotlin/com/modporter/core/transforms/ast/AstTransformPass.kt",
-          "sha256": "420dd338af9edb0c2f3b8c4d57a6627042fa5c235a269d33aba8cb52bd6c822d"
+          "sha256": "2964c4cffaec9f44ab8725269141705a39e8a9f7b1e0f1b987d72bb94a91f55a"
         }
       ],
       "guards": [
@@ -1951,7 +1951,7 @@
         {
           "kind": "source-file",
           "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/kotlin/com/modporter/core/transforms/ast/AstTransformPass.kt",
-          "sha256": "420dd338af9edb0c2f3b8c4d57a6627042fa5c235a269d33aba8cb52bd6c822d"
+          "sha256": "2964c4cffaec9f44ab8725269141705a39e8a9f7b1e0f1b987d72bb94a91f55a"
         }
       ],
       "guards": [
@@ -1989,7 +1989,7 @@
         {
           "kind": "source-file",
           "location": "backends/forge-1.20.1-to-neoforge-1.21.1/src/main/kotlin/com/modporter/resources/ResourceMigrator.kt",
-          "sha256": "68ad9d5799148e467fec6e16c8c0de62e185920fa10e405efc61e3b2a4e80b8b"
+          "sha256": "f1307602f1989bacd8915e58e2d74dfc1133c5add19848e7bf14f15fca41a316"
         }
       ],
       "guards": [

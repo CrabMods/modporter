@@ -206,12 +206,12 @@ internal fun StructuralRefactorPass.migrateHolderValueMethodArgumentSource(
 }
 
 internal fun StructuralRefactorPass.isHolderSoundEventConstant(expression: String): Boolean {
-    if (!Regex("""^SoundEvents\.[A-Z0-9_]+$""").matches(expression)) return false
-    val constant = expression.substringAfter("SoundEvents.")
-    return constant.startsWith("ARMOR_EQUIP_") ||
-        constant.startsWith("NOTE_BLOCK_") ||
-        constant.startsWith("MUSIC_") ||
-        constant.startsWith("AMBIENT_")
+    val constant = Regex("""^(?:net\.minecraft\.sounds\.)?SoundEvents\.([A-Z0-9_]+)$""")
+        .matchEntire(expression)
+        ?.groupValues
+        ?.get(1)
+        ?: return false
+    return isVanillaHolderSoundEvent(constant)
 }
 
 internal fun StructuralRefactorPass.migrateLegacyAdvancementDatagenSource(
@@ -1971,9 +1971,26 @@ internal fun StructuralRefactorPass.migrateRecipeBookMenuSingleStackInputs(sourc
         changed = true
         "RecipeBookMenu<?, ?>"
     }
+    val singleInputRecipeNames = setOf(
+        "AbstractCookingRecipe",
+        "SmeltingRecipe",
+        "BlastingRecipe",
+        "SmokingRecipe",
+        "CampfireCookingRecipe",
+        "SingleItemRecipe",
+        "StonecutterRecipe"
+    )
+    fun isProvenSingleStackRecipe(recipeName: String): Boolean {
+        val simple = recipeName.substringAfterLast('.')
+        if (simple in singleInputRecipeNames) return true
+        return Regex("""getRecipeFor\s*\(\s*([^,]+?)\s*,\s*new\s+(?:SimpleContainer|SingleRecipeInput)\s*\(""").findAll(source)
+            .any { m -> recipeTypeHints.expressionToRecipeClass[normalizeRecipeTypeExpression(m.groupValues[1])] == recipeName }
+    }
+
     result = Regex("""(\bclass\s+[A-Za-z_$][\w$]*(?:\s*<[^>{}]+>)?\s+extends\s+)RecipeBookMenu\s*<\s*Container\s*>""")
         .replace(result) { match ->
             val recipeClass = inferSingleStackRecipeBookRecipeClass(result, recipeTypeHints) ?: return@replace match.value
+            if (!isProvenSingleStackRecipe(recipeClass)) return@replace match.value
             changed = true
             "${match.groupValues[1]}RecipeBookMenu<SingleRecipeInput, $recipeClass>"
         }
@@ -1983,9 +2000,9 @@ internal fun StructuralRefactorPass.migrateRecipeBookMenuSingleStackInputs(sourc
     }
 
     val recipeClass = inferSingleStackRecipeBookRecipeClass(result, recipeTypeHints)
-    if (recipeClass != null) {
+    if (recipeClass != null && isProvenSingleStackRecipe(recipeClass)) {
         result = Regex(
-            """(?ms)^([ \t]*)@Override\s*\r?\n\1public\s+boolean\s+recipeMatches\s*\(\s*Recipe\s*<\s*\?\s+super\s+Container\s*>\s+([A-Za-z_$][\w$]*)\s*\)\s*\{\s*return\s+\2\.matches\s*\(\s*([^,]+?)\s*,\s*([^)]+?)\s*\)\s*;\s*\}"""
+            """(?ms)^([ \t]*)(?:@Override\s*\r?\n\1)?public\s+boolean\s+recipeMatches\s*\(\s*Recipe\s*<\s*\?\s+super\s+Container\s*>\s+([A-Za-z_$][\w$]*)\s*\)\s*\{\s*return\s+\2\.matches\s*\(\s*([^,]+?)\s*,\s*([^)]+?)\s*\)\s*;\s*\}"""
         ).replace(result) { match ->
             changed = true
             val indent = match.groupValues[1]
@@ -2015,6 +2032,27 @@ internal fun StructuralRefactorPass.migrateRecipeBookMenuSingleStackInputs(sourc
 
 internal fun StructuralRefactorPass.migrateSingleStackRecipeImplementations(source: String): String {
     if (!source.contains("Recipe<Container>") || !source.contains(".getItem(0)")) return source
+    val executable = maskJavaCommentsAndLiterals(source)
+    val id = """[A-Za-z_$][\w$]*"""
+    val containerMethodPattern = Regex(
+        """(?m)(?:public|protected|private)?\s*(?:boolean|ItemStack)\s+(?:matches|assemble)\s*\(\s*(?:net\.minecraft\.world\.)?Container\s+($id)\s*,\s*(?:Level|HolderLookup\.Provider)\s+$id\s*\)\s*\{"""
+    )
+    var sawSlotZeroAccess = false
+    for (match in containerMethodPattern.findAll(executable)) {
+        val openBrace = executable.indexOf('{', match.range.first)
+        if (openBrace < 0) return source
+        val closeBrace = findMatchingBrace(executable, openBrace)
+        if (closeBrace < 0) return source
+        val body = executable.substring(openBrace + 1, closeBrace)
+        val paramName = match.groupValues[1]
+        val slotZeroPattern = Regex("""\b${Regex.escape(paramName)}\s*\.\s*getItem\s*\(\s*0\s*\)""")
+        if (slotZeroPattern.containsMatchIn(body)) sawSlotZeroAccess = true
+        val stripped = slotZeroPattern.replace(body, "SINGLE_STACK_SLOT_ZERO")
+        if (Regex("""(?<![.\w$])${Regex.escape(paramName)}(?![\w$])""").containsMatchIn(stripped)) {
+            return source
+        }
+    }
+    if (!sawSlotZeroAccess) return source
     var result = source
     var changed = false
     result = result.replace("Recipe<Container>", "Recipe<SingleRecipeInput>")
@@ -3210,13 +3248,22 @@ internal fun StructuralRefactorPass.migrateLegacyEnchantmentHelperCalls(
     var result = migrateLegacyEnchantmentConstantNames(source)
 
     if (result.contains("EnchantmentHelper.hasFrostWalker(")) {
-        result = Regex("""EnchantmentHelper\.hasFrostWalker\(\s*([A-Za-z_$][\w$]*)\s*\)""")
-            .replace(result) { match ->
-                val living = match.groupValues[1]
-                "EnchantmentHelper.hasTag($living.getItemBySlot(EquipmentSlot.FEET), EnchantmentTags.PREVENTS_ICE_MELTING)"
+        var rewroteFrostWalker = false
+        result = rewriteExecutableJavaCall(result, "hasFrostWalker") { receiver, args ->
+            if (receiver.substringAfterLast('.') != "EnchantmentHelper" || args.size != 1) return@rewriteExecutableJavaCall null
+            rewroteFrostWalker = true
+            val rawArg = args[0].trim()
+            val living = if (Regex("""^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*(?:\(\))?$""").matches(rawArg)) {
+                rawArg
+            } else {
+                "($rawArg)"
             }
-        result = addImportIfMissing(result, "net.minecraft.tags.EnchantmentTags")
-        result = addImportIfMissing(result, "net.minecraft.world.entity.EquipmentSlot")
+            "EnchantmentHelper.hasTag($living.getItemBySlot(EquipmentSlot.FEET), EnchantmentTags.PREVENTS_ICE_MELTING)"
+        }
+        if (rewroteFrostWalker) {
+            result = addImportIfMissing(result, "net.minecraft.tags.EnchantmentTags")
+            result = addImportIfMissing(result, "net.minecraft.world.entity.EquipmentSlot")
+        }
     }
     if (result.contains("EnchantmentHelper.hasChanneling(")) {
         result = Regex("""EnchantmentHelper\.hasChanneling\(\s*([^)]+?)\s*\)""")
@@ -3227,8 +3274,8 @@ internal fun StructuralRefactorPass.migrateLegacyEnchantmentHelperCalls(
     }
 
     val hasMigratableEnchantmentLookup =
-        result.contains("EnchantmentHelper.getTagEnchantmentLevel(Enchantments.") ||
-            result.contains("EnchantmentHelper.getItemEnchantmentLevel(Enchantments.") ||
+        Regex("""EnchantmentHelper\.(?:getTagEnchantmentLevel|getItemEnchantmentLevel)\(\s*(?:net\.minecraft\.world\.item\.enchantment\.)?Enchantments\.""")
+            .containsMatchIn(result) ||
             Regex("""EnchantmentHelper\.(?:getTagEnchantmentLevel|getItemEnchantmentLevel)\(\s*(?:[A-Za-z_$][\w$]*\.)+[A-Z0-9_$]+\.get\(\)\s*,""")
                 .containsMatchIn(result)
     if (!hasMigratableEnchantmentLookup) {
@@ -3515,6 +3562,7 @@ internal fun StructuralRefactorPass.migrateLegacyEnchantmentLevelHelperCall(
     javaInheritanceIndex: JavaInheritanceIndex
 ): String {
     val token = "EnchantmentHelper.$methodName("
+    val fqnPrefix = "net.minecraft.world.item.enchantment."
     if (!source.contains(token)) return source
     val migrated = StringBuilder()
     var cursor = 0
@@ -3522,29 +3570,37 @@ internal fun StructuralRefactorPass.migrateLegacyEnchantmentLevelHelperCall(
     while (cursor < source.length) {
         val tokenIndex = source.indexOf(token, cursor)
         if (tokenIndex < 0) break
+        val replaceStart = if (tokenIndex >= fqnPrefix.length && source.substring(tokenIndex - fqnPrefix.length, tokenIndex) == fqnPrefix) {
+            tokenIndex - fqnPrefix.length
+        } else {
+            tokenIndex
+        }
         val openParen = tokenIndex + "EnchantmentHelper.$methodName".length
         val closeParen = findMatchingParen(source, openParen)
         if (closeParen < 0) break
         val args = splitTopLevelJavaArgs(source.substring(openParen + 1, closeParen))
         val enchantment = args.getOrNull(0)?.trim()
         val stack = args.getOrNull(1)?.trim()
-        val enchantmentMatch = enchantment?.let { Regex("""^Enchantments\.([A-Z0-9_]+)$""").find(it) }
+        val enchantmentMatch = enchantment?.let { Regex("""^(?:net\.minecraft\.world\.item\.enchantment\.)?Enchantments\.([A-Z0-9_]+)$""").find(it) }
         val resourceKeyMatch = enchantment?.let { Regex("""^((?:[A-Za-z_$][\w$]*\.)+[A-Z0-9_$]+)\.get\(\)$""").find(it) }
         val registryAccess = registryAccessExpressionAt(source, tokenIndex, javaInheritanceIndex)
+        val helperOwner = if (replaceStart < tokenIndex) "${fqnPrefix}EnchantmentHelper" else "EnchantmentHelper"
         if (args.size == 2 && enchantmentMatch != null && stack != null) {
-            if (registryAccess == null) {
-                migrated.append(source, cursor, closeParen + 1)
-                cursor = closeParen + 1
-                continue
-            }
             val enchantmentName = enchantmentMatch.groupValues[1]
-            migrated.append(source, cursor, tokenIndex)
-            migrated.append(
-                """$registryAccess.lookup(net.minecraft.core.registries.Registries.ENCHANTMENT)
-                    .flatMap(registry -> registry.get(Enchantments.$enchantmentName))
-                    .map(holder -> EnchantmentHelper.$methodName(holder, $stack))
+            val enchRef = if (enchantment.startsWith(fqnPrefix)) "${fqnPrefix}Enchantments.$enchantmentName" else "Enchantments.$enchantmentName"
+            migrated.append(source, cursor, replaceStart)
+            if (registryAccess == null) {
+                migrated.append(
+                    "$helperOwner.$methodName(net.neoforged.neoforge.common.CommonHooks.resolveLookup(net.minecraft.core.registries.Registries.ENCHANTMENT).getOrThrow($enchRef), $stack)"
+                )
+            } else {
+                migrated.append(
+                    """$registryAccess.lookup(net.minecraft.core.registries.Registries.ENCHANTMENT)
+                    .flatMap(registry -> registry.get($enchRef))
+                    .map(holder -> $helperOwner.$methodName(holder, $stack))
                     .orElse(0)"""
-            )
+                )
+            }
             cursor = closeParen + 1
             changed = true
             continue
@@ -3556,11 +3612,11 @@ internal fun StructuralRefactorPass.migrateLegacyEnchantmentLevelHelperCall(
                 continue
             }
             val enchantmentKey = resourceKeyMatch.groupValues[1]
-            migrated.append(source, cursor, tokenIndex)
+            migrated.append(source, cursor, replaceStart)
             migrated.append(
                 """$registryAccess.lookup(net.minecraft.core.registries.Registries.ENCHANTMENT)
                     .flatMap(registry -> registry.get($enchantmentKey))
-                    .map(holder -> EnchantmentHelper.$methodName(holder, $stack))
+                    .map(holder -> $helperOwner.$methodName(holder, $stack))
                     .orElse(0)"""
             )
             cursor = closeParen + 1
@@ -3577,6 +3633,7 @@ internal fun StructuralRefactorPass.migrateLegacyEnchantmentLevelHelperCall(
 
 internal fun StructuralRefactorPass.migrateLegacyEnchantmentResourceKeyHelperCall(source: String, methodName: String): String {
     val token = "EnchantmentHelper.$methodName("
+    val fqnPrefix = "net.minecraft.world.item.enchantment."
     if (!source.contains(token)) return source
     val migrated = StringBuilder()
     var cursor = 0
@@ -3584,6 +3641,11 @@ internal fun StructuralRefactorPass.migrateLegacyEnchantmentResourceKeyHelperCal
     while (cursor < source.length) {
         val tokenIndex = source.indexOf(token, cursor)
         if (tokenIndex < 0) break
+        val replaceStart = if (tokenIndex >= fqnPrefix.length && source.substring(tokenIndex - fqnPrefix.length, tokenIndex) == fqnPrefix) {
+            tokenIndex - fqnPrefix.length
+        } else {
+            tokenIndex
+        }
         val openParen = tokenIndex + "EnchantmentHelper.$methodName".length
         val closeParen = findMatchingParen(source, openParen)
         if (closeParen < 0) break
@@ -3593,9 +3655,9 @@ internal fun StructuralRefactorPass.migrateLegacyEnchantmentResourceKeyHelperCal
         val resourceKeyMatch = enchantment?.let { Regex("""^((?:[A-Za-z_$][\w$]*\.)+[A-Z0-9_$]+)\.get\(\)$""").find(it) }
         if (args.size == 2 && resourceKeyMatch != null && stack != null) {
             val enchantmentKey = resourceKeyMatch.groupValues[1]
-            migrated.append(source, cursor, tokenIndex)
+            migrated.append(source, cursor, replaceStart)
             migrated.append(
-                "EnchantmentHelper.$methodName(net.neoforged.neoforge.common.CommonHooks.resolveLookup(net.minecraft.core.registries.Registries.ENCHANTMENT).getOrThrow($enchantmentKey), $stack)"
+                "net.minecraft.world.item.enchantment.EnchantmentHelper.$methodName(net.neoforged.neoforge.common.CommonHooks.resolveLookup(net.minecraft.core.registries.Registries.ENCHANTMENT).getOrThrow($enchantmentKey), $stack)"
             )
             cursor = closeParen + 1
             changed = true
@@ -3897,36 +3959,77 @@ internal fun StructuralRefactorPass.migrateLegacyDamageBonusMobTypeCalls(source:
             ?.get(1)
         if (baseDamageVariable != null) {
             replacement = Regex(
-                """EnchantmentHelper\.getDamageBonus\(\s*([^,]+?)\s*,\s*([A-Za-z_$][\w$]*)\.getMobType\(\)\s*\)"""
+                """((?:net\.minecraft\.world\.item\.enchantment\.)?)EnchantmentHelper\.getDamageBonus\(\s*([^,]+?)\s*,\s*([A-Za-z_$][\w$]*)\.getMobType\(\)\s*\)"""
             ).replace(replacement) { match ->
-                val stack = match.groupValues[1].trim()
-                val living = match.groupValues[2]
+                val prefix = match.groupValues[1]
+                val stack = match.groupValues[2].trim()
+                val living = match.groupValues[3]
                 val damageSourceExpr = damageSourceForDamageBonusTarget(methodText, living) ?: return@replace match.value
                 changed = true
-                "(EnchantmentHelper.modifyDamage($serverLevelExpr, $stack, $living, $damageSourceExpr, $baseDamageVariable) - $baseDamageVariable)"
+                "(${prefix}EnchantmentHelper.modifyDamage($serverLevelExpr, $stack, $living, $damageSourceExpr, $baseDamageVariable) - $baseDamageVariable)"
             }
         }
         replacement = Regex(
-            """([A-Za-z_$][\w$]*|(?:\d+(?:\.\d+)?F?))\s*\+\s*EnchantmentHelper\.getDamageBonus\(\s*([^,]+?)\s*,\s*([A-Za-z_$][\w$]*)\.getMobType\(\)\s*\)"""
+            """([A-Za-z_$][\w$]*|(?:\d+(?:\.\d+)?F?))\s*\+\s*((?:net\.minecraft\.world\.item\.enchantment\.)?)EnchantmentHelper\.getDamageBonus\(\s*([^,]+?)\s*,\s*([A-Za-z_$][\w$]*)\.getMobType\(\)\s*\)"""
         ).replace(replacement) { match ->
             val baseDamage = match.groupValues[1].trim()
-            val stack = match.groupValues[2].trim()
-            val living = match.groupValues[3]
+            val prefix = match.groupValues[2]
+            val stack = match.groupValues[3].trim()
+            val living = match.groupValues[4]
             val damageSourceExpr = damageSourceForDamageBonusTarget(methodText, living) ?: return@replace match.value
             changed = true
-            "EnchantmentHelper.modifyDamage($serverLevelExpr, $stack, $living, $damageSourceExpr, $baseDamage)"
+            "${prefix}EnchantmentHelper.modifyDamage($serverLevelExpr, $stack, $living, $damageSourceExpr, $baseDamage)"
         }
         replacement = Regex(
-            """([A-Za-z_$][\w$]*)\s*\+=\s*\(?\s*(?:float|double)?\s*\)?\s*\(?\s*EnchantmentHelper\.getDamageBonus\(\s*([^,]+?)\s*,\s*([A-Za-z_$][\w$]*)\.getMobType\(\)\s*\)\s*\)?\s*;"""
+            """([A-Za-z_$][\w$]*)\s*\+=\s*\(?\s*(?:float|double)?\s*\)?\s*\(?\s*((?:net\.minecraft\.world\.item\.enchantment\.)?)EnchantmentHelper\.getDamageBonus\(\s*([^,]+?)\s*,\s*([A-Za-z_$][\w$]*)\.getMobType\(\)\s*\)\s*\)?\s*;"""
         ).replace(replacement) { match ->
             val baseDamage = match.groupValues[1].trim()
-            val stack = match.groupValues[2].trim()
-            val living = match.groupValues[3]
+            val prefix = match.groupValues[2]
+            val stack = match.groupValues[3].trim()
+            val living = match.groupValues[4]
             val damageSourceExpr = damageSourceForDamageBonusTarget(methodText, living) ?: return@replace match.value
             changed = true
-            "$baseDamage = EnchantmentHelper.modifyDamage($serverLevelExpr, $stack, $living, $damageSourceExpr, $baseDamage);"
+            "$baseDamage = ${prefix}EnchantmentHelper.modifyDamage($serverLevelExpr, $stack, $living, $damageSourceExpr, $baseDamage);"
         }
         if (replacement != methodText) {
+            result = result.replace(methodText, replacement)
+        }
+    }
+
+    // The inline form has a damage source only inside the same target's hurt call.
+    // A later hurt or a server guard after a standalone bonus calculation is not proof.
+    for (methodName in methodNames) {
+        val methodText = javaDeclaredMethodText(result, methodName) ?: continue
+        if (!methodText.contains("EnchantmentHelper.getDamageBonus(") || !methodText.contains(".getMobType()")) continue
+        if (sourceProvenServerLevelExpressionForDamageBonus(methodText) != null) continue
+        var replacement = methodText
+        var methodChanged = false
+        while (true) {
+            val code = maskJavaCommentsAndLiterals(replacement)
+            val callMatch = Regex("""(?:net\.minecraft\.world\.item\.enchantment\.)?EnchantmentHelper\.getDamageBonus\s*\(""").find(code) ?: break
+            val openParen = replacement.indexOf('(', callMatch.range.first)
+            val closeParen = if (openParen >= 0) findMatchingParen(replacement, openParen) else -1
+            if (openParen < 0 || closeParen <= openParen) break
+            val args = splitTopLevelJavaArgs(replacement.substring(openParen + 1, closeParen))
+            if (args.size != 2) break
+            val mobTypeArg = args[1].trim()
+            val mobMatch = Regex("""^([A-Za-z_$][\w$]*)\.getMobType\s*\(\s*\)$""").matchEntire(mobTypeArg) ?: break
+            val living = mobMatch.groupValues[1]
+            val stack = args[0].trim()
+            val damageSourceExpr = damageSourceForDamageBonusTarget(replacement, living) ?: break
+            val hurt = Regex("""(?<![\w$.])${Regex.escape(living)}\.hurt\s*\(""").findAll(code)
+                .singleOrNull { it.range.last < callMatch.range.first && findMatchingParen(code, it.range.last) > closeParen }
+                ?: break
+            val hurtArgs = splitTopLevelJavaArgs(replacement.substring(hurt.range.last + 1, findMatchingParen(code, hurt.range.last)))
+            if (hurtArgs.size != 2 || hurtArgs[0].trim() != damageSourceExpr ||
+                !hurtArgs[1].contains(replacement.substring(callMatch.range.first, closeParen + 1))
+            ) break
+            val inlineBonus = "($living.level() instanceof net.minecraft.server.level.ServerLevel modporter${'$'}sl ? net.minecraft.world.item.enchantment.EnchantmentHelper.modifyDamage(modporter${'$'}sl, $stack, $living, $damageSourceExpr, 0.0F) : 0.0F)"
+            replacement = replacement.substring(0, callMatch.range.first) + inlineBonus + replacement.substring(closeParen + 1)
+            methodChanged = true
+            changed = true
+        }
+        if (methodChanged && replacement != methodText) {
             result = result.replace(methodText, replacement)
         }
     }
@@ -4146,13 +4249,18 @@ internal fun StructuralRefactorPass.migrateLegacyAbstractArrowKnockbackCallSites
     var result = source
     var changed = false
     val id = """[A-Za-z_$][\w$]*"""
+    val typingForKnockback = SourceValueTypes(this, source)
+    fun resolvedLevelExpr(raw: String, offset: Int): String {
+        val t = typingForKnockback.typeOf(raw, offset)?.substringAfterLast('.')?.substringBefore('<') ?: return raw
+        return if (t == "Level" || t == "ServerLevel") raw else "$raw.level()"
+    }
     val registryPunchBlock = Regex(
         """(?s)(\bint\s+($id)\s*=\s*($id)\.registryAccess\(\).*?Enchantments\.PUNCH.*?EnchantmentHelper\.getItemEnchantmentLevel\([^,]+,\s*($id)\s*\).*?;\r?\n)([ \t]*)if\s*\(\s*\2\s*>\s*0\s*\)\s*\{\s*\r?\n[ \t]*($id)\.setKnockback\(\s*\2\s*\);\s*\r?\n[ \t]*}\s*"""
     )
     result = registryPunchBlock.replace(result) { match ->
         changed = true
         val assignment = match.groupValues[1]
-        val levelName = match.groupValues[3]
+        val levelName = resolvedLevelExpr(match.groupValues[3], match.range.first)
         val weaponStack = match.groupValues[4]
         val indent = match.groupValues[5]
         val arrow = match.groupValues[6]
@@ -4200,7 +4308,7 @@ internal fun StructuralRefactorPass.migrateLegacyAbstractArrowKnockbackCallSites
         )
         punchAssignment.findAll(result).toList().asReversed().forEach { punch ->
             val punchVar = punch.groupValues[1]
-            val levelName = punch.groupValues[2]
+            val levelName = resolvedLevelExpr(punch.groupValues[2], punch.range.first)
             val weaponStack = punch.groupValues[3]
             val tail = result.substring(punch.range.last + 1)
             val blockPattern = Regex(
@@ -4270,8 +4378,7 @@ internal fun StructuralRefactorPass.migrateLegacyDamageEventAttackerBindings(sou
             ?: return@forEach
         val methodText = result.substring(method.range)
         if (!Regex("""\battacker\b""").containsMatchIn(methodText)) return@forEach
-        if (Regex("""\b(?:LivingEntity|Entity)\s+attacker\b|\binstanceof\s+(?:LivingEntity|Entity)\s+attacker\b""")
-                .containsMatchIn(methodText)) {
+        if (Regex("""\b[A-Za-z_$][\w$.]*\s+attacker\b""").containsMatchIn(methodText)) {
             return@forEach
         }
         val openBrace = result.indexOf('{', method.range.first)
@@ -4293,8 +4400,7 @@ internal fun StructuralRefactorPass.migrateLegacyDamageEventAttackerBindings(sou
             if (closeBrace <= openBrace) return@forEach
             val methodText = result.substring(openBrace + 1, closeBrace)
             if (!Regex("""\battacker\b""").containsMatchIn(methodText)) return@forEach
-            if (Regex("""\b(?:LivingEntity|Entity)\s+attacker\b|\binstanceof\s+(?:LivingEntity|Entity)\s+attacker\b""")
-                    .containsMatchIn(methodText)) {
+            if (Regex("""\b[A-Za-z_$][\w$.]*\s+attacker\b""").containsMatchIn(methodText)) {
                 return@forEach
             }
             val bodyIndent = lineIndentAt(result, openBrace) + "    "
@@ -4357,7 +4463,7 @@ internal data class FluidTypeClientExtensionRegistration(
 
 internal fun StructuralRefactorPass.migrateFluidTypeClientExtensionRegistrations(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
         .toList()
@@ -4592,7 +4698,7 @@ internal data class LivingDamageHelperCall(
 
 internal fun StructuralRefactorPass.migrateLivingDamageEventHelperBoundaries(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
         .toList()
@@ -5354,8 +5460,10 @@ internal fun StructuralRefactorPass.rewriteLegacyFinalizeSpawnCalls(source: Stri
 
     return rewriteExecutableJavaCall(source, "finalizeSpawn") { receiver, args ->
         if (args.size != 5) return@rewriteExecutableJavaCall null
-        val tagArg = args[4]
-        if (!tagArg.matches(Regex("""[A-Za-z_$][\w$]*"""))) return@rewriteExecutableJavaCall null
+        val tagArg = args[4].trim()
+        val isLegacyTagArg = tagArg.matches(Regex("""[A-Za-z_$][\w$]*""")) ||
+            tagArg.matches(Regex("""(?:\(\s*(?:net\.minecraft\.nbt\.)?CompoundTag\s*\)\s*)?null"""))
+        if (!isLegacyTagArg) return@rewriteExecutableJavaCall null
         "$receiver.finalizeSpawn(${args.take(4).joinToString(", ")})"
     }
 }
@@ -5689,7 +5797,7 @@ internal fun StructuralRefactorPass.migrateAttributeModifierResourceLocationIds(
         fun idExpression(path: String): String =
             "net.minecraft.resources.ResourceLocation.fromNamespaceAndPath($namespace, \"$path\")"
 
-        result = Regex("""\bUUID\s+([A-Z][A-Z0-9_]*)\s*=\s*UUID\.fromString\(\s*"[^"]+"\s*\)""")
+        result = Regex("""\b(?:java\.util\.)?UUID\s+([A-Z][A-Z0-9_]*)\s*=\s*(?:java\.util\.)?UUID\.fromString\(\s*"[^"]+"\s*\)""")
             .replace(result) { match ->
                 val name = match.groupValues[1]
                 if (!isAttributeModifierIdUse(source, name, crossFileAttributeModifierIds, ownerName)) {
@@ -5699,7 +5807,7 @@ internal fun StructuralRefactorPass.migrateAttributeModifierResourceLocationIds(
                 idAliases[name] = id
                 "net.minecraft.resources.ResourceLocation $name = $id"
             }
-        result = Regex("""\bUUID\s+([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*_[A-Z0-9_]*MODIFIER[A-Z0-9_]*)\s*;""")
+        result = Regex("""\b(?:java\.util\.)?UUID\s+([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*_[A-Z0-9_]*MODIFIER[A-Z0-9_]*)\s*;""")
             .replace(result) { match ->
                 val alias = match.groupValues[1]
                 val target = match.groupValues[2]
@@ -5709,42 +5817,56 @@ internal fun StructuralRefactorPass.migrateAttributeModifierResourceLocationIds(
                 }
                 "net.minecraft.resources.ResourceLocation $alias = $target;"
             }
-        result = rewriteExecutableJavaNew(result, "AttributeModifier") { args ->
-            if (args.size == 3) {
-                val legacyName = args[0].trim()
-                val amount = args[1].trim()
-                val operation = args[2].trim()
-                if (!Regex(""""(?:\\.|[^"\\])*"""").matches(legacyName)) return@rewriteExecutableJavaNew null
-                if (amount.contains(",") || !Regex("""AttributeModifier\.Operation\.[A-Z_]+""").matches(operation)) {
-                    return@rewriteExecutableJavaNew null
+        val rewriteAttrNew: (List<String>, String) -> String? = { args, ctorName ->
+            when {
+                args.size == 3 -> {
+                    val legacyName = args[0].trim()
+                    val amount = args[1].trim()
+                    val operation = args[2].trim()
+                    if (!Regex(""""(?:\\.|[^"\\])*"""").matches(legacyName)) null
+                    else if (amount.contains(",") || !Regex("""(?:net\.minecraft\.world\.entity\.ai\.attributes\.)?AttributeModifier\.Operation\.[A-Z_]+""").matches(operation)) null
+                    else "new $ctorName(${idExpression(modifierPathName(legacyName.trim('"')))}, $amount, $operation)"
                 }
-                return@rewriteExecutableJavaNew "new AttributeModifier(${idExpression(modifierPathName(legacyName.trim('"')))}, $amount, $operation)"
-            }
-            if (args.size != 4) return@rewriteExecutableJavaNew null
-            val legacyId = args[0].trim()
-            val legacyName = args[1].trim()
-            val amount = args[2].trim()
-            val operation = args[3].trim()
-            val id = when {
-                legacyName.endsWith(".toString()") -> {
-                    val existingId = legacyName.removeSuffix(".toString()").trim()
-                    if (!isDeclaredResourceLocationExpression(existingId)) return@rewriteExecutableJavaNew null
-                    existingId
-                }
-                legacyName.startsWith("\"") -> {
-                    if (amount.contains(",") && isDeclaredResourceLocationExpression(legacyId)) {
-                        legacyId
-                    } else {
-                        idExpression(modifierPathName(legacyName.trim('"')))
+                args.size == 4 -> {
+                    val legacyId = args[0].trim()
+                    val legacyName = args[1].trim()
+                    val amount = args[2].trim()
+                    val operation = args[3].trim()
+                    val id = when {
+                        legacyName.endsWith(".toString()") -> {
+                            val existingId = legacyName.removeSuffix(".toString()").trim()
+                            if (!isDeclaredResourceLocationExpression(existingId)) null else existingId
+                        }
+                        legacyName.startsWith("\"") -> {
+                            if (amount.contains(",") && isDeclaredResourceLocationExpression(legacyId)) legacyId
+                            else idExpression(modifierPathName(legacyName.trim('"')))
+                        }
+                        isDeclaredResourceLocationExpression(legacyId) -> legacyId
+                        else -> null
+                    }
+                    if (id == null) null
+                    else {
+                        if (legacyName.startsWith("\"") && !amount.contains(",")) {
+                            idAliases[legacyId] = id
+                        }
+                        "new $ctorName($id, $amount, $operation)"
                     }
                 }
-                else -> return@rewriteExecutableJavaNew null
+                else -> null
             }
-            if (legacyName.startsWith("\"") && !amount.contains(",")) {
-                idAliases[legacyId] = id
-            }
-            "new AttributeModifier($id, $amount, $operation)"
         }
+        result = rewriteExecutableJavaNew(result, "AttributeModifier") { args ->
+            rewriteAttrNew(args, "AttributeModifier")
+        }
+        result = rewriteExecutableJavaNew(result, "net.minecraft.world.entity.ai.attributes.AttributeModifier") { args ->
+            rewriteAttrNew(args, "net.minecraft.world.entity.ai.attributes.AttributeModifier")
+        }
+        result = Regex("""\.(?:removePermanentModifier)\(\s*([A-Za-z_$][\w$.]*)\s*\)""")
+            .replace(result) { match ->
+                val id = match.groupValues[1].trim()
+                if (id in idAliases || isDeclaredResourceLocationExpression(id)) ".removeModifier(${idAliases[id] ?: id})"
+                else match.value
+            }
         result = Regex("""\.addAttributeModifier\(\s*([^,]+)\s*,\s*"([^"]+)"\s*,""")
             .replace(result) { match ->
                 val id = idExpression(modifierPathName(match.groupValues[2]))
@@ -6044,9 +6166,9 @@ internal fun StructuralRefactorPass.isAttributeModifierIdUse(
     if (ownerName != null && "$ownerName.$idName" in crossFileAttributeModifierIds) return true
     fun directUse(name: String): Boolean {
         val escaped = Regex.escape(name)
-        return Regex("""new\s+AttributeModifier\s*\(\s*$escaped\b""").containsMatchIn(source) ||
-            Regex("""\.(?:getModifier|hasModifier|removeModifier)\(\s*$escaped\s*\)""").containsMatchIn(source) ||
-            Regex("""\.(?:getModifier|hasModifier|removeModifier)\(\s*[^,()]+,\s*$escaped\s*\)""").containsMatchIn(source) ||
+        return Regex("""new\s+(?:net\.minecraft\.world\.entity\.ai\.attributes\.)?AttributeModifier\s*\(\s*$escaped\b""").containsMatchIn(source) ||
+            Regex("""\.(?:getModifier|hasModifier|removeModifier|removePermanentModifier)\(\s*$escaped\s*\)""").containsMatchIn(source) ||
+            Regex("""\.(?:getModifier|hasModifier|removeModifier|removePermanentModifier)\(\s*[^,()]+,\s*$escaped\s*\)""").containsMatchIn(source) ||
             Regex("""\.addAttributeModifier\([^;\n]*\b$escaped\b""").containsMatchIn(source)
     }
     if (directUse(idName)) return true
@@ -6260,9 +6382,13 @@ internal fun StructuralRefactorPass.migrateLegacyEntityOverrideSignatures(
                 ?.get(1)
                 ?.trim()
             if (returnExpr != null) {
+                val rewrittenExpr = returnExpr.replace(
+                    Regex("""\bsuper\.getMyRidingOffset\s*\(\s*\)"""),
+                    "super.getVehicleAttachmentPoint(vehicle).y"
+                )
                 val replacement = """
 public Vec3 getVehicleAttachmentPoint(Entity vehicle) {
-		return new Vec3(0.0D, $returnExpr, 0.0D);
+		return new Vec3(0.0D, $rewrittenExpr, 0.0D);
 	}
                     """.trimIndent()
                 result = result.replace(offsetMethod, replacement)

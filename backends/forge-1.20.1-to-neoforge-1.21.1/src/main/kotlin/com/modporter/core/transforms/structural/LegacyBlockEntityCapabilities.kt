@@ -47,15 +47,15 @@ internal object LegacyBlockEntityCapabilities {
     )
     private const val ANN = """(?:@(?:[\w$]+\.)*[\w$]+(?:\s*\([^)]*\))?\s*)*"""
     private const val NON_OVERRIDE_ANN = """(?:@(?!Override\b)(?:[\w$]+\.)*[\w$]+(?:\s*\([^)]*\))?\s*)*"""
-    private val legacyMethod = Regex("""(?m)^([ \t]*)(${NON_OVERRIDE_ANN})((?:@Override\s*)?)(${ANN}public\s+${ANN}<T>\s+${ANN}LazyOptional<T>\s+getCapability\s*\(\s*${ANN}Capability<T>\s+($ID)\s*,\s*${ANN}Direction\s+($ID)\s*\)\s*\{)""")
-    private val legacyOneArgMethod = Regex("""(?m)^([ \t]*)(${NON_OVERRIDE_ANN})((?:@Override\s*)?)(${ANN}public\s+${ANN}<T>\s+${ANN}LazyOptional<T>\s+getCapability\s*\(\s*${ANN}Capability<T>\s+($ID)\s*\)\s*\{)""")
+    private val legacyMethod = Regex("""(?m)^([ \t]*)(${NON_OVERRIDE_ANN})((?:@Override\s*)?)(${ANN}public\s+${ANN}<T>\s+${ANN}(?:[\w$]+\.)*LazyOptional<T>\s+getCapability\s*\(\s*${ANN}(?:[\w$]+\.)*Capability<T>\s+($ID)\s*,\s*${ANN}Direction\s+($ID)\s*\)\s*\{)""")
+    private val legacyOneArgMethod = Regex("""(?m)^([ \t]*)(${NON_OVERRIDE_ANN})((?:@Override\s*)?)(${ANN}public\s+${ANN}<T>\s+${ANN}(?:[\w$]+\.)*LazyOptional<T>\s+getCapability\s*\(\s*${ANN}(?:[\w$]+\.)*Capability<T>\s+($ID)\s*\)\s*\{)""")
     private val superQuery = Regex("""\bsuper\.getCapability\(\s*$ID(?:\s*,\s*$ID)?\s*\)""")
     private val superQueryReturn = Regex("""\breturn\s+super\.getCapability\(\s*$ID(?:\s*,\s*$ID)?\s*\)\s*;""")
     private val capabilityParameterMethod = Regex(
-        """(?m)^[ \t]*(?:(?:public|protected|private|static|final|synchronized|abstract|default)\s+)*(?:<[^>]+>\s+)?[\w.<>\[\]?, ]+?\s+($ID)\s*\(([^()]*\bCapability<[^()]*)\)\s*(?:throws[^{]+)?\{"""
+        """(?m)^[ \t]*(?:(?:public|protected|private|static|final|synchronized|abstract|default)\s+)*(?:<[^>]+>\s+)?[\w.<>\[\]?, ]+?\s+($ID)\s*\(([^()]*\b(?:[\w$]+\.)*Capability<[^()]*)\)\s*(?:throws[^{]+)?\{"""
     )
     private val neoForgeCapability = Regex("""(?<![\w$])Capabilities\.""")
-    private val lazyOptionalField = Regex("""\bLazyOptional<[^;=]*>\s+($ID)\s*[;=]""")
+    private val lazyOptionalField = Regex("""\b(?:[\w$]+\.)*LazyOptional<[^;=]*>(?:\s*\[\s*\])?\s+($ID)\s*[;=]""")
     private val invalidation = Regex("""(?m)^([ \t]*)(?:this\.)?($ID)\.invalidate\(\);[ \t]*$""")
     private val capabilities = listOf(
         Triple("ItemHandler", "ITEM_HANDLER", "net.neoforged.neoforge.items.IItemHandler"),
@@ -105,6 +105,7 @@ internal object LegacyBlockEntityCapabilities {
                 migrated = legacyMethod.replace(migrated) { match -> "${match.groupValues[1]}${match.groupValues[2]}${match.groupValues[4]}" }
                 migrated = legacyOneArgMethod.replace(migrated) { match -> "${match.groupValues[1]}${match.groupValues[2]}${match.groupValues[4]}" }
                 migrated = replaceCode(migrated, superQueryReturn) { "return LazyOptional.empty();" }
+                migrated = JavaSourceText.addImport(migrated, "${compatPackageSupplier()}.LazyOptional")
                 migrated = implementProvider(migrated, owner)
                 if (!implementsProvider(migrated, owner)) {
                     gates += "Legacy block entity capability adapter cannot keep ${relative(file)}: the root $owner did not retain LegacyCapabilityProvider in its parsed class declaration"
@@ -263,7 +264,7 @@ internal object LegacyBlockEntityCapabilities {
     fun legacyConstants(source: String): String {
         var result = source
         for ((holder, constant, _) in capabilities) {
-            val neo = """(?:net\.neoforged\.neoforge\.capabilities\.)?Capabilities\.$holder\.BLOCK"""
+            val neo = """(?:net\.neoforged\.neoforge\.capabilities\.)?Capabilities\.(?:$holder\.BLOCK|$constant)"""
             result = replaceCode(result, Regex("""(==|!=)\s*$neo(?![\w$])""")) { "${it.groupValues[1]} LegacyCapabilities.$constant" }
             result = replaceCode(result, Regex("""(?<![\w$.])$neo\s*(==|!=)""")) { "LegacyCapabilities.$constant ${it.groupValues[1]}" }
             result = replaceCode(result, Regex("""\bCapability<[^=;]*>\s+($ID)\s*=\s*$neo\s*;""")) { match ->
@@ -272,6 +273,9 @@ internal object LegacyBlockEntityCapabilities {
             result = replaceQuery(result, Regex("""\.getCapability\(\s*$neo\s*(,|\))""")) { args ->
                 if (args.size == 1) "LegacyCapabilities.$constant, null" else "LegacyCapabilities.$constant, ${args[1]}"
             }
+        }
+        result = replaceCode(result, Regex("""\b(?:net\.neoforged\.neoforge\.items\.wrapper\.)?SidedInvWrapper\.create\(""")) {
+            "LegacyCapabilities.createSidedHandlers("
         }
         val capabilityVariables = Regex("""\bCapability<[^=;]*>\s+($ID)\s*[;=]""")
             .findAll(JavaSourceText.maskCommentsAndLiterals(result)).map { it.groupValues[1] }.toSet()
@@ -345,6 +349,17 @@ internal object LegacyBlockEntityCapabilities {
             |    public static final Capability<net.neoforged.neoforge.energy.IEnergyStorage> ENERGY = new Capability<>();
             |
             |    private LegacyCapabilities() {
+            |    }
+            |
+            |    @SuppressWarnings("unchecked")
+            |    public static LazyOptional<? extends net.neoforged.neoforge.items.IItemHandler>[] createSidedHandlers(
+            |            net.minecraft.world.WorldlyContainer container, net.minecraft.core.Direction... sides) {
+            |        LazyOptional<? extends net.neoforged.neoforge.items.IItemHandler>[] result = (LazyOptional<? extends net.neoforged.neoforge.items.IItemHandler>[]) new LazyOptional<?>[sides.length];
+            |        for (int i = 0; i < sides.length; i++) {
+            |            final net.minecraft.core.Direction side = sides[i];
+            |            result[i] = LazyOptional.of(() -> new net.neoforged.neoforge.items.wrapper.SidedInvWrapper(container, side));
+            |        }
+            |        return result;
             |    }
             |}
             |""".trimMargin(),

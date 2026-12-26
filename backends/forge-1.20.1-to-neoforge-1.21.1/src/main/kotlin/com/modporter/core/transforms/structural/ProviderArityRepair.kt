@@ -176,7 +176,7 @@ internal object ProviderArityRepair {
      * otherwise [live] (the running game's registries) is used.
      */
     private fun repairResidualStackSerialization(pass: StructuralRefactorPass, source: String, index: JavaInheritanceIndex, live: String?): String {
-        if (!source.contains(".serializeNBT()") && !source.contains("ItemStack.of(")) return source
+        if (!source.contains(".serializeNBT()") && !source.contains("ItemStack.of(") && !source.contains(".save(")) return source
         val values = SourceValueTypes(pass, source)
         val masked = JavaSourceText.maskCommentsAndLiterals(source)
         val edits = mutableListOf<Pair<IntRange, String>>()
@@ -191,6 +191,25 @@ internal object ProviderArityRepair {
             val registries = provider(start) ?: return@forEach
             // serializeNBT returned the CompoundTag that saveOptional returns as a Tag
             edits += start..call.range.last to "net.minecraft.nbt.CompoundTag.class.cast($receiver.saveOptional($registries))"
+        }
+        Regex("""\.\s*save\s*\(""").findAll(masked).forEach { call ->
+            val open = call.range.last
+            val close = JavaSourceText.matchingParen(masked, open)
+            if (close < 0) return@forEach
+            val args = JavaSourceText.splitTopLevelArgs(source.substring(open + 1, close))
+            if (args.size != 1) return@forEach
+            val start = with(pass) { findExpressionReceiverStart(masked, call.range.first) }
+            if (start !in 0 until call.range.first) return@forEach
+            val receiver = source.substring(start, call.range.first).trim()
+            val recvType = values.typeOf(receiver, call.range.first)
+            val isStack = recvType == "net.minecraft.world.item.ItemStack" ||
+                Regex("""\.copyWithCount\s*\([^()]*\)$""").containsMatchIn(receiver)
+            if (!isStack) return@forEach
+            val arg = args.single().trim()
+            val argType = values.typeOf(arg, open + 1)
+            if (argType != null && (argType.contains("Provider") || argType.contains("RegistryAccess"))) return@forEach
+            val registries = provider(start) ?: return@forEach
+            edits += start..close to "net.minecraft.nbt.CompoundTag.class.cast($receiver.save($registries, $arg))"
         }
         Regex("""(?<![\w$.])(?:net\.minecraft\.world\.item\.)?ItemStack\s*\.\s*of\s*\(""").findAll(masked).forEach { call ->
             // the platform ItemStack: spelled out, or the simple name imported from it
@@ -401,7 +420,9 @@ internal object ProviderArityRepair {
                         resolvedHierarchy(pass, source, type, match.range.first, project) ?: continue
                     }
                     else -> {
-                        val type = values.typeOf(receiver, match.range.first) ?: continue
+                        val normalized = receiver.replace(Regex("""\s+"""), "")
+                        val directType = normalized.takeIf { it in pass.projectValueFacts.types || TargetMembers.hasClass(it) }
+                        val type = directType ?: values.typeOf(receiver, match.range.first) ?: continue
                         resolvedHierarchy(pass, source, type, match.range.first, project) ?: continue
                     }
                 }
@@ -1151,7 +1172,9 @@ internal object ProviderArityRepair {
                             }
                         }
                         else -> {
-                            val valueType = expressionType(receiverText, match.range.first)
+                            val normalized = receiverText.replace(Regex("""\s+"""), "")
+                            val valueType = normalized.takeIf { it in pass.projectValueFacts.types || TargetMembers.hasClass(it) }
+                                ?: expressionType(receiverText, match.range.first)
                             valueType?.let {
                                 resolvedHierarchy(pass, result, it, match.range.first, project)
                             } ?: continue // A declared, unmodeled field chain is not proof for an extra argument.

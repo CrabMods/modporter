@@ -1,3 +1,4 @@
 001-header.ktfrag
+001a-resource-data-contracts.ktfrag
 002-source-defined-project-block-tags-get-empty-data-pack-definitions.ktfrag
 003-generated-resources-do-not-duplicate-item-models-already-in-main-resourc.ktfrag

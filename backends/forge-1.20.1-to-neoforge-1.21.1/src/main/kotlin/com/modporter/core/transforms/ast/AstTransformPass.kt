@@ -11,6 +11,7 @@ import com.github.javaparser.ast.body.ConstructorDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.expr.*
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
+import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.visitor.ModifierVisitor
 import com.github.javaparser.ast.visitor.Visitable
@@ -43,7 +44,7 @@ class AstTransformPass(
         val javaFiles = Files.walk(projectDir)
             .filter { it.extension == "java" }
             .filter { !projectDir.relativize(it).toString().replace('\\', '/').let { rel ->
-                rel.startsWith("build/") || rel.contains("/build/")
+                com.modporter.core.transforms.util.JavaSourceText.isInBuildOutputDirectory(rel)
             }}
             .toList()
 
@@ -438,6 +439,63 @@ class EndVertexRemover(
     private val changes: MutableList<Change>
 ) : ModifierVisitor<Void>() {
 
+    override fun visit(n: MethodDeclaration, arg: Void?): Visitable? {
+        if (n.nameAsString == "endVertex" && n.parameters.isEmpty() && n.type.isVoidType) {
+            val owner = n.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+            val isVertexConsumer = owner != null && (
+                owner.implementedTypes.any { it.nameAsString == "VertexConsumer" } ||
+                    owner.extendedTypes.any { it.nameAsString == "VertexConsumer" }
+                )
+            if (isVertexConsumer) {
+                val overrideAnn = n.annotations.firstOrNull { it.nameAsString == "Override" }
+                if (overrideAnn != null) {
+                    val line = overrideAnn.begin.map { it.line }.orElse(0)
+                    overrideAnn.remove()
+                    changes.add(Change(
+                        file = file, line = line,
+                        description = "Remove obsolete @Override on endVertex() (removed from VertexConsumer in 1.21)",
+                        before = "@Override",
+                        after = "",
+                        confidence = Confidence.HIGH,
+                        ruleId = "ast-remove-endvertex"
+                    ))
+                }
+            }
+        }
+        return super.visit(n, arg)
+    }
+
+    override fun visit(n: ExpressionStmt, arg: Void?): Visitable? {
+        val expr = n.expression
+        if (expr is MethodCallExpr && expr.nameAsString == "endVertex" && expr.arguments.isEmpty()) {
+            val scope = expr.scope.orElse(null)
+            if (scope == null || !isStatementExpression(scope)) {
+                val line = n.begin.map { it.line }.orElse(0)
+                changes.add(Change(
+                    file = file, line = line,
+                    description = "Remove standalone endVertex() statement (auto-flushed in 1.21)",
+                    before = n.toString(),
+                    after = "",
+                    confidence = Confidence.HIGH,
+                    ruleId = "ast-remove-endvertex"
+                ))
+                return null
+            }
+        }
+        return super.visit(n, arg)
+    }
+
+    private fun isStatementExpression(expr: Expression): Boolean =
+        expr is MethodCallExpr ||
+            expr is AssignExpr ||
+            expr is ObjectCreationExpr ||
+            (expr is UnaryExpr && expr.operator in setOf(
+                UnaryExpr.Operator.POSTFIX_INCREMENT,
+                UnaryExpr.Operator.POSTFIX_DECREMENT,
+                UnaryExpr.Operator.PREFIX_INCREMENT,
+                UnaryExpr.Operator.PREFIX_DECREMENT
+            ))
+
     override fun visit(n: MethodCallExpr, arg: Void?): Visitable {
         if (n.nameAsString == "endVertex" && n.arguments.isEmpty()) {
             val line = n.begin.map { it.line }.orElse(0)
@@ -553,7 +611,15 @@ class SelectionListConstructorTransformer(
 
     companion object {
         private val SELECTION_LIST_TYPES = setOf(
-            "ObjectSelectionList", "AbstractSelectionList"
+            "ObjectSelectionList", "AbstractSelectionList", "ContainerObjectSelectionList"
+        )
+        private val LEGACY_BOUNDS_RENAMES = mapOf(
+            ("setLeftPos" to 1) to "setX",
+            ("getLeft" to 0) to "getX",
+            ("getTop" to 0) to "getY"
+        )
+        private val REMOVED_SELECTION_LIST_SETTERS = setOf(
+            "setRenderBackground", "setRenderTopAndBottom"
         )
     }
 
@@ -565,8 +631,28 @@ class SelectionListConstructorTransformer(
         if (extendsSelectionList) {
             // Transform super() calls in constructors from 6 args to 5 args
             for (constructor in n.constructors) {
-                transformSuperCall(constructor)
-                transformConstructorParams(constructor, n)
+                val removedBottomArg = transformSuperCall(constructor)
+                transformConstructorParams(constructor, removedBottomArg)
+            }
+            rewriteLegacyBoundsCalls(n)
+            for (stmt in n.findAll(ExpressionStmt::class.java).toList()) {
+                val call = stmt.expression as? MethodCallExpr ?: continue
+                if (call.arguments.size != 1) continue
+                val scope = call.scope.orElse(null)
+                if (scope != null && scope !is ThisExpr) continue
+                if (call.nameAsString in REMOVED_SELECTION_LIST_SETTERS) {
+                    val line = stmt.begin.map { it.line }.orElse(0)
+                    val before = stmt.toString().trim()
+                    stmt.remove()
+                    changes.add(Change(
+                        file = file, line = line,
+                        description = "Remove ${call.nameAsString}() call (removed from AbstractSelectionList in 1.21.1)",
+                        before = before,
+                        after = "",
+                        confidence = Confidence.HIGH,
+                        ruleId = "ast-selection-list-setters"
+                    ))
+                }
             }
         }
         return super.visit(n, arg)
@@ -574,15 +660,16 @@ class SelectionListConstructorTransformer(
 
     /**
      * Transform super(mc, width, height, top, bottom, slotHeight) to super(mc, width, height, y, itemHeight)
+     * and return the removed 5th argument expression, if transformed.
      */
-    private fun transformSuperCall(constructor: ConstructorDeclaration) {
+    private fun transformSuperCall(constructor: ConstructorDeclaration): Expression? {
         for (stmt in constructor.body.statements) {
             if (stmt is ExplicitConstructorInvocationStmt && !stmt.isThis && stmt.arguments.size == 6) {
                 val line = stmt.begin.map { it.line }.orElse(0)
                 val before = stmt.toString().trim()
 
                 // Remove the 5th argument (index 4 = bottom)
-                stmt.arguments.removeAt(4)
+                val removed = stmt.arguments.removeAt(4)
 
                 val after = stmt.toString().trim()
                 changes.add(Change(
@@ -593,46 +680,65 @@ class SelectionListConstructorTransformer(
                     confidence = Confidence.HIGH,
                     ruleId = "ast-selection-list-super"
                 ))
+                return removed
             }
         }
+        return null
     }
 
     /**
-     * Transform constructor parameters: remove the 'bottom' parameter (typically the 6th in the
-     * subclass constructor matching the super pattern).
-     * Forge:    (parentScreen, mc, width, height, top, bottom, slotHeight)
-     * NeoForge: (parentScreen, mc, width, height, y, itemHeight)
-     * We detect by looking for constructors with 7 int-heavy params and remove the one
-     * corresponding to 'bottom'.
+     * Only remove the 'bottom' parameter from the subclass constructor when `super(...)` actually
+     * removed a bare parameter reference matching that parameter and it is no longer referenced
+     * anywhere in the constructor body. Constructors accepting `(..., x, y, width, height, slotHeight)`
+     * and computing `y + height` for `super(...)` keep their parameter list intact.
      */
-    private fun transformConstructorParams(constructor: ConstructorDeclaration, classDecl: ClassOrInterfaceDeclaration) {
+    private fun transformConstructorParams(constructor: ConstructorDeclaration, removedBottomArg: Expression?) {
+        val removedName = (removedBottomArg as? NameExpr)?.nameAsString ?: return
         val params = constructor.parameters
-        // Look for patterns where the constructor has the selection list params
-        // Forge:    (mc, width, height, top, bottom, slotHeight) — 6 params
-        //      or   (parentScreen, mc, width, height, top, bottom, slotHeight) — 7 params
-        // NeoForge removes 'bottom', so 6->5 or 7->6
-        if (params.size >= 6) {
-            // Find int params — the selection list geometry params
-            // Typically: ..., int width, int height, int top, int bottom, int slotHeight
-            // We need to remove the 'bottom' param (2nd-to-last int before slotHeight)
-            val intParamIndices = params.indices.filter { params[it].typeAsString == "int" }
-            // If we have at least 4 consecutive int params, remove the 2nd-to-last
-            if (intParamIndices.size >= 4) {
-                // The 'bottom' param is the one just before slotHeight in the int sequence
-                val bottomIdx = intParamIndices[intParamIndices.size - 2]
-                val line = constructor.begin.map { it.line }.orElse(0)
-                val bottomParam = params[bottomIdx]
+        if (params.size < 6) return
+        val bottomIdx = params.indexOfFirst { it.typeAsString == "int" && it.nameAsString == removedName }
+        if (bottomIdx < 0) return
+        val stillReferenced = constructor.body.findAll(NameExpr::class.java).any { it.nameAsString == removedName }
+        if (stillReferenced) return
 
-                changes.add(Change(
-                    file = file, line = line,
-                    description = "Remove 'bottom' parameter from SelectionList subclass constructor",
-                    before = "..., ${bottomParam.typeAsString} ${bottomParam.nameAsString}, ...",
-                    after = "(parameter removed)",
-                    confidence = Confidence.HIGH,
-                    ruleId = "ast-selection-list-constructor"
-                ))
-                params.removeAt(bottomIdx)
-            }
+        val line = constructor.begin.map { it.line }.orElse(0)
+        val bottomParam = params[bottomIdx]
+        changes.add(Change(
+            file = file, line = line,
+            description = "Remove 'bottom' parameter from SelectionList subclass constructor",
+            before = "..., ${bottomParam.typeAsString} ${bottomParam.nameAsString}, ...",
+            after = "(parameter removed)",
+            confidence = Confidence.HIGH,
+            ruleId = "ast-selection-list-constructor"
+        ))
+        params.removeAt(bottomIdx)
+    }
+
+    /**
+     * In Minecraft 1.21.1, AbstractSelectionList extends AbstractContainerWidget/AbstractWidget:
+     * setLeftPos(int) -> setX(int), getLeft() -> getX(), getTop() -> getY().
+     * Only rewrites calls scoped to the selection list itself when the subclass does not declare its own method.
+     */
+    private fun rewriteLegacyBoundsCalls(classDecl: ClassOrInterfaceDeclaration) {
+        val declaredMethods = classDecl.methods.map { it.nameAsString to it.parameters.size }.toSet()
+        for (call in classDecl.findAll(MethodCallExpr::class.java)) {
+            if (call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) !== classDecl) continue
+            val key = call.nameAsString to call.arguments.size
+            val replacement = LEGACY_BOUNDS_RENAMES[key] ?: continue
+            if (key in declaredMethods) continue
+            val scope = call.scope.orElse(null)
+            if (scope != null && scope !is ThisExpr && scope !is SuperExpr) continue
+            val before = call.toString()
+            call.setName(replacement)
+            changes.add(Change(
+                file = file,
+                line = call.begin.map { it.line }.orElse(0),
+                description = "AbstractSelectionList.${key.first}() -> AbstractWidget.$replacement()",
+                before = before,
+                after = call.toString(),
+                confidence = Confidence.HIGH,
+                ruleId = "forge-1.20.1-to-neoforge-1.21.1.ast.selection-list-widget-bounds"
+            ))
         }
     }
 }

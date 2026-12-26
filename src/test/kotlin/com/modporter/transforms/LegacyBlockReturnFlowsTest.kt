@@ -49,6 +49,37 @@ class LegacyBlockReturnFlowsTest {
     }
 
     @Test
+    fun `conditional super call returns the original state only on fall through`() {
+        val source = """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.entity.player.Player;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.level.block.BaseEntityBlock;
+            import net.minecraft.world.level.block.state.BlockState;
+            abstract class Sample extends BaseEntityBlock {
+                public BlockState playerWillDestroy(Level world, BlockPos at, BlockState before, Player player) {
+                    if (!world.isClientSide && player.isCreative()) {
+                        drop(world, at);
+                        return super.playerWillDestroy(world, at, before, player);
+                    }
+                }
+            }
+        """.trimIndent()
+        val migrated = passFor(source).migrateLegacyPlayerWillDestroyWithoutSuper(source)
+        assertTrue(migrated.contains("return super.playerWillDestroy(world, at, before, player);"), migrated)
+        assertTrue(Regex("""}\s+return before;\s+}""").containsMatchIn(migrated), migrated)
+        assertEquals(migrated, passFor(migrated).migrateLegacyPlayerWillDestroyWithoutSuper(migrated))
+        for (negative in listOf(
+            source.replace("extends BaseEntityBlock", "extends LocalCallback"),
+            source.replace("world, at, before, player", "world, at, other, player"),
+            source.replace("        }", "        } else { return other; }")
+        )) {
+            assertEquals(negative, passFor(negative).migrateLegacyPlayerWillDestroyWithoutSuper(negative))
+        }
+    }
+
+    @Test
     fun `playerWillDestroy with super or a different value return stays unchanged`() {
         val withSuper = """
             package example;

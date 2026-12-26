@@ -740,7 +740,7 @@ internal object ParsedLegacyMigrationSurfaceDetector : LegacyMigrationSurfaceDet
             }
                 .filter { file ->
                     val relative = leaf.relativize(file).toString().replace('\\', '/')
-                    !relative.contains("/build/") &&
+                    !com.modporter.core.transforms.util.JavaSourceText.isInBuildOutputDirectory(relative) &&
                         !relative.contains("/src/references/") &&
                         !relative.contains("/com/modporter/generated/")
                 }

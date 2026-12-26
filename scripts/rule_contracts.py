@@ -59,12 +59,16 @@ class Relations:
         self.types = defaultdict(list)
         self.origins = defaultdict(list)
         self.calls = defaultdict(list)
+        self.types_by_table = defaultdict(list)
+        self.origins_by_table = defaultdict(list)
+        self.calls_by_table = defaultdict(list)
         self.members = [] if include_members else None
         self.unified_rules = []
         self.unified_by_contract = defaultdict(list)
 
     def observe(self, item):
         role, kind, value = item["role"], item["kind"], item["value"]
+        table = Path(item["path"]).name if "path" in item else None
         if role == "unified-v2":
             self.unified_rules.append(item)
             if value.get("contractId"):
@@ -74,9 +78,15 @@ class Relations:
                 for src in [value["source"], *value.get("additionalSources", ())]:
                     self.types[src["owner"]].append(item)
                     self.origins[target].append(src["owner"])
+                    if table is not None:
+                        self.types_by_table[table, src["owner"]].append(item)
+                        self.origins_by_table[table, target].append(src["owner"])
             if value["kind"] in {"CALL_APPEND_LITERAL", "CALL_REMOVE_LITERAL"}:
                 src = value["source"]
-                self.calls[src["owner"], src["member"], tuple(src.get("parameters", ()))].append(item)
+                sig = (src["owner"], src["member"], tuple(src.get("parameters", ())))
+                self.calls[sig].append(item)
+                if table is not None:
+                    self.calls_by_table[table, sig].append(item)
             member = member_pair(item)
             if member and self.members is not None:
                 self.members.append((member, item))
@@ -86,8 +96,14 @@ class Relations:
             source, target = pair
             self.types[source].append(item)
             self.origins[target].append(source)
+            if table is not None:
+                self.types_by_table[table, source].append(item)
+                self.origins_by_table[table, target].append(source)
         if role == "api" and kind == "method":
-            self.calls[value["owner"], value["name"], tuple(value["parameters"])].append(item)
+            sig = (value["owner"], value["name"], tuple(value["parameters"]))
+            self.calls[sig].append(item)
+            if table is not None:
+                self.calls_by_table[table, sig].append(item)
         if role in {"mapping", "api"}:
             member = member_pair(item)
             if member and self.members is not None:
@@ -125,12 +141,10 @@ class Relations:
         key = spec["id"]
         op = spec["operation"]
         table = spec.get("table")
-        def same_table(row):
-            return table is not None and "path" in row and Path(row["path"]).name == table
         if op == "append-literal":
             signature = (spec["owner"], spec["from"], tuple(spec["parameters"]))
-            all_matches = self.calls.get(signature, [])
-            matches = [row for row in all_matches if same_table(row)] or all_matches
+            scoped_calls = self.calls_by_table.get((table, signature), []) if table is not None else []
+            matches = scoped_calls or self.calls.get(signature, [])
             require(len(matches) == 1, f"{key}: expected one source signature")
             row = matches[0]
             call = row["value"]
@@ -149,15 +163,10 @@ class Relations:
                         f"{key}: changed call shape or default")
         else:
             sources = spec["from"] if op == "merge-types" else [spec["from"]]
-            scoped = [row for source in sources for row in self.types.get(source, []) if same_table(row)]
+            scoped = ([row for source in sources for row in self.types_by_table.get((table, source), [])]
+                      if table is not None else [])
             matches = scoped or [row for source in sources for row in self.types.get(source, [])]
-            scoped_origins = [
-                src
-                for src, rows in self.types.items()
-                for r in rows
-                if same_table(r) and type_pair(r["role"], r["kind"], r["value"])[1] == spec["to"]
-            ]
-            origins = scoped_origins if scoped else self.origins.get(spec["to"], [])
+            origins = self.origins_by_table.get((table, spec["to"]), []) if scoped else self.origins.get(spec["to"], [])
             require(sorted(origins) == sorted(sources)
                     and len(matches) == len(sources)
                     and all(type_pair(x["role"], x["kind"], x["value"])[1] == spec["to"] for x in matches),

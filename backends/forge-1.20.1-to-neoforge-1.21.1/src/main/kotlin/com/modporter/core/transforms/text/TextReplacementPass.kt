@@ -29,7 +29,7 @@ class TextReplacementPass(
     private data class PreparedTextRule(val rule: TextReplacement, val pattern: Regex?)
     private val textRules by lazy { buildRuleList().map { PreparedTextRule(it, if (it.isRegex) Regex(it.pattern) else null) } }
     override val registeredRuleIds by lazy {
-        textRules.mapTo(linkedSetOf()) { it.rule.id } + LegacyEnchantmentPostHurt.RULE_ID
+        textRules.mapTo(linkedSetOf()) { it.rule.id } + SrgSourceRemapper.RULE_ID + LegacyEnchantmentPostHurt.RULE_ID
     }
 
     private inner class TextRuleSource(val source: String) {
@@ -55,14 +55,18 @@ class TextReplacementPass(
 
         val javaFiles = findJavaFiles(projectDir)
         logger.info { "Found ${javaFiles.size} Java files to process" }
+        val srgRemap = SrgSourceRemapper.remapProject(projectDir, javaFiles, dryRun)
+        changes.addAll(srgRemap.changes)
+        errors.addAll(srgRemap.errors)
+        val sourceOverrides = if (dryRun) srgRemap.remappedSources else emptyMap()
         val creativeVariants = linkedSetOf<com.modporter.core.transforms.structural.LegacyCreativeStackTags.JeiVariant>()
         val jeiPlugins = mutableListOf<Path>()
         for (file in javaFiles) {
-            val source = file.readText()
+            val source = sourceOverrides[file] ?: file.readText()
             if (source.contains(".setTag(") || source.contains(".getOrCreateTagElement(")) {
                 com.modporter.core.transforms.structural.LegacyCreativeStackTags.migrate(source, creativeVariants) { owner ->
                     val sibling = file.resolveSibling("$owner.java")
-                    if (sibling in javaFiles) sibling.readText() else null
+                    if (sibling in javaFiles) sourceOverrides[sibling] ?: sibling.readText() else null
                 }
             }
             if (source.contains("@JeiPlugin") && source.contains("mezz.jei.api.IModPlugin")) jeiPlugins.add(file)
@@ -112,7 +116,8 @@ class TextReplacementPass(
                     legacyLootCodecOwners,
                     migratedLegacyCustomEnchantments.filter { it.file == file },
                     postHurt?.first, file in refusedRegistries, ruleExecution,
-                    if (file == subtypePlugin) creativeVariants else emptySet()
+                    if (file == subtypePlugin) creativeVariants else emptySet(),
+                    sourceOverrides[file]
                 )
                 changes.addAll(result)
                 if (postHurt != null && result.any { it.ruleId == LegacyEnchantmentPostHurt.RULE_ID }) {
@@ -149,9 +154,10 @@ class TextReplacementPass(
         postHurt: LegacyEnchantmentPostHurt.Transport?,
         refusedRegistry: Boolean,
         ruleExecution: RuleExecution,
-        creativeVariants: Set<com.modporter.core.transforms.structural.LegacyCreativeStackTags.JeiVariant>
+        creativeVariants: Set<com.modporter.core.transforms.structural.LegacyCreativeStackTags.JeiVariant>,
+        initialSource: String? = null
     ): List<Change> {
-        val originalContent = file.readText()
+        val originalContent = initialSource ?: file.readText()
         var content = postHurt?.source ?: originalContent
         val changes = mutableListOf<Change>()
         if (postHurt != null) changes += Change(file, 1, "Preserve the legacy post-hurt callback as a registered enchantment effect",
@@ -213,6 +219,30 @@ class TextReplacementPass(
                     ruleId = "inventory-recipeholder-recipecraftingholder"
                 )
             )
+        }
+
+        // Preserve getter.getFluidState(pos) inside isPathfindable before parameter removal drops getter/pos
+        if (content.contains("isPathfindable(") && content.contains(".getFluidState(")) {
+            val isPathPattern = Regex("""public\s+boolean\s+isPathfindable\s*\(\s*BlockState\s+(\w+)\s*,\s*BlockGetter\s+(\w+)\s*,\s*BlockPos\s+(\w+)\s*,\s*PathComputationType\s+(\w+)\s*\)\s*\{""")
+            val maskedIsPath = maskJavaCommentsAndLiterals(content)
+            val m = isPathPattern.find(maskedIsPath)
+            if (m != null) {
+                val stateVar = m.groupValues[1]
+                val getterVar = m.groupValues[2]
+                val posVar = m.groupValues[3]
+                val openBrace = m.range.last
+                val closeBrace: Int = com.modporter.core.transforms.util.JavaSourceText.matchingBrace(maskedIsPath, openBrace)
+                if (closeBrace > openBrace) {
+                    val body = content.substring(openBrace + 1, closeBrace)
+                    val updatedBody = body.replace(
+                        Regex("""\b${Regex.escape(getterVar)}\s*\.\s*getFluidState\s*\(\s*${Regex.escape(posVar)}\s*\)"""),
+                        "$stateVar.getFluidState()"
+                    )
+                    if (updatedBody != body) {
+                        content = content.substring(0, openBrace + 1) + updatedBody + content.substring(closeBrace)
+                    }
+                }
+            }
         }
 
         val beforeModelRenderPackedColor = content
@@ -772,6 +802,9 @@ class TextReplacementPass(
         }
         if (result.contains("ServerLifecycleHooks.") && !result.contains("import net.neoforged.neoforge.server.ServerLifecycleHooks;")) {
             missingImports.add("import net.neoforged.neoforge.server.ServerLifecycleHooks;")
+        }
+        if (result.contains("net.neoforged.bus.api.TriState")) {
+            result = result.replace("net.neoforged.bus.api.TriState", "net.neoforged.neoforge.common.util.TriState")
         }
         if (result.contains("RecipeHolder::value") && !result.contains("import net.minecraft.world.item.crafting.RecipeHolder;")) {
             missingImports.add("import net.minecraft.world.item.crafting.RecipeHolder;")
@@ -1919,9 +1952,10 @@ $fieldLines
         val codecField = lootConditionalFunctionCodecFieldSource(source, className) ?: return source
 
         var result = insertStaticFieldAfterTypeOpen(source, className, codecField)
-        val constructorPattern = Regex("""(protected|public|private)\s+${Regex.escape(className)}\s*\(\s*LootItemCondition\[\]\s+([A-Za-z_$][\w$]*)""")
+        val constructorPattern = Regex("""(?:(protected|public|private)\s+)?${Regex.escape(className)}\s*\(\s*LootItemCondition\[\]\s+([A-Za-z_$][\w$]*)""")
         result = replaceExecutableRegex(result, constructorPattern) { match ->
-            "${match.groupValues[1]} $className(java.util.List<LootItemCondition> ${match.groupValues[2]}"
+            val vis = match.groupValues[1].takeIf { it.isNotEmpty() }?.let { "$it " } ?: ""
+            "${vis}$className(java.util.List<LootItemCondition> ${match.groupValues[2]}"
         }
         val typePattern = Regex("""public\s+LootItemFunctionType\s+getType\s*\(\s*\)""")
         result = replaceExecutableRegex(result, typePattern) { "public LootItemFunctionType<$className> getType()" }
@@ -1944,6 +1978,7 @@ $fieldLines
         }
 
         inferEntityTypeAndIntLootFunctionCodecField(serializerCode, className)?.let { return it }
+        inferEquipmentSlotLootFunctionCodecField(serializerCode, className)?.let { return it }
 
         if (!serializerCode.contains("GsonHelper.getAsItem") ||
             !serializerCode.contains("\"default\"") ||
@@ -2011,6 +2046,26 @@ ${codecFields.joinToString(",\n")}
         """.trimIndent()
     }
 
+    private fun inferEquipmentSlotLootFunctionCodecField(serializerCode: String, className: String): String? {
+        val deserializeReturn = Regex(
+            """return\s+new\s+${Regex.escape(className)}\s*\(([\s\S]*?)\)\s*;"""
+        ).find(serializerCode) ?: return null
+        val constructorArgs = splitTopLevelArguments(deserializeReturn.groupValues[1])
+        if (constructorArgs.size != 2) return null
+        val condParam = Regex("""LootItemCondition\[\]\s+([A-Za-z_$][\w$]*)""")
+            .find(serializerCode)?.groupValues?.get(1) ?: return null
+        if (constructorArgs[0].trim() != condParam) return null
+        val key = Regex("""EquipmentSlot\.byName\s*\(\s*GsonHelper\.getAsString\s*\(\s*[^,]+,\s*"([^"]+)"\s*\)\s*\)""")
+            .find(constructorArgs[1].trim())?.groupValues?.get(1) ?: return null
+        val member = Regex("""\.addProperty\s*\(\s*"${Regex.escape(key)}"\s*,\s*[A-Za-z_$][\w$]*\.([A-Za-z_$][\w$]*)\.getName\s*\(\s*\)\s*\)""")
+            .find(serializerCode)?.groupValues?.get(1) ?: return null
+        return """
+	public static final com.mojang.serialization.MapCodec<$className> CODEC = com.mojang.serialization.codecs.RecordCodecBuilder.mapCodec(instance -> commonFields(instance).and(
+		net.minecraft.world.entity.EquipmentSlot.CODEC.fieldOf("$key").forGetter(o -> o.$member)
+	).apply(instance, $className::new));
+        """.trimIndent()
+    }
+
     private fun migrateLootTypeRegistryCodecConstructors(source: String, codecOwners: Set<String>): String {
         val executableCode = maskJavaCommentsAndLiterals(source)
         if (!executableCode.contains("LootItemConditionType") && !executableCode.contains("LootItemFunctionType")) return source
@@ -2038,7 +2093,7 @@ ${codecFields.joinToString(",\n")}
             result = replaceExecutableRegex(result, functionRegisterPattern) { "DeferredRegister<LootItemFunctionType<?>> FUNCTIONS" }
         }
         val functionHolderPattern = Regex(
-            """DeferredHolder<LootItemFunctionType,\s*LootItemFunctionType>\s+([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*)\.register\s*\(\s*"([^"]+)"\s*,\s*\(\)\s*->\s*new\s+LootItemFunctionType<>\s*\(\s*([A-Za-z_$][\w$]*)\.CODEC\s*\)\s*\)"""
+            """DeferredHolder<LootItemFunctionType(?:<\?>)?,\s*LootItemFunctionType>\s+([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*)\.register\s*\(\s*"([^"]+)"\s*,\s*\(\)\s*->\s*new\s+LootItemFunctionType<>\s*\(\s*([A-Za-z_$][\w$]*)\.CODEC\s*\)\s*\)"""
         )
         result = replaceCommentMaskedRegex(result, functionHolderPattern) { match ->
             "DeferredHolder<LootItemFunctionType<?>, LootItemFunctionType<${match.groupValues[4]}>> ${match.groupValues[1]} = ${match.groupValues[2]}.register(\"${match.groupValues[3]}\", () -> new LootItemFunctionType<>(${match.groupValues[4]}.CODEC))"
@@ -5254,17 +5309,29 @@ public static final java.util.List<net.minecraft.resources.ResourceKey<Enchantme
     }
 
     private fun migrateInventoryRecipeHolderInterface(source: String): String {
-        val oldImport = "import net.minecraft.world.inventory.RecipeHolder;"
         val executableCode = maskJavaCommentsAndLiterals(source)
-        if (!executableCode.contains(oldImport)) return source
+        val oldImport = "import net.minecraft.world.inventory.RecipeHolder;"
+        val hasInventoryHolderImport = executableCode.contains(oldImport)
+        val hasInventoryWildcardImport = executableCode.contains("import net.minecraft.world.inventory.*;")
+        if ((!hasInventoryHolderImport && !hasInventoryWildcardImport) ||
+            executableCode.contains("import net.minecraft.world.item.crafting.RecipeHolder;")
+        ) {
+            return source
+        }
+        var changed = false
         var result = replaceExecutableRegex(
             source,
             Regex("""(?m)^([ \t]*)import[ \t]+net\.minecraft\.world\.inventory\.RecipeHolder;[ \t]*(\r?\n)?""")
         ) { match ->
+            changed = true
             "${match.groupValues[1]}import net.minecraft.world.inventory.RecipeCraftingHolder;${match.groupValues[2]}"
         }
         result = replaceExecutableRegex(result, Regex("""(implements\s+[^{;\r\n]*?)\bRecipeHolder\b""")) { match ->
+            changed = true
             "${match.groupValues[1]}RecipeCraftingHolder"
+        }
+        if (changed && !maskJavaCommentsAndLiterals(result).contains("import net.minecraft.world.inventory.RecipeCraftingHolder;")) {
+            result = com.modporter.core.transforms.util.JavaSourceText.addImport(result, "net.minecraft.world.inventory.RecipeCraftingHolder")
         }
         return result
     }
@@ -6056,12 +6123,40 @@ public static final java.util.List<net.minecraft.resources.ResourceKey<Enchantme
         val replacements = if (rule.isRegex) {
             val compiledPattern = requireNotNull(pattern)
             val companions = if (rule.id == "isValidBonemealTarget-blockgetter") bonemealCompanionOffsets(source) else emptySet()
+            val guardMultilineRecipeRule =
+                rule.id == "recipe-manager-getrecipefor-map-value" ||
+                    rule.id == "recipe-manager-getrecipesfor-map-values"
             compiledPattern.findAll(executableCode)
                 .filter { startsInExecutableCode(it.range) }
                 .filterNot { match -> companions.any { it in match.range } }
+                .filter { match ->
+                    if (!guardMultilineRecipeRule) {
+                        true
+                    } else {
+                        val before = executableCode.getOrNull(match.range.first - 1)
+                        val identBoundaryOk = before == null || (!before.isLetterOrDigit() && before != '_' && before != '$')
+                        val bodyBeforeSemicolon = executableCode.substring(match.range.first, match.range.last)
+                        val singleStatement = !bodyBeforeSemicolon.contains(';')
+                        val exprText = match.groupValues.getOrNull(3).orEmpty()
+                        val noExistingSuffix = rule.id != "recipe-manager-getrecipefor-map-value" ||
+                            (!exprText.contains(".orElse") && !exprText.contains(".map("))
+                        identBoundaryOk && singleStatement && noExistingSuffix
+                    }
+                }
                 .mapNotNull { match ->
                     val original = source.substring(match.range.first, match.range.last + 1)
-                    val migrated = compiledPattern.replace(original, rule.replacement)
+                    var migrated = compiledPattern.replace(original, rule.replacement)
+                    if (rule.id == "getGrowthSpeed-this-to-state") {
+                        val prefix = executableCode.take(match.range.first)
+                        val enclosingBlockStateParam = Regex("""\bBlockState\s+([A-Za-z_$][\w$]*)\s*(?:,|\))""")
+                            .findAll(prefix)
+                            .lastOrNull()
+                            ?.groupValues
+                            ?.get(1)
+                        if (enclosingBlockStateParam != null) {
+                            migrated = "getGrowthSpeed($enclosingBlockStateParam,"
+                        }
+                    }
                     if (migrated == original) null else TextRuleReplacement(match.range, migrated)
                 }
                 .toList()
@@ -6182,7 +6277,13 @@ public static final java.util.List<net.minecraft.resources.ResourceKey<Enchantme
      * then class rename rules are appended.
      */
     private fun buildRuleList(): List<TextReplacement> {
-        val explicitRules = mappingDb.getTextReplacements()
+        val explicitRules = mappingDb.getTextReplacements().map { rule ->
+            if (rule.id == "entity-item-pickup-event" && !rule.isRegex && rule.pattern == "EntityItemPickupEvent") {
+                rule.copy(pattern = """(?<![\w$.])EntityItemPickupEvent\b""", isRegex = true)
+            } else {
+                rule
+            }
+        }
         val classRenameRules = mappingDb.getAllClassMappings()
             .filter { (forge, mapping) ->
                 // Skip entries already covered by explicit text rules
@@ -6231,7 +6332,7 @@ public static final java.util.List<net.minecraft.resources.ResourceKey<Enchantme
         return Files.walk(projectDir)
             .filter { it.extension == "java" }
             .filter { !projectDir.relativize(it).toString().replace('\\', '/').let { rel ->
-                rel.startsWith("build/") || rel.contains("/build/") ||
+                com.modporter.core.transforms.util.JavaSourceText.isInBuildOutputDirectory(rel) ||
                     rel.startsWith("src/references/") || rel.contains("/src/references/")
             }}
             .toList()

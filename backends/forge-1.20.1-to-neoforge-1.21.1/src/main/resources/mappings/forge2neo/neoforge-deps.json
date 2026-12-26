@@ -55,15 +55,15 @@
       "neoforgeCoords": [
         {
           "config": "compileOnly",
-          "coord": "mezz.jei:jei-1.21.1-common-api:19.21.2.313"
+          "coord": "mezz.jei:jei-1.21.1-common-api:19.25.1.328"
         },
         {
           "config": "compileOnly",
-          "coord": "mezz.jei:jei-1.21.1-neoforge:19.21.2.313"
+          "coord": "mezz.jei:jei-1.21.1-neoforge:19.25.1.328"
         },
         {
           "config": "runtimeOnly",
-          "coord": "mezz.jei:jei-1.21.1-neoforge:19.21.2.313"
+          "coord": "mezz.jei:jei-1.21.1-neoforge:19.25.1.328"
         }
       ],
       "mavenUrl": "https://maven.blamejared.com",
@@ -76,15 +76,15 @@
       "neoforgeCoords": [
         {
           "config": "compileOnly",
-          "coord": "mezz.jei:jei-1.21.1-common-api:19.21.2.313"
+          "coord": "mezz.jei:jei-1.21.1-common-api:19.25.1.328"
         },
         {
           "config": "compileOnly",
-          "coord": "mezz.jei:jei-1.21.1-neoforge:19.21.2.313"
+          "coord": "mezz.jei:jei-1.21.1-neoforge:19.25.1.328"
         },
         {
           "config": "runtimeOnly",
-          "coord": "mezz.jei:jei-1.21.1-neoforge:19.21.2.313"
+          "coord": "mezz.jei:jei-1.21.1-neoforge:19.25.1.328"
         }
       ],
       "mavenUrl": "https://maven.blamejared.com",
@@ -359,6 +359,176 @@
       "mavenUrl": null,
       "status": "available",
       "notes": "Jade CurseMaven: 5813144 is the NeoForge 1.21.1 compile-only API/runtime file"
+    },
+    {
+      "forgePrefix": "curse.maven:tofucraftreload-317469",
+      "modrinthSlug": null,
+      "neoforgeCoords": [
+        {
+          "config": "runtimeOnly",
+          "coord": "maven.modrinth:tofucraftreload:bspQ6li9"
+        },
+        {
+          "config": "runtimeOnly",
+          "coord": "maven.modrinth:bagus-lib:VPif9tbA"
+        }
+      ],
+      "mavenUrl": "https://api.modrinth.com/maven",
+      "status": "replacement",
+      "replacementFor": "curse.maven:tofucraftreload-317469",
+      "replacementPolicy": "public-artifact-successor",
+      "notes": "NeoForge 1.21.1. TofuCraft Reload 12.20.10.1 requires Bagus Lib 13.25.1 or later."
+    },
+    {
+      "forgePrefix": "curse.maven:effortless-building-302113",
+      "modrinthSlug": null,
+      "neoforgeCoords": [
+        {
+          "config": "compileOnly",
+          "coord": "maven.modrinth:effortless-building:YxnBXtLv"
+        },
+        {
+          "config": "runtimeOnly",
+          "coord": "maven.modrinth:effortless-building:YxnBXtLv"
+        }
+      ],
+      "mavenUrl": "https://api.modrinth.com/maven",
+      "status": "replacement",
+      "replacementFor": "curse.maven:effortless-building-302113",
+      "replacementPolicy": "public-artifact-successor",
+      "notes": "NeoForge 1.21.1. Effortless Building 4.2 exposes the same mod ID on NeoForge."
+    },
+    {
+      "forgePrefix": "curse.maven:mouse-tweaks-60089",
+      "modrinthSlug": null,
+      "neoforgeCoords": [
+        {
+          "config": "runtimeOnly",
+          "coord": "maven.modrinth:mouse-tweaks:9I21YYxf"
+        }
+      ],
+      "mavenUrl": "https://api.modrinth.com/maven",
+      "status": "replacement",
+      "replacementFor": "curse.maven:mouse-tweaks-60089",
+      "replacementPolicy": "public-artifact-successor",
+      "notes": "NeoForge 1.21.1. Mouse Tweaks 2.26.1 uses the NeoForge runtime artifact."
+    },
+    {
+      "forgePrefix": "curse.maven:crafttweaker-239197",
+      "modrinthSlug": null,
+      "neoforgeCoords": [
+        {
+          "config": "runtimeOnly",
+          "coord": "com.blamejared.crafttweaker:CraftTweaker-neoforge-1.21.1:21.0.38"
+        }
+      ],
+      "mavenUrl": "https://maven.blamejared.com",
+      "status": "replacement",
+      "replacementFor": "curse.maven:crafttweaker-239197",
+      "replacementPolicy": "public-artifact-successor",
+      "notes": "NeoForge 1.21.1. CraftTweaker 21.0.38 uses the official BlameJared Maven artifact."
+    },
+    {
+      "forgePrefix": "curse.maven:spark-361579",
+      "modrinthSlug": null,
+      "neoforgeCoords": [
+        {
+          "config": "runtimeOnly",
+          "coord": "maven.modrinth:spark:v5qtqRQi"
+        }
+      ],
+      "mavenUrl": "https://api.modrinth.com/maven",
+      "status": "replacement",
+      "replacementFor": "curse.maven:spark-361579",
+      "replacementPolicy": "public-artifact-successor",
+      "notes": "NeoForge 1.21.1. Spark 1.10.124 uses the NeoForge runtime artifact."
+    },
+    {
+      "forgePrefix": "curse.maven:bookshelf-228525",
+      "modrinthSlug": null,
+      "neoforgeCoords": [
+        {
+          "config": "runtimeOnly",
+          "coord": "maven.modrinth:bookshelf-lib:1sdJl7J1"
+        }
+      ],
+      "mavenUrl": "https://api.modrinth.com/maven",
+      "status": "replacement",
+      "replacementFor": "curse.maven:bookshelf-228525",
+      "replacementPolicy": "public-artifact-successor",
+      "notes": "NeoForge 1.21.1. Bookshelf 21.1.81 supports NeoForge 21.1.209 and newer."
+    },
+    {
+      "forgePrefix": "curse.maven:botany-pots-353928",
+      "modrinthSlug": null,
+      "neoforgeCoords": [
+        {
+          "config": "runtimeOnly",
+          "coord": "maven.modrinth:botany-pots:RjHfHgSn"
+        },
+        {
+          "config": "runtimeOnly",
+          "coord": "maven.modrinth:bookshelf-lib:1sdJl7J1"
+        },
+        {
+          "config": "runtimeOnly",
+          "coord": "maven.modrinth:prickle:EE1FHDyD"
+        }
+      ],
+      "mavenUrl": "https://api.modrinth.com/maven",
+      "status": "replacement",
+      "replacementFor": "curse.maven:botany-pots-353928",
+      "replacementPolicy": "public-artifact-successor",
+      "notes": "NeoForge 1.21.1. Botany Pots 21.1.44 requires Bookshelf and Prickle at runtime."
+    },
+    {
+      "forgePrefix": "curse.maven:rhino-416294",
+      "modrinthSlug": null,
+      "neoforgeCoords": [
+        {
+          "config": "runtimeOnly",
+          "coord": "maven.modrinth:rhino:SqkDvOLG"
+        }
+      ],
+      "mavenUrl": "https://api.modrinth.com/maven",
+      "status": "replacement",
+      "replacementFor": "curse.maven:rhino-416294",
+      "replacementPolicy": "public-artifact-successor",
+      "notes": "NeoForge 1.21.1. Rhino 2101.2.8-build.91 satisfies the KubeJS 2101 runtime requirement."
+    },
+    {
+      "forgePrefix": "curse.maven:architectury-api-419699",
+      "modrinthSlug": null,
+      "neoforgeCoords": [
+        {
+          "config": "runtimeOnly",
+          "coord": "maven.modrinth:architectury-api:xGfBrBzj"
+        }
+      ],
+      "mavenUrl": "https://api.modrinth.com/maven",
+      "status": "replacement",
+      "replacementFor": "curse.maven:architectury-api-419699",
+      "replacementPolicy": "public-artifact-successor",
+      "notes": "NeoForge 1.21.1. Architectury API 13.0.12 uses the NeoForge runtime artifact."
+    },
+    {
+      "forgePrefix": "curse.maven:kubejs-238086",
+      "modrinthSlug": null,
+      "neoforgeCoords": [
+        {
+          "config": "runtimeOnly",
+          "coord": "maven.modrinth:kubejs:GDXCpKlp"
+        },
+        {
+          "config": "runtimeOnly",
+          "coord": "maven.modrinth:rhino:SqkDvOLG"
+        }
+      ],
+      "mavenUrl": "https://api.modrinth.com/maven",
+      "status": "replacement",
+      "replacementFor": "curse.maven:kubejs-238086",
+      "replacementPolicy": "public-artifact-successor",
+      "notes": "NeoForge 1.21.1. KubeJS 2101.7.2-build.381 requires Rhino. Its META-INF/jarjar/metadata.json supplies Better Advanced Tooltips 2101.1.0-build.1 inside the same JAR, satisfying the declared client range."
     },
     {
       "forgePrefix": "curse.maven:lootr-361276",

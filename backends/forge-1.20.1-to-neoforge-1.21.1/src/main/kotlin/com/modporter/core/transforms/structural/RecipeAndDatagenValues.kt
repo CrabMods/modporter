@@ -139,16 +139,22 @@ internal fun StructuralRefactorPass.migrateRecipeHolderStreamValues(source: Stri
             } == true
         ) return true
 
-        var current = projectValueFacts.types.singleOrNull { typing.isTypeName(raw, it) }
+        val start = projectValueFacts.types.singleOrNull { typing.isTypeName(raw, it) }
             ?: canonical(value)
+        val queue = ArrayDeque<String>()
+        queue += start
         val seen = mutableSetOf<String>()
-        while (seen.add(current)) {
-            val parent = projectValueFacts.parents[current] ?: return false
-            if (parent == "net.minecraft.world.item.crafting.Recipe" ||
-                parent == "net.minecraft.world.item.crafting.CraftingRecipe" ||
-                parent == "net.minecraft.world.item.crafting.AbstractCookingRecipe"
-            ) return true
-            current = parent
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            if (!seen.add(current)) continue
+            if (current in recipeTypes ||
+                (com.modporter.mapping.TargetMembers.hasClass(current) &&
+                    com.modporter.mapping.TargetMembers.inheritsFrom(current, "net.minecraft.world.item.crafting.Recipe"))
+            ) {
+                return true
+            }
+            projectValueFacts.parents[current]?.let(queue::add)
+            projectValueFacts.interfaces[current].orEmpty().forEach(queue::add)
         }
         return false
     }

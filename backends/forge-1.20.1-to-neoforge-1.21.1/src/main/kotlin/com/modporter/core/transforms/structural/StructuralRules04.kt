@@ -317,9 +317,12 @@ internal fun StructuralRefactorPass.migrateMobEffectIdentityFlowsSource(source: 
     }
 
     // locals and fields initialised from a holder expression
-    edit(Regex("""(?m)^([ \t]*(?:(?:private|protected|public|static|final)\s+)*)MobEffect\s+($id)\s*=\s*([^;]+?)\s*;""")) { match ->
-        if (!isHolderExpression(match.groupValues[3])) null
-        else "${match.groupValues[1]}Holder<MobEffect> ${match.groupValues[2]} = ${match.groupValues[3]};"
+    edit(Regex("""(?m)^([ \t]*(?:(?:private|protected|public|static|final)\s+)*)((?:net\.minecraft\.world\.effect\.)?)MobEffect\s+($id)\s*=\s*([^;]+?)\s*;""")) { match ->
+        if (!isHolderExpression(match.groupValues[4])) null
+        else {
+            val holderType = if (match.groupValues[2].isNotEmpty()) "net.minecraft.core.Holder<net.minecraft.world.effect.MobEffect>" else "Holder<MobEffect>"
+            "${match.groupValues[1]}$holderType ${match.groupValues[3]} = ${match.groupValues[4]};"
+        }
     }
     // parameters whose call sites receive holders, or that key a holder map
     for (method in javaMethodRangesIncludingDefault(executable).asReversed()) {
@@ -922,7 +925,7 @@ internal fun StructuralRefactorPass.migrateNameDerivedAttributeModifierIds(sourc
  */
 internal fun StructuralRefactorPass.migrateCuriosModifierIdentifiers(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val mainClass = detectModMainClass(projectDir) ?: return emptyList()
     val mainSource = mainClass.readText()
     val modAccess = inferModAccess(mainSource)?.let { access ->
@@ -980,7 +983,7 @@ internal fun StructuralRefactorPass.migrateCuriosModifierIdentifiers(source: Str
  */
 internal fun StructuralRefactorPass.migrateSimpleChannelPresenceChecks(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val javaFiles = walkJavaSourceRoots(srcDir).filter { it.extension == "java" }.toList()
     val presence = Regex("""\b((?:[A-Za-z_$][\w$]*\.)*[A-Za-z_$][\w$]*)\.isRemotePresent\(\s*((?:[^()]|\([^()]*\))+?)\s*\)""")
     val candidates = javaFiles.filter { presence.containsMatchIn(maskJavaCommentsAndLiterals(it.readText())) }
@@ -2094,6 +2097,11 @@ internal fun StructuralRefactorPass.migrateVanilla121ApiSource(
     result = migratePlayerSleepInBedEventSource(result)
     result = migrateHolderIterableElementAccess(result)
     result = migrateQuadBakingVertexConsumerCallbacks(result)
+    result = migrateLegacyVertexConsumerImplementations(result)
+    result = migrateSelectionListSetLeftPosCalls(result, javaInheritanceIndex)
+    result = migrateNegatedInstanceOfIsCorrectToolForDrops(result)
+    result = applyWave3Forge1201Migrations(result, includeItemStackAndItemIsEdible = false, includeBlockEntityLoad = false)
+    result = applyWave4Forge1201Migrations(result)
     result = migrateFluidStackCopyConstructors(result)
     result = migrateVersionRelativeGameTestFixtures(result)
     result = migratePlayerWillDestroyReturnFlow(result)
@@ -2111,6 +2119,7 @@ internal fun StructuralRefactorPass.migrateVanilla121ApiSource(
     result = migrateRegistryDependentSaveCalls(result, javaInheritanceIndex)
     result = migrateBlockEntityCapabilityLookups(result)
     result = migrateMixinInjectorSignatures(result)
+    result = applyWave5MixinMigrations(result)
     result = migratePlayerRendererMapKeys(result)
     result = result.replace(Regex("""@Override[ \t]+@Override\b"""), "@Override")
     result = migrateLegacyItemEnchantmentsMutableMaps(result)
@@ -2149,6 +2158,7 @@ internal fun StructuralRefactorPass.migrateVanilla121ApiSource(
     result = migrateLegacyParticleCullingOverrides(result)
     result = migrateLegacyItemStackRegistrySerialization(result, javaInheritanceIndex, javaMethodReturnTypes)
     result = migrateLegacyBlockEntityLoadCalls(result, javaInheritanceIndex)
+    result = migrateLegacyBlockEntityLoad(result)
     result = migrateLegacyStructureStartCustomLoads(result)
     result = migrateLegacyTooltipContextAndEntityDataSource(result)
     result = migrateClientLevelEntityInsertionCalls(result)
@@ -2187,6 +2197,7 @@ internal fun StructuralRefactorPass.migrateVanilla121ApiSource(
     result = migrateLegacyRegistryObjectReflection(result)
     result = migratePayloadContextServerPlayer(result)
     result = migrateFoodComponentAccess(result, javaInheritanceIndex)
+    result = migrateItemStackAndItemIsEdible(result, itemsConstantsOnly = true)
     result = migrateLegacyItemCorrectToolForDropsSource(result, javaInheritanceIndex)
     result = migrateLegacySwordItemDamageAccess(result)
     result = migrateLegacyItemMaxStackSizeCalls(result)
@@ -2242,6 +2253,7 @@ internal fun StructuralRefactorPass.migrateVanilla121ApiSource(
     result = migrateContextBoundItemStackUseDurations(result, javaInheritanceIndex)
     result = migrateLegacyOnArmorTickSource(result)
     result = migrateLegacyItemExtensionAndProjectileApis(result)
+    result = migrateArrowItemCreateArrow(result)
     result = migrateLegacyProjectileWeaponShootProjectileBridge(result)
     result = migrateMobEffectApplyEffectTickReturnSource(result)
     result = migrateLegacyProjectileEnchantmentPostEffectsSource(result, javaInheritanceIndex)
@@ -2250,6 +2262,7 @@ internal fun StructuralRefactorPass.migrateVanilla121ApiSource(
     result = migrateLegacyDoEnchantDamageEffectsSource(result)
     result = migrateMobEffectApplicableEventSource(result)
     result = migrateLivingDamageEventBoundarySource(result)
+    result = migrateProjectileImpactResultAndEventCancellation(result)
     result = migrateLegacyCommonHooksLivingDamagePipelineSource(result)
     result = migrateLegacyDamageEventAttackerBindings(result)
     result = migrateLegacyBreakEventExpToDropSource(result)
@@ -2260,6 +2273,7 @@ internal fun StructuralRefactorPass.migrateVanilla121ApiSource(
         """(?m)^[ \t]*import\s+(?:com\.modporter(?:\.generated\.[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)?\.compat|net\.(?:neo)?forged\.common\.util)\.LazyOptional;\s*$"""
     ).containsMatchIn(maskJavaCommentsAndLiterals(result))
     result = migrateGeneratedLazyOptionalImportSource(result, generatedCompatPackage)
+    result = migrateResidualCapabilityLookups(result)
     result = removeUnusedLazyOptionalFields(result, allowPlainUnusedCleanup = hadLazyOptionalCompatImport)
 
     result = FoodPropertiesEffects.migrate(this, result)
@@ -2340,19 +2354,20 @@ internal fun StructuralRefactorPass.migrateVanilla121ApiSource(
             }
     }
 
-    if (result.contains("@Nullable CompoundTag") && result.contains("finalizeSpawn(ServerLevelAccessor")) {
+    if (result.contains("CompoundTag") && result.contains("finalizeSpawn(ServerLevelAccessor")) {
         var finalizeSpawnMigrated = false
         val removedFinalizeSpawnTags = linkedSetOf<String>()
         result = Regex(
-            """public\s+SpawnGroupData\s+finalizeSpawn\(\s*ServerLevelAccessor\s+(\w+)\s*,\s*DifficultyInstance\s+(\w+)\s*,\s*MobSpawnType\s+(\w+)\s*,\s*@Nullable\s+SpawnGroupData\s+(\w+)\s*,\s*@Nullable\s+CompoundTag\s+(\w+)\s*\)"""
+            """public\s+SpawnGroupData\s+finalizeSpawn\(\s*ServerLevelAccessor\s+(\w+)\s*,\s*DifficultyInstance\s+(\w+)\s*,\s*MobSpawnType\s+(\w+)\s*,\s*((?:@Nullable\s+)?)SpawnGroupData\s+(\w+)\s*,\s*(?:@Nullable\s+)?CompoundTag\s+(\w+)\s*\)"""
         ).replace(result) { match ->
             finalizeSpawnMigrated = true
             val levelName = match.groupValues[1]
             val difficultyName = match.groupValues[2]
             val spawnTypeName = match.groupValues[3]
-            val spawnDataName = match.groupValues[4]
-            removedFinalizeSpawnTags.add(match.groupValues[5])
-            "public SpawnGroupData finalizeSpawn(ServerLevelAccessor $levelName, DifficultyInstance $difficultyName,\n            MobSpawnType $spawnTypeName, @Nullable SpawnGroupData $spawnDataName)"
+            val nullablePrefix = match.groupValues[4]
+            val spawnDataName = match.groupValues[5]
+            removedFinalizeSpawnTags.add(match.groupValues[6])
+            "public SpawnGroupData finalizeSpawn(ServerLevelAccessor $levelName, DifficultyInstance $difficultyName,\n            MobSpawnType $spawnTypeName, ${nullablePrefix}SpawnGroupData $spawnDataName)"
         }
         if (finalizeSpawnMigrated) {
             result = removeLegacyFinalizeSpawnTagGuards(result, removedFinalizeSpawnTags)
@@ -2671,6 +2686,8 @@ internal fun StructuralRefactorPass.migrateVanilla121ApiSource(
     result = migrateEnchantmentComponentMaps(result)
     result = migrateHolderElementCalls(result)
     result = migrateEnchantmentHolderCollections(result)
+    result = migrateStandaloneEnchantmentDoPostHurtEffects(result)
+    result = migrateMutableCraftingEnchantmentsAndKeyHelpers(result)
     result = migrateRecipeHolderStreamValues(result)
     result = migrateLegacyRecipeBoundaryValues(result)
     result = migrateLegacyScoreboardValues(result)
@@ -4141,6 +4158,13 @@ internal fun StructuralRefactorPass.migrateDeferredTesselatorBeginDeclarations(s
             if (Regex("""\b${Regex.escape(builder)}\b""").containsMatchIn(maskJavaCommentsAndLiterals(between))) {
                 break
             }
+            val crossesBlock = between.count { it == '{' } > between.count { it == '}' } ||
+                beginPattern.findAll(body, declaration.range.last + 1).count() > 1
+            if (crossesBlock) {
+                val eol = if (declaration.value.endsWith("\n")) "\n" else ""
+                body = body.replaceRange(declaration.range, "${declaration.groupValues[1]}BufferBuilder $builder = null;$eol")
+                break
+            }
             val withoutDeclaration = body.removeRange(declaration.range)
             val adjustedBegin = beginPattern.find(withoutDeclaration, declaration.range.first) ?: break
             body = withoutDeclaration.replaceRange(
@@ -4536,7 +4560,19 @@ internal fun StructuralRefactorPass.migrateLevelRendererCloudTesselatorSource(so
 internal fun StructuralRefactorPass.removeUnusedTesselatorGetBuilderDeclaration(source: String, declaration: String, builder: String): String {
     val declarationStart = source.indexOf(declaration)
     if (declarationStart < 0) return source
-    val methodStart = source.lastIndexOf('{', declarationStart)
+    var depth = 0
+    var methodStart = -1
+    for (i in (declarationStart - 1) downTo 0) {
+        when (source[i]) {
+            '}' -> depth++
+            '{' -> if (depth == 0) {
+                methodStart = i
+                break
+            } else {
+                depth--
+            }
+        }
+    }
     val methodEnd = if (methodStart >= 0) findMatchingBrace(source, methodStart) else -1
     if (methodStart < 0 || methodEnd <= methodStart) return source
     val methodText = source.substring(methodStart + 1, methodEnd)
@@ -4596,7 +4632,12 @@ internal fun StructuralRefactorPass.sourceCallsJavaMethodWithArgument(source: St
 
 internal fun StructuralRefactorPass.migrateLegacyModelEventSource(source: String): String {
     val executableCode = maskJavaCommentsAndLiterals(source)
-    if (!executableCode.contains("ModelResourceLocation") && !executableCode.contains("ModelEvent.")) return source
+    if (!executableCode.contains("ModelResourceLocation") &&
+        !executableCode.contains("ModelEvent.") &&
+        !executableCode.contains("getModelManager()")
+    ) {
+        return source
+    }
     var result = source
     var needsResourceLocation = false
     val modIdExpression = Regex("""@(?:Mod\.)?EventBusSubscriber\s*\([^)]*\bmodid\s*=\s*([^,\)]+)""")
@@ -4642,19 +4683,45 @@ internal fun StructuralRefactorPass.migrateLegacyModelEventSource(source: String
         }
     }
 
-    if (result.contains("ModelEvent.RegisterAdditional")) {
-        result = rewriteJavaCall(result, "register") { receiver, args ->
-            if (args.size != 1) return@rewriteJavaCall null
-            val arg = args[0].trim()
-            if (!receiver.endsWith("event") && !receiver.endsWith("Event")) return@rewriteJavaCall null
-            modelResourceLocationStandaloneExpression(arg)?.let { standalone ->
-                return@rewriteJavaCall "$receiver.register($standalone)"
+    if (result.contains("RegisterAdditional")) {
+        val registerAdditionalParams = Regex("""\b(?:ModelEvent\.)?RegisterAdditional\s+([A-Za-z_$][\w$]*)\b""")
+            .findAll(maskJavaCommentsAndLiterals(result))
+            .map { it.groupValues[1] }
+            .toSet()
+        if (registerAdditionalParams.isNotEmpty()) {
+            result = rewriteJavaCall(result, "register") { receiver, args ->
+                if (args.size != 1) return@rewriteJavaCall null
+                val arg = args[0].trim()
+                if (receiver !in registerAdditionalParams && !receiver.endsWith("event") && !receiver.endsWith("Event")) {
+                    return@rewriteJavaCall null
+                }
+                modelResourceLocationStandaloneExpression(arg)?.let { standalone ->
+                    return@rewriteJavaCall "$receiver.register($standalone)"
+                }
+                if (arg.startsWith("new ModelResourceLocation(") || arg.startsWith("ModelResourceLocation.")) {
+                    return@rewriteJavaCall null
+                }
+                if (arg.contains(".prefix(") || arg.contains("ResourceLocation.")) {
+                    "$receiver.register(ModelResourceLocation.standalone($arg))"
+                } else {
+                    null
+                }
             }
+        }
+    }
+    if (result.contains("getModelManager()") && result.contains(".getModel(")) {
+        result = rewriteJavaCall(result, "getModel") { receiver, args ->
+            if (args.size != 1 || !receiver.endsWith("getModelManager()")) return@rewriteJavaCall null
+            val arg = args[0].trim()
             if (arg.startsWith("new ModelResourceLocation(") || arg.startsWith("ModelResourceLocation.")) {
                 return@rewriteJavaCall null
             }
-            if (arg.contains(".prefix(") || arg.contains("ResourceLocation.")) {
-                "$receiver.register(ModelResourceLocation.standalone($arg))"
+            if (arg.startsWith("ResourceLocation.fromNamespaceAndPath(") ||
+                arg.startsWith("ResourceLocation.parse(") ||
+                arg.startsWith("ResourceLocation.withDefaultNamespace(") ||
+                arg.startsWith("new ResourceLocation(")
+            ) {
+                "$receiver.getModel(ModelResourceLocation.standalone($arg))"
             } else {
                 null
             }
@@ -4710,7 +4777,7 @@ internal fun StructuralRefactorPass.migrateCumulusMenuApi(projectDir: Path, dryR
     val javaFiles = Files.walk(projectDir)
         .filter { it.extension == "java" }
         .filter { !projectDir.relativize(it).toString().replace('\\', '/').let { rel ->
-            rel.startsWith("build/") || rel.contains("/build/") ||
+            com.modporter.core.transforms.util.JavaSourceText.isInBuildOutputDirectory(rel) ||
                 rel.startsWith("src/references/") || rel.contains("/src/references/")
         }}
         .toList()
@@ -4997,7 +5064,7 @@ internal fun StructuralRefactorPass.resolveJavaSourceForTypeReference(
 
 internal fun StructuralRefactorPass.javaSourceForFqn(projectDir: Path, fqn: String): JavaSourceForType? {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return null
+    if (!hasJavaSourceRoots(srcDir)) return null
     val matches = mutableListOf<JavaSourceForType>()
     walkJavaSourceRoots(srcDir).use { files ->
         files.filter { it.extension == "java" }.forEach { file ->
@@ -5321,7 +5388,7 @@ internal fun StructuralRefactorPass.migrateRegisterAdditionalModelResourceLocati
     val javaFiles = Files.walk(projectDir)
         .filter { it.extension == "java" }
         .filter { !projectDir.relativize(it).toString().replace('\\', '/').let { rel ->
-            rel.startsWith("build/") || rel.contains("/build/") ||
+            com.modporter.core.transforms.util.JavaSourceText.isInBuildOutputDirectory(rel) ||
                 rel.startsWith("src/references/") || rel.contains("/src/references/")
         }}
         .toList()
@@ -5747,14 +5814,16 @@ internal fun StructuralRefactorPass.migrateVertexConsumerPoseNormals(source: Str
             val body = result.substring(openBrace + 1, closeBrace)
             val normalIndexes = linkedSetOf<Int>()
             val migratedParams = params.mapIndexed { index, param ->
-                val paramMatch = Regex("""\bMatrix3f\s+([A-Za-z_$][\w$]*)\b""").find(param)
-                val paramName = paramMatch?.groupValues?.get(1)
+                val paramMatch = Regex("""((?:org\.joml\.)?)Matrix3f\s+([A-Za-z_$][\w$]*)\b""").find(param)
+                val fqn = paramMatch?.groupValues?.get(1)?.isNotEmpty() == true
+                val paramName = paramMatch?.groupValues?.get(2)
                 if (paramName != null &&
                     (body.contains(".setNormal($paramName,") ||
                         body.contains(".normal($paramName,") ||
                         passesParameterToKnownPoseNormalHelper(body, paramName, poseNormalMethodIndexes))) {
                     normalIndexes += index
-                    param.replace(Regex("""\bMatrix3f\s+${Regex.escape(paramName)}\b"""), "PoseStack.Pose $paramName")
+                    val poseType = if (fqn) "com.mojang.blaze3d.vertex.PoseStack.Pose" else "PoseStack.Pose"
+                    param.replace(Regex("""(?:org\.joml\.)?\bMatrix3f\s+${Regex.escape(paramName)}\b"""), "$poseType $paramName")
                 } else {
                     param
                 }
@@ -5911,6 +5980,32 @@ internal fun StructuralRefactorPass.migrateLocalPoseNormalSetNormalCalls(source:
     return result
 }
 
+internal val VANILLA_GUI_OVERLAY_TO_LAYER: Map<String, String> = mapOf(
+    "HOTBAR" to "HOTBAR",
+    "MOUNT_HEALTH" to "VEHICLE_HEALTH",
+    "CROSSHAIR" to "CROSSHAIR",
+    "EXPERIENCE_BAR" to "EXPERIENCE_BAR",
+    "PLAYER_HEALTH" to "PLAYER_HEALTH",
+    "ARMOR_LEVEL" to "ARMOR_LEVEL",
+    "FOOD_LEVEL" to "FOOD_LEVEL",
+    "AIR_LEVEL" to "AIR_LEVEL",
+    "BOSS_EVENT_PROGRESS" to "BOSS_OVERLAY",
+    "BOSS_OVERLAY" to "BOSS_OVERLAY",
+    "CHAT_PANEL" to "CHAT",
+    "CHAT" to "CHAT",
+    "PLAYER_LIST" to "TAB_LIST",
+    "TAB_LIST" to "TAB_LIST",
+    "JUMP_BAR" to "JUMP_METER",
+    "ITEM_NAME" to "SELECTED_ITEM_NAME",
+    "POTION_ICONS" to "EFFECTS",
+    "RECORD_OVERLAY" to "OVERLAY_MESSAGE",
+    "SUBTITLES" to "SUBTITLE_OVERLAY",
+    "SCOREBOARD" to "SCOREBOARD_SIDEBAR",
+    "TITLE_TEXT" to "TITLE",
+    "SLEEP_FADE" to "SLEEP_OVERLAY",
+    "DEBUG_TEXT" to "DEBUG_OVERLAY"
+)
+
 internal fun StructuralRefactorPass.migrateLegacyGuiLayerRegistrationSource(source: String): String {
     if (!source.contains("VanillaGuiOverlay") && !source.contains("registerAbove(") && !source.contains("registerBelow(")) {
         return source
@@ -5919,20 +6014,7 @@ internal fun StructuralRefactorPass.migrateLegacyGuiLayerRegistrationSource(sour
     var result = source
     var needsVanillaGuiLayers = false
     var needsResourceLocation = false
-    val vanillaLayerNames = mapOf(
-        "HOTBAR" to "HOTBAR",
-        "MOUNT_HEALTH" to "VEHICLE_HEALTH",
-        "CROSSHAIR" to "CROSSHAIR",
-        "EXPERIENCE_BAR" to "EXPERIENCE_BAR",
-        "PLAYER_HEALTH" to "PLAYER_HEALTH",
-        "ARMOR_LEVEL" to "ARMOR_LEVEL",
-        "FOOD_LEVEL" to "FOOD_LEVEL",
-        "AIR_LEVEL" to "AIR_LEVEL",
-        "BOSS_OVERLAY" to "BOSS_OVERLAY",
-        "CHAT" to "CHAT",
-        "TAB_LIST" to "TAB_LIST"
-    )
-    for ((oldName, newName) in vanillaLayerNames) {
+    for ((oldName, newName) in VANILLA_GUI_OVERLAY_TO_LAYER) {
         val before = result
         result = result.replace("VanillaGuiOverlay.$oldName.id()", "VanillaGuiLayers.$newName")
         if (result != before) needsVanillaGuiLayers = true
@@ -6053,8 +6135,9 @@ internal fun StructuralRefactorPass.migrateRenderGuiLayerEventOverlayApis(source
         result,
         Regex("""\bVanillaGuiOverlay\.([A-Z0-9_]+)\.type\(\s*\)""")
     ) { match ->
+        val mapped = VANILLA_GUI_OVERLAY_TO_LAYER[match.groupValues[1]] ?: match.groupValues[1]
         needsVanillaGuiLayers = true
-        "VanillaGuiLayers.${match.groupValues[1]}"
+        "VanillaGuiLayers.$mapped"
     }
     result = replaceExecutableRegex(result, Regex("""\b([A-Za-z_$][\w$]*)\.getOverlay\(\s*\)""")) { match ->
         "${match.groupValues[1]}.getName()"
@@ -6097,11 +6180,13 @@ internal fun StructuralRefactorPass.migrateRenderGuiLayerEventOverlayApis(source
 
 internal fun StructuralRefactorPass.migrateRenderGuiLayerEventWindowAccess(source: String): String {
     val executableCode = maskJavaCommentsAndLiterals(source)
-    if (!executableCode.contains("RenderGuiLayerEvent") || !executableCode.contains(".getWindow()")) return source
+    if ((!executableCode.contains("RenderGuiLayerEvent") && !executableCode.contains("RenderGuiEvent")) ||
+        !executableCode.contains(".getWindow()")
+    ) return source
     var result = source
     var cursor = 0
     val methodWithGuiLayerEvent = Regex(
-        """\([^)]*\b(?:net\.neoforged\.neoforge\.client\.event\.)?RenderGuiLayerEvent(?:\.[A-Za-z_$][\w$]*)?\s+([A-Za-z_$][\w$]*)[^)]*\)\s*\{"""
+        """\([^)]*\b(?:net\.neoforged\.neoforge\.client\.event\.)?(?:RenderGuiLayerEvent|RenderGuiEvent)(?:\.[A-Za-z_$][\w$]*)?\s+([A-Za-z_$][\w$]*)[^)]*\)\s*\{"""
     )
     while (true) {
         val match = methodWithGuiLayerEvent.find(result, cursor) ?: break
@@ -6131,6 +6216,41 @@ internal fun StructuralRefactorPass.migrateRenderGuiLayerEventWindowAccess(sourc
         }
     }
     return result
+}
+
+/**
+ * In 1.21.1 `ArrowItem#createArrow` takes a 4th nullable `ItemStack firedFromWeapon` parameter.
+ */
+internal fun StructuralRefactorPass.migrateArrowItemCreateArrow(source: String): String {
+    if (!source.contains(".createArrow(")) return source
+    val parser = JavaParser(
+        ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE)
+    )
+    val unit = parser.parse(source).result.orElse(null) ?: return source
+    val typing = SourceValueTypes(this, source)
+    val arrowItemTypes = setOf(
+        "net.minecraft.world.item.ArrowItem",
+        "net.minecraft.world.item.SpectralArrowItem",
+        "net.minecraft.world.item.TippedArrowItem"
+    )
+    val lineStarts = buildList {
+        add(0)
+        source.forEachIndexed { index, ch -> if (ch == '\n') add(index + 1) }
+    }
+    fun offsetOf(node: com.github.javaparser.ast.Node): Int =
+        node.range.map { lineStarts[it.begin.line - 1] + it.begin.column - 1 }.orElse(0)
+
+    var changed = false
+    com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter.setup(unit)
+    for (call in unit.findAll(MethodCallExpr::class.java)) {
+        if (call.nameAsString != "createArrow" || call.arguments.size != 3) continue
+        val receiver = call.scope.orElse(null) ?: continue
+        val receiverType = typing.typeOf(receiver.toString(), offsetOf(receiver)) ?: continue
+        if (receiverType !in arrowItemTypes) continue
+        call.addArgument(com.github.javaparser.ast.expr.NullLiteralExpr())
+        changed = true
+    }
+    return if (changed) com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter.print(unit) else source
 }
 
 internal fun StructuralRefactorPass.migrateLegacyGuiSurvivalElementsSource(source: String): String {

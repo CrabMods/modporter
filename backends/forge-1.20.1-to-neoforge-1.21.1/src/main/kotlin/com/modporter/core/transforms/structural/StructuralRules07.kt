@@ -1,6 +1,7 @@
 package com.modporter.core.transforms.structural
 
 import com.modporter.core.pipeline.*
+import com.modporter.core.transforms.util.JavaSourceText
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
@@ -574,24 +575,26 @@ internal fun StructuralRefactorPass.migrateLegacySavedDataApis(
     var needsSavedData = false
 
     localSavedDataClasses.forEach { className ->
-        result = Regex("""public\s+static\s+${Regex.escape(className)}\s+load\s*\(\s*CompoundTag\s+($id)\s*\)""")
+        result = Regex("""((?:(?:public|protected|private)\s+)?)static\s+${Regex.escape(className)}\s+load\s*\(\s*((?:net\.minecraft\.nbt\.)?CompoundTag)\s+($id)\s*\)""")
             .replace(result) { match ->
                 needsHolderLookup = true
-                "public static $className load(CompoundTag ${match.groupValues[1]}, HolderLookup.Provider registries)"
+                "${match.groupValues[1]}static $className load(${match.groupValues[2]} ${match.groupValues[3]}, HolderLookup.Provider registries)"
             }
-        val constructorPattern = Regex("""public\s+${Regex.escape(className)}\s*\(\s*CompoundTag\s+($id)\s*\)\s*\{""")
+        val constructorPattern = Regex("""((?:(?:public|protected|private)\s+)?)${Regex.escape(className)}\s*\(\s*((?:net\.minecraft\.nbt\.)?CompoundTag)\s+($id)\s*\)\s*\{""")
         val constructorMatch = constructorPattern.find(result)
         if (constructorMatch != null &&
-            !Regex("""public\s+${Regex.escape(className)}\s*\(\s*CompoundTag\s+$id\s*,\s*HolderLookup\.Provider\s+$id\s*\)""")
+            !Regex("""${Regex.escape(className)}\s*\(\s*(?:net\.minecraft\.nbt\.)?CompoundTag\s+$id\s*,\s*(?:net\.minecraft\.core\.)?HolderLookup\.Provider\s+$id\s*\)""")
                 .containsMatchIn(result)
         ) {
             val openBrace = result.indexOf('{', constructorMatch.range.last - 1)
             val closeBrace = if (openBrace >= 0) findMatchingBrace(result, openBrace) else -1
             if (openBrace >= 0 && closeBrace >= 0) {
-                val tagName = constructorMatch.groupValues[1]
+                val visibility = constructorMatch.groupValues[1]
+                val tagType = constructorMatch.groupValues[2]
+                val tagName = constructorMatch.groupValues[3]
                 val overload = """
 
-    public $className(CompoundTag $tagName, HolderLookup.Provider registries) {
+    ${visibility}$className($tagType $tagName, HolderLookup.Provider registries) {
         this($tagName);
     }
 """.trimEnd()
@@ -604,13 +607,13 @@ internal fun StructuralRefactorPass.migrateLegacySavedDataApis(
     if (localSavedDataClasses.isNotEmpty()) {
         val executableBeforeSaveMigration = maskJavaCommentsAndLiterals(result)
         val typeBlocksBeforeSaveMigration = javaTypeBlocks(result, executableBeforeSaveMigration)
-        result = replaceExecutableRegex(result, Regex("""public\s+CompoundTag\s+save\s*\(\s*CompoundTag\s+($id)\s*\)""")) { match ->
+        result = replaceExecutableRegex(result, Regex("""public\s+((?:net\.minecraft\.nbt\.)?CompoundTag)\s+save\s*\(\s*((?:net\.minecraft\.nbt\.)?CompoundTag)\s+($id)\s*\)""")) { match ->
             val owner = typeBlocksBeforeSaveMigration
                 .lastOrNull { match.range.first in it.bodyStart..it.end }
                 ?.name
             if (owner in localSavedDataClasses) {
                 needsHolderLookup = true
-                "public CompoundTag save(CompoundTag ${match.groupValues[1]}, HolderLookup.Provider registries)"
+                "public ${match.groupValues[1]} save(${match.groupValues[2]} ${match.groupValues[3]}, HolderLookup.Provider registries)"
             } else {
                 match.value
             }
@@ -830,7 +833,8 @@ internal fun StructuralRefactorPass.migrateLegacyBucketPickupAndLiquidContainerC
         result = migrateLegacyBucketPickupCallSites(result)
     }
     if (maskJavaCommentsAndLiterals(result).contains("LiquidBlockContainer") &&
-        maskJavaCommentsAndLiterals(result).contains(".canPlaceLiquid(")) {
+        maskJavaCommentsAndLiterals(result).contains(".canPlaceLiquid(") ||
+        maskJavaCommentsAndLiterals(result).contains("SimpleWaterloggedBlock.super.canPlaceLiquid(")) {
         result = migrateLegacyLiquidContainerCallSites(result)
     }
     return result
@@ -854,6 +858,7 @@ internal fun StructuralRefactorPass.liquidContainerPlayerArgumentForEnclosingMet
 }
 
 internal fun StructuralRefactorPass.isLiquidBlockContainerReceiverInMethod(source: String, receiver: String, offset: Int): Boolean {
+    if (receiver == "SimpleWaterloggedBlock.super" || receiver == "LiquidBlockContainer.super") return true
     if (isExplicitCastReceiverToSimpleType(receiver, "LiquidBlockContainer")) return true
     if (!Regex("""[A-Za-z_$][\w$]*""").matches(receiver)) return false
     return receiverHasMethodScopedTypeEvidence(source, receiver, offset, "LiquidBlockContainer")
@@ -986,7 +991,7 @@ internal fun StructuralRefactorPass.migrateLegacyMobTypeTagChecks(source: String
     var changed = false
     var result = replaceExecutableRegex(
         source,
-        Regex("""([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*(?:\(\))?)*)\.getMobType\(\)\s*([!=]=)\s*MobType\.(UNDEAD|ARTHROPOD)""")
+        Regex("""([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*(?:\(\))?)*)\.getMobType\(\)\s*([!=]=)\s*MobType\.(UNDEAD|ARTHROPOD|WATER|ILLAGER)""")
     ) { match ->
         changed = true
         val target = match.groupValues[1]
@@ -994,6 +999,8 @@ internal fun StructuralRefactorPass.migrateLegacyMobTypeTagChecks(source: String
         val tag = when (match.groupValues[3]) {
             "UNDEAD" -> "EntityTypeTags.UNDEAD"
             "ARTHROPOD" -> "EntityTypeTags.ARTHROPOD"
+            "WATER" -> "EntityTypeTags.AQUATIC"
+            "ILLAGER" -> "EntityTypeTags.ILLAGER"
             else -> return@replaceExecutableRegex match.value
         }
         val expression = "$target.getType().is($tag)"
@@ -1001,12 +1008,14 @@ internal fun StructuralRefactorPass.migrateLegacyMobTypeTagChecks(source: String
     }
     result = replaceExecutableRegex(
         result,
-        Regex("""MobType\.(UNDEAD|ARTHROPOD)\s*([!=]=)\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*(?:\(\))?)*)\.getMobType\(\)""")
+        Regex("""MobType\.(UNDEAD|ARTHROPOD|WATER|ILLAGER)\s*([!=]=)\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*(?:\(\))?)*)\.getMobType\(\)""")
     ) { match ->
         changed = true
         val tag = when (match.groupValues[1]) {
             "UNDEAD" -> "EntityTypeTags.UNDEAD"
             "ARTHROPOD" -> "EntityTypeTags.ARTHROPOD"
+            "WATER" -> "EntityTypeTags.AQUATIC"
+            "ILLAGER" -> "EntityTypeTags.ILLAGER"
             else -> return@replaceExecutableRegex match.value
         }
         val comparison = match.groupValues[2]
@@ -2798,7 +2807,7 @@ internal fun StructuralRefactorPass.migrateLegacyItemConstructorsAndProperties(s
 
 internal fun StructuralRefactorPass.migrateLegacyBowlFoodItemSubclasses(projectDir: Path, dryRun: Boolean): List<Change> {
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return emptyList()
+    if (!hasJavaSourceRoots(srcDir)) return emptyList()
     val javaFiles = walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
         .toList()
@@ -3278,7 +3287,7 @@ internal fun StructuralRefactorPass.migrateFmlClientSetupMenuRegistrationMethods
     var cursor = 0
     var changed = false
     val signaturePattern = Regex(
-        """(?m)^([ \t]*(?:(?:@\w+(?:\([^)]*\))?)\s*)*public\s+static\s+void\s+[A-Za-z_$][\w$]*\s*\(\s*(?:final\s+)?(?:net\.neoforged\.fml\.event\.lifecycle\.)?FMLClientSetupEvent\s+event\s*\)\s*\{)"""
+        """(?m)^([ \t]*)((?:(?:@[A-Za-z_$][\w$.]*(?:\([^)]*\))?)\s*)*)((?:(?:public|protected|private|static|final|synchronized)\s+)*)void\s+([A-Za-z_$][\w$]*)\s*\(\s*(final\s+)?(?:net\.neoforged\.fml\.event\.lifecycle\.)?FMLClientSetupEvent\s+([A-Za-z_$][\w$]*)\s*\)\s*\{"""
     )
     while (true) {
         val match = signaturePattern.find(result, cursor) ?: break
@@ -3288,28 +3297,200 @@ internal fun StructuralRefactorPass.migrateFmlClientSetupMenuRegistrationMethods
             cursor = match.range.last + 1
             continue
         }
+        val indent = match.groupValues[1]
+        val annotations = match.groupValues[2]
+        val modifiers = match.groupValues[3]
+        val methodName = match.groupValues[4]
+        val finalParam = match.groupValues[5]
+        val paramName = match.groupValues[6]
         val body = result.substring(openBrace + 1, closeBrace)
-        if (!body.contains("event.register(")) {
+        val unwrappedBody = unwrapMenuScreenEnqueueWork(body, paramName)
+        val registerCallPattern = Regex(
+            """(?m)^([ \t]*)(?:event|${Regex.escape(paramName)})\.register\s*\("""
+        )
+        if (!registerCallPattern.containsMatchIn(unwrappedBody)) {
             cursor = closeBrace + 1
             continue
         }
-        var migratedBody = Regex("""(?m)^([ \t]*)event\.enqueueWork\(\(\)\s*->\s*\{\s*\r?\n""")
-            .replace(body, "")
-        migratedBody = Regex("""(?m)^[ \t]*\}\);\s*\r?\n""").replaceFirst(migratedBody, "")
-        // expression lambdas: event.enqueueWork(() -> event.register(...));
-        migratedBody = Regex("""event\.enqueueWork\(\s*\(\)\s*->\s*(event\.register\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))\s*\)\s*;""")
-            .replace(migratedBody) { "${it.groupValues[1]};" }
-        val migratedSignature = match.value
-            .replace("net.neoforged.fml.event.lifecycle.FMLClientSetupEvent", "net.neoforged.neoforge.client.event.RegisterMenuScreensEvent")
-            .replace("FMLClientSetupEvent", "RegisterMenuScreensEvent")
-        result = result.substring(0, match.range.first) + migratedSignature + migratedBody + result.substring(closeBrace)
-        cursor = match.range.first + migratedSignature.length + migratedBody.length + 1
+
+        val extractedCalls = mutableListOf<Pair<IntRange, String>>()
+        val maskedBody = maskJavaCommentsAndLiterals(unwrappedBody)
+        var scanPos = 0
+        while (true) {
+            val callMatch = registerCallPattern.find(maskedBody, scanPos) ?: break
+            val openParen = maskedBody.indexOf('(', callMatch.range.first)
+            val closeParen = if (openParen >= 0) findMatchingParen(maskedBody, openParen) else -1
+            if (closeParen < 0) {
+                scanPos = callMatch.range.last + 1
+                continue
+            }
+            val semi = maskedBody.indexOf(';', closeParen + 1)
+            if (semi < 0 || maskedBody.substring(closeParen + 1, semi).isNotBlank()) {
+                scanPos = closeParen + 1
+                continue
+            }
+            var endIdx = semi + 1
+            while (endIdx < unwrappedBody.length && (unwrappedBody[endIdx] == ' ' || unwrappedBody[endIdx] == '\t')) endIdx++
+            if (endIdx < unwrappedBody.length && unwrappedBody[endIdx] == '\r') endIdx++
+            if (endIdx < unwrappedBody.length && unwrappedBody[endIdx] == '\n') endIdx++
+            val callText = unwrappedBody.substring(callMatch.range.first, semi + 1).trim()
+                .replace(Regex("""^(?:event|${Regex.escape(paramName)})\.register\("""), "$paramName.register(")
+            extractedCalls += (callMatch.range.first until endIdx) to callText
+            scanPos = endIdx
+        }
+        if (extractedCalls.isEmpty()) {
+            cursor = closeBrace + 1
+            continue
+        }
+
+        // Check whether removing the extracted register(...) calls leaves any remaining
+        // executable statements in the FMLClientSetupEvent listener.
+        var remainingBody = unwrappedBody
+        for ((range, _) in extractedCalls.asReversed()) {
+            remainingBody = remainingBody.removeRange(range)
+        }
+        val unwrappedRemaining = remainingBody
+            .replace(Regex("""(?m)^[ \t]*(?:event|${Regex.escape(paramName)})\.enqueueWork\(\(\)\s*->\s*\{\s*\}\);\s*\r?\n?"""), "")
+            .replace(Regex("""(?m)^[ \t]*(?:event|${Regex.escape(paramName)})\.enqueueWork\(\(\)\s*->\s*\{\s*\r?\n[ \t]*\}\);\s*\r?\n?"""), "")
+        val hasOtherStatements = maskJavaCommentsAndLiterals(unwrappedRemaining).trim().isNotEmpty()
+
+        if (!hasOtherStatements) {
+            var migratedBody = unwrappedBody
+            if (paramName != "event") {
+                migratedBody = Regex("""\bevent\.register\(""").replace(migratedBody, "$paramName.register(")
+            }
+            val migratedSignature = match.value
+                .replace("net.neoforged.fml.event.lifecycle.FMLClientSetupEvent", "net.neoforged.neoforge.client.event.RegisterMenuScreensEvent")
+                .replace("FMLClientSetupEvent", "RegisterMenuScreensEvent")
+            result = result.substring(0, match.range.first) + migratedSignature + migratedBody + result.substring(closeBrace)
+            cursor = match.range.first + migratedSignature.length + migratedBody.length + 1
+            changed = true
+            continue
+        }
+
+        // Mixed FMLClientSetupEvent listener (e.g., MenuScreens.register + BlockEntityRenderers.register):
+        // split menu registrations into a sibling RegisterMenuScreensEvent handler and subscribe it on the same bus.
+        val hasSubscribeEvent = annotations.contains("@SubscribeEvent")
+        val listenerPattern = Regex(
+            """(?m)^([ \t]*)([A-Za-z_$][\w$.]*)\.addListener\(\s*([A-Za-z_$][\w$.]*)::${Regex.escape(methodName)}\s*\)\s*;"""
+        )
+        val hasLocalAddListener = listenerPattern.containsMatchIn(maskJavaCommentsAndLiterals(result))
+        if (!hasSubscribeEvent && !hasLocalAddListener) {
+            cursor = closeBrace + 1
+            continue
+        }
+
+        var splitName = "modporterRegisterMenuScreens"
+        var suffix = 2
+        while (Regex("""\b${Regex.escape(splitName)}\b""").containsMatchIn(result)) {
+            splitName = "modporterRegisterMenuScreens$suffix"
+            suffix++
+        }
+        val bodyIndent = "$indent  "
+        val normalizedAnnotations = if (annotations.isNotBlank()) {
+            annotations.trimEnd() + "\n$indent"
+        } else {
+            ""
+        }
+        val siblingMethod = buildString {
+            append("\n\n")
+            append(indent)
+            append(normalizedAnnotations)
+            append(modifiers)
+            append("void ")
+            append(splitName)
+            append("(")
+            append(finalParam)
+            append("RegisterMenuScreensEvent ")
+            append(paramName)
+            append(") {\n")
+            for ((_, callText) in extractedCalls) {
+                append(bodyIndent)
+                append(callText)
+                append("\n")
+            }
+            append(indent)
+            append("}")
+        }
+
+        val updatedOriginal = result.substring(0, openBrace + 1) + unwrappedRemaining + "}" + siblingMethod + result.substring(closeBrace + 1)
+        result = if (hasLocalAddListener) {
+            listenerPattern.replace(updatedOriginal) { lMatch ->
+                "${lMatch.value}\n${lMatch.groupValues[1]}${lMatch.groupValues[2]}.addListener(${lMatch.groupValues[3]}::$splitName);"
+            }
+        } else {
+            updatedOriginal
+        }
+        cursor = match.range.first + (openBrace + 1 - match.range.first) + unwrappedRemaining.length + 1 + siblingMethod.length
         changed = true
     }
     if (!changed) return source
     result = addImportIfMissing(result, "net.neoforged.neoforge.client.event.RegisterMenuScreensEvent")
     if (!Regex("""\bFMLClientSetupEvent\b""").containsMatchIn(removeImport(result, "net.neoforged.fml.event.lifecycle.FMLClientSetupEvent"))) {
         result = removeImport(result, "net.neoforged.fml.event.lifecycle.FMLClientSetupEvent")
+    }
+    return result
+}
+
+private fun StructuralRefactorPass.unwrapMenuScreenEnqueueWork(body: String, paramName: String): String {
+    var result = body
+    // 1. Expression lambdas (single-line or multiline): event.enqueueWork(() -> event.register(...));
+    val exprStart = Regex(
+        """(?m)^([ \t]*)(?:event|${Regex.escape(paramName)})\.enqueueWork\s*\(\s*\(\s*\)\s*->\s*((?:event|${Regex.escape(paramName)})\.register\s*\()"""
+    )
+    var pos = 0
+    while (true) {
+        val masked = maskJavaCommentsAndLiterals(result)
+        val m = exprStart.find(masked, pos) ?: break
+        val enqueueParen = masked.indexOf('(', m.range.first)
+        val enqueueClose = if (enqueueParen >= 0) findMatchingParen(masked, enqueueParen) else -1
+        if (enqueueClose < 0) {
+            pos = m.range.last + 1
+            continue
+        }
+        val semi = masked.indexOf(';', enqueueClose + 1)
+        if (semi < 0 || masked.substring(enqueueClose + 1, semi).isNotBlank()) {
+            pos = enqueueClose + 1
+            continue
+        }
+        val callStart = m.groups[2]?.range?.first ?: break
+        val innerCall = result.substring(callStart, enqueueClose).trimEnd()
+        val replacement = "${m.groupValues[1]}$innerCall;"
+        result = result.replaceRange(m.range.first, semi + 1, replacement)
+        pos = m.range.first + replacement.length
+    }
+
+    // 2. Block lambdas whose body only contains register(...) calls: event.enqueueWork(() -> { event.register(...); });
+    val blockStart = Regex(
+        """(?m)^([ \t]*)(?:event|${Regex.escape(paramName)})\.enqueueWork\s*\(\s*\(\s*\)\s*->\s*\{"""
+    )
+    pos = 0
+    while (true) {
+        val masked = maskJavaCommentsAndLiterals(result)
+        val m = blockStart.find(masked, pos) ?: break
+        val openBrace = masked.indexOf('{', m.range.first)
+        val closeBrace = if (openBrace >= 0) findMatchingBrace(masked, openBrace) else -1
+        if (closeBrace < 0) {
+            pos = m.range.last + 1
+            continue
+        }
+        val afterClose = masked.substring(closeBrace + 1)
+        val closingTail = Regex("""^\s*\)\s*;[ \t]*(?:\r?\n)?""").find(afterClose)
+        if (closingTail == null) {
+            pos = closeBrace + 1
+            continue
+        }
+        val innerRaw = result.substring(openBrace + 1, closeBrace)
+        val innerMasked = maskJavaCommentsAndLiterals(innerRaw)
+        if (!Regex("""(?:event|${Regex.escape(paramName)})\.register\s*\(""").containsMatchIn(innerMasked)) {
+            pos = closeBrace + 1
+            continue
+        }
+        val strippedInner = innerRaw.trim('\r', '\n')
+        val endIdx = closeBrace + 1 + closingTail.range.last + 1
+        val replacement = if (strippedInner.isEmpty()) "" else "$strippedInner\n"
+        result = result.replaceRange(m.range.first, endIdx, replacement)
+        pos = m.range.first + replacement.length
     }
     return result
 }
@@ -4301,6 +4482,22 @@ internal fun StructuralRefactorPass.threadLookupProviderIntoStaticDatagenHelpers
             }
         }
         if (!needsProvider) continue
+        val parsedParams = parameters.mapNotNull(::parseJavaParameter)
+        val gatherDataEventParam = parsedParams.firstOrNull { (type, _) ->
+            type.substringAfterLast('.') == "GatherDataEvent"
+        }
+        if (gatherDataEventParam != null) {
+            // Never widen a GatherDataEvent listener signature (breaks @SubscribeEvent single-arg contract);
+            // bind the lookup provider from the event inside the method body instead.
+            val openBrace = source.indexOf('{', method.range.first)
+            if (openBrace in method.range) {
+                edits += (openBrace + 1 until openBrace + 1) to
+                    "\n        CompletableFuture<HolderLookup.Provider> $provider = ${gatherDataEventParam.second}.getLookupProvider();"
+            }
+            continue
+        }
+        val annStart = annotationStartBefore(source, method.range.first)
+        if (source.substring(annStart, method.range.first).contains("@SubscribeEvent")) continue
         val span = callableParameterSpan(source, method.range) ?: continue
         val existing = source.substring(span.first + 1, span.second).trim()
         val newParameters = if (existing.isBlank()) "CompletableFuture<HolderLookup.Provider> $provider" else "$existing, CompletableFuture<HolderLookup.Provider> $provider"
@@ -4401,9 +4598,12 @@ internal fun StructuralRefactorPass.migrateLegacyRecipeProviderSource(
             val span = callableParameterSpan(result, constructor.range) ?: continue
             val params = callableParameters(result, constructor.range)
             val parsedParams = params.mapNotNull(::parseJavaParameter)
-            val outputParam = parsedParams.firstOrNull { (type, _) -> type.substringAfterLast('.') == "PackOutput" }
-                ?: continue
+            val outputParam = parsedParams.firstOrNull { (type, _) ->
+                val simple = type.substringAfterLast('.')
+                simple == "PackOutput" || simple == "DataGenerator"
+            } ?: continue
             if (parsedParams.firstOrNull() != outputParam) continue
+            val isDataGeneratorParam = outputParam.first.substringAfterLast('.') == "DataGenerator"
             val lookupParam = parsedParams.firstOrNull { (type, _) ->
                 type.contains("CompletableFuture") && type.contains("HolderLookup.Provider")
             }
@@ -4415,7 +4615,8 @@ internal fun StructuralRefactorPass.migrateLegacyRecipeProviderSource(
             val close = findMatchingParen(masked, call.range.last)
             if (close < 0 || close !in constructor.range) continue
             val superArgs = splitTopLevelJavaArgs(result.substring(call.range.last + 1, close)).map { it.trim() }
-            if (superArgs.firstOrNull() != outputParam.second) continue
+            val expectedSuperFirst = if (isDataGeneratorParam) "${outputParam.second}.getPackOutput()" else outputParam.second
+            if (superArgs.firstOrNull() != expectedSuperFirst) continue
             val keptParams = params.filter { param ->
                 val name = parseJavaParameter(param)?.second
                 name != outputParam.second && name != lookupParam?.second
@@ -4440,8 +4641,8 @@ internal fun StructuralRefactorPass.migrateLegacyRecipeProviderSource(
                 result.contains("import cn.mcmod_mmf.mmlib.data.AbstractRecipeProvider;")
             val newSuperArgs = if (mmlibParent) {
                 val namespace = keptSuperArgs.ifEmpty { singleProjectModIdExpression(result, projectModIdExpression)?.let(::listOf).orEmpty() }
-                (listOf(outputParam.second) + namespace + lookupName).joinToString(", ")
-            } else (listOf(outputParam.second, lookupName) + keptSuperArgs).joinToString(", ")
+                (listOf(expectedSuperFirst) + namespace + lookupName).joinToString(", ")
+            } else (listOf(expectedSuperFirst, lookupName) + keptSuperArgs).joinToString(", ")
             val parameterText = result.substring(span.first + 1, span.second)
             val argumentText = result.substring(call.range.last + 1, close)
             if (parameterText != newParams || argumentText != newSuperArgs) {
@@ -5321,7 +5522,7 @@ internal fun StructuralRefactorPass.holderLookupProviderExpressions(source: Stri
 internal fun StructuralRefactorPass.normalizeDuplicateHolderLookupConstructorArguments(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
-    if (!srcDir.exists()) return changes
+    if (!hasJavaSourceRoots(srcDir)) return changes
     walkJavaSourceRoots(srcDir)
         .filter { it.toString().endsWith(".java") }
         .forEach { javaFile ->
@@ -5942,14 +6143,20 @@ internal fun StructuralRefactorPass.migrateItemStackAttributeModifierAccess(sour
         val receiver = source.substring(receiverStart, tokenIndex).trim()
         val slot = args[0].trim()
         val after = source.substring(closeParen + 1)
+        val afterTrimmed = after.trimStart()
+        val wsLen = after.length - afterTrimmed.length
         var replacementEnd = closeParen + 1
         val replacement = when {
-            after.startsWith(".isEmpty()") -> {
-                replacementEnd = closeParen + 1 + ".isEmpty()".length
+            afterTrimmed.startsWith(".isEmpty()") -> {
+                replacementEnd = closeParen + 1 + wsLen + ".isEmpty()".length
                 "${itemAttributeModifierStream(receiver, slot)}.findAny().isEmpty()"
             }
-            after.startsWith(".containsKey(") -> {
-                val containsOpen = closeParen + 1 + ".containsKey".length
+            afterTrimmed.startsWith(".entries()") -> {
+                replacementEnd = closeParen + 1 + wsLen + ".entries()".length
+                "${itemAttributeModifierStream(receiver, slot)}.map(modporterAttributeModifierEntry -> java.util.Map.entry(modporterAttributeModifierEntry.attribute(), modporterAttributeModifierEntry.modifier())).toList()"
+            }
+            afterTrimmed.startsWith(".containsKey(") -> {
+                val containsOpen = closeParen + 1 + wsLen + ".containsKey".length
                 val containsClose = findMatchingParen(source, containsOpen)
                 if (containsClose < 0) null else {
                     val containsArgs = splitTopLevelJavaArgs(source.substring(containsOpen + 1, containsClose))
@@ -5959,24 +6166,29 @@ internal fun StructuralRefactorPass.migrateItemStackAttributeModifierAccess(sour
                     }
                 }
             }
-            after.startsWith(".get(") -> {
-                val getOpen = closeParen + 1 + ".get".length
+            afterTrimmed.startsWith(".get(") -> {
+                val getOpen = closeParen + 1 + wsLen + ".get".length
                 val getClose = findMatchingParen(source, getOpen)
                 if (getClose < 0) null else {
                     val getArgs = splitTopLevelJavaArgs(source.substring(getOpen + 1, getClose))
                     if (getArgs.size != 1) null else {
                         val attribute = getArgs[0].trim()
                         val afterGet = source.substring(getClose + 1)
+                        val afterGetTrimmed = afterGet.trimStart()
+                        val getWsLen = afterGet.length - afterGetTrimmed.length
                         when {
-                            afterGet.startsWith(".isEmpty()") -> {
-                                replacementEnd = getClose + 1 + ".isEmpty()".length
+                            afterGetTrimmed.startsWith(".isEmpty()") -> {
+                                replacementEnd = getClose + 1 + getWsLen + ".isEmpty()".length
                                 "${itemAttributeModifierStream(receiver, slot, attribute)}.findAny().isEmpty()"
                             }
-                            afterGet.startsWith(".stream()") -> {
-                                replacementEnd = getClose + 1 + ".stream()".length
+                            afterGetTrimmed.startsWith(".stream()") -> {
+                                replacementEnd = getClose + 1 + getWsLen + ".stream()".length
                                 "${itemAttributeModifierStream(receiver, slot, attribute)}.map(modporterAttributeModifierEntry -> modporterAttributeModifierEntry.modifier())"
                             }
-                            else -> null
+                            else -> {
+                                replacementEnd = getClose + 1
+                                "${itemAttributeModifierStream(receiver, slot, attribute)}.map(modporterAttributeModifierEntry -> modporterAttributeModifierEntry.modifier()).toList()"
+                            }
                         }
                     }
                 }
@@ -6994,21 +7206,10 @@ internal fun StructuralRefactorPass.bucketPickupPlayerArgumentForEnclosingMethod
  * Java roots (`src/<set>/java`, e.g. game tests) are walked too, since the build compiles them
  * against the same migrated API. `src/references` is reference material, not mod source.
  */
-internal fun StructuralRefactorPass.walkJavaSourceRoots(srcDir: Path): java.util.stream.Stream<Path> {
-    val setDir = srcDir.parent
-    val src = setDir?.parent
-    if (srcDir.fileName?.toString() != "java" || setDir?.fileName?.toString() != "main" || src?.fileName?.toString() != "src") {
-        return Files.walk(srcDir)
-    }
-    val siblings = runCatching {
-        Files.list(src).use { sets ->
-            sets.filter { set ->
-                set != setDir && set.fileName.toString() != "references" && Files.isDirectory(set.resolve("java"))
-            }.map { it.resolve("java") }.sorted().toList()
-        }
-    }.getOrDefault(emptyList())
-    return siblings.fold(Files.walk(srcDir)) { stream, root -> java.util.stream.Stream.concat(stream, Files.walk(root)) }
-}
+internal fun hasJavaSourceRoots(srcDir: Path): Boolean = JavaSourceText.hasJavaSourceRoots(srcDir)
+
+internal fun StructuralRefactorPass.walkJavaSourceRoots(srcDir: Path): java.util.stream.Stream<Path> =
+    JavaSourceText.walkJavaSourceRoots(srcDir)
 
 internal fun StructuralRefactorPass.javaMethodParameterText(methodHeader: String): String? {
     val leadingAnnotations = Regex("""^\s*(?:@[\w.]+(?:\((?:[^()]|\([^()]*\))*\))?\s*)*""")

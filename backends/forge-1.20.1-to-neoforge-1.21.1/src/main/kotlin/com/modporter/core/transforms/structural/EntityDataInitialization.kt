@@ -5,6 +5,7 @@ import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.InitializerDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.expr.ClassExpr
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
@@ -20,8 +21,9 @@ import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinte
  */
 internal fun StructuralRefactorPass.deferEntityDataInitialization(source: String, index: JavaInheritanceIndex): String {
     if ("SynchedEntityData" !in source || ("defineSynchedData" !in source && "defineId" !in source)) return source
+    val normalized = migrateSubclassSynchedDataDefineIdOwners(source, index)
     val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21))
-    val unit = parser.parse(source).result.orElse(null) ?: return source
+    val unit = parser.parse(normalized).result.orElse(null) ?: return normalized
     val sync = "net.minecraft.network.syncher.SynchedEntityData"
     val imported = unit.imports.any { !it.isStatic && it.nameAsString == sync && !it.isAsterisk }
     val roots = javaEntityBaseTypes() + "PartEntity"
@@ -85,7 +87,89 @@ internal fun StructuralRefactorPass.deferEntityDataInitialization(source: String
         owner.members.addFirst(InitializerDeclaration(false, init))
         changed = true
     }
-    return if (changed) LexicalPreservingPrinter.print(unit) else source
+    return if (changed) LexicalPreservingPrinter.print(unit) else normalized
+}
+
+/**
+ * In NeoForge 1.21.1, SynchedEntityData.Builder allocates a dense array sized to the class ID pool
+ * passed to `SynchedEntityData.defineId(Owner.class, serializer)`. When a subclass calls
+ * `defineId(SuperClass.class, ...)` for an accessor that it defines in its own `defineSynchedData`,
+ * plain instances of `SuperClass` crash with "has not defined synched data value <id>".
+ * Rewrite the owner argument to `<DeclaringSubclass>.class` using exact offset edits.
+ */
+internal fun migrateSubclassSynchedDataDefineIdOwners(source: String, index: JavaInheritanceIndex): String {
+    if ("SynchedEntityData" !in source || "defineId" !in source || "defineSynchedData" !in source) return source
+    val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21))
+    val unit = parser.parse(source).result.orElse(null) ?: return source
+    val lineStarts = buildList {
+        add(0)
+        source.forEachIndexed { idx, ch -> if (ch == '\n') add(idx + 1) }
+    }
+    fun offsetRange(node: com.github.javaparser.ast.Node): IntRange? = node.range.map {
+        (lineStarts[it.begin.line - 1] + it.begin.column - 1)..(lineStarts[it.end.line - 1] + it.end.column - 1)
+    }.orElse(null)
+
+    val syncScopes = setOf("SynchedEntityData", "net.minecraft.network.syncher.SynchedEntityData")
+    val builderTypes = setOf("SynchedEntityData.Builder", "net.minecraft.network.syncher.SynchedEntityData.Builder")
+    val accessorTypes = setOf("EntityDataAccessor", "net.minecraft.network.syncher.EntityDataAccessor")
+    val edits = mutableListOf<Pair<IntRange, String>>()
+
+    for (owner in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+        val base = owner.extendedTypes.singleOrNull() ?: continue
+        val method = owner.getMethodsByName("defineSynchedData").singleOrNull { candidate ->
+            !candidate.isStatic && candidate.type.isVoidType &&
+                candidate.parameters.singleOrNull()?.type?.asString() in builderTypes
+        } ?: continue
+        val builderName = method.parameters[0].nameAsString
+        val body = method.body.orElse(null) ?: continue
+        val definedFields = mutableSetOf<String>()
+        for (call in body.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "define" || call.arguments.size < 2) continue
+            val scope = call.scope.orElse(null)
+            if (scope !is NameExpr || scope.nameAsString != builderName) continue
+            when (val arg0 = call.getArgument(0)) {
+                is NameExpr -> definedFields += arg0.nameAsString
+                is FieldAccessExpr -> if (arg0.scope.toString() == owner.nameAsString) definedFields += arg0.nameAsString
+            }
+        }
+        if (definedFields.isEmpty()) continue
+
+        val baseSimple = base.nameAsString
+        val baseWithScope = base.nameWithScope
+        val ownerSimple = owner.nameAsString
+        val ownerFqn = owner.fullyQualifiedName.orElse(null)
+
+        for (field in owner.fields) {
+            if (!field.isStatic || !field.isFinal) continue
+            for (variable in field.variables) {
+                if (variable.nameAsString !in definedFields) continue
+                val varType = variable.type as? com.github.javaparser.ast.type.ClassOrInterfaceType ?: continue
+                if (varType.nameWithScope !in accessorTypes) continue
+                val init = variable.initializer.orElse(null) as? MethodCallExpr ?: continue
+                if (init.nameAsString != "defineId" || init.arguments.size != 2) continue
+                if (init.scope.orElse(null)?.toString() !in syncScopes) continue
+                val arg0 = init.getArgument(0) as? ClassExpr ?: continue
+                val targetTypeName = arg0.type.asString()
+                val targetSimple = targetTypeName.substringAfterLast('.')
+                if (targetSimple == ownerSimple || (ownerFqn != null && targetTypeName == ownerFqn)) continue
+                val isSuper = targetSimple == baseSimple ||
+                    targetTypeName == baseWithScope ||
+                    index.inherits(baseWithScope, setOf(targetSimple, targetTypeName))
+                if (!isSuper) continue
+                val range = offsetRange(arg0) ?: continue
+                edits += range to "$ownerSimple.class"
+            }
+        }
+    }
+
+    if (edits.isEmpty()) return source
+    val ordered = edits.distinctBy { it.first }.sortedBy { it.first.first }
+    if (ordered.zipWithNext().any { (l, r) -> l.first.last >= r.first.first }) return source
+    var result = source
+    for ((range, replacement) in ordered.asReversed()) {
+        result = result.replaceRange(range, replacement)
+    }
+    return result
 }
 
 private fun nullableEntitySlots(owner: ClassOrInterfaceDeclaration): List<String> {

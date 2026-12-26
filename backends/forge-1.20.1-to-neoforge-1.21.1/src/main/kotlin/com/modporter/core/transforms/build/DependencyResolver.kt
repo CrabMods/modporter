@@ -160,7 +160,13 @@ class DependencyResolver(
         }
 
     private fun resolveUnknownOnline(coordinate: GradleDependencyCoordinate): DepResolution {
-        val artifactId = coordinate.artifact.lowercase()
+        val rawArtifact = coordinate.artifact.lowercase()
+        val withoutCurseId = if (coordinate.group == "curse.maven") {
+            Regex("""^([a-z0-9][a-z0-9._-]*?)-\d+$""").matchEntire(rawArtifact)?.groupValues?.get(1) ?: rawArtifact
+        } else {
+            rawArtifact
+        }
+        val artifactId = withoutCurseId
             .replace(Regex("-forge$"), "")
             .replace(Regex("-1\\.\\d+\\.\\d+$"), "")
 
@@ -282,7 +288,7 @@ class DependencyResolver(
             "?loaders=${encode("[\"${target.loader}\"]")}&game_versions=${encode("[\"${target.minecraft}\"]")}"
     }
 
-    private fun extractDependencyCoordinate(text: String): GradleDependencyCoordinate? {
+    internal fun extractDependencyCoordinate(text: String): GradleDependencyCoordinate? {
         val withoutLineComments = text.lines()
             .joinToString("\n") { line -> line.substringBefore("//") }
         val configuration = dependencyConfiguration(withoutLineComments)

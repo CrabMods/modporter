@@ -188,7 +188,7 @@ class RuleCatalogTest(unittest.TestCase):
     def test_sensitive_inputs_do_not_get_a_lenient_json_parser(self):
         path = next(ROOT.glob("backends/*/src/main/resources/**/text-replacements.json"))
         raw = path.read_bytes()
-        self.assertEqual(len(inventory.table_data(path.name, raw)["replacements"]), 488)
+        self.assertEqual(len(inventory.table_data(path.name, raw)["replacements"]), 514)
         with self.assertRaises(ValueError):
             inventory.table_data(path.name, b'{"id":"x" "replacement":"x"}')
         with self.assertRaises(ValueError):
@@ -419,6 +419,86 @@ class RuleCatalogTest(unittest.TestCase):
                     self.assertEqual(contracts.classify(rev, True, rev_known), "MATCH")
                     self.assertEqual(contracts.classify(rev, False, rev_known), "UNRELATED")
                     self.assertEqual(contracts.classify(rev, None, rev_known), "REJECT")
+
+    def test_relations_table_index_preserves_fail_closed_bind_semantics(self):
+        rel = contracts.Relations()
+        # Table A has a clean 1:1 mapping; Table B maps two sources to the same target.
+        rel.observe({"role": "api", "kind": "candidate", "path": "rules/table-a.json", "location": "/types/0",
+                     "sha256": "a" * 64, "value": {"from": "pkg.OldA", "to": "pkg.NewX"}})
+        rel.observe({"role": "api", "kind": "candidate", "path": "rules/table-b.json", "location": "/types/0",
+                     "sha256": "b" * 64, "value": {"from": "pkg.OldA", "to": "pkg.NewX"}})
+        rel.observe({"role": "api", "kind": "candidate", "path": "rules/table-b.json", "location": "/types/1",
+                     "sha256": "b" * 64, "value": {"from": "pkg.OldB", "to": "pkg.NewX"}})
+        # Clean table-a binds 1:1 despite table-b sharing the target.
+        bound_a = rel.bind({"id": "c.a", "operation": "rename-type", "table": "table-a.json",
+                            "from": "pkg.OldA", "to": "pkg.NewX"})
+        self.assertEqual(bound_a, [{"path": "rules/table-a.json", "location": "/types/0", "sha256": "a" * 64}])
+        # Ambiguous table-b still fails closed for single-source rename-type.
+        with self.assertRaisesRegex(ValueError, "ambiguous type"):
+            rel.bind({"id": "c.b", "operation": "rename-type", "table": "table-b.json",
+                      "from": "pkg.OldA", "to": "pkg.NewX"})
+        # Wrong table (empty scoped match) falls back to unscoped matches and fails closed with wrong table.
+        rel_only_a = contracts.Relations()
+        rel_only_a.observe({"role": "api", "kind": "candidate", "path": "rules/table-a.json", "location": "/types/0",
+                            "sha256": "a" * 64, "value": {"from": "pkg.OldA", "to": "pkg.NewX"}})
+        with self.assertRaisesRegex(ValueError, "wrong table"):
+            rel_only_a.bind({"id": "c.wrong", "operation": "rename-type", "table": "missing.json",
+                             "from": "pkg.OldA", "to": "pkg.NewX"})
+        # Unified-v2 multi-source merge-types indexes additionalSources per table and rejects partial-table merges.
+        rel_u2 = contracts.Relations()
+        rel_u2.observe({
+            "role": "unified-v2",
+            "kind": "unified-v2",
+            "path": "rules/u2.json",
+            "location": "/rules/0",
+            "sha256": "c" * 64,
+            "value": {
+                "id": "u2.merge",
+                "kind": "TYPE_RENAME",
+                "source": {"owner": "pkg.Tier"},
+                "additionalSources": [{"owner": "pkg.Tiers"}],
+                "target": {"owner": "pkg.ToolMaterial"},
+            },
+        })
+        bound_u2 = rel_u2.bind({"id": "c.merge", "operation": "merge-types", "table": "u2.json",
+                                "from": ["pkg.Tier", "pkg.Tiers"], "to": "pkg.ToolMaterial"})
+        self.assertEqual(len(bound_u2), 2)
+        with self.assertRaisesRegex(ValueError, "missing, changed or ambiguous"):
+            rel_u2.bind({"id": "c.merge.single", "operation": "rename-type", "table": "u2.json",
+                         "from": "pkg.Tier", "to": "pkg.ToolMaterial"})
+        # Partial-table merge-types (one source in table-a, second only in table-b) fails closed.
+        rel_partial = contracts.Relations()
+        rel_partial.observe({"role": "api", "kind": "candidate", "path": "rules/table-a.json", "location": "/types/0",
+                             "sha256": "a" * 64, "value": {"from": "pkg.Tier", "to": "pkg.ToolMaterial"}})
+        rel_partial.observe({"role": "api", "kind": "candidate", "path": "rules/table-b.json", "location": "/types/0",
+                             "sha256": "b" * 64, "value": {"from": "pkg.Tiers", "to": "pkg.ToolMaterial"}})
+        with self.assertRaisesRegex(ValueError, "missing, changed or ambiguous"):
+            rel_partial.bind({"id": "c.merge.partial", "operation": "merge-types", "table": "table-a.json",
+                              "from": ["pkg.Tier", "pkg.Tiers"], "to": "pkg.ToolMaterial"})
+        # Pathless synthetic rows fall back to unscoped indexes and still fail closed on ambiguity.
+        rel_pathless = contracts.Relations()
+        rel_pathless.observe({"role": "api", "kind": "candidate", "value": {"from": "pkg.A", "to": "pkg.X"}})
+        rel_pathless.observe({"role": "api", "kind": "candidate", "value": {"from": "pkg.B", "to": "pkg.X"}})
+        with self.assertRaisesRegex(ValueError, "ambiguous type"):
+            rel_pathless.bind({"id": "c.pathless", "operation": "rename-type", "table": "table-a.json",
+                               "from": "pkg.A", "to": "pkg.X"})
+        # Append-literal scopes by table and rejects wrong table.
+        rel_call = contracts.Relations()
+        rel_call.observe({
+            "role": "api",
+            "kind": "method",
+            "path": "rules/calls-a.json",
+            "location": "/methods/0",
+            "sha256": "d" * 64,
+            "value": {"owner": "pkg.Tag", "name": "get", "parameters": ["java.lang.String"],
+                      "targetName": "getOr", "appendArguments": ["\"\""]},
+        })
+        call_spec = {"id": "c.call", "operation": "append-literal", "table": "calls-a.json",
+                     "owner": "pkg.Tag", "from": "get", "to": "getOr",
+                     "parameters": ["java.lang.String"], "literal": {"type": "java.lang.String", "value": ""}}
+        self.assertEqual(len(rel_call.bind(call_spec)), 1)
+        with self.assertRaisesRegex(ValueError, "wrong table"):
+            rel_call.bind({**call_spec, "table": "other-calls.json"})
 
 
 if __name__ == "__main__":

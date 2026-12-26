@@ -26,6 +26,27 @@
       "target": "net.createmod.catnip.platform.NeoForgeCatnipServices",
       "targetMember": "FLUID_HELPER",
       "notes": "Same move for the fluid helper."
+    },
+    {
+      "owner": "com.github.tartaricacid.touhoulittlemaid.init.InitEnchantments",
+      "member": "IMPEDING",
+      "target": "com.github.tartaricacid.touhoulittlemaid.datagen.EnchantmentKeys",
+      "targetMember": "IMPEDING",
+      "notes": "Touhou Little Maid 1.5.4 (NeoForge 1.21.1): enchantment RegistryObject moved to ResourceKey<Enchantment> in EnchantmentKeys."
+    },
+    {
+      "owner": "com.github.tartaricacid.touhoulittlemaid.init.InitEnchantments",
+      "member": "SPEEDY",
+      "target": "com.github.tartaricacid.touhoulittlemaid.datagen.EnchantmentKeys",
+      "targetMember": "SPEEDY",
+      "notes": "Touhou Little Maid 1.5.4 (NeoForge 1.21.1): enchantment RegistryObject moved to ResourceKey<Enchantment> in EnchantmentKeys."
+    },
+    {
+      "owner": "com.github.tartaricacid.touhoulittlemaid.init.InitEnchantments",
+      "member": "ENDERS_ENDER",
+      "target": "com.github.tartaricacid.touhoulittlemaid.datagen.EnchantmentKeys",
+      "targetMember": "ENDERS_ENDER",
+      "notes": "Touhou Little Maid 1.5.4 (NeoForge 1.21.1): enchantment RegistryObject moved to ResourceKey<Enchantment> in EnchantmentKeys."
     }
   ]
 }
