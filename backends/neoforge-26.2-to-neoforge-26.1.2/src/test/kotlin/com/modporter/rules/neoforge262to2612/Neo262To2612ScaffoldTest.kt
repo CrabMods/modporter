@@ -1195,4 +1195,250 @@ class Neo262To2612ScaffoldTest {
         assertTrue(out.contains("(ROT == null ? null : new Quaternionf(ROT))"), out)
         assertEquals(unrelatedSrc, unrelated.readText())
     }
+
+    @Test
+    fun apiPassRefusesParticleRenderTypeShorthandAcrossAllReceiverFormsAndIgnoresShadowed(@TempDir dir: Path) {
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+        val f1 = pkg.resolve("ThisFieldShorthand.java")
+        val s1 = """
+            package example;
+            import net.minecraft.client.particle.ParticleRenderType;
+            public class ThisFieldShorthand {
+                private final ParticleRenderType rt = ParticleRenderType.SINGLE_QUADS;
+                public String f() { return this.rt.shorthand(); }
+            }
+        """.trimIndent() + "\n"
+        f1.writeText(s1)
+
+        val f2 = pkg.resolve("StaticAndChainedShorthand.java")
+        val s2 = """
+            package example;
+            import net.minecraft.client.particle.ParticleRenderType;
+            public class StaticAndChainedShorthand {
+                private static final ParticleRenderType CUSTOM = ParticleRenderType.SINGLE_QUADS;
+                public String a() { return StaticAndChainedShorthand.CUSTOM.shorthand(); }
+                public String b() { return ParticleRenderType.SINGLE_QUADS.shorthand(); }
+                public String c() { return new ParticleRenderType("X", "Y").shorthand(); }
+                public String d(Object o) { return ((ParticleRenderType) o).shorthand(); }
+            }
+        """.trimIndent() + "\n"
+        f2.writeText(s2)
+
+        val shadowed = pkg.resolve("ShadowedPrt.java")
+        val shadowedSrc = """
+            package example;
+            public class ShadowedPrt {
+                record ParticleRenderType(String a, String b) { String shorthand() { return b; } }
+                private final ParticleRenderType rt = new ParticleRenderType("A", "B");
+                public String f() { return this.rt.shorthand() + new ParticleRenderType("C", "D").shorthand(); }
+            }
+        """.trimIndent() + "\n"
+        shadowed.writeText(shadowedSrc)
+
+        val res = Neo262To2612ApiPass(context()).apply(dir)
+        val f1Refs = res.refusals.filter { it.file == f1 && it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_PARTICLE_RENDER_TYPE_SHORTHAND }
+        val f2Refs = res.refusals.filter { it.file == f2 && it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_PARTICLE_RENDER_TYPE_SHORTHAND }
+        assertEquals(1, f1Refs.size, "Expected 1 shorthand refusal on this.rt: ${res.refusals}")
+        assertEquals(4, f2Refs.size, "Expected 4 shorthand refusals on static/const/chained/cast forms: ${res.refusals}")
+        assertTrue(res.refusals.none { it.file == shadowed }, "Shadowed ParticleRenderType must not be refused: ${res.refusals}")
+        assertEquals(s1, f1.readText())
+        assertEquals(s2, f2.readText())
+        assertEquals(shadowedSrc, shadowed.readText())
+    }
+
+    @Test
+    fun apiPassRefuses262OnlyVanillaBlocksAndItemsFieldsAndIgnoresShadowedOwners(@TempDir dir: Path) {
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+        val bad = pkg.resolve("Vanilla262Usage.java")
+        val badSrc = """
+            package example;
+            import net.minecraft.world.level.block.*;
+            import net.minecraft.world.item.Items;
+            import static net.minecraft.world.item.Items.MUSIC_DISC_BOUNCE;
+            public class Vanilla262Usage {
+                public Object[] x() {
+                    return new Object[] { Blocks.CINNABAR, Items.SULFUR, MUSIC_DISC_BOUNCE };
+                }
+            }
+        """.trimIndent() + "\n"
+        bad.writeText(badSrc)
+
+        val ok = pkg.resolve("ShadowedVanilla.java")
+        val okSrc = """
+            package example;
+            public class ShadowedVanilla {
+                static class Blocks { static final String CINNABAR = "x"; }
+                static class Items { static final String SULFUR = "y"; }
+                public Object[] x() { return new Object[] { Blocks.CINNABAR, Items.SULFUR }; }
+            }
+        """.trimIndent() + "\n"
+        ok.writeText(okSrc)
+
+        val res = Neo262To2612ApiPass(context()).apply(dir)
+        val badRefs = res.refusals.filter { it.file == bad && it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_VANILLA_262_CONTENT }
+        assertEquals(3, badRefs.size, "Expected 3 vanilla 26.2 content refusals: ${res.refusals}")
+        assertTrue(badRefs.all { it.reason.contains("[MISSING_TARGET_SDK]") })
+        assertTrue(res.refusals.none { it.file == ok }, "Shadowed Blocks/Items must not be refused: ${res.refusals}")
+        assertEquals(badSrc, bad.readText())
+        assertEquals(okSrc, ok.readText())
+    }
+
+    @Test
+    fun resourcesPassAndPipelineRefuse262OnlyVanillaDataIdsAtomicallyAndAllowOptionalTags(@TempDir root: Path) {
+        // Case A: Recipe referencing 26.2-only minecraft:cinnabar must refuse [MISSING_TARGET_SDK] and abort all cross-pass disk writes!
+        val badDir = root.resolve("bad-recipe").createDirectories()
+        val props = badDir.resolve("gradle.properties")
+        val propsOrig = "minecraft_version=26.2\nneo_version=26.2.0.95\n"
+        props.writeText(propsOrig)
+        val build = badDir.resolve("build.gradle")
+        val buildOrig = "plugins { id 'net.neoforged.moddev' version '2.0.151' }\n"
+        build.writeText(buildOrig)
+        val java = badDir.resolve("src/main/java/example").createDirectories().resolve("Good.java")
+        val javaOrig = "package example;\nimport net.minecraft.world.entity.EntityTypes;\npublic class Good { Object a = EntityTypes.CREEPER; }\n"
+        java.writeText(javaOrig)
+        val recipeDir = badDir.resolve("src/main/resources/data/uc/recipe").createDirectories()
+        val badRecipe = recipeDir.resolve("compress_cinnabar.json")
+        badRecipe.writeText("{\"type\":\"minecraft:crafting_shaped\",\"key\":{\"#\":\"minecraft:cinnabar\"},\"result\":{\"id\":\"uc:compressed_cinnabar\"}}\n")
+        val reqTag = badDir.resolve("src/main/resources/data/uc/tags/item").createDirectories().resolve("req.json")
+        reqTag.writeText("{\"replace\":false,\"values\":[\"minecraft:sulfur\"]}\n")
+
+        val ctx = context()
+        val pipe = Pipeline(Neo262To2612RulePackProvider().create(ctx, PipelineOptions()), dryRun = false, migrationContext = ctx)
+        val badRes = pipe.run(badDir)
+        val dataRefs = badRes.passResults.flatMap { it.refusals }.filter {
+            it.ruleId == Neo262To2612ResourcesPass.RULE_REFUSE_VANILLA_262_DATA_CONTENT
+        }
+        assertEquals(2, dataRefs.size, "Expected 2 data content refusals (recipe + required tag): $dataRefs")
+        assertTrue(dataRefs.all { it.reason.contains("[MISSING_TARGET_SDK]") })
+        assertEquals(propsOrig, props.readText(), "gradle.properties must remain untouched on data-content refusal")
+        assertEquals(buildOrig, build.readText(), "build.gradle must remain untouched on data-content refusal")
+        assertEquals(javaOrig, java.readText(), "Good.java must remain untouched on data-content refusal")
+
+        // Case B: Optional tag (required: false), custom namespace ID, 26.1.2 vanilla ID, and advancement prose must NOT be refused!
+        val okDir = root.resolve("ok-data").createDirectories()
+        val okTag = okDir.resolve("src/main/resources/data/mymod/tags/item").createDirectories().resolve("opt.json")
+        okTag.writeText("{\"replace\":false,\"values\":[{\"id\":\"minecraft:cinnabar\",\"required\":false},\"mymod:cinnabar\",\"minecraft:cobblestone\"]}\n")
+        val okAdv = okDir.resolve("src/main/resources/data/mymod/advancement").createDirectories().resolve("story.json")
+        okAdv.writeText("{\"display\":{\"title\":\"minecraft:cinnabar\",\"description\":\"minecraft:sulfur\"}}\n")
+
+        val okRes = Neo262To2612ResourcesPass(ctx).apply(okDir)
+        assertEquals(0, okRes.errorCount, "Optional tag / custom ID / prose text must not be refused: ${okRes.refusals}")
+    }
+
+    @Test
+    fun apiPassBackportsTextColorConstantsAndIgnoresShadowedTextColor(@TempDir dir: Path) {
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+        val ok = pkg.resolve("TitleColor.java")
+        ok.writeText(
+            """
+            package example;
+            import net.minecraft.network.chat.TextColor;
+            public class TitleColor {
+                public TextColor red() { return TextColor.RED; }
+                public TextColor fq() { return net.minecraft.network.chat.TextColor.GOLD; }
+            }
+            """.trimIndent() + "\n"
+        )
+        val shadowed = pkg.resolve("LocalTextColor.java")
+        val shadowedSrc = """
+            package example;
+            public class LocalTextColor {
+                enum TextColor { RED }
+                public TextColor r() { return TextColor.RED; }
+            }
+        """.trimIndent() + "\n"
+        shadowed.writeText(shadowedSrc)
+
+        val res = Neo262To2612ApiPass(context()).apply(dir)
+        assertEquals(0, res.errorCount, "Unexpected refusals: ${res.refusals}")
+        val out = ok.readText()
+        assertTrue(out.contains("import net.minecraft.ChatFormatting;"), out)
+        assertTrue(out.contains("TextColor.fromLegacyFormat(ChatFormatting.RED)"), out)
+        assertTrue(out.contains("net.minecraft.network.chat.TextColor.fromLegacyFormat(ChatFormatting.GOLD)"), out)
+        assertEquals(shadowedSrc, shadowed.readText())
+    }
+
+    @Test
+    fun apiPassBackportsMutableComponentWithColorTextColorAndPreservesIntAndStyleOverloads(@TempDir dir: Path) {
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+        val f = pkg.resolve("ColoredTitle.java")
+        f.writeText(
+            """
+            package example;
+            import net.minecraft.network.chat.Component;
+            import net.minecraft.network.chat.MutableComponent;
+            import net.minecraft.network.chat.Style;
+            import net.minecraft.network.chat.TextColor;
+            public class ColoredTitle {
+                public MutableComponent a() {
+                    return Component.translatable("k").withColor(TextColor.RED);
+                }
+                public MutableComponent b(MutableComponent c, TextColor tc) {
+                    return c.withColor(tc);
+                }
+                public MutableComponent keepInt() {
+                    return Component.literal("x").withColor(0xFF0000);
+                }
+                public Style keepStyle(Style s) {
+                    return s.withColor(TextColor.GOLD);
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+        val res = Neo262To2612ApiPass(context()).apply(dir)
+        assertEquals(0, res.errorCount, "Unexpected refusals: ${res.refusals}")
+        val out = f.readText()
+        assertTrue(out.contains("Component.translatable(\"k\").withStyle(mpStyle -> mpStyle.withColor(TextColor.fromLegacyFormat(ChatFormatting.RED)))"), out)
+        assertTrue(out.contains("c.withStyle(mpStyle -> mpStyle.withColor(tc))"), out)
+        assertTrue(out.contains("Component.literal(\"x\").withColor(0xFF0000)"), out)
+        assertTrue(out.contains("s.withColor(TextColor.fromLegacyFormat(ChatFormatting.GOLD))"), out)
+    }
+
+    @Test
+    fun apiPassBackportsEntitySpawnRequestFalseAndRefusesIgnoreChecksTrueOrEscapingType(@TempDir dir: Path) {
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+        val ok = pkg.resolve("SpawnNormal.java")
+        ok.writeText(
+            """
+            package example;
+            import net.minecraft.world.entity.EntitySpawnReason;
+            import net.minecraft.world.entity.EntitySpawnRequest;
+            import net.minecraft.world.entity.EntityType;
+            public class SpawnNormal {
+                public Object spawn(Object nbt, Object level) {
+                    return EntityType.create(nbt, level, new EntitySpawnRequest(EntitySpawnReason.COMMAND, false));
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+        val okRes = Neo262To2612ApiPass(context()).apply(dir)
+        assertEquals(0, okRes.errorCount, "Unexpected refusals: ${okRes.refusals}")
+        val okOut = ok.readText()
+        assertTrue(okOut.contains("EntityType.create(nbt, level, EntitySpawnReason.COMMAND)"), okOut)
+        assertFalse(okOut.contains("EntitySpawnRequest"), okOut)
+
+        val bad = pkg.resolve("SpawnIgnoreChecks.java")
+        val badSrc = """
+            package example;
+            import net.minecraft.world.entity.EntitySpawnReason;
+            import net.minecraft.world.entity.EntitySpawnRequest;
+            import net.minecraft.world.entity.EntityType;
+            public class SpawnIgnoreChecks {
+                public Object spawn(Object nbt, Object level) {
+                    return EntityType.create(nbt, level, new EntitySpawnRequest(EntitySpawnReason.COMMAND, true));
+                }
+            }
+        """.trimIndent() + "\n"
+        bad.writeText(badSrc)
+        val badRes = Neo262To2612ApiPass(context()).apply(dir)
+        assertTrue(
+            badRes.refusals.any {
+                it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_ENTITY_SPAWN_REQUEST &&
+                    it.file == bad &&
+                    it.reason.contains("[NON_LOSSLESS_FEATURE]")
+            },
+            "Expected NON_LOSSLESS_FEATURE refusal for ignoreChecks=true: ${badRes.refusals}",
+        )
+        assertEquals(badSrc, bad.readText())
+    }
 }

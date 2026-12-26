@@ -25,6 +25,7 @@ class Neo262To2612ResourcesPass internal constructor(
         RULE_PACK_MCMETA,
         RULE_PACK_MCMETA_REFUSED,
         RULE_ACCESS_TRANSFORMER,
+        RULE_REFUSE_VANILLA_262_DATA_CONTENT,
     )
 
     private val prettyJson = Json { prettyPrint = true }
@@ -34,6 +35,9 @@ class Neo262To2612ResourcesPass internal constructor(
     }
     private val typeRenamesInternal: Map<String, String> by lazy {
         catalog.types.associate { it.from.replace('.', '/') to it.to.replace('.', '/') }
+    }
+    private val removedVanillaDataIds: Set<String> by lazy {
+        (catalog.removedVanillaBlockIds + catalog.removedVanillaItemIds).toSet()
     }
 
     init {
@@ -67,6 +71,7 @@ class Neo262To2612ResourcesPass internal constructor(
 
         for (resRoot in roots) {
             migrateAccessTransformers(resRoot, edits, changes)
+            auditVanilla262DataContent(resRoot, refusals)
             val packMcmeta = resRoot.resolve("pack.mcmeta")
             if (!packMcmeta.isRegularFile()) continue
             val before = packMcmeta.readText()
@@ -229,12 +234,91 @@ class Neo262To2612ResourcesPass internal constructor(
         return updated.joinToString(eol) + if (trailing) eol else ""
     }
 
+    private fun auditVanilla262DataContent(resRoot: Path, refusals: MutableList<RuleRefusal>) {
+        val dataDir = resRoot.resolve("data")
+        if (!dataDir.isDirectory() || removedVanillaDataIds.isEmpty()) return
+        val jsonFiles = Files.walk(dataDir).use { stream ->
+            stream
+                .filter { it.isRegularFile() && it.name.endsWith(".json") }
+                .sorted()
+                .toList()
+        }
+        for (jsonFile in jsonFiles) {
+            val relParts = dataDir.relativize(jsonFile).toList().map { it.toString() }
+            // Expected layout: data/<namespace>/<category>/...
+            if (relParts.size < 3) continue
+            val category = relParts[1]
+            val subCategory = relParts.getOrNull(2)
+            val isTagFile = category == "tags" && subCategory in AUDITED_TAG_CATEGORIES
+            val isAuditedDataFile = isTagFile || category in AUDITED_DATA_CATEGORIES
+            if (!isAuditedDataFile) continue
+
+            val parsed = try {
+                Json.parseToJsonElement(jsonFile.readText().removePrefix("\uFEFF"))
+            } catch (_: Exception) {
+                continue
+            }
+            val foundIds = linkedSetOf<String>()
+            collectRemovedVanillaIds(parsed, isTagFile, parentKey = null, out = foundIds)
+            for (id in foundIds) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_VANILLA_262_DATA_CONTENT,
+                    jsonFile,
+                    1,
+                    "[MISSING_TARGET_SDK] Data file references Minecraft 26.2-only vanilla registry ID 'minecraft:$id', which does not exist in Minecraft 26.1.2.",
+                )
+            }
+        }
+    }
+
+    private fun collectRemovedVanillaIds(
+        el: JsonElement,
+        isTagFile: Boolean,
+        parentKey: String?,
+        out: MutableSet<String>,
+    ) {
+        when (el) {
+            is JsonObject -> {
+                if (isTagFile) {
+                    val req = (el["required"] as? JsonPrimitive)?.booleanOrNull
+                    if (req == false) return
+                }
+                for ((k, v) in el) {
+                    if (k in IGNORED_TEXT_KEYS) continue
+                    collectRemovedVanillaIds(v, isTagFile, k, out)
+                }
+            }
+            is JsonArray -> {
+                for (item in el) {
+                    collectRemovedVanillaIds(item, isTagFile, parentKey, out)
+                }
+            }
+            is JsonPrimitive -> {
+                if (!el.isString) return
+                val raw = el.content
+                if (!raw.startsWith("minecraft:")) return
+                val path = raw.removePrefix("minecraft:")
+                if (path in removedVanillaDataIds) {
+                    out += path
+                }
+            }
+        }
+    }
+
     companion object {
         const val RULE_PACK_MCMETA = "neoforge-26.2-to-neoforge-26.1.2.resources.pack-mcmeta"
         const val RULE_PACK_MCMETA_REFUSED = "neoforge-26.2-to-neoforge-26.1.2.refuse.pack-mcmeta-unsupported"
         const val RULE_ACCESS_TRANSFORMER = "neoforge-26.2-to-neoforge-26.1.2.resources.access-transformer-type-rename"
+        const val RULE_REFUSE_VANILLA_262_DATA_CONTENT = "neoforge-26.2-to-neoforge-26.1.2.refuse.vanilla-262-data-content"
 
         private val AT_LINE = Regex("""^(\s*)([a-zA-Z0-9+-]+)(\s+)([A-Za-z0-9_.$]+)(.*)$""")
         private val JVM_CLASS_DESC = Regex("""L([A-Za-z0-9_$/]+);""")
+        private val AUDITED_DATA_CATEGORIES = setOf(
+            "recipe", "recipes", "loot_table", "loot_tables", "loot_modifiers", "advancement", "advancements",
+        )
+        private val AUDITED_TAG_CATEGORIES = setOf("block", "blocks", "item", "items")
+        private val IGNORED_TEXT_KEYS = setOf(
+            "description", "title", "translate", "text", "fallback", "comment", "_comment",
+        )
     }
 }
