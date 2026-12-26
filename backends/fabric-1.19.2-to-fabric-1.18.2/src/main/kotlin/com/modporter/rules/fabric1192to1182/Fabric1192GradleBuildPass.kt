@@ -48,8 +48,11 @@ internal class Fabric1192GradleBuildPass(
         )
 
         private val LOOM_PLUGIN_ID_RX = Regex("""^(?:net\.fabricmc\.)?fabric-loom(?:-remap)?$""")
-        private val OLD_JAVA_VERSION_CONSTS = setOf("VERSION_8", "VERSION_1_8", "VERSION_11", "VERSION_16")
-        private val OLD_JAVA_RELEASE_NUMS = setOf("8", "11", "16")
+        private val OLD_JAVA_VERSION_CONSTS = setOf(
+            "VERSION_8", "VERSION_1_8", "VERSION_11", "VERSION_16",
+            "VERSION_18", "VERSION_19", "VERSION_20", "VERSION_21", "VERSION_22", "VERSION_23", "VERSION_24", "VERSION_25",
+        )
+        private val OLD_JAVA_RELEASE_NUMS = setOf("8", "11", "16", "18", "19", "20", "21", "22", "23", "24", "25")
 
         private data class PluginDeclMatch(
             val pluginId: String,
@@ -443,6 +446,24 @@ internal class Fabric1192GradleBuildPass(
                         val rep = "options.release.set($TARGET_JAVA)"
                         edits.add(Fabric1192GradleDsl.TextEdit(t0.start, t7.end, rep))
                         changes.add(Change(buildFile, t0.line, "Ensure Java release $TARGET_JAVA for Fabric 1.18.2", before, rep, Confidence.HIGH, "fabric.1192.java-release"))
+                        accepted.add("fabric.1192.java-release")
+                    }
+                }
+                for (stmtStart in dsl.topLevelStatementStarts()) {
+                    val stmtEnd = dsl.statementEndIdx(stmtStart)
+                    if (stmtEnd - stmtStart < 4) continue
+                    val t0 = code[stmtStart]
+                    val t1 = code[stmtStart + 1]
+                    val t2 = code[stmtStart + 2]
+                    val t3 = code[stmtStart + 3]
+                    if (t0.kind == Fabric1192GradleDsl.Kind.IDENT && t0.text in setOf("def", "val", "var") &&
+                        t1.kind == Fabric1192GradleDsl.Kind.IDENT && t1.text == "targetJavaVersion" &&
+                        t2.kind == Fabric1192GradleDsl.Kind.EQ &&
+                        t3.kind == Fabric1192GradleDsl.Kind.NUMBER && t3.text in OLD_JAVA_RELEASE_NUMS
+                    ) {
+                        val before = orig.substring(t0.start, t3.end)
+                        edits.add(Fabric1192GradleDsl.TextEdit(t3.start, t3.end, TARGET_JAVA.toString()))
+                        changes.add(Change(buildFile, t0.line, "Pin targetJavaVersion to $TARGET_JAVA for Fabric 1.18.2", before, "${t0.text} targetJavaVersion = $TARGET_JAVA", Confidence.HIGH, "fabric.1192.java-release"))
                         accepted.add("fabric.1192.java-release")
                     }
                 }

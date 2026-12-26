@@ -44,6 +44,7 @@ internal class Fabric1192ResourceAndValidationPass(
         "fabric.1192.mixin-compat-level",
         "fabric.1192.pack-mcmeta",
         "fabric.1192.datapack-tags",
+        "fabric.1192.datapack-recipes",
         "fabric.1192.validate-no-1192-only-imports",
     )
 
@@ -318,6 +319,40 @@ internal class Fabric1192ResourceAndValidationPass(
             }
             if (refusals.none { it.ruleId == "fabric.1192.datapack-tags" }) {
                 accepted.add("fabric.1192.datapack-tags")
+            }
+        }
+
+        // 3c. Validate unguarded datapack recipes do not require unported third-party recipe serializer namespaces
+        if (sdk.sdkPair != null || sdk.targetModsById.isNotEmpty()) {
+            val ownModId = info.modId
+            for (resRoot in info.resourceRoots) {
+                val dataRoot = resRoot.resolve("data")
+                if (!dataRoot.isDirectory()) continue
+                val recipeFiles = Files.walk(dataRoot).use { stream ->
+                    stream.filter { it.isRegularFile() && it.extension == "json" }.sorted().toList()
+                }
+                for (rf in recipeFiles) {
+                    val rel = dataRoot.relativize(rf).toString().replace('\\', '/')
+                    val parts = rel.split('/')
+                    if (parts.size < 3 || parts[1] != "recipes") continue
+                    val doc = runCatching { Json.parseToJsonElement(sdk.readEffectiveText(rf)).jsonObject }.getOrNull() ?: continue
+                    if ("fabric:load_conditions" in doc || "conditions" in doc) continue
+                    val rawType = (doc["type"] as? JsonPrimitive)?.content ?: continue
+                    if (':' !in rawType) continue
+                    val ns = rawType.substringBefore(':')
+                    if (ns == "minecraft" || ns == "fabric" || ns == ownModId || ns in sdk.targetModsById) continue
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.1192.datapack-recipes",
+                            rf,
+                            1,
+                            "[MISSING_TARGET_SDK] Datapack recipe declares external recipe type '$rawType' whose mod namespace '$ns' is not in target 1.18.2 SDK."
+                        )
+                    )
+                }
+            }
+            if (refusals.none { it.ruleId == "fabric.1192.datapack-recipes" }) {
+                accepted.add("fabric.1192.datapack-recipes")
             }
         }
 

@@ -7,6 +7,7 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.expr.ArrayInitializerExpr
 import com.github.javaparser.ast.expr.AssignExpr
@@ -32,6 +33,7 @@ import com.github.javaparser.ast.expr.TypeExpr
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.ForEachStmt
+import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.PrimitiveType
 import com.github.javaparser.ast.type.UnknownType
@@ -74,6 +76,9 @@ internal class Fabric1192TypedApiPass(
         "fabric.1192.block-arg-parser",
         "fabric.1192.chunk.noise-config-sampler",
         "fabric.1192.fapi.spawn-restriction",
+        "fabric.1192.fapi.datagen-tag-provider",
+        "fabric.1192.fapi.default-attribute-registry",
+        "fabric.1192.tool.protected-ctor",
         "fabric.1192.entity.has-passenger-predicate",
         "fabric.1192.math.helper-stream",
         "fabric.1192.gui.entry-list-render-list",
@@ -114,6 +119,20 @@ internal class Fabric1192TypedApiPass(
         private val STATIC_FIELD_RENAMES: Map<Pair<String, String>, String> = mapOf(
             ("net.minecraft.util.registry.Registry" to "PAINTING_VARIANT") to "PAINTING_MOTIVE",
             ("net.minecraft.util.registry.Registry" to "PAINTING_VARIANT_KEY") to "PAINTING_MOTIVE_KEY",
+        )
+
+        private val PROTECTED_TOOL_CTORS = setOf(
+            "net.minecraft.item.PickaxeItem",
+            "net.minecraft.item.AxeItem",
+            "net.minecraft.item.HoeItem",
+        )
+
+        private val FABRIC_TAG_PROVIDER_PATHS = mapOf(
+            "ITEM" to "items",
+            "BLOCK" to "blocks",
+            "FLUID" to "fluids",
+            "ENTITY_TYPE" to "entity_types",
+            "GAME_EVENT" to "game_events",
         )
 
         private val SERVER_METADATA_CHAT_SIGNING_METHODS = setOf(
@@ -309,6 +328,7 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
             "net.minecraft.world.event.GameEvent.Emitter" to "1.19.2 GameEvent.Emitter context class does not exist in 1.18.2.",
             "net.minecraft.util.ApiServices" to "1.19.2 ApiServices bundle does not exist in 1.18.2 (replaced separate MinecraftSessionService, GameProfileRepository, UserCache).",
             "net.fabricmc.fabric.api.loot.v2.LootTableEvents" to "Fabric LootTableEvents v2 does not exist in Fabric API 1.18.2; migrate manually to LootTableLoadingCallback v1.",
+            "net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents" to "Fabric ServerLivingEntityEvents was added after 1.18.2 and does not exist in Fabric API 1.18.2.",
         )
     }
 
@@ -379,9 +399,12 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
         val activeClassRenames: Map<String, String> = Fabric1192Mappings.classRenames.filter { (_, target) ->
             targetIdx == null || targetIdx.hasClass(target) || target.startsWith("net.fabricmc.")
         }
+        val fileByCu: Map<CompilationUnit, Path> = parsed.entries.associate { (p, c) -> c to p }
+        val modifiedFiles = linkedSetOf<Path>()
+        val backportedCmdMethods = hashSetOf<MethodDeclaration>()
+        val backportedAttrHelpers = hashSetOf<MethodDeclaration>()
 
         for ((file, cu) in parsed) {
-            var modified = false
             val resolver = Fabric1192AstResolver(
                 cu = cu,
                 allTypes = allTypes,
@@ -389,10 +412,14 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
                 symbolSolverActive = hasSymbolSolver,
             )
 
-            fun mark(ruleId: String, line: Int, desc: String, before: String, after: String) {
-                modified = true
+            fun markOnFile(targetFile: Path, ruleId: String, line: Int, desc: String, before: String, after: String) {
+                modifiedFiles.add(targetFile)
                 accepted.add(ruleId)
-                changes.add(Change(file, line.coerceAtLeast(1), desc, before, after, Confidence.HIGH, ruleId))
+                changes.add(Change(targetFile, line.coerceAtLeast(1), desc, before, after, Confidence.HIGH, ruleId))
+            }
+
+            fun mark(ruleId: String, line: Int, desc: String, before: String, after: String) {
+                markOnFile(file, ruleId, line, desc, before, after)
             }
 
             val emittedRefusalKeys = hashSetOf<String>()
@@ -566,6 +593,14 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
             // -----------------------------------------------------------------
             for (imp in cu.imports) {
                 val impLine = imp.begin.map { it.line }.orElse(1)
+                if (imp.nameAsString == "net.minecraft.registry" || imp.nameAsString.startsWith("net.minecraft.registry.")) {
+                    addUniqueRefusal(
+                        "fabric.1192.refusal.non-lossless",
+                        impLine,
+                        "[UNSUPPORTED_LOADER_API] Package '${imp.nameAsString}' was introduced in Minecraft 1.19.3 and is not a valid Fabric 1.19.2 input."
+                    )
+                    continue
+                }
                 if (!imp.isStatic && !imp.isAsterisk) {
                     NON_LOSSLESS_1192_ONLY_TYPES[imp.nameAsString]?.let { msg ->
                         addUniqueRefusal("fabric.1192.refusal.non-lossless", impLine, "[NON_LOSSLESS_FEATURE] ${imp.nameAsString}: $msg")
@@ -587,6 +622,14 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
                 val p = cit.parentNode.orElse(null)
                 if (p is ClassOrInterfaceType && p.scope.orElse(null) === cit) continue
                 val fqn = resolver.resolveTypeFqn(cit)?.replace('$', '.') ?: continue
+                if (fqn.startsWith("net.minecraft.registry.")) {
+                    addUniqueRefusal(
+                        "fabric.1192.refusal.non-lossless",
+                        cit.begin.map { it.line }.orElse(1),
+                        "[UNSUPPORTED_LOADER_API] Type '$fqn' belongs to Minecraft 1.19.3+ package 'net.minecraft.registry' and is not a valid Fabric 1.19.2 input."
+                    )
+                    continue
+                }
                 NON_LOSSLESS_1192_ONLY_TYPES[fqn]?.let { msg ->
                     addUniqueRefusal("fabric.1192.refusal.non-lossless", cit.begin.map { it.line }.orElse(1), "[NON_LOSSLESS_FEATURE] $fqn: $msg")
                 }
@@ -622,8 +665,11 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
 
             // -----------------------------------------------------------------
             // 2. Text 1.19.2 static factories -> 1.18.2 constructors (Text.literal/translatable/empty/keybind/selector/score/nbt)
+            //    Post-order traversal ensures nested calls like Text.translatable("a", Text.translatable("b"))
+            //    rewrite inner arguments before cloning them into the outer constructor.
             // -----------------------------------------------------------------
-            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            for (mc in cu.findAll(MethodCallExpr::class.java, Node.TreeTraversal.POSTORDER).toList()) {
+                if (mc.parentNode.isEmpty) continue
                 val sc = mc.scope.orElse(null) ?: continue
                 val line = mc.begin.map { it.line }.orElse(1)
                 val staticScope = resolver.resolveStaticTypeExpr(sc)?.replace('$', '.')
@@ -895,9 +941,41 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
                         }
                     }
                 }
+                if ("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagProvider" in directSupers) {
+                    val needs3Arg = targetIdx == null || (
+                        targetIdx.findConstructorsByArity("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagProvider", 3).isNotEmpty() &&
+                            targetIdx.findConstructorsByArity("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagProvider", 2).isEmpty()
+                        )
+                    if (needs3Arg) {
+                        for (ctor in cls.constructors) {
+                            val superCall = ctor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt ?: continue
+                            if (superCall.isThis || superCall.arguments.size != 2) continue
+                            val line = superCall.begin.map { it.line }.orElse(1)
+                            val regArg = superCall.arguments[1] as? FieldAccessExpr
+                            val regOwner = regArg?.let { resolver.resolveStaticTypeExpr(it.scope)?.replace('$', '.') }
+                            val tagPath = if (regOwner == "net.minecraft.util.registry.Registry") FABRIC_TAG_PROVIDER_PATHS[regArg.nameAsString] else null
+                            if (tagPath != null) {
+                                val before = superCall.toString()
+                                superCall.arguments.add(StringLiteralExpr(tagPath))
+                                mark("fabric.1192.fapi.datagen-tag-provider", line, "Backport 2-arg FabricTagProvider super(...) to 1.18.2 3-arg super(..., \"$tagPath\")", before, superCall.toString())
+                            } else {
+                                addUniqueRefusal("fabric.1192.fapi.datagen-tag-provider", line, "[NON_LOSSLESS_FEATURE] FabricTagProvider 2-arg super(...) with '${superCall.arguments[1]}' cannot be statically mapped to a 1.18.2 tag path.")
+                            }
+                        }
+                    }
+                }
             }
+            val currentPkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
             for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
                 val fqn = resolver.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
+                if (fqn in PROTECTED_TOOL_CTORS && oce.arguments.size == 4 && oce.anonymousClassBody.isEmpty && currentPkg != "net.minecraft.item") {
+                    if (targetIdx == null || targetIdx.hasProtectedConstructor(fqn, 4)) {
+                        val before = oce.toString()
+                        oce.setAnonymousClassBody(NodeList())
+                        mark("fabric.1192.tool.protected-ctor", oce.begin.map { it.line }.orElse(1), "Wrap protected 1.18.2 ${fqn.substringAfterLast('.')} constructor in anonymous subclass", before, oce.toString())
+                    }
+                    continue
+                }
                 val expectedArity = when (fqn) {
                     "net.minecraft.server.network.ServerPlayerEntity" -> 4
                     "net.minecraft.client.network.AbstractClientPlayerEntity" -> 3
@@ -981,6 +1059,82 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
                         fa.setScope(typeScopeExpr(fa, FAPI_CMD_V1, true))
                     }
                     mark("fabric.1192.fapi.command-v2-to-v1", line, "Backport Fabric CommandRegistrationCallback v2 lambda to v1 (dispatcher, dedicated)", before, arg0.toString())
+                } else if (arg0 is MethodReferenceExpr) {
+                    val refOwnerFqn = resolver.resolveStaticTypeExpr(arg0.scope)?.replace('$', '.')
+                    val ownerDecl = refOwnerFqn?.let { allTypes[it] as? ClassOrInterfaceDeclaration }
+                    val ownerCu = ownerDecl?.findCompilationUnit()?.orElse(null)
+                    val ownerFile = ownerCu?.let { fileByCu[it] }
+                    val ownerResolver = ownerCu?.let {
+                        if (it === cu) resolver else Fabric1192AstResolver(it, allTypes, typeSolver = sourceSolver, symbolSolverActive = hasSymbolSolver)
+                    }
+                    val matchingMethods = if (ownerDecl != null && ownerResolver != null) {
+                        ownerDecl.methods.filter { md ->
+                            md.isStatic && md.nameAsString == arg0.identifier && md.body.isPresent && (
+                                md in backportedCmdMethods || (
+                                    md.parameters.size == 3 &&
+                                        ownerResolver.resolveTypeFqn(md.parameters[0].type)?.replace('$', '.') == "com.mojang.brigadier.CommandDispatcher" &&
+                                        ownerResolver.resolveTypeFqn(md.parameters[1].type)?.replace('$', '.') == "net.minecraft.command.CommandRegistryAccess" &&
+                                        ownerResolver.resolveTypeFqn(md.parameters[2].type)?.replace('$', '.') == "net.minecraft.server.command.CommandManager.RegistrationEnvironment"
+                                    )
+                                )
+                        }
+                    } else emptyList()
+                    val targetMd = matchingMethods.singleOrNull()
+                    if (targetMd != null && ownerFile != null && ownerCu != null && ownerResolver != null) {
+                        if (targetMd !in backportedCmdMethods) {
+                            val body = targetMd.body.get()
+                            val accessParam = targetMd.parameters[1].nameAsString
+                            val envParam = targetMd.parameters[2].nameAsString
+                            for (innerMc in body.findAll(MethodCallExpr::class.java).toList()) {
+                                if (innerMc.arguments.size != 1) continue
+                                val isc = innerMc.scope.orElse(null) ?: continue
+                                val owner = ownerResolver.resolveStaticTypeExpr(isc)?.replace('$', '.') ?: continue
+                                if (COMMAND_REGISTRY_ACCESS_FACTORIES[owner] != innerMc.nameAsString) continue
+                                val a0 = innerMc.arguments[0]
+                                if (a0 is NameExpr && a0.nameAsString == accessParam) {
+                                    val beforeArg = innerMc.toString()
+                                    innerMc.setArguments(NodeList())
+                                    markOnFile(ownerFile, "fabric.1192.command.registry-access-arg", innerMc.begin.map { it.line }.orElse(1), "Drop CommandRegistryAccess argument in ${innerMc.nameAsString}() for 1.18.2", beforeArg, innerMc.toString())
+                                }
+                            }
+                            val accessStillUsed = body.findAll(NameExpr::class.java).any { it.nameAsString == accessParam }
+                            if (accessStillUsed) {
+                                addUniqueRefusal("fabric.1192.fapi.command-v2-to-v1", line, "[NON_LOSSLESS_FEATURE] CommandRegistrationCallback v2 method reference '$arg0' uses CommandRegistryAccess '$accessParam' which has no 1.18.2 equivalent.")
+                                continue
+                            }
+                            val envRefs = body.findAll(NameExpr::class.java).filter { it.nameAsString == envParam }
+                            val unsupportedEnv = envRefs.any { nr ->
+                                val p = nr.parentNode.orElse(null) as? FieldAccessExpr
+                                p == null || p.scope !== nr || p.nameAsString != "dedicated"
+                            }
+                            if (unsupportedEnv) {
+                                addUniqueRefusal("fabric.1192.fapi.command-v2-to-v1", line, "[NON_LOSSLESS_FEATURE] CommandRegistrationCallback v2 method reference '$arg0' uses non-dedicated RegistrationEnvironment '$envParam' unavailable in v1.")
+                                continue
+                            }
+                            val beforeMd = targetMd.declarationAsString
+                            val dedName = "dedicated"
+                            for (nr in envRefs) {
+                                val p = nr.parentNode.orElse(null) as? FieldAccessExpr ?: continue
+                                p.replace(NameExpr(dedName))
+                            }
+                            val p0 = targetMd.parameters[0].clone()
+                            targetMd.setParameters(NodeList(p0, Parameter(PrimitiveType.booleanType(), dedName)))
+                            backportedCmdMethods.add(targetMd)
+                            val ownerStillUsesCra = ownerCu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "CommandRegistryAccess" }
+                            if (!ownerStillUsesCra) {
+                                ownerCu.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString == "net.minecraft.command.CommandRegistryAccess" }
+                                    .toList().forEach { it.remove() }
+                            }
+                            markOnFile(ownerFile, "fabric.1192.fapi.command-v2-to-v1", targetMd.begin.map { it.line }.orElse(1), "Backport CommandRegistrationCallback v2 target method '${targetMd.nameAsString}' to v1 (dispatcher, boolean dedicated)", beforeMd, targetMd.declarationAsString)
+                        }
+                        if (fa.scope is FieldAccessExpr) {
+                            val beforeScope = fa.toString()
+                            fa.setScope(typeScopeExpr(fa, FAPI_CMD_V1, true))
+                            mark("fabric.1192.fapi.command-v2-to-v1", line, "Backport Fabric CommandRegistrationCallback v2 method-reference registration to v1", beforeScope, fa.toString())
+                        }
+                    } else {
+                        addUniqueRefusal("fabric.1192.fapi.command-v2-to-v1", line, "[NON_LOSSLESS_FEATURE] Non-lambda CommandRegistrationCallback v2 registration '$arg0' requires manual v1 adaptation.")
+                    }
                 } else {
                     addUniqueRefusal("fabric.1192.fapi.command-v2-to-v1", line, "[NON_LOSSLESS_FEATURE] Non-lambda CommandRegistrationCallback v2 registration '$arg0' requires manual v1 adaptation.")
                 }
@@ -1242,16 +1396,100 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
                     }
                 }
 
-                // Entity#sendMessage(Text) -> Entity#sendSystemMessage(Text, Util.NIL_UUID)
-                if (mc.nameAsString == "sendMessage" && mc.arguments.size == 1 &&
-                    resolver.isSubtypeOf(scType, "net.minecraft.entity.Entity", sdkIdx)
+                // Entity/CommandOutput/MinecraftServer#sendMessage(Text) -> sendSystemMessage(Text, Util.NIL_UUID)
+                // ServerCommandSource#sendMessage(Text) -> sendFeedback(Text, false)
+                if (mc.nameAsString == "sendMessage" && mc.arguments.size == 1) {
+                    if (resolver.isSubtypeOf(scType, "net.minecraft.entity.Entity", sdkIdx) ||
+                        resolver.isSubtypeOf(scType, "net.minecraft.server.command.CommandOutput", sdkIdx) ||
+                        resolver.isSubtypeOf(scType, "net.minecraft.server.MinecraftServer", sdkIdx)
+                    ) {
+                        val before = mc.toString()
+                        val utilScope = typeScopeExpr(mc, "net.minecraft.util.Util", false)
+                        mc.setName("sendSystemMessage")
+                        mc.addArgument(FieldAccessExpr(utilScope, "NIL_UUID"))
+                        mark("fabric.1192.chat.send-message", line, "Backport ${scType?.substringAfterLast('.') ?: "Entity"}#sendMessage(Text) to sendSystemMessage(Text, Util.NIL_UUID)", before, mc.toString())
+                        continue
+                    }
+                    if (resolver.isSubtypeOf(scType, "net.minecraft.server.command.ServerCommandSource", sdkIdx)) {
+                        val before = mc.toString()
+                        mc.setName("sendFeedback")
+                        mc.addArgument(BooleanLiteralExpr(false))
+                        mark("fabric.1192.chat.send-message", line, "Backport ServerCommandSource#sendMessage(Text) to sendFeedback(Text, false)", before, mc.toString())
+                        continue
+                    }
+                }
+
+                // FabricDefaultAttributeRegistry.register(type, DefaultAttributeContainer) -> Builder in 1.18.2
+                if (mc.nameAsString == "register" && mc.arguments.size == 2 && sc != null &&
+                    resolver.resolveStaticTypeExpr(sc)?.replace('$', '.') == "net.fabricmc.fabric.api.object.builder.v1.entity.FabricDefaultAttributeRegistry"
                 ) {
-                    val before = mc.toString()
-                    val utilScope = typeScopeExpr(mc, "net.minecraft.util.Util", false)
-                    mc.setName("sendSystemMessage")
-                    mc.addArgument(FieldAccessExpr(utilScope, "NIL_UUID"))
-                    mark("fabric.1192.chat.send-message", line, "Backport Entity#sendMessage(Text) to sendSystemMessage(Text, Util.NIL_UUID)", before, mc.toString())
-                    continue
+                    val attrArg = mc.arguments[1]
+                    val attrType = resolver.resolveExprType(attrArg, sdkIdx)?.replace('$', '.')
+                    if (attrArg is MethodCallExpr && attrArg.nameAsString == "build" && attrArg.arguments.isEmpty() && attrArg.scope.isPresent &&
+                        (attrType == "net.minecraft.entity.attribute.DefaultAttributeContainer" || attrArg.scope.get().toString().contains("Attributes"))
+                    ) {
+                        val before = mc.toString()
+                        attrArg.replace(attrArg.scope.get().clone())
+                        mark("fabric.1192.fapi.default-attribute-registry", line, "Backport FabricDefaultAttributeRegistry.register(..., builder.build()) to 1.18.2 Builder overload", before, mc.toString())
+                        continue
+                    }
+                    if (attrArg is MethodCallExpr && attrArg.arguments.isEmpty()) {
+                        val hOwner = attrArg.scope.orElse(null)?.let { resolver.resolveStaticTypeExpr(it)?.replace('$', '.') }
+                            ?: mc.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)?.let { cls ->
+                                val pkg = cu.packageDeclaration.map { p -> p.nameAsString }.orElse("")
+                                if (pkg.isEmpty()) cls.nameAsString else "$pkg.${cls.nameAsString}"
+                            }
+                        val hDecl = hOwner?.let { allTypes[it] as? ClassOrInterfaceDeclaration }
+                        val hCu = hDecl?.findCompilationUnit()?.orElse(null)
+                        val hFile = hCu?.let { fileByCu[it] }
+                        val hResolver = hCu?.let {
+                            if (it === cu) resolver else Fabric1192AstResolver(it, allTypes, typeSolver = sourceSolver, symbolSolverActive = hasSymbolSolver)
+                        }
+                        val hMethod = if (hDecl != null && hResolver != null) {
+                            hDecl.methods.singleOrNull { md ->
+                                md.isStatic && md.nameAsString == attrArg.nameAsString && md.parameters.isEmpty() && md.body.isPresent && (
+                                    md in backportedAttrHelpers ||
+                                        hResolver.resolveTypeFqn(md.type)?.replace('$', '.') == "net.minecraft.entity.attribute.DefaultAttributeContainer"
+                                    )
+                            }
+                        } else null
+                        if (hMethod != null && hFile != null && hCu != null && hResolver != null) {
+                            if (hMethod !in backportedAttrHelpers) {
+                                val stmts = hMethod.body.get().statements
+                                val retStmt = stmts.singleOrNull() as? ReturnStmt
+                                val retCall = retStmt?.expression?.orElse(null) as? MethodCallExpr
+                                val onlyUsedInFdar = parsed.values.all { otherCu ->
+                                    val otherRes = Fabric1192AstResolver(otherCu, allTypes, typeSolver = sourceSolver, symbolSolverActive = hasSymbolSolver)
+                                    otherCu.findAll(MethodCallExpr::class.java).all { call ->
+                                        if (call.nameAsString != hMethod.nameAsString || call.arguments.isNotEmpty()) return@all true
+                                        val cOwner = call.scope.orElse(null)?.let { otherRes.resolveStaticTypeExpr(it)?.replace('$', '.') }
+                                        if (cOwner != hOwner) return@all true
+                                        val pCall = call.parentNode.orElse(null) as? MethodCallExpr
+                                        pCall != null && pCall.nameAsString == "register" && pCall.arguments.size == 2 && pCall.arguments[1] === call &&
+                                            pCall.scope.orElse(null)?.let { otherRes.resolveStaticTypeExpr(it)?.replace('$', '.') } == "net.fabricmc.fabric.api.object.builder.v1.entity.FabricDefaultAttributeRegistry"
+                                    }
+                                }
+                                if (retCall != null && retCall.nameAsString == "build" && retCall.arguments.isEmpty() && retCall.scope.isPresent && onlyUsedInFdar) {
+                                    val beforeMd = hMethod.toString()
+                                    val builderType = ClassOrInterfaceType(hMethod.type.clone() as ClassOrInterfaceType, "Builder")
+                                    hMethod.setType(builderType)
+                                    retCall.replace(retCall.scope.get().clone())
+                                    backportedAttrHelpers.add(hMethod)
+                                    markOnFile(hFile, "fabric.1192.fapi.default-attribute-registry", hMethod.begin.map { it.line }.orElse(1), "Backport single-caller DefaultAttributeContainer helper '${hMethod.nameAsString}()' to return DefaultAttributeContainer.Builder for 1.18.2", beforeMd, hMethod.toString())
+                                    continue
+                                } else {
+                                    addUniqueRefusal("fabric.1192.fapi.default-attribute-registry", line, "[NON_LOSSLESS_FEATURE] FabricDefaultAttributeRegistry.register(..., $attrArg) passes DefaultAttributeContainer; Fabric API 1.18.2 requires DefaultAttributeContainer.Builder.")
+                                    continue
+                                }
+                            } else {
+                                continue
+                            }
+                        }
+                    }
+                    if (attrType == "net.minecraft.entity.attribute.DefaultAttributeContainer") {
+                        addUniqueRefusal("fabric.1192.fapi.default-attribute-registry", line, "[NON_LOSSLESS_FEATURE] FabricDefaultAttributeRegistry.register(..., $attrArg) passes DefaultAttributeContainer; Fabric API 1.18.2 requires DefaultAttributeContainer.Builder.")
+                        continue
+                    }
                 }
 
                 // ServerPlayerEntity#sendMessage(Text, boolean overlay) -> sendMessage(Text, MessageType, Util.NIL_UUID)
@@ -1836,6 +2074,36 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
                     }
                 }
             }
+            for (fa in cu.findAll(FieldAccessExpr::class.java)) {
+                if (fa.nameAsString == "stacks") {
+                    val scType = resolver.resolveExprType(fa.scope, sdkIdx)?.replace('$', '.')
+                    if (resolver.isSubtypeOf(scType, "net.minecraft.inventory.SimpleInventory", sdkIdx) &&
+                        (targetIdx == null || targetIdx.isPrivateField("net.minecraft.inventory.SimpleInventory", "stacks"))
+                    ) {
+                        addUniqueRefusal(
+                            "fabric.1192.refusal.non-lossless",
+                            fa.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] SimpleInventory.stacks is private in Minecraft 1.18.2 and has no public accessor."
+                        )
+                    }
+                }
+            }
+            val seededSoundPackets = mapOf(
+                "net.minecraft.network.packet.s2c.play.PlaySoundS2CPacket" to 8,
+                "net.minecraft.network.packet.s2c.play.PlaySoundFromEntityS2CPacket" to 5,
+                "net.minecraft.network.packet.s2c.play.PlaySoundIdS2CPacket" to 8,
+            )
+            for (oce in cu.findAll(ObjectCreationExpr::class.java)) {
+                val fqn = resolver.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
+                val seededArity = seededSoundPackets[fqn] ?: continue
+                if (oce.arguments.size != seededArity) continue
+                if (targetIdx != null && targetIdx.findConstructorsByArity(fqn, seededArity).isNotEmpty()) continue
+                addUniqueRefusal(
+                    "fabric.1192.refusal.missing-target-member",
+                    oce.begin.map { it.line }.orElse(1),
+                    "[NON_LOSSLESS_FEATURE] ${fqn.substringAfterLast('.')} $seededArity-arg constructor with deterministic sound seed does not exist in Minecraft 1.18.2."
+                )
+            }
             for (mc in cu.findAll(MethodCallExpr::class.java)) {
                 val sc = mc.scope.orElse(null) ?: continue
                 if (mc.nameAsString == "getNoiseConfig" && mc.arguments.isEmpty()) {
@@ -1847,10 +2115,21 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
                             "[NON_LOSSLESS_FEATURE] ServerChunkManager#getNoiseConfig() was added in 1.19 and has no general 1.18.2 equivalent."
                         )
                     }
+                } else if (mc.nameAsString == "getHostProfile" && mc.arguments.isEmpty()) {
+                    val scType = resolver.resolveExprType(sc, sdkIdx)?.replace('$', '.')
+                    if (resolver.isSubtypeOf(scType, "net.minecraft.server.MinecraftServer", sdkIdx)) {
+                        addUniqueRefusal(
+                            "fabric.1192.refusal.missing-target-member",
+                            mc.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] MinecraftServer#getHostProfile() was introduced in 1.19 and has no lossless 1.18.2 equivalent."
+                        )
+                    }
                 }
             }
+        }
 
-            if (modified) pendingWrites[file.toAbsolutePath().normalize()] = cu.toString()
+        for (mf in modifiedFiles) {
+            parsed[mf]?.let { pendingWrites[mf.toAbsolutePath().normalize()] = it.toString() }
         }
 
         if (refusals.isNotEmpty()) {

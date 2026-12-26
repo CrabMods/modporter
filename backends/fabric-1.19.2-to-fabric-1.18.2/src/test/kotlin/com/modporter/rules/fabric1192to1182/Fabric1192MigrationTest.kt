@@ -6,6 +6,7 @@ import java.util.jar.JarEntry
 import java.util.jar.JarOutputStream
 import javassist.ClassPool
 import javassist.CtField
+import javassist.CtNewConstructor
 import javassist.CtNewMethod
 import javassist.Modifier
 import org.junit.jupiter.api.Test
@@ -1672,5 +1673,223 @@ class Fabric1192MigrationTest {
         assertEquals(0, Fabric1192ResourceAndValidationPass(badCtx).apply(badBraceProj).errorCount)
         assertEquals(brokenBuild, badBraceProj.resolve("build.gradle").readText())
         assertEquals(propsBefore, badBraceProj.resolve("gradle.properties").readText())
+    }
+
+    @Test
+    fun `backports M6 tool ctors sendMessage overloads command method-ref FabricTagProvider FabricDefaultAttributeRegistry targetJavaVersion and refuses 1_19_3 SimpleInventory getHostProfile external recipes`() {
+        val srcPool = ClassPool(true)
+        val sw19 = srcPool.makeClass("net.minecraft.server.world.ServerWorld")
+        val evt19 = srcPool.makeClass("net.fabricmc.fabric.api.event.Event")
+        evt19.addMethod(CtNewMethod.make("public void register(Object listener) {}", evt19))
+        val swt19 = srcPool.makeInterface("net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents\$StartWorldTick")
+        swt19.addMethod(CtNewMethod.abstractMethod(javassist.CtClass.voidType, "onStartTick", arrayOf(sw19), emptyArray(), swt19))
+        val ste19 = srcPool.makeClass("net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents")
+        val steField = CtField.make("public static final net.fabricmc.fabric.api.event.Event START_WORLD_TICK = null;", ste19)
+        steField.genericSignature = "Lnet/fabricmc/fabric/api/event/Event<Lnet/fabricmc/fabric/api/event/lifecycle/v1/ServerTickEvents\$StartWorldTick;>;"
+        ste19.addField(steField)
+        val srcJar = tempDir.resolve("m6-source.jar")
+        JarOutputStream(Files.newOutputStream(srcJar)).use { jos ->
+            for (c in listOf(sw19, evt19, swt19, ste19)) {
+                jos.putNextEntry(JarEntry(c.name.replace('.', '/') + ".class"))
+                jos.write(c.toBytecode())
+                jos.closeEntry()
+            }
+        }
+        val sourceIdx = Fabric1192SdkContext.BytecodeIndex(listOf(srcJar))
+
+        val dstPool = ClassPool(true)
+        val pick18 = dstPool.makeClass("net.minecraft.item.PickaxeItem")
+        pick18.addConstructor(CtNewConstructor.make("protected PickaxeItem(Object a, int b, float c, Object d) {}", pick18))
+        val axe18 = dstPool.makeClass("net.minecraft.item.AxeItem")
+        axe18.addConstructor(CtNewConstructor.make("protected AxeItem(Object a, float b, float c, Object d) {}", axe18))
+        val si18 = dstPool.makeClass("net.minecraft.inventory.SimpleInventory")
+        si18.addField(CtField.make("private final Object stacks = null;", si18))
+        val ftp18 = dstPool.makeClass("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagProvider")
+        ftp18.addConstructor(CtNewConstructor.make("protected FabricTagProvider(Object a, Object b, String c) {}", ftp18))
+        val ps18 = dstPool.makeClass("net.minecraft.network.packet.s2c.play.PlaySoundS2CPacket")
+        ps18.addConstructor(CtNewConstructor.make("public PlaySoundS2CPacket(Object a, Object b, double x, double y, double z, float v, float p) {}", ps18))
+        val dstJar = tempDir.resolve("m6-target.jar")
+        JarOutputStream(Files.newOutputStream(dstJar)).use { jos ->
+            for (c in listOf(pick18, axe18, si18, ftp18, ps18)) {
+                jos.putNextEntry(JarEntry(c.name.replace('.', '/') + ".class"))
+                jos.write(c.toBytecode())
+                jos.closeEntry()
+            }
+        }
+        val targetIdx = Fabric1192SdkContext.BytecodeIndex(listOf(dstJar))
+        val baseTargetMods = mapOf(
+            "fabric-api" to Fabric1192SdkContext.ModInfo("fabric-api", "0.77.0+1.18.2", dstJar),
+            "fabric-command-api-v1" to Fabric1192SdkContext.ModInfo("fabric-command-api-v1", "1.1.10+d7c144a860", dstJar),
+        )
+
+        // Positive project covering all 6 M6 backport rules + optional load-conditioned recipe
+        val posProj = tempDir.resolve("m6-pos-proj")
+        writeSyntheticProject(
+            posProj,
+            mapOf(
+                "com/synth/demo/M6Init.java" to """
+                    package com.synth.demo;
+                    import java.util.List;
+                    import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+                    import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+                    import net.fabricmc.fabric.api.object.builder.v1.entity.FabricDefaultAttributeRegistry;
+                    import net.minecraft.item.AxeItem;
+                    import net.minecraft.item.PickaxeItem;
+                    import net.minecraft.server.MinecraftServer;
+                    import net.minecraft.server.command.ServerCommandSource;
+                    import net.minecraft.server.network.ServerPlayerEntity;
+                    import net.minecraft.server.world.ServerWorld;
+                    import net.minecraft.text.Text;
+                    public class M6Init {
+                        public Object makeTools(Object mat, Object settings) {
+                            Object p = new PickaxeItem(mat, 1, -2.8f, settings);
+                            Object a = new AxeItem(mat, 6.0f, -3.0f, settings);
+                            return p != null ? p : a;
+                        }
+                        public void init(Object entityType, ServerWorld world, List<ServerPlayerEntity> ops, MinecraftServer server, ServerCommandSource src) {
+                            CommandRegistrationCallback.EVENT.register(M6Cmd::register);
+                            FabricDefaultAttributeRegistry.register(entityType, M6Entity.setAttributes());
+                            ServerTickEvents.START_WORLD_TICK.register(w -> w.getServer().getCommandManager().executeWithPrefix(src, "say hi"));
+                            world.getPlayers().forEach(pl -> pl.sendMessage(Text.translatable("outer.key", Text.translatable("inner.a"), Text.literal("inner.b"))));
+                            ops.forEach(op -> op.sendMessage(Text.literal("op")));
+                            server.sendMessage(Text.literal("srv"));
+                            src.sendMessage(Text.literal("src"));
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/M6Cmd.java" to """
+                    package com.synth.demo;
+                    import com.mojang.brigadier.CommandDispatcher;
+                    import net.minecraft.command.CommandRegistryAccess;
+                    import net.minecraft.server.command.CommandManager;
+                    import net.minecraft.server.command.ServerCommandSource;
+                    public class M6Cmd {
+                        public static void register(CommandDispatcher<ServerCommandSource> d, CommandRegistryAccess access, CommandManager.RegistrationEnvironment env) {
+                            if (env.dedicated) System.out.println(d);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/M6Entity.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.entity.attribute.DefaultAttributeContainer;
+                    public class M6Entity {
+                        public static DefaultAttributeContainer setAttributes() {
+                            return DefaultAttributeContainer.builder().build();
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/M6TagGen.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.datagen.v1.provider.FabricTagProvider;
+                    import net.minecraft.util.registry.Registry;
+                    public class M6TagGen extends FabricTagProvider<Object> {
+                        public M6TagGen(Object gen) {
+                            super(gen, Registry.ITEM);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+            extraResources = mapOf(
+                "data/synthdemo/recipes/optional_create.json" to """{"fabric:load_conditions":[{"condition":"fabric:all_mods_loaded","values":["create"]}],"type":"create:mixing"}""",
+            ),
+        )
+        posProj.resolve("build.gradle").writeText(
+            """
+            plugins { id 'fabric-loom' version '1.11-SNAPSHOT' }
+            def targetJavaVersion = 21
+            ext { def targetJavaVersion = 21 }
+            dependencies {
+                minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
+                mappings "net.fabricmc:yarn:${'$'}{project.yarn_mappings}:v2"
+                modImplementation "net.fabricmc.fabric-api:fabric-api:${'$'}{project.fabric_version}"
+            }
+            tasks.withType(JavaCompile).configureEach {
+                it.options.release.set(21)
+            }
+            """.trimIndent() + "\n"
+        )
+        val posCtx = Fabric1192SdkContext(null, sourceIndexOverride = sourceIdx, targetIndexOverride = targetIdx, targetModsOverride = baseTargetMods)
+        val rB = Fabric1192GradleBuildPass(posCtx).apply(posProj)
+        assertEquals(0, rB.errorCount, "Build refusals: ${rB.refusals}")
+        val rT = Fabric1192TypedApiPass(posCtx).apply(posProj)
+        assertEquals(0, rT.errorCount, "Typed refusals: ${rT.refusals}")
+        val rR = Fabric1192ResourceAndValidationPass(posCtx).apply(posProj)
+        assertEquals(0, rR.errorCount, "Res refusals: ${rR.refusals}")
+
+        val bgOut = posProj.resolve("build.gradle").readText()
+        assertTrue(bgOut.contains("def targetJavaVersion = 17"), bgOut)
+        assertTrue(bgOut.contains("ext { def targetJavaVersion = 21 }"), bgOut)
+        assertTrue(bgOut.contains("options.release.set(17)"), bgOut)
+
+        val initOut = posProj.resolve("src/main/java/com/synth/demo/M6Init.java").readText()
+        assertTrue(initOut.contains("new PickaxeItem(mat, 1, -2.8f, settings) {"), initOut)
+        assertTrue(initOut.contains("new AxeItem(mat, 6.0f, -3.0f, settings) {"), initOut)
+        assertTrue(initOut.contains("import net.fabricmc.fabric.api.command.v1.CommandRegistrationCallback;"), initOut)
+        assertTrue(initOut.contains("getCommandManager().execute(src, \"say hi\")"), initOut)
+        assertTrue(initOut.contains("new TranslatableText(\"outer.key\", new TranslatableText(\"inner.a\"), new LiteralText(\"inner.b\"))"), initOut)
+        assertFalse(initOut.contains("Text.translatable"), initOut)
+        assertFalse(initOut.contains("Text.literal"), initOut)
+        assertTrue(initOut.contains("op.sendSystemMessage(new LiteralText(\"op\"), Util.NIL_UUID)"), initOut)
+        assertTrue(initOut.contains("server.sendSystemMessage(new LiteralText(\"srv\"), Util.NIL_UUID)"), initOut)
+        assertTrue(initOut.contains("src.sendFeedback(new LiteralText(\"src\"), false)"), initOut)
+
+        val cmdOut = posProj.resolve("src/main/java/com/synth/demo/M6Cmd.java").readText()
+        assertTrue(cmdOut.contains("boolean dedicated)"), cmdOut)
+        assertFalse(cmdOut.contains("CommandRegistryAccess"), cmdOut)
+
+        val entOut = posProj.resolve("src/main/java/com/synth/demo/M6Entity.java").readText()
+        assertTrue(entOut.contains("DefaultAttributeContainer.Builder setAttributes()"), entOut)
+        assertFalse(entOut.contains(".build()"), entOut)
+
+        val tagOut = posProj.resolve("src/main/java/com/synth/demo/M6TagGen.java").readText()
+        assertTrue(tagOut.contains("super(gen, Registry.ITEM, \"items\");"), tagOut)
+
+        // Negative checks: 1.19.3+ net.minecraft.registry, private SimpleInventory.stacks, MinecraftServer#getHostProfile,
+        // external cmd method-ref, ServerLivingEntityEvents, 8-arg seeded PlaySoundS2CPacket, unguarded external recipe
+        val negProj = tempDir.resolve("m6-neg-proj")
+        writeSyntheticProject(
+            negProj,
+            mapOf(
+                "com/synth/demo/M6Bad.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+                    import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
+                    import net.minecraft.inventory.SimpleInventory;
+                    import net.minecraft.network.packet.s2c.play.PlaySoundS2CPacket;
+                    import net.minecraft.registry.Registries;
+                    import net.minecraft.server.MinecraftServer;
+                    public class M6Bad {
+                        public Object bad(SimpleInventory inv, MinecraftServer srv, Object s, Object c) {
+                            CommandRegistrationCallback.EVENT.register(ExternalCmd::register);
+                            Object h = srv.getHostProfile();
+                            Object p = new PlaySoundS2CPacket(s, c, 0.0, 0.0, 0.0, 1.0f, 1.0f, 0L);
+                            Object e = ServerLivingEntityEvents.AFTER_DEATH;
+                            return inv.stacks != null ? h : (e != null ? p : Registries.ITEM);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+            extraResources = mapOf(
+                "data/synthdemo/recipes/bad_create.json" to """{"type":"create:compacting"}""",
+            ),
+        )
+        val negCtx = Fabric1192SdkContext(null, sourceIndexOverride = sourceIdx, targetIndexOverride = targetIdx, targetModsOverride = baseTargetMods)
+        val rNegT = Fabric1192TypedApiPass(negCtx).analyze(negProj)
+        assertTrue(rNegT.refusals.any { it.reason.contains("net.minecraft.registry") && it.reason.contains("[UNSUPPORTED_LOADER_API]") }, "${rNegT.refusals}")
+        assertTrue(rNegT.refusals.any { it.reason.contains("SimpleInventory.stacks") && it.reason.contains("[NON_LOSSLESS_FEATURE]") }, "${rNegT.refusals}")
+        assertTrue(rNegT.refusals.any { it.reason.contains("getHostProfile") && it.reason.contains("[NON_LOSSLESS_FEATURE]") }, "${rNegT.refusals}")
+        assertTrue(rNegT.refusals.any { it.reason.contains("ExternalCmd::register") && it.reason.contains("[NON_LOSSLESS_FEATURE]") }, "${rNegT.refusals}")
+        assertTrue(rNegT.refusals.any { it.reason.contains("ServerLivingEntityEvents") && it.reason.contains("[NON_LOSSLESS_FEATURE]") }, "${rNegT.refusals}")
+        assertTrue(rNegT.refusals.any { it.reason.contains("PlaySoundS2CPacket") && it.reason.contains("[NON_LOSSLESS_FEATURE]") }, "${rNegT.refusals}")
+
+        val negRecipeProj = tempDir.resolve("m6-neg-recipe")
+        writeSyntheticProject(
+            negRecipeProj,
+            mapOf("com/synth/demo/Stub.java" to "package com.synth.demo; public class Stub {}"),
+            extraResources = mapOf("data/synthdemo/recipes/bad_create.json" to """{"type":"create:compacting"}"""),
+        )
+        val negRecipeCtx = Fabric1192SdkContext(null, targetIndexOverride = targetIdx, targetModsOverride = baseTargetMods)
+        val rNegR = Fabric1192ResourceAndValidationPass(negRecipeCtx).analyze(negRecipeProj)
+        assertTrue(rNegR.refusals.any { it.ruleId == "fabric.1192.datapack-recipes" && it.reason.contains("create:compacting") && it.reason.contains("[MISSING_TARGET_SDK]") }, "${rNegR.refusals}")
     }
 }

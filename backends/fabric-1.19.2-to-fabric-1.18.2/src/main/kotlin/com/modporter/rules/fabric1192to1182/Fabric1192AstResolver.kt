@@ -482,6 +482,30 @@ internal class Fabric1192AstResolver(
         var argNode: Node = lambda
         while (argNode.parentNode.orElse(null) is EnclosedExpr) argNode = argNode.parentNode.get()
         val parent = argNode.parentNode.orElse(null) ?: return null
+        if (parent is MethodCallExpr && lambda.parameters.size == 1 && paramIdx == 0 &&
+            parent.nameAsString in setOf("forEach", "removeIf", "filter", "map", "flatMap", "anyMatch", "allMatch", "noneMatch")
+        ) {
+            val recv = parent.scope.orElse(null)
+            if (recv != null) {
+                resolveCollectionElementType(recv, sdkIndex)?.let { return it }
+            }
+        }
+        if (sdkIndex != null && parent is MethodCallExpr &&
+            parent.nameAsString == "register" && parent.arguments.size == 1 && parent.arguments[0] === argNode
+        ) {
+            val sc = parent.scope.orElse(null)
+            if (sc is FieldAccessExpr) {
+                val fieldOwner = resolveStaticTypeExpr(sc.scope) ?: resolveExprType(sc.scope, sdkIndex)
+                if (fieldOwner != null) {
+                    val eventTypeArg = sdkIndex.findFieldTypeArg(fieldOwner, sc.nameAsString)
+                    if (eventTypeArg != null) {
+                        val sam = sdkIndex.findSingleAbstractMethod(eventTypeArg, lambda.parameters.size)
+                        val paramDesc = sam?.paramTypes?.getOrNull(paramIdx)
+                        paramDesc?.let { descriptorToFqn(it) }?.takeIf { it != "java.lang.Object" }?.let { return it }
+                    }
+                }
+            }
+        }
         if (sdkIndex != null && parent is MethodCallExpr) {
             val argIdx = parent.arguments.indexOfFirst { it === argNode }
             if (argIdx >= 0) {
@@ -511,6 +535,82 @@ internal class Fabric1192AstResolver(
                     if (knownParams != null && knownParams.size == lambda.parameters.size) return knownParams[paramIdx]
                 }
             }
+        }
+        return null
+    }
+
+    private fun resolveCollectionElementType(
+        expr: Expression,
+        sdkIndex: Fabric1192SdkContext.BytecodeIndex?,
+    ): String? {
+        when (expr) {
+            is EnclosedExpr -> return resolveCollectionElementType(expr.inner, sdkIndex)
+            is MethodCallExpr -> {
+                if (expr.nameAsString == "stream" && expr.arguments.isEmpty()) {
+                    return expr.scope.orElse(null)?.let { resolveCollectionElementType(it, sdkIndex) }
+                }
+                val ownerType = expr.scope.orElse(null)?.let { sc ->
+                    resolveStaticTypeExpr(sc) ?: resolveExprType(sc, sdkIndex)
+                } ?: findEnclosingType(expr)?.let { typeDeclFqn(it) } ?: return null
+                sdkIndex?.findMethodReturnTypeArg(ownerType, expr.nameAsString, expr.arguments.size)?.let { return it }
+                KNOWN_COLLECTION_ELEMENT_RETURNS[Triple(ownerType.replace('$', '.'), expr.nameAsString, expr.arguments.size)]?.let { return it }
+                return null
+            }
+            is NameExpr -> {
+                val astType = findDeclaredVariableAstType(expr, expr.nameAsString, sdkIndex) ?: return null
+                val cit = astType as? ClassOrInterfaceType ?: return null
+                val firstArg = cit.typeArguments.orElse(null)?.firstOrNull() ?: return null
+                return resolveTypeFqn(firstArg)?.replace('$', '.')
+            }
+            else -> return null
+        }
+    }
+
+    private fun findDeclaredVariableAstType(
+        anchor: Node,
+        varName: String,
+        sdkIndex: Fabric1192SdkContext.BytecodeIndex?,
+    ): com.github.javaparser.ast.type.Type? {
+        var cur: Node? = anchor
+        while (cur != null) {
+            when (cur) {
+                is BlockStmt -> {
+                    val anchorPos = findChildContaining(cur, anchor)
+                    for (stmt in cur.statements) {
+                        if (anchorPos != null && stmt === anchorPos) break
+                        if (stmt.isExpressionStmt) {
+                            val expr = stmt.asExpressionStmt().expression
+                            if (expr is VariableDeclarationExpr) {
+                                val v = expr.variables.firstOrNull { it.nameAsString == varName }
+                                if (v != null) {
+                                    if (!v.type.isVarType) return v.type
+                                    val elem = v.initializer.orElse(null)?.let { resolveCollectionElementType(it, sdkIndex) }
+                                    if (elem != null) return ClassOrInterfaceType(null, "java.util.Collection").setTypeArguments(buildQualifiedType(elem))
+                                    return null
+                                }
+                            }
+                        }
+                    }
+                }
+                is ForStmt -> {
+                    for (init in cur.initialization) {
+                        if (init is VariableDeclarationExpr) {
+                            val v = init.variables.firstOrNull { it.nameAsString == varName }
+                            if (v != null && !v.type.isVarType) return v.type
+                        }
+                    }
+                }
+                is CallableDeclaration<*> -> {
+                    cur.parameters.firstOrNull { it.nameAsString == varName }?.let { return it.type }
+                }
+                is TypeDeclaration<*> -> {
+                    for (fd in cur.members.filterIsInstance<FieldDeclaration>()) {
+                        val v = fd.variables.firstOrNull { it.nameAsString == varName }
+                        if (v != null && !v.type.isVarType) return v.type
+                    }
+                }
+            }
+            cur = cur.parentNode.orElse(null)
         }
         return null
     }
@@ -705,7 +805,20 @@ internal class Fabric1192AstResolver(
                     "net.minecraft.util.UserCache",
                     "net.minecraft.util.registry.Registry",
                     "net.minecraft.server.ServerMetadata",
+                    "net.minecraft.server.command.CommandOutput",
+                    "net.minecraft.server.command.ServerCommandSource",
                     "net.minecraft.world.event.GameEvent",
+                    "net.minecraft.item.PickaxeItem",
+                    "net.minecraft.item.AxeItem",
+                    "net.minecraft.item.HoeItem",
+                    "net.minecraft.inventory.SimpleInventory",
+                    "net.minecraft.entity.attribute.DefaultAttributeContainer",
+                    "net.fabricmc.fabric.api.object.builder.v1.entity.FabricDefaultAttributeRegistry",
+                    "net.fabricmc.fabric.api.datagen.v1.provider.FabricTagProvider",
+                    "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents",
+                    "net.minecraft.network.packet.s2c.play.PlaySoundS2CPacket",
+                    "net.minecraft.network.packet.s2c.play.PlaySoundFromEntityS2CPacket",
+                    "net.minecraft.network.packet.s2c.play.PlaySoundIdS2CPacket",
                     "org.spongepowered.asm.mixin.Mixin",
                 )
             )
@@ -725,13 +838,28 @@ internal class Fabric1192AstResolver(
             "net.minecraft.block.Block" to listOf("net.minecraft.block.AbstractBlock"),
             "net.minecraft.resource.ResourceManager" to listOf("net.minecraft.resource.ResourceFactory"),
             "net.minecraft.text.MutableText" to listOf("net.minecraft.text.Text"),
+            "net.minecraft.text.LiteralText" to listOf("net.minecraft.text.MutableText", "net.minecraft.text.Text"),
+            "net.minecraft.text.TranslatableText" to listOf("net.minecraft.text.MutableText", "net.minecraft.text.Text"),
+            "net.minecraft.text.KeybindText" to listOf("net.minecraft.text.MutableText", "net.minecraft.text.Text"),
+            "net.minecraft.text.SelectorText" to listOf("net.minecraft.text.MutableText", "net.minecraft.text.Text"),
+            "net.minecraft.text.ScoreText" to listOf("net.minecraft.text.MutableText", "net.minecraft.text.Text"),
+            "net.minecraft.text.NbtText" to listOf("net.minecraft.text.MutableText", "net.minecraft.text.Text"),
+            "net.minecraft.server.MinecraftServer" to listOf("net.minecraft.server.command.CommandOutput"),
+        )
+
+        val KNOWN_COLLECTION_ELEMENT_RETURNS: Map<Triple<String, String, Int>, String> = mapOf(
+            Triple("net.minecraft.world.World", "getPlayers", 0) to "net.minecraft.entity.player.PlayerEntity",
+            Triple("net.minecraft.server.world.ServerWorld", "getPlayers", 0) to "net.minecraft.server.network.ServerPlayerEntity",
+            Triple("net.minecraft.server.PlayerManager", "getPlayerList", 0) to "net.minecraft.server.network.ServerPlayerEntity",
         )
 
         val KNOWN_METHOD_RETURN_TYPES: Map<Triple<String, String, Int>, String> = mapOf(
             Triple("net.minecraft.world.World", "getDimension", 0) to "net.minecraft.world.dimension.DimensionType",
             Triple("net.minecraft.world.World", "getRandom", 0) to "net.minecraft.util.math.random.Random",
+            Triple("net.minecraft.world.World", "getServer", 0) to "net.minecraft.server.MinecraftServer",
             Triple("net.minecraft.entity.Entity", "getRandom", 0) to "net.minecraft.util.math.random.Random",
             Triple("net.minecraft.server.MinecraftServer", "getPlayerManager", 0) to "net.minecraft.server.PlayerManager",
+            Triple("net.minecraft.server.MinecraftServer", "getCommandManager", 0) to "net.minecraft.server.command.CommandManager",
             Triple("net.minecraft.client.MinecraftClient", "getInstance", 0) to "net.minecraft.client.MinecraftClient",
             Triple("net.minecraft.text.Text", "literal", 1) to "net.minecraft.text.MutableText",
             Triple("net.minecraft.text.Text", "translatable", 1) to "net.minecraft.text.MutableText",

@@ -315,6 +315,58 @@ internal class Fabric1192SdkContext(
         fun hasField(ownerFqn: String, fieldName: String): Boolean =
             findFieldDescriptor(ownerFqn, fieldName) != null
 
+        fun isPrivateField(ownerFqn: String, fieldName: String): Boolean {
+            for (owner in collectSuperTypes(ownerFqn)) {
+                val ct = runCatching { pool.getOrNull(owner) }.getOrNull() ?: continue
+                val f = runCatching { ct.getDeclaredField(fieldName) }.getOrNull()
+                if (f != null) return javassist.Modifier.isPrivate(f.modifiers)
+            }
+            return false
+        }
+
+        fun hasProtectedConstructor(ownerFqn: String, arity: Int): Boolean {
+            val ct = getClass(ownerFqn) ?: return false
+            var foundProtected = false
+            for (c in ct.declaredConstructors) {
+                val parsed = parseMethodDescriptor(c.signature) ?: continue
+                if (parsed.first.size != arity) continue
+                if (javassist.Modifier.isPublic(c.modifiers)) return false
+                if (javassist.Modifier.isProtected(c.modifiers)) foundProtected = true
+            }
+            return foundProtected
+        }
+
+        fun findMethodReturnTypeArg(ownerFqn: String, methodName: String, arity: Int): String? {
+            for (owner in collectSuperTypes(ownerFqn)) {
+                val ct = runCatching { pool.getOrNull(owner) }.getOrNull() ?: continue
+                for (m in ct.declaredMethods) {
+                    if (m.name != methodName) continue
+                    val parsed = parseMethodDescriptor(m.signature) ?: continue
+                    if (parsed.first.size != arity) continue
+                    val gsig = runCatching { m.genericSignature }.getOrNull() ?: continue
+                    val closeIdx = gsig.indexOf(')')
+                    if (closeIdx < 0) continue
+                    val retSig = gsig.substring(closeIdx + 1)
+                    val mArg = Regex("""<[+\-]?L([A-Za-z0-9_$/]+)(?:<[^>]*>)?;""").find(retSig) ?: continue
+                    val raw = mArg.groupValues[1].replace('/', '.')
+                    return mapClassName(raw).replace('$', '.')
+                }
+            }
+            return null
+        }
+
+        fun findFieldTypeArg(ownerFqn: String, fieldName: String): String? {
+            for (owner in collectSuperTypes(ownerFqn)) {
+                val ct = runCatching { pool.getOrNull(owner) }.getOrNull() ?: continue
+                val f = runCatching { ct.getDeclaredField(fieldName) }.getOrNull() ?: continue
+                val gsig = runCatching { f.genericSignature }.getOrNull() ?: continue
+                val mArg = Regex("""<[+\-]?L([A-Za-z0-9_$/]+)(?:<[^>]*>)?;""").find(gsig) ?: continue
+                val raw = mArg.groupValues[1].replace('/', '.')
+                return mapClassName(raw)
+            }
+            return null
+        }
+
         fun isPublicClass(fqn: String): Boolean {
             val ct = getClass(fqn) ?: return true
             return javassist.Modifier.isPublic(ct.modifiers)
