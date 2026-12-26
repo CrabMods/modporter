@@ -101,17 +101,6 @@
     ]
   },
   {
-    "id": "fabric-1.21.1-to-fabric-26.1.2",
-    "from": "fabric@1.21.1",
-    "to": "fabric@26.1.2",
-    "rulePacks": [
-      "fabric1211-fabric2612"
-    ],
-    "validationProfile": "fabric-26.1.2",
-    "status": "EXPERIMENTAL",
-    "note": "Use --experimental and --sdk-lock with named 1.21.1 (Yarn or Official) and unobfuscated 26.1.2 Fabric SDKs."
-  },
-  {
     "id": "fabric-1.21.1-to-neoforge-1.21.1",
     "from": "fabric@1.21.1",
     "to": "neoforge@1.21.1",
@@ -121,6 +110,17 @@
     "validationProfile": "neoforge-1.21.1-fabric-port",
     "status": "EXPERIMENTAL",
     "note": "Use --experimental and --sdk-lock with named Fabric 1.21.1 (Yarn or Official) and NeoForge 1.21.1 (Mojang) SDKs."
+  },
+  {
+    "id": "fabric-1.21.1-to-fabric-26.1.2",
+    "from": "fabric@1.21.1",
+    "to": "fabric@26.1.2",
+    "rulePacks": [
+      "fabric1211-fabric2612"
+    ],
+    "validationProfile": "fabric-26.1.2",
+    "status": "EXPERIMENTAL",
+    "note": "Use --experimental and --sdk-lock with named 1.21.1 (Yarn or Official) and unobfuscated 26.1.2 Fabric SDKs."
   },
   {
     "id": "neoforge-1.21.1-to-forge-1.20.1",

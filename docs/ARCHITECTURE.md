@@ -19,6 +19,7 @@ backends/
   fabric-1.20.1-to-fabric-1.21.1/        fabric@1.20.1 -> fabric@1.21.1 (EXPERIMENTAL; Gradle subproject :backend-fabric-1201, requires --sdk-lock)
   forge-1.20.1-to-forge-1.19.2/          forge@1.20.1 -> forge@1.19.2 (EXPERIMENTAL; Gradle subproject :backend-forge-1201-to-1192, requires --sdk-lock)
   forge-1.20.1-to-neoforge-1.21.1/       forge@1.20.1 -> neoforge@1.21.1 (AVAILABLE; Gradle subproject :backend-forge-1201)
+  fabric-1.21.1-to-neoforge-1.21.1/      fabric@1.21.1 -> neoforge@1.21.1 (EXPERIMENTAL; Gradle subproject :backend-fabric-to-neoforge-1211, requires --sdk-lock)
   fabric-1.21.1-to-fabric-26.1.2/        fabric@1.21.1 -> fabric@26.1.2 (EXPERIMENTAL; Gradle subproject :backend-fabric-2612, requires --sdk-lock)
   neoforge-1.21.1-to-forge-1.20.1/       neoforge@1.21.1 -> forge@1.20.1 (EXPERIMENTAL; Gradle subproject :backend-neoforge-1211-to-forge-1201)
   neoforge-1.21.1-to-neoforge-26.1.2/    neoforge@1.21.1 -> neoforge@26.1.2 (EXPERIMENTAL; Gradle subproject :backend-neoforge-2612)
@@ -102,8 +103,8 @@ The current registered routes (synced from `routes/migrations.json` and `rules/p
 | `fabric@1.20.1` | `fabric@1.21.1` | `EXPERIMENTAL` | `fabric1201-fabric1211` | `fabric-1.21.1` | `--experimental --offline --sdk-lock ./sdk.json` |
 | `forge@1.20.1` | `forge@1.19.2` | `EXPERIMENTAL` | `forge1201-forge1192` | `forge-1.19.2-strict11` | `--experimental --offline --sdk-lock ./sdk.json` |
 | `forge@1.20.1` | `neoforge@1.21.1` | `AVAILABLE` | `forge1201-neoforge1211` | `neoforge-1.21.1-strict11` | *(default)* |
+| `fabric@1.21.1` | `neoforge@1.21.1` | `EXPERIMENTAL` | `fabric1211-neoforge1211` | `neoforge-1.21.1-fabric-port` | `--experimental --offline --sdk-lock ./sdk.json` |
 | `fabric@1.21.1` | `fabric@26.1.2` | `EXPERIMENTAL` | `fabric1211-fabric2612` | `fabric-26.1.2` | `--experimental --offline --sdk-lock ./sdk.json` |
-| `fabric@1.21.1` | `neoforge@1.21.1` | `EXPERIMENTAL` | `fabric1211-neoforge1211` | `neoforge-1.21.1-fabric-port` | `--experimental --sdk-lock ./sdk.json` |
 | `neoforge@1.21.1` | `forge@1.20.1` | `EXPERIMENTAL` | `neoforge1211-forge1201` | `forge-1.20.1-backport-strict` | `--experimental` |
 | `neoforge@1.21.1` | `neoforge@26.1.2` | `EXPERIMENTAL` | `neoforge1211-neoforge2612` | `neoforge-26.1.2` | `--experimental` |
 | `neoforge@26.1.2` | `neoforge@1.21.1` | `EXPERIMENTAL` | `neoforge2612-neoforge1211` | `neoforge-1.21.1-backport-strict` | `--experimental` |
@@ -322,8 +323,8 @@ Current strict coverage across **14** registered routes (**41** mods in [tested-
 - `fabric@1.20.1 -> fabric@1.21.1` (`EXPERIMENTAL`): 1 native ([v0.5.12](verification-0.5.12-fabric.json), 6 checks)
 - `forge@1.20.1 -> forge@1.19.2` (`EXPERIMENTAL`): [World checks · scope and limits](forge1192-backport-world-validation.md#verification-scope)
 - `forge@1.20.1 -> neoforge@1.21.1` (`AVAILABLE`): **11** mods ([v0.5.1](strict-0.5.1.json): `11/11`, `274` GameTests)
-- `fabric@1.21.1 -> fabric@26.1.2` (`EXPERIMENTAL`): 1 native + 1 chained ([v0.5.12](verification-0.5.12-fabric.json), 10 checks)
 - `fabric@1.21.1 -> neoforge@1.21.1` (`EXPERIMENTAL`): Pending strict suite
+- `fabric@1.21.1 -> fabric@26.1.2` (`EXPERIMENTAL`): 1 native + 1 chained ([v0.5.12](verification-0.5.12-fabric.json), 10 checks)
 - `neoforge@1.21.1 -> forge@1.20.1` (`EXPERIMENTAL`): Pending strict suite
 - `neoforge@1.21.1 -> neoforge@26.1.2` (`EXPERIMENTAL`): **11** mods (2 two-hop, 9 prepared; [v0.5.1](strict-0.5.1.json): `33` lanes)
 - `neoforge@26.1.2 -> neoforge@1.21.1` (`EXPERIMENTAL`): Pending strict suite
