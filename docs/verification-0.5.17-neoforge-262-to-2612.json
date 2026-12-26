@@ -1,0 +1,256 @@
+{
+  "schema": "modporter.neoforge-262-to-2612-observations.v1",
+  "from": "neoforge@26.2",
+  "to": "neoforge@26.1.2",
+  "routeStatus": "EXPERIMENTAL",
+  "tag": "v0.5.17",
+  "producerSha256": "5853d4b2b423675f0a5b03b7ff4f36c6feab9b7adb7ad7e92fa233f6bc5e89ef",
+  "producerCommit": "0f8878b1232c015670aa33742b271d67a9edbafa",
+  "producerRun": 51890978226,
+  "componentsZipSha256": "107f1cd33cb882333b6292efa64aae63775a9bc259120c758c2143525b6b6151",
+  "sdkLockSha256": "e9a5a927678f4c3c11cb409fc7399aaeae5688d47bc4f54cfdef44abc2ecb6c1",
+  "policy": "verified-upstream-and-vanilla.v2",
+  "payloadAlgorithm": "modporter.strict_artifacts.runtime_payload.v1",
+  "host": "Windows",
+  "baselineProof": {
+    "schema": "modporter.baseline-control-proof.v1",
+    "origin": "vanilla-sdk",
+    "sha256": "d026aa4f31eb784d660b249cb7708c0133b19165061af850eb849eb436854ca3",
+    "minecraft": "26.1.2",
+    "loader": "neoforge",
+    "loaderVersion": "26.1.2.126",
+    "javaMajor": 25
+  },
+  "cases": [
+    {
+      "id": "native-appleskin",
+      "kind": "native",
+      "source": "9a0ec612f34d4946346e2eef8a308a64784079a0",
+      "reportSha256": "ea68f611cf55a0e9fd7ef0c7ea7e9a1854144c4b24ead20100d5d2e27a756c0e",
+      "projectDigest": "a332c37363b9a44e58d2ccb302bf016cf2abafdad3afdd2426bbc2ea0a314fb1",
+      "jarSha256": "bf71f1a34aa28259d0192a328b396f239ea2c2c0d5a715b159b3bca372bf0cce",
+      "builtPayload": "9812840fad2ea65764d74b70b8b91f671765ff244d5ba523b1813cfe8905fb52",
+      "testedProducer": "5853d4b2b423675f0a5b03b7ff4f36c6feab9b7adb7ad7e92fa233f6bc5e89ef",
+      "testedJar": "bf71f1a34aa28259d0192a328b396f239ea2c2c0d5a715b159b3bca372bf0cce",
+      "testedPayload": "9812840fad2ea65764d74b70b8b91f671765ff244d5ba523b1813cfe8905fb52",
+      "dependencyPayloads": [],
+      "runtimeKey": "9705543e9a1a294b589590de236c85744cb055b86b2315f05588898772bc7beb",
+      "verification": "fresh",
+      "passed": true,
+      "clientStrictVerified": true,
+      "serverBoot1Passed": true,
+      "serverBoot2Passed": true,
+      "atomicZeroDiskDiff": true,
+      "blockingErrors": [],
+      "serverBoot1Sha256": "a3869db6c02f5b728d3a2a28d810e58d0eaabf3cf4ea29fc2a17d63f773c2200",
+      "serverBoot2Sha256": "f4af0e8348d70d64368d33c70b5c02c4d96cc1aa126b9e9fdf2170d68d25b33c",
+      "clientSha256": "0406f3e25fd5fa4c3c4394d3d088dc1585551b730074f6e5f180ae21ba06cdec",
+      "rawLogSha256": {
+        "serverBoot1Log": "a3869db6c02f5b728d3a2a28d810e58d0eaabf3cf4ea29fc2a17d63f773c2200",
+        "serverBoot1GameLog": "4e872f9dc15e9e39ae11af4594ac67af71da89d2b3888ea59a377e44052290f6",
+        "serverBoot2Log": "f4af0e8348d70d64368d33c70b5c02c4d96cc1aa126b9e9fdf2170d68d25b33c",
+        "serverBoot2GameLog": "e0331cffdf94649f446f68aede07115d4220c5aaab07983111ea627ce3ce3427",
+        "clientLog": "269791733f88a44b1b24343fc712d071f9e84a4f74fededcbe8f7e42e76b93d2",
+        "clientGameLog": "feb421be0be529e33815fcb9deec4960c05723ea6d60e201fabf4fa17a1f23a8"
+      },
+      "repository": "squeek502/AppleSkin"
+    },
+    {
+      "id": "native-natures-compass",
+      "kind": "native",
+      "source": "5dcb4ea1e2147706fead12b6824680b5881b7f3b",
+      "reportSha256": "47929b444c298a5c0e69d599ee6f2f50badf7fa49e979bda3ae38bab1dbeea1a",
+      "projectDigest": "64e269256c93bf10ff84ac9074c72626887cf665fbc3955e58f253613a702adc",
+      "jarSha256": "cf2d8dc0c8f6f9a59cfb55dbd66a89233346988cde68c8a150b3922ce632d00c",
+      "builtPayload": "36c13bdee4c8573a24c2ce8027a6a5838b430d212c42e337a4fd08896aa31ab6",
+      "testedProducer": "5853d4b2b423675f0a5b03b7ff4f36c6feab9b7adb7ad7e92fa233f6bc5e89ef",
+      "testedJar": "cf2d8dc0c8f6f9a59cfb55dbd66a89233346988cde68c8a150b3922ce632d00c",
+      "testedPayload": "36c13bdee4c8573a24c2ce8027a6a5838b430d212c42e337a4fd08896aa31ab6",
+      "dependencyPayloads": [],
+      "runtimeKey": "3f91a41be469b00379f62265ee040e794784e4728a4f2ab499b14a25dc1b7dc8",
+      "verification": "fresh",
+      "passed": true,
+      "clientStrictVerified": true,
+      "serverBoot1Passed": true,
+      "serverBoot2Passed": true,
+      "atomicZeroDiskDiff": true,
+      "blockingErrors": [],
+      "serverBoot1Sha256": "5ed2c1fed0e1df81e2bae0ec9fe51eb2ead1220b7dbb5a7e36e9c257dfbed7f2",
+      "serverBoot2Sha256": "6e531ad0cdfd82603b9d8360c3895350dce0643c5ce72f6747ba6043db20a1b9",
+      "clientSha256": "6cc85a79b5fcacd284e783e754c5a6ac129dcbc4a9e3f3b9ad51a1ab00d55d91",
+      "rawLogSha256": {
+        "serverBoot1Log": "5ed2c1fed0e1df81e2bae0ec9fe51eb2ead1220b7dbb5a7e36e9c257dfbed7f2",
+        "serverBoot1GameLog": "4911ad8d3368b91aada2bff6d93409e715e95a930eace58486f524a8544628b6",
+        "serverBoot2Log": "6e531ad0cdfd82603b9d8360c3895350dce0643c5ce72f6747ba6043db20a1b9",
+        "serverBoot2GameLog": "9015495b2f3257eed2ff911e55819899649882cc83ffc58e2ae41238be3143c5",
+        "clientLog": "00d244cca8d9d9a0fa5f37cdbe7f603b2c376563e51e847a25e60b5731e71f09",
+        "clientGameLog": "17c0e10272e78224773543f41d68d37cd5fad0e4005d06a02b58a9812c7e37af"
+      },
+      "repository": "MattCzyr/NaturesCompass"
+    },
+    {
+      "id": "rt-blocklets",
+      "kind": "roundtrip",
+      "source": "19aff18042878732c1b807ff52ca6cfe2f2ed06e",
+      "reportSha256": "3822d60e8c49e756f94a72154eeed2c96552423e0931b472efc5238d6bc60dcb",
+      "projectDigest": "900fab60a60bcec71ef19e29bfab6322a99a2ee4d622bd62f85edd2060a42c96",
+      "jarSha256": "ca12df148da9d7dee22a9538f3de8a7bcbd0ee5f4c28b3951615280fe46626cb",
+      "builtPayload": "59eef6af312f6689ce7315b0aed3d8a17e23091bece9884cfd6b15bf40dc1b91",
+      "testedProducer": "5853d4b2b423675f0a5b03b7ff4f36c6feab9b7adb7ad7e92fa233f6bc5e89ef",
+      "testedJar": "ca12df148da9d7dee22a9538f3de8a7bcbd0ee5f4c28b3951615280fe46626cb",
+      "testedPayload": "59eef6af312f6689ce7315b0aed3d8a17e23091bece9884cfd6b15bf40dc1b91",
+      "dependencyPayloads": [],
+      "runtimeKey": "61a4e57af929f3623c2f2bc31e4b027d2de6da160ab8bac0b0a8f735a0f41ae7",
+      "verification": "fresh",
+      "passed": true,
+      "clientStrictVerified": true,
+      "serverBoot1Passed": true,
+      "serverBoot2Passed": true,
+      "atomicZeroDiskDiff": true,
+      "blockingErrors": [],
+      "serverBoot1Sha256": "c589a2682f0f8319e8cec5970b3909c6dd1f04ee0f45c0bb48258fd126825c1b",
+      "serverBoot2Sha256": "a76b50207197ee005dd529d217a28f8e57ab5ccddb21d41401fe8fd60fbe29c9",
+      "clientSha256": "7112fb90f78f0b9d68bb87e040311051529c6ea263733718ed7c45b82b391273",
+      "rawLogSha256": {
+        "serverBoot1Log": "c589a2682f0f8319e8cec5970b3909c6dd1f04ee0f45c0bb48258fd126825c1b",
+        "serverBoot1GameLog": "e6a5c3aba49df3041599ee8ea551941a5dedd05fdba407de77b279aaa68c7c0f",
+        "serverBoot2Log": "a76b50207197ee005dd529d217a28f8e57ab5ccddb21d41401fe8fd60fbe29c9",
+        "serverBoot2GameLog": "3fe8add84396477b7403e57f733d48b84f31695703dbc17354bb4993749a53fe",
+        "clientLog": "31ddf1a921b7700230e8c61fa8e795941d1e85bae3689b99df4b5c9b1055a656",
+        "clientGameLog": "09a615c921635b4153d0649e6c06ce42bfd7cd4866e8eae6d5db617839595283"
+      },
+      "repository": "CriticalPickle/blocklets"
+    },
+    {
+      "id": "rt-geore",
+      "kind": "roundtrip",
+      "source": "52bd605deb35995e640b5f21512e68bcbeb973f2",
+      "reportSha256": "8a995d433df1050ca9f0d7bd53943ff9a5c28aae51efef675bb8d5945e4b2ab9",
+      "projectDigest": "06ce012d3af9169e5eceddc41af73350652bb49a19b7d6799399e91f82a72fd4",
+      "jarSha256": "97244f8483e71eb4c12a01292e39e408047cbca78a394ac42dbd820ff2fdabcc",
+      "builtPayload": "884742d11df52c90c183b261056b82f91425635fa3c962125ca8f0d7d9f1b076",
+      "testedProducer": "5853d4b2b423675f0a5b03b7ff4f36c6feab9b7adb7ad7e92fa233f6bc5e89ef",
+      "testedJar": "97244f8483e71eb4c12a01292e39e408047cbca78a394ac42dbd820ff2fdabcc",
+      "testedPayload": "884742d11df52c90c183b261056b82f91425635fa3c962125ca8f0d7d9f1b076",
+      "dependencyPayloads": [],
+      "runtimeKey": "2a02e1025fd01a367082989c437a7a2cef8e800838c36953778e1b9c24c8285d",
+      "verification": "fresh",
+      "passed": true,
+      "clientStrictVerified": true,
+      "serverBoot1Passed": true,
+      "serverBoot2Passed": true,
+      "atomicZeroDiskDiff": true,
+      "blockingErrors": [],
+      "serverBoot1Sha256": "ccd25a9b5ddded560aad083141758a999c45ce329e2bb98d09d64fbb6bb621a6",
+      "serverBoot2Sha256": "48e8421bb5d34971cbc69e19cad29b72ed9e72a81f757c819406e7c7d16a99d2",
+      "clientSha256": "0ef7a84fd3a8aaccf64fdcc457172d818246834957faf4e5db23e24a7f181f61",
+      "rawLogSha256": {
+        "serverBoot1Log": "ccd25a9b5ddded560aad083141758a999c45ce329e2bb98d09d64fbb6bb621a6",
+        "serverBoot1GameLog": "85809e510c5218aea9333c713be4c2124aefde7554014a53715d47703cc9241c",
+        "serverBoot2Log": "48e8421bb5d34971cbc69e19cad29b72ed9e72a81f757c819406e7c7d16a99d2",
+        "serverBoot2GameLog": "1daacd5e8c31bd5e7e8163487c36f50e427872ba93933ee8e23e69cc158a6484",
+        "clientLog": "d63a2bc5ef1fdfec0c0bfc41fa3dbb97b70c34b278935553b117f599c54af420",
+        "clientGameLog": "871b41ff572bbe389c0b1264d322f7dba4146b444d2fb63a6bc9a869e9719c3c"
+      },
+      "repository": "Mrbysco/GeOre"
+    }
+  ],
+  "refusals": [
+    {
+      "id": "native-jade",
+      "source": "8d568560f6df37d95b83fed781a183577b1dcf04",
+      "reportSha256": "a617d9a1820902c07c9f9ea8359ec6ad710a4a7aea2ed799c99ad1b17563deab",
+      "portExit": 1,
+      "errors": 1,
+      "atomicZeroDiskDiff": true,
+      "refusalRules": [
+        "neoforge-26.2-to-neoforge-26.1.2.refuse.abstract-cube-mob"
+      ],
+      "repository": "Snownee/Jade"
+    },
+    {
+      "id": "native-ultimate-compression",
+      "source": "09ecb9c1d6c1998e3c6967940f1ff08f98766103",
+      "reportSha256": "14fc89599f9f13c10bda798cc92405c7e4814b29b40981bae33d7f5f23b8ed93",
+      "portExit": 1,
+      "errors": 18,
+      "atomicZeroDiskDiff": true,
+      "refusalRules": [
+        "neoforge-26.2-to-neoforge-26.1.2.refuse.vanilla-262-data-content"
+      ],
+      "repository": "VoidCallerZ/Ultimate-Compression-NeoForge"
+    },
+    {
+      "id": "native-gravestone-mod",
+      "source": "d790951325d00c7edc63073b21844d6c3bc2d898",
+      "reportSha256": "bb329574b41c7c8ea6456cd31c5f73be1a88133cd9943c23e6e618b44983b723",
+      "portExit": 1,
+      "errors": 1,
+      "atomicZeroDiskDiff": true,
+      "refusalRules": [
+        "neoforge-26.2-to-neoforge-26.1.2.refuse.vanilla-name-tag-distance"
+      ],
+      "repository": "henkelmax/gravestone"
+    }
+  ],
+  "upstreamControls": [
+    {
+      "id": "native-rolling-gate",
+      "source": "3d925d7c861eef176ba32ee540cdb43fed07310a",
+      "server": "neoforge-26.2.0.95",
+      "boot1Passed": true,
+      "boot2Passed": true,
+      "diagnosticCount": 12,
+      "rawLogSha256": {
+        "serverBoot1Log": "41a5be8972d1f462c66dc0ae7ec5d2342cf5a6d15ea10eedd18532aeaa3f7fbe",
+        "serverBoot1GameLog": "191e63c723f0274ddeddabf38733a3d7170af028914f450932a495aa172cfd23",
+        "serverBoot2Log": "3a033a50983b455d29063cbeeffd8e62c4a078920fb0edb2dbb929b1d0dad706",
+        "serverBoot2GameLog": "4578017983df7aa968f3c1280e7bff29d201ad43b659d947c5cc6c366d648e0d"
+      },
+      "repository": "Anvil-Dev/RollingGate"
+    },
+    {
+      "id": "native-fallingleavesforge",
+      "source": "6d9309135f5c2b79754927fb92f23230e0d2a30f",
+      "server": "neoforge-26.2.0.95",
+      "boot1Passed": true,
+      "boot2Passed": true,
+      "diagnosticCount": 12,
+      "rawLogSha256": {
+        "serverBoot1Log": "4bdf603fae7048e5ed9d8b84d1f627060d48ead3e4e6378c195ba08193e1b544",
+        "serverBoot1GameLog": "fb0e3a71a965085cc03e08463423cc644dceea432ebd642c0a0b27876679c943",
+        "serverBoot2Log": "f2df03bc5e085beb6f42c417562da8a6a4f3faf18508973c6c18946f54f4387f",
+        "serverBoot2GameLog": "f494660725a04c7d9ba8f60ebdb1c06646d684fd64290f0ddc718ebadc123e09"
+      },
+      "repository": "Cheaterpaul/fallingleaves"
+    },
+    {
+      "id": "native-modflared",
+      "source": "9ac2e3a24cf5f7fa6afbd2f7f4504d3aef183bf2",
+      "server": "neoforge-26.2.0.95",
+      "boot1Passed": true,
+      "boot2Passed": true,
+      "diagnosticCount": 13,
+      "rawLogSha256": {
+        "serverBoot1Log": "06d5a5fc899989ae2a26508a079f6eebfbe1b020d8d115e062cb395df45597b3",
+        "serverBoot1GameLog": "7fe23161cc270bd383bfbfcb10ff5774f6231a504f00e08ed18be6df0a0cde6c",
+        "serverBoot2Log": "a85bddb1189200f1cddb8105c19dd3d6a7cb81b0a5d85b4a0626e7049a6793ed",
+        "serverBoot2GameLog": "4842d0769e052dfa1b5b6932066372febd721584d188fc05cc2f45daac070252"
+      },
+      "repository": "HttpRafa/Modflared"
+    }
+  ],
+  "excluded": [
+    {
+      "id": "native-crate-delight",
+      "source": "0b67360db4a6eea6157c0989e877c3343145afcb",
+      "reason": "Passed Linux dedicated server Boot #1/#2 but failed Windows GPU client strict with TextureSlots$Resolver unresolved texture references (#side, #top, #bottom) caused by an unmodified upstream Blockbench model defect (parent minecraft:block/cube_bottom_top with numeric texture keys 0..4; resources pass made 0 changes). Excluded without exemptions.",
+      "repository": "axperty/cratedelight"
+    },
+    {
+      "id": "native-pride-cape-flags",
+      "source": "0f6e4ca43cdaae306a68d9c0fccb31cd5823d8d3",
+      "reason": "Client-only mod; unmodified upstream 26.2 dedicated server crashes with NoClassDefFoundError net/minecraft/client/Minecraft. Excluded from server-applicable passing counts."
+    }
+  ]
+}
