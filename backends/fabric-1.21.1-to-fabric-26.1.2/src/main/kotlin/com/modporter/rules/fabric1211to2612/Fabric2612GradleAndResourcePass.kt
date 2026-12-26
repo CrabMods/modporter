@@ -21,7 +21,6 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Migrates Fabric 1.21.1 Gradle/Loom/resources to unobfuscated Fabric 26.1.2
@@ -104,17 +103,31 @@ internal class Fabric2612GradleAndResourcePass(
 
     private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
-        val info = Fabric2612ProjectLayout.inspect(root)
+        val info = Fabric2612ProjectLayout.inspect(root, sdk)
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
         val accepted = mutableListOf<String>()
+        val localWrites = linkedMapOf<Path, String>()
+        val localExecs = linkedSetOf<Path>()
+        fun stage(path: Path, text: String) {
+            localWrites[path.toAbsolutePath().normalize()] = text
+        }
+        fun readStaged(path: Path): String {
+            val n = path.toAbsolutePath().normalize()
+            return localWrites[n] ?: sdk.readText(root, n)
+        }
+        fun existsStaged(path: Path): Boolean {
+            val n = path.toAbsolutePath().normalize()
+            return n in localWrites || sdk.fileExists(root, n)
+        }
 
         // 1. Emit generated Java accessors (e.g., FoodData exhaustion accessor) without overwriting differing user files
         val generatedRelLower = linkedSetOf<String>()
         for (gen in sdk.generatedJava(root)) {
             val javaBaseRoot = if (gen.clientOnly) info.clientJavaRoot else info.primaryJavaRoot
             val target = javaBaseRoot.resolve(gen.relPath)
-            val collides = Files.exists(target) && (!target.isRegularFile() || target.readText() != gen.source)
+            val collides = (Files.exists(target) || existsStaged(target)) &&
+                ((!target.isRegularFile() && !existsStaged(target)) || readStaged(target) != gen.source)
             if (collides) {
                 refusals.add(
                     RuleRefusal(
@@ -129,16 +142,13 @@ internal class Fabric2612GradleAndResourcePass(
             generatedRelLower.add(gen.relPath.replace('\\', '/').lowercase())
             changes.add(Change(target, 1, gen.description, "(generated)", gen.relPath, Confidence.HIGH, "fabric.h2.emit-generated-java"))
             accepted.add(gen.ruleId)
-            if (write) {
-                Files.createDirectories(target.parent)
-                target.writeText(gen.source)
-            }
+            stage(target, gen.source)
         }
 
         // 2. gradle-wrapper.properties -> Gradle 9.5.0 with pinned SHA-256
         val wrapperProps = root.resolve("gradle/wrapper/gradle-wrapper.properties")
-        if (wrapperProps.isRegularFile()) {
-            val orig = wrapperProps.readText()
+        if (existsStaged(wrapperProps)) {
+            val orig = readStaged(wrapperProps)
             var updated = Regex("""(?m)^(distributionUrl\s*=\s*).*$""").replace(orig) { m ->
                 "${m.groupValues[1]}https\\://services.gradle.org/distributions/gradle-$TARGET_GRADLE_VERSION-bin.zip"
             }
@@ -152,19 +162,12 @@ internal class Fabric2612GradleAndResourcePass(
             if (updated != orig) {
                 changes.add(Change(wrapperProps, 1, "Upgrade Gradle wrapper to $TARGET_GRADLE_VERSION (pinned SHA-256) for Loom $TARGET_LOOM_VERSION", "gradle-wrapper.properties (1.21.1)", "gradle-$TARGET_GRADLE_VERSION-bin.zip", Confidence.HIGH, "fabric.h2.gradle-wrapper"))
                 accepted.add("fabric.h2.gradle-wrapper")
-                if (write) wrapperProps.writeText(updated)
+                stage(wrapperProps, updated)
             }
         }
         val gradlewFile = root.resolve("gradlew")
-        if (write && gradlewFile.isRegularFile()) {
-            runCatching {
-                val perms = Files.getPosixFilePermissions(gradlewFile).toMutableSet()
-                if (perms.add(java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE)) {
-                    perms.add(java.nio.file.attribute.PosixFilePermission.GROUP_EXECUTE)
-                    perms.add(java.nio.file.attribute.PosixFilePermission.OTHERS_EXECUTE)
-                    Files.setPosixFilePermissions(gradlewFile, perms)
-                }
-            }
+        if (gradlewFile.isRegularFile()) {
+            localExecs.add(gradlewFile)
         }
 
         // 3. gradle.properties (remove yarn_mappings, update versions from target SDK lock + dynamic build.gradle[.kts] property map)
@@ -269,7 +272,7 @@ internal class Fabric2612GradleAndResourcePass(
                     outLines.add(line)
                 }
             }
-            if (changed && write) propsFile.writeText(outLines.joinToString(nl))
+            if (changed) stage(propsFile, outLines.joinToString(nl))
         }
 
         // 3b. settings.gradle[.kts] pluginManagement loom plugin ID/version
@@ -307,7 +310,7 @@ internal class Fabric2612GradleAndResourcePass(
                 changes.add(Change(settingsFile, 1, "Remove Gradle 9 removed jcenter() repository in ${settingsFile.fileName}", "jcenter()", if (hasMc) "(removed)" else "mavenCentral()", Confidence.HIGH, "fabric.h2.unobf-configs"))
                 accepted.add("fabric.h2.unobf-configs")
             }
-            if (updatedSettings != origSettings && write) settingsFile.writeText(updatedSettings)
+            if (updatedSettings != origSettings) stage(settingsFile, updatedSettings)
         }
 
         // 4. build.gradle[.kts] -> unobfuscated Loom 1.17.21, Java 25, standard configs, no mappings/legacy refmap
@@ -527,13 +530,26 @@ internal class Fabric2612GradleAndResourcePass(
                     }
                 }
             }
-            if (updated != orig && write) buildFile.writeText(updated)
+            // Rename Fabric API 26.1.2 renamed sub-module IDs inside build.gradle[.kts] (e.g. fabricApi.module(...))
+            for ((oldMod, newMod) in listOf(
+                "fabric-key-binding-api-v1" to "fabric-key-mapping-api-v1",
+                "fabric-item-group-api-v1" to "fabric-creativetab-api-v1",
+                "fabric-resource-loader-v0" to "fabric-resource-loader-v1",
+            )) {
+                val modRx = Regex("""(['"])${Regex.escape(oldMod)}\1""")
+                if (modRx.containsMatchIn(updated)) {
+                    updated = modRx.replace(updated) { m -> "${m.groupValues[1]}$newMod${m.groupValues[1]}" }
+                    changes.add(Change(buildFile, 1, "Rename Fabric API 26.1.2 module '$oldMod' -> '$newMod' in ${buildFile.fileName}", oldMod, newMod, Confidence.HIGH, "fabric.h2.dependency-coord"))
+                    accepted.add("fabric.h2.dependency-coord")
+                }
+            }
+            if (updated != orig) stage(buildFile, updated)
         }
 
         // 4b. buildSrc/build.gradle Gradle 9 compatibility (top-level sourceCompatibility/targetCompatibility removed in Gradle 9)
         val buildSrcGradle = root.resolve("buildSrc/build.gradle")
         if (buildSrcGradle.isRegularFile()) {
-            val origBs = buildSrcGradle.readText()
+            val origBs = readStaged(buildSrcGradle)
             var updBs = origBs
             for ((rx, rep) in listOf(
                 Regex("""(?m)^sourceCompatibility\s*=\s*(.+)$""") to "java.sourceCompatibility = $1",
@@ -546,7 +562,7 @@ internal class Fabric2612GradleAndResourcePass(
             if (updBs != origBs) {
                 changes.add(Change(buildSrcGradle, 1, "Qualify top-level sourceCompatibility/targetCompatibility with java. in buildSrc/build.gradle for Gradle 9", "sourceCompatibility/targetCompatibility", "java.sourceCompatibility/targetCompatibility", Confidence.HIGH, "fabric.h2.java-release"))
                 accepted.add("fabric.h2.java-release")
-                if (write) buildSrcGradle.writeText(updBs)
+                stage(buildSrcGradle, updBs)
             }
         }
         val gradleScriptsDir = root.resolve("gradle")
@@ -556,7 +572,7 @@ internal class Fabric2612GradleAndResourcePass(
                 s.filter { it.isRegularFile() && it.fileName.toString().endsWith(".gradle") }.sorted().toList()
             }
             for (hf in helperFiles) {
-                val origHf = hf.readText()
+                val origHf = readStaged(hf)
                 var updatedHf = origHf
                 if (legacyExecHelperRx.containsMatchIn(updatedHf)) {
                     updatedHf = legacyExecHelperRx.replace(updatedHf, "$1project.services.get(org.gradle.process.ExecOperations).exec {")
@@ -567,7 +583,7 @@ internal class Fabric2612GradleAndResourcePass(
                 if (updatedHf != origHf) {
                     changes.add(Change(hf, 1, "Update Gradle 9 removed Project.exec / archivesBaseName in ${hf.fileName}", "exec / archivesBaseName", "ExecOperations / base.archivesName", Confidence.HIGH, "fabric.h2.unobf-configs"))
                     accepted.add("fabric.h2.unobf-configs")
-                    if (write) hf.writeText(updatedHf)
+                    stage(hf, updatedHf)
                 }
             }
         }
@@ -631,7 +647,7 @@ internal class Fabric2612GradleAndResourcePass(
                     val rendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(obj)) + "\n"
                     changes.add(Change(fmj, 1, "Update fabric.mod.json depends (fabricloader, minecraft, java) for 26.1.2", "fabric.mod.json (1.21.1)", "fabric.mod.json (26.1.2)", Confidence.HIGH, "fabric.h2.fabric-mod-json"))
                     accepted.add("fabric.h2.fabric-mod-json")
-                    if (write) fmj.writeText(rendered)
+                    stage(fmj, rendered)
                 }
             }
         }
@@ -644,8 +660,8 @@ internal class Fabric2612GradleAndResourcePass(
         var attachedClient = extraClient.isEmpty()
         for (decl in info.mixinDeclarations) {
             val cfgPath = decl.configPath ?: continue
-            if (!cfgPath.isRegularFile()) continue
-            val obj = Json.parseToJsonElement(cfgPath.readText()).jsonObject.toMutableMap()
+            if (!existsStaged(cfgPath)) continue
+            val obj = Json.parseToJsonElement(readStaged(cfgPath)).jsonObject.toMutableMap()
             var changed = false
             val oldCompat = obj["compatibilityLevel"]?.jsonPrimitive?.content
             if (oldCompat != "JAVA_25") {
@@ -669,12 +685,12 @@ internal class Fabric2612GradleAndResourcePass(
                 val rendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(obj)) + "\n"
                 changes.add(Change(cfgPath, 1, "Update mixin config compatibilityLevel to JAVA_25 and register generated accessors", decl.configName, "JAVA_25", Confidence.HIGH, "fabric.h2.mixin-compat-level"))
                 accepted.add("fabric.h2.mixin-compat-level")
-                if (write) cfgPath.writeText(rendered)
+                stage(cfgPath, rendered)
             }
         }
         if ((!attachedCommon || !attachedClient) && (extraCommon.isNotEmpty() || extraClient.isNotEmpty())) {
             val validModIdForMixin = info.modId?.takeIf { it.matches(Regex("[a-z0-9_.-]+")) }
-            if (validModIdForMixin == null || fmj == null || !fmj.isRegularFile() || generatedMixinPkg == null) {
+            if (validModIdForMixin == null || fmj == null || !existsStaged(fmj) || generatedMixinPkg == null) {
                 refusals.add(
                     RuleRefusal(
                         "fabric.h2.mixin-compat-level",
@@ -702,11 +718,8 @@ internal class Fabric2612GradleAndResourcePass(
                 val genRendered = prettyJson.encodeToString(JsonObject.serializer(), genObj) + "\n"
                 changes.add(Change(genCfgPath, 1, "Create dedicated mixin config '$genCfgName' for generated 26.1.2 compatibility accessors", "(generated)", genCfgName, Confidence.HIGH, "fabric.h2.mixin-compat-level"))
                 accepted.add("fabric.h2.mixin-compat-level")
-                if (write) {
-                    Files.createDirectories(genCfgPath.parent)
-                    genCfgPath.writeText(genRendered)
-                }
-                val fmjObj = Json.parseToJsonElement(fmj.readText()).jsonObject.toMutableMap()
+                stage(genCfgPath, genRendered)
+                val fmjObj = Json.parseToJsonElement(readStaged(fmj)).jsonObject.toMutableMap()
                 val existingMixins = (fmjObj["mixins"] as? JsonArray)?.toMutableList() ?: mutableListOf()
                 val alreadyListed = existingMixins.any { el ->
                     (el as? JsonPrimitive)?.takeIf { it.isString }?.content == genCfgName ||
@@ -718,7 +731,7 @@ internal class Fabric2612GradleAndResourcePass(
                     val fmjRendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(fmjObj)) + "\n"
                     changes.add(Change(fmj, 1, "Register generated mixin config '$genCfgName' in fabric.mod.json", "mixins", genCfgName, Confidence.HIGH, "fabric.h2.fabric-mod-json"))
                     accepted.add("fabric.h2.fabric-mod-json")
-                    if (write) fmj.writeText(fmjRendered)
+                    stage(fmj, fmjRendered)
                 }
             }
         }
@@ -732,7 +745,7 @@ internal class Fabric2612GradleAndResourcePass(
             )
             val optParsed = linkedMapOf<Path, com.github.javaparser.ast.CompilationUnit>()
             for (jf in info.allJavaFiles) {
-                val res = optParser.parse(jf)
+                val res = optParser.parse(readStaged(jf))
                 if (res.isSuccessful && res.result.isPresent) optParsed[jf] = res.result.get()
             }
             val optAllTypes = Fabric2612AstResolver.collectProjectTypes(optParsed)
@@ -753,8 +766,8 @@ internal class Fabric2612GradleAndResourcePass(
                 if (decl.required) continue
                 val cfgPath = decl.configPath ?: continue
                 val mixinPkg = decl.packageName?.takeIf { it.isNotBlank() } ?: continue
-                if (!cfgPath.isRegularFile()) continue
-                val obj = Json.parseToJsonElement(cfgPath.readText()).jsonObject.toMutableMap()
+                if (!existsStaged(cfgPath)) continue
+                val obj = Json.parseToJsonElement(readStaged(cfgPath)).jsonObject.toMutableMap()
                 if (obj.containsKey("plugin")) continue
                 val mixinNames = (decl.commonMixins + decl.clientMixins + decl.serverMixins).distinct()
                 if (mixinNames.isEmpty()) continue
@@ -889,11 +902,8 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                 changes.add(Change(cand.cfgPath, 1, "Guard optional mixin config '${cand.configName}' with generated IMixinConfigPlugin", cand.configName, cand.pluginSimple, Confidence.HIGH, "fabric.h2.optional-mixin-guard"))
                 changes.add(Change(cand.pluginPath, 1, "Generate optional mixin guard plugin ${cand.pluginSimple}", "(generated)", cand.pluginRel, Confidence.HIGH, "fabric.h2.optional-mixin-guard"))
                 accepted.add("fabric.h2.optional-mixin-guard")
-                if (write) {
-                    Files.createDirectories(cand.pluginPath.parent)
-                    cand.pluginPath.writeText(pluginSrc)
-                    cand.cfgPath.writeText(rendered)
-                }
+                stage(cand.pluginPath, pluginSrc)
+                stage(cand.cfgPath, rendered)
             }
         }
 
@@ -1022,7 +1032,7 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
             if (!awFailed && awChanged) {
                 changes.add(Change(awFile, 1, "Migrate access widener namespace '$origNs' -> 'official' and remap symbols for 26.1.2", awFile.fileName.toString(), "official", Confidence.HIGH, "fabric.h2.access-widener"))
                 accepted.add("fabric.h2.access-widener")
-                if (write) awFile.writeText(outLines.joinToString(nl))
+                stage(awFile, outLines.joinToString(nl))
             }
         }
 
@@ -1091,7 +1101,7 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                     )
                 )
                 accepted.add("fabric.h2.pack-mcmeta")
-                if (write) metadata.writeText(rendered)
+                stage(metadata, rendered)
             }
         }
 
@@ -1187,11 +1197,8 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                             changes.add(Change(targetDef, 1, "Generate 26.1.2 client item range_dispatch definition from 1.21.1 model overrides", mf.fileName.toString(), "items/$itemName.json", Confidence.HIGH, "fabric.h2.client-item-models"))
                             changes.add(Change(mf, 1, "Remove obsolete 1.21.1 item model overrides migrated to items/$itemName.json", "overrides", "(migrated)", Confidence.HIGH, "fabric.h2.client-item-models"))
                             accepted.add("fabric.h2.client-item-models")
-                            if (write) {
-                                Files.createDirectories(targetDef.parent)
-                                targetDef.writeText(prettyJson.encodeToString(JsonObject.serializer(), defObj) + "\n")
-                                mf.writeText(prettyJson.encodeToString(JsonObject.serializer(), strippedModel) + "\n")
-                            }
+                            stage(targetDef, prettyJson.encodeToString(JsonObject.serializer(), defObj) + "\n")
+                            stage(mf, prettyJson.encodeToString(JsonObject.serializer(), strippedModel) + "\n")
                         }
                     } else if (fullModelId !in overrideTargets) {
                         val defObj = buildJsonObject {
@@ -1202,10 +1209,7 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                         }
                         changes.add(Change(targetDef, 1, "Generate 26.1.2 client item definition for $fullModelId", mf.fileName.toString(), "items/$itemName.json", Confidence.HIGH, "fabric.h2.client-item-models"))
                         accepted.add("fabric.h2.client-item-models")
-                        if (write) {
-                            Files.createDirectories(targetDef.parent)
-                            targetDef.writeText(prettyJson.encodeToString(JsonObject.serializer(), defObj) + "\n")
-                        }
+                        stage(targetDef, prettyJson.encodeToString(JsonObject.serializer(), defObj) + "\n")
                     }
                 }
             }
@@ -1231,7 +1235,7 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                     if (migrated != parsedEl) {
                         changes.add(Change(rf, 1, "Migrate 1.21.1 recipe JSON ingredients to 26.1.2 HolderSet format", rf.fileName.toString(), "26.1.2 recipe JSON", Confidence.HIGH, "fabric.h2.recipe-json"))
                         accepted.add("fabric.h2.recipe-json")
-                        if (write) rf.writeText(prettyJson.encodeToString(JsonObject.serializer(), migrated) + "\n")
+                        stage(rf, prettyJson.encodeToString(JsonObject.serializer(), migrated) + "\n")
                     }
                 }
             }
@@ -1278,13 +1282,14 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                             val migrated = JsonObject(parsedEl + ("values" to newValues))
                             changes.add(Change(tf, 1, "Update renamed 26.1.2 tag entry minecraft:chain -> minecraft:iron_chain", "minecraft:chain", "minecraft:iron_chain", Confidence.HIGH, "fabric.h2.tag-json"))
                             accepted.add("fabric.h2.tag-json")
-                            if (write) tf.writeText(prettyJson.encodeToString(JsonObject.serializer(), migrated) + "\n")
+                            stage(tf, prettyJson.encodeToString(JsonObject.serializer(), migrated) + "\n")
                         }
                     }
                 }
             }
         }
 
+        sdk.commitStagedPass(root, localWrites, localExecs, refusals.isNotEmpty(), write)
         return PassResult(name, changes, refusals = refusals, acceptedMatches = accepted, registeredRuleIds = registeredRuleIds)
     }
 

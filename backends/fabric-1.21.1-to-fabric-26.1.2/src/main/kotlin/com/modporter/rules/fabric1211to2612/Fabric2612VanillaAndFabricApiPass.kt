@@ -39,7 +39,6 @@ import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.routes.MigrationContext
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
-import kotlin.io.path.writeText
 
 /**
  * Pure JavaParser AST + symbol-ownership pass applying verified Official 1.21.1 -> unobfuscated
@@ -83,6 +82,7 @@ internal class Fabric2612VanillaAndFabricApiPass(
         "fabric.h2.distance-manager-ticket-mixin",
         "fabric.h2.block-entity-inside",
         "fabric.h2.removed-minecraft-server-pvp-mixin",
+        "fabric.h2.player-tab-overlay-mixin",
     ) + Fabric2612WorldAndItemRules.RULE_IDS + Fabric2612ClientUiAndModelRules.RULE_IDS
 
     private val removedRenderSystemCalls = setOf(
@@ -102,10 +102,11 @@ internal class Fabric2612VanillaAndFabricApiPass(
 
     private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
-        val info = Fabric2612ProjectLayout.inspect(root)
+        val info = Fabric2612ProjectLayout.inspect(root, sdk)
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
         val accepted = mutableListOf<String>()
+        val localWrites = linkedMapOf<Path, String>()
         val parserCfg = ParserConfiguration()
             .setCharacterEncoding(UTF_8)
             .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
@@ -120,7 +121,7 @@ internal class Fabric2612VanillaAndFabricApiPass(
 
         val parsed = linkedMapOf<Path, CompilationUnit>()
         for (file in info.allJavaFiles) {
-            val result = parser.parse(file)
+            val result = parser.parse(sdk.readText(root, file))
             if (!result.isSuccessful || result.result.isEmpty) {
                 val msg = result.problems.joinToString("; ") { it.message }
                 refusals.add(RuleRefusal("fabric.h2.gui-graphics-extractor", file, 1, "Failed to parse Java AST: $msg"))
@@ -411,10 +412,22 @@ internal class Fabric2612VanillaAndFabricApiPass(
                     }
                     "translate" -> if (mc.arguments.size == 3) {
                         mc.arguments.removeAt(2)
+                        for (idx in 0..1) {
+                            val a = mc.getArgument(idx)
+                            if (r.resolveExprType(a) == "double") {
+                                mc.setArgument(idx, CastExpr(parseType("float"), EnclosedExpr(a.clone())))
+                            }
+                        }
                         hitRules.add("fabric.h2.gui-graphics-extractor")
                     }
                     "scale" -> if (mc.arguments.size == 3) {
                         mc.arguments.removeAt(2)
+                        for (idx in 0..1) {
+                            val a = mc.getArgument(idx)
+                            if (r.resolveExprType(a) == "double") {
+                                mc.setArgument(idx, CastExpr(parseType("float"), EnclosedExpr(a.clone())))
+                            }
+                        }
                         hitRules.add("fabric.h2.gui-graphics-extractor")
                     }
                 }
@@ -483,6 +496,25 @@ internal class Fabric2612VanillaAndFabricApiPass(
                                     newArgs.add(args[6].clone())
                                     newArgs.add(IntegerLiteralExpr("256"))
                                     newArgs.add(IntegerLiteralExpr("256"))
+                                    if (projectUsesTint || fileUsesTint) {
+                                        newArgs.add(MethodCallExpr(NameExpr("GuiTintState"), "color"))
+                                        needTintArgImport = true
+                                    }
+                                    mc.setArguments(newArgs)
+                                    needPipelineImport = true
+                                    hitRules.add("fabric.h2.gui-graphics-extractor")
+                                }
+                                9 -> {
+                                    newArgs.add(NameExpr("RenderPipelines.GUI_TEXTURED"))
+                                    newArgs.add(args[0].clone())
+                                    newArgs.add(args[1].clone())
+                                    newArgs.add(args[2].clone())
+                                    newArgs.add(CastExpr(parseType("float"), EnclosedExpr(args[3].clone())))
+                                    newArgs.add(CastExpr(parseType("float"), EnclosedExpr(args[4].clone())))
+                                    newArgs.add(args[5].clone())
+                                    newArgs.add(args[6].clone())
+                                    newArgs.add(args[7].clone())
+                                    newArgs.add(args[8].clone())
                                     if (projectUsesTint || fileUsesTint) {
                                         newArgs.add(MethodCallExpr(NameExpr("GuiTintState"), "color"))
                                         needTintArgImport = true
@@ -788,13 +820,72 @@ internal class Fabric2612VanillaAndFabricApiPass(
                             }
                         }
                         hitRules.add("fabric.h2.screen-extract-api")
+                    } else if (isButton && md.nameAsString == "onPress" && md.parameters.isEmpty()) {
+                        val inputFqn = "net.minecraft.client.input.InputWithModifiers"
+                        val inputRef = if (r.isSimpleNameSafeAt(md, "InputWithModifiers", inputFqn, willImportTarget = true, allowVarCollision = true)) {
+                            ensureImport(cu, inputFqn)
+                            "InputWithModifiers"
+                        } else {
+                            inputFqn
+                        }
+                        val usedNames = buildSet {
+                            md.body.ifPresent { b -> b.findAll(com.github.javaparser.ast.expr.SimpleName::class.java).forEach { add(it.identifier) } }
+                        }
+                        var pName = "modporter\$input"
+                        var idx = 1
+                        while (pName in usedNames) { pName = "modporter\$input_${idx++}" }
+                        md.addParameter(com.github.javaparser.ast.body.Parameter(parseType(inputRef), pName))
+                        md.body.ifPresent { b ->
+                            for (call in b.findAll(MethodCallExpr::class.java)) {
+                                if (call.nameAsString == "onPress" && call.arguments.isEmpty() &&
+                                    call.scope.map { it is com.github.javaparser.ast.expr.SuperExpr }.orElse(false)
+                                ) {
+                                    call.addArgument(NameExpr(pName))
+                                }
+                            }
+                        }
+                        hitRules.add("fabric.h2.screen-extract-api")
                     } else if (isButton && md.nameAsString == "renderWidget" && md.parameters.size == 4) {
                         md.setName("extractContents")
-                        md.findAll(MethodCallExpr::class.java).forEach { call ->
+                        val directSuperFqn = (td as? com.github.javaparser.ast.body.ClassOrInterfaceDeclaration)
+                            ?.extendedTypes?.firstOrNull()?.let { r.resolveTypeFqn(it)?.replace('$', '.') }
+                        val directAbstractButton = directSuperFqn == "net.minecraft.client.gui.components.AbstractButton"
+                        for (call in md.findAll(MethodCallExpr::class.java).toList()) {
                             if (call.nameAsString == "renderWidget" && call.arguments.size == 4 &&
                                 call.scope.map { it is com.github.javaparser.ast.expr.SuperExpr }.orElse(false)
                             ) {
-                                call.setName("extractContents")
+                                if (directAbstractButton) {
+                                    val exprStmt = call.parentNode.orElse(null) as? ExpressionStmt
+                                    if (exprStmt != null) {
+                                        val gExpr = call.getArgument(0).clone()
+                                        val ggeFqn = "net.minecraft.client.gui.GuiGraphicsExtractor"
+                                        val ggeRef = if (r.isSimpleNameSafeAt(call, "GuiGraphicsExtractor", ggeFqn, willImportTarget = true, allowVarCollision = true)) {
+                                            ensureImport(cu, ggeFqn)
+                                            "GuiGraphicsExtractor"
+                                        } else {
+                                            ggeFqn
+                                        }
+                                        val s1 = parseStmt("this.extractDefaultSprite($gExpr);")
+                                        val s2 = parseStmt("this.extractDefaultLabel($gExpr.textRendererForWidget(this, $ggeRef.HoveredTextEffects.NONE));")
+                                        val parentBlk = exprStmt.parentNode.orElse(null) as? BlockStmt
+                                        if (parentBlk != null) {
+                                            val pos = parentBlk.statements.indexOf(exprStmt)
+                                            if (pos >= 0) {
+                                                parentBlk.statements[pos] = s1
+                                                parentBlk.statements.add(pos + 1, s2)
+                                            }
+                                        } else {
+                                            val blk = BlockStmt()
+                                            blk.addStatement(s1)
+                                            blk.addStatement(s2)
+                                            exprStmt.replace(blk)
+                                        }
+                                    } else {
+                                        call.setName("extractContents")
+                                    }
+                                } else {
+                                    call.setName("extractContents")
+                                }
                             }
                         }
                         hitRules.add("fabric.h2.screen-extract-api")
@@ -811,6 +902,7 @@ internal class Fabric2612VanillaAndFabricApiPass(
                     }
                 }
             }
+            val renderableTypes = setOf("net.minecraft.client.gui.components.AbstractWidget", "net.minecraft.client.gui.components.Renderable")
             for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
                 if (mc.arguments.size != 4) continue
                 if (mc.nameAsString != "render" && mc.nameAsString != "renderBackground") continue
@@ -822,8 +914,15 @@ internal class Fabric2612VanillaAndFabricApiPass(
                     }
                     else -> r.resolveExprType(scope)?.let { r.isSubtypeOrEqual(it, screenTypes) } == true
                 }
+                val onRenderableWidget = mc.nameAsString == "render" && scope != null &&
+                    scope !is com.github.javaparser.ast.expr.ThisExpr &&
+                    scope !is com.github.javaparser.ast.expr.SuperExpr &&
+                    r.resolveExprType(scope)?.let { r.isSubtypeOrEqual(it, renderableTypes) } == true
                 if (onScreen) {
                     mc.setName(if (mc.nameAsString == "render") "extractRenderState" else "extractBackground")
+                    hitRules.add("fabric.h2.screen-extract-api")
+                } else if (onRenderableWidget) {
+                    mc.setName("extractRenderState")
                     hitRules.add("fabric.h2.screen-extract-api")
                 }
             }
@@ -1538,12 +1637,78 @@ internal class Fabric2612VanillaAndFabricApiPass(
                 }
             }
 
-            // 16. Remove deleted GlStateManager import, RenderSystem state toggles, TextureManager.bindTexture, GL11.glIsEnabled(GL_BLEND)
+            // 16. Remove deleted GlStateManager import, RenderSystem state toggles, TextureManager.bindTexture, GL11.glIsEnabled(GL_BLEND),
+            //     GUI-only RenderSystem.setShader(GameRenderer::getPositionTexShader), and paired getShaderTexture/setShaderTexture save/restore
             if (cu.imports.removeIf { !it.isStatic && it.nameAsString == "com.mojang.blaze3d.platform.GlStateManager" }) {
                 hitRules.add("fabric.h2.render-system-cleanup")
             }
+            val removedGetShaderCalls = linkedSetOf<MethodCallExpr>()
+            for (vde in cu.findAll(com.github.javaparser.ast.expr.VariableDeclarationExpr::class.java).toList()) {
+                val exprStmt = vde.parentNode.orElse(null) as? ExpressionStmt ?: continue
+                if (vde.variables.size != 1) continue
+                val vd = vde.variables[0]
+                val initMc = vd.initializer.orElse(null) as? MethodCallExpr ?: continue
+                val initScopeFqn = initMc.scope.map { r.resolveExprType(it) }.orElse(null)
+                if (initScopeFqn != "com.mojang.blaze3d.systems.RenderSystem" || initMc.nameAsString != "getShaderTexture" || initMc.arguments.size != 1) continue
+                val slotStr = initMc.getArgument(0).toString()
+                val enclosingCallable = exprStmt.findAncestor(com.github.javaparser.ast.body.CallableDeclaration::class.java).orElse(null) ?: continue
+                val vName = vd.nameAsString
+                val refs = enclosingCallable.findAll(NameExpr::class.java).filter { it.nameAsString == vName }
+                val allPairedRestores = refs.isNotEmpty() && refs.all { ne ->
+                    val p = ne.parentNode.orElse(null) as? MethodCallExpr ?: return@all false
+                    p.nameAsString == "setShaderTexture" && p.arguments.size == 2 &&
+                        p.getArgument(0).toString() == slotStr && p.getArgument(1) === ne &&
+                        p.scope.map { r.resolveExprType(it) == "com.mojang.blaze3d.systems.RenderSystem" }.orElse(false)
+                }
+                if (allPairedRestores) {
+                    removedGetShaderCalls.add(initMc)
+                    replaceStatementWithNoop(exprStmt)
+                    hitRules.add("fabric.h2.render-system-cleanup")
+                }
+            }
+            val usesCustomBufferRender = cu.findAll(ClassOrInterfaceType::class.java).any { t ->
+                val f = r.resolveTypeFqn(t)?.replace('$', '.')
+                f in setOf("com.mojang.blaze3d.vertex.Tesselator", "com.mojang.blaze3d.vertex.BufferBuilder", "com.mojang.blaze3d.vertex.VertexConsumer")
+            }
+            var removedGameRendererShaderRef = false
             for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc in removedGetShaderCalls) continue
                 val scopeFqn = mc.scope.map { r.resolveExprType(it) }.orElse(null) ?: continue
+                if (scopeFqn == "com.mojang.blaze3d.systems.RenderSystem" && mc.nameAsString == "getShaderTexture") {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h2.render-system-cleanup",
+                            file,
+                            mc.begin.map { it.line }.orElse(1),
+                            "[MISSING_TARGET_SDK] RenderSystem.getShaderTexture() was removed in MC 26.1.2 and has no lossless replacement outside a paired setShaderTexture save/restore: $mc",
+                        )
+                    )
+                    continue
+                }
+                if (scopeFqn == "com.mojang.blaze3d.systems.RenderSystem" && mc.nameAsString == "setShader" && mc.arguments.size == 1) {
+                    val mref = mc.getArgument(0) as? com.github.javaparser.ast.expr.MethodReferenceExpr
+                    val mrefOwner = mref?.let { (r.resolveExprType(it.scope) ?: r.resolveStaticTypeExpr(it.scope))?.replace('$', '.') }
+                    val isPosTex = mref != null && mref.identifier == "getPositionTexShader" &&
+                        mrefOwner == "net.minecraft.client.renderer.GameRenderer"
+                    if (isPosTex) {
+                        val stmt = mc.parentNode.orElse(null) as? ExpressionStmt
+                        if (!usesCustomBufferRender && stmt != null) {
+                            replaceStatementWithNoop(stmt)
+                            removedGameRendererShaderRef = true
+                            hitRules.add("fabric.h2.render-system-cleanup")
+                        } else {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h2.render-system-cleanup",
+                                    file,
+                                    mc.begin.map { it.line }.orElse(1),
+                                    "[MISSING_TARGET_SDK] RenderSystem.setShader(GameRenderer::getPositionTexShader) was removed in MC 26.1.2 and cannot be migrated losslessly for custom BufferBuilder/Tesselator rendering.",
+                                )
+                            )
+                        }
+                        continue
+                    }
+                }
                 val isRemovedRenderSystem = scopeFqn == "com.mojang.blaze3d.systems.RenderSystem" && mc.nameAsString in removedRenderSystemCalls
                 val isRemovedBindTexture = scopeFqn == "net.minecraft.client.renderer.texture.TextureManager" && mc.nameAsString == "bindTexture"
                 if (isRemovedRenderSystem || isRemovedBindTexture) {
@@ -1555,6 +1720,14 @@ internal class Fabric2612VanillaAndFabricApiPass(
                 ) {
                     mc.replace(parseExpr("false"))
                     hitRules.add("fabric.h2.render-system-cleanup")
+                }
+            }
+            if (removedGameRendererShaderRef) {
+                val stillUsesGameRenderer = cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "GameRenderer" } ||
+                    cu.findAll(NameExpr::class.java).any { it.nameAsString == "GameRenderer" } ||
+                    cu.findAll(com.github.javaparser.ast.expr.TypeExpr::class.java).any { it.typeAsString.substringAfterLast('.') == "GameRenderer" }
+                if (!stillUsesGameRenderer) {
+                    cu.imports.removeIf { !it.isStatic && it.nameAsString == "net.minecraft.client.renderer.GameRenderer" }
                 }
             }
 
@@ -2028,6 +2201,171 @@ internal class Fabric2612VanillaAndFabricApiPass(
                         }
                     }
                 }
+
+                // 17i. MC 26.1.2 @Mixin(PlayerTabOverlay.class): render -> extractRenderState,
+                //      PlayerFaceRenderer.draw(7-arg) -> PlayerFaceExtractor.extractRenderState(8-arg + int color),
+                //      GuiGraphics.drawString(Font, Component, int, int, int)I -> GuiGraphicsExtractor.text(...)V
+                //      (all verified directly against MC 26.1.2 PlayerTabOverlay.extractRenderState bytecode).
+                if ("net.minecraft.client.gui.components.PlayerTabOverlay" in mixinTargets) {
+                    val tabAnns = setOf(
+                        "Inject", "Redirect", "ModifyArg", "ModifyArgs", "ModifyVariable", "ModifyConstant",
+                        "ModifyExpressionValue", "ModifyReturnValue", "WrapOperation", "WrapWithCondition",
+                    )
+                    val oldFaceTargets = setOf(
+                        "Lnet/minecraft/client/gui/components/PlayerFaceRenderer;draw(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/resources/ResourceLocation;IIIZZ)V",
+                        "Lnet/minecraft/client/gui/components/PlayerFaceExtractor;draw(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/resources/Identifier;IIIZZ)V",
+                    )
+                    val newFaceTarget = "Lnet/minecraft/client/gui/components/PlayerFaceExtractor;extractRenderState(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/resources/Identifier;IIIZZI)V"
+                    val oldDrawStrTargets = setOf(
+                        "Lnet/minecraft/client/gui/GuiGraphics;drawString(Lnet/minecraft/client/gui/Font;Lnet/minecraft/network/chat/Component;III)I",
+                        "Lnet/minecraft/client/gui/GuiGraphicsExtractor;drawString(Lnet/minecraft/client/gui/Font;Lnet/minecraft/network/chat/Component;III)I",
+                    )
+                    val newDrawStrTarget = "Lnet/minecraft/client/gui/GuiGraphicsExtractor;text(Lnet/minecraft/client/gui/Font;Lnet/minecraft/network/chat/Component;III)V"
+                    for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                        for (ann in md.annotations) {
+                            val annName = ann.nameAsString.substringAfterLast('.')
+                            if (annName !in tabAnns || ann !is NormalAnnotationExpr) continue
+                            ann.pairs.filter { it.nameAsString == "method" }
+                                .flatMap { it.value.findAll(StringLiteralExpr::class.java) }
+                                .forEach { lit ->
+                                    when {
+                                        lit.value == "render" -> {
+                                            lit.setString("extractRenderState")
+                                            hitRules.add("fabric.h2.player-tab-overlay-mixin")
+                                        }
+                                        lit.value == "render(Lnet/minecraft/client/gui/GuiGraphics;ILnet/minecraft/world/scores/Scoreboard;Lnet/minecraft/world/scores/Objective;)V" -> {
+                                            lit.setString("extractRenderState(Lnet/minecraft/client/gui/GuiGraphicsExtractor;ILnet/minecraft/world/scores/Scoreboard;Lnet/minecraft/world/scores/Objective;)V")
+                                            hitRules.add("fabric.h2.player-tab-overlay-mixin")
+                                        }
+                                    }
+                                }
+                            if (annName != "Redirect") continue
+                            val atLits = ann.pairs.filter { it.nameAsString == "at" }
+                                .flatMap { it.value.findAll(NormalAnnotationExpr::class.java) }
+                                .flatMap { it.pairs.filter { p -> p.nameAsString == "target" } }
+                                .flatMap { it.value.findAll(StringLiteralExpr::class.java) }
+                            for (tLit in atLits) {
+                                if (tLit.value in oldFaceTargets) {
+                                    if (md.parameters.size == 7) {
+                                        val colorParam = uniqueParamName(md, "modporter\$color")
+                                        md.addParameter(com.github.javaparser.ast.body.Parameter(parseType("int"), colorParam))
+                                        tLit.setString(newFaceTarget)
+                                        md.body.ifPresent { body ->
+                                            for (call in body.findAll(MethodCallExpr::class.java)) {
+                                                if (call.nameAsString == "draw" && call.arguments.size == 7) {
+                                                    val sf = call.scope.map { (r.resolveStaticTypeExpr(it) ?: r.resolveExprType(it))?.replace('$', '.') }.orElse(null)
+                                                    if (sf in setOf("net.minecraft.client.gui.components.PlayerFaceRenderer", "net.minecraft.client.gui.components.PlayerFaceExtractor")) {
+                                                        call.setName("extractRenderState")
+                                                        call.addArgument(NameExpr(colorParam))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        hitRules.add("fabric.h2.player-tab-overlay-mixin")
+                                    } else {
+                                        refusals.add(
+                                            RuleRefusal(
+                                                "fabric.h2.player-tab-overlay-mixin",
+                                                file,
+                                                md.begin.map { it.line }.orElse(1),
+                                                "[NON_LOSSLESS_FEATURE] PlayerFaceRenderer.draw became 8-arg PlayerFaceExtractor.extractRenderState(..., int color) in 26.1.2; unexpected @Redirect parameter count (${md.parameters.size}) on '${md.nameAsString}'.",
+                                            )
+                                        )
+                                    }
+                                } else if (tLit.value in oldDrawStrTargets) {
+                                    val body = md.body.orElse(null)
+                                    val retStmts = body?.findAll(ReturnStmt::class.java).orEmpty()
+                                    val isVoidable = body != null && md.typeAsString == "int" && md.parameters.size == 6 && retStmts.size == 1
+                                    var rewritten = false
+                                    if (isVoidable) {
+                                        val ret = retStmts[0]
+                                        val retExpr = ret.expression.orElse(null)
+                                        fun isDrawStrCall(mc: MethodCallExpr): Pair<Expression, List<Expression>>? = when {
+                                            mc.nameAsString == "drawString" && mc.arguments.size == 6 &&
+                                                mc.scope.map { it.toString().substringAfterLast('.') == "GuiDrawCompat" }.orElse(false) ->
+                                                mc.getArgument(0) to mc.arguments.subList(1, 6).toList()
+                                            mc.nameAsString in setOf("drawString", "text") && mc.arguments.size == 5 &&
+                                                mc.scope.isPresent ->
+                                                mc.scope.get() to mc.arguments.toList()
+                                            else -> null
+                                        }
+                                        if (retExpr is MethodCallExpr) {
+                                            val unpacked = isDrawStrCall(retExpr)
+                                            if (unpacked != null) {
+                                                val (inst, args) = unpacked
+                                                val textCall = MethodCallExpr(inst.clone(), "text", NodeList(args.map { it.clone() }))
+                                                ret.replace(ExpressionStmt(textCall))
+                                                md.setType(com.github.javaparser.ast.type.VoidType())
+                                                tLit.setString(newDrawStrTarget)
+                                                rewritten = true
+                                            }
+                                        } else if (retExpr is NameExpr) {
+                                            val varName = retExpr.nameAsString
+                                            val allRefs = body.findAll(NameExpr::class.java).filter { it.nameAsString == varName }
+                                            val decls = body.findAll(com.github.javaparser.ast.expr.VariableDeclarationExpr::class.java)
+                                                .filter { vde -> vde.variables.size == 1 && vde.variables[0].nameAsString == varName }
+                                            if (allRefs.size == 1 && decls.size == 1) {
+                                                val declStmt = decls[0].parentNode.orElse(null) as? ExpressionStmt
+                                                val initMc = decls[0].variables[0].initializer.orElse(null) as? MethodCallExpr
+                                                val unpacked = initMc?.let(::isDrawStrCall)
+                                                if (declStmt != null && unpacked != null) {
+                                                    val (inst, args) = unpacked
+                                                    val textCall = MethodCallExpr(inst.clone(), "text", NodeList(args.map { it.clone() }))
+                                                    declStmt.replace(ExpressionStmt(textCall))
+                                                    replaceStatementWithNoop(ret)
+                                                    md.setType(com.github.javaparser.ast.type.VoidType())
+                                                    tLit.setString(newDrawStrTarget)
+                                                    rewritten = true
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (rewritten) {
+                                        hitRules.add("fabric.h2.player-tab-overlay-mixin")
+                                    } else {
+                                        refusals.add(
+                                            RuleRefusal(
+                                                "fabric.h2.player-tab-overlay-mixin",
+                                                file,
+                                                md.begin.map { it.line }.orElse(1),
+                                                "[NON_LOSSLESS_FEATURE] PlayerTabOverlay.extractRenderState uses void GuiGraphicsExtractor.text(...) in 26.1.2; @Redirect '${md.nameAsString}' computes or mutates a non-trivial int return value.",
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 17j. MC 26.1.2 ChatScreen.extractRenderState no longer invokes GuiGraphics.renderTooltip(...)
+                //      (chat hover tooltip rendering moved into ChatComponent.extractRenderState; verified via javap).
+                if ("net.minecraft.client.gui.screens.ChatScreen" in mixinTargets) {
+                    for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                        for (ann in md.annotations) {
+                            val annName = ann.nameAsString.substringAfterLast('.')
+                            if (annName !in setOf("Redirect", "Inject", "WrapOperation", "WrapWithCondition") || ann !is NormalAnnotationExpr) continue
+                            val targetsRemovedTooltip = ann.pairs.filter { it.nameAsString == "at" }
+                                .flatMap { it.value.findAll(NormalAnnotationExpr::class.java) }
+                                .flatMap { it.pairs.filter { p -> p.nameAsString == "target" } }
+                                .flatMap { it.value.findAll(StringLiteralExpr::class.java) }
+                                .any { lit ->
+                                    (lit.value.contains("GuiGraphics;renderTooltip(") ||
+                                        lit.value.contains("GuiGraphicsExtractor;renderTooltip("))
+                                }
+                            if (targetsRemovedTooltip) {
+                                refusals.add(
+                                    RuleRefusal(
+                                        "fabric.h2.gui-and-debug-mixins",
+                                        file,
+                                        md.begin.map { it.line }.orElse(1),
+                                        "[MISSING_TARGET_SDK] ChatScreen.extractRenderState no longer calls GuiGraphics.renderTooltip(...) in MC 26.1.2 (chat tooltip rendering moved into ChatComponent); mixin '${md.nameAsString}' cannot be mapped losslessly.",
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
             }
             for (mc in cu.findAll(MethodCallExpr::class.java)) {
                 if (mc.nameAsString !in setOf("isPvpAllowed", "setPvpAllowed")) continue
@@ -2119,7 +2457,7 @@ internal class Fabric2612VanillaAndFabricApiPass(
                     changes.add(Change(file, 1, "Apply 26.1.2 semantic rule $ruleId (AST + symbol ownership)", file.fileName.toString(), ruleId, Confidence.HIGH, ruleId))
                     accepted.add(ruleId)
                 }
-                if (write) file.writeText(cu.toString())
+                localWrites[file] = cu.toString()
             }
         }
 
@@ -2134,7 +2472,7 @@ internal class Fabric2612VanillaAndFabricApiPass(
                 changes.add(Change(f, 1, "Inject 26.1.2 Properties.setId(ResourceKey) for registered item/block", f.fileName.toString(), ruleId, Confidence.HIGH, ruleId))
                 accepted.add(ruleId)
             }
-            if (write) f.writeText(parsed.getValue(f).toString())
+            localWrites[f] = parsed.getValue(f).toString()
         }
 
         if (clientRuleState.needGuiDrawCompat) {
@@ -2452,10 +2790,8 @@ public final class LegacyEntityValueIo {
                     accepted.add("fabric.h2.consumable-effects")
                 }
             }
-            if (write) {
-                for (f in touchedFiles) {
-                    f.writeText(parsed.getValue(f).toString())
-                }
+            for (f in touchedFiles) {
+                localWrites[f] = parsed.getValue(f).toString()
             }
         }
 
@@ -2625,6 +2961,7 @@ public final class GuiTintState {
             )
         }
 
+        sdk.commitStagedPass(root, localWrites, emptySet(), refusals.isNotEmpty(), write)
         return PassResult(name, changes, refusals = refusals, acceptedMatches = accepted, registeredRuleIds = registeredRuleIds)
     }
 

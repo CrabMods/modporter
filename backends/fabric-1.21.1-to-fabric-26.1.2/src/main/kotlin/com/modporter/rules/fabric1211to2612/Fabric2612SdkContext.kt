@@ -17,14 +17,18 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.jar.JarFile
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
 
 /**
  * Shared paired SDK context for a Fabric 1.21.1 (Yarn or Official) -> unobfuscated Fabric 26.1.2 run.
- * Provides JavaParser SymbolSolvers including in-memory nested Fabric API JiJ JARs (`META-INF/jars`).
+ * Provides JavaParser SymbolSolvers including in-memory nested Fabric API JiJ JARs (`META-INF/jars`),
+ * and buffers cross-pass staged writes for atomic flush at ValidationPass.
  */
 internal class Fabric2612SdkContext(
     val sdkPair: SdkPair? = null,
     private val mappingsOverride: Fabric2612Mappings? = null,
+    val deferFlush: Boolean = false,
 ) {
     data class GeneratedJava(
         val relPath: String,
@@ -210,6 +214,121 @@ internal class Fabric2612SdkContext(
     private val addedCommonMixins = ConcurrentHashMap<Path, MutableSet<String>>()
     private val addedClientMixins = ConcurrentHashMap<Path, MutableSet<String>>()
     private val generatedMixinPackages = ConcurrentHashMap<Path, String>()
+    private val stagedWrites = ConcurrentHashMap<Path, MutableMap<Path, String>>()
+    private val stagedExecutables = ConcurrentHashMap<Path, MutableSet<Path>>()
+    private val priorRefusal = ConcurrentHashMap<Path, Boolean>()
+
+    fun resetProjectState(project: Path) {
+        val norm = project.toAbsolutePath().normalize()
+        generatedJava.remove(norm)
+        addedCommonMixins.remove(norm)
+        addedClientMixins.remove(norm)
+        generatedMixinPackages.remove(norm)
+        stagedWrites.remove(norm)
+        stagedExecutables.remove(norm)
+        priorRefusal.remove(norm)
+    }
+
+    fun markRefusal(project: Path) {
+        priorRefusal[project.toAbsolutePath().normalize()] = true
+    }
+
+    fun hasPriorRefusal(project: Path): Boolean =
+        priorRefusal[project.toAbsolutePath().normalize()] == true
+
+    fun readText(project: Path, file: Path): String {
+        val normProj = project.toAbsolutePath().normalize()
+        val normFile = file.toAbsolutePath().normalize()
+        return stagedWrites[normProj]?.get(normFile) ?: normFile.readText()
+    }
+
+    fun fileExists(project: Path, file: Path): Boolean {
+        val normProj = project.toAbsolutePath().normalize()
+        val normFile = file.toAbsolutePath().normalize()
+        return (stagedWrites[normProj]?.containsKey(normFile) == true) || normFile.isRegularFile()
+    }
+
+    fun stagedJavaFiles(project: Path, javaRoots: List<Path>): List<Path> {
+        val normProj = project.toAbsolutePath().normalize()
+        val normRoots = javaRoots.map { it.toAbsolutePath().normalize() }
+        val staged = stagedWrites[normProj]?.keys.orEmpty().filter { p ->
+            p.fileName.toString().endsWith(".java") && normRoots.any { p.startsWith(it) }
+        }
+        return staged.sorted()
+    }
+
+    fun commitStagedPass(
+        project: Path,
+        localWrites: Map<Path, String>,
+        localExecs: Set<Path>,
+        passHasRefusals: Boolean,
+        write: Boolean,
+    ) {
+        val normProj = project.toAbsolutePath().normalize()
+        if (passHasRefusals) {
+            priorRefusal[normProj] = true
+            if (write) {
+                stagedWrites.remove(normProj)
+                stagedExecutables.remove(normProj)
+            }
+            return
+        }
+        val bucket = stagedWrites.computeIfAbsent(normProj) { linkedMapOf() }
+        for ((p, content) in localWrites) {
+            bucket[p.toAbsolutePath().normalize()] = content
+        }
+        if (write) {
+            val execBucket = stagedExecutables.computeIfAbsent(normProj) { linkedSetOf() }
+            for (ep in localExecs) execBucket.add(ep.toAbsolutePath().normalize())
+            if (!deferFlush) {
+                flushStagedInternal(normProj)
+                stagedWrites.remove(normProj)
+                stagedExecutables.remove(normProj)
+            }
+        }
+    }
+
+    fun flushOrDiscardAtValidation(project: Path, validationHasRefusals: Boolean, write: Boolean) {
+        val normProj = project.toAbsolutePath().normalize()
+        if (validationHasRefusals) {
+            priorRefusal[normProj] = true
+        }
+        val refused = validationHasRefusals || (priorRefusal[normProj] == true)
+        if (write && !refused) {
+            flushStagedInternal(normProj)
+        }
+        stagedWrites.remove(normProj)
+        stagedExecutables.remove(normProj)
+        if (write) {
+            priorRefusal.remove(normProj)
+        }
+    }
+
+    private fun flushStagedInternal(normProj: Path) {
+        val writes = stagedWrites[normProj]
+        if (writes != null) {
+            for ((path, content) in writes) {
+                path.parent?.let { Files.createDirectories(it) }
+                path.writeText(content)
+            }
+        }
+        val execs = stagedExecutables[normProj]
+        if (execs != null) {
+            for (path in execs) {
+                if (!path.isRegularFile()) continue
+                runCatching {
+                    val perms = Files.getPosixFilePermissions(path).toMutableSet()
+                    if (perms.add(java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE)) {
+                        perms.add(java.nio.file.attribute.PosixFilePermission.GROUP_EXECUTE)
+                        perms.add(java.nio.file.attribute.PosixFilePermission.OTHERS_EXECUTE)
+                        Files.setPosixFilePermissions(path, perms)
+                    }
+                }.onFailure {
+                    runCatching { path.toFile().setExecutable(true, false) }
+                }
+            }
+        }
+    }
 
     fun recordGeneratedJava(project: Path, item: GeneratedJava) {
         generatedJava.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedMapOf() }[item.relPath] = item

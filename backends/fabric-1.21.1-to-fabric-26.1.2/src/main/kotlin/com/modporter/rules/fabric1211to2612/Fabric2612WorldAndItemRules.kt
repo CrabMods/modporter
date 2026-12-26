@@ -640,6 +640,16 @@ internal object Fabric2612WorldAndItemRules {
                     mc.setName("properties")
                     hitRules.add("fabric.h2.game-profile-record")
                 }
+                "isComplete", "isLegacy" -> if (mc.arguments.isEmpty() && scopeFqn == GAME_PROFILE) {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h2.game-profile-record",
+                            file,
+                            mc.begin.map { it.line }.orElse(1),
+                            "[MISSING_TARGET_SDK] Authlib 7 GameProfile became a record in MC 26.1.2 and removed ${mc.nameAsString}(): $mc",
+                        )
+                    )
+                }
                 "handleInventoryMouseClick" -> if (mc.arguments.size == 5 && r.isSubtypeOrEqual(scopeFqn, setOf(MULTI_PLAYER_GAME_MODE))) {
                     mc.setName("handleContainerInput")
                     hitRules.add("fabric.h2.server-and-player-api")
@@ -721,40 +731,102 @@ internal object Fabric2612WorldAndItemRules {
                 }
                 "getProfileCache" -> if (mc.arguments.isEmpty() && r.isSubtypeOrEqual(scopeFqn, setOf(SERVER))) {
                     val recv = scope?.clone() ?: com.github.javaparser.ast.expr.ThisExpr()
-                    val parentGet = mc.parentNode.orElse(null) as? MethodCallExpr
-                    if (parentGet != null && parentGet.scope.orElse(null) === mc &&
+                    val parentNode = mc.parentNode.orElse(null)
+                    val isNullCheck = parentNode is com.github.javaparser.ast.expr.BinaryExpr &&
+                        parentNode.operator in setOf(
+                            com.github.javaparser.ast.expr.BinaryExpr.Operator.EQUALS,
+                            com.github.javaparser.ast.expr.BinaryExpr.Operator.NOT_EQUALS,
+                        ) &&
+                        (parentNode.left is com.github.javaparser.ast.expr.NullLiteralExpr ||
+                            parentNode.right is com.github.javaparser.ast.expr.NullLiteralExpr)
+                    if (isNullCheck) {
+                        mc.replace(MethodCallExpr(MethodCallExpr(recv, "services"), "nameToIdCache"))
+                        hitRules.add("fabric.h2.server-and-player-api")
+                        continue
+                    }
+                    val parentGet = parentNode as? MethodCallExpr
+                    val optCall = if (parentGet != null && parentGet.scope.orElse(null) === mc &&
                         parentGet.nameAsString == "get" && parentGet.arguments.size == 1
                     ) {
-                        val optCall = parentGet.parentNode.orElse(null) as? MethodCallExpr
-                        if (optCall != null && optCall.scope.orElse(null) === parentGet &&
-                            optCall.nameAsString in setOf("ifPresent", "map", "flatMap") &&
-                            optCall.arguments.size == 1
-                        ) {
-                            val lam = optCall.getArgument(0) as? com.github.javaparser.ast.expr.LambdaExpr
-                            val pName = lam?.parameters?.singleOrNull()?.nameAsString
-                            if (lam != null && pName != null) {
-                                var unsupportedAccess = false
-                                for (inner in lam.body.findAll(MethodCallExpr::class.java).toList()) {
-                                    if (!inner.scope.map { it is NameExpr && it.nameAsString == pName }.orElse(false)) continue
-                                    when {
-                                        inner.nameAsString == "getId" && inner.arguments.isEmpty() -> inner.setName("id")
-                                        inner.nameAsString == "getName" && inner.arguments.isEmpty() -> inner.setName("name")
-                                        inner.nameAsString !in setOf("id", "name", "equals", "hashCode", "toString") -> {
-                                            unsupportedAccess = true
-                                            refusals.add(
-                                                RuleRefusal(
-                                                    "fabric.h2.server-and-player-api",
-                                                    file,
-                                                    inner.begin.map { it.line }.orElse(1),
-                                                    "[NON_LOSSLESS_FEATURE] MinecraftServer.services().nameToIdCache().get(...) returns Optional<NameAndId> in 26.1.2 (only id()/name() exist); unsupported GameProfile member '${inner.nameAsString}': $inner",
-                                                )
-                                            )
-                                        }
+                        parentGet.parentNode.orElse(null) as? MethodCallExpr
+                    } else null
+                    val lam = if (optCall != null && optCall.scope.orElse(null) === parentGet &&
+                        optCall.nameAsString in setOf("ifPresent", "map", "flatMap") &&
+                        optCall.arguments.size == 1
+                    ) {
+                        optCall.getArgument(0) as? com.github.javaparser.ast.expr.LambdaExpr
+                    } else null
+                    val pName = lam?.parameters?.singleOrNull()?.nameAsString
+                    if (lam == null || pName == null) {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric.h2.server-and-player-api",
+                                file,
+                                mc.begin.map { it.line }.orElse(1),
+                                "[NON_LOSSLESS_FEATURE] MinecraftServer.getProfileCache() became services().nameToIdCache() returning UserNameToIdResolver/Optional<NameAndId> in 26.1.2; only .get(arg).{ifPresent|map|flatMap}(p -> ...) accessing id/name is lossless: $mc",
+                            )
+                        )
+                        continue
+                    }
+                    fun isShadowedInLambda(ne: NameExpr): Boolean {
+                        var cur: Node? = ne.parentNode.orElse(null)
+                        while (cur != null && cur !== lam) {
+                            if (cur is com.github.javaparser.ast.expr.LambdaExpr &&
+                                cur.parameters.any { it.nameAsString == pName }
+                            ) return true
+                            if (cur is com.github.javaparser.ast.stmt.BlockStmt) {
+                                var childInBlock: Node? = ne
+                                while (childInBlock != null && childInBlock.parentNode.orElse(null) !== cur) {
+                                    childInBlock = childInBlock.parentNode.orElse(null)
+                                }
+                                for (st in cur.statements) {
+                                    if (st === childInBlock) break
+                                    if (st is ExpressionStmt) {
+                                        val vde = st.expression as? com.github.javaparser.ast.expr.VariableDeclarationExpr
+                                        if (vde != null && vde.variables.any { it.nameAsString == pName }) return true
                                     }
                                 }
-                                if (unsupportedAccess) continue
                             }
+                            cur = cur.parentNode.orElse(null)
                         }
+                        return false
+                    }
+                    val pRefs = lam.body.findAll(NameExpr::class.java).filter { it.nameAsString == pName && !isShadowedInLambda(it) }
+                    var unsupported = false
+                    for (ne in pRefs) {
+                        val parent = ne.parentNode.orElse(null)
+                        if (parent is MethodCallExpr && parent.scope.orElse(null) === ne && parent.arguments.isEmpty()) {
+                            when (parent.nameAsString) {
+                                "getId", "id", "getName", "name", "equals", "hashCode", "toString" -> {}
+                                else -> {
+                                    unsupported = true
+                                    refusals.add(
+                                        RuleRefusal(
+                                            "fabric.h2.server-and-player-api",
+                                            file,
+                                            parent.begin.map { it.line }.orElse(1),
+                                            "[NON_LOSSLESS_FEATURE] MinecraftServer.services().nameToIdCache().get(...) returns Optional<NameAndId> in 26.1.2 (only id()/name() exist); unsupported GameProfile member '${parent.nameAsString}': $parent",
+                                        )
+                                    )
+                                }
+                            }
+                        } else {
+                            unsupported = true
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h2.server-and-player-api",
+                                    file,
+                                    ne.begin.map { it.line }.orElse(1),
+                                    "[NON_LOSSLESS_FEATURE] MinecraftServer.services().nameToIdCache().get(...) yields NameAndId instead of GameProfile in 26.1.2; lambda parameter '$pName' escapes or is used as GameProfile: ${parent ?: ne}",
+                                )
+                            )
+                        }
+                    }
+                    if (unsupported) continue
+                    for (ne in pRefs) {
+                        val parent = ne.parentNode.orElse(null) as? MethodCallExpr ?: continue
+                        if (parent.nameAsString == "getId") parent.setName("id")
+                        else if (parent.nameAsString == "getName") parent.setName("name")
                     }
                     mc.replace(MethodCallExpr(MethodCallExpr(recv, "services"), "nameToIdCache"))
                     hitRules.add("fabric.h2.server-and-player-api")
@@ -771,15 +843,50 @@ internal object Fabric2612WorldAndItemRules {
                             mc.arguments.removeAt(1)
                             hitRules.add("fabric.h2.server-and-player-api")
                         } else {
-                            refusals.add(
-                                RuleRefusal(
-                                    "fabric.h2.server-and-player-api",
-                                    file,
-                                    mc.begin.map { it.line }.orElse(1),
-                                    "[NON_LOSSLESS_FEATURE] Player.displayClientMessage(Component, boolean) split into sendOverlayMessage(Component) / sendSystemMessage(Component) in 26.1.2 and requires a boolean literal on non-ServerPlayer receivers: $mc",
-                                )
-                            )
+                            val recv = scope?.clone() ?: com.github.javaparser.ast.expr.ThisExpr()
+                            val a0 = mc.getArgument(0).clone()
+                            val a1 = mc.getArgument(1).clone()
+                            val helperSimple = legacyEntityQueriesFqn.substringAfterLast('.')
+                            val helperRef = if (r.isSimpleNameSafeAt(mc, helperSimple, legacyEntityQueriesFqn, willImportTarget = true, allowVarCollision = false)) {
+                                ensureImport(cu, legacyEntityQueriesFqn)
+                                helperSimple
+                            } else {
+                                legacyEntityQueriesFqn
+                            }
+                            onNeedLegacyEntityQueries()
+                            mc.replace(parseExpr("$helperRef.displayClientMessage($recv, $a0, $a1)"))
+                            hitRules.add("fabric.h2.server-and-player-api")
                         }
+                    }
+                }
+                "updateTrades" -> if (mc.arguments.isEmpty() && r.isSubtypeOrEqual(scopeFqn, setOf("net.minecraft.world.entity.npc.AbstractVillager", "net.minecraft.world.entity.npc.villager.AbstractVillager"))) {
+                    val exprStmt = mc.parentNode.orElse(null) as? ExpressionStmt
+                    val pureScope = scope == null || scope is com.github.javaparser.ast.expr.ThisExpr ||
+                        scope is NameExpr ||
+                        (scope is FieldAccessExpr && (scope.scope is com.github.javaparser.ast.expr.ThisExpr || scope.scope is NameExpr))
+                    if (exprStmt != null && pureScope) {
+                        val recv = scope?.clone() ?: com.github.javaparser.ast.expr.ThisExpr()
+                        val slFqn = "net.minecraft.server.level.ServerLevel"
+                        val slRef = if (r.isSimpleNameSafeAt(mc, "ServerLevel", slFqn, willImportTarget = true, allowVarCollision = true)) {
+                            ensureImport(cu, slFqn)
+                            "ServerLevel"
+                        } else {
+                            slFqn
+                        }
+                        val slVar = "modporter\$sl"
+                        val ifStmt = parser.parseStatement("if ($recv.level() instanceof $slRef $slVar) { $recv.updateTrades($slVar); }")
+                            .result.orElseThrow { IllegalStateException("Failed to parse updateTrades statement") }
+                        exprStmt.replace(ifStmt)
+                        hitRules.add("fabric.h2.villager-data-api")
+                    } else {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric.h2.villager-data-api",
+                                file,
+                                mc.begin.map { it.line }.orElse(1),
+                                "[EVALUATION_ORDER_UNSAFE] AbstractVillager.updateTrades() requires ServerLevel in 26.1.2; receiver has side effects or call is not a standalone statement: $mc",
+                            )
+                        )
                     }
                 }
                 "teleport" -> if (mc.arguments.size == 6 && r.isSubtypeOrEqual(scopeFqn, setOf(SERVER_GAME_PACKET_LISTENER))) {
@@ -1327,7 +1434,13 @@ internal object Fabric2612WorldAndItemRules {
                 val hasSideEffect = listOf(superCall.getArgument(1), superCall.getArgument(2)).any { arg ->
                     arg.findAll(MethodCallExpr::class.java).isNotEmpty() ||
                         arg.findAll(ObjectCreationExpr::class.java).isNotEmpty() ||
-                        arg.findAll(AssignExpr::class.java).isNotEmpty()
+                        arg.findAll(AssignExpr::class.java).isNotEmpty() ||
+                        arg.findAll(UnaryExpr::class.java).any { u ->
+                            u.operator in setOf(
+                                UnaryExpr.Operator.POSTFIX_INCREMENT, UnaryExpr.Operator.POSTFIX_DECREMENT,
+                                UnaryExpr.Operator.PREFIX_INCREMENT, UnaryExpr.Operator.PREFIX_DECREMENT,
+                            )
+                        }
                 }
                 if (hasSideEffect) {
                     refusals.add(
@@ -1630,20 +1743,32 @@ public final class LegacySavedDataStorage {
 
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundSoundPacket;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.Permissions;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.block.Blocks;
 
 /**
  * Evaluation-preserving Fabric 26.1.2 adapters for removed 1.21.1 Entity water/bubble queries,
- * ServerPlayer.playNotifySound, and numeric CommandSourceStack.hasPermission(int).
+ * ServerPlayer.playNotifySound, Player.displayClientMessage, and numeric CommandSourceStack.hasPermission(int).
  */
 public final class LegacyEntityAndServerQueries {
     private LegacyEntityAndServerQueries() {}
+
+    public static void displayClientMessage(Player player, Component message, boolean overlay) {
+        if (player instanceof ServerPlayer serverPlayer) {
+            serverPlayer.sendSystemMessage(message, overlay);
+        } else if (overlay) {
+            player.sendOverlayMessage(message);
+        } else {
+            player.sendSystemMessage(message);
+        }
+    }
 
     public static boolean isInWaterRainOrBubble(Entity entity) {
         return entity.isInWaterOrRain() || entity.getInBlockState().is(Blocks.BUBBLE_COLUMN);

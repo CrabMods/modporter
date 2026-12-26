@@ -38,16 +38,19 @@ internal object Fabric2612ProjectLayout {
         val mixinDeclarations: List<MixinDeclaration>,
         val properties: Map<String, String>,
         val buildGradleText: String?,
+        val extraStagedJavaFiles: List<Path> = emptyList(),
     ) {
         val primaryJavaRoot: Path get() = javaRoots.firstOrNull() ?: root.resolve("src/main/java")
         val clientJavaRoot: Path get() = root.resolve("src/client/java").takeIf { it.isDirectory() } ?: primaryJavaRoot
         val primaryResourceRoot: Path get() = resourceRoots.firstOrNull() ?: root.resolve("src/main/resources")
         val allJavaFiles: List<Path>
-            get() = javaRoots.filter { it.isDirectory() }.flatMap { dir ->
+            get() = (javaRoots.filter { it.isDirectory() }.flatMap { dir ->
                 Files.walk(dir).use { s ->
                     s.filter { it.isRegularFile() && it.extension == "java" }.sorted().toList()
                 }
-            }.distinct()
+            }.map { it.toAbsolutePath().normalize() } + extraStagedJavaFiles.map { it.toAbsolutePath().normalize() })
+                .distinct()
+                .sorted()
     }
 
     private val SRC_DIR_PLUS_EQ = Regex(
@@ -55,11 +58,14 @@ internal object Fabric2612ProjectLayout {
     )
     private val QUOTED = Regex("""['"]([^'"]+)['"]""")
 
-    fun parseProperties(projectDir: Path): Map<String, String> {
-        val f = projectDir.resolve("gradle.properties")
-        if (!f.isRegularFile()) return emptyMap()
+    fun parseProperties(projectDir: Path, sdk: Fabric2612SdkContext? = null): Map<String, String> {
+        val root = projectDir.toAbsolutePath().normalize()
+        val f = root.resolve("gradle.properties")
+        val exists = sdk?.fileExists(root, f) ?: f.isRegularFile()
+        if (!exists) return emptyMap()
+        val text = sdk?.readText(root, f) ?: f.readText()
         val out = linkedMapOf<String, String>()
-        for (raw in f.readText().lineSequence()) {
+        for (raw in text.lineSequence()) {
             val line = raw.trim()
             if (line.isEmpty() || line.startsWith("#") || line.startsWith("!")) continue
             val eq = line.indexOf('=').takeIf { it >= 0 } ?: line.indexOf(':')
@@ -81,11 +87,13 @@ internal object Fabric2612ProjectLayout {
         }
     }
 
-    fun inspect(projectDir: Path): ProjectInfo {
+    fun inspect(projectDir: Path, sdk: Fabric2612SdkContext? = null): ProjectInfo {
         val root = projectDir.toAbsolutePath().normalize()
-        val buildFile = root.resolve("build.gradle").takeIf { it.isRegularFile() }
-            ?: root.resolve("build.gradle.kts").takeIf { it.isRegularFile() }
-        val buildText = buildFile?.readText()
+        fun exists(p: Path): Boolean = sdk?.fileExists(root, p) ?: p.isRegularFile()
+        fun read(p: Path): String = sdk?.readText(root, p) ?: p.readText()
+        val buildFile = root.resolve("build.gradle").takeIf { exists(it) }
+            ?: root.resolve("build.gradle.kts").takeIf { exists(it) }
+        val buildText = buildFile?.let { read(it) }
 
         val javaRels = linkedSetOf("src/main/java")
         val resRels = linkedSetOf("src/main/resources")
@@ -103,11 +111,11 @@ internal object Fabric2612ProjectLayout {
         val javaRoots = javaRels.map { root.resolve(it) }.filter { it.isDirectory() }.ifEmpty { listOf(root.resolve("src/main/java")) }
         val resRoots = resRels.map { root.resolve(it) }.filter { it.isDirectory() }.ifEmpty { listOf(root.resolve("src/main/resources")) }
 
-        val fmj = resRoots.map { it.resolve("fabric.mod.json") }.firstOrNull { it.isRegularFile() }
+        val fmj = resRoots.map { it.resolve("fabric.mod.json") }.firstOrNull { exists(it) }
         var modId: String? = null
         val mixins = mutableListOf<MixinDeclaration>()
         if (fmj != null) {
-            val obj = runCatching { Json.parseToJsonElement(fmj.readText()).jsonObject }.getOrNull()
+            val obj = runCatching { Json.parseToJsonElement(read(fmj)).jsonObject }.getOrNull()
             modId = obj?.get("id")?.jsonPrimitive?.content
             val arr = obj?.get("mixins") as? JsonArray
             if (arr != null) {
@@ -118,8 +126,8 @@ internal object Fabric2612ProjectLayout {
                             (el["environment"]?.jsonPrimitive?.content ?: "*")
                         else -> continue
                     }
-                    val cfgPath = resRoots.map { it.resolve(cfgName) }.firstOrNull { it.isRegularFile() }
-                    val cfgObj = cfgPath?.let { p -> runCatching { Json.parseToJsonElement(p.readText()).jsonObject }.getOrNull() }
+                    val cfgPath = resRoots.map { it.resolve(cfgName) }.firstOrNull { exists(it) }
+                    val cfgObj = cfgPath?.let { p -> runCatching { Json.parseToJsonElement(read(p)).jsonObject }.getOrNull() }
                     mixins.add(
                         MixinDeclaration(
                             configName = cfgName,
@@ -135,7 +143,8 @@ internal object Fabric2612ProjectLayout {
                 }
             }
         }
-        return ProjectInfo(root, javaRoots, resRoots, fmj, modId, detectMappingMode(buildText), mixins, parseProperties(root), buildText)
+        val extraStaged = sdk?.stagedJavaFiles(root, javaRoots).orEmpty()
+        return ProjectInfo(root, javaRoots, resRoots, fmj, modId, detectMappingMode(buildText), mixins, parseProperties(root, sdk), buildText, extraStaged)
     }
 
     fun isFabricProject(projectDir: Path): Boolean {

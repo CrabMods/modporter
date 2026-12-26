@@ -485,6 +485,8 @@ internal class Fabric2612Mappings(
             "net.fabricmc.fabric.api.client.command.v2.ClientCommandManager" to "net.fabricmc.fabric.api.client.command.v2.ClientCommands",
             "net.minecraft.network.PacketSendListener" to "io.netty.channel.ChannelFutureListener",
             "net.minecraft.client.gui.components.PlayerFaceRenderer" to "net.minecraft.client.gui.components.PlayerFaceExtractor",
+            "net.minecraft.client.GuiMessage" to "net.minecraft.client.multiplayer.chat.GuiMessage",
+            "net.minecraft.client.GuiMessageTag" to "net.minecraft.client.multiplayer.chat.GuiMessageTag",
             "net.minecraft.world.item.UseAnim" to "net.minecraft.world.item.ItemUseAnimation",
             "net.minecraft.world.entity.RelativeMovement" to "net.minecraft.world.entity.Relative",
             "net.minecraft.client.model.BatModel" to "net.minecraft.client.model.ambient.BatModel",

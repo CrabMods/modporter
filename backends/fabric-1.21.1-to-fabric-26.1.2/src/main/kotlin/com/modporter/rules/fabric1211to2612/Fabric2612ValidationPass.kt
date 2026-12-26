@@ -40,12 +40,12 @@ internal class Fabric2612ValidationPass(
             context.target.platform == "fabric@26.1.2" &&
             isApplicable(projectDir)
 
-    override fun analyze(projectDir: Path): PassResult = execute(projectDir)
-    override fun apply(projectDir: Path): PassResult = execute(projectDir)
+    override fun analyze(projectDir: Path): PassResult = execute(projectDir, write = false)
+    override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
 
-    private fun execute(projectDir: Path): PassResult {
+    private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
-        val info = Fabric2612ProjectLayout.inspect(root)
+        val info = Fabric2612ProjectLayout.inspect(root, sdk)
         val refusals = mutableListOf<RuleRefusal>()
         val accepted = mutableListOf<String>()
         val parser = JavaParser(
@@ -56,7 +56,7 @@ internal class Fabric2612ValidationPass(
 
         val parsed = linkedMapOf<Path, CompilationUnit>()
         for (file in info.allJavaFiles) {
-            val result = parser.parse(file)
+            val result = parser.parse(sdk.readText(root, file))
             if (!result.isSuccessful || result.result.isEmpty) {
                 refusals.add(RuleRefusal("fabric.h2.validate-no-deleted-apis", file, 1, "Failed to parse Java AST during validation."))
                 continue
@@ -110,6 +110,7 @@ internal class Fabric2612ValidationPass(
             accepted.add("fabric.h2.validate-no-deleted-apis")
             listOf(ReportNote("Validation", "Verified zero obsolete 1.21.1 Yarn/Official imports, qualified refs, or removed Fabric API calls across ${info.allJavaFiles.size} Java files."))
         } else emptyList()
+        sdk.flushOrDiscardAtValidation(root, refusals.isNotEmpty(), write)
         return PassResult(name, emptyList(), notes = notes, refusals = refusals, acceptedMatches = accepted, registeredRuleIds = registeredRuleIds)
     }
 }

@@ -123,6 +123,20 @@ def _copy_wrapper(repo_root: Path, ws_dir: Path, dist_url: str, dist_sha256: str
     )
 
 
+def merge_java_tool_options(existing: str | None) -> str:
+    tokens = (existing or "").strip()
+    additions: list[str] = []
+    if "-Duser.language=" not in tokens:
+        additions.append("-Duser.language=en")
+    if "-Duser.country=" not in tokens:
+        additions.append("-Duser.country=US")
+    if not additions:
+        return tokens
+    if not tokens:
+        return " ".join(additions)
+    return f"{tokens} {' '.join(additions)}"
+
+
 def _has_entries(jar_path: Path, required: tuple[str, ...]) -> bool:
     try:
         with zipfile.ZipFile(jar_path) as zf:
@@ -239,6 +253,7 @@ tasks.register('exportClasspathSpec') {{
     env["JAVA_HOME"] = str(jdk_home.resolve())
     env["GRADLE_USER_HOME"] = str(gradle_home.resolve())
     env["PATH"] = f"{jdk_home.resolve() / 'bin'}{os.pathsep}{env.get('PATH', '')}"
+    env["JAVA_TOOL_OPTIONS"] = merge_java_tool_options(env.get("JAVA_TOOL_OPTIONS"))
     print(f"[prepare_sdk] exporting {mc_version} SDK via {plugin_id}:{plugin_version} in {ws_dir}", flush=True)
     subprocess.run(
         [

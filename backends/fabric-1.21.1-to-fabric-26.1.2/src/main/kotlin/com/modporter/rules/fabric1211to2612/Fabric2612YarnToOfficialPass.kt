@@ -26,7 +26,6 @@ import java.nio.file.Path
 import java.util.jar.JarFile
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Pure JavaParser AST + symbol-ownership pass normalizing native Yarn 1.21.1 sources
@@ -285,13 +284,16 @@ internal class Fabric2612YarnToOfficialPass(
 
     private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
-        val info = Fabric2612ProjectLayout.inspect(root)
+        if (sdk.deferFlush) sdk.resetProjectState(root)
+        val info = Fabric2612ProjectLayout.inspect(root, sdk)
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
         val accepted = mutableListOf<String>()
+        val localWrites = linkedMapOf<Path, String>()
 
         if (info.mappingMode == Fabric2612ProjectLayout.MappingMode.AMBIGUOUS) {
             refusals.add(RuleRefusal("fabric.h2.yarn-to-official-class", root.resolve("build.gradle"), 1, "Ambiguous mapping mode: both Yarn and Official declared."))
+            sdk.commitStagedPass(root, emptyMap(), emptySet(), passHasRefusals = true, write = write)
             return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
         }
         if (info.mappingMode == Fabric2612ProjectLayout.MappingMode.OFFICIAL) {
@@ -311,7 +313,7 @@ internal class Fabric2612YarnToOfficialPass(
 
         val parsed = linkedMapOf<Path, CompilationUnit>()
         for (file in info.allJavaFiles) {
-            val result = parser.parse(file)
+            val result = parser.parse(sdk.readText(root, file))
             if (!result.isSuccessful || result.result.isEmpty) {
                 val msg = result.problems.joinToString("; ") { it.message }
                 refusals.add(RuleRefusal("fabric.h2.yarn-to-official-class", file, 1, "Failed to parse Java AST: $msg"))
@@ -869,9 +871,10 @@ internal class Fabric2612YarnToOfficialPass(
             if (fileChanged) {
                 changes.add(Change(file, 1, "Normalize Yarn 1.21.1 symbols to Official 1.21.1 (AST + symbol ownership)", "Yarn 1.21.1", "Official 1.21.1", Confidence.HIGH, "fabric.h2.yarn-to-official-class"))
                 accepted.add("fabric.h2.yarn-to-official-class")
-                if (write) file.writeText(cu.toString())
+                localWrites[file] = cu.toString()
             }
         }
+        sdk.commitStagedPass(root, localWrites, emptySet(), refusals.isNotEmpty(), write)
         return PassResult(name, changes, refusals = refusals, acceptedMatches = accepted, registeredRuleIds = registeredRuleIds)
     }
 
