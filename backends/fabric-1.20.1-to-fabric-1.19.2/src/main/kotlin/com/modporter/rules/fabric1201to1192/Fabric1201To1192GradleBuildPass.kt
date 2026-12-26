@@ -386,6 +386,20 @@ internal class Fabric1201To1192GradleBuildPass(
                     )
                 }
 
+            // 3a2. Fabric Loom 1.9+ `fabricApi { configureDataGeneration { client = true|false } }` -> Loom 1.8.13 `configureDataGeneration()`
+            for (dg in Fabric1201To1192GradleDsl.findFabricApiDataGenClientBlocks(buildParsed)) {
+                if (dg.clientOnly) {
+                    val before = origBuildText.substring(dg.startOffset, dg.endOffset)
+                    buildEdits.add(Fabric1201To1192GradleDsl.TextEdit(dg.startOffset, dg.endOffset, "configureDataGeneration()"))
+                    changes.add(Change(buildFile, dg.line, "Backport Loom 1.9+ configureDataGeneration { client = ... } to Loom $TARGET_LOOM_VERSION configureDataGeneration()", before.replace(Regex("""\s+"""), " "), "configureDataGeneration()", Confidence.HIGH, "fabric.b1201.loom-plugin"))
+                    execution.match("fabric.b1201.loom-plugin", buildFile, dg.line).accept()
+                } else {
+                    execution.match("fabric.b1201.loom-plugin", buildFile, dg.line).refuse(
+                        "[UNSUPPORTED_LOADER_API] Fabric Loom 1.9+ 'configureDataGeneration { client = ... }' with additional options is incompatible with Fabric Loom $TARGET_LOOM_VERSION."
+                    )
+                }
+            }
+
             // 3b. Java 21 -> 17 token sequences strictly outside comments and string literals
             for ((edit, beforeDesc) in Fabric1201To1192GradleDsl.findJava21Edits(buildParsed, TARGET_JAVA)) {
                 buildEdits.add(edit)
@@ -566,6 +580,18 @@ internal class Fabric1201To1192GradleBuildPass(
                         if (newRange != oldRange) {
                             deps[depKey] = JsonPrimitive(newRange)
                             fmjChanged = true
+                        }
+                    }
+                }
+                if (sdk.enforceSdkDependencies) {
+                    val providedIds = sdk.targetProvidedModIds
+                    for (depKey in deps.keys) {
+                        if (depKey in setOf("fabricloader", "minecraft", "java")) continue
+                        if ("\${" in depKey) continue
+                        if (depKey !in providedIds) {
+                            execution.match("fabric.b1201.fabric-mod-json", fmj, 1).refuse(
+                                "[MISSING_TARGET_SDK] fabric.mod.json declares required runtime mod dependency '$depKey' which is not provided by any JAR in the target 1.19.2 SDK lock."
+                            )
                         }
                     }
                 }

@@ -313,10 +313,7 @@ internal class Fabric1201To1192AstResolver(
         if (!clean.contains('.')) return resolveUnqualifiedType(clean, anchor)
         val head = clean.substringBefore('.')
         val tail = clean.substringAfter('.')
-        val headResolved = findLexicalType(head, anchor)
-            ?: cu.types.firstOrNull { it.nameAsString == head }?.let { typeDeclFqn(it) }
-            ?: explicitImports[head]
-            ?: (if (pkgName.isEmpty()) head else "$pkgName.$head").takeIf { it in allTypes }
+        val headResolved = resolveUnqualifiedType(head, anchor)
         if (headResolved != null && !headResolved.startsWith("<typevar>:")) {
             val cand = "$headResolved.$tail"
             if (isKnownType(cand)) return cand
@@ -906,6 +903,9 @@ internal class Fabric1201To1192AstResolver(
             "net.minecraft.client.network.AbstractClientPlayerEntity" to setOf("net.minecraft.entity.player.PlayerEntity"),
             "net.minecraft.server.network.ServerPlayerEntity" to setOf("net.minecraft.entity.player.PlayerEntity"),
             "net.minecraft.entity.player.PlayerEntity" to setOf("net.minecraft.entity.LivingEntity"),
+            "net.minecraft.entity.passive.AbstractHorseEntity" to setOf("net.minecraft.entity.passive.AnimalEntity"),
+            "net.minecraft.entity.passive.AnimalEntity" to setOf("net.minecraft.entity.mob.MobEntity"),
+            "net.minecraft.entity.mob.MobEntity" to setOf("net.minecraft.entity.LivingEntity"),
             "net.minecraft.entity.LivingEntity" to setOf("net.minecraft.entity.Entity"),
             "net.minecraft.client.world.ClientWorld" to setOf("net.minecraft.world.World"),
             "net.minecraft.server.world.ServerWorld" to setOf("net.minecraft.world.World"),

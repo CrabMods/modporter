@@ -1231,4 +1231,140 @@ class Fabric1201To1192MigrationTest {
         assertEquals(0, Fabric1201To1192ValidationPass(npCtx).apply(noPluginsProj).refusals.size)
         assertEquals(noPluginsBuild, noPluginsProj.resolve("build.gradle").readText())
     }
+
+    @Test
+    fun `backports Mixin Shadow methods unused PositionUpdater Inject DamageSource msgId Loom 1_9 datagen and refuses wildcard Settings create MixinExtras expression DamageSource getType and unbacked fmj depends`() {
+        // 1. Positive: @Shadow ServerPlayerEntity.getServerWorld() -> getWorld(), unused Entity.PositionUpdater @Inject inverse,
+        //    DamageSource.getType().msgId() -> getName(), and fabricApi { configureDataGeneration { client = true } } -> configureDataGeneration()
+        val okProj = tempDir.resolve("m9-positive-rules")
+        writeProject(
+            okProj,
+            mapOf(
+                "com/synth/demo1201/ServerPlayerShadowMixin.java" to """
+                    package com.synth.demo1201;
+                    import net.minecraft.server.network.ServerPlayerEntity;
+                    import net.minecraft.server.world.ServerWorld;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    @Mixin(ServerPlayerEntity.class)
+                    public abstract class ServerPlayerShadowMixin {
+                        @Shadow public abstract ServerWorld getServerWorld();
+                        public ServerWorld helper() { return this.getServerWorld(); }
+                    }
+                """.trimIndent(),
+                "com/synth/demo1201/HorseRideMixin.java" to """
+                    package com.synth.demo1201;
+                    import net.minecraft.entity.Entity;
+                    import net.minecraft.entity.passive.AbstractHorseEntity;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(AbstractHorseEntity.class)
+                    public abstract class HorseRideMixin {
+                        @Inject(method = "updatePassengerPosition(Lnet/minecraft/entity/Entity;Lnet/minecraft/entity/Entity${'$'}PositionUpdater;)V", at = @At("TAIL"))
+                        private void onPos(Entity passenger, Entity.PositionUpdater unusedUpdater, CallbackInfo ci) {
+                            passenger.setPosition(0, 0, 0);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo1201/AnvilCheck.java" to """
+                    package com.synth.demo1201;
+                    import net.minecraft.entity.damage.DamageSource;
+                    public class AnvilCheck {
+                        public boolean isAnvil(DamageSource src) {
+                            return src.getType().msgId().equals("anvil");
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        okProj.resolve("build.gradle").writeText(
+            """
+            plugins { id 'fabric-loom' version '1.9-SNAPSHOT' }
+            fabricApi {
+                configureDataGeneration {
+                    client = true
+                }
+            }
+            dependencies {
+                minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
+                mappings "net.fabricmc:yarn:${'$'}{project.yarn_mappings}:v2"
+            }
+            """.trimIndent() + "\n"
+        )
+        val okCtx = Fabric1201To1192SdkContext(null)
+        assertEquals(0, Fabric1201To1192GradleBuildPass(okCtx).apply(okProj).refusals.size)
+        assertEquals(0, Fabric1201To1192TypedApiPass(okCtx).apply(okProj).refusals.size)
+        assertEquals(0, Fabric1201To1192ValidationPass(okCtx).apply(okProj).refusals.size)
+        assertTrue(okProj.resolve("build.gradle").readText().contains("configureDataGeneration()"))
+        assertFalse(okProj.resolve("build.gradle").readText().contains("client = true"))
+        val spOut = okProj.resolve("src/main/java/com/synth/demo1201/ServerPlayerShadowMixin.java").readText()
+        assertTrue(spOut.contains("ServerWorld getWorld();"), spOut)
+        assertTrue(spOut.contains("return this.getWorld();"), spOut)
+        val hrOut = okProj.resolve("src/main/java/com/synth/demo1201/HorseRideMixin.java").readText()
+        assertTrue(hrOut.contains("updatePassengerPosition(Lnet/minecraft/entity/Entity;)V"), hrOut)
+        assertTrue(hrOut.contains("private void onPos(Entity passenger, CallbackInfo ci)"), hrOut)
+        val acOut = okProj.resolve("src/main/java/com/synth/demo1201/AnvilCheck.java").readText()
+        assertTrue(acOut.contains("""src.getName().equals("anvil")"""), acOut)
+
+        // 2. Negative: wildcard `import net.minecraft.block.*; AbstractBlock.Settings.create()`, bare DamageSource.getType(),
+        //    used Entity.PositionUpdater, MixinExtras 0.5+ @Expression, FabricDataGenerator.createPack(), and unbacked fmj depends
+        val badProj = tempDir.resolve("m9-negative-refusals")
+        writeProject(
+            badProj,
+            mapOf(
+                "com/synth/demo1201/WildSettings.java" to """
+                    package com.synth.demo1201;
+                    import net.minecraft.block.*;
+                    import net.minecraft.entity.damage.DamageSource;
+                    import net.fabricmc.fabric.api.datagen.v1.FabricDataGenerator;
+                    import com.llamalad7.mixinextras.expression.Expression;
+                    public class WildSettings {
+                        public Object bad(DamageSource s, FabricDataGenerator gen) {
+                            return "" + AbstractBlock.Settings.create() + s.getType().toString() + gen.createPack();
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo1201/UsedUpdaterMixin.java" to """
+                    package com.synth.demo1201;
+                    import net.minecraft.entity.Entity;
+                    import net.minecraft.entity.passive.AbstractHorseEntity;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(AbstractHorseEntity.class)
+                    public abstract class UsedUpdaterMixin {
+                        @Inject(method = "updatePassengerPosition(Lnet/minecraft/entity/Entity;Lnet/minecraft/entity/Entity${'$'}PositionUpdater;)V", at = @At("TAIL"))
+                        private void onPos(Entity passenger, Entity.PositionUpdater updater, CallbackInfo ci) {
+                            updater.accept(passenger, 0, 0, 0);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        badProj.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.16.10","minecraft":"~1.20.1","origins":">=1.6"}}"""
+        )
+        val badSdkCtx = Fabric1201To1192SdkContext(
+            sdkPair = null,
+            targetModsOverride = mapOf(
+                "fabricloader" to Fabric1201To1192SdkContext.ModInfo("fabricloader", "0.16.10", badProj.resolve("loader.jar")),
+                "fabric-api" to Fabric1201To1192SdkContext.ModInfo("fabric-api", "0.77.0+1.19.2", badProj.resolve("fapi.jar")),
+            ),
+        )
+        val gBad = Fabric1201To1192GradleBuildPass(badSdkCtx).apply(badProj)
+        assertTrue(gBad.refusals.any { it.ruleId == "fabric.b1201.fabric-mod-json" && it.reason.contains("origins") }, "${gBad.refusals}")
+
+        val apiBad = Fabric1201To1192TypedApiPass(Fabric1201To1192SdkContext(null)).apply(badProj)
+        val apiReasons = apiBad.refusals.map { it.reason }
+        assertTrue(apiReasons.any { it.contains("AbstractBlock.Settings.create()") }, "$apiReasons")
+        assertTrue(apiReasons.any { it.contains("DamageSource.getType()") }, "$apiReasons")
+        assertTrue(apiReasons.any { it.contains("FabricDataGenerator.createPack()") }, "$apiReasons")
+        assertTrue(apiReasons.any { it.contains("com.llamalad7.mixinextras.expression.Expression") }, "$apiReasons")
+        // Used PositionUpdater must NOT be stripped (left for validation refusal)
+        val origUsed = badProj.resolve("src/main/java/com/synth/demo1201/UsedUpdaterMixin.java").readText()
+        assertTrue(origUsed.contains("Entity.PositionUpdater updater"), origUsed)
+    }
 }

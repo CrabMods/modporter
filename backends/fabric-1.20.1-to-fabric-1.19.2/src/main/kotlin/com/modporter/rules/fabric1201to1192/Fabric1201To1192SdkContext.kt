@@ -7,6 +7,8 @@ import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeS
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.registry.SdkPair
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayInputStream
@@ -77,6 +79,29 @@ internal class Fabric1201To1192SdkContext(
             map.putIfAbsent(info.id, info)
         }
         map
+    }
+
+    /**
+     * All mod IDs provided at runtime by the target 1.19.2 SDK classpath (including `provides`
+     * aliases and nested JiJ Fabric API sub-module JARs under `META-INF/jars/`).
+     */
+    val targetProvidedModIds: Set<String> by lazy {
+        val out = linkedSetOf<String>()
+        if (targetModsOverride != null) {
+            out.addAll(targetModsOverride.keys)
+            if ("fabric-api" in out) {
+                out.add("fabric")
+                out.add("fabric-api-base")
+            }
+            if ("cloth-config" in out) out.add("cloth-config2")
+            if ("cloth-config2" in out) out.add("cloth-config")
+            return@lazy out
+        }
+        val pair = sdkPair ?: return@lazy emptySet()
+        for (jar in pair.targetClasspath) {
+            collectFabricProvidedModIds(jar, out)
+        }
+        out
     }
 
     val targetYarnVersion: String? by lazy {
@@ -151,6 +176,46 @@ internal class Fabric1201To1192SdkContext(
                 ModInfo(id, version, jar)
             }
         }.getOrNull()
+    }
+
+    private fun collectFabricProvidedModIds(jar: Path, out: MutableSet<String>) {
+        if (!jar.isRegularFile()) return
+        fun parseFmjText(text: String) {
+            val obj = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
+            (obj["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let { out.add(it) }
+            val provides = obj["provides"] as? JsonArray
+            if (provides != null) {
+                for (el in provides) {
+                    (el as? JsonPrimitive)?.takeIf { it.isString }?.content?.let { out.add(it) }
+                }
+            }
+        }
+        runCatching {
+            JarFile(jar.toFile()).use { jf ->
+                jf.getJarEntry("fabric.mod.json")?.let { e ->
+                    parseFmjText(jf.getInputStream(e).bufferedReader(UTF_8).use { it.readText() })
+                }
+                val entries = jf.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    if (!entry.isDirectory && entry.name.startsWith("META-INF/jars/") && entry.name.endsWith(".jar")) {
+                        val bytes = jf.getInputStream(entry).use { it.readBytes() }
+                        runCatching {
+                            java.util.zip.ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+                                var ze = zis.nextEntry
+                                while (ze != null) {
+                                    if (ze.name == "fabric.mod.json") {
+                                        parseFmjText(zis.bufferedReader(UTF_8).readText())
+                                        break
+                                    }
+                                    ze = zis.nextEntry
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun loadInjectiveClassRenames(): Map<String, String> {

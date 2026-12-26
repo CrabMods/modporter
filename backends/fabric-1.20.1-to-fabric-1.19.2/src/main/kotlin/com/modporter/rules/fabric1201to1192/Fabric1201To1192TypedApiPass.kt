@@ -184,9 +184,20 @@ internal class Fabric1201To1192TypedApiPass(
             ("net.minecraft.network.packet.s2c.play.EntitySpawnS2CPacket" to "entityType") to "entityTypeId",
         )
 
+        private val RENAMED_METHODS_1201_TO_1192 = mapOf(
+            Triple("net.minecraft.server.network.ServerPlayerEntity", "getServerWorld", 0) to "getWorld",
+            Triple("net.minecraft.entity.LivingEntity", "getProjectileType", 1) to "getArrowType",
+            Triple("net.minecraft.block.AbstractBlock", "isTransparent", 3) to "isTranslucent",
+            Triple("net.minecraft.block.Block", "isTransparent", 3) to "isTranslucent",
+            Triple("net.minecraft.item.ItemUsageContext", "getHorizontalPlayerFacing", 0) to "getPlayerFacing",
+            Triple("net.minecraft.network.packet.s2c.play.EntitySpawnS2CPacket", "getEntityType", 0) to "getEntityTypeId",
+            Triple("net.minecraft.loot.LootManager", "getLootTable", 1) to "getTable",
+        )
+
         private val ALWAYS_UNSUPPORTED_1201_PREFIXES = listOf(
             "net.minecraft.item.trim.",
             "net.minecraft.resource.featuretoggle.",
+            "com.llamalad7.mixinextras.expression.",
         )
 
         private val ALWAYS_UNSUPPORTED_1201_TYPES = setOf(
@@ -302,6 +313,10 @@ internal class Fabric1201To1192TypedApiPass(
             add("net.minecraft.loot.context.LootContext.Builder")
             add("net.minecraft.loot.context.LootContextType")
             add("net.minecraft.entity.player.PlayerEntity")
+            add("net.minecraft.entity.Entity")
+            add("net.minecraft.entity.Entity.PositionUpdater")
+            add("net.minecraft.entity.damage.DamageSource")
+            add("net.fabricmc.fabric.api.datagen.v1.FabricDataGenerator")
             add("net.minecraft.util.Identifier")
             add("net.fabricmc.fabric.api.event.Event")
             addAll(table.targetClasses)
@@ -388,7 +403,7 @@ internal class Fabric1201To1192TypedApiPass(
                 val fqn = imp.nameAsString
                 val line = imp.begin.map { it.line }.orElse(1)
                 if (isAlwaysUnsupported(fqn) ||
-                    (imp.isAsterisk && (fqn == "net.minecraft.item.trim" || fqn == "net.minecraft.resource.featuretoggle"))
+                    (imp.isAsterisk && (fqn == "net.minecraft.item.trim" || fqn == "net.minecraft.resource.featuretoggle" || fqn == "com.llamalad7.mixinextras.expression"))
                 ) {
                     refuse(
                         "fabric.b1201.refuse-unsupported-1201-feature",
@@ -568,6 +583,44 @@ internal class Fabric1201To1192TypedApiPass(
                 }
             }
 
+            // 7a. Verified lossless DamageSource.getType().msgId() -> DamageSource.getName() (bytecode-identical in 1.20.1 & 1.19.2)
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString != "msgId" || mc.arguments.isNotEmpty()) continue
+                val inner = mc.scope.orElse(null) as? MethodCallExpr ?: continue
+                if (inner.nameAsString != "getType" || inner.arguments.isNotEmpty() || inner.scope.isEmpty) continue
+                val srcExpr = inner.scope.get()
+                val srcType = r.resolveExprType(srcExpr)?.replace('$', '.') ?: continue
+                if (r.isSubtypeOrEqual(srcType, setOf("net.minecraft.entity.damage.DamageSource"))) {
+                    mc.replace(MethodCallExpr(srcExpr.clone(), "getName"))
+                    hitRules.add("fabric.b1201.entity-and-block-api")
+                }
+            }
+            // Fail closed on any remaining DamageSource.getType() / getTypeRegistryEntry() or FabricDataGenerator.createPack()
+            for (mc in cu.findAll(MethodCallExpr::class.java)) {
+                if (mc.arguments.isEmpty() && mc.scope.isPresent) {
+                    val recvType = r.resolveExprType(mc.scope.get())?.replace('$', '.')
+                    if (recvType != null &&
+                        mc.nameAsString in setOf("getType", "getTypeRegistryEntry") &&
+                        r.isSubtypeOrEqual(recvType, setOf("net.minecraft.entity.damage.DamageSource"))
+                    ) {
+                        refuse(
+                            "fabric.b1201.refuse-unsupported-1201-feature",
+                            mc.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] DamageSource.${mc.nameAsString}() returns 1.19.4+/1.20.1 DamageType which has no lossless equivalent on Fabric 1.19.2.",
+                        )
+                    } else if (recvType != null &&
+                        mc.nameAsString == "createPack" &&
+                        r.isSubtypeOrEqual(recvType, setOf("net.fabricmc.fabric.api.datagen.v1.FabricDataGenerator"))
+                    ) {
+                        refuse(
+                            "fabric.b1201.refuse-unsupported-1201-feature",
+                            mc.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] FabricDataGenerator.createPack() was added in Fabric API 1.19.3+ and does not exist on Fabric 1.19.2.",
+                        )
+                    }
+                }
+            }
+
             // 7. Verified lossless 1.20.1 -> 1.19.2 Entity/Block/Item/Packet/Loot/MathHelper inverses
             for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
                 val mName = mc.nameAsString
@@ -711,19 +764,88 @@ internal class Fabric1201To1192TypedApiPass(
             for (td in cu.findAll(TypeDeclaration::class.java)) {
                 val targets = r.resolveMixinTargets(td)
                 if (targets.isEmpty()) continue
+                val allEntityTargets = targets.all { r.isSubtypeOrEqual(it.replace('$', '.'), setOf("net.minecraft.entity.Entity")) }
                 for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                    // 7b. @Accessor field renames
                     for (ann in md.annotations) {
-                        if (ann.nameAsString.substringAfterLast('.') != "Accessor") continue
-                        val strLit = when (ann) {
-                            is SingleMemberAnnotationExpr -> ann.memberValue as? StringLiteralExpr
-                            is NormalAnnotationExpr -> ann.pairs.firstOrNull { it.nameAsString == "value" }?.value as? StringLiteralExpr
-                            else -> null
-                        } ?: continue
-                        for (tgt in targets) {
-                            val mapped = RENAMED_FIELDS_1201_TO_1192[tgt.replace('$', '.') to strLit.value] ?: continue
-                            strLit.setString(mapped)
-                            hitRules.add("fabric.b1201.entity-and-block-api")
-                            break
+                        val annSimple = ann.nameAsString.substringAfterLast('.')
+                        if (annSimple == "Accessor") {
+                            val strLit = when (ann) {
+                                is SingleMemberAnnotationExpr -> ann.memberValue as? StringLiteralExpr
+                                is NormalAnnotationExpr -> ann.pairs.firstOrNull { it.nameAsString == "value" }?.value as? StringLiteralExpr
+                                else -> null
+                            } ?: continue
+                            for (tgt in targets) {
+                                val mapped = RENAMED_FIELDS_1201_TO_1192[tgt.replace('$', '.') to strLit.value] ?: continue
+                                strLit.setString(mapped)
+                                hitRules.add("fabric.b1201.entity-and-block-api")
+                                break
+                            }
+                        } else if (annSimple == "Invoker") {
+                            val strLit = when (ann) {
+                                is SingleMemberAnnotationExpr -> ann.memberValue as? StringLiteralExpr
+                                is NormalAnnotationExpr -> ann.pairs.firstOrNull { it.nameAsString == "value" }?.value as? StringLiteralExpr
+                                else -> null
+                            } ?: continue
+                            val oldName = strLit.value
+                            val arity = md.parameters.size
+                            val mappedNames = targets.map { tgt ->
+                                resolveRenamedMixinMethod(tgt, oldName, arity, r, table, projectHierarchy)
+                            }
+                            val unique = mappedNames.distinct()
+                            if (unique.size == 1 && unique[0] != null && unique[0] != oldName) {
+                                strLit.setString(unique[0]!!)
+                                hitRules.add("fabric.b1201.entity-and-block-api")
+                            }
+                        } else if (annSimple == "Inject" && allEntityTargets) {
+                            // 7c. Lossless inverse of Entity.updatePassengerPosition(Entity, Entity$PositionUpdater)V
+                            //     strictly when the 2nd Entity.PositionUpdater parameter is unused in the handler body.
+                            val updDesc1201 = "updatePassengerPosition(Lnet/minecraft/entity/Entity;Lnet/minecraft/entity/Entity\$PositionUpdater;)V"
+                            val updDesc1192 = "updatePassengerPosition(Lnet/minecraft/entity/Entity;)V"
+                            val matchingLits = ann.findAll(StringLiteralExpr::class.java)
+                                .filter { it.value == updDesc1201 || it.value == "updatePassengerPosition" }
+                            if (matchingLits.isNotEmpty() && md.parameters.size >= 2) {
+                                val p1 = md.getParameter(1)
+                                val p1Type = r.resolveTypeFqn(p1.type)?.replace('$', '.')
+                                if (p1Type == "net.minecraft.entity.Entity.PositionUpdater") {
+                                    val p1Name = p1.nameAsString
+                                    val p1Used = md.body.map { body ->
+                                        body.findAll(NameExpr::class.java).any { it.nameAsString == p1Name }
+                                    }.orElse(true)
+                                    if (!p1Used) {
+                                        for (lit in matchingLits) {
+                                            if (lit.value == updDesc1201) lit.setString(updDesc1192)
+                                        }
+                                        md.parameters.removeAt(1)
+                                        hitRules.add("fabric.b1201.entity-and-block-api")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // 7d. @Shadow method renames (e.g. ServerPlayerEntity.getServerWorld() -> getWorld())
+                    if (md.annotations.any { it.nameAsString.substringAfterLast('.') == "Shadow" }) {
+                        val oldName = md.nameAsString
+                        val arity = md.parameters.size
+                        val mappedNames = targets.map { tgt ->
+                            resolveRenamedMixinMethod(tgt, oldName, arity, r, table, projectHierarchy)
+                        }
+                        val unique = mappedNames.distinct()
+                        val newName = if (unique.size == 1) unique[0] else null
+                        if (newName != null && newName != oldName) {
+                            val hasConflict = td.members.filterIsInstance<MethodDeclaration>()
+                                .any { it !== md && it.nameAsString == newName && it.parameters.size == arity }
+                            if (!hasConflict) {
+                                md.setName(newName)
+                                for (mc in td.findAll(MethodCallExpr::class.java)) {
+                                    if (mc.nameAsString == oldName && mc.arguments.size == arity &&
+                                        (mc.scope.isEmpty || mc.scope.get() is ThisExpr)
+                                    ) {
+                                        mc.setName(newName)
+                                    }
+                                }
+                                hitRules.add("fabric.b1201.entity-and-block-api")
+                            }
                         }
                     }
                 }
@@ -731,14 +853,19 @@ internal class Fabric1201To1192TypedApiPass(
                     if (fd.annotations.none { it.nameAsString.substringAfterLast('.') == "Shadow" }) continue
                     for (v in fd.variables) {
                         val oldField = v.nameAsString
-                        for (tgt in targets) {
-                            val mapped = RENAMED_FIELDS_1201_TO_1192[tgt.replace('$', '.') to oldField] ?: continue
+                        val mappedFields = targets.map { tgt ->
+                            val cleanTgt = tgt.replace('$', '.')
+                            RENAMED_FIELDS_1201_TO_1192[cleanTgt to oldField]
+                                ?: (table.lookupField(cleanTgt, oldField, projectHierarchy) as? Fabric1201To1192MappingTable.MemberLookup.Renamed)?.targetName
+                        }
+                        val unique = mappedFields.distinct()
+                        val mapped = if (unique.size == 1) unique[0] else null
+                        if (mapped != null && mapped != oldField) {
                             v.setName(mapped)
                             for (fa in td.findAll(FieldAccessExpr::class.java)) {
                                 if (fa.nameAsString == oldField && fa.scope is ThisExpr) fa.setName(mapped)
                             }
                             hitRules.add("fabric.b1201.entity-and-block-api")
-                            break
                         }
                     }
                 }
@@ -990,6 +1117,24 @@ internal class Fabric1201To1192TypedApiPass(
             else -> emptyList()
         }
         return supers.mapNotNull { r.resolveTypeFqn(it)?.replace('$', '.') }
+    }
+
+    private fun resolveRenamedMixinMethod(
+        targetFqn: String,
+        methodName: String,
+        arity: Int,
+        r: Fabric1201To1192AstResolver,
+        table: Fabric1201To1192MappingTable,
+        projectHierarchy: Map<String, Set<String>>,
+    ): String? {
+        val cleanTgt = targetFqn.replace('$', '.')
+        for ((key, newName) in RENAMED_METHODS_1201_TO_1192) {
+            if (key.second == methodName && key.third == arity && r.isSubtypeOrEqual(cleanTgt, setOf(key.first))) {
+                return newName
+            }
+        }
+        val looked = table.lookupMethod(cleanTgt, methodName, arity, projectHierarchy)
+        return (looked as? Fabric1201To1192MappingTable.MemberLookup.Renamed)?.targetName
     }
 
     private fun ensureImport(cu: CompilationUnit, fqn: String) {

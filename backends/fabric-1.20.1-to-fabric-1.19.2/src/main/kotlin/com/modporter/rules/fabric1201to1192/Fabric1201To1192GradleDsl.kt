@@ -750,6 +750,65 @@ internal object Fabric1201To1192GradleDsl {
         return out
     }
 
+    data class ConfigureDataGenClientBlock(
+        val startOffset: Int,
+        val endOffset: Int,
+        val line: Int,
+        val clientOnly: Boolean,
+    )
+
+    /**
+     * Finds `configureDataGeneration { ... }` blocks inside a top-level `fabricApi { ... }` block
+     * that set Fabric Loom 1.9+'s `client = true|false` (or `client.set(true|false)`).
+     * Reports `clientOnly = true` strictly when `client` is the sole statement in the block.
+     */
+    fun findFabricApiDataGenClientBlocks(parsed: ParsedScript): List<ConfigureDataGenClientBlock> {
+        val code = parsed.codeTokens
+        val out = mutableListOf<ConfigureDataGenClientBlock>()
+        for (block in parsed.blocks) {
+            if (block.name != "configureDataGeneration" || block.depth != 1 || block.parentName != "fabricApi") continue
+            val inner = code.subList(block.lbraceTokenIndex + 1, block.rbraceTokenIndex)
+                .filter { it.kind != TokenKind.NEWLINE && it.kind != TokenKind.SEMI }
+            val hasClientProp = inner.indices.any { idx ->
+                val t = inner[idx]
+                if (t.kind != TokenKind.IDENT || t.text != "client") return@any false
+                val eqForm = idx + 2 < inner.size && inner[idx + 1].kind == TokenKind.EQ &&
+                    inner[idx + 2].kind == TokenKind.IDENT && inner[idx + 2].text in setOf("true", "false")
+                val setForm = idx + 5 < inner.size && inner[idx + 1].kind == TokenKind.DOT &&
+                    inner[idx + 2].kind == TokenKind.IDENT && inner[idx + 2].text == "set" &&
+                    inner[idx + 3].kind == TokenKind.LPAREN &&
+                    inner[idx + 4].kind == TokenKind.IDENT && inner[idx + 4].text in setOf("true", "false") &&
+                    inner[idx + 5].kind == TokenKind.RPAREN
+                eqForm || setForm
+            }
+            if (!hasClientProp) continue
+            val clientOnly = (
+                inner.size == 3 &&
+                    inner[0].kind == TokenKind.IDENT && inner[0].text == "client" &&
+                    inner[1].kind == TokenKind.EQ &&
+                    inner[2].kind == TokenKind.IDENT && inner[2].text in setOf("true", "false")
+                ) || (
+                inner.size == 6 &&
+                    inner[0].kind == TokenKind.IDENT && inner[0].text == "client" &&
+                    inner[1].kind == TokenKind.DOT &&
+                    inner[2].kind == TokenKind.IDENT && inner[2].text == "set" &&
+                    inner[3].kind == TokenKind.LPAREN &&
+                    inner[4].kind == TokenKind.IDENT && inner[4].text in setOf("true", "false") &&
+                    inner[5].kind == TokenKind.RPAREN
+                )
+            val headerTok = code[block.headerTokenIndex]
+            out.add(
+                ConfigureDataGenClientBlock(
+                    startOffset = headerTok.start,
+                    endOffset = code[block.rbraceTokenIndex].end,
+                    line = headerTok.line,
+                    clientOnly = clientOnly,
+                )
+            )
+        }
+        return out
+    }
+
     /**
      * Finds Java 21 -> targetJava token sequences strictly in non-comment, non-string code tokens.
      */
