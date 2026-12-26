@@ -342,8 +342,8 @@ class RuleCatalogTest(unittest.TestCase):
         rows = list(inventory.json_records("api-types.json", payload))
         self.assertEqual([r[1] for r in rows], ["candidate", "constraints", "constraints"])
 
-    def test_all_table_backed_routes_have_1750_plus_verified_contracts(self):
-        self.assertGreaterEqual(len(self.specs), 1750)
+    def test_all_table_backed_routes_have_2000_plus_verified_contracts(self):
+        self.assertGreaterEqual(len(self.specs), 2000)
         table_backed_routes = (
             "forge-1.7.10-to-forge-1.8.9",
             "forge-1.8.9-to-forge-1.12.2",
@@ -359,11 +359,19 @@ class RuleCatalogTest(unittest.TestCase):
         summary_by_route = {row["id"]: row for row in rules.review(ROOT) if "contracts" in row}
         self.assertGreaterEqual(len(summary_by_route["forge-1.8.9-to-forge-1.12.2"]["contracts"]), 278)
         self.assertGreaterEqual(len(summary_by_route["forge-1.12.2-to-forge-1.16.5"]["contracts"]), 455)
-        self.assertGreaterEqual(len(summary_by_route["forge-1.16.5-to-forge-1.18.2"]["contracts"]), 419)
+        self.assertGreaterEqual(len(summary_by_route["forge-1.16.5-to-forge-1.18.2"]["contracts"]), 665)
         self.assertGreaterEqual(len(summary_by_route["forge-1.18.2-to-forge-1.19.2"]["contracts"]), 190)
         self.assertEqual(len(summary_by_route["forge-1.20.1-to-neoforge-1.21.1"]["contracts"]), 53)
         self.assertGreaterEqual(len(summary_by_route["neoforge-1.21.1-to-forge-1.20.1"]["contracts"]), 180)
         self.assertGreaterEqual(len(summary_by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contracts"]), 180)
+        self.assertIn("minecraft.forge1165.server-advancement-manager", summary_by_route["forge-1.16.5-to-forge-1.18.2"]["contracts"])
+        self.assertIn("minecraft.forge1165.inventory-change-trigger", summary_by_route["forge-1.16.5-to-forge-1.18.2"]["contracts"])
+        self.assertIn("minecraft.forge1165.command-source", summary_by_route["forge-1.16.5-to-forge-1.18.2"]["contracts"])
+        self.assertIn("minecraft.forge1165.block-pos-argument", summary_by_route["forge-1.16.5-to-forge-1.18.2"]["contracts"])
+        self.assertIn("minecraft.forge1165.loot-tables", summary_by_route["forge-1.16.5-to-forge-1.18.2"]["contracts"])
+        self.assertIn("minecraft.forge1165.set-item-count-function", summary_by_route["forge-1.16.5-to-forge-1.18.2"]["contracts"])
+        self.assertIn("minecraft.forge1165.poi-manager", summary_by_route["forge-1.16.5-to-forge-1.18.2"]["contracts"])
+        self.assertIn("minecraft.forge1165.saved-data", summary_by_route["forge-1.16.5-to-forge-1.18.2"]["contracts"])
         self.assertIn("minecraft.forge1122.ender-dragon-entity", summary_by_route["forge-1.12.2-to-forge-1.16.5"]["contracts"])
         self.assertIn("minecraft.forge1122.melee-attack-goal", summary_by_route["forge-1.12.2-to-forge-1.16.5"]["contracts"])
         self.assertIn("minecraft.forge1122.biped-model", summary_by_route["forge-1.12.2-to-forge-1.16.5"]["contracts"])
