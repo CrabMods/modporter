@@ -758,7 +758,10 @@ class BuildSystemPass(
         }
         val pins = portCandidates.verifyFor(targetProfile.coordinate)
         if (pins.isEmpty()) return DependencyCatalogSnapshot(buildReceiptSha256(bytes), entries)
-        val candidates = pins.map { DependencyCatalogEntry(it.entry.sourceModule, buildReceiptSha256(Json.encodeToString(it.entry))) }
+        val candidates = pins.flatMap { pin ->
+            val sha = buildReceiptSha256(Json.encodeToString(pin.entry))
+            pin.entry.sourceModules().map { DependencyCatalogEntry(it, sha) }
+        }
         val combined = entries.filter { entry -> candidates.none { it.forgePrefix == entry.forgePrefix } } + candidates
         // Keep the accepted base-catalog identity; each selected override is bound by its own
         // decision's catalogEntrySha256, including source, artifact and receipt identities.

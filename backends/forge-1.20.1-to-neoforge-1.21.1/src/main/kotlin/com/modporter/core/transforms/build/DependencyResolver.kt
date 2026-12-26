@@ -33,11 +33,13 @@ class DependencyResolver(
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
     private val json = Json { ignoreUnknownKeys = true }
-    private val candidateDeps: List<KnownDep> = portCandidates.verifyFor(target).map { pin ->
-        KnownDep(forgePrefix = pin.entry.sourceModule, packagePrefixes = pin.entry.packagePrefixes,
-            neoforgeCoords = listOf(NeoForgeCoord(coord = pin.entry.coordinate, transitive = pin.entry.transitive)),
-            mavenUrl = pin.repository.toUri().toASCIIString(), status = "available",
-            notes = "ModPorter candidate; source=${pin.entry.sourceRevision}; SHA-256=${pin.entry.sha256}")
+    private val candidateDeps: List<KnownDep> = portCandidates.verifyFor(target).flatMap { pin ->
+        pin.entry.sourceModules().map { module ->
+            KnownDep(forgePrefix = module, packagePrefixes = pin.entry.packagePrefixes,
+                neoforgeCoords = listOf(NeoForgeCoord(coord = pin.entry.coordinate, transitive = pin.entry.transitive)),
+                mavenUrl = pin.repository.toUri().toASCIIString(), status = "available",
+                notes = "ModPorter candidate; source=${pin.entry.sourceRevision}; SHA-256=${pin.entry.sha256}")
+        }
     }
     private val knownDeps: List<KnownDep> = candidateDeps + loadKnownDeps().filter { known ->
         candidateDeps.none { it.forgePrefix == known.forgePrefix }
