@@ -102,6 +102,7 @@ internal class Forge1182ToForge1165TypedApiPass(
         Forge1182SemanticRewriters.RULE_CONTAINER_BACKPORT,
         Forge1182SemanticRewriters.RULE_JAVA8_STDLIB,
         Forge1182OverlayRegistryBackport.RULE_OVERLAY_REGISTRY,
+        Forge1182BlockEntityTickerBackport.RULE_BLOCK_ENTITY_TICKER,
         Forge1182Java8Downleveler.RULE_RECORD_DOWNLEVEL,
         Forge1182Java8Downleveler.RULE_PATTERN_INSTANCEOF,
         Forge1182Java8Downleveler.RULE_SWITCH_DOWNLEVEL,
@@ -183,27 +184,38 @@ internal class Forge1182ToForge1165TypedApiPass(
         }
 
         val hierarchy = buildProjectHierarchy(parsedFiles.map { it.third }, sourceIndex, targetIndex)
+        val tickerPlan = Forge1182BlockEntityTickerBackport.planProjectTickers(
+            parsedFiles = parsedFiles,
+            targetIndex = targetIndex,
+            ancestorsOf = { fqn -> collectAncestors(fqn, hierarchy.directParents, sourceIndex) },
+            typeFqn = { unit, cls -> typeFqn(unit, cls) },
+            resolveTypeFqnInCu = { unit, cit ->
+                val imp = buildSimpleImportMap(unit)
+                val wc = buildWildcardPackageList(unit)
+                val p = unit.packageDeclaration.map { it.nameAsString }.orElse("")
+                resolveTypeFqn(cit, imp, wc, p, hierarchy.sourceClassFqns, sourceIndex)
+            },
+        )
         val bridgePackage = parsedFiles
             .mapNotNull { it.third.packageDeclaration.map { pd -> pd.nameAsString }.orElse(null)?.takeIf(String::isNotEmpty) }
             .distinct()
             .sortedWith(compareBy<String> { it.length }.thenBy { it })
             .firstOrNull()
             ?: "modporter.overlay"
+        val pendingWrites = LinkedHashMap<Path, String>()
         var needsOverlayBridge = false
 
         for ((file, rel, cu) in parsedFiles) {
             val fileChanges = mutableListOf<Change>()
             val fileErrors = mutableListOf<String>()
-            val fileUsedBridge = transformCompilationUnit(cu, rel, sourceIndex, targetIndex, hierarchy, fileChanges, fileErrors, bridgePackage)
+            val fileUsedBridge = transformCompilationUnit(cu, rel, sourceIndex, targetIndex, hierarchy, fileChanges, fileErrors, bridgePackage, tickerPlan)
             if (fileUsedBridge) needsOverlayBridge = true
             errors += fileErrors
 
-            // Only emit rewritten file when this file had clean AST edits and zero refusals.
+            // Stage clean rewritten files in memory only; never write partial per-file edits to disk.
             if (fileChanges.isNotEmpty() && fileErrors.isEmpty()) {
                 changes += fileChanges
-                if (apply) {
-                    Files.writeString(file, cu.toString(), UTF_8)
-                }
+                pendingWrites[file] = cu.toString()
             }
         }
 
@@ -222,12 +234,10 @@ internal class Forge1182ToForge1165TypedApiPass(
                 Confidence.HIGH,
                 Forge1182OverlayRegistryBackport.RULE_OVERLAY_REGISTRY,
             )
-            if (apply) {
-                Files.createDirectories(bridgeFile.parent)
-                Files.writeString(bridgeFile, Forge1182OverlayRegistryBackport.generateBridgeSource(bridgePackage), UTF_8)
-            }
+            pendingWrites[bridgeFile] = Forge1182OverlayRegistryBackport.generateBridgeSource(bridgePackage)
         }
 
+        sdkContext.commitOrStage(pendingWrites, apply, errors.isNotEmpty())
         return PassResult(name, changes, errors, registeredRuleIds = registeredRuleIds)
     }
 
@@ -318,6 +328,7 @@ internal class Forge1182ToForge1165TypedApiPass(
         changes: MutableList<Change>,
         errors: MutableList<String>,
         bridgePackage: String = cu.packageDeclaration.map { it.nameAsString }.orElse("").ifEmpty { "modporter.overlay" },
+        tickerPlan: Forge1182BlockEntityTickerBackport.ProjectTickerPlan = Forge1182BlockEntityTickerBackport.ProjectTickerPlan.EMPTY,
     ): Boolean {
         val mappings = sdkContext.mappings
         val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
@@ -372,6 +383,15 @@ internal class Forge1182ToForge1165TypedApiPass(
             targetIndex = targetIndex,
             resolveOwner = { expr -> resolveOwnerType(expr, simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, ::enclosingTypeAncestors) },
             neededImports = neededImports,
+            changes = changes,
+            errors = errors,
+        )
+
+        Forge1182BlockEntityTickerBackport.rewriteBlockFile(
+            cu = cu,
+            rel = rel,
+            plan = tickerPlan,
+            simpleToOldFqn = simpleToOldFqn,
             changes = changes,
             errors = errors,
         )
@@ -962,6 +982,15 @@ internal class Forge1182ToForge1165TypedApiPass(
                 changes += Change(rel, line, "Reverse-map type qualifier $oldSimple -> $newSimple", oldSimple, newSimple, Confidence.HIGH, RULE_CLASS_RENAME)
             }
         }
+
+        // 10. Inject 1.16.5 ITickableTileEntity#tick() onto target BlockEntity subclasses after all renames complete
+        Forge1182BlockEntityTickerBackport.applyBlockEntityTicks(
+            cu = cu,
+            rel = rel,
+            plan = tickerPlan,
+            typeFqn = { unit, cls -> typeFqn(unit, cls) },
+            changes = changes,
+        )
         return usedOverlayBridge
     }
 

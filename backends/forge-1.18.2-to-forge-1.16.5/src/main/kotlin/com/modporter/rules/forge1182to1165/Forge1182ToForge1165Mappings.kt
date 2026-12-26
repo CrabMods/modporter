@@ -759,7 +759,6 @@ internal class Forge1182ToForge1165Mappings private constructor(
 
         /** 1.17/1.18-only Minecraft classes/APIs that have no lossless 1.16.5 equivalent. */
         internal val UNSUPPORTED_117_118_FEATURES = mapOf(
-            "net.minecraft.world.level.block.entity.BlockEntityTicker" to "1.18.2 BlockEntityTicker functional ticker API has no drop-in 1.16.5 equivalent (ITickableTileEntity uses no-arg tick())",
             "net.minecraft.tags.TagKey" to "1.18.2 TagKey API has no lossless drop-in equivalent in 1.16.5 ITag/ITag.INamedTag",
             "net.minecraft.core.Holder" to "1.18.2 Holder<T> registry indirection does not exist in Minecraft 1.16.5",
             "net.minecraft.core.HolderSet" to "1.18.2 HolderSet<T> registry indirection does not exist in Minecraft 1.16.5",

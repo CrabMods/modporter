@@ -44,7 +44,9 @@ internal class Forge1182ToForge1165GradleBuildPass(
     override fun finishProject(projectDir: Path) = Unit
 
     private fun run(project: Path, apply: Boolean): PassResult {
+        sdkContext.resetRunState()
         if (sdkContext.sdkPair == null) {
+            sdkContext.recordRefusal()
             return PassResult(
                 name,
                 emptyList(),
@@ -54,8 +56,10 @@ internal class Forge1182ToForge1165GradleBuildPass(
         }
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
+        val pendingWrites = LinkedHashMap<Path, String>()
 
         if (Files.isRegularFile(project.resolve("build.gradle.kts"))) {
+            sdkContext.recordRefusal()
             return PassResult(
                 name,
                 emptyList(),
@@ -79,7 +83,7 @@ internal class Forge1182ToForge1165GradleBuildPass(
                     Confidence.HIGH,
                     RULE_GRADLE,
                 )
-                if (apply) Files.writeString(buildFile, after, UTF_8)
+                pendingWrites[buildFile] = after
             }
         }
 
@@ -97,7 +101,7 @@ internal class Forge1182ToForge1165GradleBuildPass(
                     Confidence.HIGH,
                     RULE_GRADLE,
                 )
-                if (apply) Files.writeString(settingsFile, after, UTF_8)
+                pendingWrites[settingsFile] = after
             }
         }
 
@@ -120,7 +124,7 @@ internal class Forge1182ToForge1165GradleBuildPass(
                                     Confidence.HIGH,
                                     RULE_GRADLE,
                                 )
-                                if (apply) Files.writeString(helperScript, after, UTF_8)
+                                pendingWrites[helperScript] = after
                             }
                         }
                 }
@@ -140,7 +144,7 @@ internal class Forge1182ToForge1165GradleBuildPass(
                             Confidence.HIGH,
                             RULE_PROPERTIES,
                         )
-                        if (apply) Files.writeString(propsFile, after, UTF_8)
+                        pendingWrites[propsFile] = after
                     }
                 }
             }
@@ -158,7 +162,7 @@ internal class Forge1182ToForge1165GradleBuildPass(
                         Confidence.HIGH,
                         RULE_WRAPPER,
                     )
-                    if (apply) Files.writeString(wrapperFile, after, UTF_8)
+                    pendingWrites[wrapperFile] = after
                 }
             }
         }
@@ -178,7 +182,7 @@ internal class Forge1182ToForge1165GradleBuildPass(
                         Confidence.HIGH,
                         RULE_MODS_TOML,
                     )
-                    if (apply) Files.writeString(modsToml, after, UTF_8)
+                    pendingWrites[modsToml] = after
                 }
             }
             Files.walk(root).use { stream ->
@@ -200,12 +204,13 @@ internal class Forge1182ToForge1165GradleBuildPass(
                             Confidence.HIGH,
                             RULE_MIXIN_CONFIG,
                         )
-                        if (apply) Files.writeString(mixinFile, after, UTF_8)
+                        pendingWrites[mixinFile] = after
                     }
                 }
             }
         }
 
+        sdkContext.commitOrStage(pendingWrites, apply, errors.isNotEmpty())
         return PassResult(name, changes, errors, registeredRuleIds = registeredRuleIds)
     }
 
@@ -279,14 +284,14 @@ internal class Forge1182ToForge1165GradleBuildPass(
 
     internal fun rewriteGradle8ArchiveProps(source: String): String {
         var text = source
-        // Gradle 8 Jar/AbstractArchiveTask property renames (removed in Gradle 8); match horizontal whitespace only
-        text = text.replace(Regex("""(?m)^([ \t]*)classifier(?:[ \t]*=[ \t]*|[ \t]+|[ \t]*\([ \t]*)(['"][^'"]*['"])[ \t]*\)?""")) {
+        // Gradle 8 Jar/AbstractArchiveTask property renames (removed in Gradle 8); match string literals or property identifiers
+        text = text.replace(Regex("""(?m)^([ \t]*)classifier(?:[ \t]*=[ \t]*|[ \t]+|[ \t]*\([ \t]*)(['"][^'"]*['"]|[A-Za-z_][A-Za-z0-9_.]*)[ \t]*\)?""")) {
             "${it.groupValues[1]}archiveClassifier = ${it.groupValues[2]}"
         }
-        text = text.replace(Regex("""(?m)^([ \t]*)appendix(?:[ \t]*=[ \t]*|[ \t]+|[ \t]*\([ \t]*)(['"][^'"]*['"])[ \t]*\)?""")) {
+        text = text.replace(Regex("""(?m)^([ \t]*)appendix(?:[ \t]*=[ \t]*|[ \t]+|[ \t]*\([ \t]*)(['"][^'"]*['"]|[A-Za-z_][A-Za-z0-9_.]*)[ \t]*\)?""")) {
             "${it.groupValues[1]}archiveAppendix = ${it.groupValues[2]}"
         }
-        text = text.replace(Regex("""(?m)^([ \t]*)baseName(?:[ \t]*=[ \t]*|[ \t]+|[ \t]*\([ \t]*)(['"][^'"]*['"])[ \t]*\)?""")) {
+        text = text.replace(Regex("""(?m)^([ \t]*)baseName(?:[ \t]*=[ \t]*|[ \t]+|[ \t]*\([ \t]*)(['"][^'"]*['"]|[A-Za-z_][A-Za-z0-9_.]*)[ \t]*\)?""")) {
             "${it.groupValues[1]}archiveBaseName = ${it.groupValues[2]}"
         }
         return text
@@ -312,11 +317,11 @@ internal class Forge1182ToForge1165GradleBuildPass(
 
     internal fun rewriteProperties(source: String): String {
         var text = source
-        text = text.replace(Regex("""(?m)^((?:mod_)?minecraft_version\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_MC_VERSION" }
+        text = text.replace(Regex("""(?mi)^((?:mod_)?minecraft_version\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_MC_VERSION" }
         text = text.replace(Regex("""(?m)^((?:mc|minecraft)[Vv]ersion\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_MC_VERSION" }
-        text = text.replace(Regex("""(?m)^(mc_version\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_MC_VERSION" }
-        text = text.replace(Regex("""(?m)^(mc_version_range\s*=\s*).*$""")) { "${it.groupValues[1]}[1.16.5,1.17)" }
-        text = text.replace(Regex("""(?m)^(forge_version\s*=\s*)(.*)$""")) { m ->
+        text = text.replace(Regex("""(?mi)^(mc_version\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_MC_VERSION" }
+        text = text.replace(Regex("""(?mi)^(mc_version_range\s*=\s*).*$""")) { "${it.groupValues[1]}[1.16.5,1.17)" }
+        text = text.replace(Regex("""(?mi)^(forge_version\s*=\s*)(.*)$""")) { m ->
             val oldVal = m.groupValues[2].trim()
             if (oldVal.startsWith("[")) m.value
             else if (oldVal.startsWith("net.minecraftforge:forge:")) "${m.groupValues[1]}net.minecraftforge:forge:$TARGET_MC_VERSION-$TARGET_FORGE_VERSION"
@@ -330,15 +335,15 @@ internal class Forge1182ToForge1165GradleBuildPass(
             else if (Regex("""^1\.1\d(?:\.\d+)?-""").containsMatchIn(oldVal)) "${m.groupValues[1]}$TARGET_MC_VERSION-$TARGET_FORGE_VERSION"
             else "${m.groupValues[1]}$TARGET_FORGE_VERSION"
         }
-        text = text.replace(Regex("""(?m)^(mappings?_channel\s*=\s*).*$""")) { "${it.groupValues[1]}snapshot" }
-        text = text.replace(Regex("""(?m)^(mappings?_version\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_MCP_SNAPSHOT" }
+        text = text.replace(Regex("""(?mi)^(mappings?_channel\s*=\s*).*$""")) { "${it.groupValues[1]}snapshot" }
+        text = text.replace(Regex("""(?mi)^(mappings?_version\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_MCP_SNAPSHOT" }
         text = text.replace(Regex("""(?m)^(mappings?[Cc]hannel\s*=\s*).*$""")) { "${it.groupValues[1]}snapshot" }
         text = text.replace(Regex("""(?m)^(mappings?[Vv]ersion\s*=\s*).*$""")) { "${it.groupValues[1]}$TARGET_MCP_SNAPSHOT" }
-        text = text.replace(Regex("""(?m)^((?:mod_)?minecraft_version_range\s*=\s*).*$""")) { "${it.groupValues[1]}[1.16.5,1.17)" }
-        text = text.replace(Regex("""(?m)^((?:mod_)?forge_version(?:_range)?\s*=\s*\[).*$""")) { "${it.groupValues[1]}36,)" }
-        text = text.replace(Regex("""(?m)^(forge_version_range\s*=\s*).*$""")) { "${it.groupValues[1]}[36,)" }
-        text = text.replace(Regex("""(?m)^((?:mod_)?loader_version(?:_range)?\s*=\s*).*$""")) { "${it.groupValues[1]}[36,)" }
-        text = text.replace(Regex("""(?m)^(java_version\s*=\s*).*$""")) { "${it.groupValues[1]}8" }
+        text = text.replace(Regex("""(?mi)^((?:mod_)?minecraft_version_range\s*=\s*).*$""")) { "${it.groupValues[1]}[1.16.5,1.17)" }
+        text = text.replace(Regex("""(?mi)^((?:mod_)?forge_version(?:_range)?\s*=\s*\[).*$""")) { "${it.groupValues[1]}36,)" }
+        text = text.replace(Regex("""(?mi)^(forge_version_range\s*=\s*).*$""")) { "${it.groupValues[1]}[36,)" }
+        text = text.replace(Regex("""(?mi)^((?:mod_)?loader_version(?:_range)?\s*=\s*).*$""")) { "${it.groupValues[1]}[36,)" }
+        text = text.replace(Regex("""(?mi)^(java_version\s*=\s*).*$""")) { "${it.groupValues[1]}8" }
         text = text.replace(Regex("""(?m)^(javaVersion\s*=\s*).*$""")) { "${it.groupValues[1]}8" }
         return text
     }

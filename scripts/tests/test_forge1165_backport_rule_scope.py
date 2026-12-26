@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import gzip
+import importlib.util
 import json
 from pathlib import Path
 import sys
@@ -82,6 +84,45 @@ class Forge1165BackportRuleScopeTest(unittest.TestCase):
         self.assertEqual(f_map[("net.minecraft.client.KeyMapping", "f_90814_")], "field_151472_e")
         m_map = {(r[2], r[1]): r[5] for r in srg_rows if r[0] == "M"}
         self.assertEqual(m_map[("net.minecraft.client.renderer.LevelRenderer", "m_109782_")], "func_228445_b_")
+
+    def test_smoke_runner_propagates_en_us_locale_and_preserves_existing_java_tool_options(self):
+        smoke_path = BACKEND_DIR / "validation" / "smoke_runner.py"
+        spec = importlib.util.spec_from_file_location("forge1182_to_1165_smoke_runner", smoke_path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        env = module._with_en_us_locale(
+            {"JAVA_TOOL_OPTIONS": "-Duser.home=/tmp/custom-home", "PATH": "/usr/bin"},
+            java_home=Path("/opt/jdk17"),
+            gradle_home=Path("/tmp/gradle-home"),
+        )
+        tokens = env["JAVA_TOOL_OPTIONS"].split()
+        self.assertIn("-Duser.home=/tmp/custom-home", tokens)
+        self.assertIn("-Duser.language=en", tokens)
+        self.assertIn("-Duser.country=US", tokens)
+        self.assertEqual(env["GRADLE_USER_HOME"], str(Path("/tmp/gradle-home")))
+
+        # Idempotence: already-present en_US flags are not duplicated
+        env2 = module._with_en_us_locale(env)
+        self.assertEqual(env2["JAVA_TOOL_OPTIONS"].split().count("-Duser.language=en"), 1)
+        self.assertEqual(env2["JAVA_TOOL_OPTIONS"].split().count("-Duser.country=US"), 1)
+
+        # Every subprocess.run call in smoke_runner.py must explicitly pass env=
+        tree = ast.parse(smoke_path.read_text("utf-8"))
+        subproc_calls = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "run"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "subprocess"
+        ]
+        self.assertGreaterEqual(len(subproc_calls), 3)
+        for call in subproc_calls:
+            kw_names = {kw.arg for kw in call.keywords}
+            self.assertIn("env", kw_names, f"subprocess.run at line {call.lineno} missing env= with en_US locale")
 
 
 if __name__ == "__main__":

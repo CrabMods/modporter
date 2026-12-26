@@ -18,7 +18,70 @@ import java.nio.file.Path
 internal class Forge1182BackportSdkContext(
     val sdkPair: SdkPair? = null,
     val portCandidates: PortCandidateCatalog = PortCandidateCatalog.EMPTY,
+    val deferFlush: Boolean = false,
 ) {
+    private val stagedWrites = LinkedHashMap<Path, String>()
+    var hasPriorRefusal: Boolean = false
+        private set
+
+    fun resetRunState() {
+        stagedWrites.clear()
+        hasPriorRefusal = false
+    }
+
+    fun stageWrite(path: Path, content: String) {
+        stagedWrites[path.toAbsolutePath().normalize()] = content
+    }
+
+    fun readStagedOrDisk(path: Path): String {
+        val key = path.toAbsolutePath().normalize()
+        stagedWrites[key]?.let { return it }
+        return Forge1182BackportJavaLayout.readUtf8(path)
+    }
+
+    fun stagedPaths(): Set<Path> = stagedWrites.keys.toSet()
+
+    fun recordRefusal() {
+        hasPriorRefusal = true
+        stagedWrites.clear()
+    }
+
+    fun discardStaged() {
+        stagedWrites.clear()
+    }
+
+    fun commitOrStage(pendingWrites: Map<Path, String>, apply: Boolean, hasErrors: Boolean) {
+        if (!deferFlush) {
+            if (!hasErrors && apply) {
+                for ((path, content) in pendingWrites) {
+                    path.parent?.let { Files.createDirectories(it) }
+                    Files.writeString(path, content, UTF_8)
+                }
+            }
+            return
+        }
+        if (hasErrors || hasPriorRefusal) {
+            recordRefusal()
+            return
+        }
+        for ((path, content) in pendingWrites) {
+            stageWrite(path, content)
+        }
+    }
+
+    fun flushStaged() {
+        if (hasPriorRefusal) {
+            stagedWrites.clear()
+            return
+        }
+        val entries = stagedWrites.entries.toList()
+        stagedWrites.clear()
+        for ((path, content) in entries) {
+            path.parent?.let { Files.createDirectories(it) }
+            Files.writeString(path, content, UTF_8)
+        }
+    }
+
     val mappings: Forge1182ToForge1165Mappings get() = Forge1182ToForge1165Mappings.INSTANCE
 
     val sourceIndex: Forge1182BackportSdkIndex? by lazy {

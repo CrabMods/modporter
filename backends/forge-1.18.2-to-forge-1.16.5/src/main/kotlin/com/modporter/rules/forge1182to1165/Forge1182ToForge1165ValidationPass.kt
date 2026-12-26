@@ -32,23 +32,45 @@ internal class Forge1182ToForge1165ValidationPass(
         )
     }
 
-    override fun analyze(projectDir: Path) = run(projectDir)
-    override fun apply(projectDir: Path) = run(projectDir)
+    override fun analyze(projectDir: Path) = run(projectDir, apply = false)
+    override fun apply(projectDir: Path) = run(projectDir, apply = true)
     override fun finishProject(projectDir: Path) = Unit
 
-    private fun run(project: Path): PassResult {
+    private fun run(project: Path, apply: Boolean): PassResult {
         if (sdkContext.sdkPair == null) {
+            sdkContext.discardStaged()
+            return PassResult(name, emptyList(), registeredRuleIds = registeredRuleIds)
+        }
+        if (sdkContext.hasPriorRefusal) {
+            sdkContext.discardStaged()
             return PassResult(name, emptyList(), registeredRuleIds = registeredRuleIds)
         }
         val errors = mutableListOf<String>()
+        val projNorm = project.toAbsolutePath().normalize()
+        val filesToCheck = LinkedHashSet<Path>()
         for (file in Forge1182BackportJavaLayout.javaFiles(project, includeTests = false)) {
-            val text = SourceMask.mask(Forge1182BackportJavaLayout.readUtf8(file))
+            filesToCheck.add(file.toAbsolutePath().normalize())
+        }
+        for (staged in sdkContext.stagedPaths()) {
+            if (staged.toString().endsWith(".java") && staged.startsWith(projNorm)) {
+                filesToCheck.add(staged)
+            }
+        }
+        for (file in filesToCheck) {
+            val text = SourceMask.mask(sdkContext.readStagedOrDisk(file))
             for (stale in STALE_1182_IMPORTS) {
                 val pat = Regex("""(?m)^\s*import\s+(?:static\s+)?${Regex.escape(stale)}(?:\.\w+)?\s*;""")
                 if (pat.containsMatchIn(text)) {
-                    errors += "${project.relativize(file)}: unmigrated 1.18.2 Mojang import '$stale'"
+                    errors += "${projNorm.relativize(file)}: unmigrated 1.18.2 Mojang import '$stale'"
                 }
             }
+        }
+        if (errors.isNotEmpty() || sdkContext.hasPriorRefusal) {
+            sdkContext.recordRefusal()
+        } else if (apply) {
+            sdkContext.flushStaged()
+        } else {
+            sdkContext.discardStaged()
         }
         val accepted = if (errors.isEmpty()) listOf(RULE_VALIDATION) else emptyList()
         return PassResult(name, emptyList(), errors, acceptedMatches = accepted, registeredRuleIds = registeredRuleIds)

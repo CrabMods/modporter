@@ -1,6 +1,7 @@
 package com.modporter.rules.forge1182to1165
 
 import com.modporter.platforms.PlatformCoordinate
+import com.modporter.registry.PipelineOptions
 import com.modporter.registry.SdkPair
 import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
@@ -185,6 +186,15 @@ class Forge1182ToForge1165Test {
                     methods = listOf("<init>" to "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)V"),
                 ),
                 "net.minecraft.world.level.block.EntityBlock" to classBytes("net.minecraft.world.level.block.EntityBlock", isInterface = true),
+                "net.minecraft.world.level.block.BaseEntityBlock" to classBytes(
+                    "net.minecraft.world.level.block.BaseEntityBlock",
+                    superFqn = "net.minecraft.world.level.block.Block",
+                    interfaces = listOf("net.minecraft.world.level.block.EntityBlock"),
+                ),
+                "net.minecraft.world.level.block.entity.BlockEntityTicker" to classBytes(
+                    "net.minecraft.world.level.block.entity.BlockEntityTicker",
+                    isInterface = true,
+                ),
                 "net.minecraftforge.common.extensions.IForgeBlock" to classBytes(
                     "net.minecraftforge.common.extensions.IForgeBlock",
                     isInterface = true,
@@ -539,6 +549,23 @@ class Forge1182ToForge1165Test {
                 ),
                 "com.mojang.blaze3d.vertex.VertexConsumer" to classBytes("com.mojang.blaze3d.vertex.VertexConsumer", isInterface = true),
                 "net.minecraft.world.phys.shapes.VoxelShape" to classBytes("net.minecraft.world.phys.shapes.VoxelShape"),
+                "net.minecraft.world.level.LevelAccessor" to classBytes(
+                    "net.minecraft.world.level.LevelAccessor",
+                    isInterface = true,
+                    methods = listOf(
+                        "scheduleTick" to "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/Block;I)V",
+                        "scheduleTick" to "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/material/Fluid;I)V",
+                    ),
+                ),
+                "net.minecraft.world.level.material.Fluid" to classBytes("net.minecraft.world.level.material.Fluid"),
+                "net.minecraft.world.level.material.FlowingFluid" to classBytes(
+                    "net.minecraft.world.level.material.FlowingFluid",
+                    superFqn = "net.minecraft.world.level.material.Fluid",
+                ),
+                "net.minecraft.world.level.material.Fluids" to classBytes(
+                    "net.minecraft.world.level.material.Fluids",
+                    fields = listOf("WATER" to "Lnet/minecraft/world/level/material/FlowingFluid;"),
+                ),
                 "net.minecraft.client.renderer.LevelRenderer" to classBytes(
                     "net.minecraft.client.renderer.LevelRenderer",
                     methods = listOf("renderShape" to "(Lcom/mojang/blaze3d/vertex/PoseStack;Lcom/mojang/blaze3d/vertex/VertexConsumer;Lnet/minecraft/world/phys/shapes/VoxelShape;DDDFFFF)V"),
@@ -837,13 +864,26 @@ class Forge1182ToForge1165Test {
                 ),
                 "net.minecraft.tileentity.TileEntity" to classBytes(
                     "net.minecraft.tileentity.TileEntity",
-                    fields = listOf("world" to "Lnet/minecraft/world/World;"),
+                    fields = listOf(
+                        "world" to "Lnet/minecraft/world/World;",
+                        "pos" to "Lnet/minecraft/util/math/BlockPos;",
+                    ),
                     methods = listOf(
                         "remove" to "()V",
                         "markDirty" to "()V",
+                        "getBlockState" to "()Lnet/minecraft/block/BlockState;",
                         "write" to "(Lnet/minecraft/nbt/CompoundNBT;)Lnet/minecraft/nbt/CompoundNBT;",
                         "read" to "(Lnet/minecraft/block/BlockState;Lnet/minecraft/nbt/CompoundNBT;)V",
                     ),
+                ),
+                "net.minecraft.tileentity.ITickableTileEntity" to classBytes(
+                    "net.minecraft.tileentity.ITickableTileEntity",
+                    isInterface = true,
+                    methods = listOf("tick" to "()V"),
+                ),
+                "net.minecraft.block.ContainerBlock" to classBytes(
+                    "net.minecraft.block.ContainerBlock",
+                    superFqn = "net.minecraft.block.Block",
                 ),
                 "net.minecraft.tileentity.TileEntityType" to classBytes(
                     "net.minecraft.tileentity.TileEntityType",
@@ -873,6 +913,28 @@ class Forge1182ToForge1165Test {
                     methods = listOf("<init>" to "()V"),
                 ),
                 "net.minecraft.block.ITileEntityProvider" to classBytes("net.minecraft.block.ITileEntityProvider", isInterface = true),
+                "net.minecraft.world.ITickList" to classBytes(
+                    "net.minecraft.world.ITickList",
+                    isInterface = true,
+                    methods = listOf("scheduleTick" to "(Lnet/minecraft/util/math/BlockPos;Ljava/lang/Object;I)V"),
+                ),
+                "net.minecraft.world.IWorld" to classBytes(
+                    "net.minecraft.world.IWorld",
+                    isInterface = true,
+                    methods = listOf(
+                        "getPendingBlockTicks" to "()Lnet/minecraft/world/ITickList;",
+                        "getPendingFluidTicks" to "()Lnet/minecraft/world/ITickList;",
+                    ),
+                ),
+                "net.minecraft.fluid.Fluid" to classBytes("net.minecraft.fluid.Fluid"),
+                "net.minecraft.fluid.FlowingFluid" to classBytes(
+                    "net.minecraft.fluid.FlowingFluid",
+                    superFqn = "net.minecraft.fluid.Fluid",
+                ),
+                "net.minecraft.fluid.Fluids" to classBytes(
+                    "net.minecraft.fluid.Fluids",
+                    fields = listOf("WATER" to "Lnet/minecraft/fluid/FlowingFluid;"),
+                ),
                 "net.minecraftforge.common.extensions.IForgeBlock" to classBytes(
                     "net.minecraftforge.common.extensions.IForgeBlock",
                     isInterface = true,
@@ -3321,5 +3383,617 @@ class Forge1182ToForge1165Test {
         val invOut = Files.readString(invFile)
         assertTrue("public ItemStack getStackInSlot(int slot)" in invOut, invOut)
         assertTrue("return super.getStackInSlot(slot);" in invOut, invOut)
+    }
+
+    @Test
+    fun `BlockEntityTicker backports losslessly to ITickableTileEntity and refuses state-dependent or conflicting tickers`() {
+        val pair = makeSdkPair()
+        val project = tempDir.resolve("mod-m10-ticker-ok")
+        val javaDir = project.resolve("src/main/java/com/example/m10tick")
+        Files.createDirectories(javaDir)
+
+        val blockFile = javaDir.resolve("HopperBlock.java")
+        Files.writeString(
+            blockFile,
+            """
+            package com.example.m10tick;
+
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.level.block.BaseEntityBlock;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.entity.BlockEntityTicker;
+            import net.minecraft.world.level.block.entity.BlockEntityType;
+            import net.minecraft.world.level.block.state.BlockState;
+
+            public class HopperBlock extends BaseEntityBlock {
+                public static BlockEntityType<HopperBE> TYPE;
+
+                @Override
+                public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
+                    return new HopperBE(pos, state);
+                }
+
+                @Override
+                public <T extends BlockEntity> BlockEntityTicker<T> getTicker(Level level, BlockState state, BlockEntityType<T> type) {
+                    return level.isClientSide ? null : createTickerHelper(type, TYPE, HopperBE::serverTick);
+                }
+            }
+            """.trimIndent(),
+        )
+
+        val beFile = javaDir.resolve("HopperBE.java")
+        Files.writeString(
+            beFile,
+            """
+            package com.example.m10tick;
+
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.state.BlockState;
+
+            public class HopperBE extends BlockEntity {
+                public HopperBE(BlockPos pos, BlockState state) {
+                    super(HopperBlock.TYPE, pos, state);
+                }
+
+                public static void serverTick(Level level, BlockPos pos, BlockState state, HopperBE be) {
+                    be.setChanged();
+                }
+            }
+            """.trimIndent(),
+        )
+
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val res = pass.apply(project)
+        assertTrue(res.errors.isEmpty(), "Unexpected errors: ${res.errors}")
+        assertTrue(res.changes.any { it.ruleId == Forge1182BlockEntityTickerBackport.RULE_BLOCK_ENTITY_TICKER }, res.changes.toString())
+
+        val blockOut = Files.readString(blockFile)
+        assertFalse("BlockEntityTicker" in blockOut, blockOut)
+        assertFalse("getTicker" in blockOut, blockOut)
+        assertTrue("createNewTileEntity" in blockOut, blockOut)
+
+        val beOut = Files.readString(beFile)
+        assertTrue("import net.minecraft.tileentity.ITickableTileEntity;" in beOut, beOut)
+        assertTrue("implements ITickableTileEntity" in beOut, beOut)
+        assertTrue("public void tick()" in beOut, beOut)
+        assertTrue("if (this.world.isRemote)" in beOut, beOut)
+        assertTrue("HopperBE.serverTick(this.world, this.pos, this.getBlockState(), this);" in beOut, beOut)
+
+        // Negative 1: state-dependent getTicker must fail closed with [NON_LOSSLESS_FEATURE]
+        val badStateProj = tempDir.resolve("mod-m10-ticker-state")
+        val badStateDir = badStateProj.resolve("src/main/java/com/example/m10bad")
+        Files.createDirectories(badStateDir)
+        Files.writeString(
+            badStateDir.resolve("StateBlock.java"),
+            """
+            package com.example.m10bad;
+
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.level.block.BaseEntityBlock;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.entity.BlockEntityTicker;
+            import net.minecraft.world.level.block.entity.BlockEntityType;
+            import net.minecraft.world.level.block.state.BlockState;
+
+            public class StateBlock extends BaseEntityBlock {
+                @Override
+                public <T extends BlockEntity> BlockEntityTicker<T> getTicker(Level level, BlockState state, BlockEntityType<T> type) {
+                    return state == null ? null : createTickerHelper(type, null, StateBE::tick);
+                }
+            }
+            """.trimIndent(),
+        )
+        Files.writeString(
+            badStateDir.resolve("StateBE.java"),
+            """
+            package com.example.m10bad;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.state.BlockState;
+            public class StateBE extends BlockEntity {
+                public StateBE(BlockPos p, BlockState s) { super(null, p, s); }
+                public static void tick(Level l, BlockPos p, BlockState s, StateBE be) {}
+            }
+            """.trimIndent(),
+        )
+        val badStateRes = pass.analyze(badStateProj)
+        assertTrue(badStateRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "state-dependent" in it }, badStateRes.errors.toString())
+
+        // Negative 2: conflicting tickers for the same BlockEntity across two blocks must fail closed
+        val badConflictProj = tempDir.resolve("mod-m10-ticker-conflict")
+        val badConfDir = badConflictProj.resolve("src/main/java/com/example/m10conf")
+        Files.createDirectories(badConfDir)
+        Files.writeString(
+            badConfDir.resolve("SharedBE.java"),
+            """
+            package com.example.m10conf;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.state.BlockState;
+            public class SharedBE extends BlockEntity {
+                public SharedBE(BlockPos p, BlockState s) { super(null, p, s); }
+                public static void tickA(Level l, BlockPos p, BlockState s, SharedBE be) {}
+                public static void tickB(Level l, BlockPos p, BlockState s, SharedBE be) {}
+            }
+            """.trimIndent(),
+        )
+        Files.writeString(
+            badConfDir.resolve("BlockA.java"),
+            """
+            package com.example.m10conf;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.level.block.BaseEntityBlock;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.entity.BlockEntityTicker;
+            import net.minecraft.world.level.block.entity.BlockEntityType;
+            import net.minecraft.world.level.block.state.BlockState;
+            public class BlockA extends BaseEntityBlock {
+                @Override
+                public <T extends BlockEntity> BlockEntityTicker<T> getTicker(Level l, BlockState s, BlockEntityType<T> t) {
+                    return createTickerHelper(t, null, SharedBE::tickA);
+                }
+            }
+            """.trimIndent(),
+        )
+        Files.writeString(
+            badConfDir.resolve("BlockB.java"),
+            """
+            package com.example.m10conf;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.level.block.BaseEntityBlock;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.entity.BlockEntityTicker;
+            import net.minecraft.world.level.block.entity.BlockEntityType;
+            import net.minecraft.world.level.block.state.BlockState;
+            public class BlockB extends BaseEntityBlock {
+                @Override
+                public <T extends BlockEntity> BlockEntityTicker<T> getTicker(Level l, BlockState s, BlockEntityType<T> t) {
+                    return createTickerHelper(t, null, SharedBE::tickB);
+                }
+            }
+            """.trimIndent(),
+        )
+        val badConfRes = pass.analyze(badConflictProj)
+        assertTrue(badConfRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "conflicting" in it }, badConfRes.errors.toString())
+    }
+
+    @Test
+    fun `Java 16 pattern instanceof handles if-else with &&, negated compound guard, final modifier, and ternary return`() {
+        val pair = makeSdkPair()
+        val project = tempDir.resolve("mod-m10-pat-ok")
+        val javaDir = project.resolve("src/main/java/com/example/m10pat")
+        Files.createDirectories(javaDir)
+
+        val patFile = javaDir.resolve("PatternDemo.java")
+        Files.writeString(
+            patFile,
+            """
+            package com.example.m10pat;
+
+            import java.util.Set;
+
+            public class PatternDemo {
+                public String handle(Object msg, Set<String> seen) {
+                    if (msg instanceof final String target && seen.add(target)) {
+                        return target;
+                    } else {
+                        return "miss";
+                    }
+                }
+
+                public int guard(Object gui) {
+                    if (!(gui instanceof final String text && !text.isEmpty())) {
+                        return -1;
+                    }
+                    return text.length();
+                }
+
+                public String ternary(Object supplier) {
+                    return fetch(supplier) instanceof String s ? s : null;
+                }
+
+                private Object fetch(Object o) { return o; }
+            }
+            """.trimIndent(),
+        )
+
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val res = pass.apply(project)
+        assertTrue(res.errors.isEmpty(), "Unexpected errors: ${res.errors}")
+
+        val out = Files.readString(patFile)
+        assertTrue("boolean __mpMatched" in out, out)
+        assertTrue("final String target = (String) msg;" in out, out)
+        assertTrue("if (!(gui instanceof String))" in out, out)
+        assertTrue("final String text = (String) gui;" in out, out)
+        assertTrue("final Object __mpInst" in out, out)
+        assertTrue("String s = (String) __mpInst" in out, out)
+    }
+
+    @Test
+    fun `full 4-pass pipeline stages writes atomically with zero disk diff on Pass 2, Pass 3 intra-pass, Pass 4 refusal, and analyze dry-run`() {
+        val pair = makeSdkPair()
+        val plan = MigrationRoutes.planner.plan(PlatformCoordinate("forge", "1.18.2"), PlatformCoordinate("forge", "1.16.5"))
+        val migrationCtx = MigrationEngine.context(plan, allowExperimental = true)
+
+        fun snapshotFiles(root: Path): Map<String, ByteArray> {
+            val out = LinkedHashMap<String, ByteArray>()
+            Files.walk(root).use { stream ->
+                stream.filter { Files.isRegularFile(it) }.sorted().forEach { f ->
+                    out[root.relativize(f).toString().replace('\\', '/')] = Files.readAllBytes(f)
+                }
+            }
+            return out
+        }
+
+        fun assertZeroDiskDiff(root: Path, before: Map<String, ByteArray>) {
+            val after = snapshotFiles(root)
+            assertEquals(before.keys, after.keys, "File set changed on disk despite refusal/analyze")
+            for ((rel, bytes) in before) {
+                assertTrue(bytes.contentEquals(after[rel]), "File '$rel' was mutated on disk despite refusal/analyze")
+            }
+        }
+
+        fun seedBaseProject(root: Path) {
+            val javaDir = root.resolve("src/main/java/com/example/atomic")
+            val resDir = root.resolve("src/main/resources")
+            val metaInf = resDir.resolve("META-INF")
+            Files.createDirectories(javaDir)
+            Files.createDirectories(metaInf)
+            Files.writeString(
+                root.resolve("build.gradle"),
+                """
+                plugins { id 'net.minecraftforge.gradle' version '5.1.+' }
+                java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+                minecraft { mappings channel: 'official', version: '1.18.2' }
+                dependencies { minecraft 'net.minecraftforge:forge:1.18.2-40.3.0' }
+                """.trimIndent(),
+            )
+            Files.writeString(
+                metaInf.resolve("mods.toml"),
+                """
+                modLoader="javafml"
+                loaderVersion="[40,)"
+                [[mods]]
+                modId="atomicmod"
+                version="1.0.0"
+                [[dependencies.atomicmod]]
+                modId="minecraft"
+                versionRange="[1.18.2,1.19)"
+                """.trimIndent(),
+            )
+            Files.writeString(resDir.resolve("pack.mcmeta"), """{"pack":{"description":"test","pack_format":8}}""")
+            Files.writeString(
+                javaDir.resolve("Clean.java"),
+                """
+                package com.example.atomic;
+                import net.minecraft.core.BlockPos;
+                public class Clean {
+                    public BlockPos pos() { return BlockPos.ZERO; }
+                }
+                """.trimIndent(),
+            )
+        }
+
+        // Case 1: Pass 2 refusal (amethyst recipe) must leave Pass 1 (build.gradle, mods.toml) and Pass 2 (pack.mcmeta) untouched on disk
+        val p2Proj = tempDir.resolve("atomic-pass2-refuse")
+        seedBaseProject(p2Proj)
+        val recipeDir = p2Proj.resolve("src/main/resources/data/atomicmod/recipes")
+        Files.createDirectories(recipeDir)
+        Files.writeString(recipeDir.resolve("bad.json"), """{"type":"minecraft:crafting_shapeless","ingredients":[{"item":"minecraft:amethyst_shard"}]}""")
+        val p2Before = snapshotFiles(p2Proj)
+        val p2Passes = Forge1182ToForge1165RulePackProvider().create(migrationCtx, PipelineOptions(sdkPair = pair))
+        val p2Results = p2Passes.map { it.apply(p2Proj) }
+        assertTrue(p2Results.flatMap { it.errors }.any { "[NON_LOSSLESS_FEATURE]" in it && "amethyst_shard" in it }, p2Results.toString())
+        assertZeroDiskDiff(p2Proj, p2Before)
+
+        // Case 2: Pass 3 intra-pass multi-file refusal (Clean.java + Bad.java) must leave ALL files (including build.gradle, pack.mcmeta, Clean.java) untouched
+        val p3Proj = tempDir.resolve("atomic-pass3-refuse")
+        seedBaseProject(p3Proj)
+        Files.writeString(
+            p3Proj.resolve("src/main/java/com/example/atomic/Bad.java"),
+            """
+            package com.example.atomic;
+            import net.minecraft.client.model.geom.ModelLayerLocation;
+            public class Bad { ModelLayerLocation layer; }
+            """.trimIndent(),
+        )
+        val p3Before = snapshotFiles(p3Proj)
+        val p3Passes = Forge1182ToForge1165RulePackProvider().create(migrationCtx, PipelineOptions(sdkPair = pair))
+        val p3Results = p3Passes.map { it.apply(p3Proj) }
+        assertTrue(p3Results.flatMap { it.errors }.any { "[NON_LOSSLESS_FEATURE]" in it && "ModelLayerLocation" in it }, p3Results.toString())
+        assertZeroDiskDiff(p3Proj, p3Before)
+
+        // Case 3: Pass 4 validation refusal discards Pass 1 & Pass 2 staged writes with zero disk diff
+        val p4Proj = tempDir.resolve("atomic-pass4-refuse")
+        seedBaseProject(p4Proj)
+        val p4Before = snapshotFiles(p4Proj)
+        val p4Ctx = Forge1182BackportSdkContext(pair, deferFlush = true)
+        val p4r1 = Forge1182ToForge1165GradleBuildPass(p4Ctx).apply(p4Proj)
+        val p4r2 = Forge1182ToForge1165ResourcePass(p4Ctx).apply(p4Proj)
+        // Deliberately skip Pass 3 so Clean.java still has stale 1.18.2 BlockPos import when Pass 4 runs
+        val p4r4 = Forge1182ToForge1165ValidationPass(p4Ctx).apply(p4Proj)
+        assertTrue(p4r1.errors.isEmpty() && p4r2.errors.isEmpty(), "Expected Pass 1 & 2 clean")
+        assertTrue(p4r4.errors.any { "unmigrated 1.18.2 Mojang import 'net.minecraft.core.BlockPos'" in it }, p4r4.errors.toString())
+        assertZeroDiskDiff(p4Proj, p4Before)
+
+        // Case 4: Clean full 4-pass analyze() reads staged Java in Pass 4 with 0 errors & 0 disk diff; subsequent apply() flushes atomically
+        val okProj = tempDir.resolve("atomic-clean")
+        seedBaseProject(okProj)
+        val okBefore = snapshotFiles(okProj)
+        val okPasses = Forge1182ToForge1165RulePackProvider().create(migrationCtx, PipelineOptions(sdkPair = pair))
+        val analyzeResults = okPasses.map { it.analyze(okProj) }
+        assertTrue(analyzeResults.flatMap { it.errors }.isEmpty(), "Expected 0 analyze errors: ${analyzeResults.flatMap { it.errors }}")
+        assertZeroDiskDiff(okProj, okBefore)
+
+        val applyResults = okPasses.map { it.apply(okProj) }
+        assertTrue(applyResults.flatMap { it.errors }.isEmpty(), "Expected 0 apply errors: ${applyResults.flatMap { it.errors }}")
+        assertTrue("1.16.5-36.2.42" in Files.readString(okProj.resolve("build.gradle")))
+        assertTrue("\"pack_format\": 6" in Files.readString(okProj.resolve("src/main/resources/pack.mcmeta")))
+        assertTrue("import net.minecraft.util.math.BlockPos;" in Files.readString(okProj.resolve("src/main/java/com/example/atomic/Clean.java")))
+    }
+
+    @Test
+    fun `OverlayEntry parameters and fields, import-free FQN OverlayRegistry refs, and side-effectful ContainerSetSlotPacket stateId receivers fail closed`() {
+        val pair = makeSdkPair()
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+
+        // Positive: OverlayEntry param/field calling allowed methods + side-effect-free field receiver in ClientboundContainerSetSlotPacket
+        val okProj = tempDir.resolve("carbon-b3-ok")
+        val okDir = okProj.resolve("src/main/java/com/example/b3ok")
+        Files.createDirectories(okDir)
+        val okOverlay = okDir.resolve("ValidOverlayEntryUsage.java")
+        Files.writeString(
+            okOverlay,
+            """
+            package com.example.b3ok;
+
+            import net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket;
+            import net.minecraft.world.inventory.AbstractContainerMenu;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraftforge.client.gui.OverlayRegistry;
+
+            public class ValidOverlayEntryUsage {
+                private OverlayRegistry.OverlayEntry stored;
+                private AbstractContainerMenu menu;
+
+                public boolean checkParam(OverlayRegistry.OverlayEntry entry) {
+                    return entry.isEnabled() && this.stored.getDisplayName() != null;
+                }
+
+                public ClientboundContainerSetSlotPacket pkt(ItemStack stack) {
+                    return new ClientboundContainerSetSlotPacket(0, this.menu.incrementStateId(), 1, stack);
+                }
+            }
+            """.trimIndent(),
+        )
+        val okRes = pass.apply(okProj)
+        assertTrue(okRes.errors.isEmpty(), "Unexpected errors: ${okRes.errors}")
+        val okOut = Files.readString(okOverlay)
+        assertTrue("ModPorterOverlayBridge.Entry stored;" in okOut, okOut)
+        assertTrue("ModPorterOverlayBridge.Entry entry" in okOut, okOut)
+        assertTrue("new SSetSlotPacket(0, 1, stack)" in okOut, okOut)
+
+        // Negative 1: OverlayEntry Parameter calling unsupported method
+        val negParamProj = tempDir.resolve("carbon-b3-neg-param")
+        val negParamDir = negParamProj.resolve("src/main/java/com/example/b3neg1")
+        Files.createDirectories(negParamDir)
+        Files.writeString(
+            negParamDir.resolve("BadParamEntry.java"),
+            """
+            package com.example.b3neg1;
+            import net.minecraftforge.client.gui.OverlayRegistry;
+            public class BadParamEntry {
+                public void mutate(OverlayRegistry.OverlayEntry entry) {
+                    entry.setEnabled(false);
+                }
+            }
+            """.trimIndent(),
+        )
+        val negParamRes = pass.analyze(negParamProj)
+        assertTrue(negParamRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "setEnabled/1" in it }, negParamRes.errors.toString())
+
+        // Negative 2: OverlayEntry FieldDeclaration calling unsupported method via this.field
+        val negFieldProj = tempDir.resolve("carbon-b3-neg-field")
+        val negFieldDir = negFieldProj.resolve("src/main/java/com/example/b3neg2")
+        Files.createDirectories(negFieldDir)
+        Files.writeString(
+            negFieldDir.resolve("BadFieldEntry.java"),
+            """
+            package com.example.b3neg2;
+            import net.minecraftforge.client.gui.OverlayRegistry;
+            public class BadFieldEntry {
+                private OverlayRegistry.OverlayEntry saved;
+                public void mutate() {
+                    this.saved.setEnabled(false);
+                }
+            }
+            """.trimIndent(),
+        )
+        val negFieldRes = pass.analyze(negFieldProj)
+        assertTrue(negFieldRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "setEnabled/1" in it }, negFieldRes.errors.toString())
+
+        // Negative 3: Import-free FQN MethodReferenceExpr / ClassExpr / FieldAccessExpr for OverlayRegistry / IIngameOverlay
+        val negFqnProj = tempDir.resolve("carbon-b3-neg-fqn")
+        val negFqnDir = negFqnProj.resolve("src/main/java/com/example/b3neg3")
+        Files.createDirectories(negFqnDir)
+        Files.writeString(
+            negFqnDir.resolve("FqnMethodRef.java"),
+            """
+            package com.example.b3neg3;
+            import java.util.function.Supplier;
+            public class FqnMethodRef {
+                public Supplier<?> leak() {
+                    return net.minecraftforge.client.gui.OverlayRegistry::orderedEntries;
+                }
+            }
+            """.trimIndent(),
+        )
+        Files.writeString(
+            negFqnDir.resolve("FqnFieldRef.java"),
+            """
+            package com.example.b3neg3;
+            public class FqnFieldRef {
+                public Object leak() {
+                    return net.minecraftforge.client.gui.IIngameOverlay.UNKNOWN_CONST;
+                }
+            }
+            """.trimIndent(),
+        )
+        val negFqnRes = pass.analyze(negFqnProj)
+        assertTrue(negFqnRes.errors.any { "FqnMethodRef.java" in it && "[NON_LOSSLESS_FEATURE]" in it }, negFqnRes.errors.toString())
+        assertTrue(negFqnRes.errors.any { "FqnFieldRef.java" in it && "[NON_LOSSLESS_FEATURE]" in it }, negFqnRes.errors.toString())
+
+        // Negative 4: Side-effectful receiver in 4-arg ClientboundContainerSetSlotPacket stateId must fail closed
+        val negPktProj = tempDir.resolve("carbon-b3-neg-pkt")
+        val negPktDir = negPktProj.resolve("src/main/java/com/example/b3neg4")
+        Files.createDirectories(negPktDir)
+        Files.writeString(
+            negPktDir.resolve("UnsafeStateIdPacket.java"),
+            """
+            package com.example.b3neg4;
+            import net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket;
+            import net.minecraft.world.inventory.AbstractContainerMenu;
+            import net.minecraft.world.item.ItemStack;
+            public class UnsafeStateIdPacket {
+                private AbstractContainerMenu getMenu() { return null; }
+                public ClientboundContainerSetSlotPacket pkt(ItemStack stack) {
+                    return new ClientboundContainerSetSlotPacket(0, getMenu().incrementStateId(), 1, stack);
+                }
+            }
+            """.trimIndent(),
+        )
+        val negPktRes = pass.analyze(negPktProj)
+        assertTrue(negPktRes.errors.any { "[EVALUATION_ORDER_UNSAFE]" in it && "ClientboundContainerSetSlotPacket" in it }, negPktRes.errors.toString())
+    }
+
+    @Test
+    fun `LevelAccessor scheduleTick, RenderSystem _setShaderTexture, saveWithoutMetadata in getUpdateTag, instanceof lambda ticker, and uppercase gradle properties work cleanly`() {
+        val pair = makeSdkPair()
+        val gradlePass = Forge1182ToForge1165GradleBuildPass(Forge1182BackportSdkContext(pair))
+        val upperProps = gradlePass.rewriteProperties("MC_VERSION=1.18.2\nFORGE_VERSION=40.1.84\n")
+        assertTrue("MC_VERSION=1.16.5" in upperProps, upperProps)
+        assertTrue("FORGE_VERSION=36.2.42" in upperProps, upperProps)
+        val archBuild = gradlePass.rewriteGradle8ArchiveProps("jar {\n    appendix MC_VERSION\n}\n")
+        assertTrue("archiveAppendix = MC_VERSION" in archBuild, archBuild)
+
+        val okProj = tempDir.resolve("m10-plopper-ok")
+        val okDir = okProj.resolve("src/main/java/com/example/m10plop")
+        Files.createDirectories(okDir)
+        val blkFile = okDir.resolve("WaterTickerBlock.java")
+        Files.writeString(
+            blkFile,
+            """
+            package com.example.m10plop;
+
+            import com.mojang.blaze3d.systems.RenderSystem;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.level.LevelAccessor;
+            import net.minecraft.world.level.block.BaseEntityBlock;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.entity.BlockEntityTicker;
+            import net.minecraft.world.level.block.entity.BlockEntityType;
+            import net.minecraft.world.level.block.state.BlockState;
+            import net.minecraft.world.level.material.Fluids;
+
+            public class WaterTickerBlock extends BaseEntityBlock {
+                public void sched(LevelAccessor level, BlockPos pos) {
+                    level.scheduleTick(pos, Fluids.WATER, 5);
+                    level.scheduleTick(pos, this, 10);
+                    RenderSystem._setShaderTexture(0, new ResourceLocation("mod", "tex.png"));
+                }
+
+                @Override
+                public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
+                    return new WaterTickerBE(pos, state);
+                }
+
+                @Override
+                public <T extends BlockEntity> BlockEntityTicker<T> getTicker(Level level, BlockState state, BlockEntityType<T> type) {
+                    return (lvl, pos, st, be) -> {
+                        if (be instanceof WaterTickerBE)
+                            ((WaterTickerBE) be).tick();
+                    };
+                }
+            }
+            """.trimIndent(),
+        )
+        val beFile = okDir.resolve("WaterTickerBE.java")
+        Files.writeString(
+            beFile,
+            """
+            package com.example.m10plop;
+
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.nbt.CompoundTag;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.state.BlockState;
+
+            public class WaterTickerBE extends BlockEntity {
+                public WaterTickerBE(BlockPos pos, BlockState state) {
+                    super(null, pos, state);
+                }
+
+                public void tick() {}
+
+                @Override
+                public CompoundTag getUpdateTag() {
+                    return saveWithoutMetadata();
+                }
+
+                public CompoundTag full() {
+                    return saveWithFullMetadata();
+                }
+            }
+            """.trimIndent(),
+        )
+
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val okRes = pass.apply(okProj)
+        assertTrue(okRes.errors.isEmpty(), "Unexpected errors: ${okRes.errors}")
+
+        val blkOut = Files.readString(blkFile)
+        assertTrue("level.getPendingFluidTicks().scheduleTick(pos, Fluids.WATER, 5);" in blkOut, blkOut)
+        assertTrue("level.getPendingBlockTicks().scheduleTick(pos, this, 10);" in blkOut, blkOut)
+        assertTrue("Minecraft.getInstance().getTextureManager().bindTexture(new ResourceLocation(\"mod\", \"tex.png\"));" in blkOut, blkOut)
+        assertFalse("BlockEntityTicker" in blkOut, blkOut)
+        assertFalse("getTicker" in blkOut, blkOut)
+
+        val beOut = Files.readString(beFile)
+        assertTrue("implements ITickableTileEntity" in beOut, beOut)
+        assertEquals(1, Regex("""public void tick\(\)""").findAll(beOut).count(), beOut)
+        assertTrue("return write(new CompoundNBT());" in beOut, beOut)
+
+        // Negative: saveWithoutMetadata() outside getUpdateTag() must fail closed
+        val negProj = tempDir.resolve("m10-plopper-neg")
+        val negDir = negProj.resolve("src/main/java/com/example/m10neg")
+        Files.createDirectories(negDir)
+        Files.writeString(
+            negDir.resolve("UnsafeSaveBE.java"),
+            """
+            package com.example.m10neg;
+
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.nbt.CompoundTag;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.state.BlockState;
+
+            public class UnsafeSaveBE extends BlockEntity {
+                public UnsafeSaveBE(BlockPos pos, BlockState state) { super(null, pos, state); }
+                public CompoundTag exportForItem() { return saveWithoutMetadata(); }
+            }
+            """.trimIndent(),
+        )
+        val negRes = pass.analyze(negProj)
+        assertTrue(negRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "saveWithoutMetadata" in it }, negRes.errors.toString())
     }
 }

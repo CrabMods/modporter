@@ -196,6 +196,26 @@ def _find_built_jars(project_dir: Path) -> list[Path]:
     ]
 
 
+def _with_en_us_locale(
+    base_env: dict[str, str] | None = None,
+    *,
+    java_home: Path | None = None,
+    gradle_home: Path | None = None,
+) -> dict[str, str]:
+    """Build a subprocess env preserving existing JAVA_TOOL_OPTIONS (e.g. -Duser.home=...) while enforcing en_US."""
+    env = dict(os.environ if base_env is None else base_env)
+    if java_home is not None:
+        env["JAVA_HOME"] = str(java_home)
+        env["PATH"] = f"{java_home / 'bin'}{os.pathsep}{env.get('PATH', '')}"
+    if gradle_home is not None:
+        env["GRADLE_USER_HOME"] = str(gradle_home)
+    existing_opts = env.get("JAVA_TOOL_OPTIONS", "").strip()
+    existing_tokens = existing_opts.split()
+    extra_opts = [opt for opt in ("-Duser.language=en", "-Duser.country=US") if opt not in existing_tokens]
+    env["JAVA_TOOL_OPTIONS"] = " ".join([p for p in (existing_opts, *extra_opts) if p])
+    return env
+
+
 def _bootstrap_sdks(work: Path, repository: Path, java17: Path, java8: Path, gradle_home: Path) -> Path:
     """Resolve named 1.18.2 and 1.16.5 Forge SDKs and pin sdk.json via prepare_forge1165_backport_sdk."""
     scripts_dir = str(repository / "scripts")
@@ -209,8 +229,7 @@ def _bootstrap_sdks(work: Path, repository: Path, java17: Path, java8: Path, gra
     distribution = f"gradle-{source_profile['gradleVersion']}-bin.zip"
     jdk17_home = java17.parent.parent
     jdk8_home = java8.parent.parent
-    env = dict(os.environ, JAVA_HOME=str(jdk17_home), GRADLE_USER_HOME=str(gradle_home))
-    env["PATH"] = str(java17.parent) + os.pathsep + env.get("PATH", "")
+    env = _with_en_us_locale(java_home=jdk17_home, gradle_home=gradle_home)
 
     def prepare(label: str, forge: str, mapping: str, version: str, toolchain_major: int):
         folder = work / "sdk-bootstrap" / label
@@ -397,7 +416,8 @@ def main(argv: list[str] | None = None) -> int:
         "--report",
         str(report_path),
     ]
-    subprocess.run(port_cmd, check=True)
+    cli_env = _with_en_us_locale(java_home=cli_java.parent.parent)
+    subprocess.run(port_cmd, env=cli_env, check=True)
     report_text = report_path.read_text(encoding="utf-8")
     if not all(f"**Total {metric}**: 0" in report_text for metric in ("errors", "skipped")):
         raise RuntimeError(f"Port report recorded errors in {report_path}")
@@ -409,13 +429,7 @@ def main(argv: list[str] | None = None) -> int:
 
     jdk17_home = java17.parent.parent
     jdk8_home = java8.parent.parent
-    gradle_env = os.environ.copy()
-    gradle_env["JAVA_HOME"] = str(jdk17_home)
-    gradle_env["PATH"] = f"{jdk17_home / 'bin'}{os.pathsep}{gradle_env.get('PATH', '')}"
-    gradle_env["GRADLE_USER_HOME"] = str(effective_gradle_home)
-    existing_opts = gradle_env.get("JAVA_TOOL_OPTIONS", "").strip()
-    extra_opts = [opt for opt in ("-Duser.language=en", "-Duser.country=US") if opt.split("=", 1)[0] not in existing_opts]
-    gradle_env["JAVA_TOOL_OPTIONS"] = " ".join([p for p in (existing_opts, *extra_opts) if p])
+    gradle_env = _with_en_us_locale(java_home=jdk17_home, gradle_home=effective_gradle_home)
 
     build_cmd = [
         str(java17),

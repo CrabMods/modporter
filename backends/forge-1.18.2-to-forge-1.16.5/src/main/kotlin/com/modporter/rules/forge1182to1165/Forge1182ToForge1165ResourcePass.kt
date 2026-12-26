@@ -49,6 +49,7 @@ internal class Forge1182ToForge1165ResourcePass(
         }
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
+        val pendingWrites = LinkedHashMap<Path, String>()
 
         for (root in Forge1182BackportJavaLayout.resourceRoots(project)) {
             val mcmeta = root.resolve("pack.mcmeta")
@@ -67,7 +68,7 @@ internal class Forge1182ToForge1165ResourcePass(
                         Confidence.HIGH,
                         RULE_PACK_MCMETA,
                     )
-                    if (apply) Files.writeString(mcmeta, after, UTF_8)
+                    pendingWrites[mcmeta] = after
                 }
             }
 
@@ -98,7 +99,7 @@ internal class Forge1182ToForge1165ResourcePass(
                                 Confidence.HIGH,
                                 RULE_ACCESS_TRANSFORMER,
                             )
-                            if (apply) Files.writeString(atFile, after, UTF_8)
+                            pendingWrites[atFile] = after
                         }
                     }
                 }
@@ -133,6 +134,7 @@ internal class Forge1182ToForge1165ResourcePass(
             }
         }
 
+        sdkContext.commitOrStage(pendingWrites, apply, errors.isNotEmpty())
         return PassResult(name, changes, errors, registeredRuleIds = registeredRuleIds)
     }
 

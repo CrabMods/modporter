@@ -10,7 +10,7 @@ class Forge1182ToForge1165RulePackProvider : RulePackProvider {
     override val id = "forge1182-forge1165"
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
-        val sdkContext = Forge1182BackportSdkContext(options.sdkPair, options.portCandidates)
+        val sdkContext = Forge1182BackportSdkContext(options.sdkPair, options.portCandidates, deferFlush = true)
         return listOf(
             Forge1182ToForge1165GradleBuildPass(sdkContext),
             Forge1182ToForge1165ResourcePass(sdkContext),

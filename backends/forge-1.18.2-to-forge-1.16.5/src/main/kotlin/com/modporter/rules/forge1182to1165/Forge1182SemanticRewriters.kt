@@ -253,7 +253,7 @@ internal object Forge1182SemanticRewriters {
         rewriteOverlayElements(cu, rel, simpleToOldFqn, targetIndex, resolveOwner, neededImports, changes, errors)
         rewriteSrgStringLiterals(cu, rel, sourceIndex, targetIndex, mappings, resolveTypeFqn, changes, errors)
         rewriteBlockAndNbtConstants(cu, rel, simpleToOldFqn, targetIndex, resolveOwner, neededImports, changes)
-        rewriteCommonIdioms(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, resolveOwner, neededImports, changes, errors)
+        rewriteCommonIdioms(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, ancestorsOf, resolveOwner, neededImports, changes, errors)
         rewriteContainerAndRecipeBookBackports(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, ancestorsOf, typeFqn, resolveOwner, resolveTypeFqn, neededImports, changes, errors)
         rewriteItemDurabilityBar(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, ancestorsOf, typeFqn, resolveOwner, changes, errors)
         rewriteBlockEntityTypeValid(cu, rel, sourceIndex, targetIndex, resolveOwner, changes)
@@ -727,11 +727,14 @@ internal object Forge1182SemanticRewriters {
                 if (fqn != "net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket") continue
                 val line = oce.begin.map { it.line }.orElse(1)
                 val stateIdArg = oce.arguments[1]
-                val isPureStateId = (stateIdArg is MethodCallExpr && stateIdArg.arguments.isEmpty() &&
-                    (stateIdArg.nameAsString == "incrementStateId" || stateIdArg.nameAsString == "getStateId")) ||
+                val stateIdCall = stateIdArg as? MethodCallExpr
+                val isStateIdGetter = stateIdCall != null && stateIdCall.arguments.isEmpty() &&
+                    (stateIdCall.nameAsString == "incrementStateId" || stateIdCall.nameAsString == "getStateId")
+                val isPureStateId = (isStateIdGetter && stateIdCall!!.scope.map(::isSideEffectFreeRef).orElse(true)) ||
                     (stateIdArg is IntegerLiteralExpr && stateIdArg.value == "0")
                 if (!isPureStateId) {
-                    errors += "$rel:$line: [NON_LOSSLESS_FEATURE] 4-arg ClientboundContainerSetSlotPacket stateId argument '$stateIdArg' cannot be losslessly dropped for 1.16.5 SSetSlotPacket"
+                    val tag = if (isStateIdGetter) "[EVALUATION_ORDER_UNSAFE]" else "[NON_LOSSLESS_FEATURE]"
+                    errors += "$rel:$line: $tag 4-arg ClientboundContainerSetSlotPacket stateId argument '$stateIdArg' cannot be losslessly dropped for 1.16.5 SSetSlotPacket"
                     continue
                 }
                 oce.arguments.removeAt(1)
@@ -1061,6 +1064,7 @@ internal object Forge1182SemanticRewriters {
         simpleToOldFqn: Map<String, String>,
         sourceIndex: Forge1182BackportSdkIndex,
         targetIndex: Forge1182BackportSdkIndex,
+        ancestorsOf: (String) -> List<String>,
         resolveOwner: (Expression) -> String?,
         neededImports: MutableSet<String>,
         changes: MutableList<Change>,
@@ -1100,15 +1104,16 @@ internal object Forge1182SemanticRewriters {
                 if (hasColor4f && mc.nameAsString == "setShaderColor" && mc.arguments.size == 4) {
                     mc.setName("color4f")
                     changes += Change(rel, line, "Backport RenderSystem.setShaderColor to RenderSystem.color4f", "setShaderColor", "color4f", Confidence.HIGH, RULE_BLAZE3D)
-                } else if (hasBindTexture && mc.nameAsString == "setShaderTexture" && mc.arguments.size == 2) {
+                } else if (hasBindTexture && (mc.nameAsString == "setShaderTexture" || mc.nameAsString == "_setShaderTexture") && mc.arguments.size == 2) {
                     val unit = mc.arguments[0].toString().trim()
                     if (unit == "0") {
                         val locExpr = mc.arguments[1].clone()
+                        val oldName = mc.nameAsString
                         mc.replace(StaticJavaParser.parseExpression<Expression>("Minecraft.getInstance().getTextureManager().bindTexture($locExpr)"))
                         neededImports += "net.minecraft.client.Minecraft"
-                        changes += Change(rel, line, "Backport RenderSystem.setShaderTexture(0, ...) to TextureManager#bindTexture", "setShaderTexture", "bindTexture", Confidence.HIGH, RULE_BLAZE3D)
+                        changes += Change(rel, line, "Backport RenderSystem.$oldName(0, ...) to TextureManager#bindTexture", oldName, "bindTexture", Confidence.HIGH, RULE_BLAZE3D)
                     } else {
-                        errors += "$rel:$line: [NON_LOSSLESS_FEATURE] RenderSystem.setShaderTexture with non-zero texture unit '$unit' has no lossless 1.16.5 bindTexture equivalent"
+                        errors += "$rel:$line: [NON_LOSSLESS_FEATURE] RenderSystem.${mc.nameAsString} with non-zero texture unit '$unit' has no lossless 1.16.5 bindTexture equivalent"
                     }
                 } else if (mc.nameAsString == "setShader" && mc.arguments.size == 1) {
                     val arg = mc.arguments[0]
@@ -1128,6 +1133,46 @@ internal object Forge1182SemanticRewriters {
                         changes += Change(rel, line, "Backport RenderSystem.setShader(GameRenderer::${mr.identifier}) to RenderSystem.disableTexture()", "setShader(GameRenderer::${mr.identifier})", "disableTexture()", Confidence.HIGH, RULE_BLAZE3D)
                     } else {
                         errors += "$rel:$line: [NON_LOSSLESS_FEATURE] RenderSystem.setShader($arg) has no fixed-function equivalent in Forge 1.16.5"
+                    }
+                }
+            }
+        }
+
+        // LevelAccessor#scheduleTick(BlockPos, Block|Fluid, int[, TickPriority]) -> IWorld#getPendingBlockTicks()|getPendingFluidTicks().scheduleTick(...)
+        val hasPendingBlockTicks = targetIndex.findMethodByArity("net.minecraft.world.IWorld", "getPendingBlockTicks", 0).isNotEmpty()
+        val hasPendingFluidTicks = targetIndex.findMethodByArity("net.minecraft.world.IWorld", "getPendingFluidTicks", 0).isNotEmpty()
+        if (hasPendingBlockTicks && hasPendingFluidTicks) {
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString != "scheduleTick" || (mc.arguments.size != 3 && mc.arguments.size != 4)) continue
+                val scope = mc.scope.orElse(null) ?: continue
+                val owner = resolveOwner(scope) ?: continue
+                val isLevelAccessor = owner == "net.minecraft.world.level.LevelAccessor" ||
+                    "net.minecraft.world.level.LevelAccessor" in ancestorsOf(owner) ||
+                    sourceIndex.isSubtype(owner, "net.minecraft.world.level.LevelAccessor")
+                if (!isLevelAccessor) continue
+                val line = mc.begin.map { it.line }.orElse(1)
+                val targetOwner = resolveOwner(mc.arguments[1])
+                val isFluid = targetOwner != null && (
+                    targetOwner == "net.minecraft.world.level.material.Fluid" ||
+                        "net.minecraft.world.level.material.Fluid" in ancestorsOf(targetOwner) ||
+                        sourceIndex.isSubtype(targetOwner, "net.minecraft.world.level.material.Fluid")
+                    )
+                val isBlock = targetOwner != null && (
+                    targetOwner == "net.minecraft.world.level.block.Block" ||
+                        "net.minecraft.world.level.block.Block" in ancestorsOf(targetOwner) ||
+                        sourceIndex.isSubtype(targetOwner, "net.minecraft.world.level.block.Block")
+                    )
+                when {
+                    isFluid && !isBlock -> {
+                        mc.setScope(MethodCallExpr(scope.clone(), "getPendingFluidTicks"))
+                        changes += Change(rel, line, "Backport LevelAccessor#scheduleTick(pos, Fluid, ...) to IWorld#getPendingFluidTicks().scheduleTick(...)", "scheduleTick", "getPendingFluidTicks().scheduleTick", Confidence.HIGH, RULE_COMMON_IDIOMS)
+                    }
+                    isBlock && !isFluid -> {
+                        mc.setScope(MethodCallExpr(scope.clone(), "getPendingBlockTicks"))
+                        changes += Change(rel, line, "Backport LevelAccessor#scheduleTick(pos, Block, ...) to IWorld#getPendingBlockTicks().scheduleTick(...)", "scheduleTick", "getPendingBlockTicks().scheduleTick", Confidence.HIGH, RULE_COMMON_IDIOMS)
+                    }
+                    else -> {
+                        errors += "$rel:$line: [AMBIGUOUS_TARGET] LevelAccessor#scheduleTick target argument '${mc.arguments[1]}' cannot be proven to be Block or Fluid for 1.16.5 IWorld pending ticks"
                     }
                 }
             }
@@ -1728,11 +1773,22 @@ internal object Forge1182SemanticRewriters {
                         mc.arguments.add(MethodCallExpr(sc?.clone(), "getBlockState"))
                         mc.arguments.add(arg0)
                         changes += Change(rel, line, "Backport handleUpdateTag(tag) call to handleUpdateTag(getBlockState(), tag)", "handleUpdateTag(tag)", "handleUpdateTag(getBlockState(), tag)", Confidence.HIGH, RULE_BLOCK_ENTITY)
-                    } else if (hasTileWrite && mc.nameAsString == "saveWithId" && mc.arguments.isEmpty()) {
+                    } else if (hasTileWrite && (mc.nameAsString == "saveWithId" || mc.nameAsString == "saveWithFullMetadata") && mc.arguments.isEmpty()) {
+                        val oldName = mc.nameAsString
                         mc.setName("write")
                         mc.arguments.add(ObjectCreationExpr(null, ClassOrInterfaceType(null, nbtTypeName), NodeList()))
                         if (nbtTypeName == "CompoundNBT") neededImports += "net.minecraft.nbt.CompoundNBT"
-                        changes += Change(rel, line, "Backport BlockEntity#saveWithId() to TileEntity#write(new CompoundNBT())", "saveWithId()", "write(new CompoundNBT())", Confidence.HIGH, RULE_BLOCK_ENTITY)
+                        changes += Change(rel, line, "Backport BlockEntity#$oldName() to TileEntity#write(new CompoundNBT())", "$oldName()", "write(new CompoundNBT())", Confidence.HIGH, RULE_BLOCK_ENTITY)
+                    } else if (hasTileWrite && mc.nameAsString == "saveWithoutMetadata" && mc.arguments.isEmpty()) {
+                        val enclosingMd = mc.findAncestor(MethodDeclaration::class.java).orElse(null)
+                        if (enclosingMd != null && enclosingMd.nameAsString == "getUpdateTag" && enclosingMd.parameters.isEmpty()) {
+                            mc.setName("write")
+                            mc.arguments.add(ObjectCreationExpr(null, ClassOrInterfaceType(null, nbtTypeName), NodeList()))
+                            if (nbtTypeName == "CompoundNBT") neededImports += "net.minecraft.nbt.CompoundNBT"
+                            changes += Change(rel, line, "Backport BlockEntity#getUpdateTag() saveWithoutMetadata() to TileEntity#write(new CompoundNBT())", "saveWithoutMetadata()", "write(new CompoundNBT())", Confidence.HIGH, RULE_BLOCK_ENTITY)
+                        } else {
+                            errors += "$rel:$line: [NON_LOSSLESS_FEATURE] BlockEntity#saveWithoutMetadata() outside getUpdateTag() omits id/x/y/z metadata which 1.16.5 TileEntity#write(CompoundNBT) includes"
+                        }
                     }
                 }
             }

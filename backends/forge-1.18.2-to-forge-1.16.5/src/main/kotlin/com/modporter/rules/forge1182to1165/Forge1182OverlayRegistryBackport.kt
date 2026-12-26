@@ -2,12 +2,17 @@ package com.modporter.rules.forge1182to1165
 
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.body.FieldDeclaration
+import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -90,11 +95,22 @@ internal object Forge1182OverlayRegistryBackport {
             }
         }
 
-        val mentionsOverlayApi = hasOverlayRegImport || hasOverlayEntryImport || hasIIngameImport ||
+        fun isFqnOverlayExpr(expr: Expression): Boolean {
+            val s = expr.toString().replace("\\s+".toRegex(), "")
+            return s == OVERLAY_REGISTRY_FQN || s == OVERLAY_ENTRY_FQN || s == IINGAME_OVERLAY_FQN
+        }
+
+        val mentionsFqnOverlayApi =
             cu.findAll(ClassOrInterfaceType::class.java).any {
-                val full = it.toString().substringBefore('<')
+                val full = it.toString().substringBefore('<').replace("\\s+".toRegex(), "")
                 full == OVERLAY_REGISTRY_FQN || full == OVERLAY_ENTRY_FQN || full == IINGAME_OVERLAY_FQN
             } ||
+            cu.findAll(FieldAccessExpr::class.java).any { isFqnOverlayExpr(it) || isFqnOverlayExpr(it.scope) } ||
+            cu.findAll(MethodReferenceExpr::class.java).any { isFqnOverlayExpr(it.scope) } ||
+            cu.findAll(MethodCallExpr::class.java).any { it.scope.map(::isFqnOverlayExpr).orElse(false) }
+
+        val mentionsOverlayApi = hasOverlayRegImport || hasOverlayEntryImport || hasIIngameImport ||
+            mentionsFqnOverlayApi ||
             cu.findAll(MethodCallExpr::class.java).any {
                 it.nameAsString == "shouldDrawSurvivalElements" || it.nameAsString == "setupOverlayRenderState"
             }
@@ -103,7 +119,7 @@ internal object Forge1182OverlayRegistryBackport {
 
         val missingTarget = REQUIRED_TARGET_CLASSES.firstOrNull { !targetIndex.has(it) }
         if (missingTarget != null) {
-            if (hasOverlayRegImport || hasOverlayEntryImport || hasIIngameImport) {
+            if (hasOverlayRegImport || hasOverlayEntryImport || hasIIngameImport || mentionsFqnOverlayApi) {
                 errors += "$rel:1: [MISSING_TARGET_SDK] OverlayRegistry backport requires '$missingTarget' in 1.16.5 target SDK"
             }
             return false
@@ -143,12 +159,29 @@ internal object Forge1182OverlayRegistryBackport {
             return false
         }
 
-        // 1. Collect OverlayEntry variables so method calls on them can be strictly verified
+        // 1. Collect OverlayEntry bindings from locals, fields, and parameters so method calls on them are strictly verified
         val overlayEntryVars = HashSet<String>()
+        val overlayEntryFields = HashSet<String>()
+        val cuTypeNames = cu.findAll(TypeDeclaration::class.java).mapTo(HashSet()) { it.nameAsString }
         for (vd in cu.findAll(VariableDeclarator::class.java)) {
             val cit = vd.type as? ClassOrInterfaceType ?: continue
             if (isOverlayEntryType(cit)) {
                 overlayEntryVars += vd.nameAsString
+            }
+        }
+        for (fd in cu.findAll(FieldDeclaration::class.java)) {
+            for (vd in fd.variables) {
+                val cit = vd.type as? ClassOrInterfaceType ?: continue
+                if (isOverlayEntryType(cit)) {
+                    overlayEntryFields += vd.nameAsString
+                    overlayEntryVars += vd.nameAsString
+                }
+            }
+        }
+        for (param in cu.findAll(Parameter::class.java)) {
+            val cit = param.type as? ClassOrInterfaceType ?: continue
+            if (isOverlayEntryType(cit)) {
+                overlayEntryVars += param.nameAsString
             }
         }
 
@@ -208,10 +241,12 @@ internal object Forge1182OverlayRegistryBackport {
             }
         }
 
-        // 3. Verify OverlayEntry method invocations
+        // 3. Verify OverlayEntry method invocations (locals, fields, parameters, and direct getEntry() calls)
         for (mc in cu.findAll(MethodCallExpr::class.java)) {
             val scope = mc.scope.orElse(null) ?: continue
             val isEntryScope = (scope is NameExpr && scope.nameAsString in overlayEntryVars) ||
+                (scope is FieldAccessExpr && scope.nameAsString in overlayEntryFields &&
+                    (scope.scope is ThisExpr || (scope.scope is NameExpr && (scope.scope as NameExpr).nameAsString in cuTypeNames))) ||
                 (scope is MethodCallExpr && scope.nameAsString == "getEntry" && scope.scope.map { it.toString() == BRIDGE_SIMPLE_NAME }.orElse(false))
             if (!isEntryScope) continue
             val allowedArity = ALLOWED_ENTRY_METHODS[mc.nameAsString]
@@ -270,16 +305,49 @@ internal object Forge1182OverlayRegistryBackport {
             }
         }
 
-        // 6. Verify no unhandled OverlayRegistry / IIngameOverlay references remain, then clean replaced imports
+        // 6. Verify no unhandled OverlayRegistry / IIngameOverlay references remain (imported OR FQN), then clean replaced imports
         if (errors.size == startErrors) {
-            val remainingReg = hasOverlayRegImport && (
-                cu.findAll(NameExpr::class.java).any { it.nameAsString == "OverlayRegistry" } ||
-                    cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "OverlayRegistry" }
-                )
-            val remainingIface = hasIIngameImport && (
-                cu.findAll(NameExpr::class.java).any { it.nameAsString == "IIngameOverlay" } ||
-                    cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "IIngameOverlay" }
-                )
+            val remainingReg =
+                (hasOverlayRegImport && (
+                    cu.findAll(NameExpr::class.java).any { it.nameAsString == "OverlayRegistry" } ||
+                        cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "OverlayRegistry" } ||
+                        cu.findAll(MethodReferenceExpr::class.java).any {
+                            val s = it.scope.toString().replace("\\s+".toRegex(), "")
+                            s == "OverlayRegistry" || s == "OverlayRegistry.OverlayEntry"
+                        }
+                    )) ||
+                cu.findAll(ClassOrInterfaceType::class.java).any {
+                    val full = it.toString().substringBefore('<').replace("\\s+".toRegex(), "")
+                    full == OVERLAY_REGISTRY_FQN || full == OVERLAY_ENTRY_FQN
+                } ||
+                cu.findAll(FieldAccessExpr::class.java).any {
+                    val s = it.toString().replace("\\s+".toRegex(), "")
+                    val sc = it.scope.toString().replace("\\s+".toRegex(), "")
+                    s == OVERLAY_REGISTRY_FQN || s == OVERLAY_ENTRY_FQN || sc == OVERLAY_REGISTRY_FQN || sc == OVERLAY_ENTRY_FQN
+                } ||
+                cu.findAll(MethodReferenceExpr::class.java).any {
+                    val sc = it.scope.toString().replace("\\s+".toRegex(), "")
+                    sc == OVERLAY_REGISTRY_FQN || sc == OVERLAY_ENTRY_FQN
+                }
+            val remainingIface =
+                (hasIIngameImport && (
+                    cu.findAll(NameExpr::class.java).any { it.nameAsString == "IIngameOverlay" } ||
+                        cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "IIngameOverlay" } ||
+                        cu.findAll(MethodReferenceExpr::class.java).any {
+                            it.scope.toString().replace("\\s+".toRegex(), "") == "IIngameOverlay"
+                        }
+                    )) ||
+                cu.findAll(ClassOrInterfaceType::class.java).any {
+                    it.toString().substringBefore('<').replace("\\s+".toRegex(), "") == IINGAME_OVERLAY_FQN
+                } ||
+                cu.findAll(FieldAccessExpr::class.java).any {
+                    val s = it.toString().replace("\\s+".toRegex(), "")
+                    val sc = it.scope.toString().replace("\\s+".toRegex(), "")
+                    s == IINGAME_OVERLAY_FQN || sc == IINGAME_OVERLAY_FQN
+                } ||
+                cu.findAll(MethodReferenceExpr::class.java).any {
+                    it.scope.toString().replace("\\s+".toRegex(), "") == IINGAME_OVERLAY_FQN
+                }
             if (remainingReg) {
                 errors += "$rel:1: [NON_LOSSLESS_FEATURE] unsupported OverlayRegistry reference cannot be losslessly backported to Forge 1.16.5"
                 return false
