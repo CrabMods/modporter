@@ -144,12 +144,22 @@ class Forge1122ToForge189RuleContractsTest {
                     Triple("getServer", "()Lnet/minecraft/server/MinecraftServer;", pub),
                 )),
                 ClassSpec("net.minecraft.entity.Entity", fields = listOf(Triple("world", "Lnet/minecraft/world/World;", pub))),
+                ClassSpec("net.minecraft.entity.item.EntityItem"),
                 ClassSpec("net.minecraft.entity.EntityLivingBase", superName = "net.minecraft.entity.Entity", methods = listOf(Triple("getHeldItemOffhand", "()Lnet/minecraft/item/ItemStack;", pub))),
                 ClassSpec("net.minecraft.entity.player.EntityPlayer", superName = "net.minecraft.entity.EntityLivingBase", interfaces = listOf("net.minecraft.command.ICommandSender"), methods = listOf(
                     Triple("sendStatusMessage", "(Lnet/minecraft/util/text/ITextComponent;Z)V", pub),
+                    Triple("dropItem", "(Z)Lnet/minecraft/entity/item/EntityItem;", pub),
+                    Triple("dropItem", "(Lnet/minecraft/item/ItemStack;Z)Lnet/minecraft/entity/item/EntityItem;", pub),
+                )),
+                ClassSpec("net.minecraftforge.fml.relauncher.ReflectionHelper", methods = listOf(
+                    Triple("findMethod", "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;", pubStat or AccessFlag.VARARGS),
+                )),
+                ClassSpec("net.minecraftforge.fml.common.ObfuscationReflectionHelper", methods = listOf(
+                    Triple("findField", "(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;", pubStat),
                 )),
                 ClassSpec("net.minecraft.command.CommandBase", interfaces = listOf("net.minecraft.command.ICommand"), methods = listOf(
                     Triple("notifyCommandListener", "(Lnet/minecraft/command/ICommandSender;Lnet/minecraft/command/ICommand;Ljava/lang/String;[Ljava/lang/Object;)V", pubStat or AccessFlag.VARARGS),
+                    Triple("getPlayer", "(Lnet/minecraft/server/MinecraftServer;Lnet/minecraft/command/ICommandSender;Ljava/lang/String;)Lnet/minecraft/entity/player/EntityPlayer;", pubStat),
                 )),
                 ClassSpec("net.minecraftforge.event.entity.living.LivingEvent", methods = listOf(
                     Triple("getEntityLiving", "()Lnet/minecraft/entity/EntityLivingBase;", pub),
@@ -198,8 +208,29 @@ class Forge1122ToForge189RuleContractsTest {
                 ClassSpec("net.minecraft.world.storage.loot.LootTable"),
                 ClassSpec("net.minecraft.item.ItemElytra"),
                 ClassSpec("net.minecraftforge.common.config.Config", isInterface = true),
+                ClassSpec("net.minecraftforge.common.config.ConfigManager", methods = listOf(
+                    Triple("sync", "(Ljava/lang/String;Lnet/minecraftforge/common/config/Config\$Type;)V", pubStat),
+                )),
                 ClassSpec("net.minecraftforge.common.config.Configuration"),
                 ClassSpec("net.minecraftforge.common.config.ConfigElement"),
+                ClassSpec("net.minecraftforge.fml.common.event.FMLPreInitializationEvent"),
+                ClassSpec("net.minecraftforge.event.entity.EntityTravelToDimensionEvent", methods = listOf(
+                    Triple("getDimension", "()I", pub),
+                )),
+                ClassSpec("net.minecraftforge.event.entity.player.FillBucketEvent", methods = listOf(
+                    Triple("getEmptyBucket", "()Lnet/minecraft/item/ItemStack;", pub),
+                    Triple("getWorld", "()Lnet/minecraft/world/World;", pub),
+                    Triple("getTarget", "()Lnet/minecraft/util/math/RayTraceResult;", pub),
+                    Triple("getFilledBucket", "()Lnet/minecraft/item/ItemStack;", pub),
+                    Triple("setFilledBucket", "(Lnet/minecraft/item/ItemStack;)V", pub),
+                )),
+                ClassSpec("net.minecraftforge.client.event.MouseEvent", methods = listOf(
+                    Triple("getButton", "()I", pub),
+                    Triple("isButtonstate", "()Z", pub),
+                )),
+                ClassSpec("net.minecraftforge.fml.common.network.FMLNetworkEvent", methods = listOf(
+                    Triple("getManager", "()Ljava/lang/Object;", pub),
+                )),
                 ClassSpec(
                     "net.minecraftforge.common.config.Property",
                     methods = listOf(
@@ -275,8 +306,10 @@ class Forge1122ToForge189RuleContractsTest {
                     Triple("getName", "()Ljava/lang/String;", pub),
                     Triple("execute", "(Lnet/minecraft/server/MinecraftServer;Lnet/minecraft/command/ICommandSender;[Ljava/lang/String;)V", pub),
                 )),
+                ClassSpec("net.minecraft.client.gui.FontRenderer"),
                 ClassSpec("net.minecraft.client.gui.GuiScreen", fields = listOf(
                     Triple("selectedButton", "Lnet/minecraft/client/gui/GuiButton;", pub),
+                    Triple("fontRenderer", "Lnet/minecraft/client/gui/FontRenderer;", AccessFlag.PROTECTED),
                 )),
                 ClassSpec("net.minecraft.client.Minecraft"),
                 ClassSpec(
@@ -297,6 +330,9 @@ class Forge1122ToForge189RuleContractsTest {
                 ),
                 ClassSpec("net.minecraft.client.gui.GuiListExtended\$IGuiListEntry", isInterface = true, methods = listOf(
                     Triple("drawEntry", "(IIIIIIIZF)V", pub),
+                )),
+                ClassSpec("net.minecraft.client.gui.GuiSlot", methods = listOf(
+                    Triple("drawSlot", "(IIIIIIF)V", AccessFlag.PROTECTED or AccessFlag.ABSTRACT),
                 )),
                 ClassSpec(
                     "net.minecraftforge.client.event.GuiOpenEvent",
@@ -394,13 +430,26 @@ class Forge1122ToForge189RuleContractsTest {
                     ),
                 ),
                 ClassSpec("net.minecraft.command.ICommandSender", isInterface = true, methods = listOf(Triple("addChatMessage", "(Lnet/minecraft/util/IChatComponent;)V", pub))),
-                ClassSpec("net.minecraft.entity.Entity", fields = listOf(Triple("worldObj", "Lnet/minecraft/world/World;", pub))),
+                ClassSpec("net.minecraft.entity.Entity", fields = listOf(Triple("worldObj", "Lnet/minecraft/world/World;", pub)), methods = listOf(
+                    Triple("dropItem", "(Lnet/minecraft/item/Item;I)Lnet/minecraft/entity/item/EntityItem;", pub),
+                )),
+                ClassSpec("net.minecraft.entity.item.EntityItem"),
                 ClassSpec("net.minecraft.entity.EntityLivingBase", superName = "net.minecraft.entity.Entity"),
                 ClassSpec("net.minecraft.entity.player.EntityPlayer", superName = "net.minecraft.entity.EntityLivingBase", interfaces = listOf("net.minecraft.command.ICommandSender"), methods = listOf(
                     Triple("getCurrentEquippedItem", "()Lnet/minecraft/item/ItemStack;", pub),
+                    Triple("dropOneItem", "(Z)Lnet/minecraft/entity/item/EntityItem;", pub),
+                    Triple("dropPlayerItemWithRandomChoice", "(Lnet/minecraft/item/ItemStack;Z)Lnet/minecraft/entity/item/EntityItem;", pub),
+                )),
+                ClassSpec("net.minecraftforge.fml.relauncher.ReflectionHelper", methods = listOf(
+                    Triple("findMethod", "(Ljava/lang/Class;Ljava/lang/Object;[Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;", pubStat or AccessFlag.VARARGS),
+                    Triple("findField", "(Ljava/lang/Class;[Ljava/lang/String;)Ljava/lang/reflect/Field;", pubStat or AccessFlag.VARARGS),
+                )),
+                ClassSpec("net.minecraftforge.fml.common.ObfuscationReflectionHelper", methods = listOf(
+                    Triple("remapFieldNames", "(Ljava/lang/String;[Ljava/lang/String;)[Ljava/lang/String;", pubStat or AccessFlag.VARARGS),
                 )),
                 ClassSpec("net.minecraft.command.CommandBase", interfaces = listOf("net.minecraft.command.ICommand"), methods = listOf(
                     Triple("notifyOperators", "(Lnet/minecraft/command/ICommandSender;Lnet/minecraft/command/ICommand;Ljava/lang/String;[Ljava/lang/Object;)V", pubStat or AccessFlag.VARARGS),
+                    Triple("getPlayer", "(Lnet/minecraft/command/ICommandSender;Ljava/lang/String;)Lnet/minecraft/entity/player/EntityPlayer;", pubStat),
                 )),
                 ClassSpec("net.minecraftforge.event.entity.living.LivingEvent", fields = listOf(
                     Triple("entityLiving", "Lnet/minecraft/entity/EntityLivingBase;", pub),
@@ -433,8 +482,45 @@ class Forge1122ToForge189RuleContractsTest {
                 ClassSpec("net.minecraft.world.chunk.IChunkProvider", isInterface = true),
                 ClassSpec("net.minecraftforge.fml.common.IWorldGenerator", isInterface = true),
                 ClassSpec("net.minecraftforge.fml.common.Mod", isInterface = true),
-                ClassSpec("net.minecraftforge.common.config.Configuration"),
+                ClassSpec(
+                    "net.minecraftforge.common.config.Configuration",
+                    methods = listOf(
+                        Triple("load", "()V", pub),
+                        Triple("save", "()V", pub),
+                        Triple("hasChanged", "()Z", pub),
+                        Triple("getBoolean", "(Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;)Z", pub),
+                        Triple("getInt", "(Ljava/lang/String;Ljava/lang/String;IIILjava/lang/String;)I", pub),
+                        Triple("getFloat", "(Ljava/lang/String;Ljava/lang/String;FFFLjava/lang/String;)F", pub),
+                        Triple("getString", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", pub),
+                        Triple("getStringList", "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/String;", pub),
+                    ),
+                ),
                 ClassSpec("net.minecraftforge.common.config.ConfigElement"),
+                ClassSpec(
+                    "net.minecraftforge.fml.common.eventhandler.EventBus",
+                    methods = listOf(Triple("register", "(Ljava/lang/Object;)V", pub)),
+                ),
+                ClassSpec(
+                    "net.minecraftforge.common.MinecraftForge",
+                    fields = listOf(Triple("EVENT_BUS", "Lnet/minecraftforge/fml/common/eventhandler/EventBus;", pubStat)),
+                ),
+                ClassSpec("net.minecraftforge.fml.common.event.FMLPreInitializationEvent"),
+                ClassSpec("net.minecraftforge.event.entity.EntityTravelToDimensionEvent", fields = listOf(
+                    Triple("dimension", "I", pub),
+                )),
+                ClassSpec("net.minecraftforge.event.entity.player.FillBucketEvent", fields = listOf(
+                    Triple("current", "Lnet/minecraft/item/ItemStack;", pub),
+                    Triple("world", "Lnet/minecraft/world/World;", pub),
+                    Triple("target", "Lnet/minecraft/util/MovingObjectPosition;", pub),
+                    Triple("result", "Lnet/minecraft/item/ItemStack;", pub),
+                )),
+                ClassSpec("net.minecraftforge.client.event.MouseEvent", fields = listOf(
+                    Triple("button", "I", pub),
+                    Triple("buttonstate", "Z", pub),
+                )),
+                ClassSpec("net.minecraftforge.fml.common.network.FMLNetworkEvent", fields = listOf(
+                    Triple("manager", "Ljava/lang/Object;", pub),
+                )),
                 ClassSpec(
                     "net.minecraftforge.common.config.Property",
                     fields = listOf(Triple("comment", "Ljava/lang/String;", pub)),
@@ -469,8 +555,10 @@ class Forge1122ToForge189RuleContractsTest {
                 ClassSpec("net.minecraft.command.ICommand", isInterface = true, methods = listOf(
                     Triple("getCommandName", "()Ljava/lang/String;", pub),
                 )),
+                ClassSpec("net.minecraft.client.gui.FontRenderer"),
                 ClassSpec("net.minecraft.client.gui.GuiScreen", fields = listOf(
                     Triple("selectedButton", "Lnet/minecraft/client/gui/GuiButton;", AccessFlag.PRIVATE),
+                    Triple("fontRendererObj", "Lnet/minecraft/client/gui/FontRenderer;", AccessFlag.PROTECTED),
                 )),
                 ClassSpec("net.minecraft.client.Minecraft"),
                 ClassSpec(
@@ -491,6 +579,9 @@ class Forge1122ToForge189RuleContractsTest {
                 ),
                 ClassSpec("net.minecraft.client.gui.GuiListExtended\$IGuiListEntry", isInterface = true, methods = listOf(
                     Triple("drawEntry", "(IIIIIIIZ)V", pub),
+                )),
+                ClassSpec("net.minecraft.client.gui.GuiSlot", methods = listOf(
+                    Triple("drawSlot", "(IIIIII)V", AccessFlag.PROTECTED or AccessFlag.ABSTRACT),
                 )),
                 ClassSpec(
                     "net.minecraftforge.client.event.GuiOpenEvent",
@@ -1763,5 +1854,411 @@ minecraft { mappings channel: 'stable', version: '39-1.12' }
         )
         assertEquals(conflictBuild, Files.readString(conflictProj.resolve("build.gradle"), UTF_8), "Zero disk mutation on metadata conflict refusal")
         assertEquals(conflictMcmod, Files.readString(conflictRes.resolve("mcmod.info"), UTF_8), "Zero disk mutation on mcmod.info conflict refusal")
+    }
+
+    @Test
+    fun `m5 annotation config event bus subscriber and event getter rules with fail closed refusals`(@TempDir tmp: Path) {
+        val ctx = Forge1122BackportSdkContext(createSyntheticSdkPair(tmp))
+        val buildPass = Forge1122ToForge189GradleBuildPass(ctx)
+        val resPass = Forge1122ToForge189ResourcePass(ctx)
+        val typedPass = Forge1122ToForge189TypedApiPass(ctx)
+        val valPass = Forge1122ToForge189ValidationPass(ctx)
+
+        val validBuild = """buildscript {
+    repositories { maven { url = 'https://maven.minecraftforge.net' } }
+    dependencies { classpath 'net.minecraftforge.gradle:ForgeGradle:3.+' }
+}
+apply plugin: 'net.minecraftforge.gradle'
+minecraft { mappings channel: 'stable', version: '39-1.12' }
+"""
+
+        // 1. Positive: `@Config` (with nested category class, `@Config.LangKey`, `@Config.RangeInt`, String[])
+        //    + `ConfigManager.sync` + `@Mod.EventBusSubscriber` (top-level + `private static` inner + `@SideOnly(Side.CLIENT)`)
+        //    + `EntityTravelToDimensionEvent` + `FillBucketEvent`
+        val okProj = tmp.resolve("m5-config-eb-ok")
+        val okPkg = okProj.resolve("src/main/java/com/example")
+        val okRes = okProj.resolve("src/main/resources")
+        Files.createDirectories(okPkg)
+        Files.createDirectories(okRes)
+        Files.writeString(okProj.resolve("build.gradle"), validBuild, UTF_8)
+        Files.writeString(okRes.resolve("mcmod.info"), """[{"modid":"demo","mcversion":"1.12.2"}]""", UTF_8)
+        Files.writeString(
+            okPkg.resolve("DemoMod.java"),
+            """package com.example;
+import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.fml.common.event.FMLPreInitializationEvent;
+@Mod(modid = "demo", name = "Demo", version = "1.0")
+public class DemoMod {
+    @Mod.EventHandler
+    public void preInit(FMLPreInitializationEvent ev) {
+        System.out.println("ok");
+    }
+}
+""",
+            UTF_8,
+        )
+        Files.writeString(
+            okPkg.resolve("DemoConfig.java"),
+            """package com.example;
+import net.minecraftforge.common.config.Config;
+import net.minecraftforge.common.config.ConfigManager;
+import net.minecraftforge.fml.client.event.ConfigChangedEvent;
+import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+
+@Config(modid = "demo", name = "demo_custom")
+@Config.LangKey("demo.config.title")
+public class DemoConfig {
+    public static final String CONST_ID = "demo";
+    @Config.Name("Enabled")
+    @Config.Comment({"Enable feature", "Second line"})
+    public static boolean enabled = true;
+    @Config.RangeInt(min = 0, max = 64)
+    public static int limit = 16;
+    public static String[] entries = new String[] { "a", "b" };
+    public static final ServerConfig server = new ServerConfig();
+
+    @Config.LangKey("demo.config.server")
+    public static class ServerConfig {
+        public boolean guardPortal = true;
+    }
+
+    @Mod.EventBusSubscriber(modid = "demo")
+    private static class EventHandler {
+        @SubscribeEvent
+        private static void onChanged(ConfigChangedEvent.OnConfigChangedEvent event) {
+            if (event.getModID().equals("demo")) {
+                ConfigManager.sync("demo", Config.Type.INSTANCE);
+            }
+        }
+    }
+}
+""",
+            UTF_8,
+        )
+        Files.writeString(
+            okPkg.resolve("DemoHandlers.java"),
+            """package com.example;
+import net.minecraft.item.ItemStack;
+import net.minecraftforge.event.entity.EntityTravelToDimensionEvent;
+import net.minecraftforge.event.entity.player.FillBucketEvent;
+import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import net.minecraftforge.fml.relauncher.Side;
+import net.minecraftforge.fml.relauncher.SideOnly;
+
+@Mod.EventBusSubscriber(modid = "demo")
+public class DemoHandlers {
+    @SubscribeEvent
+    public static void onTravel(EntityTravelToDimensionEvent e) {
+        int dim = e.getDimension();
+        if (dim == 1) { System.out.println(dim); }
+    }
+    @SubscribeEvent
+    public static void onBucket(FillBucketEvent e) {
+        ItemStack stack = e.getEmptyBucket();
+        if (e.getTarget() != null && e.getWorld() != null) {
+            e.setFilledBucket(stack);
+        }
+    }
+    @SideOnly(Side.CLIENT)
+    @Mod.EventBusSubscriber(modid = "demo")
+    public static class ClientOnlySub {
+        @SubscribeEvent
+        public static void onClientBucket(FillBucketEvent e) {
+            ItemStack cur = e.getFilledBucket();
+            System.out.println(cur);
+        }
+    }
+}
+""",
+            UTF_8,
+        )
+
+        assertEquals(0, buildPass.apply(okProj).errorCount)
+        assertEquals(0, resPass.apply(okProj).errorCount)
+        val typedOk = typedPass.apply(okProj)
+        assertTrue(typedOk.refusals.isEmpty(), "Expected 0 refusals, got: ${typedOk.refusals}")
+        val valOk = valPass.apply(okProj)
+        assertTrue(valOk.refusals.isEmpty(), "Expected 0 validation refusals, got: ${valOk.refusals}")
+
+        val modOut = Files.readString(okPkg.resolve("DemoMod.java"), UTF_8)
+        assertTrue("com.example.DemoConfig.modporterInitConfig(new java.io.File(ev.getModConfigurationDirectory(), \"demo_custom.cfg\"));" in modOut, modOut)
+        assertTrue("net.minecraftforge.common.MinecraftForge.EVENT_BUS.register(new com.example.DemoConfig.ModPorterEventBridge_EventHandler());" in modOut, modOut)
+        assertTrue("net.minecraftforge.common.MinecraftForge.EVENT_BUS.register(new com.example.DemoHandlers.ModPorterEventBridge_DemoHandlers());" in modOut, modOut)
+        assertTrue("if (ev.getSide() == net.minecraftforge.fml.relauncher.Side.CLIENT)" in modOut && "ModPorterEventBridge_ClientOnlySub" in modOut, modOut)
+
+        val cfgOut = Files.readString(okPkg.resolve("DemoConfig.java"), UTF_8)
+        assertTrue("public static void modporterInitConfig(java.io.File file)" in cfgOut, cfgOut)
+        assertTrue("public static void modporterSyncConfig()" in cfgOut, cfgOut)
+        assertTrue("com.example.DemoConfig.modporterSyncConfig();" in cfgOut, cfgOut)
+        assertTrue("event.modID.equals(\"demo\")" in cfgOut, cfgOut)
+        assertFalse("@Config" in cfgOut, cfgOut)
+        assertFalse("ConfigManager" in cfgOut, cfgOut)
+        assertFalse("EventBusSubscriber" in cfgOut, cfgOut)
+
+        val hOut = Files.readString(okPkg.resolve("DemoHandlers.java"), UTF_8)
+        assertTrue("int dim = e.dimension;" in hOut, hOut)
+        assertTrue("ItemStack stack = e.current;" in hOut, hOut)
+        assertTrue("e.result = stack;" in hOut, hOut)
+        assertTrue("ItemStack cur = e.result;" in hOut, hOut)
+        assertFalse("EventBusSubscriber" in hOut, hOut)
+
+        // 1b. Positive: MouseEvent + FMLNetworkEvent getters + JLS §6.6.2 qualified OuterSubclass.this.protectedField
+        //     + FQN static call owner rename (`net.minecraft.util.math.MathHelper.clamp`) + `CommandBase.getPlayer(server, sender, name)`
+        //     + JitPack FG2.1 fork classpath rewrite
+        val guiProj = tmp.resolve("m5-mouse-protected-ok")
+        val guiPkg = guiProj.resolve("src/main/java/com/example")
+        Files.createDirectories(guiPkg)
+        Files.writeString(
+            guiProj.resolve("build.gradle"),
+            """buildscript {
+    repositories { mavenCentral(); gradlePluginPortal(); maven { url = "https://maven.minecraftforge.net/" } }
+    dependencies { classpath "com.github.Debuggingss:ForgeGradle:1d22621a6b" }
+}
+apply plugin: "net.minecraftforge.gradle.forge"
+minecraft { version = "1.12.2-14.23.5.2859"; mappings = "stable_39" }
+sourceSets { main { output.resourcesDir = java.outputDir } }
+""",
+            UTF_8,
+        )
+        Files.writeString(
+            guiPkg.resolve("OuterGui.java"),
+            """package com.example;
+import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.gui.GuiSlot;
+import net.minecraft.command.CommandBase;
+import net.minecraft.command.ICommandSender;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.item.ItemStack;
+import net.minecraft.server.MinecraftServer;
+import net.minecraftforge.client.event.MouseEvent;
+import net.minecraftforge.fml.common.ObfuscationReflectionHelper;
+import net.minecraftforge.fml.common.network.FMLNetworkEvent;
+import net.minecraftforge.fml.relauncher.ReflectionHelper;
+public class OuterGui extends GuiScreen {
+    public class InnerSlot extends GuiSlot {
+        public Object readFr() { return OuterGui.this.fontRenderer; }
+        @Override
+        protected void drawSlot(int id, int x, int y, int h, int mx, int my, float pt) {
+            readFr();
+        }
+    }
+    public int readMouse(MouseEvent e, FMLNetworkEvent n, MinecraftServer srv, ICommandSender sender, EntityPlayer pl, ItemStack st) {
+        Object m = n.getManager();
+        Object p = CommandBase.getPlayer(srv, sender, "alex");
+        pl.dropItem(st, false);
+        pl.dropItem(true);
+        Object meth = ReflectionHelper.findMethod(GuiScreen.class, "setChatLine", "func_146237_a", int.class);
+        Object fld = ObfuscationReflectionHelper.findField(GuiScreen.class, "field_146290_a");
+        int c = net.minecraft.util.math.MathHelper.clamp(e.getButton(), 0, 2);
+        return e.isButtonstate() ? c : (m != null && p != null && meth != null && fld != null ? 1 : 0);
+    }
+}
+""",
+            UTF_8,
+        )
+        assertEquals(0, buildPass.apply(guiProj).errorCount)
+        assertEquals(0, resPass.apply(guiProj).errorCount)
+        val guiTyped = typedPass.apply(guiProj)
+        assertTrue(guiTyped.refusals.isEmpty(), "Expected 0 refusals for OuterGui.this.fontRenderer + MouseEvent + FQN MathHelper + CommandBase.getPlayer + dropItem + ReflectionHelper: ${guiTyped.refusals}")
+        val guiVal = valPass.apply(guiProj)
+        assertTrue(guiVal.refusals.isEmpty(), "Expected 0 validation refusals: ${guiVal.refusals}")
+        val guiBuildOut = Files.readString(guiProj.resolve("build.gradle"), UTF_8)
+        assertFalse("gradlePluginPortal()" in guiBuildOut, guiBuildOut)
+        assertTrue("https://plugins.gradle.org/m2/" in guiBuildOut, guiBuildOut)
+        assertFalse("java.outputDir" in guiBuildOut, guiBuildOut)
+        assertFalse("output.resourcesDir" in guiBuildOut, guiBuildOut)
+        val guiOut = Files.readString(guiPkg.resolve("OuterGui.java"), UTF_8)
+        assertTrue("OuterGui.this.fontRendererObj" in guiOut, guiOut)
+        assertTrue("protected void drawSlot(int id, int x, int y, int h, int mx, int my)" in guiOut, guiOut)
+        assertTrue("Object m = n.manager;" in guiOut, guiOut)
+        assertTrue("CommandBase.getPlayer(sender, \"alex\")" in guiOut, guiOut)
+        assertTrue("pl.dropPlayerItemWithRandomChoice(st, false);" in guiOut, guiOut)
+        assertTrue("pl.dropOneItem(true);" in guiOut, guiOut)
+        assertTrue("ReflectionHelper.findMethod(GuiScreen.class, null, new String[] { \"setChatLine\", \"func_146237_a\" }, int.class)" in guiOut, guiOut)
+        assertTrue("ObfuscationReflectionHelper.remapFieldNames(GuiScreen.class.getName(), \"field_146290_a\", \"selectedButton\")" in guiOut, guiOut)
+        assertTrue("net.minecraft.util.MathHelper.clamp_int(e.button, 0, 2)" in guiOut, guiOut)
+        assertTrue("e.buttonstate ? c" in guiOut, guiOut)
+
+        // 2. Negative (a): `@Config` with `public static final Map<String, Integer>` must refuse fail-closed with zero disk mutation
+        val mapProj = tmp.resolve("m5-config-map-refuse")
+        val mapPkg = mapProj.resolve("src/main/java/com/example")
+        Files.createDirectories(mapPkg)
+        Files.writeString(mapProj.resolve("build.gradle"), validBuild, UTF_8)
+        Files.writeString(mapPkg.resolve("DemoMod.java"), "package com.example;\nimport net.minecraftforge.fml.common.Mod;\n@Mod(modid=\"demo\") public class DemoMod {}\n", UTF_8)
+        val mapCfgSrc = """package com.example;
+import java.util.HashMap;
+import java.util.Map;
+import net.minecraftforge.common.config.Config;
+@Config(modid = "demo")
+public class MapConfig {
+    public static final Map<String, Integer> VALUES = new HashMap<>();
+}
+"""
+        Files.writeString(mapPkg.resolve("MapConfig.java"), mapCfgSrc, UTF_8)
+        buildPass.apply(mapProj)
+        resPass.apply(mapProj)
+        val mapOut = typedPass.apply(mapProj)
+        assertTrue(mapOut.refusals.any { it.ruleId == Forge1122GameplayAndFmlRewriters.RULE_REFUSE_CONFIG_ANNOTATION }, "Map @Config must refuse: ${mapOut.refusals}")
+        valPass.apply(mapProj)
+        assertEquals(validBuild, Files.readString(mapProj.resolve("build.gradle"), UTF_8), "Zero disk mutation on Map @Config refusal")
+        assertEquals(mapCfgSrc, Files.readString(mapPkg.resolve("MapConfig.java"), UTF_8))
+
+        // 3. Negative (b): `@Config(type = Config.Type.CLASS)` must refuse with zero disk mutation
+        val typeProj = tmp.resolve("m5-config-type-refuse")
+        val typePkg = typeProj.resolve("src/main/java/com/example")
+        Files.createDirectories(typePkg)
+        Files.writeString(typeProj.resolve("build.gradle"), validBuild, UTF_8)
+        Files.writeString(typePkg.resolve("DemoMod.java"), "package com.example;\nimport net.minecraftforge.fml.common.Mod;\n@Mod(modid=\"demo\") public class DemoMod {}\n", UTF_8)
+        Files.writeString(typePkg.resolve("BadTypeConfig.java"), "package com.example;\nimport net.minecraftforge.common.config.Config;\n@Config(modid = \"demo\", type = Config.Type.CLASS)\npublic class BadTypeConfig { public static boolean ok = true; }\n", UTF_8)
+        buildPass.apply(typeProj)
+        resPass.apply(typeProj)
+        val typeOut = typedPass.apply(typeProj)
+        assertTrue(typeOut.refusals.any { it.ruleId == Forge1122GameplayAndFmlRewriters.RULE_REFUSE_CONFIG_ANNOTATION && "Config.Type.INSTANCE" in it.reason })
+        valPass.apply(typeProj)
+        assertEquals(validBuild, Files.readString(typeProj.resolve("build.gradle"), UTF_8))
+
+        // 4. Negative (c): `@Mod.EventBusSubscriber` with non-static `@SubscribeEvent` OR `RegistryEvent` must refuse with zero disk mutation
+        val subProj = tmp.resolve("m5-eb-refuse")
+        val subPkg = subProj.resolve("src/main/java/com/example")
+        Files.createDirectories(subPkg)
+        Files.writeString(subProj.resolve("build.gradle"), validBuild, UTF_8)
+        Files.writeString(subPkg.resolve("DemoMod.java"), "package com.example;\nimport net.minecraftforge.fml.common.Mod;\n@Mod(modid=\"demo\") public class DemoMod {}\n", UTF_8)
+        Files.writeString(
+            subPkg.resolve("BadSub.java"),
+            """package com.example;
+import net.minecraftforge.event.RegistryEvent;
+import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+@Mod.EventBusSubscriber(modid = "demo")
+public class BadSub {
+    @SubscribeEvent public void nonStatic(Object o) {}
+    @SubscribeEvent public static void onReg(RegistryEvent event) {}
+}
+""",
+            UTF_8,
+        )
+        buildPass.apply(subProj)
+        resPass.apply(subProj)
+        val subOut = typedPass.apply(subProj)
+        assertTrue(subOut.refusals.any { it.ruleId == Forge1122GameplayAndFmlRewriters.RULE_REFUSE_REGISTRY_EVENT && "Non-static" in it.reason })
+        assertTrue(subOut.refusals.any { it.ruleId == Forge1122GameplayAndFmlRewriters.RULE_REFUSE_REGISTRY_EVENT && "RegistryEvent" in it.reason })
+        valPass.apply(subProj)
+        assertEquals(validBuild, Files.readString(subProj.resolve("build.gradle"), UTF_8))
+
+        // 5. Negative (d): `ConfigManager.sync` without any `@Config` class must refuse with zero disk mutation
+        val syncProj = tmp.resolve("m5-sync-refuse")
+        val syncPkg = syncProj.resolve("src/main/java/com/example")
+        Files.createDirectories(syncPkg)
+        Files.writeString(syncProj.resolve("build.gradle"), validBuild, UTF_8)
+        Files.writeString(syncPkg.resolve("DemoMod.java"), "package com.example;\nimport net.minecraftforge.common.config.Config;\nimport net.minecraftforge.common.config.ConfigManager;\nimport net.minecraftforge.fml.common.Mod;\n@Mod(modid=\"demo\") public class DemoMod { void f() { ConfigManager.sync(\"demo\", Config.Type.INSTANCE); } }\n", UTF_8)
+        buildPass.apply(syncProj)
+        resPass.apply(syncProj)
+        val syncOut = typedPass.apply(syncProj)
+        assertTrue(syncOut.refusals.any { it.ruleId == Forge1122GameplayAndFmlRewriters.RULE_REFUSE_CONFIG_ANNOTATION && "no lowered @Config" in it.reason })
+        valPass.apply(syncProj)
+        assertEquals(validBuild, Files.readString(syncProj.resolve("build.gradle"), UTF_8))
+
+        // 6. Negative (e): `CommandBase.getPlayer` with impure MinecraftServer arg must refuse EVALUATION_ORDER_UNSAFE with zero disk mutation
+        val impureCmdProj = tmp.resolve("m5-impure-cmd-refuse")
+        val impureCmdPkg = impureCmdProj.resolve("src/main/java/com/example")
+        Files.createDirectories(impureCmdPkg)
+        Files.writeString(impureCmdProj.resolve("build.gradle"), validBuild, UTF_8)
+        Files.writeString(
+            impureCmdPkg.resolve("ImpureCmd.java"),
+            """package com.example;
+import net.minecraft.command.CommandBase;
+import net.minecraft.command.ICommandSender;
+import net.minecraft.server.MinecraftServer;
+public class ImpureCmd {
+    MinecraftServer fetchSrv() { return null; }
+    Object run(ICommandSender s) { return CommandBase.getPlayer(fetchSrv(), s, "a"); }
+}
+""",
+            UTF_8,
+        )
+        buildPass.apply(impureCmdProj)
+        resPass.apply(impureCmdProj)
+        val impureCmdOut = typedPass.apply(impureCmdProj)
+        assertTrue(
+            impureCmdOut.refusals.any {
+                it.ruleId == Forge1122GameplayAndFmlRewriters.RULE_ICOMMAND_BRIDGE && "[EVALUATION_ORDER_UNSAFE]" in it.reason
+            },
+            "Impure CommandBase.getPlayer server arg must refuse EVALUATION_ORDER_UNSAFE: ${impureCmdOut.refusals}",
+        )
+        valPass.apply(impureCmdProj)
+        assertEquals(validBuild, Files.readString(impureCmdProj.resolve("build.gradle"), UTF_8))
+
+        // 7. Negative (f): ReflectionHelper.findMethod / ObfuscationReflectionHelper.findField with unverified 1.12.2-only SRG names must refuse fail-closed
+        val badReflProj = tmp.resolve("m5-bad-refl-refuse")
+        val badReflPkg = badReflProj.resolve("src/main/java/com/example")
+        Files.createDirectories(badReflPkg)
+        Files.writeString(badReflProj.resolve("build.gradle"), validBuild, UTF_8)
+        Files.writeString(
+            badReflPkg.resolve("BadRefl.java"),
+            """package com.example;
+import net.minecraft.client.gui.GuiScreen;
+import net.minecraftforge.fml.common.ObfuscationReflectionHelper;
+import net.minecraftforge.fml.relauncher.ReflectionHelper;
+public class BadRefl {
+    Object m() { return ReflectionHelper.findMethod(GuiScreen.class, "onlyIn1122", "func_999999_z"); }
+    Object f() { return ObfuscationReflectionHelper.findField(GuiScreen.class, "field_999999_z"); }
+}
+""",
+            UTF_8,
+        )
+        buildPass.apply(badReflProj)
+        resPass.apply(badReflProj)
+        val badReflOut = typedPass.apply(badReflProj)
+        assertEquals(
+            2,
+            badReflOut.refusals.count { it.ruleId == Forge1122GameplayAndFmlRewriters.RULE_REFLECTION_HELPER },
+            "Unverified 1.12.2-only SRG names in ReflectionHelper/ObfuscationReflectionHelper must refuse fail-closed: ${badReflOut.refusals}",
+        )
+        valPass.apply(badReflProj)
+        assertEquals(validBuild, Files.readString(badReflProj.resolve("build.gradle"), UTF_8))
+
+        // 8. Negative (g): Unmapped `testCompile` dependency must refuse fail-closed with zero disk mutation
+        val testDepProj = tmp.resolve("m5-test-dep-refuse")
+        Files.createDirectories(testDepProj)
+        val testDepBuild = validBuild + "\ndependencies {\n    testCompile 'junit:junit:4.12'\n}\n"
+        Files.writeString(testDepProj.resolve("build.gradle"), testDepBuild, UTF_8)
+        val testDepOut = buildPass.apply(testDepProj)
+        assertTrue(
+            testDepOut.refusals.any { it.ruleId == Forge1122ToForge189GradleBuildPass.RULE_GRADLE_UNMAPPED_DEP && "junit:junit:4.12" in it.reason },
+            "Unmapped testCompile dependency must refuse fail-closed: ${testDepOut.refusals}",
+        )
+        valPass.apply(testDepProj)
+        assertEquals(testDepBuild, Files.readString(testDepProj.resolve("build.gradle"), UTF_8))
+
+        // 9. Negative (h): `GuiSlot#drawSlot` that uses `partialTicks` must refuse NON_LOSSLESS_FEATURE with zero disk mutation
+        val badSlotProj = tmp.resolve("m5-bad-guislot-refuse")
+        val badSlotPkg = badSlotProj.resolve("src/main/java/com/example")
+        Files.createDirectories(badSlotPkg)
+        Files.writeString(badSlotProj.resolve("build.gradle"), validBuild, UTF_8)
+        Files.writeString(
+            badSlotPkg.resolve("BadSlot.java"),
+            """package com.example;
+import net.minecraft.client.gui.GuiSlot;
+public class BadSlot extends GuiSlot {
+    @Override protected void drawSlot(int id, int x, int y, int h, int mx, int my, float pt) {
+        System.out.println(pt);
+    }
+}
+""",
+            UTF_8,
+        )
+        buildPass.apply(badSlotProj)
+        resPass.apply(badSlotProj)
+        val badSlotOut = typedPass.apply(badSlotProj)
+        assertTrue(
+            badSlotOut.refusals.any {
+                it.ruleId == Forge1122GameplayAndFmlRewriters.RULE_GUI_WIDGET_SIGNATURES && "GuiSlot#drawSlot" in it.reason
+            },
+            "GuiSlot#drawSlot using partialTicks must refuse NON_LOSSLESS_FEATURE: ${badSlotOut.refusals}",
+        )
+        valPass.apply(badSlotProj)
+        assertEquals(validBuild, Files.readString(badSlotProj.resolve("build.gradle"), UTF_8))
     }
 }

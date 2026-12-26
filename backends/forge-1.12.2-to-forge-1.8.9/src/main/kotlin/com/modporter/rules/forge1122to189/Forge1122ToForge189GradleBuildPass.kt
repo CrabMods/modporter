@@ -286,7 +286,7 @@ internal class Forge1122ToForge189GradleBuildPass(
             val blockText = uncommented.substring(depMatch.range.last + 1, span.last)
             val blockStartLine = source.take(depMatch.range.last + 1).count { it == '\n' } + 1
             val depStmtRe = Regex(
-                """(?m)^[ \t]*(compile|implementation|api|compileOnly|runtimeOnly|runtime|provided|deobfCompile|deobfProvided|shadow|embed)\b(.*)$"""
+                """(?m)^[ \t]*(compile|implementation|api|compileOnly|runtimeOnly|runtime|provided|deobfCompile|deobfProvided|shadow|embed|testCompile|testImplementation|testRuntime|testRuntimeOnly|testCompileOnly)\b(.*)$"""
             )
             for (stmt in depStmtRe.findAll(blockText)) {
                 val cfg = stmt.groupValues[1]
@@ -375,9 +375,9 @@ internal class Forge1122ToForge189GradleBuildPass(
         val nl = if ("\r\n" in source) "\r\n" else "\n"
         var text = source
 
-        // 1. Update ForgeGradle classpath (supports both FG3 and FG2.3 formats)
+        // 1. Update ForgeGradle classpath (supports FG3, FG2.3, and JitPack FG2.1 forks like com.github.*:ForgeGradle:*)
         text = text.replace(
-            Regex("""classpath\s+(['"])net\.minecraftforge\.gradle:ForgeGradle:[^'"]+\1"""),
+            Regex("""classpath\s+(['"])(?:net\.minecraftforge\.gradle|com\.github\.[^'"]+):ForgeGradle:[^'"]+\1"""),
             "classpath 'net.minecraftforge.gradle:ForgeGradle:$TARGET_FORGE_GRADLE'",
         )
         text = text.replace(
@@ -387,6 +387,11 @@ internal class Forge1122ToForge189GradleBuildPass(
         text = text.replace(
             Regex("""url\s*=?\s*(['"])https?://(?:files|maven)\.minecraftforge\.net(?:/maven)?/?\1"""),
             "url = '$FORGE_MAVEN'",
+        )
+        // Gradle 2.14 predates RepositoryHandler.gradlePluginPortal() (added in Gradle 4.4)
+        text = text.replace(
+            Regex("""\bgradlePluginPortal\s*\(\s*\)"""),
+            "maven { url = 'https://plugins.gradle.org/m2/' }",
         )
 
         // 2. Replace FG3 plugin `apply plugin: 'net.minecraftforge.gradle'` with FG 2.1 plugin
@@ -554,11 +559,16 @@ internal class Forge1122ToForge189GradleBuildPass(
                 removals += m.range.first until end
             }
         }
-        if (removals.isEmpty()) return source
         var result = source
         for (range in removals.sortedByDescending { it.first }) {
             result = result.substring(0, range.first) + result.substring(range.last + 1)
         }
+        // Gradle 4.0+ `output.resourcesDir = java.outputDir` is an IDE merge workaround absent in Gradle 2.14
+        // (pointing resourcesDir at classesDir in Gradle 2.14 duplicates .class entries in jar/reobfJar).
+        result = result.replace(
+            Regex("""(?m)(?:^[ \t]*)?output\.resourcesDir\s*=\s*java\.outputDir[ \t]*;?[ \t]*\r?\n?"""),
+            "",
+        )
         return result
     }
 

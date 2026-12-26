@@ -10,6 +10,7 @@
     "srg-to-mcp-189.tsv.gz": "mapping"
   },
   "directionSpecific": [
+    "Forge1122AnnotationAndConfigRewriter.kt",
     "Forge1122BackportJavaLayout.kt",
     "Forge1122BackportMappings.kt",
     "Forge1122BackportNameResolution.kt",

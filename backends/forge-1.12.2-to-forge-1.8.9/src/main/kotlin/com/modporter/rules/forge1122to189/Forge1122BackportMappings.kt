@@ -325,6 +325,21 @@ internal class Forge1122BackportMappings private constructor(
             ("net.minecraftforge.client.event.GuiScreenEvent\$DrawScreenEvent" to "getMouseY") to "mouseY",
             ("net.minecraftforge.client.event.GuiScreenEvent\$DrawScreenEvent" to "getRenderPartialTicks") to "renderPartialTicks",
             ("net.minecraft.world.biome.Biome" to "getBiomeName") to "biomeName",
+            ("net.minecraftforge.event.entity.EntityTravelToDimensionEvent" to "getDimension") to "dimension",
+            ("net.minecraftforge.event.entity.player.FillBucketEvent" to "getEmptyBucket") to "current",
+            ("net.minecraftforge.event.entity.player.FillBucketEvent" to "getWorld") to "world",
+            ("net.minecraftforge.event.entity.player.FillBucketEvent" to "getTarget") to "target",
+            ("net.minecraftforge.event.entity.player.FillBucketEvent" to "getFilledBucket") to "result",
+            ("net.minecraftforge.client.event.MouseEvent" to "getX") to "x",
+            ("net.minecraftforge.client.event.MouseEvent" to "getY") to "y",
+            ("net.minecraftforge.client.event.MouseEvent" to "getDx") to "dx",
+            ("net.minecraftforge.client.event.MouseEvent" to "getDy") to "dy",
+            ("net.minecraftforge.client.event.MouseEvent" to "getDwheel") to "dwheel",
+            ("net.minecraftforge.client.event.MouseEvent" to "getButton") to "button",
+            ("net.minecraftforge.client.event.MouseEvent" to "isButtonstate") to "buttonstate",
+            ("net.minecraftforge.client.event.MouseEvent" to "getNanoseconds") to "nanoseconds",
+            ("net.minecraftforge.fml.common.network.FMLNetworkEvent" to "getHandler") to "handler",
+            ("net.minecraftforge.fml.common.network.FMLNetworkEvent" to "getManager") to "manager",
         )
 
         /** Verified 1.12.2 1-arg setters that were public fields in Forge 1.8.9 (rewritten only in ExpressionStmt, verified against targetIndex). */
@@ -344,6 +359,7 @@ internal class Forge1122BackportMappings private constructor(
             ("net.minecraftforge.event.entity.player.PlayerEvent\$NameFormat" to "setDisplayname") to "displayname",
             ("net.minecraftforge.event.entity.player.PlayerEvent\$BreakSpeed" to "setNewSpeed") to "newSpeed",
             ("net.minecraftforge.event.world.BlockEvent\$HarvestDropsEvent" to "setDropChance") to "dropChance",
+            ("net.minecraftforge.event.entity.player.FillBucketEvent" to "setFilledBucket") to "result",
         )
 
         /** Verified 1.12.2 -> 1.8.9 exact-descriptor method renames (Forge-added or cross-SRG renames). */
@@ -377,6 +393,16 @@ internal class Forge1122BackportMappings private constructor(
                 "(Lnet/minecraft/command/ICommandSender;Lnet/minecraft/command/ICommand;ILjava/lang/String;[Ljava/lang/Object;)V",
                 "(Lnet/minecraft/command/ICommandSender;Lnet/minecraft/command/ICommand;ILjava/lang/String;[Ljava/lang/Object;)V",
             ),
+            MethodRenameEntry(
+                "net.minecraft.entity.player.EntityPlayer", "dropItem", 1, "dropOneItem",
+                "(Z)Lnet/minecraft/entity/item/EntityItem;",
+                "(Z)Lnet/minecraft/entity/item/EntityItem;",
+            ),
+            MethodRenameEntry(
+                "net.minecraft.entity.player.EntityPlayer", "dropItem", 2, "dropPlayerItemWithRandomChoice",
+                "(Lnet/minecraft/item/ItemStack;Z)Lnet/minecraft/entity/item/EntityItem;",
+                "(Lnet/minecraft/item/ItemStack;Z)Lnet/minecraft/entity/item/EntityItem;",
+            ),
         )
 
         /** Absent 1.9-1.12 types mapped to their exact refusal rule IDs (checked across imports, FQNs, and wildcards). */
@@ -385,6 +411,7 @@ internal class Forge1122BackportMappings private constructor(
             "net.minecraft.util.SoundCategory" to "forge1122-189.refusal.sound-events",
             "net.minecraft.init.SoundEvents" to "forge1122-189.refusal.sound-events",
             "net.minecraftforge.common.config.Config" to "forge1122-189.refusal.config-annotation",
+            "net.minecraftforge.common.config.ConfigManager" to "forge1122-189.refusal.config-annotation",
             "net.minecraftforge.event.RegistryEvent" to "forge1122-189.refusal.registry-event",
             "net.minecraftforge.client.event.ModelRegistryEvent" to "forge1122-189.refusal.registry-event",
             "net.minecraftforge.fml.common.Mod.EventBusSubscriber" to "forge1122-189.refusal.registry-event",

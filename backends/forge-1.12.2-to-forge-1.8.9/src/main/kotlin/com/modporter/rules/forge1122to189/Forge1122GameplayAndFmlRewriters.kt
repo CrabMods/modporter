@@ -62,6 +62,7 @@ internal object Forge1122GameplayAndFmlRewriters {
     const val RULE_NBT_WRITE_VOID = "forge1122-189.nbt.write-to-nbt-void"
     const val RULE_VEC3I_GET_DISTANCE = "forge1122-189.math.vec3i-get-distance"
     const val RULE_PLAYER_INTERACT_SUBEVENT = "forge1122-189.event.player-interact-subevent"
+    const val RULE_REFLECTION_HELPER = "forge1122-189.fml.reflection-helper"
     const val RULE_REFUSE_ASM_COREMOD = "forge1122-189.refusal.asm-coremod"
 
     const val RULE_REFUSE_OFFHAND = "forge1122-189.refusal.offhand"
@@ -93,6 +94,7 @@ internal object Forge1122GameplayAndFmlRewriters {
         RULE_NBT_WRITE_VOID,
         RULE_VEC3I_GET_DISTANCE,
         RULE_PLAYER_INTERACT_SUBEVENT,
+        RULE_REFLECTION_HELPER,
         RULE_REFUSE_ASM_COREMOD,
         RULE_REFUSE_OFFHAND,
         RULE_REFUSE_ADVANCEMENTS,
@@ -118,13 +120,16 @@ internal object Forge1122GameplayAndFmlRewriters {
         cu: CompilationUnit,
         sdkContext: Forge1122BackportSdkContext,
         projectIndex: ProjectTypeIndex? = null,
+        runAbsentApiScan: Boolean = true,
     ): Output {
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
         var modified = false
 
         // 1. Fail-closed checks across imports AND full AST (FQN + wildcard + direct usages)
-        checkUnsupportedApisAcrossAst(relFile, cu, sdkContext, refusals)
+        if (runAbsentApiScan) {
+            checkUnsupportedApisAcrossAst(relFile, cu, sdkContext, refusals)
+        }
 
         // 2. @Mod(acceptedMinecraftVersions = "...") -> "[1.8.9]" and strip compile-only @mcp.MethodsReturnNonnullByDefault
         if (rewriteModAnnotation(relFile, cu, changes)) modified = true
@@ -156,8 +161,19 @@ internal object Forge1122GameplayAndFmlRewriters {
         if (rewriteWriteToNbtVoid(relFile, cu, sdkContext, changes, refusals)) modified = true
         if (rewriteVec3iGetDistance(relFile, cu, sdkContext, changes)) modified = true
         if (rewritePlayerInteractSubevents(relFile, cu, sdkContext, projectIndex, changes, refusals)) modified = true
+        if (rewriteReflectionHelperCalls(relFile, cu, sdkContext, changes, refusals)) modified = true
 
         return Output(modified, changes, refusals)
+    }
+
+    fun checkUnsupportedApis(
+        relFile: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1122BackportSdkContext,
+    ): List<RuleRefusal> {
+        val refusals = mutableListOf<RuleRefusal>()
+        checkUnsupportedApisAcrossAst(relFile, cu, sdkContext, refusals)
+        return refusals
     }
 
     private fun checkUnsupportedApisAcrossAst(
@@ -545,9 +561,6 @@ internal object Forge1122GameplayAndFmlRewriters {
             val line = call.begin.map { it.line }.orElse(1)
             val receiver: Expression = scope ?: ThisExpr()
             val arg0: Expression = call.getArgument(0)
-            fun isSideEffectFreeExpr(expr: Expression): Boolean =
-                expr is NameExpr || expr is ThisExpr || expr is NullLiteralExpr ||
-                    (expr is FieldAccessExpr && isSideEffectFreeExpr(expr.scope))
             if (!isSideEffectFreeExpr(receiver)) {
                 refusals += Forge1122BackportNameResolution.refusal(
                     RULE_ITEM_CREATOR_MODID, relFile, line,
@@ -948,8 +961,201 @@ internal object Forge1122GameplayAndFmlRewriters {
                 }
             }
         }
+
+        // Also lower 1.12.2 static CommandBase helpers that added a leading MinecraftServer argument
+        // (verified 1:1 against 1.8.9 CommandBase bytecode; requires pure server arg to avoid dropping side effects).
+        val staticCmdHelpers = listOf(
+            Triple("getPlayer", 3, "getPlayer" to "(Lnet/minecraft/command/ICommandSender;Ljava/lang/String;)"),
+            Triple("getEntity", 3, "getEntity" to "(Lnet/minecraft/command/ICommandSender;Ljava/lang/String;)"),
+            Triple("getEntity", 4, "getEntity" to "(Lnet/minecraft/command/ICommandSender;Ljava/lang/String;Ljava/lang/Class;)"),
+            Triple("getPlayerName", 3, "getPlayerName" to "(Lnet/minecraft/command/ICommandSender;Ljava/lang/String;)"),
+            Triple("getEntityName", 3, "getEntityName" to "(Lnet/minecraft/command/ICommandSender;Ljava/lang/String;)"),
+            Triple("getEntityList", 3, "func_175763_c" to "(Lnet/minecraft/command/ICommandSender;Ljava/lang/String;)"),
+        )
+        for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+            val spec = staticCmdHelpers.firstOrNull { it.first == call.nameAsString && it.second == call.arguments.size }
+                ?: continue
+            val (targetName, targetParamPrefix) = spec.third
+            val tgtMethod = targetIndex.publicMethod("net.minecraft.command.CommandBase", targetName, targetParamPrefix)
+                ?: continue
+            val resolvedDeclOwner = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull()
+            val ownerIsCmdBase = when {
+                resolvedDeclOwner != null -> resolvedDeclOwner == "net.minecraft.command.CommandBase"
+                call.scope.isPresent -> {
+                    val sc = call.scope.get().toString()
+                    sc == "CommandBase" || sc == "net.minecraft.command.CommandBase"
+                }
+                else -> {
+                    val encl = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                    encl != null && "net.minecraft.command.CommandBase" in Forge1122TypeAndMemberRewriters.resolveClassSdkAncestors(cu, encl, sourceIndex)
+                }
+            }
+            if (!ownerIsCmdBase) continue
+            val arg0 = call.getArgument(0)
+            val arg0Type = runCatching { arg0.calculateResolvedType().asReferenceType().qualifiedName }.getOrNull()
+            if (arg0Type != null && arg0Type != "net.minecraft.server.MinecraftServer") continue
+            val line = call.begin.map { it.line }.orElse(1)
+            val isPureServerArg = isSideEffectFreeExpr(arg0) ||
+                (arg0 is MethodCallExpr && arg0.arguments.isEmpty() && arg0.nameAsString == "getServer" &&
+                    arg0.scope.map { it.toString() == "MinecraftServer" || it.toString() == "net.minecraft.server.MinecraftServer" }.orElse(false))
+            if (!isPureServerArg) {
+                refusals += Forge1122BackportNameResolution.refusal(
+                    RULE_ICOMMAND_BRIDGE, relFile, line,
+                    RefusalCategory.EVALUATION_ORDER_UNSAFE,
+                    "CommandBase#${call.nameAsString} MinecraftServer argument '$arg0' is not provably pure and cannot be dropped safely",
+                )
+                continue
+            }
+            val before = call.toString()
+            call.arguments.removeAt(0)
+            if (tgtMethod.name != call.nameAsString) call.setName(tgtMethod.name)
+            changes += Change(
+                relFile, line,
+                "Rewrite 1.12.2 CommandBase#${spec.first}(MinecraftServer, ...) -> 1.8.9 ${tgtMethod.name}(...)",
+                before, call.toString(), Confidence.HIGH, RULE_ICOMMAND_BRIDGE,
+            )
+            modified = true
+        }
         return modified
     }
+
+    private fun isSideEffectFreeExpr(expr: Expression): Boolean =
+        expr is NameExpr || expr is ThisExpr || expr is NullLiteralExpr || expr is com.github.javaparser.ast.expr.ClassExpr ||
+            (expr is FieldAccessExpr && isSideEffectFreeExpr(expr.scope))
+
+    /**
+     * Lower Forge 1.12.2 ReflectionHelper.findMethod(Class, String, @Nullable String, Class...) and
+     * ObfuscationReflectionHelper.findField(Class, String) to bytecode-verified Forge 1.8.9 equivalents,
+     * verifying any SRG name against the pinned 1.8.9 mcp_stable/22 SRG->MCP table (fail-closed otherwise).
+     */
+    private fun rewriteReflectionHelperCalls(
+        relFile: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1122BackportSdkContext,
+        changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
+    ): Boolean {
+        val targetIndex = sdkContext.targetIndex ?: return false
+        val mappings = sdkContext.mappings
+        val hasRhFindMethod189 = targetIndex.publicMethod(
+            "net.minecraftforge.fml.relauncher.ReflectionHelper",
+            "findMethod",
+            "(Ljava/lang/Class;Ljava/lang/Object;[Ljava/lang/String;[Ljava/lang/Class;)",
+        ) != null
+        val hasRhFindField189 = targetIndex.publicMethod(
+            "net.minecraftforge.fml.relauncher.ReflectionHelper",
+            "findField",
+            "(Ljava/lang/Class;[Ljava/lang/String;)",
+        ) != null
+        val hasOrhRemap189 = targetIndex.publicMethod(
+            "net.minecraftforge.fml.common.ObfuscationReflectionHelper",
+            "remapFieldNames",
+            "(Ljava/lang/String;[Ljava/lang/String;)",
+        ) != null
+        val importsRh = cu.imports.any {
+            !it.isStatic && (it.nameAsString == "net.minecraftforge.fml.relauncher.ReflectionHelper" ||
+                (it.isAsterisk && it.nameAsString == "net.minecraftforge.fml.relauncher"))
+        }
+        val importsOrh = cu.imports.any {
+            !it.isStatic && (it.nameAsString == "net.minecraftforge.fml.common.ObfuscationReflectionHelper" ||
+                (it.isAsterisk && it.nameAsString == "net.minecraftforge.fml.common"))
+        }
+        val srgMethodRe = Regex("""^func_\d+_[a-zA-Z0-9_]+$""")
+        val srgFieldRe = Regex("""^field_\d+_[a-zA-Z0-9_]+$""")
+        var modified = false
+
+        for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+            val scopeStr = call.scope.map { it.toString() }.orElse("")
+            val resolvedOwner = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull()
+
+            // 1. ReflectionHelper.findMethod(Class<?> clazz, String methodName, @Nullable String methodObfName, Class<?>... parameterTypes)
+            val isRh = resolvedOwner == "net.minecraftforge.fml.relauncher.ReflectionHelper" ||
+                scopeStr == "net.minecraftforge.fml.relauncher.ReflectionHelper" ||
+                (scopeStr == "ReflectionHelper" && importsRh)
+            if (isRh && call.nameAsString == "findMethod" && call.arguments.size >= 3 && hasRhFindMethod189) {
+                val arg1 = call.getArgument(1)
+                val arg2 = call.getArgument(2)
+                val is1122Signature = arg1 is StringLiteralExpr && (arg2 is StringLiteralExpr || arg2 is NullLiteralExpr)
+                if (is1122Signature) {
+                    val line = call.begin.map { it.line }.orElse(1)
+                    val mcpName = (arg1 as StringLiteralExpr).asString()
+                    val obfName = (arg2 as? StringLiteralExpr)?.asString()
+                    if (obfName != null && srgMethodRe.matches(obfName) && obfName !in mappings.srgToMcpMethods) {
+                        refusals += Forge1122BackportNameResolution.refusal(
+                            RULE_REFLECTION_HELPER, relFile, line,
+                            RefusalCategory.MISSING_TARGET_SDK,
+                            "ReflectionHelper.findMethod SRG name '$obfName' is not present in pinned Forge 1.8.9 mcp_stable/22 mappings",
+                        )
+                        continue
+                    }
+                    val namesArr = if (obfName != null && obfName.isNotEmpty() && obfName != mcpName) {
+                        "new String[] { \"${escapeJava(mcpName)}\", \"${escapeJava(obfName)}\" }"
+                    } else {
+                        "new String[] { \"${escapeJava(mcpName)}\" }"
+                    }
+                    val before = call.toString()
+                    val tailArgs = (3 until call.arguments.size).map { call.getArgument(it).toString() }
+                    val newArgs = mutableListOf(call.getArgument(0).toString(), "null", namesArr)
+                    newArgs += tailArgs
+                    val replacement = StaticJavaParser.parseExpression<Expression>(
+                        "${call.scope.map { "$it." }.orElse("")}findMethod(${newArgs.joinToString(", ")})"
+                    )
+                    call.replace(replacement)
+                    changes += Change(
+                        relFile, line,
+                        "Rewrite 1.12.2 ReflectionHelper.findMethod(Class, String, String, ...) -> 1.8.9 ReflectionHelper.findMethod(Class, null, String[], ...)",
+                        before, replacement.toString(), Confidence.HIGH, RULE_REFLECTION_HELPER,
+                    )
+                    modified = true
+                    continue
+                }
+            }
+
+            // 2. ObfuscationReflectionHelper.findField(Class<?> clazz, String srgFieldName)
+            val isOrh = resolvedOwner == "net.minecraftforge.fml.common.ObfuscationReflectionHelper" ||
+                scopeStr == "net.minecraftforge.fml.common.ObfuscationReflectionHelper" ||
+                (scopeStr == "ObfuscationReflectionHelper" && importsOrh)
+            if (isOrh && call.nameAsString == "findField" && call.arguments.size == 2 && hasRhFindField189 && hasOrhRemap189) {
+                val line = call.begin.map { it.line }.orElse(1)
+                val clsArg = call.getArgument(0)
+                val nameArg = call.getArgument(1)
+                if (!isSideEffectFreeExpr(clsArg)) {
+                    refusals += Forge1122BackportNameResolution.refusal(
+                        RULE_REFLECTION_HELPER, relFile, line,
+                        RefusalCategory.EVALUATION_ORDER_UNSAFE,
+                        "ObfuscationReflectionHelper.findField class argument '$clsArg' is not provably pure",
+                    )
+                    continue
+                }
+                val srgLit = (nameArg as? StringLiteralExpr)?.asString()
+                if (srgLit == null || !srgFieldRe.matches(srgLit) || srgLit !in mappings.srgToMcpFields) {
+                    refusals += Forge1122BackportNameResolution.refusal(
+                        RULE_REFLECTION_HELPER, relFile, line,
+                        RefusalCategory.MISSING_TARGET_SDK,
+                        "ObfuscationReflectionHelper.findField field '$nameArg' is not a verified Forge 1.8.9 mcp_stable/22 SRG field",
+                    )
+                    continue
+                }
+                val mcp189 = mappings.srgToMcpFields.getValue(srgLit)
+                val before = call.toString()
+                val clsText = clsArg.toString()
+                val expr = "net.minecraftforge.fml.relauncher.ReflectionHelper.findField($clsText, " +
+                    "net.minecraftforge.fml.common.ObfuscationReflectionHelper.remapFieldNames($clsText.getName(), \"${escapeJava(srgLit)}\", \"${escapeJava(mcp189)}\"))"
+                val replacement = StaticJavaParser.parseExpression<Expression>(expr)
+                call.replace(replacement)
+                changes += Change(
+                    relFile, line,
+                    "Rewrite 1.12.2 ObfuscationReflectionHelper.findField($clsText, \"$srgLit\") -> 1.8.9 ReflectionHelper.findField + remapFieldNames",
+                    before, expr, Confidence.HIGH, RULE_REFLECTION_HELPER,
+                )
+                modified = true
+            }
+        }
+        return modified
+    }
+
+    private fun escapeJava(raw: String): String =
+        raw.replace("\\", "\\\\").replace("\"", "\\\"")
 
     private fun rewriteModGuiFactory(
         relFile: Path,
@@ -1181,6 +1387,61 @@ internal object Forge1122GameplayAndFmlRewriters {
                             RULE_GUI_WIDGET_SIGNATURES, relFile, line,
                             RefusalCategory.NON_LOSSLESS_FEATURE,
                             "IGuiListEntry#drawEntry uses 1.12.2 partialTicks parameter '$ptName' which does not exist in 1.8.9",
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. GuiSlot#drawSlot(int, int, int, int, int, int, float) -> 6-arg drawSlot(int, int, int, int, int, int) in 1.8.9
+        if (targetIndex.findMethod("net.minecraft.client.gui.GuiSlot", "drawSlot", "(IIIIII)") != null) {
+            for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java).toList()) {
+                if ("net.minecraft.client.gui.GuiSlot" !in Forge1122TypeAndMemberRewriters.resolveClassSdkAncestors(cu, cls, sourceIndex)) {
+                    continue
+                }
+                for (decl in cls.methods.toList()) {
+                    if (decl.nameAsString != "drawSlot" || decl.parameters.size != 7) continue
+                    if (decl.getParameter(6).type.asString() != "float") continue
+                    val line = decl.begin.map { it.line }.orElse(1)
+                    val ptName = decl.getParameter(6).nameAsString
+                    val body = decl.body.orElse(null)
+                    val usesPt = body?.findAll(NameExpr::class.java)?.any { it.nameAsString == ptName } == true
+                    val has6Arg = cls.methods.any { other ->
+                        other !== decl && other.nameAsString == "drawSlot" && other.parameters.size == 6
+                    }
+                    if (has6Arg) {
+                        val isBridge = body != null && body.statements.size == 1 &&
+                            (body.statements[0] as? ExpressionStmt)?.expression?.let { expr ->
+                                expr is MethodCallExpr && expr.nameAsString == "drawSlot" && expr.arguments.size == 6 && !usesPt
+                            } == true
+                        if (isBridge) {
+                            decl.remove()
+                            changes += Change(
+                                relFile, line,
+                                "Remove redundant 1.12.2 7-arg GuiSlot#drawSlot bridge",
+                                "drawSlot(7 args)", "(removed bridge to 6-arg drawSlot)", Confidence.HIGH, RULE_GUI_WIDGET_SIGNATURES,
+                            )
+                            modified = true
+                        } else {
+                            refusals += Forge1122BackportNameResolution.refusal(
+                                RULE_GUI_WIDGET_SIGNATURES, relFile, line,
+                                RefusalCategory.AMBIGUOUS_TARGET,
+                                "GuiSlot#drawSlot(7 args) conflicts with existing 6-arg drawSlot in ${cls.nameAsString}",
+                            )
+                        }
+                    } else if (!usesPt) {
+                        decl.parameters.removeAt(6)
+                        changes += Change(
+                            relFile, line,
+                            "Drop unused partialTicks parameter from GuiSlot#drawSlot override for 1.8.9 6-arg signature",
+                            "drawSlot(7 args)", "drawSlot(6 args)", Confidence.HIGH, RULE_GUI_WIDGET_SIGNATURES,
+                        )
+                        modified = true
+                    } else {
+                        refusals += Forge1122BackportNameResolution.refusal(
+                            RULE_GUI_WIDGET_SIGNATURES, relFile, line,
+                            RefusalCategory.NON_LOSSLESS_FEATURE,
+                            "GuiSlot#drawSlot override uses 1.12.2 partialTicks parameter '$ptName' which does not exist in 1.8.9",
                         )
                     }
                 }

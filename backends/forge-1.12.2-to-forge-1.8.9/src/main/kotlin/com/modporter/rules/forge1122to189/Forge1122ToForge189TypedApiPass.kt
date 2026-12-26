@@ -22,7 +22,9 @@ internal class Forge1122ToForge189TypedApiPass(
     override val name = "Forge 1.12.2 -> 1.8.9 typed SDK-verified API migration"
     override val order = 30
     override val registeredRuleIds =
-        Forge1122TypeAndMemberRewriters.REGISTERED_RULE_IDS + Forge1122GameplayAndFmlRewriters.REGISTERED_RULE_IDS
+        Forge1122TypeAndMemberRewriters.REGISTERED_RULE_IDS +
+            Forge1122GameplayAndFmlRewriters.REGISTERED_RULE_IDS +
+            Forge1122AnnotationAndConfigRewriter.REGISTERED_RULE_IDS
 
     override fun analyze(projectDir: Path) = run(projectDir)
     override fun apply(projectDir: Path) = run(projectDir)
@@ -67,27 +69,40 @@ internal class Forge1122ToForge189TypedApiPass(
             }
             val projectIndex = Forge1122BackportNameResolution.ProjectTypeIndex.fromUnits(parsedUnits.values.map { it.second })
             val projectAt = Forge1122BackportNameResolution.ProjectAccessTransformers.fromProject(project, staging)
+            val dirtyFiles = linkedSetOf<Path>()
 
+            // 1. Per-CU gameplay / FML rewrites (runs before class renames so 1.12.2 types still resolve!)
             for ((file, pair) in parsedUnits) {
                 val relFile = project.relativize(file)
                 val (_, cu) = pair
-                var dirty = false
-
-                // 1. Gameplay / FML / explicit refusal checks (must run before class renames so 1.12.2 types still resolve!)
-                val gameplayOut = Forge1122GameplayAndFmlRewriters.rewrite(relFile, cu, sdkContext, projectIndex)
+                val gameplayOut = Forge1122GameplayAndFmlRewriters.rewrite(
+                    relFile, cu, sdkContext, projectIndex, runAbsentApiScan = false,
+                )
                 changes += gameplayOut.changes
                 refusals += gameplayOut.refusals
-                if (gameplayOut.modified) dirty = true
+                if (gameplayOut.modified) dirtyFiles.add(file)
+            }
 
-                // 2. Static constants, full-descriptor member renames, and injective class renames
+            // 2. Project-wide `@Config` / `ConfigManager.sync` and `@Mod.EventBusSubscriber` lowerings
+            val annOut = Forge1122AnnotationAndConfigRewriter.rewriteProject(project, parsedUnits, sdkContext)
+            changes += annOut.changes
+            refusals += annOut.refusals
+            dirtyFiles.addAll(annOut.dirtyFiles)
+
+            // 3. Per-CU fail-closed unsupported 1.9-1.12 API scan + static constants, member renames, and class renames
+            for ((file, pair) in parsedUnits) {
+                val relFile = project.relativize(file)
+                val (_, cu) = pair
+                refusals += Forge1122GameplayAndFmlRewriters.checkUnsupportedApis(relFile, cu, sdkContext)
+
                 val typeOut = Forge1122TypeAndMemberRewriters.rewrite(relFile, cu, sdkContext, projectIndex, projectAt)
                 changes += typeOut.changes
                 refusals += typeOut.refusals
-                if (typeOut.modified) dirty = true
+                if (typeOut.modified) dirtyFiles.add(file)
+            }
 
-                if (dirty) {
-                    pendingWrites[file] = cu.toString()
-                }
+            for (file in dirtyFiles) {
+                parsedUnits[file]?.second?.let { pendingWrites[file] = it.toString() }
             }
 
             // Cross-pass atomic staging: stage in memory only; ValidationPass.apply() flushes once if all passes succeed.

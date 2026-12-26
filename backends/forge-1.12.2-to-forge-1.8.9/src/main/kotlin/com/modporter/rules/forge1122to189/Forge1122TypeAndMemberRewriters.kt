@@ -633,16 +633,43 @@ internal object Forge1122TypeAndMemberRewriters {
         val callerPkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
         if (!member.isPrivate && callerPkg == targetPkg) return true
         if (member.isProtected) {
-            val enclCls = node.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return false
-            val enclAncestors = resolveClassSdkAncestors(cu, enclCls, sourceIndex)
-            if (sourceOwner !in enclAncestors) return false
-            if (member.isStatic || scope == null || scope is ThisExpr || scope is SuperExpr) return true
-            val enclQName = runCatching { enclCls.resolve().qualifiedName }.getOrNull() ?: return false
+            // Walk all enclosing ClassOrInterfaceDeclarations to support JLS §6.6.2 protected access
+            // from nested/inner classes via `OuterSubclass.this.member`, `OuterSubclass.super.member`,
+            // unqualified `member`, or qualified receiver assignable to an enclosing subclass of `sourceOwner`.
+            val enclosingClasses = mutableListOf<ClassOrInterfaceDeclaration>()
+            var cur: Node? = node
+            while (cur != null) {
+                val ancCls = cur.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: break
+                enclosingClasses += ancCls
+                cur = ancCls
+            }
+            if (enclosingClasses.isEmpty()) return false
+
+            if (scope is ThisExpr && scope.typeName.isPresent) {
+                val targetName = scope.typeName.get().asString()
+                val match = enclosingClasses.firstOrNull { it.nameAsString == targetName } ?: return false
+                return sourceOwner in resolveClassSdkAncestors(cu, match, sourceIndex)
+            }
+            if (scope is SuperExpr && scope.typeName.isPresent) {
+                val targetName = scope.typeName.get().asString()
+                val match = enclosingClasses.firstOrNull { it.nameAsString == targetName } ?: return false
+                return sourceOwner in resolveClassSdkAncestors(cu, match, sourceIndex)
+            }
+
+            val subclassEnclosers = enclosingClasses.filter { sourceOwner in resolveClassSdkAncestors(cu, it, sourceIndex) }
+            if (subclassEnclosers.isEmpty()) return false
+            if (member.isStatic || scope == null) return true
+            if (scope is ThisExpr || scope is SuperExpr) {
+                return enclosingClasses.first() in subclassEnclosers
+            }
             val scopeType = runCatching { scope.calculateResolvedType() }.getOrNull() ?: return false
             if (scopeType.isReferenceType) {
                 val ref = scopeType.asReferenceType()
-                if (ref.qualifiedName == enclQName) return true
-                if (runCatching { ref.allAncestors }.getOrNull().orEmpty().any { it.qualifiedName == enclQName }) return true
+                val refAncestors = runCatching { ref.allAncestors.map { it.qualifiedName }.toSet() }.getOrNull().orEmpty()
+                for (encl in subclassEnclosers) {
+                    val enclQName = runCatching { encl.resolve().qualifiedName }.getOrNull() ?: continue
+                    if (ref.qualifiedName == enclQName || enclQName in refAncestors) return true
+                }
             }
             return false
         }
@@ -1312,6 +1339,23 @@ internal object Forge1122TypeAndMemberRewriters {
             changes += Change(
                 relFile, line,
                 "Rename fully-qualified static owner $fullScope -> $tgtSource",
+                fullScope, tgtSource, Confidence.HIGH, RULE_CLASS_RENAME,
+            )
+            modified = true
+        }
+
+        for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+            val sc = call.scope.orElse(null) ?: continue
+            val fullScope = sc.toString()
+            if ('.' !in fullScope) continue
+            val tgtBinary = mappings.targetClassFor(fullScope) ?: continue
+            if (!targetIndex.hasSourceOrBinary(tgtBinary)) continue
+            val tgtSource = tgtBinary.replace('$', '.')
+            val line = call.begin.map { it.line }.orElse(1)
+            call.setScope(StaticJavaParser.parseExpression(tgtSource))
+            changes += Change(
+                relFile, line,
+                "Rename fully-qualified static call owner $fullScope -> $tgtSource",
                 fullScope, tgtSource, Confidence.HIGH, RULE_CLASS_RENAME,
             )
             modified = true

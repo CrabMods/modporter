@@ -83,6 +83,7 @@ internal class Forge1122ToForge189ValidationPass(
             "net.minecraftforge.fluids.capability.CapabilityFluidHandler",
             "net.minecraftforge.fluids.capability.IFluidHandler",
             "net.minecraftforge.common.config.Config",
+            "net.minecraftforge.common.config.ConfigManager",
             "net.minecraftforge.event.entity.player.PlayerInteractEvent.RightClickBlock",
             "net.minecraftforge.event.entity.player.PlayerInteractEvent.LeftClickBlock",
             "net.minecraftforge.event.entity.player.PlayerInteractEvent.RightClickItem",
