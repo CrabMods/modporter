@@ -3459,4 +3459,253 @@ class MultiHopComposerTest {
         val usageConflict4 = VerifyReceiptCommand().test(listOf(outcome.receiptPath.toString(), "--expected-sdk-lock", "malformed-entry"))
         assertEquals(2, usageConflict4.statusCode)
     }
+
+    private data class RawZipSpec(
+        val name: String,
+        val data: ByteArray = ByteArray(0),
+        val flags: Int = 0,
+        val dosTime: Int = 0,
+        val dosDate: Int = ((2020 - 1980) shl 9) or (1 shl 5) or 1
+    )
+
+    private fun buildRawZip(path: Path, entries: List<RawZipSpec>): Path {
+        path.parent.createDirectories()
+        val out = java.io.ByteArrayOutputStream()
+        val central = java.io.ByteArrayOutputStream()
+        fun writeU16(stream: java.io.ByteArrayOutputStream, v: Int) {
+            stream.write(v and 0xFF)
+            stream.write((v ushr 8) and 0xFF)
+        }
+        fun writeU32(stream: java.io.ByteArrayOutputStream, v: Int) {
+            stream.write(v and 0xFF)
+            stream.write((v ushr 8) and 0xFF)
+            stream.write((v ushr 16) and 0xFF)
+            stream.write((v ushr 24) and 0xFF)
+        }
+        for (entry in entries) {
+            val nameBytes = entry.name.toByteArray(Charsets.UTF_8)
+            val crc = java.util.zip.CRC32().apply { update(entry.data) }.value.toInt()
+            val localOffset = out.size()
+            val flags = entry.flags or 0x0800
+            // Local file header (PK\x03\x04)
+            writeU32(out, 0x04034b50)
+            writeU16(out, 20)
+            writeU16(out, flags)
+            writeU16(out, 0) // STORED
+            writeU16(out, entry.dosTime)
+            writeU16(out, entry.dosDate)
+            writeU32(out, crc)
+            writeU32(out, entry.data.size)
+            writeU32(out, entry.data.size)
+            writeU16(out, nameBytes.size)
+            writeU16(out, 0)
+            out.write(nameBytes)
+            out.write(entry.data)
+
+            // Central directory header (PK\x01\x02)
+            writeU32(central, 0x02014b50)
+            writeU16(central, 20)
+            writeU16(central, 20)
+            writeU16(central, flags)
+            writeU16(central, 0) // STORED
+            writeU16(central, entry.dosTime)
+            writeU16(central, entry.dosDate)
+            writeU32(central, crc)
+            writeU32(central, entry.data.size)
+            writeU32(central, entry.data.size)
+            writeU16(central, nameBytes.size)
+            writeU16(central, 0)
+            writeU16(central, 0)
+            writeU16(central, 0)
+            writeU16(central, 0)
+            writeU32(central, 0)
+            writeU32(central, localOffset)
+            central.write(nameBytes)
+        }
+        val cenOffset = out.size()
+        val cenBytes = central.toByteArray()
+        out.write(cenBytes)
+        // End of central directory (PK\x05\x06)
+        writeU32(out, 0x06054b50)
+        writeU16(out, 0)
+        writeU16(out, 0)
+        writeU16(out, entries.size)
+        writeU16(out, entries.size)
+        writeU32(out, cenBytes.size)
+        writeU32(out, cenOffset)
+        writeU16(out, 0)
+        Files.write(path, out.toByteArray())
+        return path
+    }
+
+    @Test
+    fun `strict ZIP and JAR entry-ambiguity parity matches strict_artifacts runtime_payload and refuses ambiguous archives`() {
+        val dir = tempDir.resolve("jar-parity").createDirectories()
+        val d2020 = ((2020 - 1980) shl 9) or (1 shl 5) or 1
+        val d2025 = ((2025 - 1980) shl 9) or (6 shl 5) or 15
+
+        // 1. Unsigned JARs: timestamp-invariant, entry-content bound (matching strict_artifacts.py::runtime_payload).
+        val unsignedA = buildRawZip(
+            dir.resolve("unsigned-a.jar"),
+            listOf(
+                RawZipSpec("META-INF/", dosDate = d2020),
+                RawZipSpec("META-INF/", dosDate = d2020), // repeated clean dir entry ignored per strict_artifacts.py
+                RawZipSpec("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n".toByteArray(), dosDate = d2020),
+                RawZipSpec("p/Mod.class", "bytecode-v1".toByteArray(), dosDate = d2020)
+            )
+        )
+        val unsignedB = buildRawZip(
+            dir.resolve("unsigned-b.jar"),
+            listOf(
+                RawZipSpec("p/Mod.class", "bytecode-v1".toByteArray(), dosDate = d2025),
+                RawZipSpec("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n".toByteArray(), dosDate = d2025)
+            )
+        )
+        val unsignedChanged = buildRawZip(
+            dir.resolve("unsigned-changed.jar"),
+            listOf(
+                RawZipSpec("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n".toByteArray(), dosDate = d2020),
+                RawZipSpec("p/Mod.class", "bytecode-v2".toByteArray(), dosDate = d2020)
+            )
+        )
+        assertNotEquals(MultiHopComposer.sha256File(unsignedA), MultiHopComposer.sha256File(unsignedB))
+        assertFalse(MultiHopComposer.validateJarArchiveStrict(unsignedA).signed)
+        val payloadA = MultiHopComposer.computeJarRuntimePayloadSha256(unsignedA)
+        assertEquals(payloadA, MultiHopComposer.computeJarRuntimePayloadSha256(unsignedB))
+        assertNotEquals(payloadA, MultiHopComposer.computeJarRuntimePayloadSha256(unsignedChanged))
+
+        // Verify exact bit-for-bit JSON fingerprint formula matching scripts/strict_artifacts.py::jar_contents.
+        val expectedManifestSha = MultiHopComposer.sha256Bytes("Manifest-Version: 1.0\n".toByteArray())
+        val expectedClassSha = MultiHopComposer.sha256Bytes("bytecode-v1".toByteArray())
+        val expectedFingerprint = MultiHopComposer.sha256Bytes(
+            """{"META-INF/MANIFEST.MF":"$expectedManifestSha","p/Mod.class":"$expectedClassSha"}""".toByteArray(Charsets.UTF_8)
+        )
+        assertEquals(expectedFingerprint, payloadA)
+
+        // 2. Signed archives (.SF, .RSA, .DSA, .EC, META-INF/SIG-*) keep exact byte identity (sha256File).
+        for (marker in listOf("META-INF/CERT.SF", "META-INF/CERT.RSA", "META-INF/CERT.DSA", "META-INF/CERT.EC", "META-INF/SIG-CUSTOM")) {
+            val safe = marker.replace('/', '_').replace('.', '_')
+            val signed1 = buildRawZip(
+                dir.resolve("signed-$safe-1.jar"),
+                listOf(
+                    RawZipSpec("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n".toByteArray(), dosDate = d2020),
+                    RawZipSpec(marker, "sig-bytes".toByteArray(), dosDate = d2020),
+                    RawZipSpec("p/Mod.class", "bytecode-v1".toByteArray(), dosDate = d2020)
+                )
+            )
+            val signed2 = buildRawZip(
+                dir.resolve("signed-$safe-2.jar"),
+                listOf(
+                    RawZipSpec("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n".toByteArray(), dosDate = d2025),
+                    RawZipSpec(marker, "sig-bytes".toByteArray(), dosDate = d2025),
+                    RawZipSpec("p/Mod.class", "bytecode-v1".toByteArray(), dosDate = d2025)
+                )
+            )
+            assertTrue(MultiHopComposer.validateJarArchiveStrict(signed1).signed, "Expected signed=true for $marker")
+            assertEquals(MultiHopComposer.sha256File(signed1), MultiHopComposer.computeJarRuntimePayloadSha256(signed1))
+            assertNotEquals(
+                MultiHopComposer.computeJarRuntimePayloadSha256(signed1),
+                MultiHopComposer.computeJarRuntimePayloadSha256(signed2),
+                "Signed archive $marker must preserve exact byte identity across repacking"
+            )
+        }
+
+        // 3. Ambiguous / invalid archives MUST fail closed!
+        val invalidCases = listOf(
+            "duplicate-entry" to listOf(
+                RawZipSpec("p/Mod.class", "v1".toByteArray()),
+                RawZipSpec("p/Mod.class", "v2".toByteArray())
+            ),
+            "dotdot-root" to listOf(RawZipSpec("../evil.class", "x".toByteArray())),
+            "dotdot-inner" to listOf(RawZipSpec("a/../b.class", "x".toByteArray())),
+            "dotdot-dir" to listOf(RawZipSpec("../"), RawZipSpec("p/Mod.class", "x".toByteArray())),
+            "backslash-file" to listOf(RawZipSpec("p\\Mod.class", "x".toByteArray())),
+            "backslash-dir" to listOf(RawZipSpec("p\\dir/"), RawZipSpec("p/Mod.class", "x".toByteArray())),
+            "absolute-file" to listOf(RawZipSpec("/abs/Mod.class", "x".toByteArray())),
+            "noncanonical-dot-slash" to listOf(RawZipSpec("./p/Mod.class", "x".toByteArray())),
+            "noncanonical-inner-dot" to listOf(RawZipSpec("p/./Mod.class", "x".toByteArray())),
+            "noncanonical-double-slash" to listOf(RawZipSpec("p//Mod.class", "x".toByteArray())),
+            "noncanonical-single-dot" to listOf(RawZipSpec(".", "x".toByteArray())),
+            "encrypted-file" to listOf(RawZipSpec("p/Secret.class", "cipher".toByteArray(), flags = 1)),
+            "encrypted-dir" to listOf(RawZipSpec("p/", flags = 1), RawZipSpec("p/Mod.class", "x".toByteArray())),
+            "empty-jar" to emptyList(),
+            "dir-only-jar" to listOf(RawZipSpec("META-INF/")),
+            "signed-with-duplicate" to listOf(
+                RawZipSpec("META-INF/CERT.SF", "sig".toByteArray()),
+                RawZipSpec("p/Mod.class", "v1".toByteArray()),
+                RawZipSpec("p/Mod.class", "v2".toByteArray())
+            ),
+            "signed-with-dotdot" to listOf(
+                RawZipSpec("META-INF/CERT.SF", "sig".toByteArray()),
+                RawZipSpec("../evil.class", "x".toByteArray())
+            ),
+            "signed-with-encrypted" to listOf(
+                RawZipSpec("META-INF/CERT.SF", "sig".toByteArray()),
+                RawZipSpec("p/Secret.class", "cipher".toByteArray(), flags = 1)
+            )
+        )
+        for ((label, specs) in invalidCases) {
+            val badJar = buildRawZip(dir.resolve("bad-$label.jar"), specs)
+            assertFailsWith<IllegalArgumentException>("validateJarArchiveStrict must reject $label") {
+                MultiHopComposer.validateJarArchiveStrict(badJar)
+            }
+            assertFailsWith<IllegalArgumentException>("computeJarRuntimePayloadSha256 must reject $label") {
+                MultiHopComposer.computeJarRuntimePayloadSha256(badJar)
+            }
+        }
+
+        // Corrupt non-ZIP & symlink JAR refused.
+        val corruptJar = dir.resolve("corrupt.jar").apply { writeText("not-a-zip-archive\n") }
+        assertFailsWith<IllegalArgumentException> { MultiHopComposer.validateJarArchiveStrict(corruptJar) }
+        val symJar = dir.resolve("sym.jar")
+        if (runCatching { Files.createSymbolicLink(symJar, unsignedA); true }.getOrElse { false }) {
+            assertFailsWith<IllegalArgumentException> { MultiHopComposer.validateJarArchiveStrict(symJar) }
+            symJar.deleteExisting()
+        }
+
+        // 4. End-to-end: MultiHopRunner.execute refuses ambiguous producer JAR BEFORE Hop 1 starts (zero partial writes).
+        val src = createSampleMod("mod-jar-parity", "1.20.1", "forge@1.20.1")
+        val dupJar = dir.resolve("bad-duplicate-entry.jar")
+        val invoked = mutableListOf<String>()
+        val runner = syntheticTransformingRunner(invoked)
+        val untouchedInter = dir.resolve("must-not-exist-inter")
+        assertFailsWith<IllegalArgumentException> {
+            runner.execute(
+                MultiHopExecutionRequest(
+                    sourceDir = src,
+                    intermediateRoot = untouchedInter,
+                    plan = runner.planShortest(f1201, neo2612, allowExperimental = true),
+                    producerJar = dupJar
+                )
+            )
+        }
+        assertTrue(invoked.isEmpty(), "Ambiguous producer JAR must fail upfront before Hop 1")
+        assertFalse(untouchedInter.exists(), "Ambiguous producer JAR must not create intermediate dir")
+
+        // 5. End-to-end: verifyReceiptReport rejects receipt pointing to an ambiguous producer JAR (TAMPERED_ARTIFACT).
+        val validInter = dir.resolve("valid-jar-inter")
+        val outcome = runner.execute(
+            MultiHopExecutionRequest(
+                sourceDir = src,
+                intermediateRoot = validInter,
+                plan = runner.planShortest(f1201, neo2612, allowExperimental = true),
+                producerJar = unsignedA
+            )
+        )
+        val dupSha = MultiHopComposer.sha256File(dupJar)
+        val relDup = validInter.toRealPath().relativize(dupJar.toRealPath()).toString().replace('\\', '/')
+        val mutReceipt = validInter.resolve("ambiguous-prod-receipt.json").apply {
+            writeText(
+                MultiHopComposer.prettyJson.encodeToString(
+                    MultiHopReceipt.serializer(),
+                    outcome.receipt.copy(producerJarPath = relDup, producerSha256 = dupSha)
+                ) + "\n"
+            )
+        }
+        val ambReport = VerifyReceiptCommand().test(listOf(mutReceipt.toString(), "--expected-producer-sha256", dupSha))
+        assertEquals(1, ambReport.statusCode)
+        val ambDoc = MultiHopComposer.prettyJson.decodeFromString(MultiHopVerificationReport.serializer(), ambReport.stdout)
+        assertFalse(ambDoc.verified)
+        assertEquals(MultiHopVerificationErrorCode.TAMPERED_ARTIFACT, ambDoc.diagnostics.single().code)
+    }
 }

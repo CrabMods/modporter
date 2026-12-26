@@ -1,10 +1,12 @@
 """Standalone fail-closed verifier for modporter.multihop-receipt.v1 provenance receipts."""
 import argparse
+import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import sys
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "scripts") not in sys.path:
@@ -211,6 +213,83 @@ def _verify_bound_file(
     actual = sha256(canonical)
     _require(actual == digest, f"Tampered {label} file: disk={actual}, receipt={digest}")
     return canonical
+
+
+def _is_signed_jar_marker_name(name: str) -> bool:
+    upper = name.upper()
+    return upper.startswith("META-INF/") and (
+        upper.endswith((".SF", ".RSA", ".DSA", ".EC"))
+        or upper.startswith("META-INF/SIG-")
+    )
+
+
+def _is_canonical_jar_file_entry_name(name: str) -> bool:
+    if not name or "\\" in name or name.startswith("/") or name.endswith("/"):
+        return False
+    key = PurePosixPath(name)
+    if key.is_absolute() or ".." in key.parts or str(key) != name or name == ".":
+        return False
+    return all(part not in ("", ".", "..") for part in name.split("/"))
+
+
+def _is_safe_jar_directory_entry_name(name: str) -> bool:
+    if not name.endswith("/") or "\\" in name or name.startswith("/"):
+        return False
+    trimmed = name[:-1]
+    if not trimmed:
+        return False
+    return all(part not in ("", ".", "..") for part in trimmed.split("/"))
+
+
+def validate_jar_archive_strict(jar_path: Path) -> dict:
+    """Strict ZIP/JAR archive validator matching scripts/strict_artifacts.py::runtime_payload and MultiHopComposer."""
+    target = Path(jar_path)
+    _require(not target.is_symlink(), f"Symbolic link JAR archive refused: {target}")
+    _require(_is_non_symlink_regular_file(target), f"Expected an existing non-symlink regular JAR file: {target}")
+    canonical = target.resolve(strict=True)
+    signed = False
+    seen_files: set[str] = set()
+    ordered_files: list[str] = []
+    try:
+        with zipfile.ZipFile(canonical) as jar:
+            for info in jar.infolist():
+                name = info.filename
+                if _is_signed_jar_marker_name(name):
+                    signed = True
+                _require(
+                    not (info.flag_bits & 1),
+                    f"Ambiguous JAR entry {name!r} (encrypted entry refused)",
+                )
+                if info.is_dir():
+                    _require(_is_safe_jar_directory_entry_name(name), f"Ambiguous JAR entry {name!r}")
+                    continue
+                _require(_is_canonical_jar_file_entry_name(name), f"Ambiguous JAR entry {name!r}")
+                _require(name not in seen_files, f"Ambiguous JAR entry {name!r} (duplicate entry refused)")
+                seen_files.add(name)
+                ordered_files.append(name)
+    except zipfile.BadZipFile as exc:
+        raise ValueError(f"Invalid or corrupt JAR archive ({canonical}): {exc}") from exc
+    _require(bool(ordered_files), f"Empty JAR: {canonical}")
+    return {"signed": signed, "fileEntries": ordered_files}
+
+
+def compute_jar_runtime_payload_sha256(jar_path: Path) -> str:
+    """Deterministic JAR runtime payload SHA-256 matching strict_artifacts.runtime_payload and MultiHopComposer."""
+    inspection = validate_jar_archive_strict(jar_path)
+    canonical = Path(jar_path).resolve(strict=True)
+    if inspection["signed"]:
+        return sha256(canonical)
+    entries: dict[str, str] = {}
+    try:
+        with zipfile.ZipFile(canonical) as jar:
+            for info in jar.infolist():
+                if info.is_dir():
+                    continue
+                with jar.open(info) as stream:
+                    entries[info.filename] = hashlib.file_digest(stream, "sha256").hexdigest()
+    except (zipfile.BadZipFile, RuntimeError) as exc:
+        raise ValueError(f"Failed reading JAR archive ({canonical}): {exc}") from exc
+    return fingerprint(entries)
 
 
 def compute_hop_provenance_sha256(
@@ -639,6 +718,7 @@ def verify_multihop_receipt(
             actual_jar_sha == producer_sha,
             f"Recorded producer JAR SHA-256 mismatch on disk: actual={actual_jar_sha}, receipt={producer_sha}",
         )
+        validate_jar_archive_strict(jar_path)
 
     receipt_from = receipt.get("from")
     receipt_to = receipt.get("to")

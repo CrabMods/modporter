@@ -1,21 +1,58 @@
 import copy
 import json
 import os
+import re
+import struct
 import sys
 import tempfile
 import unittest
+import zipfile
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import components
-from strict_artifacts import sha256
+from strict_artifacts import runtime_payload, sha256
 import verify_multihop_receipt as vmr
 
 
 def _write_file(path: Path, text: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8", newline="\n")
+    return path
+
+
+def _write_jar(path: Path, entries: list[tuple[str, bytes, int, tuple[int, int, int, int, int, int]]]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = bytearray()
+    central = bytearray()
+    for name, data, flag_bits, dt in entries:
+        name_bytes = name.encode("utf-8")
+        crc = zlib.crc32(data) & 0xFFFFFFFF
+        dos_time = (dt[3] << 11) | (dt[4] << 5) | (dt[5] // 2)
+        dos_date = ((dt[0] - 1980) << 9) | (dt[1] << 5) | dt[2]
+        local_offset = len(body)
+        flags = flag_bits | 0x0800
+        body += struct.pack(
+            "<IHHHHHIIIHH",
+            0x04034B50, 20, flags, 0, dos_time, dos_date, crc, len(data), len(data), len(name_bytes), 0,
+        )
+        body += name_bytes
+        body += data
+        central += struct.pack(
+            "<IHHHHHHIIIHHHHHII",
+            0x02014B50, 20, 20, flags, 0, dos_time, dos_date, crc, len(data), len(data),
+            len(name_bytes), 0, 0, 0, 0, 0, local_offset,
+        )
+        central += name_bytes
+    cen_offset = len(body)
+    body += central
+    body += struct.pack(
+        "<IHHHHIIH",
+        0x06054B50, 0, 0, len(entries), len(entries), len(central), cen_offset, 0,
+    )
+    path.write_bytes(bytes(body))
     return path
 
 
@@ -37,7 +74,10 @@ def _build_valid_chain(
     # Include a .git file in source to verify ProjectCopy-aligned exclusion on source inventory.
     _write_file(src / ".git", "gitdir: /unused\n")
 
-    producer_jar = _write_file(root / "modporter-test-all.jar", "fake-jar-payload-v1")
+    producer_jar = _write_jar(
+        root / "modporter-test-all.jar",
+        [("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\n", 0, (2020, 1, 1, 0, 0, 0))],
+    )
     producer_sha = sha256(producer_jar)
 
     inter = root / "intermediate"
@@ -1358,6 +1398,209 @@ class MultiHopReceiptVerifierTest(unittest.TestCase):
             self.assertFalse(never_written.exists())
             hop1_java.write_bytes(orig_bytes)
             self.assertEqual(vmr.main([str(r2_path), "--strict-replay-check", "--expected-producer-sha256", prod2]), 0)
+
+    def test_cli_contract_reference_matches_kotlin_enums_schemas_and_wording_verbatim(self):
+        cli_doc_path = ROOT / "docs" / "multihop-cli.md"
+        kt_source_path = ROOT / "src" / "main" / "kotlin" / "com" / "modporter" / "routes" / "MultiHopComposer.kt"
+        self.assertTrue(cli_doc_path.is_file(), f"Missing CLI contract reference: {cli_doc_path}")
+        self.assertTrue(kt_source_path.is_file(), f"Missing Kotlin source: {kt_source_path}")
+
+        doc_text = cli_doc_path.read_text(encoding="utf-8")
+        kt_text = kt_source_path.read_text(encoding="utf-8")
+
+        # Zero forbidden wording anywhere in docs/multihop-cli.md.
+        lower_doc = doc_text.lower()
+        for forbidden in ("manual", "follow-up", "placeholder"):
+            self.assertNotIn(forbidden, lower_doc, f"Forbidden wording {forbidden!r} found in {cli_doc_path}")
+
+        def parse_kt_enum(enum_name: str) -> list[str]:
+            match = re.search(rf"enum\s+class\s+{enum_name}\s*\{{([^}}]+)\}}", kt_text, re.MULTILINE)
+            self.assertIsNotNone(match, f"Could not locate enum class {enum_name} in {kt_source_path}")
+            raw_body = match.group(1)
+            codes = [item.strip() for item in raw_body.split(",") if item.strip()]
+            self.assertTrue(all(re.fullmatch(r"[A-Z0-9_]+", c) for c in codes), f"Invalid parsed enum codes: {codes}")
+            return codes
+
+        def parse_doc_section_codes(section_header: str) -> list[str]:
+            pattern = rf"{re.escape(section_header)}\s*\n(.*?)(?=\n## |\Z)"
+            match = re.search(pattern, doc_text, re.DOTALL)
+            self.assertIsNotNone(match, f"Missing section {section_header!r} in {cli_doc_path}")
+            return re.findall(r"^\|\s*`([A-Z0-9_]+)`\s*\|", match.group(1), re.MULTILINE)
+
+        kt_refusals = parse_kt_enum("MultiHopRefusalCode")
+        doc_refusals = parse_doc_section_codes("## 4. Upfront Plan Refusal Codes (`MultiHopRefusalCode`)")
+        self.assertEqual(len(kt_refusals), 14)
+        self.assertEqual(
+            doc_refusals,
+            kt_refusals,
+            f"MultiHopRefusalCode drift between Kotlin and {cli_doc_path}: doc={doc_refusals} vs kt={kt_refusals}",
+        )
+
+        kt_ver_codes = parse_kt_enum("MultiHopVerificationErrorCode")
+        doc_ver_codes = parse_doc_section_codes(
+            "## 5. Receipt & Bundle Verification Diagnostic Codes (`MultiHopVerificationErrorCode`)"
+        )
+        self.assertEqual(len(kt_ver_codes), 16)
+        self.assertEqual(
+            doc_ver_codes,
+            kt_ver_codes,
+            f"MultiHopVerificationErrorCode drift between Kotlin and {cli_doc_path}: doc={doc_ver_codes} vs kt={kt_ver_codes}",
+        )
+
+        # Commands, exit codes 0/1/2, and all 3 Draft-2020-12 JSON Schema files must be documented and exist.
+        for required_token in ("modporter compose", "modporter verify-receipt", "| `0` |", "| `1` |", "| `2` |"):
+            self.assertIn(required_token, doc_text, f"Missing {required_token!r} in {cli_doc_path}")
+
+        for schema_rel in (
+            "docs/schemas/multihop-plan.v1.schema.json",
+            "docs/schemas/multihop-receipt.v1.schema.json",
+            "docs/schemas/multihop-bundle.v1.schema.json",
+        ):
+            self.assertIn(schema_rel, doc_text, f"Missing schema path {schema_rel!r} in {cli_doc_path}")
+            self.assertTrue((ROOT / schema_rel).is_file(), f"Referenced schema file missing on disk: {schema_rel}")
+
+    def test_strict_jar_archive_entry_ambiguity_and_runtime_payload_parity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            t2020 = (2020, 1, 1, 0, 0, 0)
+            t2025 = (2025, 6, 15, 12, 30, 0)
+
+            # 1. Unsigned JARs: timestamp-invariant, bit-for-bit identical to strict_artifacts.runtime_payload.
+            unsigned_a = _write_jar(
+                root / "unsigned-a.jar",
+                [
+                    ("META-INF/", b"", 0, t2020),
+                    ("META-INF/", b"", 0, t2020),
+                    ("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\n", 0, t2020),
+                    ("p/Mod.class", b"bytecode-v1", 0, t2020),
+                ],
+            )
+            unsigned_b = _write_jar(
+                root / "unsigned-b.jar",
+                [
+                    ("p/Mod.class", b"bytecode-v1", 0, t2025),
+                    ("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\n", 0, t2025),
+                ],
+            )
+            unsigned_changed = _write_jar(
+                root / "unsigned-changed.jar",
+                [
+                    ("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\n", 0, t2020),
+                    ("p/Mod.class", b"bytecode-v2", 0, t2020),
+                ],
+            )
+            self.assertNotEqual(sha256(unsigned_a), sha256(unsigned_b))
+            self.assertFalse(vmr.validate_jar_archive_strict(unsigned_a)["signed"])
+            payload_a = vmr.compute_jar_runtime_payload_sha256(unsigned_a)
+            self.assertEqual(payload_a, vmr.compute_jar_runtime_payload_sha256(unsigned_b))
+            self.assertEqual(payload_a, runtime_payload(unsigned_a))
+            self.assertEqual(payload_a, runtime_payload(unsigned_b))
+            self.assertNotEqual(payload_a, vmr.compute_jar_runtime_payload_sha256(unsigned_changed))
+
+            # 2. Signed archives (.SF, .RSA, .DSA, .EC, META-INF/SIG-*) preserve exact byte identity.
+            for marker in ("META-INF/CERT.SF", "META-INF/CERT.RSA", "META-INF/CERT.DSA", "META-INF/CERT.EC", "META-INF/SIG-CUSTOM"):
+                safe = marker.replace("/", "_").replace(".", "_")
+                signed_1 = _write_jar(
+                    root / f"signed-{safe}-1.jar",
+                    [
+                        ("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\n", 0, t2020),
+                        (marker, b"sig-bytes", 0, t2020),
+                        ("p/Mod.class", b"bytecode-v1", 0, t2020),
+                    ],
+                )
+                signed_2 = _write_jar(
+                    root / f"signed-{safe}-2.jar",
+                    [
+                        ("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\n", 0, t2025),
+                        (marker, b"sig-bytes", 0, t2025),
+                        ("p/Mod.class", b"bytecode-v1", 0, t2025),
+                    ],
+                )
+                self.assertTrue(vmr.validate_jar_archive_strict(signed_1)["signed"])
+                self.assertEqual(vmr.compute_jar_runtime_payload_sha256(signed_1), sha256(signed_1))
+                self.assertEqual(vmr.compute_jar_runtime_payload_sha256(signed_1), runtime_payload(signed_1))
+                self.assertNotEqual(
+                    vmr.compute_jar_runtime_payload_sha256(signed_1),
+                    vmr.compute_jar_runtime_payload_sha256(signed_2),
+                )
+
+            # 3. Unsigned ambiguous/encrypted/empty archives MUST fail in both vmr and strict_artifacts.runtime_payload.
+            unsigned_invalid = {
+                "duplicate-entry": [("p/Mod.class", b"v1", 0, t2020), ("p/Mod.class", b"v2", 0, t2020)],
+                "dotdot-root": [("../evil.class", b"x", 0, t2020)],
+                "dotdot-inner": [("a/../b.class", b"x", 0, t2020)],
+                "backslash-file": [("p\\Mod.class", b"x", 0, t2020)],
+                "absolute-file": [("/abs/Mod.class", b"x", 0, t2020)],
+                "noncanonical-dot-slash": [("./p/Mod.class", b"x", 0, t2020)],
+                "noncanonical-inner-dot": [("p/./Mod.class", b"x", 0, t2020)],
+                "noncanonical-double-slash": [("p//Mod.class", b"x", 0, t2020)],
+                "encrypted-file": [("p/Secret.class", b"cipher", 1, t2020)],
+                "empty-jar": [],
+                "dir-only-jar": [("META-INF/", b"", 0, t2020)],
+            }
+            for label, entries in unsigned_invalid.items():
+                bad = _write_jar(root / f"bad-{label}.jar", entries)
+                with self.subTest(case=label):
+                    with self.assertRaises(ValueError):
+                        vmr.validate_jar_archive_strict(bad)
+                    with self.assertRaises(ValueError):
+                        vmr.compute_jar_runtime_payload_sha256(bad)
+                    with self.assertRaises(ValueError):
+                        runtime_payload(bad)
+
+            # 4. Signed archives with ambiguous/encrypted entries + unsafe dirs + corrupt/symlink JARs MUST fail closed.
+            extra_invalid = {
+                "dotdot-dir": [("../", b"", 0, t2020), ("p/Mod.class", b"x", 0, t2020)],
+                "backslash-dir": [("p\\dir/", b"", 0, t2020), ("p/Mod.class", b"x", 0, t2020)],
+                "encrypted-dir": [("p/", b"", 1, t2020), ("p/Mod.class", b"x", 0, t2020)],
+                "single-dot-file": [(".", b"x", 0, t2020)],
+                "signed-with-duplicate": [
+                    ("META-INF/CERT.SF", b"sig", 0, t2020),
+                    ("p/Mod.class", b"v1", 0, t2020),
+                    ("p/Mod.class", b"v2", 0, t2020),
+                ],
+                "signed-with-dotdot": [("META-INF/CERT.SF", b"sig", 0, t2020), ("../evil.class", b"x", 0, t2020)],
+                "signed-with-encrypted": [("META-INF/CERT.SF", b"sig", 0, t2020), ("p/Secret.class", b"cipher", 1, t2020)],
+            }
+            for label, entries in extra_invalid.items():
+                bad = _write_jar(root / f"extra-{label}.jar", entries)
+                with self.subTest(case=label):
+                    with self.assertRaises(ValueError):
+                        vmr.validate_jar_archive_strict(bad)
+                    with self.assertRaises(ValueError):
+                        vmr.compute_jar_runtime_payload_sha256(bad)
+
+            corrupt = _write_file(root / "corrupt.jar", "not-a-zip-archive\n")
+            with self.assertRaises(ValueError):
+                vmr.validate_jar_archive_strict(corrupt)
+
+            sym_jar = root / "sym.jar"
+            try:
+                sym_jar.symlink_to(unsigned_a)
+                can_symlink = True
+            except OSError:
+                can_symlink = False
+            if can_symlink:
+                with self.assertRaises(ValueError):
+                    vmr.validate_jar_archive_strict(sym_jar)
+                sym_jar.unlink()
+
+            # 5. End-to-end: verify_multihop_receipt rejects a receipt whose on-disk producerJarPath has duplicate entries.
+            r2_path, receipt2, _, inter2, _ = _build_valid_chain(
+                root / "chain",
+                ["forge-1.20.1-to-neoforge-1.21.1", "neoforge-1.21.1-to-neoforge-26.1.2"],
+                allow_experimental=True,
+            )
+            dup_jar = root / "bad-duplicate-entry.jar"
+            dup_sha = sha256(dup_jar)
+            mut = copy.deepcopy(receipt2)
+            mut["producerJarPath"] = os.path.relpath(dup_jar, inter2).replace("\\", "/")
+            mut["producerSha256"] = dup_sha
+            mut_path = inter2 / "dup-prod-receipt.json"
+            mut_path.write_bytes(json.dumps(mut, indent=2).encode("utf-8"))
+            with self.assertRaisesRegex(ValueError, "duplicate entry"):
+                vmr.verify_multihop_receipt(mut_path, expected_producer_sha256=dup_sha)
+            mut_path.unlink()
 
 
 if __name__ == "__main__":

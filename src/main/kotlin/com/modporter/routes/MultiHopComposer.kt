@@ -15,16 +15,22 @@ import com.modporter.report.ReportGenerator
 import com.modporter.rules.RulePackDescriptor
 import com.modporter.rules.RulePacks
 import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.channels.FileChannel
+import java.nio.charset.Charset
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
+import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.HexFormat
 import java.util.TreeMap
+import java.util.zip.ZipFile
 import kotlin.io.path.createDirectories
 import kotlin.io.path.name
 import kotlin.io.path.writeText
@@ -1271,6 +1277,219 @@ object MultiHopComposer {
     fun sha256Bytes(bytes: ByteArray): String =
         HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
 
+    data class JarArchiveInspection(
+        val signed: Boolean,
+        val fileEntryNames: List<String>
+    )
+
+    private val IBM437_CHARSET: Charset =
+        runCatching { Charset.forName("IBM437") }.getOrDefault(Charsets.ISO_8859_1)
+
+    private fun isSignedJarMarkerName(name: String): Boolean {
+        val upper = name.uppercase()
+        return upper.startsWith("META-INF/") && (
+            upper.endsWith(".SF") ||
+                upper.endsWith(".RSA") ||
+                upper.endsWith(".DSA") ||
+                upper.endsWith(".EC") ||
+                upper.startsWith("META-INF/SIG-")
+            )
+    }
+
+    private fun isCanonicalJarFileEntryName(name: String): Boolean {
+        if (name.isEmpty() || '\\' in name || name.startsWith('/') || name.endsWith('/')) return false
+        return name.split('/').all { it.isNotEmpty() && it != "." && it != ".." }
+    }
+
+    private fun isSafeJarDirectoryEntryName(name: String): Boolean {
+        if (!name.endsWith('/') || '\\' in name || name.startsWith('/')) return false
+        val trimmed = name.dropLast(1)
+        if (trimmed.isEmpty()) return false
+        return trimmed.split('/').all { it.isNotEmpty() && it != "." && it != ".." }
+    }
+
+    private fun readChannelFully(channel: FileChannel, offset: Long, length: Int, jarPath: Path): ByteArray {
+        val buf = ByteBuffer.allocate(length)
+        var pos = offset
+        while (buf.hasRemaining()) {
+            val n = channel.read(buf, pos)
+            if (n <= 0) throw IllegalArgumentException("Truncated JAR archive while reading ZIP structure: $jarPath")
+            pos += n
+        }
+        return buf.array()
+    }
+
+    private fun leUInt16(bytes: ByteArray, offset: Int): Int =
+        (bytes[offset].toInt() and 0xFF) or ((bytes[offset + 1].toInt() and 0xFF) shl 8)
+
+    private fun leInt32(bytes: ByteArray, offset: Int): Int =
+        ByteBuffer.wrap(bytes, offset, 4).order(ByteOrder.LITTLE_ENDIAN).int
+
+    private fun leUInt32(bytes: ByteArray, offset: Int): Long =
+        leInt32(bytes, offset).toLong() and 0xFFFFFFFFL
+
+    private fun leInt64(bytes: ByteArray, offset: Int): Long =
+        ByteBuffer.wrap(bytes, offset, 8).order(ByteOrder.LITTLE_ENDIAN).long
+
+    private fun parseZipCentralDirectory(canonicalJar: Path): List<Pair<String, Int>> {
+        FileChannel.open(canonicalJar, StandardOpenOption.READ).use { channel ->
+            val fileSize = channel.size()
+            require(fileSize >= 22L) { "Invalid or truncated JAR archive: $canonicalJar" }
+            val tailLen = minOf(fileSize, 65557L).toInt()
+            val tailStart = fileSize - tailLen
+            val tail = readChannelFully(channel, tailStart, tailLen, canonicalJar)
+
+            var eocdLocalPos = -1
+            for (i in (tail.size - 22) downTo 0) {
+                if (leInt32(tail, i) == 0x06054b50) {
+                    val commentLen = leUInt16(tail, i + 20)
+                    if (i + 22 + commentLen == tail.size) {
+                        eocdLocalPos = i
+                        break
+                    }
+                }
+            }
+            require(eocdLocalPos >= 0) { "Invalid or corrupt JAR archive (missing ZIP EOCD): $canonicalJar" }
+
+            val eocdFilePos = tailStart + eocdLocalPos
+            var totalEntries = leUInt16(tail, eocdLocalPos + 10).toLong()
+            var cenSize = leUInt32(tail, eocdLocalPos + 12)
+            var cenOffset = leUInt32(tail, eocdLocalPos + 16)
+
+            if (totalEntries == 0xFFFFL || cenSize == 0xFFFFFFFFL || cenOffset == 0xFFFFFFFFL) {
+                require(eocdFilePos >= 20L) { "Corrupt ZIP64 locator in JAR archive: $canonicalJar" }
+                val loc = readChannelFully(channel, eocdFilePos - 20L, 20, canonicalJar)
+                require(leInt32(loc, 0) == 0x07064b50) { "Missing ZIP64 EOCD locator in JAR archive: $canonicalJar" }
+                val zip64Offset = leInt64(loc, 8)
+                require(zip64Offset >= 0L && zip64Offset + 56L <= eocdFilePos) {
+                    "Invalid ZIP64 EOCD offset in JAR archive: $canonicalJar"
+                }
+                val z64 = readChannelFully(channel, zip64Offset, 56, canonicalJar)
+                require(leInt32(z64, 0) == 0x06064b50) { "Invalid ZIP64 EOCD signature in JAR archive: $canonicalJar" }
+                totalEntries = leInt64(z64, 32)
+                cenSize = leInt64(z64, 40)
+                cenOffset = leInt64(z64, 48)
+            }
+
+            require(cenOffset >= 0L && cenSize >= 0L && cenOffset + cenSize <= eocdFilePos && cenSize <= 128L * 1024L * 1024L) {
+                "Invalid ZIP central directory bounds in JAR archive: $canonicalJar"
+            }
+
+            val cenBytes = readChannelFully(channel, cenOffset, cenSize.toInt(), canonicalJar)
+            val entries = mutableListOf<Pair<String, Int>>()
+            var cursor = 0
+            while (cursor < cenBytes.size) {
+                require(cursor + 46 <= cenBytes.size && leInt32(cenBytes, cursor) == 0x02014b50) {
+                    "Corrupt ZIP central directory header in JAR archive: $canonicalJar"
+                }
+                val flagBits = leUInt16(cenBytes, cursor + 8)
+                val nameLen = leUInt16(cenBytes, cursor + 28)
+                val extraLen = leUInt16(cenBytes, cursor + 30)
+                val commentLen = leUInt16(cenBytes, cursor + 32)
+                val nameStart = cursor + 46
+                val nameEnd = nameStart + nameLen
+                val nextCursor = nameEnd + extraLen + commentLen
+                require(nextCursor <= cenBytes.size) {
+                    "Truncated ZIP central directory entry in JAR archive: $canonicalJar"
+                }
+                val charset = if ((flagBits and 0x0800) != 0) Charsets.UTF_8 else IBM437_CHARSET
+                val name = String(cenBytes, nameStart, nameLen, charset)
+                entries += name to flagBits
+                cursor = nextCursor
+            }
+            require(entries.size.toLong() == totalEntries) {
+                "ZIP central directory entry count mismatch in JAR archive ($canonicalJar): parsed=${entries.size}, header=$totalEntries"
+            }
+            return entries
+        }
+    }
+
+    /**
+     * Strict ZIP/JAR archive validator matching `scripts/strict_artifacts.py::runtime_payload` conventions.
+     * Refuses symlinks, corrupt archives, empty/directory-only JARs, duplicate file entries, `..`,
+     * backslash separators, absolute/non-canonical POSIX paths, and encrypted entries (`flagBits & 1`).
+     */
+    fun validateJarArchiveStrict(jarPath: Path): JarArchiveInspection {
+        require(!Files.isSymbolicLink(jarPath)) {
+            "Symbolic link JAR archive refused: $jarPath"
+        }
+        require(Files.exists(jarPath, LinkOption.NOFOLLOW_LINKS) &&
+            Files.isRegularFile(jarPath, LinkOption.NOFOLLOW_LINKS)) {
+            "Expected an existing non-symlink regular JAR file: $jarPath"
+        }
+        val canonical = jarPath.toRealPath()
+        val cenEntries = parseZipCentralDirectory(canonical)
+        var signed = false
+        val seenFiles = linkedSetOf<String>()
+        for ((name, flagBits) in cenEntries) {
+            if (isSignedJarMarkerName(name)) {
+                signed = true
+            }
+            require((flagBits and 1) == 0) {
+                "Ambiguous JAR entry '$name' (encrypted entry refused)"
+            }
+            if (name.endsWith('/')) {
+                require(isSafeJarDirectoryEntryName(name)) {
+                    "Ambiguous JAR entry '$name'"
+                }
+                continue
+            }
+            require(isCanonicalJarFileEntryName(name)) {
+                "Ambiguous JAR entry '$name'"
+            }
+            require(seenFiles.add(name)) {
+                "Ambiguous JAR entry '$name' (duplicate entry refused)"
+            }
+        }
+        require(seenFiles.isNotEmpty()) { "Empty JAR: $canonical" }
+        try {
+            ZipFile(canonical.toFile()).use { zf ->
+                require(zf.getEntry(seenFiles.first()) != null) {
+                    "Unreadable JAR entry '${seenFiles.first()}' in $canonical"
+                }
+            }
+        } catch (error: Exception) {
+            if (error is IllegalArgumentException) throw error
+            throw IllegalArgumentException("Invalid or corrupt JAR archive ($canonical): ${error.message}", error)
+        }
+        return JarArchiveInspection(signed = signed, fileEntryNames = seenFiles.toList())
+    }
+
+    /**
+     * Deterministic JAR runtime payload SHA-256 matching `scripts/strict_artifacts.py::runtime_payload` bit-for-bit.
+     * Signed archives preserve exact byte identity (`sha256File`); unsigned archives hash every entry's
+     * content independently of ZIP timestamps and compression metadata. Ambiguous/encrypted/empty archives fail closed.
+     */
+    fun computeJarRuntimePayloadSha256(jarPath: Path): String {
+        val inspection = validateJarArchiveStrict(jarPath)
+        val canonical = jarPath.toRealPath()
+        if (inspection.signed) {
+            return sha256File(canonical)
+        }
+        val entries = TreeMap<String, String>(CODEPOINT_COMPARATOR)
+        try {
+            ZipFile(canonical.toFile()).use { zf ->
+                for (name in inspection.fileEntryNames) {
+                    val entry = zf.getEntry(name)
+                        ?: throw IllegalArgumentException("Missing JAR entry '$name' in $canonical")
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    DigestInputStream(zf.getInputStream(entry), digest).use { stream ->
+                        stream.transferTo(OutputStream.nullOutputStream())
+                    }
+                    entries[name] = HexFormat.of().formatHex(digest.digest())
+                }
+            }
+        } catch (error: Exception) {
+            if (error is IllegalArgumentException) throw error
+            throw IllegalArgumentException("Failed reading JAR archive ($canonical): ${error.message}", error)
+        }
+        val canonicalJson = compactJson.encodeToString(
+            MapSerializer(String.serializer(), String.serializer()),
+            entries
+        )
+        return sha256Bytes(canonicalJson.toByteArray(Charsets.UTF_8))
+    }
+
     /**
      * Deterministic SHA-256 inventory of a project directory.
      * Uses compact UTF-8 JSON with codepoint-sorted POSIX relative paths (`{"rel":"sha256",...}`),
@@ -2133,6 +2352,15 @@ internal class MultiHopRunner(
             val actualJarSha = MultiHopComposer.sha256File(jarPath)
             verifyRequire(actualJarSha == producerSha, MultiHopVerificationErrorCode.PRODUCER_MISMATCH) {
                 "Recorded producer JAR SHA-256 mismatch on disk: actual=$actualJarSha, receipt=$producerSha"
+            }
+            try {
+                MultiHopComposer.validateJarArchiveStrict(jarPath)
+            } catch (error: IllegalArgumentException) {
+                throw MultiHopVerificationException(
+                    MultiHopVerificationErrorCode.TAMPERED_ARTIFACT,
+                    "Recorded producer JAR failed strict archive validation ($jarPath): ${error.message}",
+                    cause = error
+                )
             }
         }
 
@@ -3333,6 +3561,7 @@ internal class MultiHopRunner(
             "Producer JAR must be an existing regular .jar file: $jarPath"
         }
         val canonical = jarPath.toRealPath()
+        MultiHopComposer.validateJarArchiveStrict(canonical)
         return canonical to MultiHopComposer.sha256File(canonical)
     }
 
