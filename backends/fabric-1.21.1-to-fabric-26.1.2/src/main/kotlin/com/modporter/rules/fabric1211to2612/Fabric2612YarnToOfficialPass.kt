@@ -230,13 +230,16 @@ internal class Fabric2612YarnToOfficialPass(
         MethodRenameRule("getRegistryManager", "registryAccess", setOf("net.minecraft.entity.Entity", "net.minecraft.world.World"), setOf(0)),
         MethodRenameRule("getUuid", "getUUID", setOf("net.minecraft.entity.Entity"), setOf(0)),
         MethodRenameRule("sendMessage", "displayClientMessage", setOf("net.minecraft.entity.player.PlayerEntity", "net.minecraft.client.network.ClientPlayerEntity", "net.minecraft.server.network.ServerPlayerEntity"), setOf(2)),
+        MethodRenameRule("registerListener", "addListener", setOf("net.minecraft.client.sound.SoundManager"), setOf(1)),
+        MethodRenameRule("getInputStream", "open", setOf("net.minecraft.resource.Resource"), setOf(0)),
+        MethodRenameRule("withUnderline", "withUnderlined", setOf("net.minecraft.text.Style"), setOf(1)),
     )
 
     private val fieldRenameRules = listOf(
         FieldRenameRule("inGameHud", "gui", setOf("net.minecraft.client.MinecraftClient")),
         FieldRenameRule("IS_SYSTEM_MAC", "ON_OSX", setOf("net.minecraft.client.MinecraftClient")),
         FieldRenameRule("NATURAL_REGENERATION", "RULE_NATURAL_REGENERATION", setOf("net.minecraft.world.GameRules")),
-        FieldRenameRule("client", "minecraft", setOf("net.minecraft.client.gui.screen.Screen")),
+        FieldRenameRule("client", "minecraft", setOf("net.minecraft.client.gui.screen.Screen", "net.minecraft.client.network.ClientCommonNetworkHandler")),
         FieldRenameRule("textRenderer", "font", setOf("net.minecraft.client.gui.screen.Screen")),
         FieldRenameRule("itemAge", "age", setOf("net.minecraft.entity.ItemEntity")),
         FieldRenameRule("matrices", "pose", setOf("net.minecraft.client.gui.DrawContext")),

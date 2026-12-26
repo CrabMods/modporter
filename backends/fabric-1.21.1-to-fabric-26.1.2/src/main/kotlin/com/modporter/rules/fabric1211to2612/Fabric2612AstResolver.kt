@@ -622,7 +622,7 @@ internal class Fabric2612AstResolver(
     }
 
     fun isLocalOrParamOrOwnField(anchor: Node, name: String): Boolean =
-        findDeclaredVariableType(anchor, name) != null
+        findDeclaredVariableType(anchor, name, includeMixinTargetFields = false) != null
 
     fun enclosingClassChain(node: Node): List<String> {
         val out = mutableListOf<String>()
@@ -737,6 +737,12 @@ internal class Fabric2612AstResolver(
                     }
                 }
                 resolveTypeFqn(t)?.let { return it }
+            }
+            is com.github.javaparser.ast.expr.ConditionalExpr -> {
+                val thenT = resolveExprType(expr.thenExpr)
+                val elseT = resolveExprType(expr.elseExpr)
+                if (thenT != null && (elseT == null || elseT == thenT)) return thenT
+                if (elseT != null && thenT == null) return elseT
             }
             is MethodCallExpr -> {
                 if (expr.nameAsString in setOf("requireNonNull", "requireNonNullElse", "requireNonNullElseGet") &&
@@ -1016,7 +1022,7 @@ internal class Fabric2612AstResolver(
         return null
     }
 
-    private fun findDeclaredVariableType(anchor: Node, varName: String): String? {
+    private fun findDeclaredVariableType(anchor: Node, varName: String, includeMixinTargetFields: Boolean = true): String? {
         var cur: Node? = anchor
         while (cur != null) {
             when (cur) {
@@ -1152,6 +1158,17 @@ internal class Fabric2612AstResolver(
                                 "net.minecraft.tags.TagKey"
                             }
                         }
+                        if (parentCall != null &&
+                            parentCall.nameAsString in setOf("filter", "anyMatch", "allMatch", "noneMatch", "map", "flatMap", "forEach") &&
+                            paramIdx == 0 &&
+                            isRegistryKeySetStreamChain(parentCall.scope.orElse(null))
+                        ) {
+                            return if ("net.minecraft.util.Identifier" in knownTypeFqns) {
+                                "net.minecraft.util.Identifier"
+                            } else {
+                                "net.minecraft.resources.Identifier"
+                            }
+                        }
                         if (symbolSolverActive) {
                             runCatching { p.resolve().type.describe() }.getOrNull()?.let { desc ->
                                 val clean = stripGenerics(desc)
@@ -1166,8 +1183,10 @@ internal class Fabric2612AstResolver(
                         val v = fd.variables.firstOrNull { it.nameAsString == varName }
                         if (v != null) return resolveVarDeclType(v)
                     }
-                    for (tgt in resolveMixinTargets(cur)) {
-                        lookupFieldType(tgt, varName)?.let { return it }
+                    if (includeMixinTargetFields) {
+                        for (tgt in resolveMixinTargets(cur)) {
+                            lookupFieldType(tgt, varName)?.let { return it }
+                        }
                     }
                 }
             }
@@ -1189,6 +1208,16 @@ internal class Fabric2612AstResolver(
                     if (paramIdx == 0) (if (isYarn) "net.minecraft.client.world.ClientWorld" else "net.minecraft.client.multiplayer.ClientLevel") else null
                 "START_CLIENT_TICK", "END_CLIENT_TICK" ->
                     if (paramIdx == 0) (if (isYarn) "net.minecraft.client.MinecraftClient" else "net.minecraft.client.Minecraft") else null
+                else -> null
+            }
+            "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents" -> when (eventField) {
+                "CLIENT_STARTED", "CLIENT_STOPPING" ->
+                    if (paramIdx == 0) (if (isYarn) "net.minecraft.client.MinecraftClient" else "net.minecraft.client.Minecraft") else null
+                else -> null
+            }
+            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents" -> when (eventField) {
+                "SERVER_STARTING", "SERVER_STARTED", "SERVER_STOPPING", "SERVER_STOPPED" ->
+                    if (paramIdx == 0) "net.minecraft.server.MinecraftServer" else null
                 else -> null
             }
             "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents" -> when (eventField) {
@@ -1353,6 +1382,27 @@ internal class Fabric2612AstResolver(
         return false
     }
 
+    private fun isRegistryKeySetStreamChain(expr: Expression?): Boolean {
+        var cur: Expression? = expr
+        while (cur is MethodCallExpr) {
+            if (cur.nameAsString == "stream" && cur.arguments.isEmpty()) {
+                val src = cur.scope.orElse(null) as? MethodCallExpr ?: return false
+                if (src.nameAsString in setOf("keySet", "getIds") && src.arguments.isEmpty()) {
+                    val regScope = src.scope.orElse(null) ?: return false
+                    val regFqn = resolveExprType(regScope)?.replace('$', '.') ?: return false
+                    return isSubtypeOrEqual(regFqn, setOf("net.minecraft.core.Registry", "net.minecraft.registry.Registry"))
+                }
+                return false
+            }
+            if (cur.nameAsString in setOf("filter", "distinct", "sorted", "limit", "skip", "peek", "parallel", "sequential")) {
+                cur = cur.scope.orElse(null)
+            } else {
+                break
+            }
+        }
+        return false
+    }
+
     private fun resolveVarDeclType(v: VariableDeclarator): String? {
         if (v.type.isVarType) {
             return v.initializer.orElse(null)?.let { resolveExprType(it) }
@@ -1479,6 +1529,9 @@ internal class Fabric2612AstResolver(
             ("net.minecraft.client.MinecraftClient" to "getDebugHud") to "net.minecraft.client.gui.hud.DebugHud",
             ("net.minecraft.client.MinecraftClient" to "getTextureManager") to "net.minecraft.client.texture.TextureManager",
             ("net.minecraft.client.MinecraftClient" to "getResourceManager") to "net.minecraft.resource.ResourceManager",
+            ("net.minecraft.client.MinecraftClient" to "getSoundManager") to "net.minecraft.client.sound.SoundManager",
+            ("net.minecraft.client.MinecraftClient" to "getCameraEntity") to "net.minecraft.entity.Entity",
+            ("net.minecraft.entity.player.PlayerEntity" to "getInventory") to "net.minecraft.entity.player.PlayerInventory",
             ("net.minecraft.entity.player.PlayerEntity" to "getHungerManager") to "net.minecraft.entity.player.HungerManager",
             ("net.minecraft.entity.Entity" to "getWorld") to "net.minecraft.world.World",
             ("net.minecraft.entity.Entity" to "getEntityWorld") to "net.minecraft.world.World",
@@ -1538,7 +1591,19 @@ internal class Fabric2612AstResolver(
             "net.minecraft.client.gui.components.AbstractWidget" to setOf("net.minecraft.client.gui.components.Renderable"),
             "net.minecraft.network.RegistryFriendlyByteBuf" to setOf("net.minecraft.network.FriendlyByteBuf"),
             "net.minecraft.world.level.chunk.LevelChunk" to setOf("net.minecraft.world.level.chunk.ChunkAccess"),
-            "net.minecraft.world.level.storage.PrimaryLevelData" to setOf("net.minecraft.world.level.storage.WorldData"),
+            "net.minecraft.world.level.storage.PrimaryLevelData" to setOf("net.minecraft.world.level.storage.WorldData", "net.minecraft.world.level.storage.ServerLevelData"),
+            "net.minecraft.world.level.storage.ServerLevelData" to setOf("net.minecraft.world.level.storage.WritableLevelData"),
+            "net.minecraft.world.level.storage.WritableLevelData" to setOf("net.minecraft.world.level.storage.LevelData"),
+            "net.minecraft.client.multiplayer.ClientLevel.ClientLevelData" to setOf("net.minecraft.world.level.storage.WritableLevelData"),
+            "net.minecraft.client.Minecraft" to setOf("net.minecraft.util.thread.ReentrantBlockableEventLoop"),
+            "net.minecraft.server.MinecraftServer" to setOf("net.minecraft.util.thread.ReentrantBlockableEventLoop"),
+            "net.minecraft.util.thread.ReentrantBlockableEventLoop" to setOf("net.minecraft.util.thread.BlockableEventLoop"),
+            "net.minecraft.client.multiplayer.ClientPacketListener" to setOf("net.minecraft.client.multiplayer.ClientCommonPacketListenerImpl"),
+            "net.minecraft.world.entity.vehicle.Boat" to setOf("net.minecraft.world.entity.Entity"),
+            "net.minecraft.world.entity.vehicle.boat.Boat" to setOf("net.minecraft.world.entity.vehicle.boat.AbstractBoat"),
+            "net.minecraft.world.entity.vehicle.boat.AbstractBoat" to setOf("net.minecraft.world.entity.Entity"),
+            "net.minecraft.client.resources.sounds.AbstractSoundInstance" to setOf("net.minecraft.client.resources.sounds.SoundInstance"),
+            "net.minecraft.client.resources.sounds.SimpleSoundInstance" to setOf("net.minecraft.client.resources.sounds.AbstractSoundInstance"),
             "net.minecraft.world.level.saveddata.maps.MapItemSavedData" to setOf("net.minecraft.world.level.saveddata.SavedData"),
             "net.minecraft.world.entity.raid.Raids" to setOf("net.minecraft.world.level.saveddata.SavedData"),
             "net.minecraft.world.level.ForcedChunksSavedData" to setOf("net.minecraft.world.level.saveddata.SavedData"),
@@ -1601,8 +1666,15 @@ internal class Fabric2612AstResolver(
             ("net.minecraft.client.Minecraft" to "getWindow") to "com.mojang.blaze3d.platform.Window",
             ("net.minecraft.client.Minecraft" to "getTextureManager") to "net.minecraft.client.renderer.texture.TextureManager",
             ("net.minecraft.client.Minecraft" to "getResourceManager") to "net.minecraft.server.packs.resources.ResourceManager",
+            ("net.minecraft.client.Minecraft" to "getSoundManager") to "net.minecraft.client.sounds.SoundManager",
+            ("net.minecraft.client.Minecraft" to "getCameraEntity") to "net.minecraft.world.entity.Entity",
+            ("net.minecraft.world.entity.player.Player" to "getInventory") to "net.minecraft.world.entity.player.Inventory",
             ("net.minecraft.world.entity.player.Player" to "getFoodData") to "net.minecraft.world.food.FoodData",
             ("net.minecraft.world.entity.Entity" to "level") to "net.minecraft.world.level.Level",
+            ("net.minecraft.world.entity.Entity" to "getType") to "net.minecraft.world.entity.EntityType",
+            ("net.minecraft.world.level.Level" to "getLevelData") to "net.minecraft.world.level.storage.LevelData",
+            ("net.minecraft.client.multiplayer.MultiPlayerGameMode" to "useItem") to "net.minecraft.world.InteractionResult",
+            ("net.minecraft.client.multiplayer.MultiPlayerGameMode" to "useItemOn") to "net.minecraft.world.InteractionResult",
             ("net.minecraft.world.level.Level" to "getGameRules") to "net.minecraft.world.level.GameRules",
             ("net.minecraft.world.level.Level" to "getServer") to "net.minecraft.server.MinecraftServer",
             ("net.minecraft.world.level.Level" to "dimension") to "net.minecraft.resources.ResourceKey",
@@ -1663,6 +1735,17 @@ internal class Fabric2612AstResolver(
             ("net.minecraft.commands.CommandSourceStack" to "getPlayerOrThrow") to "net.minecraft.server.level.ServerPlayer",
             ("net.minecraft.nbt.CompoundTag" to "getCompound") to "net.minecraft.nbt.CompoundTag",
             ("net.minecraft.nbt.CompoundTag" to "getCompoundOrEmpty") to "net.minecraft.nbt.CompoundTag",
+            ("net.minecraft.network.chat.Style" to "withColor") to "net.minecraft.network.chat.Style",
+            ("net.minecraft.network.chat.Style" to "withBold") to "net.minecraft.network.chat.Style",
+            ("net.minecraft.network.chat.Style" to "withItalic") to "net.minecraft.network.chat.Style",
+            ("net.minecraft.network.chat.Style" to "withUnderline") to "net.minecraft.network.chat.Style",
+            ("net.minecraft.network.chat.Style" to "withUnderlined") to "net.minecraft.network.chat.Style",
+            ("net.minecraft.network.chat.Style" to "withStrikethrough") to "net.minecraft.network.chat.Style",
+            ("net.minecraft.network.chat.Style" to "withObfuscated") to "net.minecraft.network.chat.Style",
+            ("net.minecraft.network.chat.Style" to "withClickEvent") to "net.minecraft.network.chat.Style",
+            ("net.minecraft.network.chat.Style" to "withHoverEvent") to "net.minecraft.network.chat.Style",
+            ("net.minecraft.network.chat.Style" to "withInsertion") to "net.minecraft.network.chat.Style",
+            ("net.minecraft.network.chat.Style" to "withFont") to "net.minecraft.network.chat.Style",
         )
     }
 }

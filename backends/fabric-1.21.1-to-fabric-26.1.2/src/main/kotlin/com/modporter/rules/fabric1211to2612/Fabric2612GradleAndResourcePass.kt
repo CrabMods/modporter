@@ -40,6 +40,7 @@ internal class Fabric2612GradleAndResourcePass(
         "fabric.h2.archives-base-name",
         "fabric.h2.unobf-configs",
         "fabric.h2.gradle-properties",
+        "fabric.h2.version-catalog",
         "fabric.h2.dependency-coord",
         "fabric.h2.fabric-mod-json",
         "fabric.h2.mixin-compat-level",
@@ -313,6 +314,94 @@ internal class Fabric2612GradleAndResourcePass(
             if (updatedSettings != origSettings) stage(settingsFile, updatedSettings)
         }
 
+        // 3c. Gradle version catalog TOML migration (libs.versions.toml / gradle/libs.versions.toml)
+        for (tomlFile in Fabric2612ProjectLayout.findVersionCatalogFiles(root, sdk)) {
+            val origToml = readStaged(tomlFile)
+            val nl = if (origToml.contains("\r\n")) "\r\n" else "\n"
+            val rawLines = origToml.split(Regex("""\r?\n"""))
+            val versionUpdates = linkedMapOf<String, String>()
+            val pass1Lines = rawLines.toMutableList()
+            var section = ""
+            val verRefRx = Regex("""version\.ref\s*=\s*(['"])([^'"]+)\1""")
+            val inlineVerRx = Regex("""(\bversion\s*=\s*)(['"])([^'"]+)\2""")
+            for (i in pass1Lines.indices) {
+                val trimmed = pass1Lines[i].trim()
+                if (trimmed.startsWith("#") || trimmed.isEmpty()) continue
+                if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+                    section = trimmed.removePrefix("[").removeSuffix("]").trim().lowercase()
+                    continue
+                }
+                if (section == "plugins") {
+                    val loomPlugRx = Regex("""(\bid\s*=\s*)(['"])(?:fabric-loom|net\.fabricmc\.fabric-loom-remap)\2""")
+                    if (loomPlugRx.containsMatchIn(pass1Lines[i])) {
+                        var line = loomPlugRx.replace(pass1Lines[i]) { m -> "${m.groupValues[1]}${m.groupValues[2]}$TARGET_LOOM_PLUGIN${m.groupValues[2]}" }
+                        val ref = verRefRx.find(line)?.groupValues?.get(2)
+                        if (ref != null) {
+                            versionUpdates[ref] = TARGET_LOOM_VERSION
+                        } else if (inlineVerRx.containsMatchIn(line)) {
+                            line = inlineVerRx.replace(line) { m -> "${m.groupValues[1]}${m.groupValues[2]}$TARGET_LOOM_VERSION${m.groupValues[2]}" }
+                        }
+                        pass1Lines[i] = line
+                    }
+                } else if (section == "libraries") {
+                    val isMc = (Regex("""\bgroup\s*=\s*['"](?:com\.)?mojang['"]""").containsMatchIn(trimmed) &&
+                        Regex("""\bname\s*=\s*['"]minecraft['"]""").containsMatchIn(trimmed)) ||
+                        Regex("""\bmodule\s*=\s*['"](?:com\.)?mojang:minecraft['"]""").containsMatchIn(trimmed)
+                    val isFl = (Regex("""\bgroup\s*=\s*['"]net\.fabricmc['"]""").containsMatchIn(trimmed) &&
+                        Regex("""\bname\s*=\s*['"]fabric-loader['"]""").containsMatchIn(trimmed)) ||
+                        Regex("""\bmodule\s*=\s*['"]net\.fabricmc:fabric-loader['"]""").containsMatchIn(trimmed)
+                    val isFapi = (Regex("""\bgroup\s*=\s*['"]net\.fabricmc\.fabric-api['"]""").containsMatchIn(trimmed) &&
+                        Regex("""\bname\s*=\s*['"]fabric-api['"]""").containsMatchIn(trimmed)) ||
+                        Regex("""\bmodule\s*=\s*['"]net\.fabricmc\.fabric-api:fabric-api['"]""").containsMatchIn(trimmed)
+                    var line = pass1Lines[i]
+                    val targetVer = when {
+                        isMc -> {
+                            line = line.replace(Regex("""(\bgroup\s*=\s*['"])mojang(['"])"""), "$1com.mojang$2")
+                            line = line.replace(Regex("""(\bmodule\s*=\s*['"])mojang:minecraft(['"])"""), "$1com.mojang:minecraft$2")
+                            "26.1.2"
+                        }
+                        isFl -> sdk.targetModsById["fabricloader"]?.version ?: "0.19.5"
+                        isFapi -> sdk.targetModsById["fabric-api"]?.version
+                        else -> null
+                    }
+                    if (targetVer != null) {
+                        val ref = verRefRx.find(line)?.groupValues?.get(2)
+                        if (ref != null) {
+                            versionUpdates[ref] = targetVer
+                        } else if (inlineVerRx.containsMatchIn(line)) {
+                            line = inlineVerRx.replace(line) { m -> "${m.groupValues[1]}${m.groupValues[2]}$targetVer${m.groupValues[2]}" }
+                        }
+                        pass1Lines[i] = line
+                    }
+                }
+            }
+            section = ""
+            for (i in pass1Lines.indices) {
+                val trimmed = pass1Lines[i].trim()
+                if (trimmed.startsWith("#") || trimmed.isEmpty()) continue
+                if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+                    section = trimmed.removePrefix("[").removeSuffix("]").trim().lowercase()
+                    continue
+                }
+                if (section == "versions") {
+                    val m = Regex("""^(\s*)([A-Za-z0-9_.-]+)(\s*=\s*)(['"])([^'"]+)\4(.*)$""").matchEntire(pass1Lines[i])
+                    if (m != null) {
+                        val key = m.groupValues[2]
+                        val newVer = versionUpdates[key]
+                        if (newVer != null && newVer != m.groupValues[5]) {
+                            pass1Lines[i] = "${m.groupValues[1]}$key${m.groupValues[3]}${m.groupValues[4]}$newVer${m.groupValues[4]}${m.groupValues[6]}"
+                        }
+                    }
+                }
+            }
+            val updatedToml = pass1Lines.joinToString(nl)
+            if (updatedToml != origToml) {
+                changes.add(Change(tomlFile, 1, "Update version catalog ${tomlFile.fileName} to unobfuscated $TARGET_LOOM_PLUGIN $TARGET_LOOM_VERSION and Fabric 26.1.2 SDK versions", tomlFile.fileName.toString(), TARGET_LOOM_PLUGIN, Confidence.HIGH, "fabric.h2.version-catalog"))
+                accepted.add("fabric.h2.version-catalog")
+                stage(tomlFile, updatedToml)
+            }
+        }
+
         // 4. build.gradle[.kts] -> unobfuscated Loom 1.17.21, Java 25, standard configs, no mappings/legacy refmap
         if (buildFile.isRegularFile()) {
             val orig = origBuildText
@@ -469,6 +558,8 @@ internal class Fabric2612GradleAndResourcePass(
                 Regex("""\bmodLocalRuntime\b""") to "runtimeOnly",
                 Regex("""\bartifact\(remapJar\)""") to "artifact(jar)",
                 Regex("""\bmainArtifact\(\s*remapJar\s*\)""") to "mainArtifact(jar)",
+                Regex("""\breleaseAssets\s*=\s*remapJar\b""") to "releaseAssets = jar",
+                Regex("""\bupload\(\s*([^,\r\n]+),\s*remapJar\s*\)""") to "upload($1, jar)",
                 Regex("""\bmainArtifact\(\s*remapShadowJar\s*\)""") to "mainArtifact(shadowJar)",
                 Regex("""\baddArtifact\(\s*remapSourcesJar\s*\)""") to "addArtifact(sourcesJar)",
                 Regex("""\baddArtifact\(\s*remapJar\s*\)""") to "addArtifact(jar)",
@@ -487,6 +578,14 @@ internal class Fabric2612GradleAndResourcePass(
                 Regex("""\btasks\.named\(\s*(['"])remapJar\1\s*\)""") to """tasks.named("jar")""",
                 Regex("""\btasks\.named\(\s*(['"])remapSourcesJar\1\s*\)""") to """tasks.named("sourcesJar")""",
             )
+            if (!isKtsBuild) {
+                val envTokenRx = Regex("""(?m)^([ \t]*token\s*=\s*System\.getenv\(\s*(['"][^'"]+['"])\s*\))([ \t]*)$""")
+                if (envTokenRx.containsMatchIn(updated)) {
+                    updated = envTokenRx.replace(updated, "$1 ?: \"\"$3")
+                    changes.add(Change(buildFile, 1, "Disambiguate Groovy 4 null overload on token = System.getenv(...) with ?: \"\" (Gradle 9)", "token = System.getenv(...)", "token = System.getenv(...) ?: \"\"", Confidence.HIGH, "fabric.h2.unobf-configs"))
+                    accepted.add("fabric.h2.unobf-configs")
+                }
+            }
             // Loom 1.17.21 unobfuscated stopped auto-applying the Gradle 'idea' plugin; add it if top-level idea { } is used in Kotlin DSL
             if (isKtsBuild && Regex("""(?m)^idea\s*\{""").containsMatchIn(updated) &&
                 !Regex("""\bid\s*\(\s*"idea"\s*\)|\bidea\b(?=\s*$)""").containsMatchIn(updated.substringBefore("idea {"))
@@ -912,18 +1011,26 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
         for (resRoot in info.resourceRoots) {
             if (!Files.isDirectory(resRoot)) continue
             Files.list(resRoot).use { s ->
-                s.filter { it.isRegularFile() && it.fileName.toString().endsWith(".accesswidener") }
-                    .forEach { awFiles.add(it) }
+                s.filter { p ->
+                    if (!p.isRegularFile()) return@filter false
+                    val fn = p.fileName.toString()
+                    if (fn.endsWith(".accesswidener")) true
+                    else if (fn.endsWith(".aw")) {
+                        val firstLine = runCatching { readStaged(p).lineSequence().firstOrNull { it.isNotBlank() && !it.trimStart().startsWith("#") } }.getOrNull()
+                        firstLine?.trimStart()?.startsWith("accessWidener") == true
+                    } else false
+                }.forEach { awFiles.add(it) }
             }
         }
         val mappings = sdk.mappings
+        val dynamicInternalMoves = sdk.dynamicOfficialClassMoves.entries.associate { (k, v) -> k.replace('.', '/') to v.replace('.', '/') }
         fun mapAwClass(internal: String): String {
             val step1 = if (info.mappingMode == Fabric2612ProjectLayout.MappingMode.YARN && mappings.isLoaded) {
                 mappings.yarnToOfficialClassInternal[internal] ?: internal
             } else {
                 internal
             }
-            return Fabric2612Mappings.OFFICIAL_1211_TO_2612_INTERNAL[step1] ?: step1
+            return Fabric2612Mappings.OFFICIAL_1211_TO_2612_INTERNAL[step1] ?: dynamicInternalMoves[step1] ?: step1
         }
         for (awFile in awFiles) {
             val raw = awFile.readText()

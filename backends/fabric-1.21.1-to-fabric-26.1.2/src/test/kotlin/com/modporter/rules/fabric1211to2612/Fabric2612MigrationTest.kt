@@ -4752,4 +4752,399 @@ class Fabric2612MigrationTest {
         val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
         assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.gui-and-debug-mixins" && it.reason.contains("MISSING_TARGET_SDK") }, negRes.refusals.toString())
     }
+
+    @Test
+    fun `migrates Gradle version catalog TOML fabric mod id placeholder and aw access widener`() {
+        val proj = tempDir.resolve("m10-catalog-aw")
+        Files.createDirectories(proj.resolve("src/main/java/com/synth/demo"))
+        Files.createDirectories(proj.resolve("src/main/resources"))
+        proj.resolve("settings.gradle").writeText(
+            """
+            dependencyResolutionManagement {
+                versionCatalogs {
+                    create("libs") {
+                        from(files("libs.versions.toml"))
+                    }
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+        proj.resolve("libs.versions.toml").writeText(
+            """
+            [versions]
+            loom = "1.7.+"
+            mc = "1.21.1"
+            fl = "0.15.11"
+            yarn = "1.21.1+build.3"
+
+            [plugins]
+            loom = { id = "fabric-loom", version.ref = "loom" }
+
+            [libraries]
+            mc = { group = "mojang", name = "minecraft", version.ref = "mc" }
+            fl = { group = "net.fabricmc", name = "fabric-loader", version.ref = "fl" }
+            yarn = { group = "net.fabricmc", name = "yarn", version.ref = "yarn" }
+            """.trimIndent() + "\n"
+        )
+        proj.resolve("gradle.properties").writeText("modId=catalogdemo\n")
+        proj.resolve("build.gradle").writeText(
+            """
+            plugins {
+                alias libs.plugins.loom
+            }
+            dependencies {
+                minecraft libs.mc
+                mappings variantOf(libs.yarn) { classifier "v2" }
+                modImplementation libs.fl
+            }
+            githubRelease {
+                token = System.getenv("GITHUB_TOKEN")
+                releaseAssets = remapJar
+            }
+            curseforge {
+                def mainFile = upload(projectId, remapJar)
+            }
+            """.trimIndent() + "\n"
+        )
+        proj.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"${'$'}{modId}","version":"1.0.0","depends":{"fabricloader":">=0.15.11","minecraft":">=1.21"}}"""
+        )
+        proj.resolve("src/main/resources/demo.aw").writeText("accessWidener\tv2\tnamed\naccessible\tclass\tnet/minecraft/world/level/Level\n")
+        proj.resolve("src/main/java/com/synth/demo/CatMod.java").writeText(
+            """
+            package com.synth.demo;
+            import net.minecraft.util.Identifier;
+            public class CatMod {
+                public Identifier id() { return Identifier.of("catalogdemo", "a"); }
+            }
+            """.trimIndent()
+        )
+        val info = Fabric2612ProjectLayout.inspect(proj)
+        assertEquals("catalogdemo", info.modId)
+        assertEquals(Fabric2612ProjectLayout.MappingMode.YARN, info.mappingMode)
+
+        val sdkCtx = Fabric2612SdkContext(null)
+        assertTrue(Fabric2612GradleAndResourcePass(sdkCtx).apply(proj).refusals.isEmpty())
+        val toml = proj.resolve("libs.versions.toml").readText()
+        assertTrue(toml.contains("""id = "net.fabricmc.fabric-loom""""), toml)
+        assertTrue(toml.contains("""loom = "1.17.21""""), toml)
+        assertTrue(toml.contains("""mc = "26.1.2""""), toml)
+        assertTrue(toml.contains("""group = "com.mojang""""), toml)
+        assertTrue(toml.contains("""fl = "0.19.5""""), toml)
+        val bg = proj.resolve("build.gradle").readText()
+        assertFalse(bg.contains("mappings variantOf"), bg)
+        assertTrue(bg.contains("implementation libs.fl"), bg)
+        assertTrue(bg.contains("""token = System.getenv("GITHUB_TOKEN") ?: """""), bg)
+        assertTrue(bg.contains("releaseAssets = jar"), bg)
+        assertTrue(bg.contains("upload(projectId, jar)"), bg)
+        val aw = proj.resolve("src/main/resources/demo.aw").readText()
+        assertTrue(aw.startsWith("accessWidener\tv2\tofficial"), aw)
+    }
+
+    @Test
+    fun `migrates ServerPlayer shadow serverLevel and Level getLevelData isRaining with fail-closed standalone LevelData refusal`() {
+        val posProj = tempDir.resolve("m10-server-level-rain-pos")
+        writeProject(
+            posProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/SpMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.server.level.ServerLevel;
+                    import net.minecraft.server.level.ServerPlayer;
+                    import net.minecraft.world.level.Level;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    @Mixin(ServerPlayer.class)
+                    public abstract class SpMixin {
+                        @Shadow public abstract ServerLevel serverLevel();
+                        public boolean check(Level lvl) {
+                            return this.serverLevel().getLevelData().isRaining() || lvl.getLevelData().isThundering();
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val posRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(posProj)
+        assertTrue(posRes.refusals.isEmpty(), posRes.refusals.toString())
+        val out = posProj.resolve("src/main/java/com/synth/demo/SpMixin.java").readText()
+        assertTrue(out.contains("public abstract ServerLevel level();"), out)
+        assertTrue(out.contains("this.level().isRaining()"), out)
+        assertTrue(out.contains("lvl.isThundering()"), out)
+
+        val negProj = tempDir.resolve("m10-leveldata-rain-neg")
+        writeProject(
+            negProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BadRain.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.world.level.storage.LevelData;
+                    public class BadRain {
+                        public boolean wet(LevelData data) { return data.isRaining(); }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
+        assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.server-and-player-api" && it.reason.contains("MISSING_TARGET_SDK") }, negRes.refusals.toString())
+    }
+
+    @Test
+    fun `migrates Inventory items and selected private fields with fail-closed refusals on unsafe mutations`() {
+        val posProj = tempDir.resolve("m10-inventory-pos")
+        writeProject(
+            posProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/InvHelper.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.world.entity.player.Inventory;
+                    import net.minecraft.world.item.ItemStack;
+                    public class InvHelper {
+                        public ItemStack pick(Inventory inv, int idx) {
+                            inv.selected = idx;
+                            int cur = inv.selected;
+                            return inv.items.get(cur);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val posRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(posProj)
+        assertTrue(posRes.refusals.isEmpty(), posRes.refusals.toString())
+        val out = posProj.resolve("src/main/java/com/synth/demo/InvHelper.java").readText()
+        assertTrue(out.contains("inv.setSelectedSlot(idx);"), out)
+        assertTrue(out.contains("inv.getSelectedSlot()"), out)
+        assertTrue(out.contains("inv.getNonEquipmentItems().get(cur)"), out)
+
+        val negProj = tempDir.resolve("m10-inventory-neg")
+        writeProject(
+            negProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BadInv.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.world.entity.player.Inventory;
+                    public class BadInv {
+                        public int bad(Inventory inv) {
+                            inv.selected++;
+                            inv.selected += 2;
+                            inv.items = null;
+                            return (inv.selected = 0);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
+        val invRefs = negRes.refusals.filter { it.ruleId == "fabric.h2.player-inventory-api" }
+        assertEquals(4, invRefs.size, negRes.refusals.toString())
+    }
+
+    @Test
+    fun `migrates SoundInstance SoundEvent BlockableEventLoop InteractionResult shouldSwing motion packet and inherited mixin field`() {
+        val proj = tempDir.resolve("m10-sound-packet-mixin")
+        writeProject(
+            proj,
+            """mappings "net.fabricmc:yarn:1.21.1+build.3:v2"""",
+            mapOf(
+                "com/synth/demo/SoundAndMotion.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
+                    import net.minecraft.client.Minecraft;
+                    import net.minecraft.client.resources.sounds.SoundInstance;
+                    import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
+                    import net.minecraft.sounds.SoundEvent;
+                    import net.minecraft.world.InteractionResult;
+                    public class SoundAndMotion {
+                        public void init() {
+                            ClientLifecycleEvents.CLIENT_STARTED.register(c -> c.getSoundManager().registerListener((s, e, r) -> {}));
+                        }
+                        public double check(Minecraft mc, SoundInstance si, SoundEvent se, InteractionResult res, ClientboundSetEntityMotionPacket pkt) {
+                            mc.tell(() -> {});
+                            boolean sw = res.shouldSwing();
+                            return (sw ? 1 : 0) + si.getLocation().hashCode() + se.getLocation().hashCode() + pkt.getId() + pkt.getXa() + pkt.getYa() + pkt.getZa();
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/NetMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.network.ClientCommonNetworkHandler;
+                    import net.minecraft.client.network.ClientPlayNetworkHandler;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    @Mixin(ClientPlayNetworkHandler.class)
+                    public abstract class NetMixin extends ClientCommonNetworkHandler {
+                        public boolean onThread() { return client.isOnThread(); }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val sdkCtx = Fabric2612SdkContext(null)
+        assertTrue(Fabric2612YarnToOfficialPass(sdkCtx).apply(proj).refusals.isEmpty())
+        assertTrue(Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj).refusals.isEmpty())
+
+        val sm = proj.resolve("src/main/java/com/synth/demo/SoundAndMotion.java").readText()
+        assertTrue(sm.contains(".addListener("), sm)
+        assertTrue(sm.contains("mc.execute("), sm)
+        assertTrue(sm.contains("LegacyEntityAndServerQueries.shouldSwing(res)"), sm)
+        assertTrue(sm.contains("si.getIdentifier()"), sm)
+        assertTrue(sm.contains("se.location()"), sm)
+        assertTrue(sm.contains("pkt.id()"), sm)
+        assertTrue(sm.contains("pkt.movement().x()"), sm)
+        assertTrue(sm.contains("pkt.movement().y()"), sm)
+        assertTrue(sm.contains("pkt.movement().z()"), sm)
+
+        val nm = proj.resolve("src/main/java/com/synth/demo/NetMixin.java").readText()
+        assertTrue(nm.contains("return minecraft.isOnThread();"), nm)
+    }
+
+    @Test
+    fun `migrates Panorama BoatMixin Style FontDescription Resource DynamicTexture Screen modifiers cameraEntity and entity moves with fail-closed non-1024 panorama refusal`() {
+        val posProj = tempDir.resolve("m10-client-boat-pos")
+        writeProject(
+            posProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/ClientMisc.java" to """
+                    package com.synth.demo;
+                    import com.mojang.blaze3d.platform.InputConstants;
+                    import com.mojang.blaze3d.platform.NativeImage;
+                    import java.io.File;
+                    import java.io.InputStream;
+                    import net.minecraft.client.Minecraft;
+                    import net.minecraft.client.gui.screens.Screen;
+                    import net.minecraft.client.renderer.texture.DynamicTexture;
+                    import net.minecraft.network.chat.Style;
+                    import net.minecraft.resources.ResourceLocation;
+                    import net.minecraft.server.packs.resources.Resource;
+                    import net.minecraft.world.entity.animal.PolarBear;
+                    import net.minecraft.world.entity.animal.Cow;
+                    import net.minecraft.world.entity.animal.Panda;
+                    import net.minecraft.world.entity.npc.WanderingTrader;
+                    public class ClientMisc {
+                        public Object run(Minecraft mc, File dir, Style st, ResourceLocation fontId, Resource res, NativeImage img, PolarBear b, Cow c, Panda p, WanderingTrader wt) throws Exception {
+                            mc.grabPanoramixScreenshot(dir, 1024, 1024);
+                            boolean sh = Screen.hasShiftDown();
+                            boolean kd = InputConstants.isKeyDown(mc.getWindow().getWindow(), 340);
+                            Object cam = mc.cameraEntity;
+                            Style st2 = st.withUnderline(true).withFont(fontId);
+                            InputStream is = res.getInputStream();
+                            DynamicTexture dt = new DynamicTexture(img);
+                            return sh && kd ? cam : (st2 != null && is != null ? dt : b != null && c != null && p != null ? wt : null);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/BoatFallMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.world.entity.vehicle.Boat;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Redirect;
+                    @Mixin(Boat.class)
+                    public class BoatFallMixin {
+                        @Redirect(method = "getStatus", at = @At(value = "FIELD", target = "Lnet/minecraft/world/entity/vehicle/Boat;status:Lnet/minecraft/world/entity/vehicle/Boat${'$'}Status;"))
+                        private Boat.Status onStatus(Boat boat) {
+                            return Boat.Status.ON_LAND;
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/CowGoalsMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.world.entity.animal.Cow;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(Cow.class)
+                    public class CowGoalsMixin {
+                        @Inject(method = "registerGoals", at = @At("TAIL"))
+                        private void addGoal(CallbackInfo ci) {}
+                    }
+                """.trimIndent(),
+                "com/synth/demo/FluidStream.java" to """
+                    package com.synth.demo;
+                    import java.util.List;
+                    import net.fabricmc.fabric.api.tag.convention.v1.ConventionalBiomeTags;
+                    import net.minecraft.core.registries.BuiltInRegistries;
+                    public class FluidStream {
+                        public List<Object> all() {
+                            Object b = ConventionalBiomeTags.OCEAN;
+                            Object m = ConventionalBiomeTags.MOUNTAIN;
+                            return BuiltInRegistries.FLUID.keySet().stream().map(id -> b != null && m != null ? BuiltInRegistries.FLUID.get(id) : null).toList();
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val posRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(posProj)
+        assertTrue(posRes.refusals.isEmpty(), posRes.refusals.toString())
+
+        val cm = posProj.resolve("src/main/java/com/synth/demo/ClientMisc.java").readText()
+        assertTrue(cm.contains("mc.grabPanoramixScreenshot(dir);"), cm)
+        assertTrue(cm.contains("Minecraft.getInstance().hasShiftDown()"), cm)
+        assertTrue(cm.contains("InputConstants.isKeyDown(mc.getWindow(), 340)"), cm)
+        assertTrue(cm.contains("mc.getCameraEntity()"), cm)
+        assertTrue(cm.contains("st.withUnderlined(true).withFont(new FontDescription.Resource(fontId))"), cm)
+        assertTrue(cm.contains("res.open()"), cm)
+        assertTrue(cm.contains("""new DynamicTexture(() -> "modporter_dynamic", img)"""), cm)
+        assertTrue(cm.contains("import net.minecraft.world.entity.animal.polarbear.PolarBear;"), cm)
+        assertTrue(cm.contains("import net.minecraft.world.entity.animal.cow.Cow;"), cm)
+        assertTrue(cm.contains("import net.minecraft.world.entity.animal.panda.Panda;"), cm)
+        assertTrue(cm.contains("import net.minecraft.world.entity.npc.wanderingtrader.WanderingTrader;"), cm)
+
+        val bm = posProj.resolve("src/main/java/com/synth/demo/BoatFallMixin.java").readText()
+        assertTrue(bm.contains("import net.minecraft.world.entity.vehicle.boat.AbstractBoat;"), bm)
+        assertTrue(bm.contains("@Mixin(AbstractBoat.class)"), bm)
+        assertTrue(bm.contains("Lnet/minecraft/world/entity/vehicle/boat/AbstractBoat;status:Lnet/minecraft/world/entity/vehicle/boat/AbstractBoat\$Status;"), bm)
+        assertTrue(bm.contains("private AbstractBoat.Status onStatus(AbstractBoat boat)"), bm)
+        assertTrue(bm.contains("return AbstractBoat.Status.ON_LAND;"), bm)
+
+        val cgm = posProj.resolve("src/main/java/com/synth/demo/CowGoalsMixin.java").readText()
+        assertTrue(cgm.contains("import net.minecraft.world.entity.animal.cow.AbstractCow;"), cgm)
+        assertTrue(cgm.contains("@Mixin(AbstractCow.class)"), cgm)
+        assertFalse(cgm.contains("import net.minecraft.world.entity.animal.cow.Cow;"), cgm)
+
+        val fs = posProj.resolve("src/main/java/com/synth/demo/FluidStream.java").readText()
+        assertTrue(fs.contains("import net.fabricmc.fabric.api.tag.convention.v2.ConventionalBiomeTags;"), fs)
+        assertTrue(fs.contains("ConventionalBiomeTags.IS_OCEAN"), fs)
+        assertTrue(fs.contains("ConventionalBiomeTags.IS_MOUNTAIN"), fs)
+        assertTrue(fs.contains("BuiltInRegistries.FLUID.getValue(id)"), fs)
+
+        val negProj = tempDir.resolve("m10-panorama-boat-neg")
+        writeProject(
+            negProj,
+            "mappings loom.officialMojangMappings()",
+            mapOf(
+                "com/synth/demo/BadPano.java" to """
+                    package com.synth.demo;
+                    import java.io.File;
+                    import net.minecraft.client.Minecraft;
+                    import net.fabricmc.fabric.api.tag.convention.v1.ConventionalBiomeTags;
+                    public class BadPano {
+                        public Object take(Minecraft mc, File dir) {
+                            mc.grabPanoramixScreenshot(dir, 2048, 2048);
+                            return ConventionalBiomeTags.UNKNOWN_LEGACY_BIOME;
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/BadBoatFall.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.world.entity.vehicle.Boat;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Redirect;
+                    @Mixin(Boat.class)
+                    public class BadBoatFall {
+                        @Redirect(method = "checkFallDamage", at = @At(value = "FIELD", target = "Lnet/minecraft/world/entity/vehicle/Boat;" + "status:Lnet/minecraft/world/entity/vehicle/Boat${'$'}Status;"))
+                        private Boat.Status onStatus(Boat boat) { return Boat.Status.ON_LAND; }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val negRes = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(negProj)
+        assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.panorama-screenshot" && it.reason.contains("NON_LOSSLESS_FEATURE") }, negRes.refusals.toString())
+        assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.boat-mixin" && it.reason.contains("MISSING_TARGET_SDK") }, negRes.refusals.toString())
+        assertTrue(negRes.refusals.any { it.ruleId == "fabric.h2.conventional-tags-v2" && it.reason.contains("MISSING_TARGET_SDK") }, negRes.refusals.toString())
+    }
 }

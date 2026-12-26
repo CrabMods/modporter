@@ -42,6 +42,64 @@ internal class Fabric2612SdkContext(
 
     val mappings: Fabric2612Mappings by lazy { mappingsOverride ?: Fabric2612Mappings.load(this) }
 
+    /**
+     * Exact, unique, same-subsystem MC 1.21.1 Official -> MC 26.1.2 top-level package moves
+     * derived directly from `mojang-client-mappings-1.21.1.txt` + target `minecraft-26.1.2.jar`.
+     * Ambiguous simple names or cross-subsystem matches are strictly omitted (fail closed).
+     */
+    val dynamicOfficialClassMoves: Map<String, String> by lazy {
+        val pair = sdkPair ?: return@lazy emptyMap()
+        if (!pair.target.isRegularFile()) return@lazy emptyMap()
+        val mojCandidates = buildList {
+            for (p in pair.sourceClasspath) {
+                if (p.fileName.toString().contains("mojang", ignoreCase = true) && p.fileName.toString().endsWith(".txt")) add(p)
+            }
+            pair.source.parent?.resolve("mojang-client-mappings-1.21.1.txt")?.let { add(it) }
+            pair.target.parent?.resolve("mojang-client-mappings-1.21.1.txt")?.let { add(it) }
+        }
+        val mojTxt = mojCandidates.firstOrNull { it.isRegularFile() } ?: return@lazy emptyMap()
+        runCatching {
+            val oldClasses = linkedSetOf<String>()
+            mojTxt.toFile().forEachLine(UTF_8) { line ->
+                if (line.isNotEmpty() && !line[0].isWhitespace() && !line.startsWith("#")) {
+                    val arrow = line.indexOf(" -> ")
+                    if (arrow > 0) {
+                        val cls = line.substring(0, arrow).trim()
+                        if (cls.startsWith("net.minecraft.") && '$' !in cls) oldClasses.add(cls)
+                    }
+                }
+            }
+            val newClasses = linkedSetOf<String>()
+            val bySimple = linkedMapOf<String, MutableList<String>>()
+            JarFile(pair.target.toFile()).use { jf ->
+                val en = jf.entries()
+                while (en.hasMoreElements()) {
+                    val name = en.nextElement().name
+                    if (name.startsWith("net/minecraft/") && name.endsWith(".class") && '$' !in name && !name.endsWith("package-info.class")) {
+                        val dot = name.removeSuffix(".class").replace('/', '.')
+                        newClasses.add(dot)
+                        bySimple.computeIfAbsent(dot.substringAfterLast('.')) { mutableListOf() }.add(dot)
+                    }
+                }
+            }
+            val moves = linkedMapOf<String, String>()
+            for (oldFqn in oldClasses) {
+                if (oldFqn in newClasses) continue
+                val simple = oldFqn.substringAfterLast('.')
+                val cands = bySimple[simple] ?: continue
+                if (cands.size == 1) {
+                    val targetFqn = cands[0]
+                    val oldSub = oldFqn.split('.').take(3)
+                    val newSub = targetFqn.split('.').take(3)
+                    if (oldSub == newSub) {
+                        moves[oldFqn] = targetFqn
+                    }
+                }
+            }
+            moves
+        }.getOrDefault(emptyMap())
+    }
+
     val targetModsById: Map<String, ModInfo> by lazy {
         val pair = sdkPair ?: return@lazy emptyMap()
         val map = linkedMapOf<String, ModInfo>()

@@ -83,6 +83,10 @@ internal class Fabric2612VanillaAndFabricApiPass(
         "fabric.h2.block-entity-inside",
         "fabric.h2.removed-minecraft-server-pvp-mixin",
         "fabric.h2.player-tab-overlay-mixin",
+        "fabric.h2.boat-mixin",
+        "fabric.h2.entity-mixin-superclass-moves",
+        "fabric.h2.conventional-tags-v2",
+        "fabric.h2.panorama-screenshot",
     ) + Fabric2612WorldAndItemRules.RULE_IDS + Fabric2612ClientUiAndModelRules.RULE_IDS
 
     private val removedRenderSystemCalls = setOf(
@@ -1624,6 +1628,74 @@ internal class Fabric2612VanillaAndFabricApiPass(
                     hitRules.add("fabric.h2.input-constants")
                 }
             }
+            // Inline InputConstants.isKeyDown(win.handle(), key) -> InputConstants.isKeyDown(win, key)
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString == "isKeyDown" && mc.arguments.size == 2 &&
+                    mc.scope.map { r.resolveExprType(it) == "com.mojang.blaze3d.platform.InputConstants" }.orElse(false)
+                ) {
+                    val arg0 = mc.getArgument(0) as? MethodCallExpr ?: continue
+                    if (arg0.nameAsString == "handle" && arg0.arguments.isEmpty() &&
+                        arg0.scope.map { r.resolveExprType(it)?.replace('$', '.') == "com.mojang.blaze3d.platform.Window" }.orElse(false)
+                    ) {
+                        mc.setArgument(0, arg0.scope.get().clone())
+                        hitRules.add("fabric.h2.input-constants")
+                    }
+                }
+            }
+            // Screen.hasShiftDown() / hasControlDown() / hasAltDown() -> Minecraft.getInstance().has*Down()
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString !in setOf("hasShiftDown", "hasControlDown", "hasAltDown") || mc.arguments.isNotEmpty()) continue
+                val isScreenStatic = mc.scope.map { r.resolveStaticTypeExpr(it)?.replace('$', '.') == "net.minecraft.client.gui.screens.Screen" }.orElse(false)
+                val isUnqualifiedInScreen = mc.scope.isEmpty && mc.findAncestor(TypeDeclaration::class.java)
+                    .map { td -> r.hasSuperType(td, setOf("net.minecraft.client.gui.screens.Screen")) }.orElse(false)
+                if (isScreenStatic || isUnqualifiedInScreen) {
+                    val mcRef = if (r.isSimpleNameSafeAt(mc, "Minecraft", "net.minecraft.client.Minecraft", willImportTarget = true, allowVarCollision = false)) {
+                        ensureImport(cu, "net.minecraft.client.Minecraft")
+                        "Minecraft"
+                    } else {
+                        "net.minecraft.client.Minecraft"
+                    }
+                    mc.replace(parseExpr("$mcRef.getInstance().${mc.nameAsString}()"))
+                    hitRules.add("fabric.h2.screen-extract-api")
+                }
+            }
+            // Minecraft.grabPanoramixScreenshot(dir, 1024, 1024) -> grabPanoramixScreenshot(dir) (fail closed on non-1024 / dynamic dims)
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString != "grabPanoramixScreenshot" || mc.arguments.size != 3) continue
+                val sf = mc.scope.map { r.resolveExprType(it)?.replace('$', '.') }.orElse(null)
+                if (sf != "net.minecraft.client.Minecraft") continue
+                val wLit = (mc.getArgument(1) as? com.github.javaparser.ast.expr.IntegerLiteralExpr)?.asNumber()?.toInt()
+                val hLit = (mc.getArgument(2) as? com.github.javaparser.ast.expr.IntegerLiteralExpr)?.asNumber()?.toInt()
+                if (wLit == 1024 && hLit == 1024) {
+                    mc.setArguments(NodeList(mc.getArgument(0).clone()))
+                    hitRules.add("fabric.h2.panorama-screenshot")
+                } else {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h2.panorama-screenshot",
+                            file,
+                            mc.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] Minecraft.grabPanoramixScreenshot(File) in MC 26.1.2 removed custom width/height parameters (hardcoded 1024x1024); non-1024 arguments (${mc.getArgument(1)}, ${mc.getArgument(2)}) cannot be migrated losslessly.",
+                        )
+                    )
+                }
+            }
+            // Minecraft.cameraEntity field -> getCameraEntity() / setCameraEntity(e)
+            for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+                if (fa.nameAsString != "cameraEntity") continue
+                if (r.resolveExprType(fa.scope)?.replace('$', '.') != "net.minecraft.client.Minecraft") continue
+                val parent = fa.parentNode.orElse(null)
+                if (parent is com.github.javaparser.ast.expr.AssignExpr && parent.target === fa &&
+                    parent.operator == com.github.javaparser.ast.expr.AssignExpr.Operator.ASSIGN &&
+                    parent.parentNode.orElse(null) is ExpressionStmt
+                ) {
+                    parent.replace(MethodCallExpr(fa.scope.clone(), "setCameraEntity", NodeList(parent.value.clone())))
+                    hitRules.add("fabric.h2.server-and-player-api")
+                } else if (parent !is com.github.javaparser.ast.expr.AssignExpr || parent.target !== fa) {
+                    fa.replace(MethodCallExpr(fa.scope.clone(), "getCameraEntity"))
+                    hitRules.add("fabric.h2.server-and-player-api")
+                }
+            }
             for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
                 if (fa.nameAsString == "ON_OSX" && r.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') == "net.minecraft.client.Minecraft") {
                     val wasQualified = fa.scope is FieldAccessExpr
@@ -2366,6 +2438,135 @@ internal class Fabric2612VanillaAndFabricApiPass(
                         }
                     }
                 }
+
+                // 17k. MC 26.1.2 Boat -> AbstractBoat split (checkFallDamage & status field moved to AbstractBoat;
+                //      NOTE: AbstractBoat.checkFallDamage in MC 26.1.2 no longer reads field `status` — verified via javap -c -> fail closed!)
+                fun evalConstString(expr: Expression): String? = when (expr) {
+                    is StringLiteralExpr -> expr.value
+                    is com.github.javaparser.ast.expr.EnclosedExpr -> evalConstString(expr.inner)
+                    is com.github.javaparser.ast.expr.BinaryExpr -> if (expr.operator == com.github.javaparser.ast.expr.BinaryExpr.Operator.PLUS) {
+                        val l = evalConstString(expr.left)
+                        val rv = evalConstString(expr.right)
+                        if (l != null && rv != null) l + rv else null
+                    } else null
+                    else -> null
+                }
+                val boatTargets = setOf("net.minecraft.world.entity.vehicle.Boat", "net.minecraft.world.entity.vehicle.boat.Boat")
+                if (mixinTargets.any { it in boatTargets }) {
+                    val abstractBoatFqn = "net.minecraft.world.entity.vehicle.boat.AbstractBoat"
+                    var refusedRemovedCheckFallStatus = false
+                    for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                        for (ann in md.annotations) {
+                            val annName = ann.nameAsString.substringAfterLast('.')
+                            if (annName !in setOf("Redirect", "Inject", "ModifyVariable", "ModifyExpressionValue", "WrapOperation") || ann !is NormalAnnotationExpr) continue
+                            val targetsCheckFall = ann.pairs.any { p ->
+                                p.nameAsString == "method" && (
+                                    evalConstString(p.value)?.let { it == "checkFallDamage" || it.startsWith("checkFallDamage(") } == true ||
+                                        p.value.findAll(StringLiteralExpr::class.java).any {
+                                            it.value == "checkFallDamage" || it.value.startsWith("checkFallDamage(")
+                                        }
+                                    )
+                            }
+                            val targetsStatusField = ann.pairs.filter { it.nameAsString == "at" }
+                                .flatMap { it.value.findAll(NormalAnnotationExpr::class.java) }
+                                .flatMap { it.pairs.filter { p -> p.nameAsString == "target" } }
+                                .any { p ->
+                                    val full = evalConstString(p.value)
+                                    val combined = full ?: p.value.findAll(StringLiteralExpr::class.java).joinToString("") { it.value }
+                                    combined.contains("Boat;status:") || combined.contains("Boat;oldStatus:")
+                                }
+                            if (targetsCheckFall && targetsStatusField) {
+                                refusals.add(
+                                    RuleRefusal(
+                                        "fabric.h2.boat-mixin",
+                                        file,
+                                        md.begin.map { it.line }.orElse(1),
+                                        "[MISSING_TARGET_SDK] AbstractBoat.checkFallDamage() in MC 26.1.2 no longer reads field 'status' (verified in MC 26.1.2 bytecode); mixin '${md.nameAsString}' cannot be mapped losslessly.",
+                                    )
+                                )
+                                refusedRemovedCheckFallStatus = true
+                            }
+                        }
+                    }
+                    val targetsAbstractBoatMember = !refusedRemovedCheckFallStatus && td.findAll(AnnotationExpr::class.java).any { ann ->
+                        ann.findAll(StringLiteralExpr::class.java).any { lit ->
+                            lit.value == "checkFallDamage" || lit.value.startsWith("checkFallDamage(") ||
+                                lit.value == "getStatus" || lit.value.startsWith("getStatus(") ||
+                                lit.value == "isUnderwater" || lit.value.startsWith("isUnderwater(") ||
+                                lit.value.contains("Boat;status:") || lit.value.contains("Boat;oldStatus:") ||
+                                lit.value.contains("Boat\$Status;")
+                        }
+                    }
+                    if (targetsAbstractBoatMember) {
+                        ensureImport(cu, abstractBoatFqn)
+                        for (ann in td.annotations) {
+                            if (ann.nameAsString.substringAfterLast('.') != "Mixin") continue
+                            for (ce in ann.findAll(com.github.javaparser.ast.expr.ClassExpr::class.java)) {
+                                if (ce.typeAsString.substringAfterLast('.') == "Boat") {
+                                    ce.setType(ClassOrInterfaceType(null, "AbstractBoat"))
+                                }
+                            }
+                        }
+                        for (ann in td.findAll(AnnotationExpr::class.java)) {
+                            for (lit in ann.findAll(StringLiteralExpr::class.java)) {
+                                var v = lit.value
+                                v = v.replace("Lnet/minecraft/world/entity/vehicle/Boat;", "Lnet/minecraft/world/entity/vehicle/boat/AbstractBoat;")
+                                v = v.replace("Lnet/minecraft/world/entity/vehicle/boat/Boat;", "Lnet/minecraft/world/entity/vehicle/boat/AbstractBoat;")
+                                v = v.replace("Lnet/minecraft/world/entity/vehicle/Boat\$Status;", "Lnet/minecraft/world/entity/vehicle/boat/AbstractBoat\$Status;")
+                                v = v.replace("Lnet/minecraft/world/entity/vehicle/boat/Boat\$Status;", "Lnet/minecraft/world/entity/vehicle/boat/AbstractBoat\$Status;")
+                                if (v != lit.value) lit.setString(v)
+                            }
+                        }
+                        for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                            for (p in md.parameters) {
+                                if (p.typeAsString.substringAfterLast('.') == "Boat") {
+                                    p.setType(ClassOrInterfaceType(null, "AbstractBoat"))
+                                }
+                            }
+                        }
+                        for (t in td.findAll(ClassOrInterfaceType::class.java)) {
+                            if (t.nameAsString == "Status" && t.scope.map { it.nameAsString == "Boat" }.orElse(false)) {
+                                t.setScope(ClassOrInterfaceType(null, "AbstractBoat"))
+                            }
+                        }
+                        for (fa in td.findAll(FieldAccessExpr::class.java)) {
+                            val sc = fa.scope as? FieldAccessExpr ?: continue
+                            if (sc.nameAsString == "Status" && (sc.scope as? NameExpr)?.nameAsString == "Boat") {
+                                sc.setScope(NameExpr("AbstractBoat"))
+                            }
+                        }
+                        cu.imports.removeIf { !it.isStatic && it.nameAsString in boatTargets }
+                        hitRules.add("fabric.h2.boat-mixin")
+                    }
+                }
+
+                // 17l. MC 26.1.2 Cow -> AbstractCow superclass split (registerGoals moved from Cow to AbstractCow; verified via javap)
+                val cowTargets = setOf("net.minecraft.world.entity.animal.Cow", "net.minecraft.world.entity.animal.cow.Cow")
+                if (mixinTargets.any { it in cowTargets }) {
+                    val abstractCowFqn = "net.minecraft.world.entity.animal.cow.AbstractCow"
+                    val targetsMovedCowMethod = td.findAll(AnnotationExpr::class.java).any { ann ->
+                        ann.findAll(StringLiteralExpr::class.java).any { lit ->
+                            lit.value == "registerGoals" || lit.value.startsWith("registerGoals(")
+                        }
+                    }
+                    if (targetsMovedCowMethod) {
+                        ensureImport(cu, abstractCowFqn)
+                        for (ann in td.annotations) {
+                            if (ann.nameAsString.substringAfterLast('.') != "Mixin") continue
+                            for (ce in ann.findAll(com.github.javaparser.ast.expr.ClassExpr::class.java)) {
+                                if (ce.typeAsString.substringAfterLast('.') == "Cow") {
+                                    ce.setType(ClassOrInterfaceType(null, "AbstractCow"))
+                                }
+                            }
+                        }
+                        val stillUsesCow = td.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "Cow" } ||
+                            td.findAll(NameExpr::class.java).any { it.nameAsString == "Cow" }
+                        if (!stillUsesCow) {
+                            cu.imports.removeIf { !it.isStatic && it.nameAsString in cowTargets }
+                        }
+                        hitRules.add("fabric.h2.entity-mixin-superclass-moves")
+                    }
+                }
             }
             for (mc in cu.findAll(MethodCallExpr::class.java)) {
                 if (mc.nameAsString !in setOf("isPvpAllowed", "setPvpAllowed")) continue
@@ -2382,9 +2583,116 @@ internal class Fabric2612VanillaAndFabricApiPass(
                 }
             }
 
+            // 17m. Fabric API ConventionalBiomeTags v1 -> v2 (1-to-1 bytecode-verified mapping in fabric-convention-tags-v2; fail closed on unmapped v1 constants)
+            val convBiomeV1 = "net.fabricmc.fabric.api.tag.convention.v1.ConventionalBiomeTags"
+            val convBiomeV2 = "net.fabricmc.fabric.api.tag.convention.v2.ConventionalBiomeTags"
+            val hasConvBiomeV1 = cu.imports.any { it.nameAsString == convBiomeV1 || it.nameAsString.startsWith("$convBiomeV1.") } ||
+                cu.toString().contains(convBiomeV1)
+            if (hasConvBiomeV1) {
+                val biomeTagV1ToV2 = mapOf(
+                    "IN_OVERWORLD" to "IS_OVERWORLD",
+                    "IN_NETHER" to "IS_NETHER",
+                    "IN_THE_END" to "IS_END",
+                    "VOID" to "IS_VOID",
+                    "CLIMATE_HOT" to "IS_HOT",
+                    "CLIMATE_TEMPERATE" to "IS_TEMPERATE",
+                    "CLIMATE_COLD" to "IS_COLD",
+                    "CLIMATE_WET" to "IS_WET",
+                    "CLIMATE_DRY" to "IS_DRY",
+                    "VEGETATION_SPARSE" to "IS_VEGETATION_SPARSE",
+                    "VEGETATION_DENSE" to "IS_VEGETATION_DENSE",
+                    "MOUNTAIN" to "IS_MOUNTAIN",
+                    "MOUNTAIN_PEAK" to "IS_MOUNTAIN_PEAK",
+                    "MOUNTAIN_SLOPE" to "IS_MOUNTAIN_SLOPE",
+                    "PLAINS" to "IS_PLAINS",
+                    "SNOWY_PLAINS" to "IS_SNOWY_PLAINS",
+                    "FOREST" to "IS_FOREST",
+                    "TAIGA" to "IS_TAIGA",
+                    "JUNGLE" to "IS_JUNGLE",
+                    "SAVANNA" to "IS_SAVANNA",
+                    "SWAMP" to "IS_SWAMP",
+                    "DESERT" to "IS_DESERT",
+                    "BADLANDS" to "IS_BADLANDS",
+                    "BEACH" to "IS_BEACH",
+                    "STONY_SHORES" to "IS_STONY_SHORES",
+                    "MUSHROOM" to "IS_MUSHROOM",
+                    "RIVER" to "IS_RIVER",
+                    "OCEAN" to "IS_OCEAN",
+                    "DEEP_OCEAN" to "IS_DEEP_OCEAN",
+                    "SHALLOW_OCEAN" to "IS_SHALLOW_OCEAN",
+                    "UNDERGROUND" to "IS_UNDERGROUND",
+                    "CAVES" to "IS_CAVE",
+                    "DEAD" to "IS_DEAD",
+                    "FLORAL" to "IS_FLORAL",
+                    "SNOWY" to "IS_SNOWY",
+                    "ICY" to "IS_ICY",
+                    "AQUATIC" to "IS_AQUATIC",
+                    "AQUATIC_ICY" to "IS_AQUATIC_ICY",
+                    "NETHER_FORESTS" to "IS_NETHER_FOREST",
+                    "WASTELAND" to "IS_WASTELAND",
+                    "MAGICAL" to "IS_MAGICAL",
+                    "RARE" to "IS_RARE",
+                    "TREE_SAVANNA" to "IS_SAVANNA_TREE",
+                    "TREE_JUNGLE" to "IS_JUNGLE_TREE",
+                    "TREE_DECIDUOUS" to "IS_DECIDUOUS_TREE",
+                    "WINDSWEPT" to "IS_WINDSWEPT",
+                    "EXTREME_HILLS" to "IS_HILL",
+                    "END_ISLANDS" to "IS_OUTER_END_ISLAND",
+                )
+                var convFailed = false
+                for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+                    if (r.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') != convBiomeV1) continue
+                    val mappedField = biomeTagV1ToV2[fa.nameAsString]
+                    if (mappedField != null) {
+                        fa.setName(mappedField)
+                        hitRules.add("fabric.h2.conventional-tags-v2")
+                    } else {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric.h2.conventional-tags-v2",
+                                file,
+                                fa.begin.map { it.line }.orElse(1),
+                                "[MISSING_TARGET_SDK] Fabric API tag.convention.v1.ConventionalBiomeTags.${fa.nameAsString} has no verified 1-to-1 constant in tag.convention.v2.ConventionalBiomeTags.",
+                            )
+                        )
+                        convFailed = true
+                    }
+                }
+                if (!convFailed) {
+                    for (imp in cu.imports.toList()) {
+                        if (!imp.isStatic && !imp.isAsterisk && imp.nameAsString == convBiomeV1) {
+                            imp.setName(convBiomeV2)
+                            hitRules.add("fabric.h2.conventional-tags-v2")
+                        } else if (imp.isStatic && !imp.isAsterisk && imp.nameAsString.startsWith("$convBiomeV1.")) {
+                            val fld = imp.nameAsString.removePrefix("$convBiomeV1.")
+                            val mapped = biomeTagV1ToV2[fld]
+                            if (mapped != null) {
+                                imp.setName("$convBiomeV2.$mapped")
+                                hitRules.add("fabric.h2.conventional-tags-v2")
+                            } else {
+                                refusals.add(
+                                    RuleRefusal(
+                                        "fabric.h2.conventional-tags-v2",
+                                        file,
+                                        imp.begin.map { it.line }.orElse(1),
+                                        "[MISSING_TARGET_SDK] Static import of unmapped ConventionalBiomeTags v1 constant '$fld'.",
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // 18. Rename ALL resolved Official 1.21.1 -> 26.1.2 type/static-type references & imports
-            //     (works for BOTH imported AND unimported FQNs, strictly honoring shadowing!)
-            val pass2FqnMap = LinkedHashMap(Fabric2612Mappings.OFFICIAL_1211_TO_2612_CLASSES)
+            //     (works for BOTH imported AND unimported FQNs, strictly honoring shadowing, plus SDK-derived unique package moves!)
+            val pass2FqnMap = LinkedHashMap<String, String>(sdk.dynamicOfficialClassMoves)
+            pass2FqnMap.putAll(Fabric2612Mappings.OFFICIAL_1211_TO_2612_CLASSES)
+            val pass2InternalMap = LinkedHashMap<String, String>()
+            for ((k, v) in sdk.dynamicOfficialClassMoves) {
+                pass2InternalMap[k.replace('.', '/')] = v.replace('.', '/')
+            }
+            pass2InternalMap.putAll(Fabric2612Mappings.OFFICIAL_1211_TO_2612_INTERNAL)
             val pass2ImportedTargets = linkedSetOf<String>()
             for (imp in cu.imports) {
                 if (imp.isStatic || imp.isAsterisk) continue
@@ -2394,14 +2702,16 @@ internal class Fabric2612VanillaAndFabricApiPass(
             if (r.rewriteTypeReferences(pass2FqnMap, pass2ImportedTargets) > 0) {
                 hitRules.add("fabric.h2.resource-location-to-identifier")
             }
-            // Update Mixin descriptors for ResourceLocation / GuiGraphics inside proven @Mixin types
+            // Update Mixin descriptors for moved/renamed MC 26.1.2 classes inside proven @Mixin types
             for (td in cu.findAll(TypeDeclaration::class.java)) {
                 if (r.resolveMixinTargets(td).isEmpty()) continue
                 for (ann in td.findAll(AnnotationExpr::class.java)) {
                     for (lit in ann.findAll(StringLiteralExpr::class.java)) {
                         var v = lit.value
-                        for ((oldInt, newInt) in Fabric2612Mappings.OFFICIAL_1211_TO_2612_INTERNAL) {
-                            v = v.replace("L$oldInt;", "L$newInt;")
+                        for ((oldInt, newInt) in pass2InternalMap) {
+                            if (v.contains("L$oldInt;")) {
+                                v = v.replace("L$oldInt;", "L$newInt;")
+                            }
                         }
                         if (v != lit.value) {
                             lit.setString(v)
@@ -2465,7 +2775,7 @@ internal class Fabric2612VanillaAndFabricApiPass(
         val regIdTouched = linkedSetOf<Path>()
         val regIdHits = linkedMapOf<Path, MutableSet<String>>()
         Fabric2612WorldAndItemRules.applyRegistryPropertiesIds(
-            parsed, allTypes, ::resolverFor, parser, regIdTouched, regIdHits, ::ensureImport,
+            parsed, allTypes, ::resolverFor, parser, regIdTouched, regIdHits,
         )
         for (f in regIdTouched) {
             for (ruleId in regIdHits[f].orEmpty()) {

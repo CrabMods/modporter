@@ -56,6 +56,9 @@ internal object Fabric2612WorldAndItemRules {
         "fabric.h2.villager-data-api",
         "fabric.h2.loot-condition-codec",
         "fabric.h2.game-profile-record",
+        "fabric.h2.player-inventory-api",
+        "fabric.h2.sound-and-packet-api",
+        "fabric.h2.resource-and-texture-api",
     )
 
     private const val LEVEL = "net.minecraft.world.level.Level"
@@ -103,6 +106,15 @@ internal object Fabric2612WorldAndItemRules {
     private const val TICKET = "net.minecraft.server.level.Ticket"
     private const val FRIENDLY_BYTE_BUF = "net.minecraft.network.FriendlyByteBuf"
     private const val COMMAND_SOURCE_STACK = "net.minecraft.commands.CommandSourceStack"
+    private const val INVENTORY = "net.minecraft.world.entity.player.Inventory"
+    private const val SOUND_INSTANCE = "net.minecraft.client.resources.sounds.SoundInstance"
+    private const val SOUND_EVENT = "net.minecraft.sounds.SoundEvent"
+    private const val BLOCKABLE_EVENT_LOOP = "net.minecraft.util.thread.BlockableEventLoop"
+    private const val ENTITY_MOTION_PACKET = "net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket"
+    private const val STYLE = "net.minecraft.network.chat.Style"
+    private const val FONT_DESCRIPTION = "net.minecraft.network.chat.FontDescription"
+    private const val PACK_RESOURCE = "net.minecraft.server.packs.resources.Resource"
+    private const val DYNAMIC_TEXTURE = "net.minecraft.client.renderer.texture.DynamicTexture"
     private const val SHARED_SUGGESTION_PROVIDER = "net.minecraft.commands.SharedSuggestionProvider"
     private const val BLOCK_RENDER_LAYER_MAP = "net.fabricmc.fabric.api.blockrenderlayer.v1.BlockRenderLayerMap"
     private const val ITEM_PREDICATE_BUILDER_NEW = "net.minecraft.advancements.criterion.ItemPredicate.Builder"
@@ -549,6 +561,87 @@ internal object Fabric2612WorldAndItemRules {
         }
 
         // 7. MC 26.1.2 Server / Entity / PlayerList / RespawnData / SectionPos migrations
+        // 7a. @Mixin(ServerPlayer.class) @Shadow ServerLevel serverLevel() -> level()
+        for (td in cu.findAll(TypeDeclaration::class.java)) {
+            if (SERVER_PLAYER !in r.resolveMixinTargets(td)) continue
+            for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                if (md.nameAsString == "serverLevel" && md.parameters.isEmpty() &&
+                    md.annotations.any { it.nameAsString.substringAfterLast('.') == "Shadow" }
+                ) {
+                    md.setName("level")
+                    hitRules.add("fabric.h2.server-and-player-api")
+                }
+            }
+        }
+        // 7b. Inventory.items / Inventory.selected private fields in MC 26.1.2 -> getNonEquipmentItems() / getSelectedSlot() / setSelectedSlot(int)
+        for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+            if (fa.nameAsString !in setOf("items", "selected")) continue
+            val scopeFqn = r.resolveExprType(fa.scope)?.replace('$', '.') ?: continue
+            if (scopeFqn != INVENTORY) continue
+            val parent = fa.parentNode.orElse(null)
+            if (fa.nameAsString == "items") {
+                if (parent is com.github.javaparser.ast.expr.AssignExpr && parent.target === fa) {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h2.player-inventory-api",
+                            file,
+                            fa.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] Inventory.items became private final in MC 26.1.2; cannot rewrite assignment to getNonEquipmentItems(): $parent",
+                        )
+                    )
+                } else {
+                    fa.replace(MethodCallExpr(fa.scope.clone(), "getNonEquipmentItems"))
+                    hitRules.add("fabric.h2.player-inventory-api")
+                }
+            } else {
+                // Inventory.selected
+                when {
+                    parent is com.github.javaparser.ast.expr.AssignExpr && parent.target === fa -> {
+                        if (parent.operator == com.github.javaparser.ast.expr.AssignExpr.Operator.ASSIGN &&
+                            parent.parentNode.orElse(null) is ExpressionStmt
+                        ) {
+                            parent.replace(MethodCallExpr(fa.scope.clone(), "setSelectedSlot", NodeList(parent.value.clone())))
+                            hitRules.add("fabric.h2.player-inventory-api")
+                        } else {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h2.player-inventory-api",
+                                    file,
+                                    fa.begin.map { it.line }.orElse(1),
+                                    "[EVALUATION_ORDER_UNSAFE] Inventory.selected became private in MC 26.1.2; compound or expression-valued assignment cannot be rewritten losslessly to setSelectedSlot(): $parent",
+                                )
+                            )
+                        }
+                    }
+                    parent is UnaryExpr && parent.operator in setOf(
+                        UnaryExpr.Operator.PREFIX_INCREMENT, UnaryExpr.Operator.POSTFIX_INCREMENT,
+                        UnaryExpr.Operator.PREFIX_DECREMENT, UnaryExpr.Operator.POSTFIX_DECREMENT,
+                    ) -> {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric.h2.player-inventory-api",
+                                file,
+                                fa.begin.map { it.line }.orElse(1),
+                                "[EVALUATION_ORDER_UNSAFE] Inventory.selected became private in MC 26.1.2; increment/decrement cannot be rewritten losslessly without double-evaluating receiver: $parent",
+                            )
+                        )
+                    }
+                    else -> {
+                        fa.replace(MethodCallExpr(fa.scope.clone(), "getSelectedSlot"))
+                        hitRules.add("fabric.h2.player-inventory-api")
+                    }
+                }
+            }
+        }
+        // 7c. new DynamicTexture(NativeImage) -> new DynamicTexture(() -> "modporter_dynamic", NativeImage)
+        for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+            if (oce.arguments.size != 1) continue
+            val tFqn = r.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
+            if (tFqn == DYNAMIC_TEXTURE) {
+                oce.setArguments(NodeList(parseExpr("() -> \"modporter_dynamic\""), oce.getArgument(0).clone()))
+                hitRules.add("fabric.h2.resource-and-texture-api")
+            }
+        }
         for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
             val scope = mc.scope.orElse(null)
             val scopeFqn = if (scope != null) r.resolveExprType(scope)?.replace('$', '.') else {
@@ -596,6 +689,83 @@ internal object Fabric2612WorldAndItemRules {
                     mc.replace(MethodCallExpr(MethodCallExpr(recv, "getRespawnData"), "yaw"))
                     hitRules.add("fabric.h2.server-and-player-api")
                 }
+                "isRaining", "isThundering" -> if (mc.arguments.isEmpty() && r.isSubtypeOrEqual(scopeFqn, setOf(LEVEL_DATA))) {
+                    val dataCall = scope as? MethodCallExpr
+                    val levelExpr = if (dataCall != null && dataCall.nameAsString == "getLevelData" && dataCall.arguments.isEmpty()) {
+                        dataCall.scope.orElse(null)
+                    } else null
+                    val levelFqn = levelExpr?.let { r.resolveExprType(it)?.replace('$', '.') }
+                    if (levelExpr != null && levelFqn != null && r.isSubtypeOrEqual(levelFqn, setOf(LEVEL))) {
+                        mc.setScope(levelExpr)
+                        hitRules.add("fabric.h2.server-and-player-api")
+                    } else {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric.h2.server-and-player-api",
+                                file,
+                                mc.begin.map { it.line }.orElse(1),
+                                "[MISSING_TARGET_SDK] LevelData.${mc.nameAsString}() was removed in MC 26.1.2; lossless rewrite requires direct Level.getLevelData().${mc.nameAsString}() receiver: $mc",
+                            )
+                        )
+                    }
+                }
+                "getLocation" -> if (mc.arguments.isEmpty()) {
+                    if (r.isSubtypeOrEqual(scopeFqn, setOf(SOUND_INSTANCE))) {
+                        mc.setName("getIdentifier")
+                        hitRules.add("fabric.h2.sound-and-packet-api")
+                    } else if (scopeFqn == SOUND_EVENT) {
+                        mc.setName("location")
+                        hitRules.add("fabric.h2.sound-and-packet-api")
+                    }
+                }
+                "tell" -> if (mc.arguments.size == 1 && r.isSubtypeOrEqual(scopeFqn, setOf(BLOCKABLE_EVENT_LOOP))) {
+                    mc.setName("execute")
+                    hitRules.add("fabric.h2.server-and-player-api")
+                }
+                "shouldSwing" -> if (mc.arguments.isEmpty() && r.isSubtypeOrEqual(scopeFqn, setOf(INTERACTION_RESULT))) {
+                    val recv = scope?.clone() ?: com.github.javaparser.ast.expr.ThisExpr()
+                    onNeedLegacyEntityQueries()
+                    val helperRef = if (r.isSimpleNameSafeAt(mc, "LegacyEntityAndServerQueries", legacyEntityQueriesFqn, willImportTarget = true, allowVarCollision = false)) {
+                        ensureImport(cu, legacyEntityQueriesFqn)
+                        "LegacyEntityAndServerQueries"
+                    } else {
+                        legacyEntityQueriesFqn
+                    }
+                    mc.replace(parseExpr("$helperRef.shouldSwing($recv)"))
+                    hitRules.add("fabric.h2.item-use-interaction-result")
+                }
+                "getXa", "getYa", "getZa" -> if (mc.arguments.isEmpty() && scopeFqn == ENTITY_MOTION_PACKET) {
+                    val recv = scope?.clone() ?: com.github.javaparser.ast.expr.ThisExpr()
+                    val axis = when (mc.nameAsString) {
+                        "getXa" -> "x"
+                        "getYa" -> "y"
+                        else -> "z"
+                    }
+                    mc.replace(MethodCallExpr(MethodCallExpr(recv, "movement"), axis))
+                    hitRules.add("fabric.h2.sound-and-packet-api")
+                }
+                "withUnderline" -> if (mc.arguments.size == 1 && scopeFqn == STYLE) {
+                    mc.setName("withUnderlined")
+                    hitRules.add("fabric.h2.chat-events-api")
+                }
+                "withFont" -> if (mc.arguments.size == 1 && scopeFqn == STYLE) {
+                    val arg0 = mc.getArgument(0)
+                    val argType = r.resolveExprType(arg0)?.replace('$', '.')
+                    if (argType in setOf(RESOURCE_LOCATION, IDENTIFIER)) {
+                        val fontRef = if (r.isSimpleNameSafeAt(mc, "FontDescription", FONT_DESCRIPTION, willImportTarget = true, allowVarCollision = false)) {
+                            ensureImport(cu, FONT_DESCRIPTION)
+                            "FontDescription"
+                        } else {
+                            FONT_DESCRIPTION
+                        }
+                        mc.setArgument(0, parseExpr("new $fontRef.Resource(${arg0.clone()})"))
+                        hitRules.add("fabric.h2.chat-events-api")
+                    }
+                }
+                "getInputStream" -> if (mc.arguments.isEmpty() && scopeFqn == PACK_RESOURCE) {
+                    mc.setName("open")
+                    hitRules.add("fabric.h2.resource-and-texture-api")
+                }
                 "moveTo" -> if (mc.arguments.size in setOf(1, 3, 5) && r.isSubtypeOrEqual(scopeFqn, setOf(ENTITY))) {
                     mc.setName("snapTo")
                     hitRules.add("fabric.h2.server-and-player-api")
@@ -631,6 +801,9 @@ internal object Fabric2612WorldAndItemRules {
                 "getId" -> if (mc.arguments.isEmpty() && scopeFqn == GAME_PROFILE) {
                     mc.setName("id")
                     hitRules.add("fabric.h2.game-profile-record")
+                } else if (mc.arguments.isEmpty() && scopeFqn == ENTITY_MOTION_PACKET) {
+                    mc.setName("id")
+                    hitRules.add("fabric.h2.sound-and-packet-api")
                 }
                 "getName" -> if (mc.arguments.isEmpty() && scopeFqn == GAME_PROFILE) {
                     mc.setName("name")
@@ -1749,16 +1922,22 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.Permissions;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.block.Blocks;
 
 /**
  * Evaluation-preserving Fabric 26.1.2 adapters for removed 1.21.1 Entity water/bubble queries,
- * ServerPlayer.playNotifySound, Player.displayClientMessage, and numeric CommandSourceStack.hasPermission(int).
+ * ServerPlayer.playNotifySound, Player.displayClientMessage, InteractionResult.shouldSwing,
+ * and numeric CommandSourceStack.hasPermission(int).
  */
 public final class LegacyEntityAndServerQueries {
     private LegacyEntityAndServerQueries() {}
+
+    public static boolean shouldSwing(InteractionResult result) {
+        return result instanceof InteractionResult.Success s && s.swingSource() != InteractionResult.SwingSource.NONE;
+    }
 
     public static void displayClientMessage(Player player, Component message, boolean overlay) {
         if (player instanceof ServerPlayer serverPlayer) {
@@ -1931,7 +2110,6 @@ public final class LegacyRenderColors {
         parser: JavaParser,
         touchedFiles: MutableSet<Path>,
         hitRulesByFile: MutableMap<Path, MutableSet<String>>,
-        ensureImport: (CompilationUnit, String) -> Unit,
     ) {
         fun parseExpr(src: String): Expression =
             parser.parseExpression<Expression>(src).result.orElseThrow { IllegalStateException("Failed to parse expr: $src") }
