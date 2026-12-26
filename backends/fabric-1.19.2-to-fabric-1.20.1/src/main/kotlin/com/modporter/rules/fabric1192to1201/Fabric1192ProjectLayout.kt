@@ -191,4 +191,27 @@ internal object Fabric1192ProjectLayout {
         val info = inspect(root)
         return info.fabricModJson != null || (info.buildGradleText?.contains("fabric-loom") == true)
     }
+
+    /**
+     * Picks the shortest project package NOT inside any Mixin package declared by `*.mixins.json`
+     * (Sponge Mixin throws `IllegalClassLoadError` if a non-Mixin class resides in a mixin package).
+     */
+    fun discoverSafeHelperPackage(
+        root: Path,
+        parsed: Map<Path, com.github.javaparser.ast.CompilationUnit>,
+    ): String {
+        val mixinPackages = inspect(root).mixinDeclarations
+            .mapNotNull { it.packageName?.trim()?.takeIf { p -> p.isNotEmpty() } }
+            .toSet()
+        fun isInsideMixinPackage(pkg: String): Boolean =
+            mixinPackages.any { mp -> pkg == mp || pkg.startsWith("$mp.") }
+        val pkgs = parsed.values.mapNotNull { cu -> cu.packageDeclaration.map { it.nameAsString }.orElse(null) }
+        if (pkgs.isEmpty()) return "com.modporter.generated"
+        val safe = pkgs.filterNot(::isInsideMixinPackage)
+        if (safe.isNotEmpty()) return safe.minByOrNull { it.length } ?: "com.modporter.generated"
+        val shortest = pkgs.minByOrNull { it.length } ?: return "com.modporter.generated"
+        val parent = shortest.substringBeforeLast('.', "")
+        if (parent.isNotEmpty() && !isInsideMixinPackage(parent)) return parent
+        return "com.modporter.generated"
+    }
 }

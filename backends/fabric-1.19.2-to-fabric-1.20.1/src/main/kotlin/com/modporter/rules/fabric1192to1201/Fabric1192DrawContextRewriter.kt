@@ -6,14 +6,18 @@ import com.github.javaparser.ast.Modifier
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
+import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.stmt.BlockStmt
@@ -58,11 +62,15 @@ internal object Fabric1192DrawContextRewriter {
     private const val KEYBOARD_FQN = "net.minecraft.client.Keyboard"
     private const val IN_GAME_HUD_FQN = "net.minecraft.client.gui.hud.InGameHud"
     private const val HUD_RENDER_CALLBACK_FQN = "net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback"
+    private const val TOAST_FQN = "net.minecraft.client.toast.Toast"
+    private const val SYSTEM_TOAST_FQN = "net.minecraft.client.toast.SystemToast"
 
     private val GUI_SUBTYPE_OWNERS = setOf(
         "net.minecraft.client.gui.Drawable",
         IN_GAME_HUD_FQN,
         HUD_RENDER_CALLBACK_FQN,
+        TOAST_FQN,
+        SYSTEM_TOAST_FQN,
         "net.minecraft.client.gui.screen.Screen",
         "net.minecraft.client.gui.screen.ingame.HandledScreen",
         "net.minecraft.client.gui.tooltip.TooltipComponent",
@@ -100,7 +108,7 @@ internal object Fabric1192DrawContextRewriter {
         accepted: MutableList<String>,
         modifiedFiles: MutableSet<Path>,
     ) {
-        val basePkg = discoverBasePackage(parsed)
+        val basePkg = Fabric1192ProjectLayout.discoverSafeHelperPackage(root, parsed)
         val entryBridgeFqn = if (basePkg.isEmpty()) ENTRY_BRIDGE_SIMPLE else "$basePkg.$ENTRY_BRIDGE_SIMPLE"
         var needsEntryBridge = false
         val targetIndex = sdk.targetIndex
@@ -111,6 +119,48 @@ internal object Fabric1192DrawContextRewriter {
         // Track methods whose MatrixStack parameter was migrated to DrawContext
         // plus helper calls observed inside migrated DrawContext methods: (ownerFqn, methodName, arity) -> Set<paramIdx>
         val helperCallSitesFromDrawContext = linkedMapOf<MethodKey, MutableSet<Int>>()
+        val migratedRenderOverlayInvokers = linkedSetOf<MethodKey>()
+
+        // 0. Migrate @Mixin(InGameHud.class) @Invoker("renderOverlay") (Identifier, float) -> (DrawContext, Identifier, float)
+        val hasDrawContextRenderOverlay = targetIndex == null || targetIndex.hasMethod(
+            IN_GAME_HUD_FQN,
+            "renderOverlay",
+            "(Lnet/minecraft/client/gui/DrawContext;Lnet/minecraft/util/Identifier;F)V"
+        )
+        if (hasDrawContextRenderOverlay) {
+            for ((file, cu) in parsed) {
+                val resolver = Fabric1192AstResolver(cu, allTypes, typeSolver = sourceSolver, symbolSolverActive = hasSolver)
+                val importsToAdd = linkedSetOf<String>()
+                var fileModified = false
+                for (cd in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                    val targets = resolver.resolveMixinTargets(cd)
+                    if (IN_GAME_HUD_FQN !in targets) continue
+                    val clsFqn = resolver.typeDeclFqn(cd)
+                    for (md in cd.methods) {
+                        if (md.parameters.size != 2) continue
+                        val invAnn = md.annotations.firstOrNull { it.nameAsString.substringAfterLast('.') == "Invoker" } ?: continue
+                        val targetName = extractInvokerTarget(invAnn, md.nameAsString)
+                        if (targetName != "renderOverlay") continue
+                        val p0 = resolver.resolveTypeFqn(md.parameters[0].type)?.replace('$', '.')
+                        val p1 = md.parameters[1].typeAsString
+                        if (p0 != "net.minecraft.util.Identifier" || p1 != "float") continue
+                        val line = md.begin.map { it.line }.orElse(1)
+                        val before = md.declarationAsString
+                        val ctxType = if (resolver.isSimpleNameSafeAt(md, "DrawContext", DRAW_CONTEXT_FQN, willImportTarget = true)) {
+                            importsToAdd.add(DRAW_CONTEXT_FQN)
+                            ClassOrInterfaceType(null, "DrawContext")
+                        } else resolver.buildQualifiedType(DRAW_CONTEXT_FQN)
+                        md.parameters.add(0, Parameter(ctxType, "context"))
+                        migratedRenderOverlayInvokers.add(MethodKey(clsFqn, md.nameAsString, 2))
+                        fileModified = true
+                        modifiedFiles.add(file)
+                        accepted.add(RULE_ID)
+                        changes.add(Change(file, line.coerceAtLeast(1), "Prepend DrawContext parameter to @Invoker(\"renderOverlay\") on InGameHud mixin", before, md.declarationAsString, Confidence.HIGH, RULE_ID))
+                    }
+                }
+                if (fileModified) applyImports(cu, importsToAdd, emptySet())
+            }
+        }
 
         for ((file, cu) in parsed) {
             val resolver = Fabric1192AstResolver(cu, allTypes, typeSolver = sourceSolver, symbolSolverActive = hasSolver)
@@ -267,7 +317,7 @@ internal object Fabric1192DrawContextRewriter {
                     val isMixinInjector = isGuiMixin && md.annotations.any { ann ->
                         ann.nameAsString.substringAfterLast('.') in MIXIN_INJECTOR_ANNOTATIONS
                     }
-                    val matrixParamIdx = (findGuiMatrixParamIndex(md, resolver)
+                    val matrixParamIdx = (findGuiMatrixParamIndex(md, clsFqn, resolver)
                         ?: if (isMixinInjector) findMixinMatrixParamIndex(md, resolver) else null)
                         ?: continue
                     val param = md.parameters[matrixParamIdx]
@@ -358,7 +408,7 @@ internal object Fabric1192DrawContextRewriter {
                     mark(line, "Migrate GUI override ${md.nameAsString} parameter MatrixStack -> DrawContext", "MatrixStack $ctxVar", "DrawContext $ctxVar")
 
                     md.body.ifPresent { body ->
-                        rewriteDrawContextBody(body, ctxVar, resolver, parser, ::mark)
+                        rewriteDrawContextBody(body, ctxVar, resolver, parser, migratedRenderOverlayInvokers, ::mark)
                         recordProjectHelperCalls(body, ctxVar, resolver, allTypes, helperCallSitesFromDrawContext)
                     }
                 }
@@ -387,7 +437,7 @@ internal object Fabric1192DrawContextRewriter {
                 val ctxVar = p0.nameAsString
                 val bodyBlock = lambda.body as? BlockStmt
                 if (bodyBlock != null) {
-                    rewriteDrawContextBody(bodyBlock, ctxVar, resolver, parser, ::mark)
+                    rewriteDrawContextBody(bodyBlock, ctxVar, resolver, parser, migratedRenderOverlayInvokers, ::mark)
                     recordProjectHelperCalls(bodyBlock, ctxVar, resolver, allTypes, helperCallSitesFromDrawContext)
                 }
             }
@@ -464,7 +514,7 @@ internal object Fabric1192DrawContextRewriter {
                         progressed = true
                         mark(line, "Propagate DrawContext to project GUI helper ${cd.nameAsString}.${md.nameAsString}", "MatrixStack $ctxVar", "DrawContext $ctxVar")
                         md.body.ifPresent { body ->
-                            rewriteDrawContextBody(body, ctxVar, resolver, parser, ::mark)
+                            rewriteDrawContextBody(body, ctxVar, resolver, parser, migratedRenderOverlayInvokers, ::mark)
                             recordProjectHelperCalls(body, ctxVar, resolver, allTypes, helperCallSitesFromDrawContext)
                         }
                     }
@@ -474,6 +524,35 @@ internal object Fabric1192DrawContextRewriter {
                 }
             }
             if (!progressed) break
+        }
+
+        // 5b. Fail closed if any @Invoker("renderOverlay") call site remains with 2 args outside a migrated DrawContext method
+        if (migratedRenderOverlayInvokers.isNotEmpty()) {
+            for ((file, cu) in parsed) {
+                val resolver = Fabric1192AstResolver(cu, allTypes, typeSolver = sourceSolver, symbolSolverActive = hasSolver)
+                for (mc in cu.findAll(MethodCallExpr::class.java)) {
+                    if (mc.arguments.size != 2) continue
+                    val scope = mc.scope.orElse(null)
+                    val ownerFqn = if (scope != null) {
+                        resolver.resolveExprType(scope)?.replace('$', '.')
+                    } else {
+                        resolver.findEnclosingType(mc)?.let { resolver.typeDeclFqn(it) }
+                    } ?: continue
+                    val matched = migratedRenderOverlayInvokers.any { k ->
+                        k.methodName == mc.nameAsString && resolver.isSubtypeOrEqual(ownerFqn, setOf(k.ownerFqn))
+                    }
+                    if (matched) {
+                        refusals.add(
+                            RuleRefusal(
+                                RULE_ID,
+                                file,
+                                mc.begin.map { it.line }.orElse(1),
+                                "[NON_LOSSLESS_FEATURE] Call to InGameHud @Invoker(\"renderOverlay\") '${mc.nameAsString}' occurs outside a DrawContext method and cannot supply 1.20.1 DrawContext."
+                            )
+                        )
+                    }
+                }
+            }
         }
 
         // 6. Clean up unused DrawableHelper / MatrixStack / RenderSystem imports in modified files
@@ -636,7 +715,19 @@ internal object Fabric1192DrawContextRewriter {
         }
     }
 
-    private fun findGuiMatrixParamIndex(md: MethodDeclaration, resolver: Fabric1192AstResolver): Int? {
+    private fun extractInvokerTarget(ann: AnnotationExpr, methodName: String): String {
+        val explicit = when (ann) {
+            is SingleMemberAnnotationExpr -> (ann.memberValue as? StringLiteralExpr)?.value
+            is NormalAnnotationExpr -> ann.pairs.firstOrNull { it.nameAsString == "value" }
+                ?.let { (it.value as? StringLiteralExpr)?.value }
+            else -> null
+        }
+        if (!explicit.isNullOrBlank()) return explicit
+        val stripped = methodName.removePrefix("invoke").removePrefix("call")
+        return if (stripped.isNotEmpty()) stripped.replaceFirstChar { it.lowercase() } else methodName
+    }
+
+    private fun findGuiMatrixParamIndex(md: MethodDeclaration, clsFqn: String, resolver: Fabric1192AstResolver): Int? {
         if (md.parameters.isEmpty()) return null
         val name = md.nameAsString
         val arity = md.parameters.size
@@ -649,6 +740,7 @@ internal object Fabric1192DrawContextRewriter {
         return when {
             name == "render" && (arity == 2 || arity == 4 || arity == 10) -> 0
             name == "onHudRender" && arity == 2 -> 0
+            name == "draw" && arity == 3 && resolver.isSubtypeOrEqual(clsFqn, setOf(TOAST_FQN, SYSTEM_TOAST_FQN)) -> 0
             name == "renderButton" && arity == 4 -> 0
             name == "renderWidget" && arity == 4 -> 0
             name == "renderBackground" && arity in 1..2 -> 0
@@ -692,10 +784,32 @@ internal object Fabric1192DrawContextRewriter {
         ctxVar: String,
         resolver: Fabric1192AstResolver,
         parser: JavaParser,
+        migratedRenderOverlayInvokers: Set<MethodKey>,
         mark: (Int, String, String, String) -> Unit,
     ) {
         fun parseExpr(src: String): Expression = parser.parseExpression<Expression>(src).result
             .orElseThrow { IllegalStateException("Failed to parse expression: $src") }
+
+        // Prepend DrawContext arg to migrated @Invoker("renderOverlay") calls inside this DrawContext method
+        if (migratedRenderOverlayInvokers.isNotEmpty()) {
+            for (mc in body.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.arguments.size != 2) continue
+                val scope = mc.scope.orElse(null)
+                val ownerFqn = if (scope != null) {
+                    resolver.resolveExprType(scope)?.replace('$', '.')
+                } else {
+                    resolver.findEnclosingType(mc)?.let { resolver.typeDeclFqn(it) }
+                } ?: continue
+                val matched = migratedRenderOverlayInvokers.any { k ->
+                    k.methodName == mc.nameAsString && resolver.isSubtypeOrEqual(ownerFqn, setOf(k.ownerFqn))
+                }
+                if (matched) {
+                    val before = mc.toString()
+                    mc.arguments.add(0, NameExpr(ctxVar))
+                    mark(mc.begin.map { it.line }.orElse(1), "Pass DrawContext to InGameHud @Invoker(\"renderOverlay\") call", before, mc.toString())
+                }
+            }
+        }
 
         // Track last RenderSystem.setShaderTexture(0, tex) recursively across control-flow statements for DrawableHelper.drawTexture(...)
         rewriteDrawTextureWithActiveTex(body, null, ctxVar, resolver, ::parseExpr, mark)
@@ -711,9 +825,11 @@ internal object Fabric1192DrawContextRewriter {
                 (sc == null || sc is ThisExpr) &&
                 resolver.isInsideTypeOrMixin(mc, setOf("net.minecraft.client.gui.screen.Screen"))
             ) {
-                val replSrc = "$ctxVar.drawTooltip(this.textRenderer, ${mc.arguments[1]}, ${mc.arguments[2]}, ${mc.arguments[3]})"
+                val arg1Type = resolver.resolveExprType(mc.arguments[1])?.replace('$', '.')
+                val targetMethod = if (arg1Type == "net.minecraft.item.ItemStack") "drawItemTooltip" else "drawTooltip"
+                val replSrc = "$ctxVar.$targetMethod(this.textRenderer, ${mc.arguments[1]}, ${mc.arguments[2]}, ${mc.arguments[3]})"
                 mc.replace(parseExpr(replSrc))
-                mark(line, "Migrate Screen.renderTooltip -> DrawContext.drawTooltip", before, replSrc)
+                mark(line, "Migrate Screen.renderTooltip -> DrawContext.$targetMethod", before, replSrc)
                 continue
             }
             if ((mc.nameAsString == "renderGuiItemIcon" || mc.nameAsString == "renderInGui") && mc.arguments.size == 3 && sc != null) {
@@ -848,6 +964,14 @@ internal object Fabric1192DrawContextRewriter {
                         val before = mc.toString()
                         mc.replace(parseExpr(replSrc))
                         mark(line, "Migrate DrawableHelper.drawTexture -> DrawContext.drawTexture", before, replSrc)
+                    } else {
+                        for (lam in stmt.expression.findAll(LambdaExpr::class.java)) {
+                            rewriteDrawTextureWithActiveTex(lam.body, curTex, ctxVar, resolver, parseExpr, mark)
+                        }
+                    }
+                } else {
+                    for (lam in stmt.expression.findAll(LambdaExpr::class.java)) {
+                        rewriteDrawTextureWithActiveTex(lam.body, curTex, ctxVar, resolver, parseExpr, mark)
                     }
                 }
             }
@@ -882,7 +1006,9 @@ internal object Fabric1192DrawContextRewriter {
         val scope = mc.scope.orElse(null)
         if (scope == null || scope is ThisExpr) return true
         val owner = resolver.resolveStaticTypeExpr(scope)?.replace('$', '.')
-        return owner == DRAWABLE_HELPER_FQN
+        if (owner == DRAWABLE_HELPER_FQN) return true
+        val recvType = resolver.resolveExprType(scope)?.replace('$', '.')
+        return recvType != null && resolver.isSubtypeOrEqual(recvType, setOf(DRAWABLE_HELPER_FQN, "net.minecraft.client.gui.screen.Screen"))
     }
 
     private fun isNestedInsideEntryListWidget(cd: ClassOrInterfaceDeclaration, resolver: Fabric1192AstResolver): Boolean {
@@ -925,12 +1051,6 @@ internal object Fabric1192DrawContextRewriter {
                 cu.addImport(a)
             }
         }
-    }
-
-    private fun discoverBasePackage(parsed: Map<Path, CompilationUnit>): String {
-        val pkgs = parsed.values.mapNotNull { cu -> cu.packageDeclaration.map { it.nameAsString }.orElse(null) }
-        if (pkgs.isEmpty()) return "com.modporter.generated"
-        return pkgs.minByOrNull { it.length } ?: "com.modporter.generated"
     }
 
     private fun generateEntryBridgeSource(pkg: String): String {

@@ -10,6 +10,7 @@
     "Fabric1192ProjectLayout.kt",
     "Fabric1192AstResolver.kt",
     "Fabric1192SdkContext.kt",
+    "Fabric1192GradleDslScanner.kt",
     "Fabric1192GradleBuildPass.kt",
     "Fabric1192ItemGroupRewriter.kt",
     "Fabric1192DrawContextRewriter.kt",

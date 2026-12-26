@@ -230,7 +230,8 @@ internal class Fabric1192ResourcePass(
             }
 
             if (changed) {
-                val rendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(obj)) + "\n"
+                val rendered = (prettyJson.encodeToString(JsonObject.serializer(), JsonObject(obj)) + "\n")
+                    .replace(Regex("""\$(?!\{)""")) { "\\u0024" }
                 changes.add(Change(fmj, 1, "Update fabric.mod.json minecraft/loader dependencies and entrypoints", "fabric.mod.json (1.19.2)", "fabric.mod.json (1.20.1)", Confidence.HIGH, "fabric1192.fabric-mod-json"))
                 accepted.add("fabric1192.fabric-mod-json")
                 stage(fmj, rendered)
@@ -330,6 +331,8 @@ internal class Fabric1192ResourcePass(
                                 refuseDeleted(line, owner, "static import")
                             }
                         }
+                    } else if (imp.isAsterisk && imp.nameAsString in setOf("net.minecraft.util.registry", "net.minecraft.tag")) {
+                        refuseDeleted(line, "${imp.nameAsString}.*", "wildcard package import")
                     } else if (!imp.isAsterisk && imp.nameAsString in deletedSet) {
                         refuseDeleted(line, imp.nameAsString, "import")
                     }

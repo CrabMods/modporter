@@ -2110,4 +2110,889 @@ class Fabric1192MigrationTest {
             "Expected refusal when builder.build(...) is passed to LootCondition.test(LootContext), got: ${negCondRes.refusals}",
         )
     }
+
+    @Test
+    fun `migrates GameRenderer shaders, TooltipContext Default, TranslatableTextContent, server-translations-api, and deleted wildcard package imports`() {
+        val sdk = Fabric1192SdkContext(null)
+        val proj = tempDir.resolve("m12-apis-pos")
+        writeProject(
+            proj,
+            mapOf(
+                "com/demo/M12Apis.java" to """
+                    package com.demo;
+                    import com.mojang.blaze3d.systems.RenderSystem;
+                    import fr.catcore.server.translations.api.LocalizationTarget;
+                    import fr.catcore.server.translations.api.text.LocalizableText;
+                    import java.util.function.Supplier;
+                    import net.minecraft.client.item.TooltipContext;
+                    import net.minecraft.client.render.GameRenderer;
+                    import net.minecraft.text.Text;
+                    import net.minecraft.text.TranslatableTextContent;
+                    import net.minecraft.util.math.Vec3f;
+                    import net.minecraft.util.registry.*;
+                    import net.minecraft.tag.*;
+                    public class M12Apis {
+                        public Object shader() {
+                            RenderSystem.setShader(GameRenderer::getPositionTexShader);
+                            return GameRenderer.getPositionColorShader();
+                        }
+                        public TooltipContext tip(boolean adv) {
+                            return adv ? TooltipContext.Default.ADVANCED : TooltipContext.Default.NORMAL;
+                        }
+                        public TranslatableTextContent text(Object[] args) {
+                            TranslatableTextContent a = new TranslatableTextContent("key.a");
+                            return new TranslatableTextContent("key.b", args);
+                        }
+                        public Text loc(Text t, LocalizationTarget target) {
+                            return LocalizableText.asLocalizedFor(t, target);
+                        }
+                        public Object rot(Vec3f axis, float deg) {
+                            return axis.getDegreesQuaternion(deg);
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val res = Fabric1192TypedApiPass(sdk).apply(proj)
+        assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
+        val out = proj.resolve("src/main/java/com/demo/M12Apis.java").readText()
+        assertTrue(out.contains("GameRenderer::getPositionTexProgram"), out)
+        assertTrue(out.contains("GameRenderer.getPositionColorProgram()"), out)
+        assertTrue(out.contains("TooltipContext.ADVANCED"), out)
+        assertTrue(out.contains("TooltipContext.BASIC"), out)
+        assertTrue(out.contains("new TranslatableTextContent(\"key.a\", null, TranslatableTextContent.EMPTY_ARGUMENTS)"), out)
+        assertTrue(out.contains("new TranslatableTextContent(\"key.b\", null, args)"), out)
+        assertTrue(out.contains("import xyz.nucleoid.server.translations.api.LocalizationTarget;"), out)
+        assertTrue(out.contains("import xyz.nucleoid.server.translations.api.Localization;"), out)
+        assertTrue(out.contains("Localization.text(t, target)"), out)
+        assertFalse(out.contains("fr.catcore.server.translations"), out)
+        assertTrue(out.contains("new Quaternionf().fromAxisAngleDeg(axis, deg)"), out)
+        assertTrue(out.contains("import net.minecraft.registry.*;"), out)
+        assertTrue(out.contains("import net.minecraft.registry.tag.*;"), out)
+        assertFalse(out.contains("net.minecraft.util.registry.*"), out)
+
+        // Negative: direct LocalizableText type reference fails closed
+        val negLoc = tempDir.resolve("m12-loc-neg")
+        writeProject(
+            negLoc,
+            mapOf(
+                "com/demo/BadLoc.java" to """
+                    package com.demo;
+                    import fr.catcore.server.translations.api.text.LocalizableText;
+                    public class BadLoc {
+                        LocalizableText field;
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val negLocRes = Fabric1192TypedApiPass(sdk).apply(negLoc)
+        assertTrue(
+            negLocRes.refusals.any { it.ruleId == "fabric1192.server-translations" && it.reason.contains("[NON_LOSSLESS_FEATURE]") },
+            "Expected refusal for direct LocalizableText type ref, got: ${negLocRes.refusals}",
+        )
+    }
+
+    @Test
+    fun `migrates Toast draw, InGameHud Invoker renderOverlay, nested lambda drawTexture, and refuses unattached Invoker renderOverlay`() {
+        val sdk = Fabric1192SdkContext(null)
+        val proj = tempDir.resolve("m12-gui-pos")
+        writeProject(
+            proj,
+            mapOf(
+                "com/demo/DemoToast.java" to """
+                    package com.demo;
+                    import net.minecraft.client.toast.SystemToast;
+                    import net.minecraft.client.toast.ToastManager;
+                    import net.minecraft.client.util.math.MatrixStack;
+                    import net.minecraft.text.Text;
+                    public class DemoToast extends SystemToast {
+                        public DemoToast(Type t, Text title, Text desc) { super(t, title, desc); }
+                        @Override
+                        public Visibility draw(MatrixStack matrices, ToastManager manager, long startTime) {
+                            return super.draw(matrices, manager, startTime);
+                        }
+                    }
+                """.trimIndent() + "\n",
+                "com/demo/OverlayInvoker.java" to """
+                    package com.demo;
+                    import net.minecraft.client.gui.hud.InGameHud;
+                    import net.minecraft.util.Identifier;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.gen.Invoker;
+                    @Mixin(InGameHud.class)
+                    public interface OverlayInvoker {
+                        @Invoker("renderOverlay")
+                        void invokeOverlay(Identifier texture, float opacity);
+                    }
+                """.trimIndent() + "\n",
+                "com/demo/OverlayHudMixin.java" to """
+                    package com.demo;
+                    import com.mojang.blaze3d.systems.RenderSystem;
+                    import java.util.Optional;
+                    import net.minecraft.client.gui.DrawableHelper;
+                    import net.minecraft.client.gui.hud.InGameHud;
+                    import net.minecraft.client.util.math.MatrixStack;
+                    import net.minecraft.util.Identifier;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(InGameHud.class)
+                    public abstract class OverlayHudMixin {
+                        @Inject(method = "render", at = @At("TAIL"))
+                        void onRender(MatrixStack matrices, float tickDelta, CallbackInfo ci) {
+                            OverlayInvoker inv = (OverlayInvoker) this;
+                            inv.invokeOverlay(new Identifier("demo", "tex.png"), 1.0f);
+                            Optional.of(new Identifier("demo", "badge.png")).ifPresent(tex -> {
+                                RenderSystem.setShaderTexture(0, tex);
+                                DrawableHelper.drawTexture(matrices, 1, 2, 0f, 0f, 16, 16, 16, 16);
+                            });
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val res = Fabric1192TypedApiPass(sdk).apply(proj)
+        assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
+        val toastOut = proj.resolve("src/main/java/com/demo/DemoToast.java").readText()
+        assertTrue(toastOut.contains("public Visibility draw(DrawContext matrices, ToastManager manager, long startTime)"), toastOut)
+        val invOut = proj.resolve("src/main/java/com/demo/OverlayInvoker.java").readText()
+        assertTrue(invOut.contains("void invokeOverlay(DrawContext context, Identifier texture, float opacity)"), invOut)
+        val hudOut = proj.resolve("src/main/java/com/demo/OverlayHudMixin.java").readText()
+        assertTrue(hudOut.contains("inv.invokeOverlay(matrices, new Identifier(\"demo\", \"tex.png\"), 1.0f)"), hudOut)
+        assertTrue(hudOut.contains("matrices.drawTexture(tex, 1, 2, 0f, 0f, 16, 16, 16, 16)"), hudOut)
+        assertFalse(hudOut.contains("DrawableHelper"), hudOut)
+
+        // Negative: calling @Invoker("renderOverlay") outside a DrawContext method fails closed
+        val negProj = tempDir.resolve("m12-gui-neg")
+        writeProject(
+            negProj,
+            mapOf(
+                "com/demo/OverlayInvoker.java" to """
+                    package com.demo;
+                    import net.minecraft.client.gui.hud.InGameHud;
+                    import net.minecraft.util.Identifier;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.gen.Invoker;
+                    @Mixin(InGameHud.class)
+                    public interface OverlayInvoker {
+                        @Invoker("renderOverlay")
+                        void invokeOverlay(Identifier texture, float opacity);
+                    }
+                """.trimIndent() + "\n",
+                "com/demo/BadCaller.java" to """
+                    package com.demo;
+                    import net.minecraft.util.Identifier;
+                    public class BadCaller {
+                        void run(OverlayInvoker inv) {
+                            inv.invokeOverlay(new Identifier("demo", "a.png"), 1.0f);
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val negRes = Fabric1192TypedApiPass(sdk).apply(negProj)
+        assertTrue(
+            negRes.refusals.any { it.ruleId == "fabric1192.draw-context" && it.reason.contains("[NON_LOSSLESS_FEATURE]") },
+            "Expected refusal when @Invoker(\"renderOverlay\") is called outside DrawContext method, got: ${negRes.refusals}",
+        )
+    }
+
+    @Test
+    fun `hoists non-effectively-final sendFeedback loop args, migrates Mixin World dummy ctor and ChunkSection getYOffset loop, and refuses unattached getYOffset`() {
+        val sdk = Fabric1192SdkContext(null)
+        val proj = tempDir.resolve("m12-world-pos")
+        writeProject(
+            proj,
+            mapOf(
+                "com/demo/LoopFeedback.java" to """
+                    package com.demo;
+                    import net.minecraft.server.command.ServerCommandSource;
+                    import net.minecraft.text.Text;
+                    public class LoopFeedback {
+                        void dump(ServerCommandSource src, int n) {
+                            for (int i = 0; i < n; i++) {
+                                src.sendFeedback(Text.literal("Entry " + i), false);
+                            }
+                        }
+                    }
+                """.trimIndent() + "\n",
+                "com/demo/ServerWorldDummyMixin.java" to """
+                    package com.demo;
+                    import java.util.function.Supplier;
+                    import net.minecraft.server.world.ServerWorld;
+                    import net.minecraft.util.profiler.Profiler;
+                    import net.minecraft.util.registry.RegistryEntry;
+                    import net.minecraft.util.registry.RegistryKey;
+                    import net.minecraft.world.MutableWorldProperties;
+                    import net.minecraft.world.World;
+                    import net.minecraft.world.dimension.DimensionType;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    @Mixin(ServerWorld.class)
+                    public abstract class ServerWorldDummyMixin extends World {
+                        protected ServerWorldDummyMixin(MutableWorldProperties p, RegistryKey<World> k, RegistryEntry<DimensionType> d, Supplier<Profiler> pr, boolean c, boolean dbg, long seed, int max) {
+                            super(p, k, d, pr, c, dbg, seed, max);
+                        }
+                    }
+                """.trimIndent() + "\n",
+                "com/demo/SectionLoop.java" to """
+                    package com.demo;
+                    import net.minecraft.world.chunk.ChunkSection;
+                    import net.minecraft.world.chunk.WorldChunk;
+                    public class SectionLoop {
+                        int sumY(WorldChunk chunk) {
+                            int total = 0;
+                            for (ChunkSection sec : chunk.getSectionArray()) {
+                                total += sec.getYOffset();
+                            }
+                            return total;
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val res = Fabric1192TypedApiPass(sdk).apply(proj)
+        assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
+        val fbOut = proj.resolve("src/main/java/com/demo/LoopFeedback.java").readText()
+        assertTrue(fbOut.contains("final var __mpFeedback1 = Text.literal(\"Entry \" + i);"), fbOut)
+        assertTrue(fbOut.contains("src.sendFeedback(() -> __mpFeedback1, false);"), fbOut)
+        val worldOut = proj.resolve("src/main/java/com/demo/ServerWorldDummyMixin.java").readText()
+        assertTrue(worldOut.contains("DynamicRegistryManager modporterRegistryManager"), worldOut)
+        assertTrue(worldOut.contains("super(p, k, modporterRegistryManager, d, pr, c, dbg, seed, max);"), worldOut)
+        val secOut = proj.resolve("src/main/java/com/demo/SectionLoop.java").readText()
+        assertTrue(secOut.contains("ChunkSectionPos.getBlockCoord(chunk.sectionIndexToCoord(__mpSecIdx1))"), secOut)
+        assertFalse(secOut.contains("getYOffset()"), secOut)
+
+        // Negative: unattached ChunkSection.getYOffset() outside chunk.getSectionArray() loop refuses fail-closed
+        val negSec = tempDir.resolve("m12-sec-neg")
+        writeProject(
+            negSec,
+            mapOf(
+                "com/demo/BadSec.java" to """
+                    package com.demo;
+                    import net.minecraft.world.chunk.ChunkSection;
+                    public class BadSec {
+                        int y(ChunkSection sec) { return sec.getYOffset(); }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val negSecRes = Fabric1192TypedApiPass(sdk).apply(negSec)
+        assertTrue(
+            negSecRes.refusals.any { it.ruleId == "fabric1192.world-api" && it.reason.contains("[NON_LOSSLESS_FEATURE]") },
+            "Expected refusal for unattached ChunkSection.getYOffset(), got: ${negSecRes.refusals}",
+        )
+    }
+
+    @Test
+    fun `migrates NbtHelper toBlockState, BlockArgumentParser, Properties ROTATION_MAX, DamageSource name, ItemStack areNbtEqual, drawItemTooltip, downward LootContext helper, and escapes inner class entrypoint dollar in fabric mod json`() {
+        val sdk = Fabric1192SdkContext(null)
+        val proj = tempDir.resolve("m12b-pos")
+        writeProject(
+            proj,
+            mapOf(
+                "com/demo/M12bHelper.java" to """
+                    package com.demo;
+                    import com.mojang.brigadier.StringReader;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.client.gui.screen.Screen;
+                    import net.minecraft.client.util.math.MatrixStack;
+                    import net.minecraft.command.argument.BlockArgumentParser;
+                    import net.minecraft.enchantment.Enchantment;
+                    import net.minecraft.entity.damage.DamageSource;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.loot.context.LootContext;
+                    import net.minecraft.loot.context.LootContextParameters;
+                    import net.minecraft.nbt.NbtCompound;
+                    import net.minecraft.nbt.NbtHelper;
+                    import net.minecraft.state.property.Properties;
+                    import net.minecraft.text.Text;
+                    import net.minecraft.util.registry.Registry;
+                    public class M12bHelper extends Screen {
+                        protected M12bHelper(Text t) { super(t); }
+                        public BlockState state(NbtCompound nbt) { return NbtHelper.toBlockState(nbt); }
+                        public Object parse(StringReader r) throws Exception { return BlockArgumentParser.block(Registry.BLOCK, r, true); }
+                        public int rotMax() { return Properties.ROTATION_MAX; }
+                        public String dmgName(DamageSource s) { return s.name; }
+                        public Object enchTarget(Enchantment e) { return e.type; }
+                        public boolean sameNbt(ItemStack a, ItemStack b) { return ItemStack.areNbtEqual(a, b) && ItemStack.areItemsEqualIgnoreDamage(a, b); }
+                        public void render(MatrixStack matrices, int mouseX, int mouseY, float delta) {
+                            ItemStack hovered = ItemStack.EMPTY;
+                            this.renderTooltip(matrices, hovered, mouseX, mouseY);
+                        }
+                        public static Object lootOwner(LootContext.Builder b) {
+                            return b.getNullable(LootContextParameters.THIS_ENTITY);
+                        }
+                    }
+                """.trimIndent() + "\n",
+                "com/demo/AbstractBlockDropMixin.java" to """
+                    package com.demo;
+                    import net.minecraft.block.AbstractBlock;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.loot.context.LootContext;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    @Mixin(AbstractBlock.class)
+                    public class AbstractBlockDropMixin {
+                        @Inject(method = "getDroppedStacks", at = @At("HEAD"))
+                        private void onDrops(BlockState state, LootContext.Builder builder, CallbackInfoReturnable<?> cir) {
+                            M12bHelper.lootOwner(builder);
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+            extraResources = mapOf(
+                "fabric.mod.json" to """
+                    {
+                      "schemaVersion": 1,
+                      "id": "demo",
+                      "version": "${'$'}{version}",
+                      "entrypoints": { "main": ["com.demo.Mod\u0024Common"] },
+                      "depends": { "minecraft": "1.19.2" }
+                    }
+                """.trimIndent() + "\n"
+            ),
+        )
+        val apiRes = Fabric1192TypedApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+        val resPass = Fabric1192ResourcePass(sdk).apply(proj)
+        assertTrue(resPass.refusals.isEmpty(), "Unexpected Resource refusals: ${resPass.refusals}")
+
+        val out = proj.resolve("src/main/java/com/demo/M12bHelper.java").readText()
+        assertTrue(out.contains("NbtHelper.toBlockState(Registries.BLOCK.getReadOnlyWrapper(), nbt)"), out)
+        assertTrue(out.contains("BlockArgumentParser.block(Registries.BLOCK.getReadOnlyWrapper(), r, true)"), out)
+        assertTrue(out.contains("RotationPropertyHelper.getMax()"), out)
+        assertTrue(out.contains("s.getName()"), out)
+        assertTrue(out.contains("e.target"), out)
+        assertTrue(out.contains("ItemStack.areItemsEqual(a, b)"), out)
+        assertTrue(out.contains("Objects.equals((a).getNbt(), (b).getNbt())"), out)
+        assertTrue(out.contains("matrices.drawItemTooltip(this.textRenderer, hovered, mouseX, mouseY)"), out)
+        assertTrue(out.contains("public static Object lootOwner(LootContextParameterSet.Builder b)"), out)
+        assertTrue(out.contains("b.getOptional(LootContextParameters.THIS_ENTITY)"), out)
+
+        val fmjOut = proj.resolve("src/main/resources/fabric.mod.json").readText()
+        assertTrue(fmjOut.contains("""com.demo.Mod\u0024Common"""), "Inner-class dollar must remain \\u0024 escaped: $fmjOut")
+        assertTrue(fmjOut.contains("""${'$'}{version}"""), "Gradle template placeholder must be preserved: $fmjOut")
+
+        // Negative: impure args in ItemStack.areNbtEqual refuse fail-closed with [EVALUATION_ORDER_UNSAFE]
+        val negImpure = tempDir.resolve("m12b-neg-impure")
+        writeProject(
+            negImpure,
+            mapOf(
+                "com/demo/ImpureNbt.java" to """
+                    package com.demo;
+                    import net.minecraft.item.ItemStack;
+                    public class ImpureNbt {
+                        ItemStack next() { return ItemStack.EMPTY; }
+                        boolean bad() { return ItemStack.areNbtEqual(next(), next()); }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val negImpureRes = Fabric1192TypedApiPass(sdk).apply(negImpure)
+        assertTrue(
+            negImpureRes.refusals.any { it.reason.contains("[EVALUATION_ORDER_UNSAFE]") },
+            "Expected [EVALUATION_ORDER_UNSAFE] refusal on impure areNbtEqual args, got: ${negImpureRes.refusals}",
+        )
+    }
+
+    @Test
+    fun `migrates Entity stepHeight, shadow world preservation, Item getEquipSound, anonymous ScreenHandler, Brigadier executes lambda, ItemStack isItemEqualIgnoreDamage, Recipe getOutput and craft, and refuses Recipe without World`() {
+        val sdk = Fabric1192SdkContext(null)
+        val proj = tempDir.resolve("m12c-pos")
+        writeProject(
+            proj,
+            mapOf(
+                "com/demo/M12cApis.java" to """
+                    package com.demo;
+                    import com.mojang.brigadier.CommandDispatcher;
+                    import net.minecraft.entity.Entity;
+                    import net.minecraft.entity.LivingEntity;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import net.minecraft.inventory.CraftingInventory;
+                    import net.minecraft.item.Item;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.recipe.CraftingRecipe;
+                    import net.minecraft.recipe.SmeltingRecipe;
+                    import net.minecraft.screen.ScreenHandler;
+                    import net.minecraft.server.command.CommandManager;
+                    import net.minecraft.server.command.ServerCommandSource;
+                    import net.minecraft.sound.SoundEvent;
+                    import net.minecraft.text.Text;
+                    import net.minecraft.world.World;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    @Mixin(Entity.class)
+                    public abstract class M12cApis {
+                        @Shadow public World world;
+                        public World keepShadow() { return this.world; }
+                        public SoundEvent equip(Item item) { return item.getEquipSound(); }
+                        public void step(LivingEntity e) { e.stepHeight = 1.1F; float h = e.stepHeight; }
+                        public boolean sameItem(ItemStack a, ItemStack b) { return a.isItemEqualIgnoreDamage(b); }
+                        public ItemStack cook(World world, SmeltingRecipe sr, CraftingRecipe cr, CraftingInventory inv) {
+                            ItemStack x = sr.getOutput();
+                            return cr.craft(inv);
+                        }
+                        public ScreenHandler anon() {
+                            return new ScreenHandler(null, 0) {
+                                @Override public ItemStack transferSlot(PlayerEntity p, int idx) { return ItemStack.EMPTY; }
+                                @Override public boolean canUse(PlayerEntity p) { return true; }
+                            };
+                        }
+                        public void cmd(CommandDispatcher<ServerCommandSource> d) {
+                            d.register(CommandManager.literal("ok").executes(ctx -> {
+                                ctx.getSource().sendFeedback(Text.literal("done"), true);
+                                return 1;
+                            }));
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val res = Fabric1192TypedApiPass(sdk).apply(proj)
+        assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
+        val out = proj.resolve("src/main/java/com/demo/M12cApis.java").readText()
+        assertTrue(out.contains("return this.world;"), "@Shadow world in @Mixin(Entity) must be preserved: $out")
+        assertTrue(out.contains("Equipment.fromStack((item).getDefaultStack())"), out)
+        assertTrue(out.contains("e.setStepHeight(1.1F);"), out)
+        assertTrue(out.contains("e.getStepHeight()"), out)
+        assertTrue(out.contains("(!(b).isEmpty() && a.isOf((b).getItem()))"), out)
+        assertTrue(out.contains("sr.getOutput(world.getRegistryManager())"), out)
+        assertTrue(out.contains("cr.craft(inv, world.getRegistryManager())"), out)
+        assertTrue(out.contains("public ItemStack quickMove(PlayerEntity p, int idx)"), out)
+        assertTrue(out.contains("sendFeedback(() -> Text.literal(\"done\"), true)"), out)
+
+        // Negative: Recipe.getOutput() with no World or DynamicRegistryManager in scope refuses fail-closed
+        val negRecipe = tempDir.resolve("m12c-neg-recipe")
+        writeProject(
+            negRecipe,
+            mapOf(
+                "com/demo/NoWorldRecipe.java" to """
+                    package com.demo;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.recipe.SmeltingRecipe;
+                    public class NoWorldRecipe {
+                        ItemStack out(SmeltingRecipe r) { return r.getOutput(); }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val negRecipeRes = Fabric1192TypedApiPass(sdk).apply(negRecipe)
+        assertTrue(
+            negRecipeRes.refusals.any { it.ruleId == "fabric1192.recipe-api" && it.reason.contains("[NON_LOSSLESS_FEATURE]") },
+            "Expected refusal for Recipe.getOutput() without World/DynamicRegistryManager in scope, got: ${negRecipeRes.refusals}",
+        )
+    }
+
+    @Test
+    fun `enforces comment-string-and-scope-safe Gradle DSL rewrites for plugins, archive classifier, per-scope jcenter, and dynamic coord properties`() {
+        // 1. Groovy build.gradle covering ALL audit counterexamples:
+        //    - real plugins { id 'fabric-loom' version '1.0.1' } -> rewritten
+        //    - def message = id 'fabric-loom' version '0.12.1' -> untouched
+        //    - // id 'fabric-loom' version '0.11.0' & /* ... */ & triple-quoted string -> untouched
+        //    - ext { classifier = 'server' } & publishing artifact { classifier = 'sources' } -> untouched
+        //    - jar { classifier = 'dev' } & tasks.withType(Jar).configureEach { classifier = 'all' } -> archiveClassifier.set(...)
+        //    - buildscript { repositories { mavenCentral() } } paired with project repositories { jcenter() } -> project jcenter() becomes mavenCentral(), NOT deleted!
+        //    - repositories { /* mavenCentral() */ jcenter() } -> becomes mavenCentral(), NOT deleted!
+        //    - dynamic coord property discovery (sgui_version, cloth_config_api_version, permissions_api_version) + fabric.mod.json ${supported_versions}
+        //    - commented-out dependency does NOT trigger [MISSING_TARGET_SDK]
+        val proj = tempDir.resolve("gradle-dsl-scope-pos")
+        val resDir = proj.resolve("src/main/resources")
+        Files.createDirectories(resDir)
+        Files.createDirectories(proj.resolve("src/main/java/com/demo"))
+        proj.resolve("src/main/java/com/demo/Empty.java").writeText("package com.demo; public class Empty {}\n")
+        resDir.resolve("fabric.mod.json").writeText(
+            """
+            {
+              "schemaVersion": 1,
+              "id": "dslscope",
+              "version": "${'$'}{version}",
+              "depends": {
+                "fabricloader": ">=${'$'}{loader_version}",
+                "minecraft": "${'$'}{supported_versions}"
+              }
+            }
+            """.trimIndent() + "\n"
+        )
+        proj.resolve("gradle.properties").writeText(
+            """
+            minecraft_version=1.19.2
+            supported_versions=1.19.2
+            yarn_mappings=1.19.2+build.28
+            loader_version=0.14.14
+            fabric_version=0.73.2+1.19.2
+            sgui_version=1.1.5+1.19.1
+            cloth_config_api_version=8.2.88
+            permissions_api_version=0.2-SNAPSHOT
+            """.trimIndent() + "\n"
+        )
+        proj.resolve("settings.gradle").writeText(
+            """
+            pluginManagement {
+                repositories {
+                    mavenCentral()
+                    gradlePluginPortal()
+                }
+            }
+            dependencyResolutionManagement {
+                repositories {
+                    jcenter()
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+        proj.resolve("build.gradle").writeText(
+            """
+            buildscript {
+                repositories {
+                    mavenCentral()
+                }
+            }
+            plugins {
+                id 'fabric-loom' version '1.0.1'
+                // id 'fabric-loom' version '0.11.0'
+            }
+            /* id 'fabric-loom' version '0.11.0' */
+            def message = id 'fabric-loom' version '0.12.1'
+            def doc = '''
+            id 'fabric-loom' version '0.11.0'
+            classifier = 'from-doc'
+            jcenter()
+            '''
+            ext {
+                classifier = 'server'
+            }
+            repositories {
+                // mavenCentral()
+                jcenter()
+            }
+            subprojects {
+                repositories {
+                    mavenCentral()
+                    jcenter()
+                }
+            }
+            dependencies {
+                minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
+                mappings "net.fabricmc:yarn:${'$'}{project.yarn_mappings}:v2"
+                modImplementation "net.fabricmc:fabric-loader:${'$'}{project.loader_version}"
+                modImplementation "net.fabricmc.fabric-api:fabric-api:${'$'}{project.fabric_version}"
+                modImplementation include("eu.pb4:sgui:${'$'}{project.sgui_version}")
+                include modApi("me.shedaniel.cloth:cloth-config-fabric:${'$'}{project.cloth_config_api_version}") {
+                    exclude(group: "net.fabricmc.fabric-api")
+                }
+                include(modImplementation("me.lucko:fabric-permissions-api:${'$'}{project.permissions_api_version}"))
+                // modImplementation "mezz.jei:jei-1.19.2-fabric:11.6.0.1016"
+            }
+            processResources {
+                filesMatching("fabric.mod.json") {
+                    expand "supported_versions": project.supported_versions
+                }
+            }
+            jar {
+                classifier = 'dev'
+                ext {
+                    classifier = 'nested-ext'
+                }
+            }
+            tasks.withType(Jar).configureEach {
+                classifier = 'all'
+            }
+            publishing {
+                publications {
+                    mavenJava(MavenPublication) {
+                        artifact(remapJar) {
+                            classifier = 'sources'
+                        }
+                    }
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+
+        val route = com.modporter.routes.MigrationRoute(
+            id = "fabric-1.19.2-to-fabric-1.20.1",
+            from = "fabric@1.19.2",
+            to = "fabric@1.20.1",
+            rulePacks = listOf("fabric1192-fabric1201"),
+            validationProfile = "fabric-1.20.1",
+            status = com.modporter.routes.RouteStatus.EXPERIMENTAL,
+        )
+        val migCtx = com.modporter.routes.MigrationContext(
+            route = route,
+            source = com.modporter.platforms.PlatformProfile("fabric@1.19.2", 17, "yarn", "0.16.10", "8.10.2", "fabric-loom", "1.8.13", "1.19.2", ">=0.14.21", 10, 9),
+            target = com.modporter.platforms.PlatformProfile("fabric@1.20.1", 17, "yarn", "0.16.10", "8.10.2", "fabric-loom", "1.8.13", "1.20.1", ">=0.14.21", 15, 15),
+        )
+        val jarDir = tempDir.resolve("dsl-jars")
+        Files.createDirectories(jarDir)
+        fun shaOf(p: Path): String {
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            return java.util.HexFormat.of().formatHex(md.digest(Files.readAllBytes(p)))
+        }
+        fun makeJar(name: String, entry: String, content: ByteArray): Pair<String, String> {
+            val jar = jarDir.resolve(name)
+            java.util.jar.JarOutputStream(Files.newOutputStream(jar)).use { jos ->
+                jos.putNextEntry(java.util.jar.JarEntry(entry))
+                jos.write(content)
+                jos.closeEntry()
+            }
+            return name to shaOf(jar)
+        }
+        fun makeModJar(name: String, id: String, version: String): Pair<String, String> =
+            makeJar(name, "fabric.mod.json", """{"schemaVersion":1,"id":"$id","version":"$version"}""".toByteArray())
+        val (srcName, srcSha) = makeJar("src-mc.jar", "marker1192.txt", "1.19.2".toByteArray())
+        val (tgtName, tgtSha) = makeJar("tgt-mc.jar", "marker1201.txt", "1.20.1".toByteArray())
+        val targetMods = listOf(
+            makeModJar("fabric-loader.jar", "fabricloader", "0.16.10"),
+            makeModJar("fabric-api.jar", "fabric-api", "0.92.6+1.20.1"),
+            makeModJar("sgui.jar", "sgui", "1.2.2+1.20"),
+            makeModJar("cloth-config.jar", "cloth-config", "11.1.136"),
+            makeModJar("perms.jar", "fabric-permissions-api-v0", "0.3.1"),
+        )
+        val cpJson = targetMods.joinToString(",") { (n, s) -> """{"path":"$n","sha256":"$s"}""" }
+        val lockFile = jarDir.resolve("sdk-lock.json")
+        lockFile.writeText(
+            """
+            {
+              "schema": "modporter.sdk-pair.v1",
+              "route": "fabric-1.19.2-to-fabric-1.20.1",
+              "source": { "path": "$srcName", "sha256": "$srcSha" },
+              "target": { "path": "$tgtName", "sha256": "$tgtSha" },
+              "sourceClasspath": [],
+              "targetClasspath": [$cpJson]
+            }
+            """.trimIndent() + "\n"
+        )
+        val sdkPair = com.modporter.registry.SdkPair.resolve(lockFile, migCtx)
+        val sdk = Fabric1192SdkContext(sdkPair, stageAcrossPasses = false)
+        val res = Fabric1192GradleBuildPass(sdk).apply(proj)
+        assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
+
+        val buildOut = proj.resolve("build.gradle").readText()
+        val settingsOut = proj.resolve("settings.gradle").readText()
+        val propsOut = proj.resolve("gradle.properties").readText()
+
+        // Counterexample 1 assertions (plugins block only; comments, assignments, triple-quoted strings untouched)
+        assertTrue(buildOut.contains("id 'fabric-loom' version '1.8.13'"), buildOut)
+        assertTrue(buildOut.contains("// id 'fabric-loom' version '0.11.0'"), buildOut)
+        assertTrue(buildOut.contains("/* id 'fabric-loom' version '0.11.0' */"), buildOut)
+        assertTrue(buildOut.contains("def message = id 'fabric-loom' version '0.12.1'"), buildOut)
+        assertTrue(buildOut.contains("id 'fabric-loom' version '0.11.0'\nclassifier = 'from-doc'\njcenter()"), buildOut)
+
+        // Counterexample 2 assertions (archive tasks rewritten; ext, nested ext, publishing untouched)
+        assertTrue(buildOut.contains("ext {\n    classifier = 'server'\n}"), buildOut)
+        assertTrue(buildOut.contains("ext {\n        classifier = 'nested-ext'\n    }"), buildOut)
+        assertTrue(buildOut.contains("artifact(remapJar) {\n                classifier = 'sources'\n            }"), buildOut)
+        assertTrue(buildOut.contains("jar {\n    archiveClassifier.set('dev')"), buildOut)
+        assertTrue(buildOut.contains("tasks.withType(Jar).configureEach {\n    archiveClassifier.set('all')"), buildOut)
+
+        // Counterexample 3 assertions (per-scope repositories jcenter() handling)
+        assertTrue(buildOut.contains("repositories {\n    // mavenCentral()\n    mavenCentral()\n}"), buildOut)
+        assertTrue(buildOut.contains("subprojects {\n    repositories {\n        mavenCentral()\n    }\n}"), buildOut)
+        assertTrue(settingsOut.contains("dependencyResolutionManagement {\n    repositories {\n        mavenCentral()\n    }\n}"), settingsOut)
+
+        // Dynamic coord properties + supported_versions
+        assertTrue(propsOut.contains("supported_versions=1.20.1"), propsOut)
+        assertTrue(propsOut.contains("sgui_version=1.2.2+1.20"), propsOut)
+        assertTrue(propsOut.contains("cloth_config_api_version=11.1.136"), propsOut)
+        assertTrue(propsOut.contains("permissions_api_version=0.3.1"), propsOut)
+
+        // Negative: custom `jcenter { ... }` configuration closure fails closed with zero disk mutations
+        val negProj = tempDir.resolve("gradle-dsl-scope-neg")
+        Files.createDirectories(negProj.resolve("src/main/resources"))
+        negProj.resolve("src/main/resources/fabric.mod.json").writeText("""{"schemaVersion":1,"id":"negj","version":"1.0"}""")
+        val origNegBuild = "plugins {\n    id 'fabric-loom' version '1.0.1'\n}\nrepositories {\n    jcenter {\n        content { includeGroup 'com.example' }\n    }\n}\n"
+        negProj.resolve("build.gradle").writeText(origNegBuild)
+        val negRes = Fabric1192GradleBuildPass(Fabric1192SdkContext(null, stageAcrossPasses = false)).apply(negProj)
+        assertTrue(
+            negRes.refusals.any { it.ruleId == "fabric1192.gradle-8-compat" && it.reason.contains("[NON_LOSSLESS_FEATURE]") },
+            "Expected fail-closed refusal for custom jcenter { ... } block, got: ${negRes.refusals}",
+        )
+        assertEquals(origNegBuild, negProj.resolve("build.gradle").readText(), "build.gradle must not be mutated on refusal")
+    }
+
+    @Test
+    fun `migrates SaplingGenerator getTreeFeature ModifyVariable to RegistryKey and refuses removed Mixin Shadow fields`() {
+        val sdkNoIdx = Fabric1192SdkContext(null)
+        val proj = tempDir.resolve("sapling-pos")
+        writeProject(
+            proj,
+            mapOf(
+                "com/demo/SwampMixin.java" to """
+                    package com.demo;
+                    import net.minecraft.block.sapling.SaplingGenerator;
+                    import net.minecraft.util.registry.RegistryEntry;
+                    import net.minecraft.world.gen.feature.ConfiguredFeature;
+                    import net.minecraft.world.gen.feature.TreeConfiguredFeatures;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.ModifyVariable;
+                    @Mixin(SaplingGenerator.class)
+                    public class SwampMixin {
+                        @ModifyVariable(
+                            method = "generate",
+                            at = @At(
+                                value = "INVOKE_ASSIGN",
+                                target = "Lnet/minecraft/block/sapling/SaplingGenerator;getTreeFeature"
+                                    + "(Lnet/minecraft/util/math/random/Random;Z)"
+                                    + "Lnet/minecraft/util/registry/RegistryEntry;"
+                            )
+                        )
+                        private RegistryEntry<? extends ConfiguredFeature<?, ?>> swap(RegistryEntry<? extends ConfiguredFeature<?, ?>> tree) {
+                            if (tree == TreeConfiguredFeatures.OAK) return TreeConfiguredFeatures.SWAMP_OAK;
+                            return tree;
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val res = Fabric1192TypedApiPass(sdkNoIdx).apply(proj)
+        assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
+        val out = proj.resolve("src/main/java/com/demo/SwampMixin.java").readText()
+        assertTrue(out.contains("import net.minecraft.registry.RegistryKey;"), out)
+        assertTrue(out.contains("Lnet/minecraft/block/sapling/SaplingGenerator;getTreeFeature(Lnet/minecraft/util/math/random/Random;Z)Lnet/minecraft/registry/RegistryKey;"), out)
+        assertTrue(out.contains("private RegistryKey<ConfiguredFeature<?, ?>> swap(RegistryKey<ConfiguredFeature<?, ?>> tree)"), out)
+
+        // Negative 1: calling tree.value() on SaplingGenerator.getTreeFeature @ModifyVariable refuses fail-closed
+        val negSapling = tempDir.resolve("sapling-neg")
+        writeProject(
+            negSapling,
+            mapOf(
+                "com/demo/BadSwampMixin.java" to """
+                    package com.demo;
+                    import net.minecraft.block.sapling.SaplingGenerator;
+                    import net.minecraft.util.registry.RegistryEntry;
+                    import net.minecraft.world.gen.feature.ConfiguredFeature;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.ModifyVariable;
+                    @Mixin(SaplingGenerator.class)
+                    public class BadSwampMixin {
+                        @ModifyVariable(
+                            method = "generate",
+                            at = @At(value = "INVOKE_ASSIGN", target = "Lnet/minecraft/block/sapling/SaplingGenerator;getTreeFeature(Lnet/minecraft/util/math/random/Random;Z)Lnet/minecraft/util/registry/RegistryEntry;")
+                        )
+                        private RegistryEntry<? extends ConfiguredFeature<?, ?>> inspect(RegistryEntry<? extends ConfiguredFeature<?, ?>> tree) {
+                            Object v = tree.value();
+                            return tree;
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val negSaplingRes = Fabric1192TypedApiPass(sdkNoIdx).apply(negSapling)
+        assertTrue(
+            negSaplingRes.refusals.any { it.ruleId == "fabric1192.worldgen-structure" && it.reason.contains("[NON_LOSSLESS_FEATURE]") },
+            "Expected fail-closed refusal when SaplingGenerator Mixin calls tree.value(), got: ${negSaplingRes.refusals}",
+        )
+
+        // Negative 2: @Shadow field removed in 1.20.1 target SDK (e.g. SimpleRegistry.valueToEntryFunction) refuses fail-closed
+        val shadowDir = tempDir.resolve("shadow-sdk")
+        Files.createDirectories(shadowDir)
+        val poolSrc = javassist.ClassPool(true)
+        val srcSimple = poolSrc.makeClass("net.minecraft.util.registry.SimpleRegistry")
+        srcSimple.addField(javassist.CtField.make("private Object valueToEntryFunction;", srcSimple))
+        val srcJar = shadowDir.resolve("shadow-src.jar")
+        java.util.jar.JarOutputStream(Files.newOutputStream(srcJar)).use { jos ->
+            jos.putNextEntry(java.util.jar.JarEntry("net/minecraft/util/registry/SimpleRegistry.class"))
+            jos.write(srcSimple.toBytecode())
+            jos.closeEntry()
+        }
+        val poolTgt = javassist.ClassPool(true)
+        val tgtSimple = poolTgt.makeClass("net.minecraft.registry.SimpleRegistry")
+        tgtSimple.addField(javassist.CtField.make("private Object intrusiveValueToEntry;", tgtSimple))
+        val tgtJar = shadowDir.resolve("shadow-tgt.jar")
+        java.util.jar.JarOutputStream(Files.newOutputStream(tgtJar)).use { jos ->
+            jos.putNextEntry(java.util.jar.JarEntry("net/minecraft/registry/SimpleRegistry.class"))
+            jos.write(tgtSimple.toBytecode())
+            jos.closeEntry()
+        }
+        fun shaHex(p: Path): String =
+            java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(p)))
+        val shadowLock = shadowDir.resolve("sdk-lock.json")
+        shadowLock.writeText(
+            """
+            {
+              "schema": "modporter.sdk-pair.v1",
+              "route": "fabric-1.19.2-to-fabric-1.20.1",
+              "source": { "path": "shadow-src.jar", "sha256": "${shaHex(srcJar)}" },
+              "target": { "path": "shadow-tgt.jar", "sha256": "${shaHex(tgtJar)}" },
+              "sourceClasspath": [],
+              "targetClasspath": []
+            }
+            """.trimIndent() + "\n"
+        )
+        val shadowRoute = com.modporter.routes.MigrationRoute(
+            id = "fabric-1.19.2-to-fabric-1.20.1",
+            from = "fabric@1.19.2",
+            to = "fabric@1.20.1",
+            rulePacks = listOf("fabric1192-fabric1201"),
+            validationProfile = "fabric-1.20.1",
+            status = com.modporter.routes.RouteStatus.EXPERIMENTAL,
+        )
+        val shadowCtx = com.modporter.routes.MigrationContext(
+            route = shadowRoute,
+            source = com.modporter.platforms.PlatformProfile("fabric@1.19.2", 17, "yarn", "0.16.10", "8.10.2", "fabric-loom", "1.8.13", "1.19.2", ">=0.14.21", 10, 9),
+            target = com.modporter.platforms.PlatformProfile("fabric@1.20.1", 17, "yarn", "0.16.10", "8.10.2", "fabric-loom", "1.8.13", "1.20.1", ">=0.14.21", 15, 15),
+        )
+        val shadowPair = com.modporter.registry.SdkPair.resolve(shadowLock, shadowCtx)
+        val negShadow = tempDir.resolve("shadow-neg")
+        writeProject(
+            negShadow,
+            mapOf(
+                "com/demo/SimpleRegMixin.java" to """
+                    package com.demo;
+                    import net.minecraft.util.registry.SimpleRegistry;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    @Mixin(SimpleRegistry.class)
+                    public class SimpleRegMixin {
+                        @Shadow private Object valueToEntryFunction;
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val negShadowRes = Fabric1192TypedApiPass(Fabric1192SdkContext(shadowPair, stageAcrossPasses = false)).apply(negShadow)
+        assertTrue(
+            negShadowRes.refusals.any { it.ruleId == "fabric1192.mixin-accessor-rename" && it.reason.contains("[NON_LOSSLESS_FEATURE]") && it.reason.contains("valueToEntryFunction") },
+            "Expected fail-closed refusal for removed @Shadow field valueToEntryFunction, got: ${negShadowRes.refusals}",
+        )
+
+        // Generated non-Mixin bridge classes (ModPorterItemGroupBridge) must NEVER be emitted inside a *.mixins.json package
+        val mixinPkgProj = tempDir.resolve("helper-avoids-mixin-pkg")
+        writeProject(
+            mixinPkgProj,
+            mapOf(
+                "com/demo/mixin/DummyMixin.java" to """
+                    package com.demo.mixin;
+                    public class DummyMixin {}
+                """.trimIndent() + "\n",
+                "com/demo/common/DemoMod.java" to """
+                    package com.demo.common;
+                    import net.fabricmc.fabric.api.client.itemgroup.FabricItemGroupBuilder;
+                    import net.minecraft.item.ItemGroup;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.item.Items;
+                    import net.minecraft.util.Identifier;
+                    public class DemoMod {
+                        public static final ItemGroup TAB = FabricItemGroupBuilder.build(
+                            new Identifier("demo", "tab"),
+                            () -> new ItemStack(Items.STICK)
+                        );
+                    }
+                """.trimIndent() + "\n",
+            ),
+            extraResources = mapOf(
+                "fabric.mod.json" to """{"schemaVersion":1,"id":"demo","version":"1.0","mixins":["demo.mixins.json"],"depends":{"minecraft":"1.19.2"}}""",
+                "demo.mixins.json" to """{"required":true,"package":"com.demo.mixin","compatibilityLevel":"JAVA_17","mixins":["DummyMixin"]}""",
+            ),
+        )
+        val helperSdk = Fabric1192SdkContext(null, stageAcrossPasses = false)
+        assertTrue(Fabric1192TypedApiPass(helperSdk).apply(mixinPkgProj).refusals.isEmpty())
+        assertTrue(Fabric1192ResourcePass(helperSdk).apply(mixinPkgProj).refusals.isEmpty())
+        assertFalse(Files.exists(mixinPkgProj.resolve("src/main/java/com/demo/mixin/ModPorterItemGroupBridge.java")))
+        assertTrue(Files.exists(mixinPkgProj.resolve("src/main/java/com/demo/common/ModPorterItemGroupBridge.java")))
+    }
 }

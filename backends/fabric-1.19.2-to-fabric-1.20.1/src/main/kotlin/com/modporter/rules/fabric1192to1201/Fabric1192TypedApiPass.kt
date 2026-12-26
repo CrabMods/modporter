@@ -3,7 +3,9 @@ package com.modporter.rules.fabric1192to1201
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.ImportDeclaration
 import com.github.javaparser.ast.NodeList
+import com.github.javaparser.ast.body.CallableDeclaration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
@@ -30,8 +32,14 @@ import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
+import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.DoStmt
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ForEachStmt
+import com.github.javaparser.ast.stmt.ForStmt
+import com.github.javaparser.ast.stmt.IfStmt
+import com.github.javaparser.ast.stmt.WhileStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.WildcardType
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
@@ -91,6 +99,12 @@ internal class Fabric1192TypedApiPass(
         "fabric1192.network-handler",
         "fabric1192.command-feedback",
         "fabric1192.nullable-import",
+        "fabric1192.shader-program",
+        "fabric1192.server-translations",
+        "fabric1192.tooltip-context",
+        "fabric1192.world-api",
+        "fabric1192.text-api",
+        "fabric1192.recipe-api",
     )
 
     internal sealed class LvtAlignment {
@@ -499,7 +513,7 @@ internal class Fabric1192TypedApiPass(
         )
 
         val mixinPkg = discoverPrimaryMixinPackage(info)
-        val basePkg = discoverBasePackage(parsed)
+        val basePkg = Fabric1192ProjectLayout.discoverSafeHelperPackage(root, parsed)
         val biomeBridgeFqn = if (basePkg.isEmpty()) BIOME_BRIDGE_SIMPLE else "$basePkg.$BIOME_BRIDGE_SIMPLE"
         var needsLoginHandlerAccessor = false
         var needsBiomeBridge = false
@@ -891,6 +905,16 @@ internal class Fabric1192TypedApiPass(
                             call.replace(parseExpr(replSrc))
                             mark("fabric1192.joml-math", line, "Migrate Vec3f.copy() -> new Vector3f(...)", before, replSrc)
                         }
+                        "getDegreesQuaternion", "getRadialQuaternion" -> if (call.arguments.size == 1) {
+                            val qRef = if (resolver.isSimpleNameSafeAt(call, "Quaternionf", "org.joml.Quaternionf", willImportTarget = true)) {
+                                importsToAdd.add("org.joml.Quaternionf")
+                                "Quaternionf"
+                            } else "org.joml.Quaternionf"
+                            val jomlMethod = if (call.nameAsString == "getDegreesQuaternion") "fromAxisAngleDeg" else "fromAxisAngleRad"
+                            val replSrc = "new $qRef().$jomlMethod($scope, ${call.arguments[0]})"
+                            call.replace(parseExpr(replSrc))
+                            mark("fabric1192.joml-math", line, "Migrate Vec3f.${call.nameAsString}(angle) -> new Quaternionf().$jomlMethod(axis, angle)", before, replSrc)
+                        }
                     }
                 }
             }
@@ -915,6 +939,14 @@ internal class Fabric1192TypedApiPass(
                 if (resolver.resolveStaticTypeExpr(fa.scope) != null) continue
                 val recvType = resolver.resolveExprType(fa.scope)?.replace('$', '.') ?: continue
                 if (!resolver.isSubtypeOrEqual(recvType, setOf("net.minecraft.entity.Entity"))) continue
+                // Skip if Mixin class declares @Shadow world (Mixin @Shadow accesses private Entity.world directly)
+                if (fa.scope is ThisExpr) {
+                    val td = resolver.findEnclosingType(fa)
+                    val hasShadowWorld = td?.members?.filterIsInstance<FieldDeclaration>()?.any { fd ->
+                        fd.variables.any { it.nameAsString == "world" }
+                    } == true
+                    if (hasShadowWorld) continue
+                }
                 val parent = fa.parentNode.orElse(null)
                 if (parent is AssignExpr && parent.target === fa) {
                     refusals.add(
@@ -964,6 +996,82 @@ internal class Fabric1192TypedApiPass(
             }
 
             val targetIndex = sdk.targetIndex
+
+            // 4.1 Rule: fabric1192.entity-world (Entity.stepHeight -> getStepHeight()/setStepHeight(float), privatized in 1.19.4)
+            val hasEntityStepHeightAccessors = targetIndex == null || (
+                !targetIndex.isFieldPublic("net.minecraft.entity.Entity", "stepHeight") &&
+                    targetIndex.hasMethodWithArity("net.minecraft.entity.Entity", "getStepHeight", 0) &&
+                    targetIndex.hasMethodWithArity("net.minecraft.entity.Entity", "setStepHeight", 1)
+                )
+            if (hasEntityStepHeightAccessors) {
+                for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+                    if (fa.nameAsString != "stepHeight") continue
+                    if (resolver.resolveStaticTypeExpr(fa.scope) != null) continue
+                    val recvType = resolver.resolveExprType(fa.scope)?.replace('$', '.') ?: continue
+                    if (!resolver.isSubtypeOrEqual(recvType, setOf("net.minecraft.entity.Entity"))) continue
+                    if (fa.scope is ThisExpr) {
+                        val td = resolver.findEnclosingType(fa)
+                        val hasShadow = td?.members?.filterIsInstance<FieldDeclaration>()?.any { fd ->
+                            fd.variables.any { it.nameAsString == "stepHeight" }
+                        } == true
+                        if (hasShadow) continue
+                    }
+                    val line = fa.begin.map { it.line }.orElse(1)
+                    val parent = fa.parentNode.orElse(null)
+                    if (parent is AssignExpr && parent.target === fa) {
+                        val before = parent.toString()
+                        val scStr = fa.scope.toString()
+                        val vStr = parent.value.toString()
+                        val replSrc = when (parent.operator) {
+                            AssignExpr.Operator.ASSIGN -> "$scStr.setStepHeight($vStr)"
+                            AssignExpr.Operator.PLUS -> "$scStr.setStepHeight($scStr.getStepHeight() + ($vStr))"
+                            AssignExpr.Operator.MINUS -> "$scStr.setStepHeight($scStr.getStepHeight() - ($vStr))"
+                            else -> {
+                                refusals.add(RuleRefusal("fabric1192.entity-world", file, line, "[NON_LOSSLESS_FEATURE] Unsupported compound assignment to Entity.stepHeight: $before"))
+                                continue
+                            }
+                        }
+                        parent.replace(parseExpr(replSrc))
+                        mark("fabric1192.entity-world", line, "Migrate Entity.stepHeight write -> setStepHeight(...)", before, replSrc)
+                    } else {
+                        val before = fa.toString()
+                        val repl = MethodCallExpr(fa.scope.clone(), "getStepHeight")
+                        fa.replace(repl)
+                        mark("fabric1192.entity-world", line, "Migrate Entity.stepHeight read -> getStepHeight()", before, repl.toString())
+                    }
+                }
+                for (ne in cu.findAll(NameExpr::class.java).toList()) {
+                    if (ne.nameAsString != "stepHeight") continue
+                    if (!resolver.isInsideEntityTypeOrMixin(ne)) continue
+                    if (resolver.hasLocalOrParamNamed(ne, "stepHeight")) continue
+                    val td = resolver.findEnclosingType(ne)
+                    val hasShadow = td?.members?.filterIsInstance<FieldDeclaration>()?.any { fd ->
+                        fd.variables.any { it.nameAsString == "stepHeight" }
+                    } == true
+                    if (hasShadow) continue
+                    val line = ne.begin.map { it.line }.orElse(1)
+                    val parent = ne.parentNode.orElse(null)
+                    if (parent is AssignExpr && parent.target === ne) {
+                        val before = parent.toString()
+                        val vStr = parent.value.toString()
+                        val replSrc = when (parent.operator) {
+                            AssignExpr.Operator.ASSIGN -> "this.setStepHeight($vStr)"
+                            AssignExpr.Operator.PLUS -> "this.setStepHeight(this.getStepHeight() + ($vStr))"
+                            AssignExpr.Operator.MINUS -> "this.setStepHeight(this.getStepHeight() - ($vStr))"
+                            else -> {
+                                refusals.add(RuleRefusal("fabric1192.entity-world", file, line, "[NON_LOSSLESS_FEATURE] Unsupported compound assignment to inherited Entity.stepHeight: $before"))
+                                continue
+                            }
+                        }
+                        parent.replace(parseExpr(replSrc))
+                        mark("fabric1192.entity-world", line, "Migrate inherited Entity.stepHeight write -> this.setStepHeight(...)", before, replSrc)
+                    } else {
+                        val before = ne.toString()
+                        ne.replace(parseExpr("this.getStepHeight()"))
+                        mark("fabric1192.entity-world", line, "Migrate inherited Entity.stepHeight read -> this.getStepHeight()", before, "this.getStepHeight()")
+                    }
+                }
+            }
 
             // 4a. Rule: fabric1192.living-entity-api
             //     - ServerPlayerEntity.getWorld() -> getServerWorld() (covariant ServerWorld return moved in 1.20)
@@ -1800,6 +1908,18 @@ internal class Fabric1192TypedApiPass(
                         }
                     }
                 }
+                for (oce in cu.findAll(ObjectCreationExpr::class.java)) {
+                    val body = oce.anonymousClassBody.orElse(null) ?: continue
+                    val tFqn = resolver.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
+                    if (!resolver.isSubtypeOrEqual(tFqn, setOf("net.minecraft.screen.ScreenHandler"))) continue
+                    for (md in body.filterIsInstance<MethodDeclaration>()) {
+                        if (md.nameAsString == "transferSlot" && md.parameters.size == 2) {
+                            val before = md.declarationAsString
+                            md.setName("quickMove")
+                            mark("fabric1192.screen-handler", md.begin.map { it.line }.orElse(1), "Rename anonymous ScreenHandler.transferSlot override -> quickMove", before, md.declarationAsString)
+                        }
+                    }
+                }
                 for (mc in cu.findAll(MethodCallExpr::class.java)) {
                     if (mc.nameAsString != "transferSlot" || mc.arguments.size != 2) continue
                     val sc = mc.scope.orElse(null)
@@ -1827,6 +1947,18 @@ internal class Fabric1192TypedApiPass(
                             val before = md.declarationAsString
                             md.setName("onClosed")
                             mark("fabric1192.screen-handler", md.begin.map { it.line }.orElse(1), "Rename ScreenHandler.close override -> onClosed", before, md.declarationAsString)
+                        }
+                    }
+                }
+                for (oce in cu.findAll(ObjectCreationExpr::class.java)) {
+                    val body = oce.anonymousClassBody.orElse(null) ?: continue
+                    val tFqn = resolver.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
+                    if (!resolver.isSubtypeOrEqual(tFqn, setOf("net.minecraft.screen.ScreenHandler"))) continue
+                    for (md in body.filterIsInstance<MethodDeclaration>()) {
+                        if (md.nameAsString == "close" && md.parameters.size == 1) {
+                            val before = md.declarationAsString
+                            md.setName("onClosed")
+                            mark("fabric1192.screen-handler", md.begin.map { it.line }.orElse(1), "Rename anonymous ScreenHandler.close override -> onClosed", before, md.declarationAsString)
                         }
                     }
                 }
@@ -1915,17 +2047,22 @@ internal class Fabric1192TypedApiPass(
                 }
             }
 
-            // 4e3c. ItemStack.getEquipSound() (removed in 1.19.4) ->
-            //       Optional.ofNullable(Equipment.fromStack(stack)).map(Equipment::getEquipSound).orElse(null)
+            // 4e3c. ItemStack.getEquipSound() & Item.getEquipSound() (removed in 1.19.4) ->
+            //       Optional.ofNullable(Equipment.fromStack(...)).map(Equipment::getEquipSound).orElse(null)
             val hasEquipmentFromStack = targetIndex == null ||
                 (targetIndex.hasMethod("net.minecraft.item.Equipment", "fromStack") &&
                     !targetIndex.hasMethod("net.minecraft.item.ItemStack", "getEquipSound"))
+            val itemEquipSoundRemoved = targetIndex == null || !targetIndex.hasMethod("net.minecraft.item.Item", "getEquipSound")
             if (hasEquipmentFromStack) {
                 for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
                     if (mc.nameAsString != "getEquipSound" || mc.arguments.isNotEmpty()) continue
                     val sc = mc.scope.orElse(null) ?: continue
                     val recvType = resolver.resolveExprType(sc)?.replace('$', '.') ?: continue
-                    if (recvType != "net.minecraft.item.ItemStack") continue
+                    val isStack = recvType == "net.minecraft.item.ItemStack"
+                    val isNonEquipItem = !isStack && itemEquipSoundRemoved &&
+                        resolver.isSubtypeOrEqual(recvType, setOf("net.minecraft.item.Item")) &&
+                        !resolver.isSubtypeOrEqual(recvType, setOf("net.minecraft.item.Equipment", "net.minecraft.item.ArmorItem", "net.minecraft.item.ElytraItem", "net.minecraft.item.ShieldItem"))
+                    if (!isStack && !isNonEquipItem) continue
                     val optRef = if (resolver.isSimpleNameSafeAt(mc, "Optional", "java.util.Optional", willImportTarget = true)) {
                         importsToAdd.add("java.util.Optional")
                         "Optional"
@@ -1935,9 +2072,10 @@ internal class Fabric1192TypedApiPass(
                         "Equipment"
                     } else "net.minecraft.item.Equipment"
                     val before = mc.toString()
-                    val replSrc = "$optRef.ofNullable($eqRef.fromStack($sc)).map($eqRef::getEquipSound).orElse(null)"
+                    val stackExpr = if (isStack) "$sc" else "($sc).getDefaultStack()"
+                    val replSrc = "$optRef.ofNullable($eqRef.fromStack($stackExpr)).map($eqRef::getEquipSound).orElse(null)"
                     mc.replace(parseExpr(replSrc))
-                    mark("fabric1192.sound-event", mc.begin.map { it.line }.orElse(1), "Migrate removed ItemStack.getEquipSound() -> Equipment.fromStack(...).getEquipSound()", before, replSrc)
+                    mark("fabric1192.sound-event", mc.begin.map { it.line }.orElse(1), "Migrate removed ${if (isStack) "ItemStack" else "Item"}.getEquipSound() -> Equipment.fromStack(...).getEquipSound()", before, replSrc)
                 }
             }
 
@@ -2048,6 +2186,106 @@ internal class Fabric1192TypedApiPass(
                 }
             }
 
+            // 4e4b. Rule: fabric1192.worldgen-structure
+            //       SaplingGenerator.getTreeFeature(Random, boolean) changed return type from
+            //       RegistryEntry<? extends ConfiguredFeature<?, ?>> (1.19.2) -> RegistryKey<ConfiguredFeature<?, ?>> (1.20.1)
+            val srcIdxForSapling = sdk.sourceIndex
+            val saplingTreeIsKey =
+                (srcIdxForSapling == null || srcIdxForSapling.hasMethod(
+                    "net.minecraft.block.sapling.SaplingGenerator",
+                    "getTreeFeature",
+                    "(Lnet/minecraft/util/math/random/Random;Z)Lnet/minecraft/util/registry/RegistryEntry;",
+                )) &&
+                    (targetIndex == null || targetIndex.hasMethod(
+                        "net.minecraft.block.sapling.SaplingGenerator",
+                        "getTreeFeature",
+                        "(Lnet/minecraft/util/math/random/Random;Z)Lnet/minecraft/registry/RegistryKey;",
+                    ))
+            if (saplingTreeIsKey) {
+                fun evalStringConcat(e: Expression): String? = when (e) {
+                    is StringLiteralExpr -> e.value
+                    is EnclosedExpr -> evalStringConcat(e.inner)
+                    is BinaryExpr -> if (e.operator == BinaryExpr.Operator.PLUS) {
+                        val l = evalStringConcat(e.left)
+                        val r = evalStringConcat(e.right)
+                        if (l != null && r != null) l + r else null
+                    } else null
+                    else -> null
+                }
+                val oldTargets = setOf(
+                    "Lnet/minecraft/block/sapling/SaplingGenerator;getTreeFeature(Lnet/minecraft/util/math/random/Random;Z)Lnet/minecraft/util/registry/RegistryEntry;",
+                    "Lnet/minecraft/block/sapling/SaplingGenerator;getTreeFeature(Lnet/minecraft/util/math/random/Random;Z)Lnet/minecraft/registry/entry/RegistryEntry;",
+                )
+                val newTargetDesc = "Lnet/minecraft/block/sapling/SaplingGenerator;getTreeFeature(Lnet/minecraft/util/math/random/Random;Z)Lnet/minecraft/registry/RegistryKey;"
+                val entryOnlyMethods = setOf("value", "getKey", "matchesKey", "matchesId", "isIn", "getType", "hasKeyAndValue", "streamTags", "getKeyOrValue", "matches")
+                for (td in cu.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java)) {
+                    val targets = resolver.resolveMixinTargets(td)
+                    if ("net.minecraft.block.sapling.SaplingGenerator" !in targets) continue
+                    for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                        val isModVar = md.annotations.any { it.nameAsString.substringAfterLast('.') == "ModifyVariable" }
+                        val isRedirect = md.annotations.any { it.nameAsString.substringAfterLast('.') == "Redirect" }
+                        if (!isModVar && !isRedirect) continue
+                        val matchingPairs = mutableListOf<com.github.javaparser.ast.expr.MemberValuePair>()
+                        for (ann in md.annotations) {
+                            val an = ann.nameAsString.substringAfterLast('.')
+                            if (an != "ModifyVariable" && an != "Redirect") continue
+                            for (atAnn in ann.findAll(NormalAnnotationExpr::class.java)) {
+                                if (atAnn.nameAsString.substringAfterLast('.') != "At") continue
+                                val pair = atAnn.pairs.firstOrNull { it.nameAsString == "target" } ?: continue
+                                val evaluated = evalStringConcat(pair.value) ?: continue
+                                if (evaluated in oldTargets) matchingPairs.add(pair)
+                            }
+                        }
+                        if (matchingPairs.isEmpty()) continue
+                        val retName = (md.type as? ClassOrInterfaceType)?.nameAsString
+                        if (retName != "RegistryEntry") continue
+                        val firstParam = if (isModVar) md.parameters.firstOrNull() else null
+                        if (isModVar && (firstParam == null || (firstParam.type as? ClassOrInterfaceType)?.nameAsString != "RegistryEntry")) {
+                            continue
+                        }
+                        val line = md.begin.map { it.line }.orElse(1)
+                        val usesEntryMethods = firstParam != null && md.body.map { body ->
+                            body.findAll(MethodCallExpr::class.java).any { mc ->
+                                val sc = mc.scope.orElse(null) as? NameExpr
+                                sc?.nameAsString == firstParam.nameAsString && mc.nameAsString in entryOnlyMethods
+                            }
+                        }.orElse(false)
+                        if (usesEntryMethods) {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric1192.worldgen-structure",
+                                    file,
+                                    line,
+                                    "[NON_LOSSLESS_FEATURE] SaplingGenerator.getTreeFeature Mixin calls RegistryEntry-specific methods on '${firstParam!!.nameAsString}' after 1.20.1 changed the return type to RegistryKey."
+                                )
+                            )
+                            continue
+                        }
+                        val keyRef = if (resolver.isSimpleNameSafeAt(md, "RegistryKey", "net.minecraft.registry.RegistryKey", willImportTarget = true)) {
+                            importsToAdd.add("net.minecraft.registry.RegistryKey")
+                            "RegistryKey"
+                        } else "net.minecraft.registry.RegistryKey"
+                        val newType = parser.parseType("$keyRef<ConfiguredFeature<?, ?>>").result.orElseThrow()
+                        for (pair in matchingPairs) {
+                            val before = pair.value.toString()
+                            pair.setValue(StringLiteralExpr(newTargetDesc))
+                            mark("fabric1192.worldgen-structure", pair.begin.map { it.line }.orElse(line), "Update SaplingGenerator.getTreeFeature @At target return descriptor to RegistryKey", before, "\"$newTargetDesc\"")
+                        }
+                        val oldRet = md.type.toString()
+                        md.setType(newType.clone())
+                        mark("fabric1192.worldgen-structure", line, "Migrate SaplingGenerator.getTreeFeature Mixin return type RegistryEntry -> RegistryKey", oldRet, newType.toString())
+                        if (firstParam != null) {
+                            val oldP = firstParam.type.toString()
+                            firstParam.setType(newType.clone())
+                            mark("fabric1192.worldgen-structure", firstParam.begin.map { it.line }.orElse(line), "Migrate SaplingGenerator.getTreeFeature @ModifyVariable param RegistryEntry -> RegistryKey", oldP, newType.toString())
+                        }
+                        if (!stillReferencesFqn(cu, resolver, "net.minecraft.util.registry.RegistryEntry")) {
+                            importsToRemove.add("net.minecraft.util.registry.RegistryEntry")
+                        }
+                    }
+                }
+            }
+
             // 4e5. Rule: fabric1192.mixin-accessor-rename
             //      SDK-verified 1.19.2 -> 1.20.1 field renames for Mixin @Accessor, Mixin @Shadow, and direct field accesses
             for (td in cu.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java)) {
@@ -2077,11 +2315,27 @@ internal class Fabric1192TypedApiPass(
                     }
                 }
                 // @Shadow field oldField -> newField (+ references inside the Mixin class)
+                // Also fail closed when a Minecraft @Shadow field was removed in 1.20.1 with no lossless rename.
+                fun resolveInIndex(idx: Fabric1192SdkContext.BytecodeIndex, fqn: String): String? {
+                    var cand = fqn
+                    repeat(4) {
+                        if (idx.hasClass(cand)) return cand
+                        val dot = cand.lastIndexOf('.')
+                        if (dot < 0) return null
+                        cand = cand.substring(0, dot) + '$' + cand.substring(dot + 1)
+                    }
+                    return null
+                }
                 for (fd in td.members.filterIsInstance<FieldDeclaration>()) {
-                    val isShadow = fd.annotations.any { it.nameAsString.substringAfterLast('.') == "Shadow" }
-                    if (!isShadow) continue
+                    val shadowAnn = fd.annotations.firstOrNull { it.nameAsString.substringAfterLast('.') == "Shadow" } ?: continue
+                    val skipExistenceCheck = shadowAnn is NormalAnnotationExpr && shadowAnn.pairs.any { p ->
+                        p.nameAsString == "aliases" ||
+                            p.nameAsString == "prefix" ||
+                            (p.nameAsString == "remap" && (p.value as? BooleanLiteralExpr)?.value == false)
+                    }
                     for (v in fd.variables) {
                         val oldField = v.nameAsString
+                        var renamed = false
                         for (tgt in targets) {
                             val newField = RENAMED_FIELDS[tgt to oldField] ?: continue
                             val validInTarget = targetIndex == null ||
@@ -2102,7 +2356,30 @@ internal class Fabric1192TypedApiPass(
                                 ne.setName(newField)
                                 mark("fabric1192.mixin-accessor-rename", ne.begin.map { it.line }.orElse(1), "Update $oldField -> $newField for renamed @Shadow", oldField, newField)
                             }
+                            renamed = true
                             break
+                        }
+                        if (!renamed && !skipExistenceCheck && targetIndex != null && '$' !in oldField && targets.all { it.startsWith("net.minecraft.") }) {
+                            val resolvedTargets = targets.mapNotNull { tgt ->
+                                val mapped = classRenames[tgt] ?: tgt
+                                resolveInIndex(targetIndex, mapped)
+                            }
+                            if (resolvedTargets.size == targets.size && resolvedTargets.none { targetIndex.hasFieldInHierarchy(it, oldField) }) {
+                                val srcIdx = sdk.sourceIndex
+                                val existedInSource = srcIdx == null || targets.any { tgt ->
+                                    resolveInIndex(srcIdx, tgt)?.let { srcIdx.hasFieldInHierarchy(it, oldField) } == true
+                                }
+                                if (existedInSource) {
+                                    refusals.add(
+                                        RuleRefusal(
+                                            "fabric1192.mixin-accessor-rename",
+                                            file,
+                                            v.begin.map { it.line }.orElse(1),
+                                            "[NON_LOSSLESS_FEATURE] Mixin @Shadow field '$oldField' on ${targets.joinToString()} was removed or restructured in Minecraft 1.20.1 with no proven lossless field rename."
+                                        )
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -2127,20 +2404,689 @@ internal class Fabric1192TypedApiPass(
 
             // 4f. Rule: fabric1192.command-feedback (ServerCommandSource.sendFeedback(text, broadcast) -> sendFeedback(() -> text, broadcast))
             if (targetIndex == null || targetIndex.hasMethod("net.minecraft.server.command.ServerCommandSource", "sendFeedback", "(Ljava/util/function/Supplier;Z)V")) {
+                val hasServerCommandImports = cu.imports.any {
+                    it.nameAsString == "net.minecraft.server.command.ServerCommandSource" ||
+                        it.nameAsString == "net.minecraft.server.command.CommandManager" ||
+                        it.nameAsString.startsWith("net.minecraft.server.command.")
+                }
+                fun isBrigadierExecutesParam(varName: String, anchor: com.github.javaparser.ast.Node): Boolean {
+                    if (!hasServerCommandImports) return false
+                    var cur: com.github.javaparser.ast.Node? = anchor
+                    while (true) {
+                        val node = cur ?: break
+                        if (node is LambdaExpr && node.parameters.size == 1 &&
+                            node.parameters[0].nameAsString == varName && node.parameters[0].type.isUnknownType
+                        ) {
+                            val call = node.parentNode.orElse(null) as? MethodCallExpr
+                            if (call != null && call.nameAsString == "executes" && call.arguments.size == 1) return true
+                        }
+                        cur = node.parentNode.orElse(null)
+                    }
+                    return false
+                }
+                fun isInferredServerCommandSource(expr: Expression): Boolean {
+                    if (expr is MethodCallExpr && expr.nameAsString == "getSource" && expr.arguments.isEmpty()) {
+                        val recv = expr.scope.orElse(null) as? NameExpr ?: return false
+                        return isBrigadierExecutesParam(recv.nameAsString, expr)
+                    }
+                    if (expr is NameExpr) {
+                        var cur: com.github.javaparser.ast.Node? = expr
+                        while (true) {
+                            val node = cur ?: break
+                            if (node is BlockStmt) {
+                                for (st in node.statements) {
+                                    val vd = (st as? ExpressionStmt)?.expression?.let { it as? VariableDeclarationExpr }
+                                        ?.variables?.firstOrNull { it.nameAsString == expr.nameAsString }
+                                    if (vd != null) {
+                                        val init = vd.initializer.orElse(null) ?: return false
+                                        return isInferredServerCommandSource(init)
+                                    }
+                                }
+                            }
+                            cur = node.parentNode.orElse(null)
+                        }
+                    }
+                    return false
+                }
+
+                var feedbackCounter = 0
                 for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
                     if (mc.nameAsString != "sendFeedback" || mc.arguments.size != 2) continue
                     val scope = mc.scope.orElse(null) ?: continue
-                    val recvType = resolver.resolveExprType(scope)?.replace('$', '.') ?: continue
-                    if (!resolver.isSubtypeOrEqual(recvType, setOf("net.minecraft.server.command.ServerCommandSource"))) continue
+                    val recvType = resolver.resolveExprType(scope)?.replace('$', '.')
+                    val isServerSource = (recvType != null && resolver.isSubtypeOrEqual(recvType, setOf("net.minecraft.server.command.ServerCommandSource"))) ||
+                        (recvType == null && isInferredServerCommandSource(scope))
+                    if (!isServerSource) continue
                     val arg0 = mc.arguments[0]
                     if (arg0 is LambdaExpr || arg0 is MethodReferenceExpr) continue
                     val arg0Type = resolver.resolveExprType(arg0)?.replace('$', '.')
                     if (arg0Type == "java.util.function.Supplier") continue
                     val line = mc.begin.map { it.line }.orElse(1)
                     val before = mc.toString()
-                    val wrapped = parseExpr("() -> $arg0")
-                    mc.setArgument(0, wrapped)
-                    mark("fabric1192.command-feedback", line, "Wrap ServerCommandSource.sendFeedback(Text, boolean) text argument in Supplier<Text>", before, mc.toString())
+
+                    // Check if arg0 captures any non-effectively-final local variable (e.g. loop counter `i`)
+                    val callable = mc.findAncestor(CallableDeclaration::class.java).orElse(null)
+                    val mutatedLocals = hashSetOf<String>()
+                    if (callable != null) {
+                        for (ae in callable.findAll(AssignExpr::class.java)) {
+                            (ae.target as? NameExpr)?.let { mutatedLocals.add(it.nameAsString) }
+                        }
+                        for (ue in callable.findAll(UnaryExpr::class.java)) {
+                            if (ue.operator in setOf(
+                                    UnaryExpr.Operator.PREFIX_INCREMENT,
+                                    UnaryExpr.Operator.POSTFIX_INCREMENT,
+                                    UnaryExpr.Operator.PREFIX_DECREMENT,
+                                    UnaryExpr.Operator.POSTFIX_DECREMENT,
+                                )
+                            ) {
+                                (ue.expression as? NameExpr)?.let { mutatedLocals.add(it.nameAsString) }
+                            }
+                        }
+                    }
+                    val capturesMutatedLocal = mutatedLocals.isNotEmpty() && arg0.findAll(NameExpr::class.java).any { ne ->
+                        ne.nameAsString in mutatedLocals && resolver.hasLocalOrParamNamed(ne, ne.nameAsString)
+                    }
+                    if (capturesMutatedLocal) {
+                        val exprStmt = mc.parentNode.orElse(null) as? ExpressionStmt
+                        val hoistedName = run {
+                            val usedNames = callable?.findAll(NameExpr::class.java)?.map { it.nameAsString }?.toSet().orEmpty() +
+                                callable?.findAll(VariableDeclarator::class.java)?.map { it.nameAsString }?.toSet().orEmpty()
+                            var cand: String
+                            do {
+                                feedbackCounter++
+                                cand = "__mpFeedback$feedbackCounter"
+                            } while (cand in usedNames)
+                            cand
+                        }
+                        val declStmt = exprStmt?.let {
+                            parser.parseStatement("final var $hoistedName = $arg0;").result.orElse(null)
+                        }
+                        val hoisted = if (exprStmt != null && declStmt != null) {
+                            when (val parent = exprStmt.parentNode.orElse(null)) {
+                                is BlockStmt -> {
+                                    val idx = parent.statements.indexOf(exprStmt)
+                                    if (idx >= 0) {
+                                        parent.statements.add(idx, declStmt)
+                                        true
+                                    } else false
+                                }
+                                is IfStmt -> {
+                                    when {
+                                        parent.thenStmt === exprStmt -> {
+                                            parent.setThenStmt(BlockStmt(NodeList(declStmt, exprStmt)))
+                                            true
+                                        }
+                                        parent.elseStmt.orElse(null) === exprStmt -> {
+                                            parent.setElseStmt(BlockStmt(NodeList(declStmt, exprStmt)))
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                }
+                                is ForStmt -> if (parent.body === exprStmt) {
+                                    parent.setBody(BlockStmt(NodeList(declStmt, exprStmt)))
+                                    true
+                                } else false
+                                is ForEachStmt -> if (parent.body === exprStmt) {
+                                    parent.setBody(BlockStmt(NodeList(declStmt, exprStmt)))
+                                    true
+                                } else false
+                                is WhileStmt -> if (parent.body === exprStmt) {
+                                    parent.setBody(BlockStmt(NodeList(declStmt, exprStmt)))
+                                    true
+                                } else false
+                                is DoStmt -> if (parent.body === exprStmt) {
+                                    parent.setBody(BlockStmt(NodeList(declStmt, exprStmt)))
+                                    true
+                                } else false
+                                else -> false
+                            }
+                        } else false
+                        if (!hoisted) {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric1192.command-feedback",
+                                    file,
+                                    line,
+                                    "[NON_LOSSLESS_FEATURE] sendFeedback argument captures non-effectively-final local variable in non-hoistable expression context."
+                                )
+                            )
+                            continue
+                        }
+                        mc.setArgument(0, parseExpr("() -> $hoistedName"))
+                        mark("fabric1192.command-feedback", line, "Hoist non-effectively-final sendFeedback argument and wrap in Supplier<Text>", before, mc.toString())
+                    } else {
+                        val wrapped = parseExpr("() -> $arg0")
+                        mc.setArgument(0, wrapped)
+                        mark("fabric1192.command-feedback", line, "Wrap ServerCommandSource.sendFeedback(Text, boolean) text argument in Supplier<Text>", before, mc.toString())
+                    }
+                }
+            }
+
+            // 4h. Rule: fabric1192.shader-program (GameRenderer.get*Shader -> GameRenderer.get*Program)
+            val gameRendererFqn = "net.minecraft.client.render.GameRenderer"
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                val oldName = mc.nameAsString
+                if (!oldName.startsWith("get") || !oldName.endsWith("Shader") || oldName == "getShader" || mc.arguments.isNotEmpty()) continue
+                val scope = mc.scope.orElse(null) ?: continue
+                if (resolver.resolveStaticTypeExpr(scope)?.replace('$', '.') != gameRendererFqn) continue
+                val newName = oldName.removeSuffix("Shader") + "Program"
+                val srcOk = sdk.sourceIndex == null || sdk.sourceIndex!!.hasMethod(gameRendererFqn, oldName)
+                val tgtOk = targetIndex == null || targetIndex.hasMethod(gameRendererFqn, newName)
+                if (!srcOk || !tgtOk) continue
+                val line = mc.begin.map { it.line }.orElse(1)
+                val before = mc.toString()
+                mc.setName(newName)
+                mark("fabric1192.shader-program", line, "Migrate GameRenderer.$oldName() -> GameRenderer.$newName()", before, mc.toString())
+            }
+            for (mref in cu.findAll(MethodReferenceExpr::class.java).toList()) {
+                val oldName = mref.identifier
+                if (!oldName.startsWith("get") || !oldName.endsWith("Shader") || oldName == "getShader") continue
+                if (resolver.resolveStaticTypeExpr(mref.scope)?.replace('$', '.') != gameRendererFqn) continue
+                val newName = oldName.removeSuffix("Shader") + "Program"
+                val srcOk = sdk.sourceIndex == null || sdk.sourceIndex!!.hasMethod(gameRendererFqn, oldName)
+                val tgtOk = targetIndex == null || targetIndex.hasMethod(gameRendererFqn, newName)
+                if (!srcOk || !tgtOk) continue
+                val line = mref.begin.map { it.line }.orElse(1)
+                val before = mref.toString()
+                mref.setIdentifier(newName)
+                mark("fabric1192.shader-program", line, "Migrate GameRenderer::$oldName -> GameRenderer::$newName", before, mref.toString())
+            }
+
+            // 4i. Rule: fabric1192.tooltip-context (TooltipContext.Default.NORMAL -> TooltipContext.BASIC)
+            if (targetIndex == null || targetIndex.hasField("net.minecraft.client.item.TooltipContext", "BASIC")) {
+                for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+                    if (fa.nameAsString != "NORMAL" && fa.nameAsString != "ADVANCED") continue
+                    val owner = resolver.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') ?: continue
+                    if (owner != "net.minecraft.client.item.TooltipContext.Default") continue
+                    val line = fa.begin.map { it.line }.orElse(1)
+                    val before = fa.toString()
+                    val tcRef = if (resolver.isSimpleNameSafeAt(fa, "TooltipContext", "net.minecraft.client.item.TooltipContext", willImportTarget = true)) {
+                        importsToAdd.add("net.minecraft.client.item.TooltipContext")
+                        "TooltipContext"
+                    } else "net.minecraft.client.item.TooltipContext"
+                    val newField = if (fa.nameAsString == "NORMAL") "BASIC" else "ADVANCED"
+                    val replSrc = "$tcRef.$newField"
+                    fa.replace(parseExpr(replSrc))
+                    mark("fabric1192.tooltip-context", line, "Migrate TooltipContext.Default.${fa.nameAsString} -> TooltipContext.$newField", before, replSrc)
+                }
+            }
+
+            // 4j. Rule: fabric1192.text-api (TranslatableTextContent 1/2-arg ctors -> 3-arg with null fallback)
+            val hasTranslatable3Arg = targetIndex == null || (
+                targetIndex.hasConstructorWithArity("net.minecraft.text.TranslatableTextContent", 3) &&
+                    !targetIndex.hasConstructorWithArity("net.minecraft.text.TranslatableTextContent", 1)
+                )
+            if (hasTranslatable3Arg) {
+                for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+                    if (oce.anonymousClassBody.isPresent || oce.arguments.size !in 1..2) continue
+                    val tFqn = resolver.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
+                    if (tFqn != "net.minecraft.text.TranslatableTextContent") continue
+                    val line = oce.begin.map { it.line }.orElse(1)
+                    val before = oce.toString()
+                    val ttcRef = if (resolver.isSimpleNameSafeAt(oce, "TranslatableTextContent", "net.minecraft.text.TranslatableTextContent", willImportTarget = true)) {
+                        importsToAdd.add("net.minecraft.text.TranslatableTextContent")
+                        "TranslatableTextContent"
+                    } else "net.minecraft.text.TranslatableTextContent"
+                    val replSrc = if (oce.arguments.size == 1) {
+                        "new $ttcRef(${oce.arguments[0]}, null, $ttcRef.EMPTY_ARGUMENTS)"
+                    } else {
+                        "new $ttcRef(${oce.arguments[0]}, null, ${oce.arguments[1]})"
+                    }
+                    oce.replace(parseExpr(replSrc))
+                    mark("fabric1192.text-api", line, "Migrate TranslatableTextContent ${oce.arguments.size}-arg constructor to 1.20.1 3-arg constructor", before, replSrc)
+                }
+            }
+
+            // 4k. Rule: fabric1192.server-translations (fr.catcore.server.translations.api -> xyz.nucleoid.server.translations.api)
+            val oldLocTargetFqn = "fr.catcore.server.translations.api.LocalizationTarget"
+            val newLocTargetFqn = "xyz.nucleoid.server.translations.api.LocalizationTarget"
+            val oldLocalizableFqn = "fr.catcore.server.translations.api.text.LocalizableText"
+            val newLocalizationFqn = "xyz.nucleoid.server.translations.api.Localization"
+            val hasOldTranslationsRef = cu.imports.any { it.nameAsString.startsWith("fr.catcore.server.translations.") } ||
+                cu.findAll(ClassOrInterfaceType::class.java).any {
+                    val fqn = resolver.resolveTypeFqn(it)?.replace('$', '.')
+                    fqn == oldLocTargetFqn || fqn == oldLocalizableFqn
+                }
+            if (hasOldTranslationsRef) {
+                val hasNucleoidTarget = targetIndex == null || (
+                    targetIndex.hasClass(newLocTargetFqn) &&
+                        targetIndex.hasClass(newLocalizationFqn) &&
+                        targetIndex.hasMethodWithArity(newLocalizationFqn, "text", 2)
+                    )
+                if (!hasNucleoidTarget) {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric1192.server-translations",
+                            file,
+                            1,
+                            "[MISSING_TARGET_SDK] Missing 1.20.1 xyz.nucleoid.server.translations.api target SDK for fr.catcore.server.translations.api migration."
+                        )
+                    )
+                } else {
+                    for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                        val scope = mc.scope.orElse(null) ?: continue
+                        if (resolver.resolveStaticTypeExpr(scope)?.replace('$', '.') != oldLocalizableFqn) continue
+                        val line = mc.begin.map { it.line }.orElse(1)
+                        if (mc.nameAsString == "asLocalizedFor" && mc.arguments.size == 2) {
+                            val before = mc.toString()
+                            val locRef = if (resolver.isSimpleNameSafeAt(mc, "Localization", newLocalizationFqn, willImportTarget = true)) {
+                                importsToAdd.add(newLocalizationFqn)
+                                "Localization"
+                            } else newLocalizationFqn
+                            val replSrc = "$locRef.text(${mc.arguments[0]}, ${mc.arguments[1]})"
+                            mc.replace(parseExpr(replSrc))
+                            importsToRemove.add(oldLocalizableFqn)
+                            mark("fabric1192.server-translations", line, "Migrate LocalizableText.asLocalizedFor -> Localization.text", before, replSrc)
+                        } else {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric1192.server-translations",
+                                    file,
+                                    line,
+                                    "[NON_LOSSLESS_FEATURE] Unsupported fr.catcore LocalizableText.${mc.nameAsString}(${mc.arguments.size} args) call."
+                                )
+                            )
+                        }
+                    }
+                    for (t in cu.findAll(ClassOrInterfaceType::class.java).toList()) {
+                        val fqn = resolver.resolveTypeFqn(t)?.replace('$', '.') ?: continue
+                        val line = t.begin.map { it.line }.orElse(1)
+                        if (fqn == oldLocalizableFqn) {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric1192.server-translations",
+                                    file,
+                                    line,
+                                    "[NON_LOSSLESS_FEATURE] Direct type reference to removed fr.catcore LocalizableText has no public 1.20.1 API equivalent."
+                                )
+                            )
+                        } else if (fqn == oldLocTargetFqn && t.scope.isPresent) {
+                            val before = t.toString()
+                            t.replace(resolver.buildQualifiedType(newLocTargetFqn, t))
+                            mark("fabric1192.server-translations", line, "Migrate qualified fr.catcore LocalizationTarget -> xyz.nucleoid", before, newLocTargetFqn)
+                        }
+                    }
+                    for (imp in cu.imports.toList()) {
+                        if (imp.isStatic || imp.isAsterisk) continue
+                        val line = imp.begin.map { it.line }.orElse(1)
+                        if (imp.nameAsString == oldLocTargetFqn) {
+                            importsToRemove.add(oldLocTargetFqn)
+                            importsToAdd.add(newLocTargetFqn)
+                            mark("fabric1192.server-translations", line, "Migrate fr.catcore LocalizationTarget import -> xyz.nucleoid", oldLocTargetFqn, newLocTargetFqn)
+                        } else if (imp.nameAsString == oldLocalizableFqn) {
+                            importsToRemove.add(oldLocalizableFqn)
+                            mark("fabric1192.server-translations", line, "Remove migrated fr.catcore LocalizableText import", oldLocalizableFqn, "(removed)")
+                        }
+                    }
+                }
+            }
+
+            // 4l. Rule: fabric1192.world-api
+            //   (a) @Mixin(...) extends World dummy 8-arg constructor -> 9-arg with DynamicRegistryManager
+            val hasWorld9Arg = targetIndex == null || targetIndex.hasConstructorWithArity("net.minecraft.world.World", 9)
+            if (hasWorld9Arg) {
+                for (cd in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                    if (cd.annotations.none { it.nameAsString.substringAfterLast('.') == "Mixin" }) continue
+                    val directSuper = cd.extendedTypes.firstOrNull()?.let { resolver.resolveTypeFqn(it)?.replace('$', '.') }
+                    if (directSuper != "net.minecraft.world.World") continue
+                    for (ctor in cd.constructors) {
+                        if (ctor.parameters.size != 8) continue
+                        val p0 = resolver.resolveTypeFqn(ctor.parameters[0].type)?.replace('$', '.')
+                        val p1 = resolver.resolveTypeFqn(ctor.parameters[1].type)?.replace('$', '.')
+                        val p2 = resolver.resolveTypeFqn(ctor.parameters[2].type)?.replace('$', '.')
+                        if (p0 != "net.minecraft.world.MutableWorldProperties" ||
+                            p1 != "net.minecraft.util.registry.RegistryKey" && p1 != "net.minecraft.registry.RegistryKey" ||
+                            p2 != "net.minecraft.util.registry.RegistryEntry" && p2 != "net.minecraft.registry.entry.RegistryEntry"
+                        ) continue
+                        val superCall = ctor.body.findAll(ExplicitConstructorInvocationStmt::class.java)
+                            .firstOrNull { !it.isThis && it.arguments.size == 8 } ?: continue
+                        val line = ctor.begin.map { it.line }.orElse(1)
+                        val before = ctor.declarationAsString
+                        val drmType = if (resolver.isSimpleNameSafeAt(ctor, "DynamicRegistryManager", "net.minecraft.registry.DynamicRegistryManager", willImportTarget = true)) {
+                            importsToAdd.add("net.minecraft.registry.DynamicRegistryManager")
+                            ClassOrInterfaceType(null, "DynamicRegistryManager")
+                        } else resolver.buildQualifiedType("net.minecraft.registry.DynamicRegistryManager")
+                        ctor.parameters.add(2, Parameter(drmType, "modporterRegistryManager"))
+                        superCall.arguments.add(2, NameExpr("modporterRegistryManager"))
+                        mark("fabric1192.world-api", line, "Insert 1.20.1 DynamicRegistryManager parameter into @Mixin World dummy constructor", before, ctor.declarationAsString)
+                    }
+                }
+            }
+            //   (b) for (ChunkSection sec : chunk.getSectionArray()) { ... sec.getYOffset() ... } -> indexed loop with ChunkSectionPos.getBlockCoord(chunk.sectionIndexToCoord(idx))
+            val canMigrateSectionYOffset = targetIndex == null || (
+                !targetIndex.hasMethod("net.minecraft.world.chunk.ChunkSection", "getYOffset") &&
+                    targetIndex.hasMethodWithArity("net.minecraft.world.HeightLimitView", "sectionIndexToCoord", 1) &&
+                    targetIndex.hasMethodWithArity("net.minecraft.util.math.ChunkSectionPos", "getBlockCoord", 1)
+                )
+            if (canMigrateSectionYOffset) {
+                var secLoopIdx = 0
+                for (fe in cu.findAll(ForEachStmt::class.java).toList()) {
+                    val parentBlock = fe.parentNode.orElse(null) as? BlockStmt ?: continue
+                    val iterCall = fe.iterable as? MethodCallExpr ?: continue
+                    if (iterCall.nameAsString != "getSectionArray" || iterCall.arguments.isNotEmpty()) continue
+                    val chunkScope = iterCall.scope.orElse(null) ?: continue
+                    if (chunkScope !is NameExpr && chunkScope !is FieldAccessExpr) continue
+                    val chunkType = resolver.resolveExprType(chunkScope)?.replace('$', '.') ?: continue
+                    if (!resolver.isSubtypeOrEqual(
+                            chunkType,
+                            setOf("net.minecraft.world.chunk.Chunk", "net.minecraft.world.chunk.WorldChunk", "net.minecraft.world.chunk.ProtoChunk")
+                        )
+                    ) continue
+                    val loopVar = fe.variable.variables.firstOrNull() ?: continue
+                    val loopVarType = resolver.resolveTypeFqn(loopVar.type)?.replace('$', '.')
+                    if (loopVarType != "net.minecraft.world.chunk.ChunkSection") continue
+                    val secName = loopVar.nameAsString
+                    val yOffsetCalls = fe.body.findAll(MethodCallExpr::class.java).filter { mc ->
+                        mc.nameAsString == "getYOffset" && mc.arguments.isEmpty() &&
+                            (mc.scope.orElse(null) as? NameExpr)?.nameAsString == secName
+                    }
+                    if (yOffsetCalls.isEmpty()) continue
+
+                    secLoopIdx++
+                    val arrVar = "__mpSections$secLoopIdx"
+                    val idxVar = "__mpSecIdx$secLoopIdx"
+                    val cspRef = if (resolver.isSimpleNameSafeAt(fe, "ChunkSectionPos", "net.minecraft.util.math.ChunkSectionPos", willImportTarget = true)) {
+                        importsToAdd.add("net.minecraft.util.math.ChunkSectionPos")
+                        "ChunkSectionPos"
+                    } else "net.minecraft.util.math.ChunkSectionPos"
+                    val line = fe.begin.map { it.line }.orElse(1)
+                    val before = fe.toString().lineSequence().firstOrNull() ?: "for ($secName : $iterCall)"
+                    for (yc in yOffsetCalls) {
+                        yc.replace(parseExpr("$cspRef.getBlockCoord($chunkScope.sectionIndexToCoord($idxVar))"))
+                    }
+                    val bodyBlock = (fe.body as? BlockStmt) ?: BlockStmt(NodeList(fe.body))
+                    val elemDecl = parser.parseStatement("${loopVar.type} $secName = $arrVar[$idxVar];").result
+                        .orElseThrow { IllegalStateException("Failed to build ChunkSection element decl") }
+                    bodyBlock.statements.add(0, elemDecl)
+                    val arrDecl = parser.parseStatement("final var $arrVar = $iterCall;").result
+                        .orElseThrow { IllegalStateException("Failed to build section array decl") }
+                    val indexedFor = parser.parseStatement("for (int $idxVar = 0; $idxVar < $arrVar.length; $idxVar++) {}").result
+                        .orElseThrow { IllegalStateException("Failed to build indexed for loop") } as ForStmt
+                    indexedFor.setBody(bodyBlock)
+                    val pos = parentBlock.statements.indexOf(fe)
+                    if (pos >= 0) {
+                        parentBlock.statements.set(pos, indexedFor)
+                        parentBlock.statements.add(pos, arrDecl)
+                        mark("fabric1192.world-api", line, "Migrate ChunkSection.getYOffset() in chunk.getSectionArray() loop to ChunkSectionPos.getBlockCoord(chunk.sectionIndexToCoord(idx))", before, "for (int $idxVar = 0; ...)")
+                    }
+                }
+                // Refuse any remaining ChunkSection.getYOffset() outside a chunk.getSectionArray() loop
+                for (mc in cu.findAll(MethodCallExpr::class.java)) {
+                    if (mc.nameAsString != "getYOffset" || mc.arguments.isNotEmpty()) continue
+                    val sc = mc.scope.orElse(null) ?: continue
+                    if (resolver.resolveExprType(sc)?.replace('$', '.') == "net.minecraft.world.chunk.ChunkSection") {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric1192.world-api",
+                                file,
+                                mc.begin.map { it.line }.orElse(1),
+                                "[NON_LOSSLESS_FEATURE] ChunkSection.getYOffset() outside a chunk.getSectionArray() loop cannot recover section index in 1.20.1."
+                            )
+                        )
+                    }
+                }
+            }
+
+            // 4m. Rule: fabric1192.block-api / registry-move / damage-source (NbtHelper.toBlockState, BlockArgumentParser.block, Properties.ROTATION_MAX, DamageSource.name, ItemStack.areNbtEqual/areItemsEqualIgnoreDamage, Enchantment.type)
+            //   (a) NbtHelper.toBlockState(nbt) -> NbtHelper.toBlockState(Registries.BLOCK.getReadOnlyWrapper(), nbt)
+            val hasNbtToBlockState2Arg = targetIndex == null || targetIndex.hasMethod(
+                "net.minecraft.nbt.NbtHelper",
+                "toBlockState",
+                "(Lnet/minecraft/registry/RegistryEntryLookup;Lnet/minecraft/nbt/NbtCompound;)Lnet/minecraft/block/BlockState;"
+            )
+            if (hasNbtToBlockState2Arg) {
+                for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (mc.nameAsString != "toBlockState" || mc.arguments.size != 1) continue
+                    val scope = mc.scope.orElse(null) ?: continue
+                    if (resolver.resolveStaticTypeExpr(scope)?.replace('$', '.') != "net.minecraft.nbt.NbtHelper") continue
+                    val line = mc.begin.map { it.line }.orElse(1)
+                    val before = mc.toString()
+                    val regRef = if (resolver.isSimpleNameSafeAt(mc, "Registries", "net.minecraft.registry.Registries", willImportTarget = true)) {
+                        importsToAdd.add("net.minecraft.registry.Registries")
+                        "Registries"
+                    } else "net.minecraft.registry.Registries"
+                    mc.arguments.add(0, parseExpr("$regRef.BLOCK.getReadOnlyWrapper()"))
+                    mark("fabric1192.block-api", line, "Prepend Registries.BLOCK.getReadOnlyWrapper() to NbtHelper.toBlockState(nbt)", before, mc.toString())
+                }
+            }
+
+            //   (b) BlockArgumentParser.block/blockOrTag(registry, ...) -> BlockArgumentParser.block(registry.getReadOnlyWrapper(), ...)
+            val hasBlockArgWrapper = targetIndex == null || targetIndex.hasMethod(
+                "net.minecraft.command.argument.BlockArgumentParser",
+                "block",
+                "(Lnet/minecraft/registry/RegistryWrapper;Ljava/lang/String;Z)Lnet/minecraft/command/argument/BlockArgumentParser\$BlockResult;"
+            )
+            if (hasBlockArgWrapper) {
+                for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if ((mc.nameAsString != "block" && mc.nameAsString != "blockOrTag") || mc.arguments.size != 3) continue
+                    val scope = mc.scope.orElse(null) ?: continue
+                    if (resolver.resolveStaticTypeExpr(scope)?.replace('$', '.') != "net.minecraft.command.argument.BlockArgumentParser") continue
+                    val arg0 = mc.arguments[0]
+                    val arg0Type = resolver.resolveExprType(arg0)?.replace('$', '.')
+                    val isBlockRegistry = arg0Type in setOf(
+                        "net.minecraft.util.registry.Registry",
+                        "net.minecraft.util.registry.DefaultedRegistry",
+                        "net.minecraft.registry.Registry",
+                        "net.minecraft.registry.DefaultedRegistry",
+                    ) || (arg0 is FieldAccessExpr && arg0.nameAsString == "BLOCK" && (
+                        resolver.resolveStaticTypeExpr(arg0.scope)?.replace('$', '.') in setOf("net.minecraft.util.registry.Registry", "net.minecraft.registry.Registries") ||
+                            (arg0.scope.toString() == "Registries" && "net.minecraft.registry.Registries" in importsToAdd) ||
+                            arg0.scope.toString() == "net.minecraft.registry.Registries"
+                        ))
+                    if (!isBlockRegistry) continue
+                    val line = mc.begin.map { it.line }.orElse(1)
+                    val before = mc.toString()
+                    mc.setArgument(0, parseExpr("$arg0.getReadOnlyWrapper()"))
+                    mark("fabric1192.registry-move", line, "Wrap Registry<Block> arg with getReadOnlyWrapper() in BlockArgumentParser.${mc.nameAsString}", before, mc.toString())
+                }
+            }
+
+            //   (c) Properties.ROTATION_MAX -> RotationPropertyHelper.getMax()
+            val hasRotationHelperMax = targetIndex == null || (
+                !targetIndex.hasField("net.minecraft.state.property.Properties", "ROTATION_MAX") &&
+                    targetIndex.hasMethodWithArity("net.minecraft.util.math.RotationPropertyHelper", "getMax", 0)
+                )
+            if (hasRotationHelperMax) {
+                for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+                    if (fa.nameAsString != "ROTATION_MAX") continue
+                    if (resolver.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') != "net.minecraft.state.property.Properties") continue
+                    val line = fa.begin.map { it.line }.orElse(1)
+                    val before = fa.toString()
+                    val rphRef = if (resolver.isSimpleNameSafeAt(fa, "RotationPropertyHelper", "net.minecraft.util.math.RotationPropertyHelper", willImportTarget = true)) {
+                        importsToAdd.add("net.minecraft.util.math.RotationPropertyHelper")
+                        "RotationPropertyHelper"
+                    } else "net.minecraft.util.math.RotationPropertyHelper"
+                    val replSrc = "$rphRef.getMax()"
+                    fa.replace(parseExpr(replSrc))
+                    mark("fabric1192.block-api", line, "Migrate Properties.ROTATION_MAX -> RotationPropertyHelper.getMax()", before, replSrc)
+                }
+            }
+
+            //   (d) DamageSource.name -> DamageSource.getName()
+            val hasDamageSourceGetName = targetIndex == null || (
+                !targetIndex.hasField("net.minecraft.entity.damage.DamageSource", "name") &&
+                    targetIndex.hasMethodWithArity("net.minecraft.entity.damage.DamageSource", "getName", 0)
+                )
+            if (hasDamageSourceGetName) {
+                for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+                    if (fa.nameAsString != "name") continue
+                    if (resolver.resolveStaticTypeExpr(fa.scope) != null) continue
+                    val recvType = resolver.resolveExprType(fa.scope)?.replace('$', '.') ?: continue
+                    if (!resolver.isSubtypeOrEqual(recvType, setOf("net.minecraft.entity.damage.DamageSource"))) continue
+                    val line = fa.begin.map { it.line }.orElse(1)
+                    val parent = fa.parentNode.orElse(null)
+                    if (parent is AssignExpr && parent.target === fa) {
+                        refusals.add(RuleRefusal("fabric1192.damage-source", file, line, "[NON_LOSSLESS_FEATURE] Direct write to DamageSource.name is not supported in 1.20.1."))
+                        continue
+                    }
+                    val before = fa.toString()
+                    val repl = MethodCallExpr(fa.scope.clone(), "getName")
+                    fa.replace(repl)
+                    mark("fabric1192.damage-source", line, "Migrate DamageSource.name field read -> DamageSource.getName()", before, repl.toString())
+                }
+            }
+
+            //   (e) Enchantment.type -> Enchantment.target
+            val hasEnchantmentTarget = targetIndex == null || (
+                !targetIndex.hasField("net.minecraft.enchantment.Enchantment", "type") &&
+                    targetIndex.hasField("net.minecraft.enchantment.Enchantment", "target")
+                )
+            if (hasEnchantmentTarget) {
+                for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+                    if (fa.nameAsString != "type") continue
+                    if (resolver.resolveStaticTypeExpr(fa.scope) != null) continue
+                    val recvType = resolver.resolveExprType(fa.scope)?.replace('$', '.') ?: continue
+                    if (!resolver.isSubtypeOrEqual(recvType, setOf("net.minecraft.enchantment.Enchantment"))) continue
+                    val line = fa.begin.map { it.line }.orElse(1)
+                    val before = fa.toString()
+                    fa.setName("target")
+                    mark("fabric1192.mixin-accessor-rename", line, "Migrate Enchantment.type -> Enchantment.target", before, fa.toString())
+                }
+            }
+
+            //   (f) ItemStack.areNbtEqual(a, b) & ItemStack.areItemsEqualIgnoreDamage(a, b)
+            val removedAreNbtEqual = targetIndex == null || !targetIndex.hasMethod("net.minecraft.item.ItemStack", "areNbtEqual")
+            val hasAreItemsEqual = targetIndex == null || (
+                !targetIndex.hasMethod("net.minecraft.item.ItemStack", "areItemsEqualIgnoreDamage") &&
+                    targetIndex.hasMethod("net.minecraft.item.ItemStack", "areItemsEqual")
+                )
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.arguments.size != 2) continue
+                val scope = mc.scope.orElse(null) ?: continue
+                if (resolver.resolveStaticTypeExpr(scope)?.replace('$', '.') != "net.minecraft.item.ItemStack") continue
+                val line = mc.begin.map { it.line }.orElse(1)
+                val before = mc.toString()
+                if (removedAreNbtEqual && mc.nameAsString == "areNbtEqual") {
+                    val a = mc.arguments[0]
+                    val b = mc.arguments[1]
+                    val pure = (a is NameExpr || a is FieldAccessExpr) && (b is NameExpr || b is FieldAccessExpr)
+                    if (!pure) {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric1192.block-api",
+                                file,
+                                line,
+                                "[EVALUATION_ORDER_UNSAFE] ItemStack.areNbtEqual($a, $b) has non-pure arguments that cannot be evaluated multiple times."
+                            )
+                        )
+                        continue
+                    }
+                    val replSrc = "(($a).isEmpty() ? ($b).isEmpty() : (!($b).isEmpty() && java.util.Objects.equals(($a).getNbt(), ($b).getNbt())))"
+                    mc.replace(parseExpr(replSrc))
+                    mark("fabric1192.block-api", line, "Inline removed ItemStack.areNbtEqual(a, b) with bit-exact empty/NBT check", before, replSrc)
+                } else if (hasAreItemsEqual && mc.nameAsString == "areItemsEqualIgnoreDamage") {
+                    mc.setName("areItemsEqual")
+                    mark("fabric1192.block-api", line, "Migrate ItemStack.areItemsEqualIgnoreDamage -> ItemStack.areItemsEqual", before, mc.toString())
+                }
+            }
+
+            //   (g) Instance ItemStack.isItemEqualIgnoreDamage(other) -> (!other.isEmpty() && stack.isOf(other.getItem()))
+            val removedInstIsItemEqualIgnoreDmg = targetIndex == null || !targetIndex.hasMethod("net.minecraft.item.ItemStack", "isItemEqualIgnoreDamage")
+            if (removedInstIsItemEqualIgnoreDmg) {
+                for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (mc.nameAsString != "isItemEqualIgnoreDamage" || mc.arguments.size != 1) continue
+                    val scope = mc.scope.orElse(null) ?: continue
+                    if (resolver.resolveExprType(scope)?.replace('$', '.') != "net.minecraft.item.ItemStack") continue
+                    val line = mc.begin.map { it.line }.orElse(1)
+                    val before = mc.toString()
+                    val other = mc.arguments[0]
+                    if (other !is NameExpr && other !is FieldAccessExpr) {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric1192.block-api",
+                                file,
+                                line,
+                                "[EVALUATION_ORDER_UNSAFE] ItemStack.isItemEqualIgnoreDamage($other) has non-pure argument that cannot be evaluated twice."
+                            )
+                        )
+                        continue
+                    }
+                    val replSrc = "(!($other).isEmpty() && $scope.isOf(($other).getItem()))"
+                    mc.replace(parseExpr(replSrc))
+                    mark("fabric1192.block-api", line, "Inline removed ItemStack.isItemEqualIgnoreDamage(other) with bit-exact 1.19.2 semantics", before, replSrc)
+                }
+            }
+
+            // 4n. Rule: fabric1192.recipe-api (Recipe.getOutput() -> getOutput(drm), Recipe.craft(inv) -> craft(inv, drm))
+            val hasRecipeOutputDrm = targetIndex == null || targetIndex.hasMethod(
+                "net.minecraft.recipe.Recipe",
+                "getOutput",
+                "(Lnet/minecraft/registry/DynamicRegistryManager;)Lnet/minecraft/item/ItemStack;"
+            )
+            if (hasRecipeOutputDrm) {
+                fun findDynamicRegistryManagerExpr(anchor: com.github.javaparser.ast.Node): String? {
+                    val drmTypes = setOf("net.minecraft.registry.DynamicRegistryManager", "net.minecraft.util.registry.DynamicRegistryManager")
+                    val worldTypes = setOf("net.minecraft.world.World", "net.minecraft.server.world.ServerWorld", "net.minecraft.client.world.ClientWorld")
+                    val entityTypes = setOf("net.minecraft.entity.Entity")
+                    var worldCand: String? = null
+                    var entityCand: String? = null
+                    fun inspectVar(vName: String, rawType: com.github.javaparser.ast.type.Type): String? {
+                        val fqn = resolver.resolveTypeFqn(rawType)?.replace('$', '.') ?: return null
+                        if (fqn in drmTypes) return vName
+                        if (worldCand == null && resolver.isSubtypeOrEqual(fqn, worldTypes)) worldCand = "$vName.getRegistryManager()"
+                        if (entityCand == null && resolver.isSubtypeOrEqual(fqn, entityTypes)) entityCand = "$vName.getWorld().getRegistryManager()"
+                        return null
+                    }
+                    var cur: com.github.javaparser.ast.Node? = anchor
+                    while (true) {
+                        val node = cur ?: break
+                        when (node) {
+                            is BlockStmt -> {
+                                for (st in node.statements) {
+                                    if (st === anchor || st.isAncestorOf(anchor)) break
+                                    val vde = (st as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: continue
+                                    for (vd in vde.variables) {
+                                        inspectVar(vd.nameAsString, vd.type)?.let { return it }
+                                    }
+                                }
+                            }
+                            is CallableDeclaration<*> -> {
+                                for (p in node.parameters) {
+                                    inspectVar(p.nameAsString, p.type)?.let { return it }
+                                }
+                            }
+                            is ClassOrInterfaceDeclaration -> {
+                                for (fd in node.fields) {
+                                    for (vd in fd.variables) {
+                                        inspectVar(vd.nameAsString, vd.type)?.let { return it }
+                                    }
+                                }
+                                val clsFqn = resolver.typeDeclFqn(node)
+                                if (worldCand == null) {
+                                    if (resolver.isSubtypeOrEqual(clsFqn, worldTypes)) worldCand = "this.getRegistryManager()"
+                                    else if (resolver.isSubtypeOrEqual(clsFqn, setOf("net.minecraft.block.entity.BlockEntity"))) worldCand = "this.world.getRegistryManager()"
+                                    else if (resolver.isSubtypeOrEqual(clsFqn, entityTypes)) worldCand = "this.getWorld().getRegistryManager()"
+                                }
+                            }
+                        }
+                        cur = node.parentNode.orElse(null)
+                    }
+                    return worldCand ?: entityCand
+                }
+                for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    val isGetOutput = mc.nameAsString == "getOutput" && mc.arguments.isEmpty()
+                    val isCraft = mc.nameAsString == "craft" && mc.arguments.size == 1
+                    if (!isGetOutput && !isCraft) continue
+                    val scope = mc.scope.orElse(null) ?: continue
+                    val recvType = resolver.resolveExprType(scope)?.replace('$', '.') ?: continue
+                    if (!resolver.isSubtypeOrEqual(recvType, setOf("net.minecraft.recipe.Recipe"))) continue
+                    val line = mc.begin.map { it.line }.orElse(1)
+                    val drmExpr = findDynamicRegistryManagerExpr(mc)
+                    if (drmExpr == null) {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric1192.recipe-api",
+                                file,
+                                line,
+                                "[NON_LOSSLESS_FEATURE] Recipe.${mc.nameAsString} requires 1.20.1 DynamicRegistryManager, and no provable DynamicRegistryManager or World is in scope."
+                            )
+                        )
+                        continue
+                    }
+                    val before = mc.toString()
+                    mc.addArgument(parseExpr(drmExpr))
+                    mark("fabric1192.recipe-api", line, "Pass $drmExpr to 1.20.1 Recipe.${mc.nameAsString}", before, mc.toString())
                 }
             }
 
@@ -2398,6 +3344,33 @@ internal class Fabric1192TypedApiPass(
                         mark(ruleId, line, "Qualify wildcard-imported static type $resolved -> $target", before, target)
                     }
                 }
+                // Rewrite wildcard imports of deleted 1.19.2 packages whose classes moved wholesale
+                for (imp in cu.imports.toList()) {
+                    if (imp.isStatic || !imp.isAsterisk) continue
+                    val line = imp.begin.map { it.line }.orElse(1)
+                    when (imp.nameAsString) {
+                        "net.minecraft.util.registry" -> {
+                            val ok = targetIndex == null || (
+                                targetIndex.hasClass("net.minecraft.registry.Registry") &&
+                                    !targetIndex.hasClass("net.minecraft.util.registry.Registry")
+                                )
+                            if (ok) {
+                                imp.replace(ImportDeclaration("net.minecraft.registry", false, true))
+                                mark("fabric1192.registry-move", line, "Migrate deleted wildcard package import net.minecraft.util.registry.* -> net.minecraft.registry.*", "import net.minecraft.util.registry.*;", "import net.minecraft.registry.*;")
+                            }
+                        }
+                        "net.minecraft.tag" -> {
+                            val ok = targetIndex == null || (
+                                targetIndex.hasClass("net.minecraft.registry.tag.BlockTags") &&
+                                    !targetIndex.hasClass("net.minecraft.tag.BlockTags")
+                                )
+                            if (ok) {
+                                imp.replace(ImportDeclaration("net.minecraft.registry.tag", false, true))
+                                mark("fabric1192.class-renames", line, "Migrate deleted wildcard package import net.minecraft.tag.* -> net.minecraft.registry.tag.*", "import net.minecraft.tag.*;", "import net.minecraft.registry.tag.*;")
+                            }
+                        }
+                    }
+                }
             }
 
             // Rewrite fully-qualified type refs for classRenames
@@ -2512,6 +3485,29 @@ internal class Fabric1192TypedApiPass(
         val newOuterFqn = "net.minecraft.loot.context.LootContextParameterSet"
         val newBuilderFqn = "$newOuterFqn.Builder"
         val migratedParams = linkedSetOf<LootParamKey>()
+        val downwardHelperCalls = linkedSetOf<LootParamKey>()
+
+        fun recordDownwardHelperCalls(
+            md: MethodDeclaration,
+            builderParamName: String,
+            resolver: Fabric1192AstResolver,
+        ) {
+            md.body.ifPresent { body ->
+                for (mc in body.findAll(MethodCallExpr::class.java)) {
+                    val idx = mc.arguments.indexOfFirst { it is NameExpr && it.nameAsString == builderParamName }
+                    if (idx < 0) continue
+                    val scope = mc.scope.orElse(null)
+                    val ownerFqn = if (scope != null) {
+                        resolver.resolveStaticTypeExpr(scope)?.replace('$', '.')
+                            ?: resolver.resolveExprType(scope)?.replace('$', '.')
+                    } else {
+                        resolver.findEnclosingType(mc)?.let { resolver.typeDeclFqn(it) }
+                    } ?: continue
+                    if (ownerFqn !in allTypes) continue
+                    downwardHelperCalls.add(LootParamKey(ownerFqn, mc.nameAsString, mc.arguments.size, idx))
+                }
+            }
+        }
 
         fun parseExpr(src: String): Expression = parser.parseExpression<Expression>(src).result
             .orElseThrow { IllegalStateException("Failed to parse expression: $src") }
@@ -2561,16 +3557,46 @@ internal class Fabric1192TypedApiPass(
             if (hasBlockDroppedStacksNew) {
                 for (cd in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
                     val clsFqn = resolver.typeDeclFqn(cd)
-                    if (!resolver.isSubtypeOrEqual(clsFqn, setOf("net.minecraft.block.Block", "net.minecraft.block.AbstractBlock"))) continue
+                    val isBlockClass = resolver.isSubtypeOrEqual(clsFqn, setOf("net.minecraft.block.Block", "net.minecraft.block.AbstractBlock"))
+                    val isBlockMixin = resolver.resolveMixinTargets(cd).any {
+                        resolver.isSubtypeOrEqual(it, setOf("net.minecraft.block.Block", "net.minecraft.block.AbstractBlock"))
+                    }
+                    if (!isBlockClass && !isBlockMixin) continue
                     for (md in cd.methods) {
-                        if (md.nameAsString != "getDroppedStacks" || md.parameters.size != 2) continue
-                        val p1 = md.parameters[1]
-                        if (resolver.resolveTypeFqn(p1.type)?.replace('$', '.') != oldBuilderFqn) continue
-                        val before = p1.type.toString()
-                        val nt = makeNewBuilderType(p1, resolver, importsToAdd)
-                        p1.setType(nt)
-                        mark(p1.begin.map { it.line }.orElse(1), "Migrate AbstractBlock.getDroppedStacks LootContext.Builder -> LootContextParameterSet.Builder", before, nt.toString())
-                        migratedParams.add(LootParamKey(clsFqn, md.nameAsString, 2, 1))
+                        if (isBlockClass && md.nameAsString == "getDroppedStacks" && md.parameters.size == 2) {
+                            val p1 = md.parameters[1]
+                            if (resolver.resolveTypeFqn(p1.type)?.replace('$', '.') != oldBuilderFqn) continue
+                            val before = p1.type.toString()
+                            val nt = makeNewBuilderType(p1, resolver, importsToAdd)
+                            p1.setType(nt)
+                            mark(p1.begin.map { it.line }.orElse(1), "Migrate AbstractBlock.getDroppedStacks LootContext.Builder -> LootContextParameterSet.Builder", before, nt.toString())
+                            migratedParams.add(LootParamKey(clsFqn, md.nameAsString, 2, 1))
+                            recordDownwardHelperCalls(md, p1.nameAsString, resolver)
+                        } else if (isBlockMixin) {
+                            val targetsDroppedStacks = md.annotations.any { ann ->
+                                ann.findAll(StringLiteralExpr::class.java).any { "getDroppedStacks" in it.value }
+                            }
+                            if (!targetsDroppedStacks) continue
+                            for ((idx, p) in md.parameters.withIndex()) {
+                                if (resolver.resolveTypeFqn(p.type)?.replace('$', '.') != oldBuilderFqn) continue
+                                val before = p.type.toString()
+                                val nt = makeNewBuilderType(p, resolver, importsToAdd)
+                                p.setType(nt)
+                                mark(p.begin.map { it.line }.orElse(1), "Migrate AbstractBlock Mixin getDroppedStacks LootContext.Builder -> LootContextParameterSet.Builder", before, nt.toString())
+                                for (ann in md.annotations) {
+                                    for (lit in ann.findAll(StringLiteralExpr::class.java)) {
+                                        if ("Lnet/minecraft/loot/context/LootContext\$Builder;" in lit.value) {
+                                            val b = lit.value
+                                            val a = b.replace("Lnet/minecraft/loot/context/LootContext\$Builder;", "Lnet/minecraft/loot/context/LootContextParameterSet\$Builder;")
+                                            lit.setValue(a)
+                                            mark(lit.begin.map { it.line }.orElse(1), "Update Mixin getDroppedStacks descriptor LootContext.Builder -> LootContextParameterSet.Builder", b, a)
+                                        }
+                                    }
+                                }
+                                migratedParams.add(LootParamKey(clsFqn, md.nameAsString, md.parameters.size, idx))
+                                recordDownwardHelperCalls(md, p.nameAsString, resolver)
+                            }
+                        }
                     }
                 }
             }
@@ -3000,6 +4026,70 @@ internal class Fabric1192TypedApiPass(
                     }
                 }
 
+                if (fileMod) {
+                    if (!stillReferencesFqn(cu, resolver, "net.minecraft.loot.context.LootContext")) {
+                        importsToRemove.add("net.minecraft.loot.context.LootContext")
+                    }
+                    for (rm in importsToRemove) cu.imports.removeIf { !it.isStatic && !it.isAsterisk && it.nameAsString == rm }
+                    for (add in importsToAdd) if (cu.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == add }) cu.addImport(add)
+                }
+            }
+        }
+
+        // Pass 2b: propagate LootContextParameterSet.Builder downward to project-local helper methods (e.g. interface static helpers called from getDroppedStacks)
+        if (downwardHelperCalls.isNotEmpty()) {
+            val hasGetOptional = targetIndex == null || targetIndex.hasMethod("net.minecraft.loot.context.LootContextParameterSet\$Builder", "getOptional")
+            for ((file, cu) in parsed) {
+                val resolver = Fabric1192AstResolver(cu, allTypes, typeSolver = sourceSolver, symbolSolverActive = hasSolver)
+                var fileMod = false
+                val importsToAdd = linkedSetOf<String>()
+                val importsToRemove = linkedSetOf<String>()
+
+                fun mark(line: Int, desc: String, before: String, after: String) {
+                    fileMod = true
+                    modifiedFiles.add(file)
+                    accepted.add(ruleId)
+                    changes.add(Change(file, line.coerceAtLeast(1), desc, before, after, Confidence.HIGH, ruleId))
+                }
+
+                for (cd in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                    val clsFqn = resolver.typeDeclFqn(cd)
+                    for (md in cd.methods) {
+                        for (key in downwardHelperCalls) {
+                            if (key.methodName != md.nameAsString || key.arity != md.parameters.size) continue
+                            if (!resolver.isSubtypeOrEqual(clsFqn, setOf(key.ownerFqn))) continue
+                            val p = md.parameters.getOrNull(key.paramIdx) ?: continue
+                            if (resolver.resolveTypeFqn(p.type)?.replace('$', '.') != oldBuilderFqn) continue
+                            val before = p.type.toString()
+                            val nt = makeNewBuilderType(p, resolver, importsToAdd)
+                            p.setType(nt)
+                            mark(p.begin.map { it.line }.orElse(1), "Propagate LootContextParameterSet.Builder downward to helper ${cd.nameAsString}.${md.nameAsString}", before, nt.toString())
+                            val pName = p.nameAsString
+                            md.body.ifPresent { body ->
+                                for (mc in body.findAll(MethodCallExpr::class.java).toList()) {
+                                    val sc = mc.scope.orElse(null) as? NameExpr ?: continue
+                                    if (sc.nameAsString != pName) continue
+                                    val line = mc.begin.map { it.line }.orElse(1)
+                                    val b = mc.toString()
+                                    when {
+                                        mc.nameAsString == "parameter" && mc.arguments.size == 2 -> {
+                                            mc.setName("add")
+                                            mark(line, "Migrate helper LootContextParameterSet.Builder.parameter -> add", b, mc.toString())
+                                        }
+                                        mc.nameAsString == "optionalParameter" && mc.arguments.size == 2 -> {
+                                            mc.setName("addOptional")
+                                            mark(line, "Migrate helper LootContextParameterSet.Builder.optionalParameter -> addOptional", b, mc.toString())
+                                        }
+                                        mc.nameAsString == "getNullable" && mc.arguments.size == 1 && hasGetOptional -> {
+                                            mc.setName("getOptional")
+                                            mark(line, "Migrate helper LootContextParameterSet.Builder.getNullable -> getOptional", b, mc.toString())
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if (fileMod) {
                     if (!stillReferencesFqn(cu, resolver, "net.minecraft.loot.context.LootContext")) {
                         importsToRemove.add("net.minecraft.loot.context.LootContext")
@@ -3444,12 +4534,6 @@ internal class Fabric1192TypedApiPass(
                 } else null
             }
         }
-    }
-
-    private fun discoverBasePackage(parsed: Map<Path, CompilationUnit>): String {
-        val pkgs = parsed.values.mapNotNull { cu -> cu.packageDeclaration.map { it.nameAsString }.orElse(null) }
-        if (pkgs.isEmpty()) return "com.modporter.generated"
-        return pkgs.minByOrNull { it.length } ?: "com.modporter.generated"
     }
 
     private fun bridgeRef(

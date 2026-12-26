@@ -147,6 +147,25 @@ internal class Fabric1192SdkContext(
             return runCatching { ct.getDeclaredField(fieldName) != null }.getOrDefault(false)
         }
 
+        fun hasFieldInHierarchy(ownerFqn: String, fieldName: String): Boolean {
+            val visited = hashSetOf<String>()
+            val queue = ArrayDeque<String>()
+            queue.add(ownerFqn)
+            var steps = 0
+            while (queue.isNotEmpty() && steps < 64) {
+                steps++
+                val cur = queue.removeFirst()
+                if (!visited.add(cur)) continue
+                val ct = getClass(cur) ?: continue
+                if (runCatching { ct.getDeclaredField(fieldName) != null }.getOrDefault(false)) {
+                    return true
+                }
+                runCatching { ct.superclass }.getOrNull()?.let { queue.add(it.name) }
+                runCatching { ct.interfaces }.getOrNull()?.forEach { queue.add(it.name) }
+            }
+            return false
+        }
+
         fun isFieldPublic(ownerFqn: String, fieldName: String): Boolean {
             val ct = getClass(ownerFqn) ?: return false
             val f = runCatching { ct.getDeclaredField(fieldName) }.getOrNull() ?: return false

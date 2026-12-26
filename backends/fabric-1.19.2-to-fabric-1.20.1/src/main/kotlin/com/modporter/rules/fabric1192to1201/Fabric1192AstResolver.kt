@@ -30,6 +30,7 @@ import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
+import com.github.javaparser.ast.expr.TypeExpr
 import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
@@ -255,6 +256,7 @@ internal class Fabric1192AstResolver(
     }
 
     fun resolveStaticTypeExpr(expr: Expression): String? = when (expr) {
+        is TypeExpr -> resolveTypeFqn(expr.type)
         is NameExpr -> {
             if (findDeclaredVariableType(expr, expr.nameAsString) != null) null
             else resolveUnqualifiedType(expr.nameAsString, expr)
@@ -884,6 +886,8 @@ internal class Fabric1192AstResolver(
             "net.minecraft.item.BlockItem",
             "net.minecraft.item.ItemGroup",
             "net.minecraft.item.ItemGroups",
+            "net.minecraft.client.item.TooltipContext",
+            "net.minecraft.client.item.TooltipContext.Default",
             "net.fabricmc.fabric.api.item.v1.FabricItemSettings",
             "net.fabricmc.fabric.api.client.itemgroup.FabricItemGroupBuilder",
             "net.minecraft.util.SignType",
@@ -1101,6 +1105,15 @@ internal class Fabric1192AstResolver(
             "net.minecraft.client.gui.widget.ElementListWidget.Entry" to setOf("net.minecraft.client.gui.widget.EntryListWidget.Entry"),
             "net.minecraft.entity.damage.EntityDamageSource" to setOf("net.minecraft.entity.damage.DamageSource"),
             "net.minecraft.entity.damage.ProjectileDamageSource" to setOf("net.minecraft.entity.damage.EntityDamageSource"),
+            "net.minecraft.recipe.AbstractCookingRecipe" to setOf("net.minecraft.recipe.Recipe"),
+            "net.minecraft.recipe.SmeltingRecipe" to setOf("net.minecraft.recipe.AbstractCookingRecipe"),
+            "net.minecraft.recipe.BlastingRecipe" to setOf("net.minecraft.recipe.AbstractCookingRecipe"),
+            "net.minecraft.recipe.SmokingRecipe" to setOf("net.minecraft.recipe.AbstractCookingRecipe"),
+            "net.minecraft.recipe.CampfireCookingRecipe" to setOf("net.minecraft.recipe.AbstractCookingRecipe"),
+            "net.minecraft.recipe.CraftingRecipe" to setOf("net.minecraft.recipe.Recipe"),
+            "net.minecraft.recipe.CuttingRecipe" to setOf("net.minecraft.recipe.Recipe"),
+            "net.minecraft.recipe.StonecuttingRecipe" to setOf("net.minecraft.recipe.CuttingRecipe"),
+            "net.minecraft.recipe.SmithingRecipe" to setOf("net.minecraft.recipe.Recipe"),
         )
 
         fun stripGenerics(raw: String): String {

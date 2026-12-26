@@ -62,7 +62,7 @@ internal object Fabric1192ItemGroupRewriter {
         accepted: MutableList<String>,
         modifiedFiles: MutableSet<Path>,
     ) {
-        val basePkg = discoverBasePackage(parsed)
+        val basePkg = Fabric1192ProjectLayout.discoverSafeHelperPackage(root, parsed)
         val bridgeFqn = if (basePkg.isEmpty()) BRIDGE_SIMPLE else "$basePkg.$BRIDGE_SIMPLE"
         var needsBridge = false
 
@@ -741,12 +741,6 @@ internal object Fabric1192ItemGroupRewriter {
         } else {
             bridgeFqn
         }
-    }
-
-    private fun discoverBasePackage(parsed: Map<Path, CompilationUnit>): String {
-        val pkgs = parsed.values.mapNotNull { cu -> cu.packageDeclaration.map { it.nameAsString }.orElse(null) }
-        if (pkgs.isEmpty()) return "com.modporter.generated"
-        return pkgs.minByOrNull { it.length } ?: "com.modporter.generated"
     }
 
     private fun generateBridgeSource(pkg: String): String {
