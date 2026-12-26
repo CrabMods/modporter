@@ -30,7 +30,9 @@ import kotlin.io.path.readText
  * - Explicitly refuses 1.13+ datapack tags, loot tables, loot modifiers, custom dimensions, worldgen,
  *   non-crafting 1.16.5 recipe types (smelting/blasting/smoking/campfire/stonecutting/smithing), and tag ingredients.
  */
-internal class Forge1165To1122ResourcePass : Pass {
+internal class Forge1165To1122ResourcePass(
+    private val staging: Forge1165To1122StagedWorkspace? = null,
+) : Pass {
     override val name = "Backport Forge 1.16.5 pack metadata, lang, and recipes to Forge 1.12.2"
     override val order = 30
     override val migratesBuildRoot = false
@@ -65,7 +67,10 @@ internal class Forge1165To1122ResourcePass : Pass {
     private fun run(project: Path, apply: Boolean): PassResult {
         if (!project.isDirectory(NOFOLLOW_LINKS)) return PassResult(name, emptyList())
         val resourcesRoot = project.resolve("src/main/resources")
-        if (!resourcesRoot.isDirectory(NOFOLLOW_LINKS)) return PassResult(name, emptyList())
+        if (!resourcesRoot.isDirectory(NOFOLLOW_LINKS)) {
+            if (apply) staging?.commitIfClean()
+            return PassResult(name, emptyList())
+        }
 
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
@@ -133,8 +138,10 @@ internal class Forge1165To1122ResourcePass : Pass {
                             }
                             val after = lines.joinToString("\n") + if (lines.isNotEmpty()) "\n" else ""
                             val dst = file.resolveSibling(file.fileName.toString().removeSuffix(".json") + ".lang")
-                            require(!Files.exists(dst, NOFOLLOW_LINKS)) {
-                                "Target legacy lang file already exists: ${project.relativize(dst)}"
+                            val dstExists = staging?.existsInOverlay(dst) ?: Files.exists(dst, NOFOLLOW_LINKS)
+                            if (dstExists) {
+                                errors += "${project.relativize(file)}: Target legacy lang file already exists: ${project.relativize(dst)}"
+                                return@forEach
                             }
                             pendingWrites += dst to after
                             pendingDeletes.add(file)
@@ -161,7 +168,8 @@ internal class Forge1165To1122ResourcePass : Pass {
         val provenModId = resolveProvenModIdForLang(project, resourcesRoot)
         if (provenModId != null) {
             val enUsLang = resourcesRoot.resolve("assets/$provenModId/lang/en_us.lang").normalize()
-            if (enUsLang !in convertedLangTargets && !Files.exists(enUsLang, NOFOLLOW_LINKS)) {
+            val enUsExists = staging?.existsInOverlay(enUsLang) ?: Files.exists(enUsLang, NOFOLLOW_LINKS)
+            if (enUsLang !in convertedLangTargets && !enUsExists) {
                 val stub = "# Empty Forge 1.12.2 language descriptor (source 1.16.5 mod had no en_us.json)\n"
                 pendingWrites += enUsLang to stub
                 changes += Change(
@@ -200,8 +208,10 @@ internal class Forge1165To1122ResourcePass : Pass {
                                 validate1122CraftingRecipe(before)
                                 val subRel = relParts.drop(2).joinToString("/")
                                 val dst = resourcesRoot.resolve("assets/$ns/recipes/$subRel")
-                                require(!Files.exists(dst, NOFOLLOW_LINKS)) {
-                                    "Target recipe already exists: ${project.relativize(dst)}"
+                                val dstExists = staging?.existsInOverlay(dst) ?: Files.exists(dst, NOFOLLOW_LINKS)
+                                if (dstExists) {
+                                    errors += "${project.relativize(file)}: Target recipe already exists: ${project.relativize(dst)}"
+                                    return@forEach
                                 }
                                 pendingWrites += dst to before
                                 pendingDeletes.add(file)
@@ -224,18 +234,28 @@ internal class Forge1165To1122ResourcePass : Pass {
             }
         }
 
-        if (errors.isNotEmpty()) return PassResult(name, emptyList(), errors)
+        if (errors.isNotEmpty()) {
+            staging?.markFailed()
+            return PassResult(name, emptyList(), errors)
+        }
 
         if (apply) {
-            for ((dst, content) in pendingWrites) {
-                dst.parent?.let { Files.createDirectories(it) }
-                Files.writeString(dst, content, UTF_8)
-            }
-            for (src in pendingDeletes) {
-                Files.deleteIfExists(src)
-            }
-            if (dataDir.isDirectory(NOFOLLOW_LINKS)) {
-                pruneEmptyDirs(dataDir)
+            if (staging != null) {
+                for ((dst, content) in pendingWrites) staging.stageWrite(dst, content)
+                for (src in pendingDeletes) staging.stageDelete(src)
+                if (dataDir.isDirectory(NOFOLLOW_LINKS)) staging.stagePruneEmptyDir(dataDir)
+                staging.commitIfClean()
+            } else {
+                for ((dst, content) in pendingWrites) {
+                    dst.parent?.let { Files.createDirectories(it) }
+                    Files.writeString(dst, content, UTF_8)
+                }
+                for (src in pendingDeletes) {
+                    Files.deleteIfExists(src)
+                }
+                if (dataDir.isDirectory(NOFOLLOW_LINKS)) {
+                    pruneEmptyDirs(dataDir)
+                }
             }
         }
 
@@ -244,17 +264,19 @@ internal class Forge1165To1122ResourcePass : Pass {
 
     private fun resolveProvenModIdForLang(project: Path, resourcesRoot: Path): String? {
         val mcmod = resourcesRoot.resolve("mcmod.info")
-        if (mcmod.isRegularFile(NOFOLLOW_LINKS)) {
+        val mcmodText = staging?.readCurrentText(mcmod) ?: if (mcmod.isRegularFile(NOFOLLOW_LINKS)) mcmod.readText(UTF_8) else null
+        if (mcmodText != null) {
             val id = runCatching {
-                val arr = Json.parseToJsonElement(mcmod.readText(UTF_8)) as? kotlinx.serialization.json.JsonArray
+                val arr = Json.parseToJsonElement(mcmodText) as? kotlinx.serialization.json.JsonArray
                 val obj = arr?.singleOrNull() as? JsonObject
                 obj?.get("modid")?.jsonPrimitive?.contentOrNull?.trim()
             }.getOrNull()
             if (!id.isNullOrEmpty() && Regex("""^[a-z][a-z0-9_-]{1,63}$""").matches(id)) return id
         }
         val modsToml = resourcesRoot.resolve("META-INF/mods.toml")
-        if (modsToml.isRegularFile(NOFOLLOW_LINKS)) {
-            val id = runCatching { Forge1165To1122MetadataPass.parseModsToml(project, modsToml.readText(UTF_8)).modId }.getOrNull()
+        val tomlText = staging?.readCurrentText(modsToml) ?: if (modsToml.isRegularFile(NOFOLLOW_LINKS)) modsToml.readText(UTF_8) else null
+        if (tomlText != null) {
+            val id = runCatching { Forge1165To1122MetadataPass.parseModsToml(project, tomlText).modId }.getOrNull()
             if (!id.isNullOrEmpty() && Regex("""^[a-z][a-z0-9_-]{1,63}$""").matches(id)) return id
         }
         return null

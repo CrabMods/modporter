@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import java.util.Locale
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
@@ -32,7 +33,9 @@ internal data class Forge1165ModInfo(
  * Translates Forge 1.16.5 `META-INF/mods.toml` to Forge 1.12.2 `mcmod.info`.
  * Fails closed on multi-mod descriptors, unsupported dependencies, or unresolved placeholders.
  */
-internal class Forge1165To1122MetadataPass : Pass {
+internal class Forge1165To1122MetadataPass(
+    private val staging: Forge1165To1122StagedWorkspace? = null,
+) : Pass {
     override val name = "Backport Forge 1.16.5 mods.toml to Forge 1.12.2 mcmod.info"
     override val order = 15
     override val migratesBuildRoot = true
@@ -157,7 +160,7 @@ internal class Forge1165To1122MetadataPass : Pass {
                     when {
                         !inMods && !inDep && key == "license" -> license = unquoted
                         inMods -> fields[key] = unquoted
-                        inDep && key == "modId" -> depModId = unquoted.lowercase()
+                        inDep && key == "modId" -> depModId = unquoted.lowercase(Locale.ROOT)
                         inDep && key == "mandatory" -> depMandatory = unquoted.equals("true", ignoreCase = true)
                     }
                 }
@@ -249,9 +252,14 @@ internal class Forge1165To1122MetadataPass : Pass {
             }
             val after = renderMcmodInfo(info)
             if (apply) {
-                Files.createDirectories(mcmodInfo.parent)
-                Files.writeString(mcmodInfo, after, UTF_8)
-                Files.delete(modsToml)
+                if (staging != null) {
+                    staging.stageWrite(mcmodInfo, after)
+                    staging.stageDelete(modsToml)
+                } else {
+                    Files.createDirectories(mcmodInfo.parent)
+                    Files.writeString(mcmodInfo, after, UTF_8)
+                    Files.delete(modsToml)
+                }
             }
             changes += Change(
                 mcmodInfo,
@@ -264,6 +272,10 @@ internal class Forge1165To1122MetadataPass : Pass {
             )
         } catch (e: IllegalArgumentException) {
             errors += "src/main/resources/META-INF/mods.toml: ${e.message}"
+        }
+        if (errors.isNotEmpty()) {
+            staging?.markFailed()
+            return PassResult(name, emptyList(), errors)
         }
         return PassResult(name, changes, errors)
     }

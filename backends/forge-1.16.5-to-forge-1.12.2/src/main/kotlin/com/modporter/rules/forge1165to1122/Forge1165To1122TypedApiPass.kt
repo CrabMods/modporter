@@ -48,7 +48,9 @@ import kotlin.io.path.readText
  * Enforces strict ownership checks, rejects shadowed collisions, emits zero reflection,
  * and fails closed on 1.16.5 semantics with no lossless Forge 1.12.2 equivalent.
  */
-internal class Forge1165To1122TypedApiPass : Pass {
+internal class Forge1165To1122TypedApiPass(
+    private val staging: Forge1165To1122StagedWorkspace? = null,
+) : Pass {
     override val name = "Backport Forge 1.16.5 Java APIs to Forge 1.12.2"
     override val order = 20
     override val migratesBuildRoot = false
@@ -101,8 +103,10 @@ internal class Forge1165To1122TypedApiPass : Pass {
             "net.minecraft.client.renderer.RenderTypeLookup" to "1.15+ RenderTypeLookup has no lossless automatic Forge 1.12.2 equivalent",
             "net.minecraft.fluid.Fluids" to "1.13+ vanilla Fluids registry has no lossless automatic Forge 1.12.2 FluidRegistry equivalent",
             "net.minecraft.fluid.FluidState" to "1.13+ FluidState has no Forge 1.12.2 equivalent",
+            "net.minecraft.block.FlowingFluidBlock" to "1.13+ FlowingFluidBlock has no lossless 1-to-1 Forge 1.12.2 BlockLiquid mapping",
             "net.minecraft.item.SpawnEggItem" to "1.13+ per-entity SpawnEggItem has no lossless automatic Forge 1.12.2 ItemMonsterPlacer equivalent",
             "net.minecraft.entity.item.PaintingType" to "1.13+ PaintingType registry replaced Forge 1.12.2 closed enum EntityPainting.EnumArt",
+            "net.minecraft.stats.Stats" to "1.16.5 Stats registry API has no lossless automatic Forge 1.12.2 StatList backport",
             "net.minecraftforge.fml.loading." to "1.16.5 FML loading APIs (FMLEnvironment/FMLPaths) have no direct Forge 1.12.2 equivalent",
         )
 
@@ -127,6 +131,8 @@ internal class Forge1165To1122TypedApiPass : Pass {
         private val livingOwnedTypes: List<Pair<String, String>> = listOf(
             "LivingEntity" to "net.minecraft.entity.LivingEntity",
             "MobEntity" to "net.minecraft.entity.MobEntity",
+            "AnimalEntity" to "net.minecraft.entity.passive.AnimalEntity",
+            "SheepEntity" to "net.minecraft.entity.passive.SheepEntity",
             "PlayerEntity" to "net.minecraft.entity.player.PlayerEntity",
             "ServerPlayerEntity" to "net.minecraft.entity.player.ServerPlayerEntity",
             "ClientPlayerEntity" to "net.minecraft.client.entity.player.ClientPlayerEntity",
@@ -295,7 +301,10 @@ internal class Forge1165To1122TypedApiPass : Pass {
             }
             parsed[file] = text to res.result.get()
         }
-        if (errors.isNotEmpty()) return PassResult(name, emptyList(), errors)
+        if (errors.isNotEmpty()) {
+            staging?.markFailed()
+            return PassResult(name, emptyList(), errors)
+        }
 
         // Pre-scan all RegistryObject fields across project keyed strictly by (ownerFqn, fieldName)
         val globalRegistryObjects = linkedMapOf<Pair<String, String>, DeferredFieldInfo>()
@@ -309,7 +318,10 @@ internal class Forge1165To1122TypedApiPass : Pass {
                 errors += "${project.relativize(file)}: ${e.message}"
             }
         }
-        if (errors.isNotEmpty()) return PassResult(name, emptyList(), errors)
+        if (errors.isNotEmpty()) {
+            staging?.markFailed()
+            return PassResult(name, emptyList(), errors)
+        }
 
         val pendingWrites = mutableListOf<Pair<Path, String>>()
         for ((file, pair) in parsed) {
@@ -332,14 +344,18 @@ internal class Forge1165To1122TypedApiPass : Pass {
                 errors += "${project.relativize(file)}: ${e.message}"
             }
         }
-        if (errors.isNotEmpty()) return PassResult(name, emptyList(), errors)
+        if (errors.isNotEmpty()) {
+            staging?.markFailed()
+            return PassResult(name, emptyList(), errors)
+        }
 
         if (apply) {
-            for (dead in deadShimFiles) {
-                Files.deleteIfExists(dead)
-            }
-            for ((file, rewritten) in pendingWrites) {
-                Files.writeString(file, rewritten, UTF_8)
+            if (staging != null) {
+                for (dead in deadShimFiles) staging.stageDelete(dead)
+                for ((file, rewritten) in pendingWrites) staging.stageWrite(file, rewritten)
+            } else {
+                for (dead in deadShimFiles) Files.deleteIfExists(dead)
+                for ((file, rewritten) in pendingWrites) Files.writeString(file, rewritten, UTF_8)
             }
         }
 
@@ -348,13 +364,15 @@ internal class Forge1165To1122TypedApiPass : Pass {
 
     private fun loadProvenModInfo(project: Path): Forge1165ModInfo? {
         val toml = project.resolve("src/main/resources/META-INF/mods.toml")
-        if (toml.isRegularFile(NOFOLLOW_LINKS)) {
-            return runCatching { Forge1165To1122MetadataPass.parseModsToml(project, toml.readText(UTF_8)) }.getOrNull()
+        val tomlText = staging?.readCurrentText(toml) ?: if (toml.isRegularFile(NOFOLLOW_LINKS)) toml.readText(UTF_8) else null
+        if (tomlText != null) {
+            return runCatching { Forge1165To1122MetadataPass.parseModsToml(project, tomlText) }.getOrNull()
         }
         val mcmod = project.resolve("src/main/resources/mcmod.info")
-        if (mcmod.isRegularFile(NOFOLLOW_LINKS)) {
+        val mcmodText = staging?.readCurrentText(mcmod) ?: if (mcmod.isRegularFile(NOFOLLOW_LINKS)) mcmod.readText(UTF_8) else null
+        if (mcmodText != null) {
             return runCatching {
-                val arr = Json.parseToJsonElement(mcmod.readText(UTF_8)).jsonArray
+                val arr = Json.parseToJsonElement(mcmodText).jsonArray
                 val obj = arr.first().jsonObject
                 Forge1165ModInfo(
                     modId = obj["modid"]!!.jsonPrimitive.content,
@@ -404,8 +422,9 @@ internal class Forge1165To1122TypedApiPass : Pass {
                         regArg == "ForgeRegistries.BLOCKS" || regArg.endsWith(".ForgeRegistries.BLOCKS") -> "BLOCK"
                         regArg == "ForgeRegistries.ITEMS" || regArg.endsWith(".ForgeRegistries.ITEMS") -> "ITEM"
                         regArg == "ForgeRegistries.POTIONS" || regArg.endsWith(".ForgeRegistries.POTIONS") -> "POTION"
+                        regArg == "ForgeRegistries.SOUND_EVENTS" || regArg.endsWith(".ForgeRegistries.SOUND_EVENTS") -> "SOUND_EVENT"
                         else -> throw IllegalArgumentException(
-                            "DeferredRegister for registry '$regArg' has no verified Forge 1.12.2 automatic lowering (only BLOCKS, ITEMS, and POTIONS supported)"
+                            "DeferredRegister for registry '$regArg' has no verified Forge 1.12.2 automatic lowering (only BLOCKS, ITEMS, POTIONS, and SOUND_EVENTS supported)"
                         )
                     }
                     registries[v.nameAsString] = kind to init.getArgument(1).toString()
@@ -497,14 +516,49 @@ internal class Forge1165To1122TypedApiPass : Pass {
 
         // 1. Fail-closed checks for unsupported 1.16.5 APIs (imports, wildcard simple names, FQN types, annotations, static calls/fields)
         val declaredClassNames = unit.findAll(ClassOrInterfaceDeclaration::class.java).map { it.nameAsString }.toSet()
-        // Exempt FQN net.minecraftforge.fml.ModLoadingContext ONLY inside a forward-route lifecycle wrapper body that will be unwrapped
-        val forwardLifecycleWrapperMethods = unit.findAll(MethodDeclaration::class.java).filter { m ->
-            val body = m.body.orElse(null)
-            body != null && extractForwardLifecycleInnerBody(body) != null
-        }.toSet()
-        fun isInsideForwardLifecycleWrapper(node: Node): Boolean {
+        // Map each forward-route lifecycle wrapper method to its exact user `innerTry.tryBlock`:
+        // - ModLoadingContext is exempted ONLY in the generated wrapper scaffolding OUTSIDE `innerTry.tryBlock`
+        // - net.minecraftforge.fml.loading. is exempted ONLY on exact `FMLPaths.CONFIGDIR.get().toFile()` calls inside `innerTry.tryBlock`
+        val forwardLifecycleWrappers = linkedMapOf<MethodDeclaration, BlockStmt>()
+        for (m in unit.findAll(MethodDeclaration::class.java)) {
+            val body = m.body.orElse(null) ?: continue
+            val innerTry = extractForwardLifecycleTryBlock(body) ?: continue
+            forwardLifecycleWrappers[m] = innerTry
+        }
+        fun isDescendantOf(node: Node, ancestor: Node): Boolean {
+            var cur: Node? = node
+            while (cur != null) {
+                if (cur === ancestor) return true
+                cur = cur.parentNode.orElse(null)
+            }
+            return false
+        }
+        fun isExactFmlPathsConfigDirToFile(node: Node): Boolean {
+            var cur: Node = node
+            while (cur is FieldAccessExpr || cur is NameExpr) {
+                val p = cur.parentNode.orElse(null) ?: break
+                if (p is MethodCallExpr && p.scope.orElse(null) === cur) {
+                    if (p.nameAsString == "get" && p.arguments.isEmpty() &&
+                        cur.toString() == "net.minecraftforge.fml.loading.FMLPaths.CONFIGDIR"
+                    ) {
+                        val outer = p.parentNode.orElse(null) as? MethodCallExpr ?: return false
+                        return outer.scope.orElse(null) === p && outer.nameAsString == "toFile" && outer.arguments.isEmpty()
+                    }
+                    return false
+                }
+                cur = p
+            }
+            return false
+        }
+        fun isAllowedForwardWrapperNode(prefix: String, node: Node): Boolean {
             val m = node.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
-            return m in forwardLifecycleWrapperMethods
+            val innerTry = forwardLifecycleWrappers[m] ?: return false
+            val inUserBody = isDescendantOf(node, innerTry)
+            return when (prefix) {
+                "net.minecraftforge.fml.ModLoadingContext" -> !inUserBody
+                "net.minecraftforge.fml.loading." -> inUserBody && isExactFmlPathsConfigDirToFile(node)
+                else -> false
+            }
         }
         fun matchUnsupportedFqn(candidate: String): Pair<String, String>? {
             for (pair in unsupportedPrefixes) {
@@ -540,12 +594,7 @@ internal class Forge1165To1122TypedApiPass : Pass {
             if ('.' in full) {
                 val matched = matchUnsupportedFqn(full)
                 if (matched != null) {
-                    if ((matched.first == "net.minecraftforge.fml.ModLoadingContext" ||
-                            matched.first == "net.minecraftforge.fml.loading.") &&
-                        isInsideForwardLifecycleWrapper(t)
-                    ) {
-                        continue
-                    }
+                    if (isAllowedForwardWrapperNode(matched.first, t)) continue
                     throw IllegalArgumentException("${matched.second} (referenced: $full)")
                 }
             } else {
@@ -573,13 +622,17 @@ internal class Forge1165To1122TypedApiPass : Pass {
             val full = fa.toString()
             val matched = matchUnsupportedFqn(full)
             if (matched != null) {
-                if ((matched.first == "net.minecraftforge.fml.ModLoadingContext" ||
-                        matched.first == "net.minecraftforge.fml.loading.") &&
-                    isInsideForwardLifecycleWrapper(fa)
-                ) {
-                    continue
-                }
+                if (isAllowedForwardWrapperNode(matched.first, fa)) continue
                 throw IllegalArgumentException("${matched.second} (referenced: $full)")
+            }
+            if (fa.nameAsString == "COPY_TO_CLIPBOARD" &&
+                (full == "ClickEvent.Action.COPY_TO_CLIPBOARD" ||
+                    full == "net.minecraft.util.text.event.ClickEvent.Action.COPY_TO_CLIPBOARD") &&
+                (importsBySimple["ClickEvent"] == "net.minecraft.util.text.event.ClickEvent" ||
+                    "net.minecraft.util.text.event" in wildcardPackages ||
+                    full.startsWith("net.minecraft.util.text.event."))
+            ) {
+                throw IllegalArgumentException("1.15+ ClickEvent.Action.COPY_TO_CLIPBOARD does not exist in Minecraft 1.12.2")
             }
         }
         for (ne in unit.findAll(NameExpr::class.java)) {
@@ -850,13 +903,18 @@ internal class Forge1165To1122TypedApiPass : Pass {
             }
         }
 
-        // 4. DeferredRegister<Block|Item> lowering inside declaring classes
+        // 4. DeferredRegister<Block|Item|Effect|SoundEvent> lowering inside declaring classes
         val localDeferred = collectDeferredRegistrations(unit, modMeta)
         if (localDeferred.isNotEmpty()) {
             removeImport("net.minecraftforge.registries.DeferredRegister")
             removeImport("net.minecraftforge.fml.RegistryObject")
             removeImport("net.minecraftforge.registries.RegistryObject")
-            removeImport("net.minecraftforge.registries.ForgeRegistries")
+            val hasExternalForgeRegistriesRef = unit.findAll(FieldAccessExpr::class.java).any { fa ->
+                !isInsideRemovedDeferredField(fa, localDeferred) && fa.scope.toString() == "ForgeRegistries"
+            }
+            if (!hasExternalForgeRegistriesRef) {
+                removeImport("net.minecraftforge.registries.ForgeRegistries")
+            }
             extraImports += "net.minecraftforge.event.RegistryEvent"
             extraImports += "net.minecraftforge.fml.common.eventhandler.SubscribeEvent"
 
@@ -883,6 +941,7 @@ internal class Forge1165To1122TypedApiPass : Pass {
                 val blockInfos = infos.filter { it.registryKind == "BLOCK" }
                 val itemInfos = infos.filter { it.registryKind == "ITEM" }
                 val potionInfos = infos.filter { it.registryKind == "POTION" }
+                val soundInfos = infos.filter { it.registryKind == "SOUND_EVENT" }
                 val genBlock = buildString {
                     append("\n\n    @net.minecraftforge.fml.common.Mod.EventBusSubscriber(modid = $modIdExpr)\n")
                     append("    public static final class ModPorterRegistryBridge {\n")
@@ -918,6 +977,17 @@ internal class Forge1165To1122TypedApiPass : Pass {
                             val targetType = renameSimpleTypeIfOwned(p.valueType, importsBySimple)
                             append("            ${cls.nameAsString}.${p.fieldName} = ($targetType) (${p.supplierExpr}).setRegistryName(${p.modIdExpr}, \"${p.regName}\").setPotionName(\"effect.\" + ${p.modIdExpr} + \".${p.regName}\");\n")
                             append("            event.getRegistry().register(${cls.nameAsString}.${p.fieldName});\n")
+                        }
+                        append("        }\n")
+                    }
+                    if (soundInfos.isNotEmpty()) {
+                        extraImports += "net.minecraft.util.SoundEvent"
+                        append("        @SubscribeEvent\n")
+                        append("        public static void onRegisterSoundEvents(RegistryEvent.Register<SoundEvent> event) {\n")
+                        for (s in soundInfos) {
+                            val targetType = renameSimpleTypeIfOwned(s.valueType, importsBySimple)
+                            append("            ${cls.nameAsString}.${s.fieldName} = ($targetType) (${s.supplierExpr}).setRegistryName(${s.modIdExpr}, \"${s.regName}\");\n")
+                            append("            event.getRegistry().register(${cls.nameAsString}.${s.fieldName});\n")
                         }
                         append("        }\n")
                     }
@@ -1186,7 +1256,7 @@ internal class Forge1165To1122TypedApiPass : Pass {
                 } else if (call.arguments.size == 7) {
                     // Native 1.16.5 7-arg addParticle/spawnParticle: preserve stack item ID & metadata without double-evaluating side effects
                     val stackExpr = oce.getArgument(1)
-                    if (stackExpr !is NameExpr && stackExpr !is FieldAccessExpr) {
+                    if (!isSideEffectFreeExpr(stackExpr)) {
                         throw IllegalArgumentException(
                             "1.16.5 ItemParticleData with non-simple ItemStack expression '$stackExpr' requires manual extraction before Forge 1.12.2 EnumParticleTypes.ITEM_CRACK lowering"
                         )
@@ -1233,6 +1303,8 @@ internal class Forge1165To1122TypedApiPass : Pass {
         val entityVars = entityOwnedTypes.flatMap { (s, f) -> collectVarsOfOwnedType(unit, s, f, importsBySimple) }.toSet()
         val arrowVars = collectVarsOfOwnedType(unit, "AbstractArrowEntity", "net.minecraft.entity.projectile.AbstractArrowEntity", importsBySimple) +
             collectVarsOfOwnedType(unit, "EntityArrow", "net.minecraft.entity.projectile.EntityArrow", importsBySimple)
+        val sheepVars = collectVarsOfOwnedType(unit, "SheepEntity", "net.minecraft.entity.passive.SheepEntity", importsBySimple) +
+            collectVarsOfOwnedType(unit, "EntitySheep", "net.minecraft.entity.passive.EntitySheep", importsBySimple)
         val serverPlayerVars = collectVarsOfOwnedType(unit, "ServerPlayerEntity", "net.minecraft.entity.player.ServerPlayerEntity", importsBySimple) +
             collectVarsOfOwnedType(unit, "EntityPlayerMP", "net.minecraft.entity.player.EntityPlayerMP", importsBySimple)
         val textComponentVars = textComponentOwnedTypes.flatMap { (s, f) -> collectVarsOfOwnedType(unit, s, f, importsBySimple) }.toSet()
@@ -1294,7 +1366,18 @@ internal class Forge1165To1122TypedApiPass : Pass {
                         val (ns, ne) = bounds(mc.name)
                         addEdit(ns, ne, "isEntityAlive")
                     }
+                    "blockPosition" -> {
+                        val (ns, ne) = bounds(mc.name)
+                        addEdit(ns, ne, "getPosition")
+                    }
                 }
+            }
+            // Owned SheepEntity / EntitySheep.isSheared() -> getSheared()
+            if (scope is NameExpr && scope.nameAsString in sheepVars && mc.arguments.isEmpty() &&
+                mc.nameAsString == "isSheared"
+            ) {
+                val (ns, ne) = bounds(mc.name)
+                addEdit(ns, ne, "getSheared")
             }
             // Owned AbstractArrowEntity / EntityArrow.getShooter() -> .shootingEntity
             if (scope is NameExpr && scope.nameAsString in arrowVars && mc.arguments.isEmpty() &&
@@ -1318,9 +1401,20 @@ internal class Forge1165To1122TypedApiPass : Pass {
                     addEdit(ns, ce, "addExperienceLevel(($arg) - $pName.experienceLevel)")
                 }
             }
-            // Owned ITextComponent.getString() -> getUnformattedText() (variable or `ownedEntity.getDisplayName().getString()`)
+            // Owned ITextComponent.getString() -> getUnformattedText() (variable, `new TranslationTextComponent(...)`, or `ownedEntity.getDisplayName().getString()`)
             if (mc.nameAsString == "getString" && mc.arguments.isEmpty() && scope != null) {
+                val isTextCtorScope = scope is ObjectCreationExpr && run {
+                    val tFull = scope.type.nameWithScope
+                    val tSimple = scope.type.nameAsString
+                    tFull in setOf(
+                        "net.minecraft.util.text.TranslationTextComponent",
+                        "net.minecraft.util.text.StringTextComponent",
+                        "net.minecraft.util.text.TextComponentTranslation",
+                        "net.minecraft.util.text.TextComponentString",
+                    ) || textComponentOwnedTypes.any { (s, f) -> tSimple == s && isOwned(s, f) }
+                }
                 val isTextScope = (scope is NameExpr && scope.nameAsString in textComponentVars) ||
+                    isTextCtorScope ||
                     (scope is MethodCallExpr && scope.nameAsString == "getDisplayName" && scope.arguments.isEmpty() &&
                         scope.scope.map { it is NameExpr && it.nameAsString in entityVars }.orElse(false))
                 if (isTextScope) {
@@ -1345,19 +1439,49 @@ internal class Forge1165To1122TypedApiPass : Pass {
                 }
             }
             // Owned Forge FML gameevent.PlayerEvent.* .getPlayer() -> .player
-            if (scope is NameExpr && scope.nameAsString in fmlPlayerEventVars && mc.arguments.isEmpty() &&
-                mc.nameAsString == "getPlayer"
-            ) {
-                val (ns, _) = bounds(mc.name)
-                val (_, ce) = bounds(mc)
-                addEdit(ns, ce, "player")
-            }
             // Owned Forge entity.player.PlayerEvent / PlayerInteractEvent.getPlayer() -> getEntityPlayer()
-            if (scope is NameExpr && scope.nameAsString in playerEventVars && mc.arguments.isEmpty() &&
-                mc.nameAsString == "getPlayer"
-            ) {
-                val (ns, ne) = bounds(mc.name)
-                addEdit(ns, ne, "getEntityPlayer")
+            if (scope is NameExpr && mc.arguments.isEmpty() && mc.nameAsString == "getPlayer") {
+                val resolvedType = resolveVarTypeInEnclosingScope(mc, scope.nameAsString)
+                when {
+                    resolvedType != null && isFmlGamePlayerEventType(resolvedType, importsBySimple) -> {
+                        val (ns, _) = bounds(mc.name)
+                        val (_, ce) = bounds(mc)
+                        addEdit(ns, ce, "player")
+                    }
+                    resolvedType != null && isEntityPlayerEventType(resolvedType, importsBySimple) -> {
+                        val (ns, ne) = bounds(mc.name)
+                        addEdit(ns, ne, "getEntityPlayer")
+                    }
+                    resolvedType == null && scope.nameAsString in fmlPlayerEventVars -> {
+                        val (ns, _) = bounds(mc.name)
+                        val (_, ce) = bounds(mc)
+                        addEdit(ns, ce, "player")
+                    }
+                    resolvedType == null && scope.nameAsString in playerEventVars -> {
+                        val (ns, ne) = bounds(mc.name)
+                        addEdit(ns, ne, "getEntityPlayer")
+                    }
+                }
+            }
+            // Forge 1.12.2 TerminalTransformer$ExitVisitor prohibits direct System.exit(int) in mods
+            // ("Use FMLCommonHandler.exitJava instead"). Rewrite unshadowed java.lang.System.exit(arg).
+            if (mc.nameAsString == "exit" && mc.arguments.size == 1 && scope != null) {
+                val s = scope.toString()
+                val enclosingHasSystemField = mc.findAncestor(ClassOrInterfaceDeclaration::class.java)
+                    .orElse(null)?.fields?.any { f -> f.variables.any { it.nameAsString == "System" } } == true
+                val isJavaLangSystem = s == "java.lang.System" || (
+                    s == "System" &&
+                        (importsBySimple["System"] == null || importsBySimple["System"] == "java.lang.System") &&
+                        "System" !in declaredClassNames &&
+                        resolveVarTypeInEnclosingScope(mc, "System") == null &&
+                        !enclosingHasSystemField
+                    )
+                if (isJavaLangSystem) {
+                    val (ms, me) = bounds(mc)
+                    val (as_, ae) = bounds(mc.getArgument(0))
+                    val argText = source.substring(as_, ae)
+                    addEdit(ms, me, "net.minecraftforge.fml.common.FMLCommonHandler.instance().exitJava($argText, false)")
+                }
             }
             // Owned Minecraft client methods: getInstance -> getMinecraft, getMainRenderTarget -> getFramebuffer, getWindow().getWidth/Height -> displayWidth/Height
             if (mc.nameAsString == "getInstance" && mc.arguments.isEmpty() && scope != null) {
@@ -1467,6 +1591,9 @@ internal class Forge1165To1122TypedApiPass : Pass {
             } else if (hasActionResult && sc == "ActionResultType" && fa.nameAsString == "CONSUME") {
                 val (fs, fe) = bounds(fa)
                 addEdit(fs, fe, "EnumActionResult.SUCCESS")
+            } else if (fa.scope is NameExpr && (fa.scope as NameExpr).nameAsString in entityVars && fa.nameAsString == "level") {
+                val (ns, ne) = bounds(fa.name)
+                addEdit(ns, ne, "world")
             }
         }
 
@@ -1501,6 +1628,83 @@ internal class Forge1165To1122TypedApiPass : Pass {
             }
         }
 
+        // 6b. Forge 1.12.2 SideTransformer strips client classes (e.g. FontRenderer) on Dedicated Server.
+        // Annotate @SubscribeEvent methods taking owned net.minecraftforge.client.event.* parameters with
+        // @SideOnly(Side.CLIENT) when neither the method nor its enclosing class is already client-only.
+        for (m in unit.findAll(MethodDeclaration::class.java)) {
+            if (m.parameters.size != 1) continue
+            val hasOwnedSubscribeEvent = m.annotations.any { ann ->
+                val nm = ann.nameAsString
+                nm == "net.minecraftforge.eventbus.api.SubscribeEvent" ||
+                    nm == "net.minecraftforge.fml.common.eventhandler.SubscribeEvent" ||
+                    (nm == "SubscribeEvent" && importsBySimple["SubscribeEvent"] in setOf(
+                        "net.minecraftforge.eventbus.api.SubscribeEvent",
+                        "net.minecraftforge.fml.common.eventhandler.SubscribeEvent",
+                    ))
+            }
+            if (!hasOwnedSubscribeEvent) continue
+            val hasMethodSideOnly = m.annotations.any { ann ->
+                ann.nameAsString == "SideOnly" || ann.nameAsString == "net.minecraftforge.fml.relauncher.SideOnly"
+            }
+            if (hasMethodSideOnly) continue
+            val enclosingCls = m.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+            val clsAlreadyClientOnly = enclosingCls?.annotations?.any { ann ->
+                val nm = ann.nameAsString
+                val txt = ann.toString()
+                (nm == "SideOnly" || nm == "net.minecraftforge.fml.relauncher.SideOnly") ||
+                    ((nm == "EventBusSubscriber" || nm.endsWith(".EventBusSubscriber")) &&
+                        ("Dist.CLIENT" in txt || "Side.CLIENT" in txt))
+            } == true
+            if (clsAlreadyClientOnly) continue
+
+            val pType = m.parameters[0].typeAsString
+            val pFqn = when {
+                pType.startsWith("net.minecraftforge.client.event.") -> pType
+                '.' in pType -> {
+                    val head = pType.substringBefore('.')
+                    val imp = importsBySimple[head]
+                    if (imp != null) "$imp.${pType.substringAfter('.')}" else null
+                }
+                else -> importsBySimple[pType]
+            }
+            if (pFqn == null || !pFqn.startsWith("net.minecraftforge.client.event.")) continue
+
+            val firstAnn = m.annotations.minByOrNull { bounds(it).first } ?: continue
+            val (annStart, _) = bounds(firstAnn)
+            var lineStart = annStart
+            while (lineStart > 0 && source[lineStart - 1] != '\n') lineStart--
+            val prefixOnLine = source.substring(lineStart, annStart)
+            val insertPos = if (prefixOnLine.isNotEmpty() && prefixOnLine.all { it == ' ' || it == '\t' }) lineStart else annStart
+            val indent = if (insertPos == lineStart) prefixOnLine else ""
+            addEdit(
+                insertPos,
+                insertPos,
+                "$indent@net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)\n",
+            )
+        }
+
+        // Pre-check whether outer-imported `PlayerEvent` only references FML gameevent sub-events so its import can be pruned
+        if (importsBySimple["PlayerEvent"] == "net.minecraftforge.event.entity.player.PlayerEvent") {
+            val outerPlayerCits = unit.findAll(ClassOrInterfaceType::class.java).filter { cit ->
+                if (isInsideRemovedDeferredField(cit, localDeferred)) return@filter false
+                val parent = cit.parentNode.orElse(null)
+                if (parent is ClassOrInterfaceType && parent.scope.orElse(null) === cit) return@filter false
+                cit.nameWithScope == "PlayerEvent" || cit.nameWithScope.startsWith("PlayerEvent.")
+            }
+            val outerPlayerNameRefs = unit.findAll(NameExpr::class.java).filter { ne ->
+                !isInsideRemovedDeferredField(ne, localDeferred) && ne.nameAsString == "PlayerEvent"
+            }
+            val allRewrittenToFml = outerPlayerCits.isNotEmpty() &&
+                outerPlayerNameRefs.isEmpty() &&
+                outerPlayerCits.all { cit ->
+                    val rest = cit.nameWithScope.removePrefix("PlayerEvent.")
+                    cit.nameWithScope.startsWith("PlayerEvent.") && rest in fmlGamePlayerEventSimpleNames
+                }
+            if (allRewrittenToFml) {
+                removeImport("net.minecraftforge.event.entity.player.PlayerEvent")
+            }
+        }
+
         // 8. Injective class & import renames (strictly ownership-checked!)
         val renamedSimpleMap = linkedMapOf<String, String>()
         for (imp in unit.imports) {
@@ -1531,12 +1735,14 @@ internal class Forge1165To1122TypedApiPass : Pass {
             }
         }
 
-        // Rewrite owned FQN and simple type references in AST (`ClassOrInterfaceType` + static `NameExpr` scopes)
+        // Rewrite owned FQN, outer-imported scoped types, and simple type references in AST (`ClassOrInterfaceType` + static `NameExpr` scopes)
         for (cit in unit.findAll(ClassOrInterfaceType::class.java)) {
             if (isInsideRemovedDeferredField(cit, localDeferred)) continue
             if (cit.scope.isPresent) {
                 val full = cit.nameWithScope
-                val targetFqn = resolveImportRename(full)
+                val leading = full.substringBefore('.')
+                val resolvedFull = importsBySimple[leading]?.let { "$it.${full.substringAfter('.')}" } ?: full
+                val targetFqn = resolveImportRename(resolvedFull)
                 if (targetFqn != null) {
                     val (cs, ce) = bounds(cit)
                     addEdit(cs, ce, targetFqn)
@@ -1782,34 +1988,63 @@ internal class Forge1165To1122TypedApiPass : Pass {
         return setters
     }
 
+    private fun isFmlGamePlayerEventType(t: String, importsBySimple: Map<String, String>): Boolean {
+        val simple = t.substringAfterLast('.')
+        if (simple !in fmlGamePlayerEventSimpleNames) return false
+        if (t.startsWith("net.minecraftforge.event.entity.player.PlayerEvent.") ||
+            t.startsWith("net.minecraftforge.fml.common.gameevent.PlayerEvent.")
+        ) return true
+        if ('.' !in t) {
+            val imp = importsBySimple[t] ?: return false
+            return imp == "net.minecraftforge.event.entity.player.PlayerEvent.$t" ||
+                imp == "net.minecraftforge.fml.common.gameevent.PlayerEvent.$t"
+        }
+        if (t.startsWith("PlayerEvent.")) {
+            val imp = importsBySimple["PlayerEvent"] ?: return false
+            return imp == "net.minecraftforge.event.entity.player.PlayerEvent" ||
+                imp == "net.minecraftforge.fml.common.gameevent.PlayerEvent"
+        }
+        return false
+    }
+
+    private fun isEntityPlayerEventType(t: String, importsBySimple: Map<String, String>): Boolean {
+        if (isFmlGamePlayerEventType(t, importsBySimple)) return false
+        if (t.startsWith("net.minecraftforge.event.entity.player.PlayerInteractEvent") ||
+            t.startsWith("net.minecraftforge.event.entity.player.PlayerEvent")
+        ) return true
+        if (t.startsWith("PlayerEvent.") &&
+            importsBySimple["PlayerEvent"] == "net.minecraftforge.event.entity.player.PlayerEvent"
+        ) return true
+        for ((simple, ownerFqn) in playerEventOwnedTypes) {
+            val rootSimple = simple.substringBefore('.')
+            if (t == simple && importsBySimple[rootSimple] == ownerFqn) return true
+        }
+        return false
+    }
+
+    private fun resolveVarTypeInEnclosingScope(node: Node, varName: String): String? {
+        val callable = node.findAncestor(com.github.javaparser.ast.body.CallableDeclaration::class.java).orElse(null)
+        if (callable != null) {
+            for (v in callable.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java)) {
+                if (v.nameAsString == varName) return v.typeAsString
+            }
+            for (p in callable.parameters) {
+                if (p.nameAsString == varName) return p.typeAsString
+            }
+        }
+        return null
+    }
+
     private fun collectFmlGamePlayerEventVars(
         unit: CompilationUnit,
         importsBySimple: Map<String, String>,
     ): Set<String> {
         val names = mutableSetOf<String>()
-        fun matchesType(t: String): Boolean {
-            val simple = t.substringAfterLast('.')
-            if (simple !in fmlGamePlayerEventSimpleNames) return false
-            if (t.startsWith("net.minecraftforge.event.entity.player.PlayerEvent.") ||
-                t.startsWith("net.minecraftforge.fml.common.gameevent.PlayerEvent.")
-            ) return true
-            if ('.' !in t) {
-                val imp = importsBySimple[t] ?: return false
-                return imp == "net.minecraftforge.event.entity.player.PlayerEvent.$t" ||
-                    imp == "net.minecraftforge.fml.common.gameevent.PlayerEvent.$t"
-            }
-            if (t.startsWith("PlayerEvent.")) {
-                val imp = importsBySimple["PlayerEvent"] ?: return false
-                return imp == "net.minecraftforge.event.entity.player.PlayerEvent" ||
-                    imp == "net.minecraftforge.fml.common.gameevent.PlayerEvent"
-            }
-            return false
-        }
         for (v in unit.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java)) {
-            if (matchesType(v.typeAsString)) names += v.nameAsString
+            if (isFmlGamePlayerEventType(v.typeAsString, importsBySimple)) names += v.nameAsString
         }
         for (p in unit.findAll(com.github.javaparser.ast.body.Parameter::class.java)) {
-            if (matchesType(p.typeAsString)) names += p.nameAsString
+            if (isFmlGamePlayerEventType(p.typeAsString, importsBySimple)) names += p.nameAsString
         }
         return names
     }
@@ -1819,21 +2054,11 @@ internal class Forge1165To1122TypedApiPass : Pass {
         importsBySimple: Map<String, String>,
     ): Set<String> {
         val names = mutableSetOf<String>()
-        fun matchesType(t: String): Boolean {
-            if (t.startsWith("net.minecraftforge.event.entity.player.PlayerInteractEvent") ||
-                t.startsWith("net.minecraftforge.event.entity.player.PlayerEvent")
-            ) return true
-            for ((simple, ownerFqn) in playerEventOwnedTypes) {
-                val rootSimple = simple.substringBefore('.')
-                if (t == simple && importsBySimple[rootSimple] == ownerFqn) return true
-            }
-            return false
-        }
         for (v in unit.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java)) {
-            if (matchesType(v.typeAsString)) names += v.nameAsString
+            if (isEntityPlayerEventType(v.typeAsString, importsBySimple)) names += v.nameAsString
         }
         for (p in unit.findAll(com.github.javaparser.ast.body.Parameter::class.java)) {
-            if (matchesType(p.typeAsString)) names += p.nameAsString
+            if (isEntityPlayerEventType(p.typeAsString, importsBySimple)) names += p.nameAsString
         }
         return names
     }
@@ -1903,13 +2128,25 @@ internal class Forge1165To1122TypedApiPass : Pass {
         return null
     }
 
-    private fun extractForwardLifecycleInnerBody(body: BlockStmt): String? {
+    private fun isSideEffectFreeExpr(expr: Expression): Boolean = when (expr) {
+        is NameExpr -> true
+        is com.github.javaparser.ast.expr.ThisExpr -> true
+        is FieldAccessExpr -> isSideEffectFreeExpr(expr.scope)
+        else -> false
+    }
+
+    private fun extractForwardLifecycleTryBlock(body: BlockStmt): BlockStmt? {
         val raw = body.toString()
         if ("modporterLifecycleTask" !in raw || "modporter.1165.loaderState" !in raw) return null
         val innerTry = body.findAll(com.github.javaparser.ast.stmt.TryStmt::class.java)
             .firstOrNull { ts -> ts.catchClauses.any { it.parameter.nameAsString == "modporterLifecycleErr" } }
             ?: return null
-        val stmts = innerTry.tryBlock.statements
+        return innerTry.tryBlock
+    }
+
+    private fun extractForwardLifecycleInnerBody(body: BlockStmt): String? {
+        val tryBlock = extractForwardLifecycleTryBlock(body) ?: return null
+        val stmts = tryBlock.statements
         return stmts.joinToString("\n") { s ->
             "        " + s.toString().replace(
                 "net.minecraftforge.fml.loading.FMLPaths.CONFIGDIR.get().toFile()",

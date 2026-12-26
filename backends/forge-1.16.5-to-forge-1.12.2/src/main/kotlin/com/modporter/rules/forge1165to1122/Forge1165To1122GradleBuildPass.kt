@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import java.util.Locale
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
@@ -21,7 +22,9 @@ import kotlin.io.path.readText
  * - Refuses projects where `group`, `version`, or `modId` cannot be proven (never guesses defaults).
  * - Refuses unmapped third-party dependencies, repositories, or Mixin plugins instead of dropping them.
  */
-internal class Forge1165To1122GradleBuildPass : Pass {
+internal class Forge1165To1122GradleBuildPass(
+    private val staging: Forge1165To1122StagedWorkspace? = null,
+) : Pass {
     override val name = "Backport Forge 1.16.5 Gradle build to Forge 1.12.2"
     override val order = 10
     override val migratesBuildRoot = true
@@ -99,6 +102,7 @@ internal class Forge1165To1122GradleBuildPass : Pass {
     override fun apply(projectDir: Path): PassResult = run(projectDir, apply = true)
 
     private fun run(project: Path, apply: Boolean): PassResult {
+        staging?.reset()
         if (!project.isDirectory(NOFOLLOW_LINKS)) return PassResult(name, emptyList())
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
@@ -108,6 +112,7 @@ internal class Forge1165To1122GradleBuildPass : Pass {
         if (buildKts.isRegularFile(NOFOLLOW_LINKS) || settingsKts.isRegularFile(NOFOLLOW_LINKS)) {
             val which = if (buildKts.isRegularFile(NOFOLLOW_LINKS)) "build.gradle.kts" else "settings.gradle.kts"
             errors += "$which: Kotlin DSL Gradle projects are unsupported by Forge 1.16.5 -> 1.12.2 backport; refusing partial rewrite"
+            staging?.markFailed()
             return PassResult(name, emptyList(), errors)
         }
 
@@ -162,19 +167,13 @@ internal class Forge1165To1122GradleBuildPass : Pass {
             val modId = proveModId(project, bgClean, props)
             val archivesName = proveArchivesName(bgClean, props, modId)
 
-            // All validations succeeded — now safe to apply disk mutations
-            if (apply && deleteDeadAt) {
-                Files.deleteIfExists(atFile)
-            }
+            val localWrites = mutableListOf<Pair<Path, String>>()
 
             // 1. gradle-wrapper.properties -> Gradle 4.9
             val desiredWrapper = renderWrapperProperties()
             val wrapperBefore = if (wrapperProps.isRegularFile(NOFOLLOW_LINKS)) wrapperProps.readText(UTF_8) else ""
             if (wrapperBefore != desiredWrapper) {
-                if (apply) {
-                    Files.createDirectories(wrapperProps.parent)
-                    Files.writeString(wrapperProps, desiredWrapper, UTF_8)
-                }
+                localWrites += wrapperProps to desiredWrapper
                 changes += Change(
                     wrapperProps,
                     1,
@@ -191,7 +190,7 @@ internal class Forge1165To1122GradleBuildPass : Pass {
                 val propsBefore = propsFile.readText(UTF_8)
                 val propsAfter = rewriteGradleProperties(propsBefore)
                 if (propsAfter != propsBefore) {
-                    if (apply) Files.writeString(propsFile, propsAfter, UTF_8)
+                    localWrites += propsFile to propsAfter
                     changes += Change(
                         propsFile,
                         1,
@@ -209,7 +208,7 @@ internal class Forge1165To1122GradleBuildPass : Pass {
                 val settingsBefore = settingsFile.readText(UTF_8)
                 val settingsAfter = "rootProject.name = '$archivesName'\n"
                 if (settingsBefore != settingsAfter) {
-                    if (apply) Files.writeString(settingsFile, settingsAfter, UTF_8)
+                    localWrites += settingsFile to settingsAfter
                     changes += Change(
                         settingsFile,
                         1,
@@ -232,7 +231,7 @@ internal class Forge1165To1122GradleBuildPass : Pass {
                 testDeps = preservedTestDeps,
             )
             if (bgAfter != bgBefore) {
-                if (apply) Files.writeString(buildFile, bgAfter, UTF_8)
+                localWrites += buildFile to bgAfter
                 changes += Change(
                     buildFile,
                     1,
@@ -243,10 +242,27 @@ internal class Forge1165To1122GradleBuildPass : Pass {
                     RULE_BUILD,
                 )
             }
+
+            if (apply) {
+                if (staging != null) {
+                    if (deleteDeadAt) staging.stageDelete(atFile)
+                    for ((dst, content) in localWrites) staging.stageWrite(dst, content)
+                } else {
+                    if (deleteDeadAt) Files.deleteIfExists(atFile)
+                    for ((dst, content) in localWrites) {
+                        dst.parent?.let { Files.createDirectories(it) }
+                        Files.writeString(dst, content, UTF_8)
+                    }
+                }
+            }
         } catch (e: IllegalArgumentException) {
             errors += "build.gradle: ${e.message}"
         }
 
+        if (errors.isNotEmpty()) {
+            staging?.markFailed()
+            return PassResult(name, emptyList(), errors)
+        }
         return PassResult(name, changes, errors)
     }
 
@@ -262,7 +278,7 @@ internal class Forge1165To1122GradleBuildPass : Pass {
                         "Unrecognized maven repository block in $fileLabel without static URL"
                     )
                 val rawUrl = expandPlaceholders(urlMatch.groupValues[1], props).trim().trimEnd('/')
-                if (rawUrl.lowercase() !in allowedRepoUrls) {
+                if (rawUrl.lowercase(Locale.ROOT) !in allowedRepoUrls) {
                     throw IllegalArgumentException(
                         "Unmapped third-party repository in $fileLabel: '$rawUrl'"
                     )
@@ -344,6 +360,7 @@ internal class Forge1165To1122GradleBuildPass : Pass {
                 Regex("""^minecraft_version\s*=""").containsMatchIn(trimmed) -> out += "minecraft_version=$TARGET_MC_VERSION"
                 Regex("""^forge_version\s*=""").containsMatchIn(trimmed) -> out += "forge_version=$TARGET_FORGE_VERSION"
                 Regex("""^org\.gradle\.configuration-cache\s*=""").containsMatchIn(trimmed) -> Unit
+                Regex("""^org\.gradle\.java\.home\s*=""").containsMatchIn(trimmed) -> Unit
                 else -> out += line
             }
         }
@@ -519,7 +536,7 @@ internal fun proveModId(project: Path, bgClean: String, props: Map<String, Strin
         if (m != null) return m.groupValues[1]
     }
     val archivesMatch = Regex("""(?m)^\s*archivesBaseName\s*=\s*['"]([A-Za-z0-9_-]+)['"]""").find(bgClean)
-    if (archivesMatch != null) return archivesMatch.groupValues[1].lowercase()
+    if (archivesMatch != null) return archivesMatch.groupValues[1].lowercase(Locale.ROOT)
     throw IllegalArgumentException("Cannot prove mod_id from gradle.properties, META-INF/mods.toml, or build.gradle")
 }
 

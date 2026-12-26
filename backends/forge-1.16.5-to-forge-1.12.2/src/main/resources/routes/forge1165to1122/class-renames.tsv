@@ -18,6 +18,7 @@ net.minecraftforge.event.entity.player.PlayerEvent.ItemPickupEvent	net.minecraft
 net.minecraftforge.client.event.InputEvent	net.minecraftforge.fml.common.gameevent.InputEvent
 net.minecraftforge.event.entity.player.PlayerXpEvent.PickupXp	net.minecraftforge.event.entity.player.PlayerPickupXpEvent
 net.minecraftforge.registries.ObjectHolder	net.minecraftforge.fml.common.registry.GameRegistry.ObjectHolder
+net.minecraftforge.registries.ForgeRegistries	net.minecraftforge.fml.common.registry.ForgeRegistries
 net.minecraftforge.registries.ForgeRegistryEntry	net.minecraftforge.registries.IForgeRegistryEntry.Impl
 net.minecraftforge.api.distmarker.Dist	net.minecraftforge.fml.relauncher.Side
 net.minecraftforge.api.distmarker.OnlyIn	net.minecraftforge.fml.relauncher.SideOnly

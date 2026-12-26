@@ -830,4 +830,285 @@ class Forge1165To1122RulesTest {
         assertTrue("net.minecraftforge.common.config.Configuration" in out, out)
         assertFalse("EventBusSubscriber.Bus" in out, out)
     }
+
+    @Test
+    fun `enforces cross-pass atomic zero-mutation on pass 3 and pass 4 refusals`() {
+        val bgBefore = baseBuildGradle()
+        val tomlBefore = baseModsToml(modId = "atomx", version = "1.0.0")
+        val propsBefore = "minecraft_version=1.16.5\nforge_version=36.2.42\n"
+        val packBefore = """{"pack":{"pack_format":6,"description":"atomx"}}"""
+
+        // Pass 3 refusal after Passes 1 and 2 succeed MUST leave ALL files untouched on disk
+        val (dir3, res3) = runPipeline(
+            mapOf(
+                "build.gradle" to bgBefore,
+                "gradle.properties" to propsBefore,
+                "src/main/resources/META-INF/mods.toml" to tomlBefore,
+                "src/main/resources/pack.mcmeta" to packBefore,
+                "src/main/java/org/acme/atomx/Bad.java" to "package org.acme.atomx;\npublic class Bad { Object x = net.minecraftforge.fml.ModLoadingContext.get(); }\n",
+            )
+        )
+        assertTrue(res3.totalErrors > 0)
+        assertEquals(bgBefore, dir3.resolve("build.gradle").readText())
+        assertEquals(propsBefore, dir3.resolve("gradle.properties").readText())
+        assertTrue(dir3.resolve("src/main/resources/META-INF/mods.toml").exists())
+        assertFalse(dir3.resolve("src/main/resources/mcmod.info").exists())
+        assertEquals(packBefore, dir3.resolve("src/main/resources/pack.mcmeta").readText())
+
+        // Pass 4 collision (existing target .lang and recipe) MUST fail cleanly as error (no uncaught exception) with ZERO disk mutations across Passes 1-4
+        val goodJavaBefore = "package org.acme.atom4;\nimport net.minecraft.entity.player.PlayerEntity;\npublic class Good { double x(PlayerEntity p) { return p.getPosX(); } }\n"
+        val (dir4, res4) = runPipeline(
+            mapOf(
+                "build.gradle" to bgBefore,
+                "gradle.properties" to propsBefore,
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "atom4", version = "1.0.0"),
+                "src/main/resources/pack.mcmeta" to packBefore,
+                "src/main/resources/assets/atom4/lang/en_us.json" to """{"item.atom4.foo":"Foo"}""",
+                "src/main/resources/assets/atom4/lang/en_us.lang" to "item.atom4.foo.name=Existing\n",
+                "src/main/resources/data/atom4/recipes/bar.json" to """{"type":"minecraft:crafting_shapeless","ingredients":[{"item":"minecraft:stick"}],"result":{"item":"minecraft:stick"}}""",
+                "src/main/resources/assets/atom4/recipes/bar.json" to """{"existing":true}""",
+                "src/main/java/org/acme/atom4/Good.java" to goodJavaBefore,
+            )
+        )
+        assertTrue(res4.totalErrors >= 2, res4.passResults.flatMap { it.errors }.joinToString("\n"))
+        assertEquals(bgBefore, dir4.resolve("build.gradle").readText())
+        assertEquals(propsBefore, dir4.resolve("gradle.properties").readText())
+        assertTrue(dir4.resolve("src/main/resources/META-INF/mods.toml").exists())
+        assertFalse(dir4.resolve("src/main/resources/mcmod.info").exists())
+        assertEquals(goodJavaBefore, dir4.resolve("src/main/java/org/acme/atom4/Good.java").readText())
+        assertEquals(packBefore, dir4.resolve("src/main/resources/pack.mcmeta").readText())
+        assertTrue(dir4.resolve("src/main/resources/assets/atom4/lang/en_us.json").exists())
+    }
+
+    @Test
+    fun `rewrites outer-imported PlayerEvent subevents tightens lifecycle wrapper checks and verifies purity and M4 rules`() {
+        // 1. Outer-imported PlayerEvent.PlayerLoggedInEvent rewrites to FML gameevent and prunes unused outer import
+        val (peDir, peRes) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "pemod", version = "1.0.0"),
+                "src/main/java/org/acme/pe/PeOnlyFml.java" to """
+                    package org.acme.pe;
+                    import net.minecraftforge.event.entity.player.PlayerEvent;
+                    import net.minecraftforge.eventbus.api.SubscribeEvent;
+                    public class PeOnlyFml {
+                        @SubscribeEvent
+                        public void onIn(PlayerEvent.PlayerLoggedInEvent e) {
+                            Object p = e.getPlayer();
+                        }
+                    }
+                """.trimIndent(),
+                "src/main/java/org/acme/pe/PeMixed.java" to """
+                    package org.acme.pe;
+                    import net.minecraftforge.event.entity.player.PlayerEvent;
+                    import net.minecraftforge.eventbus.api.SubscribeEvent;
+                    public class PeMixed {
+                        @SubscribeEvent
+                        public void onIn(PlayerEvent.PlayerLoggedInEvent e) { Object a = e.getPlayer(); }
+                        @SubscribeEvent
+                        public void onClone(PlayerEvent.Clone e) { Object b = e.getPlayer(); }
+                    }
+                """.trimIndent(),
+            )
+        )
+        assertEquals(0, peRes.totalErrors, peRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        val fmlOut = peDir.resolve("src/main/java/org/acme/pe/PeOnlyFml.java").readText()
+        assertTrue("net.minecraftforge.fml.common.gameevent.PlayerEvent.PlayerLoggedInEvent e" in fmlOut, fmlOut)
+        assertTrue("Object p = e.player;" in fmlOut, fmlOut)
+        assertFalse("import net.minecraftforge.event.entity.player.PlayerEvent;" in fmlOut, fmlOut)
+        val mixedOut = peDir.resolve("src/main/java/org/acme/pe/PeMixed.java").readText()
+        assertTrue("import net.minecraftforge.event.entity.player.PlayerEvent;" in mixedOut, mixedOut)
+        assertTrue("net.minecraftforge.fml.common.gameevent.PlayerEvent.PlayerLoggedInEvent e" in mixedOut, mixedOut)
+        assertTrue("Object a = e.player;" in mixedOut, mixedOut)
+        assertTrue("Object b = e.getEntityPlayer();" in mixedOut, mixedOut)
+
+        // 2. Forward lifecycle wrapper MUST refuse FMLPaths.GAMEDIR and ModLoadingContext inside user tryBlock,
+        //    while allowing exact FMLPaths.CONFIGDIR.get().toFile()
+        fun wrappedLifecycleJava(userStmt: String): String = """
+            package org.acme.lc;
+            import net.minecraftforge.fml.common.Mod;
+            @Mod("lcmod")
+            public class LcMod {
+                public LcMod() {
+                    net.minecraftforge.eventbus.api.IEventBus modEventBus = net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext.get().getModEventBus();
+                    modEventBus.addListener(this::init);
+                }
+                public void init(net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent evt) {
+                    final net.minecraftforge.fml.ModContainer modporterActiveContainer = net.minecraftforge.fml.ModLoadingContext.get().getActiveContainer();
+                    Runnable modporterLifecycleTask = () -> {
+                        System.setProperty("modporter.1165.loaderState", "INITIALIZATION");
+                        try {
+                            $userStmt
+                        } catch (Throwable modporterLifecycleErr) {
+                            throw new RuntimeException(modporterLifecycleErr);
+                        }
+                    };
+                    evt.enqueueWork(modporterLifecycleTask);
+                }
+            }
+        """.trimIndent()
+
+        val (_, badGameDirRes) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "lcmod", version = "1.0.0"),
+                "src/main/java/org/acme/lc/LcMod.java" to wrappedLifecycleJava("Object g = net.minecraftforge.fml.loading.FMLPaths.GAMEDIR.get();"),
+            )
+        )
+        assertTrue(badGameDirRes.totalErrors > 0, "Expected refusal for FMLPaths.GAMEDIR inside user body")
+
+        val (_, badCtxRes) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "lcmod", version = "1.0.0"),
+                "src/main/java/org/acme/lc/LcMod.java" to wrappedLifecycleJava("Object c = net.minecraftforge.fml.ModLoadingContext.get();"),
+            )
+        )
+        assertTrue(badCtxRes.totalErrors > 0, "Expected refusal for ModLoadingContext inside user body")
+
+        val (okCfgDir, okCfgRes) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "lcmod", version = "1.0.0"),
+                "src/main/java/org/acme/lc/LcMod.java" to wrappedLifecycleJava("java.io.File cfg = net.minecraftforge.fml.loading.FMLPaths.CONFIGDIR.get().toFile();"),
+            )
+        )
+        assertEquals(0, okCfgRes.totalErrors, okCfgRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        assertTrue("net.minecraftforge.fml.common.Loader.instance().getConfigDir()" in okCfgDir.resolve("src/main/java/org/acme/lc/LcMod.java").readText())
+
+        // 3. ItemParticleData recursive purity refuses impure FieldAccessExpr `nextHolder().stack`
+        val (_, impureParticleRes) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "impmod", version = "1.0.0"),
+                "src/main/java/org/acme/imp/ImpureParticle.java" to """
+                    package org.acme.imp;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.particles.ItemParticleData;
+                    import net.minecraft.particles.ParticleTypes;
+                    import net.minecraft.world.World;
+                    public class ImpureParticle {
+                        static class Holder { ItemStack stack; }
+                        Holder nextHolder() { return new Holder(); }
+                        void f(World w) {
+                            w.addParticle(new ItemParticleData(ParticleTypes.ITEM, nextHolder().stack), 0, 0, 0, 0, 0, 0);
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        assertTrue(impureParticleRes.totalErrors > 0, "Expected refusal for impure nextHolder().stack in ItemParticleData")
+
+        // 4. M4 rules: DeferredRegister<SoundEvent>, SheepEntity.isSheared, entity.level/blockPosition, ForgeRegistries, new TranslationTextComponent.getString, org.gradle.java.home strip
+        val (m4Dir, m4Res) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "gradle.properties" to "minecraft_version=1.16.5\norg.gradle.java.home=C:\\\\Program Files\\\\Java\\\\jdk8\n",
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "m4mod", version = "1.0.0"),
+                "src/main/java/org/acme/m4/M4Mod.java" to """
+                    package org.acme.m4;
+                    import net.minecraft.entity.passive.SheepEntity;
+                    import net.minecraft.item.Item;
+                    import net.minecraft.util.ResourceLocation;
+                    import net.minecraft.util.SoundEvent;
+                    import net.minecraft.util.text.TranslationTextComponent;
+                    import net.minecraftforge.fml.RegistryObject;
+                    import net.minecraftforge.fml.common.Mod;
+                    import net.minecraftforge.registries.DeferredRegister;
+                    import net.minecraftforge.registries.ForgeRegistries;
+                    @Mod("m4mod")
+                    public class M4Mod {
+                        public static final DeferredRegister<SoundEvent> SOUNDS = DeferredRegister.create(ForgeRegistries.SOUND_EVENTS, "m4mod");
+                        public static final RegistryObject<SoundEvent> SQUEAK = SOUNDS.register("squeak", () -> new SoundEvent(new ResourceLocation("m4mod", "squeak")));
+                        public String inspect(SheepEntity sheep) {
+                            Object w = sheep.level;
+                            Object pos = sheep.blockPosition();
+                            boolean sh = sheep.isSheared();
+                            for (Item i : ForgeRegistries.ITEMS) {}
+                            return new TranslationTextComponent("m4.key").getString() + w + pos + sh + SQUEAK.get();
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        assertEquals(0, m4Res.totalErrors, m4Res.passResults.flatMap { it.errors }.joinToString("\n"))
+        assertFalse("org.gradle.java.home" in m4Dir.resolve("gradle.properties").readText())
+        val m4Out = m4Dir.resolve("src/main/java/org/acme/m4/M4Mod.java").readText()
+        assertTrue("import net.minecraftforge.fml.common.registry.ForgeRegistries;" in m4Out, m4Out)
+        assertTrue("RegistryEvent.Register<SoundEvent>" in m4Out, m4Out)
+        assertTrue("sheep.world;" in m4Out, m4Out)
+        assertTrue("sheep.getPosition();" in m4Out, m4Out)
+        assertTrue("sheep.getSheared();" in m4Out, m4Out)
+        assertTrue("new TextComponentTranslation(\"m4.key\").getUnformattedText()" in m4Out, m4Out)
+
+        // 5. Refuse ClickEvent.Action.COPY_TO_CLIPBOARD, FlowingFluidBlock, and net.minecraft.stats.Stats
+        val (_, badClipRes) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "clipmod", version = "1.0.0"),
+                "src/main/java/org/acme/clip/BadClip.java" to """
+                    package org.acme.clip;
+                    import net.minecraft.util.text.event.ClickEvent;
+                    public class BadClip { Object a = ClickEvent.Action.COPY_TO_CLIPBOARD; }
+                """.trimIndent(),
+            )
+        )
+        assertTrue(badClipRes.totalErrors > 0)
+        val (_, badFluidRes) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "flmod", version = "1.0.0"),
+                "src/main/java/org/acme/fl/BadFluid.java" to """
+                    package org.acme.fl;
+                    import net.minecraft.block.FlowingFluidBlock;
+                    public class BadFluid { FlowingFluidBlock b; }
+                """.trimIndent(),
+            )
+        )
+        assertTrue(badFluidRes.totalErrors > 0)
+        val (badStatsDir, badStatsRes) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "stmod", version = "1.0.0"),
+                "src/main/java/org/acme/st/BadStats.java" to """
+                    package org.acme.st;
+                    import net.minecraft.stats.Stats;
+                    public class BadStats { Object s = Stats.ITEM_PICKED_UP; }
+                """.trimIndent(),
+            )
+        )
+        assertTrue(badStatsRes.totalErrors > 0)
+        assertFalse(badStatsDir.resolve("src/main/resources/mcmod.info").exists())
+
+        // 6. Client-only @SubscribeEvent gets @SideOnly(Side.CLIENT) on universal @Mod class; unshadowed System.exit -> FMLCommonHandler.exitJava
+        val (sideExitDir, sideExitRes) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "semod", version = "1.0.0"),
+                "src/main/java/org/acme/se/SideAndExitMod.java" to """
+                    package org.acme.se;
+                    import net.minecraftforge.client.event.RenderTooltipEvent;
+                    import net.minecraftforge.event.entity.living.LivingEvent;
+                    import net.minecraftforge.eventbus.api.SubscribeEvent;
+                    import net.minecraftforge.fml.common.Mod;
+                    @Mod("semod")
+                    public class SideAndExitMod {
+                        static class ShadowSys { void exit(int c) {} }
+                        @SubscribeEvent
+                        public void onTip(RenderTooltipEvent.Color e) {}
+                        @SubscribeEvent
+                        public void onTick(LivingEvent.LivingUpdateEvent e) {}
+                        public void quitNow() { System.exit(0); }
+                        public void shadowed(ShadowSys System) { System.exit(1); }
+                    }
+                """.trimIndent(),
+            )
+        )
+        assertEquals(0, sideExitRes.totalErrors, sideExitRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        val seOut = sideExitDir.resolve("src/main/java/org/acme/se/SideAndExitMod.java").readText()
+        assertTrue("@net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)\n    @SubscribeEvent\n    public void onTip(RenderTooltipEvent.Color e)" in seOut, seOut)
+        assertFalse("@net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)\n    @SubscribeEvent\n    public void onTick" in seOut, seOut)
+        assertTrue("net.minecraftforge.fml.common.FMLCommonHandler.instance().exitJava(0, false);" in seOut, seOut)
+        assertTrue("public void shadowed(ShadowSys System) { System.exit(1); }" in seOut, seOut)
+    }
 }

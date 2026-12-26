@@ -185,6 +185,9 @@ def main(argv: list[str] | None = None) -> int:
 
         env17 = os.environ.copy()
         env17["JAVA_HOME"] = str(jdk17)
+        existing_tool_opts17 = env17.get("JAVA_TOOL_OPTIONS", "").strip()
+        extra_opts = "-Duser.language=en -Duser.country=US -Dfile.encoding=UTF-8"
+        env17["JAVA_TOOL_OPTIONS"] = f"{existing_tool_opts17} {extra_opts}".strip()
         res = subprocess.run(
             [
                 str(jdk17 / "bin" / exe), "-jar", str(jar_path),
@@ -230,6 +233,15 @@ def main(argv: list[str] | None = None) -> int:
         env8["JAVA_TOOL_OPTIONS"] = f"{existing_tool_opts} {extra_opts}".strip()
         gradle_home = args.gradle_home.resolve() if args.gradle_home is not None else (work / "gradle-4")
         gradle_home.mkdir(parents=True, exist_ok=True)
+        if args.gradle_home is None:
+            caller_gradle = Path(os.environ.get("GRADLE_USER_HOME", str(Path.home() / ".gradle")))
+            caller_init = caller_gradle / "init.d"
+            if caller_init.is_dir():
+                dst_init = gradle_home / "init.d"
+                dst_init.mkdir(parents=True, exist_ok=True)
+                for script in sorted(caller_init.glob("*.gradle")):
+                    if script.is_file():
+                        shutil.copy2(script, dst_init / script.name)
         env8["GRADLE_USER_HOME"] = str(gradle_home)
         subprocess.run(
             [
