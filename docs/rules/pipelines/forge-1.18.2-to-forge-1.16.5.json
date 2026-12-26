@@ -19,6 +19,7 @@
     "Forge1182MixinRewriter.kt",
     "Forge1182OverlayRegistryBackport.kt",
     "Forge1182SemanticRewriters.kt",
+    "Forge1182TagKeyBackport.kt",
     "Forge1182ToForge1165GradleBuildPass.kt",
     "Forge1182ToForge1165Mappings.kt",
     "Forge1182ToForge1165ResourcePass.kt",

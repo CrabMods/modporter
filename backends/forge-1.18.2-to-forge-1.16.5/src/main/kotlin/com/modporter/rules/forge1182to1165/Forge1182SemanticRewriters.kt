@@ -260,6 +260,8 @@ internal object Forge1182SemanticRewriters {
         rewriteEntityRemovalAndRenderers(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, ancestorsOf, typeFqn, resolveOwner, neededImports, changes, errors)
         rewriteExtensionPointsAndImc(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, resolveOwner, neededImports, changes, errors)
         rewriteRegistryUnfreezeAndKeys(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, resolveOwner, changes)
+        rewriteBlockFallOn(cu, rel, sourceIndex, targetIndex, ancestorsOf, typeFqn, resolveOwner, resolveTypeFqn, changes, errors)
+        rewriteScreenRenderComponentTooltip(cu, rel, sourceIndex, targetIndex, ancestorsOf, resolveOwner, changes, errors)
         rewriteBlockEntityMembers(cu, rel, simpleToOldFqn, targetIndex, ancestorsOf, typeFqn, zeroArgBlockEntities, neededImports, changes, errors)
         rewriteJava8StdlibCalls(cu, rel, simpleToOldFqn, neededImports, changes)
 
@@ -662,12 +664,6 @@ internal object Forge1182SemanticRewriters {
         changes: MutableList<Change>,
         errors: MutableList<String>,
     ) {
-        fun isSideEffectFreeRef(expr: Expression): Boolean = when (expr) {
-            is NameExpr, is ThisExpr, is BooleanLiteralExpr -> true
-            is FieldAccessExpr -> isSideEffectFreeRef(expr.scope)
-            else -> false
-        }
-
         // 1. LivingEntity.getEquipmentSlotForItem(stack) / Mob.getEquipmentSlotForItem(stack) -> MobEntity.getSlotForItemStack(stack)
         if (targetIndex.findMethodByArity("net.minecraft.entity.MobEntity", "getSlotForItemStack", 1).isNotEmpty()) {
             for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
@@ -2019,5 +2015,197 @@ internal object Forge1182SemanticRewriters {
             }
         }
         return edits
+    }
+
+    /**
+     * Losslessly backports Minecraft 1.18.2 `Block#fallOn(Level, BlockState, BlockPos, Entity, float)`
+     * to Minecraft 1.16.5 `Block#onFallenUpon(World, BlockPos, Entity, float)` (dropping the extra
+     * `BlockState` parameter or recovering it via `world.getBlockState(pos)` when referenced).
+     */
+    private fun rewriteBlockFallOn(
+        cu: CompilationUnit,
+        rel: Path,
+        sourceIndex: Forge1182BackportSdkIndex,
+        targetIndex: Forge1182BackportSdkIndex,
+        ancestorsOf: (String) -> List<String>,
+        typeFqn: (CompilationUnit, ClassOrInterfaceDeclaration) -> String,
+        resolveOwner: (Expression) -> String?,
+        resolveTypeFqn: (ClassOrInterfaceType?) -> String?,
+        changes: MutableList<Change>,
+        errors: MutableList<String>,
+    ) {
+        if (targetIndex.findMethodByArity("net.minecraft.block.Block", "onFallenUpon", 4).isEmpty()) return
+
+        for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+            val fqn = typeFqn(cu, cls)
+            if ("net.minecraft.world.level.block.Block" !in ancestorsOf(fqn)) continue
+            for (md in cls.methods) {
+                if (md.isStatic || md.nameAsString != "fallOn" || md.parameters.size != 5) continue
+                val p0Fqn = resolveTypeFqn(md.parameters[0].type as? ClassOrInterfaceType)
+                val p1Fqn = resolveTypeFqn(md.parameters[1].type as? ClassOrInterfaceType)
+                val p2Fqn = resolveTypeFqn(md.parameters[2].type as? ClassOrInterfaceType)
+                val p3Fqn = resolveTypeFqn(md.parameters[3].type as? ClassOrInterfaceType)
+                val p4Prim = md.parameters[4].type.asString()
+                if (p0Fqn != "net.minecraft.world.level.Level" ||
+                    p1Fqn != "net.minecraft.world.level.block.state.BlockState" ||
+                    p2Fqn != "net.minecraft.core.BlockPos" ||
+                    p3Fqn != "net.minecraft.world.entity.Entity" ||
+                    p4Prim != "float"
+                ) continue
+
+                val line = md.begin.map { it.line }.orElse(1)
+                val worldName = md.parameters[0].nameAsString
+                val stateParam = md.parameters[1]
+                val stateName = stateParam.nameAsString
+                val stateType = stateParam.type.clone()
+                val posName = md.parameters[2].nameAsString
+
+                val body = md.body.orElse(null)
+                var unsafeSuper = false
+                if (body != null) {
+                    for (call in body.findAll(MethodCallExpr::class.java).toList()) {
+                        if (call.nameAsString == "fallOn" && call.arguments.size == 5 && call.scope.orElse(null) is SuperExpr) {
+                            val stArg = call.arguments[1]
+                            if (!isSideEffectFreeRef(stArg)) {
+                                val callLine = call.begin.map { it.line }.orElse(line)
+                                errors += "$rel:$callLine: [EVALUATION_ORDER_UNSAFE] super.fallOn(...) BlockState argument '$stArg' may have side effects"
+                                unsafeSuper = true
+                                continue
+                            }
+                            call.setName("onFallenUpon")
+                            call.arguments.removeAt(1)
+                        }
+                    }
+                }
+                if (unsafeSuper) continue
+
+                val stateStillUsed = body?.findAll(NameExpr::class.java)?.any { it.nameAsString == stateName } == true
+                if (stateStillUsed && body != null) {
+                    val getStateCall = MethodCallExpr(NameExpr(worldName), "getBlockState", NodeList(NameExpr(posName)))
+                    val stateDecl = ExpressionStmt(
+                        com.github.javaparser.ast.expr.VariableDeclarationExpr(
+                            VariableDeclarator(stateType, stateName, getStateCall),
+                        ),
+                    )
+                    body.statements.add(0, stateDecl)
+                }
+
+                md.parameters.removeAt(1)
+                md.setName("onFallenUpon")
+                changes += Change(
+                    rel,
+                    line,
+                    "Backport Block#fallOn(Level, BlockState, BlockPos, Entity, float) to Block#onFallenUpon(World, BlockPos, Entity, float)",
+                    "fallOn(Level, BlockState, BlockPos, Entity, float)",
+                    "onFallenUpon(World, BlockPos, Entity, float)",
+                    Confidence.HIGH,
+                    RULE_COMMON_IDIOMS,
+                )
+            }
+        }
+
+        // Also backport non-super 5-arg `block.fallOn(level, state, pos, entity, dist)` calls when state arg is side-effect-free
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (mc.nameAsString != "fallOn" || mc.arguments.size != 5) continue
+            val scope = mc.scope.orElse(null) ?: continue
+            val owner = resolveOwner(scope)?.let { sourceIndex.resolveBinaryName(it) ?: it } ?: continue
+            val isBlock = owner == "net.minecraft.world.level.block.Block" ||
+                "net.minecraft.world.level.block.Block" in ancestorsOf(owner) ||
+                sourceIndex.isSubtype(owner, "net.minecraft.world.level.block.Block")
+            if (!isBlock) continue
+            val line = mc.begin.map { it.line }.orElse(1)
+            val stArg = mc.arguments[1]
+            if (!isSideEffectFreeRef(stArg)) {
+                errors += "$rel:$line: [EVALUATION_ORDER_UNSAFE] Block#fallOn(...) BlockState argument '$stArg' may have side effects"
+                continue
+            }
+            mc.setName("onFallenUpon")
+            mc.arguments.removeAt(1)
+            changes += Change(
+                rel,
+                line,
+                "Backport 5-arg Block#fallOn(...) call to 4-arg Block#onFallenUpon(...)",
+                "fallOn(level, state, pos, entity, dist)",
+                "onFallenUpon(level, pos, entity, dist)",
+                Confidence.HIGH,
+                RULE_COMMON_IDIOMS,
+            )
+        }
+    }
+
+    private fun isSideEffectFreeRef(expr: Expression): Boolean = when (expr) {
+        is NameExpr, is ThisExpr, is BooleanLiteralExpr -> true
+        is FieldAccessExpr -> isSideEffectFreeRef(expr.scope)
+        is EnclosedExpr -> isSideEffectFreeRef(expr.inner)
+        else -> false
+    }
+
+    /**
+     * Losslessly backports 5-arg Forge 1.18.2 `Screen#renderComponentTooltip(PoseStack, List<Component>, int, int, Font)`
+     * to 4-arg 1.16.5 `Screen#func_243308_b(MatrixStack, List<ITextComponent>, int, int)` ONLY when the 5th `Font`
+     * argument is provably the default `Minecraft#font` or `Screen#font` (preserving exact rendering); fails closed
+     * for custom or side-effectful `Font` arguments.
+     */
+    private fun rewriteScreenRenderComponentTooltip(
+        cu: CompilationUnit,
+        rel: Path,
+        sourceIndex: Forge1182BackportSdkIndex,
+        targetIndex: Forge1182BackportSdkIndex,
+        ancestorsOf: (String) -> List<String>,
+        resolveOwner: (Expression) -> String?,
+        changes: MutableList<Change>,
+        errors: MutableList<String>,
+    ) {
+        val hasTarget4Arg = targetIndex.findMethodByArity("net.minecraft.client.gui.screen.Screen", "func_243308_b", 4).isNotEmpty()
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (mc.nameAsString != "renderComponentTooltip" || mc.arguments.size != 5) continue
+            val scope = mc.scope.orElse(null)
+            val owner = if (scope != null) {
+                resolveOwner(scope)?.let { sourceIndex.resolveBinaryName(it) ?: it }
+            } else {
+                null
+            }
+            val isScreen = owner != null && (
+                owner == "net.minecraft.client.gui.screens.Screen" ||
+                    "net.minecraft.client.gui.screens.Screen" in ancestorsOf(owner) ||
+                    sourceIndex.isSubtype(owner, "net.minecraft.client.gui.screens.Screen")
+                )
+            if (!isScreen) continue
+
+            val fontArg = mc.arguments[4]
+            val line = mc.begin.map { it.line }.orElse(1)
+            val fontOwner = resolveOwner(fontArg)?.let { sourceIndex.resolveBinaryName(it) ?: it }
+            if (fontOwner != "net.minecraft.client.gui.Font") continue
+
+            val isDefaultFont = when (fontArg) {
+                is NameExpr -> fontArg.nameAsString == "font"
+                is FieldAccessExpr -> fontArg.nameAsString == "font" && isSideEffectFreeRef(fontArg.scope) && run {
+                    val fScopeOwner = resolveOwner(fontArg.scope)?.let { sourceIndex.resolveBinaryName(it) ?: it }
+                    fScopeOwner == "net.minecraft.client.Minecraft" ||
+                        fScopeOwner == "net.minecraft.client.gui.screens.Screen" ||
+                        (fScopeOwner != null && sourceIndex.isSubtype(fScopeOwner, "net.minecraft.client.gui.screens.Screen"))
+                }
+                else -> false
+            }
+            if (!isDefaultFont) {
+                errors += "$rel:$line: [NON_LOSSLESS_FEATURE] 5-arg Screen#renderComponentTooltip with custom/non-default Font '$fontArg' has no single-eval drop-in on 1.16.5 Screen"
+                continue
+            }
+            if (!hasTarget4Arg) {
+                errors += "$rel:$line: [MISSING_TARGET_SDK] Screen#func_243308_b/4 missing in 1.16.5 target SDK"
+                continue
+            }
+            mc.setName("func_243308_b")
+            mc.arguments.removeAt(4)
+            changes += Change(
+                rel,
+                line,
+                "Backport 5-arg Screen#renderComponentTooltip(..., defaultFont) to 4-arg Screen#func_243308_b(...)",
+                "renderComponentTooltip(..., $fontArg)",
+                "func_243308_b(...)",
+                Confidence.HIGH,
+                RULE_COMMON_IDIOMS,
+            )
+        }
     }
 }

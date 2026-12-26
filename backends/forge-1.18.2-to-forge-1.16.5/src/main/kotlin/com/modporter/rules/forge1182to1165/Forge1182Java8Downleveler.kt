@@ -358,15 +358,17 @@ internal object Forge1182Java8Downleveler {
         errors: MutableList<String>,
     ) {
         var tempCounter = 0
-        // Iterate repeatedly to handle nested if statements safely, bottom-up
-        val patternNodes = cu.findAll(InstanceOfExpr::class.java).filter { it.pattern.isPresent }.reversed()
-        for (inst in patternNodes) {
-            if (!inst.pattern.isPresent) continue
-            if (inst.findAncestor(CompilationUnit::class.java).isEmpty) continue
+        val refusedNodes = java.util.IdentityHashMap<InstanceOfExpr, Boolean>()
+        // Re-scan dynamically so chained patterns inside a single `&&` condition are downleveled cleanly in order
+        while (true) {
+            val inst = cu.findAll(InstanceOfExpr::class.java)
+                .firstOrNull { it.pattern.isPresent && it !in refusedNodes }
+                ?: break
             val line = inst.begin.map { it.line }.orElse(1)
             val rawPattern = inst.pattern.get()
             val pattern = rawPattern as? TypePatternExpr
             if (pattern == null) {
+                refusedNodes[inst] = true
                 errors += "$rel:$line: [NON_LOSSLESS_FEATURE] Java 16+ pattern-matching instanceof '$rawPattern' cannot be auto-backported to Java 8"
                 continue
             }
@@ -374,6 +376,7 @@ internal object Forge1182Java8Downleveler {
             val isFinal = pattern.modifiers.any { it.keyword == Modifier.Keyword.FINAL }
             val targetType = pattern.type.clone() as? ReferenceType
             if (targetType == null) {
+                refusedNodes[inst] = true
                 errors += "$rel:$line: [NON_LOSSLESS_FEATURE] Java 16+ pattern-matching instanceof '$pattern' non-reference target type cannot be auto-backported to Java 8"
                 continue
             }
@@ -384,6 +387,7 @@ internal object Forge1182Java8Downleveler {
             if (parent is IfStmt && parent.condition === inst) {
                 val elseUsesVar = parent.elseStmt.map { stmtUsesName(it, varName) }.orElse(false)
                 if (elseUsesVar) {
+                    refusedNodes[inst] = true
                     errors += "$rel:$line: [NON_LOSSLESS_FEATURE] Java 16+ pattern-matching instanceof '$pattern' referenced in else branch cannot be safely backported"
                     continue
                 }
@@ -407,6 +411,7 @@ internal object Forge1182Java8Downleveler {
                     changes += Change(rel, line, "Downlevel Java 16 pattern-matching instanceof '$pattern' with single-eval temp '$tmpName'", "instanceof $pattern", "instanceof ${targetType.asString()}", Confidence.HIGH, RULE_PATTERN_INSTANCEOF)
                     continue
                 }
+                refusedNodes[inst] = true
                 errors += "$rel:$line: [EVALUATION_ORDER_UNSAFE] Java 16+ pattern-matching instanceof '$pattern' on non-simple expression outside block statement cannot preserve single evaluation"
                 continue
             }
@@ -520,6 +525,100 @@ internal object Forge1182Java8Downleveler {
                     grand.thenStmt = innerBlock
                     changes += Change(rel, line, "Downlevel Java 16 short-circuit pattern-matching instanceof '... && $pattern' to nested Java 8 if", "instanceof $pattern", "instanceof ${targetType.asString()}", Confidence.HIGH, RULE_PATTERN_INSTANCEOF)
                     continue
+                }
+            }
+
+            // Case 2d: General N-term pure `&&`-chain `if (preCond && expr instanceof [final] Type v && postCond) { then }` (NO else branch)
+            val chainIf = findPureAndChainNoElseIf(inst)
+            if (chainIf != null) {
+                val terms = flattenPureAndTerms(chainIf.condition)
+                val pos = terms.indexOfFirst { it === inst }
+                if (pos >= 0 && terms.size >= 2) {
+                    val preTerms = terms.subList(0, pos)
+                    val postTerms = terms.subList(pos + 1, terms.size)
+                    if (preTerms.none { exprUsesName(it, varName) }) {
+                        val afterCastStmt: Statement = if (postTerms.isNotEmpty()) {
+                            IfStmt(joinAndTerms(postTerms), chainIf.thenStmt.clone(), null)
+                        } else {
+                            chainIf.thenStmt.clone()
+                        }
+                        if (preTerms.isNotEmpty()) {
+                            // Place single-eval temp INSIDE preCond block so short-circuit & single evaluation both hold!
+                            val innerBlock = if (isSideEffectFreeAccess(expr)) {
+                                val plainCheck = InstanceOfExpr(expr.clone(), targetType.clone())
+                                val castDecl = makeCastDecl(targetType, varName, expr.clone(), isFinal)
+                                val body = if (postTerms.isNotEmpty()) {
+                                    BlockStmt(NodeList(castDecl, afterCastStmt))
+                                } else {
+                                    wrapThenWithDecl(chainIf.thenStmt, castDecl)
+                                }
+                                BlockStmt(NodeList(IfStmt(plainCheck, body, null)))
+                            } else {
+                                val tmpName = "__mpInst${tempCounter++}"
+                                val tmpDecl = ExpressionStmt(
+                                    VariableDeclarationExpr(
+                                        NodeList(Modifier.finalModifier()),
+                                        NodeList(VariableDeclarator(ClassOrInterfaceType(null, "Object"), tmpName, expr.clone())),
+                                    ),
+                                )
+                                val plainCheck = InstanceOfExpr(NameExpr(tmpName), targetType.clone())
+                                val castDecl = makeCastDecl(targetType, varName, NameExpr(tmpName), isFinal)
+                                val body = if (postTerms.isNotEmpty()) {
+                                    BlockStmt(NodeList(castDecl, afterCastStmt))
+                                } else {
+                                    wrapThenWithDecl(chainIf.thenStmt, castDecl)
+                                }
+                                BlockStmt(NodeList(tmpDecl, IfStmt(plainCheck, body, null)))
+                            }
+                            chainIf.condition = joinAndTerms(preTerms)
+                            chainIf.thenStmt = innerBlock
+                            changes += Change(
+                                rel,
+                                line,
+                                "Downlevel Java 16 short-circuit N-term pattern-matching '... && $pattern && ...' to nested Java 8 if",
+                                "instanceof $pattern",
+                                "instanceof ${targetType.asString()}",
+                                Confidence.HIGH,
+                                RULE_PATTERN_INSTANCEOF,
+                            )
+                            continue
+                        } else if (postTerms.isNotEmpty()) {
+                            val enclosingBlock = chainIf.parentNode.orElse(null) as? BlockStmt
+                            val recv: Expression? = if (isSideEffectFreeAccess(expr)) {
+                                expr.clone()
+                            } else if (enclosingBlock != null) {
+                                val tmpName = "__mpInst${tempCounter++}"
+                                val idx = enclosingBlock.statements.indexOf(chainIf)
+                                enclosingBlock.statements.add(
+                                    idx,
+                                    ExpressionStmt(
+                                        VariableDeclarationExpr(
+                                            NodeList(Modifier.finalModifier()),
+                                            NodeList(VariableDeclarator(ClassOrInterfaceType(null, "Object"), tmpName, expr.clone())),
+                                        ),
+                                    ),
+                                )
+                                NameExpr(tmpName)
+                            } else {
+                                null
+                            }
+                            if (recv != null) {
+                                val castDecl = makeCastDecl(targetType, varName, recv.clone(), isFinal)
+                                chainIf.condition = InstanceOfExpr(recv.clone(), targetType.clone())
+                                chainIf.thenStmt = BlockStmt(NodeList(castDecl, afterCastStmt))
+                                changes += Change(
+                                    rel,
+                                    line,
+                                    "Downlevel Java 16 N-term pattern-matching '$pattern && ...' to nested Java 8 if",
+                                    "instanceof $pattern",
+                                    "instanceof ${targetType.asString()}",
+                                    Confidence.HIGH,
+                                    RULE_PATTERN_INSTANCEOF,
+                                )
+                                continue
+                            }
+                        }
+                    }
                 }
             }
 
@@ -669,9 +768,33 @@ internal object Forge1182Java8Downleveler {
                 }
             }
 
+            refusedNodes[inst] = true
             errors += "$rel:$line: [NON_LOSSLESS_FEATURE] Java 16+ pattern-matching instanceof '$pattern' cannot be auto-backported to Java 8"
         }
     }
+
+    private fun findPureAndChainNoElseIf(inst: InstanceOfExpr): IfStmt? {
+        var cur: Node = inst
+        while (true) {
+            val p = cur.parentNode.orElse(null) ?: return null
+            when {
+                p is EnclosedExpr -> cur = p
+                p is BinaryExpr && p.operator == BinaryExpr.Operator.AND -> cur = p
+                p is IfStmt && p.condition === cur && !p.elseStmt.isPresent -> return p
+                else -> return null
+            }
+        }
+    }
+
+    private fun flattenPureAndTerms(expr: Expression): List<Expression> = when {
+        expr is EnclosedExpr -> flattenPureAndTerms(expr.inner)
+        expr is BinaryExpr && expr.operator == BinaryExpr.Operator.AND ->
+            flattenPureAndTerms(expr.left) + flattenPureAndTerms(expr.right)
+        else -> listOf(expr)
+    }
+
+    private fun joinAndTerms(terms: List<Expression>): Expression =
+        terms.map { it.clone() }.reduce { acc, rhs -> BinaryExpr(acc, rhs, BinaryExpr.Operator.AND) }
 
     private fun rewriteDirectIfInstanceOf(
         ifStmt: IfStmt,

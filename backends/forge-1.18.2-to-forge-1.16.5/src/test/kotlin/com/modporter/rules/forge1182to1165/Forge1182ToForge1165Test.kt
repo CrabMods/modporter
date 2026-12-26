@@ -100,7 +100,22 @@ class Forge1182ToForge1165Test {
                     fields = listOf("RED" to "Lnet/minecraft/ChatFormatting;"),
                 ),
                 "net.minecraft.network.chat.Style" to classBytes("net.minecraft.network.chat.Style"),
-                "net.minecraft.network.chat.Component" to classBytes("net.minecraft.network.chat.Component", isInterface = true),
+                "net.minecraft.network.chat.FormattedText" to classBytes(
+                    "net.minecraft.network.chat.FormattedText",
+                    isInterface = true,
+                    fields = listOf("EMPTY" to "Lnet/minecraft/network/chat/FormattedText;"),
+                ),
+                "net.minecraft.network.chat.Component" to classBytes(
+                    "net.minecraft.network.chat.Component",
+                    isInterface = true,
+                    interfaces = listOf("net.minecraft.network.chat.FormattedText"),
+                    methods = listOf("copy" to "()Lnet/minecraft/network/chat/MutableComponent;"),
+                ),
+                "net.minecraft.network.chat.TextComponent" to classBytes(
+                    "net.minecraft.network.chat.TextComponent",
+                    interfaces = listOf("net.minecraft.network.chat.MutableComponent"),
+                    fields = listOf("EMPTY" to "Lnet/minecraft/network/chat/Component;"),
+                ),
                 "net.minecraft.network.chat.MutableComponent" to classBytes(
                     "net.minecraft.network.chat.MutableComponent",
                     isInterface = true,
@@ -164,7 +179,16 @@ class Forge1182ToForge1165Test {
                     "net.minecraft.world.level.block.entity.BlockEntityType",
                     methods = listOf("isValid" to "(Lnet/minecraft/world/level/block/state/BlockState;)Z"),
                 ),
-                "net.minecraft.core.Registry" to classBytes("net.minecraft.core.Registry"),
+                "net.minecraft.core.Registry" to classBytes(
+                    "net.minecraft.core.Registry",
+                    fields = listOf(
+                        "BLOCK_REGISTRY" to "Lnet/minecraft/resources/ResourceKey;",
+                        "ITEM_REGISTRY" to "Lnet/minecraft/resources/ResourceKey;",
+                        "ENTITY_TYPE_REGISTRY" to "Lnet/minecraft/resources/ResourceKey;",
+                        "FLUID_REGISTRY" to "Lnet/minecraft/resources/ResourceKey;",
+                        "BIOME_REGISTRY" to "Lnet/minecraft/resources/ResourceKey;",
+                    ),
+                ),
                 "net.minecraft.core.MappedRegistry" to classBytes(
                     "net.minecraft.core.MappedRegistry",
                     superFqn = "net.minecraft.core.Registry",
@@ -222,10 +246,81 @@ class Forge1182ToForge1165Test {
                     "net.minecraftforge.client.MinecraftForgeClient",
                     methods = listOf("getRenderType" to "()Ljava/lang/Object;"),
                 ),
+                "net.minecraftforge.registries.IForgeRegistry" to classBytes(
+                    "net.minecraftforge.registries.IForgeRegistry",
+                    isInterface = true,
+                    methods = listOf("tags" to "()Lnet/minecraftforge/registries/tags/ITagManager;"),
+                ),
+                "net.minecraftforge.registries.tags.ITagManager" to classBytes(
+                    "net.minecraftforge.registries.tags.ITagManager",
+                    isInterface = true,
+                    methods = listOf(
+                        "getTag" to "(Lnet/minecraft/tags/TagKey;)Lnet/minecraftforge/registries/tags/ITag;",
+                        "createTagKey" to "(Lnet/minecraft/resources/ResourceLocation;)Lnet/minecraft/tags/TagKey;",
+                    ),
+                ),
+                "net.minecraftforge.registries.tags.ITag" to classBytes(
+                    "net.minecraftforge.registries.tags.ITag",
+                    isInterface = true,
+                    methods = listOf(
+                        "contains" to "(Ljava/lang/Object;)Z",
+                        "isEmpty" to "()Z",
+                        "stream" to "()Ljava/util/stream/Stream;",
+                    ),
+                ),
                 "net.minecraftforge.registries.ForgeRegistries" to classBytes(
                     "net.minecraftforge.registries.ForgeRegistries",
-                    fields = listOf("BLOCK_ENTITIES" to "Ljava/lang/Object;"),
+                    fields = listOf(
+                        "BLOCK_ENTITIES" to "Ljava/lang/Object;",
+                        "BLOCKS" to "Lnet/minecraftforge/registries/IForgeRegistry;",
+                        "ITEMS" to "Lnet/minecraftforge/registries/IForgeRegistry;",
+                        "ENTITIES" to "Lnet/minecraftforge/registries/IForgeRegistry;",
+                        "FLUIDS" to "Lnet/minecraftforge/registries/IForgeRegistry;",
+                        "BIOMES" to "Lnet/minecraftforge/registries/IForgeRegistry;",
+                    ),
                 ),
+                "net.minecraft.tags.TagKey" to classBytes(
+                    "net.minecraft.tags.TagKey",
+                    methods = listOf(
+                        "create" to "(Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/resources/ResourceLocation;)Lnet/minecraft/tags/TagKey;",
+                        "location" to "()Lnet/minecraft/resources/ResourceLocation;",
+                        "codec" to "(Lnet/minecraft/resources/ResourceKey;)Ljava/lang/Object;",
+                    ),
+                ),
+                "net.minecraft.tags.BlockTags" to classBytes(
+                    "net.minecraft.tags.BlockTags",
+                    fields = listOf(
+                        "LOGS" to "Lnet/minecraft/tags/TagKey;",
+                        "CANDLES" to "Lnet/minecraft/tags/TagKey;",
+                    ),
+                    methods = listOf("create" to "(Lnet/minecraft/resources/ResourceLocation;)Lnet/minecraft/tags/TagKey;"),
+                ),
+                "net.minecraft.tags.ItemTags" to classBytes(
+                    "net.minecraft.tags.ItemTags",
+                    fields = listOf("PLANKS" to "Lnet/minecraft/tags/TagKey;"),
+                    methods = listOf("create" to "(Lnet/minecraft/resources/ResourceLocation;)Lnet/minecraft/tags/TagKey;"),
+                ),
+                "net.minecraft.tags.EntityTypeTags" to classBytes(
+                    "net.minecraft.tags.EntityTypeTags",
+                    methods = listOf("create" to "(Lnet/minecraft/resources/ResourceLocation;)Lnet/minecraft/tags/TagKey;"),
+                ),
+                "net.minecraft.tags.FluidTags" to classBytes(
+                    "net.minecraft.tags.FluidTags",
+                    methods = listOf("create" to "(Lnet/minecraft/resources/ResourceLocation;)Lnet/minecraft/tags/TagKey;"),
+                ),
+                "net.minecraft.world.entity.EntityType" to classBytes(
+                    "net.minecraft.world.entity.EntityType",
+                    methods = listOf("is" to "(Lnet/minecraft/tags/TagKey;)Z"),
+                ),
+                "net.minecraft.world.entity.projectile.Arrow" to classBytes(
+                    "net.minecraft.world.entity.projectile.Arrow",
+                    superFqn = "net.minecraft.world.entity.Entity",
+                ),
+                "net.minecraft.world.level.material.FluidState" to classBytes(
+                    "net.minecraft.world.level.material.FluidState",
+                    methods = listOf("is" to "(Lnet/minecraft/tags/TagKey;)Z"),
+                ),
+                "net.minecraft.world.level.biome.Biome" to classBytes("net.minecraft.world.level.biome.Biome"),
                 "net.minecraftforge.fml.event.config.ModConfigEvent" to classBytes("net.minecraftforge.fml.event.config.ModConfigEvent"),
                 "net.minecraftforge.fml.event.config.ModConfigEvent\$Loading" to classBytes("net.minecraftforge.fml.event.config.ModConfigEvent\$Loading"),
                 "net.minecraftforge.fml.event.config.ModConfigEvent\$Reloading" to classBytes("net.minecraftforge.fml.event.config.ModConfigEvent\$Reloading"),
@@ -270,6 +365,8 @@ class Forge1182ToForge1165Test {
                     "net.minecraft.world.item.ItemStack",
                     methods = listOf(
                         "hurtAndBreak" to "(ILnet/minecraft/world/entity/LivingEntity;Ljava/util/function/Consumer;)V",
+                        "getItem" to "()Lnet/minecraft/world/item/Item;",
+                        "is" to "(Lnet/minecraft/tags/TagKey;)Z",
                     ),
                 ),
                 "net.minecraft.world.item.Item" to classBytes(
@@ -390,7 +487,14 @@ class Forge1182ToForge1165Test {
                 ),
                 "net.minecraft.client.Minecraft" to classBytes(
                     "net.minecraft.client.Minecraft",
-                    methods = listOf("startAttack" to "()Z"),
+                    fields = listOf(
+                        "font" to "Lnet/minecraft/client/gui/Font;",
+                        "screen" to "Lnet/minecraft/client/gui/screens/Screen;",
+                    ),
+                    methods = listOf(
+                        "getInstance" to "()Lnet/minecraft/client/Minecraft;",
+                        "startAttack" to "()Z",
+                    ),
                 ),
                 "net.minecraft.world.phys.Vec3" to classBytes("net.minecraft.world.phys.Vec3", fields = listOf("ZERO" to "Lnet/minecraft/world/phys/Vec3;")),
                 "net.minecraft.world.phys.AABB" to classBytes("net.minecraft.world.phys.AABB"),
@@ -654,7 +758,22 @@ class Forge1182ToForge1165Test {
                     fields = listOf("RED" to "Lnet/minecraft/util/text/TextFormatting;"),
                 ),
                 "net.minecraft.util.text.Style" to classBytes("net.minecraft.util.text.Style"),
-                "net.minecraft.util.text.ITextComponent" to classBytes("net.minecraft.util.text.ITextComponent", isInterface = true),
+                "net.minecraft.util.text.ITextProperties" to classBytes(
+                    "net.minecraft.util.text.ITextProperties",
+                    isInterface = true,
+                    fields = listOf("field_240651_c_" to "Lnet/minecraft/util/text/ITextProperties;"),
+                ),
+                "net.minecraft.util.text.ITextComponent" to classBytes(
+                    "net.minecraft.util.text.ITextComponent",
+                    isInterface = true,
+                    interfaces = listOf("net.minecraft.util.text.ITextProperties"),
+                    methods = listOf("deepCopy" to "()Lnet/minecraft/util/text/IFormattableTextComponent;"),
+                ),
+                "net.minecraft.util.text.StringTextComponent" to classBytes(
+                    "net.minecraft.util.text.StringTextComponent",
+                    interfaces = listOf("net.minecraft.util.text.IFormattableTextComponent"),
+                    fields = listOf("EMPTY" to "Lnet/minecraft/util/text/ITextComponent;"),
+                ),
                 "net.minecraft.util.text.IFormattableTextComponent" to classBytes(
                     "net.minecraft.util.text.IFormattableTextComponent",
                     isInterface = true,
@@ -680,7 +799,10 @@ class Forge1182ToForge1165Test {
                         "func_238422_b_" to "(Lcom/mojang/blaze3d/matrix/MatrixStack;Lnet/minecraft/util/IReorderingProcessor;FFI)I",
                     ),
                 ),
-                "net.minecraft.client.gui.screen.Screen" to classBytes("net.minecraft.client.gui.screen.Screen"),
+                "net.minecraft.client.gui.screen.Screen" to classBytes(
+                    "net.minecraft.client.gui.screen.Screen",
+                    methods = listOf("func_243308_b" to "(Lcom/mojang/blaze3d/matrix/MatrixStack;Ljava/util/List;II)V"),
+                ),
                 "net.minecraft.client.gui.widget.button.Button" to classBytes("net.minecraft.client.gui.widget.button.Button"),
                 "net.minecraft.client.gui.widget.TextFieldWidget" to classBytes(
                     "net.minecraft.client.gui.widget.TextFieldWidget",
@@ -933,7 +1055,10 @@ class Forge1182ToForge1165Test {
                         "getPendingFluidTicks" to "()Lnet/minecraft/world/ITickList;",
                     ),
                 ),
-                "net.minecraft.fluid.Fluid" to classBytes("net.minecraft.fluid.Fluid"),
+                "net.minecraft.fluid.Fluid" to classBytes(
+                    "net.minecraft.fluid.Fluid",
+                    methods = listOf("isIn" to "(Lnet/minecraft/tags/ITag;)Z"),
+                ),
                 "net.minecraft.fluid.FlowingFluid" to classBytes(
                     "net.minecraft.fluid.FlowingFluid",
                     superFqn = "net.minecraft.fluid.Fluid",
@@ -981,7 +1106,65 @@ class Forge1182ToForge1165Test {
                 ),
                 "net.minecraftforge.registries.ForgeRegistries" to classBytes(
                     "net.minecraftforge.registries.ForgeRegistries",
-                    fields = listOf("TILE_ENTITIES" to "Ljava/lang/Object;"),
+                    fields = listOf(
+                        "TILE_ENTITIES" to "Ljava/lang/Object;",
+                        "BLOCKS" to "Ljava/lang/Object;",
+                        "ITEMS" to "Ljava/lang/Object;",
+                        "ENTITIES" to "Ljava/lang/Object;",
+                        "FLUIDS" to "Ljava/lang/Object;",
+                    ),
+                ),
+                "net.minecraft.tags.ITag" to classBytes(
+                    "net.minecraft.tags.ITag",
+                    isInterface = true,
+                    methods = listOf(
+                        "contains" to "(Ljava/lang/Object;)Z",
+                        "getAllElements" to "()Ljava/util/List;",
+                        "getRandomElement" to "(Ljava/util/Random;)Ljava/lang/Object;",
+                    ),
+                ),
+                "net.minecraft.tags.ITag\$INamedTag" to classBytes(
+                    "net.minecraft.tags.ITag\$INamedTag",
+                    isInterface = true,
+                    interfaces = listOf("net.minecraft.tags.ITag"),
+                    methods = listOf("getName" to "()Lnet/minecraft/util/ResourceLocation;"),
+                ),
+                "net.minecraft.tags.BlockTags" to classBytes(
+                    "net.minecraft.tags.BlockTags",
+                    fields = listOf("LOGS" to "Lnet/minecraft/tags/ITag\$INamedTag;"),
+                    methods = listOf("createOptional" to "(Lnet/minecraft/util/ResourceLocation;)Lnet/minecraft/tags/ITag\$INamedTag;"),
+                ),
+                "net.minecraft.tags.ItemTags" to classBytes(
+                    "net.minecraft.tags.ItemTags",
+                    fields = listOf("PLANKS" to "Lnet/minecraft/tags/ITag\$INamedTag;"),
+                    methods = listOf("createOptional" to "(Lnet/minecraft/util/ResourceLocation;)Lnet/minecraft/tags/ITag\$INamedTag;"),
+                ),
+                "net.minecraft.tags.EntityTypeTags" to classBytes(
+                    "net.minecraft.tags.EntityTypeTags",
+                    methods = listOf(
+                        "createOptional" to "(Lnet/minecraft/util/ResourceLocation;)Lnet/minecraft/tags/ITag\$INamedTag;",
+                        "getTagById" to "(Ljava/lang/String;)Lnet/minecraft/tags/ITag\$INamedTag;",
+                    ),
+                ),
+                "net.minecraft.tags.FluidTags" to classBytes(
+                    "net.minecraft.tags.FluidTags",
+                    methods = listOf("createOptional" to "(Lnet/minecraft/util/ResourceLocation;)Lnet/minecraft/tags/ITag\$INamedTag;"),
+                ),
+                "net.minecraft.entity.EntityType" to classBytes(
+                    "net.minecraft.entity.EntityType",
+                    methods = listOf("isContained" to "(Lnet/minecraft/tags/ITag;)Z"),
+                ),
+                "net.minecraft.entity.projectile.ArrowEntity" to classBytes(
+                    "net.minecraft.entity.projectile.ArrowEntity",
+                    superFqn = "net.minecraft.entity.Entity",
+                ),
+                "net.minecraft.fluid.FluidState" to classBytes(
+                    "net.minecraft.fluid.FluidState",
+                    methods = listOf("isTagged" to "(Lnet/minecraft/tags/ITag;)Z"),
+                ),
+                "net.minecraft.block.AbstractBlock\$AbstractBlockState" to classBytes(
+                    "net.minecraft.block.AbstractBlock\$AbstractBlockState",
+                    methods = listOf("isIn" to "(Lnet/minecraft/tags/ITag;)Z"),
                 ),
                 "net.minecraftforge.fml.config.ModConfig" to classBytes("net.minecraftforge.fml.config.ModConfig"),
                 "net.minecraftforge.fml.config.ModConfig\$ModConfigEvent" to classBytes("net.minecraftforge.fml.config.ModConfig\$ModConfigEvent"),
@@ -995,6 +1178,10 @@ class Forge1182ToForge1165Test {
                     "net.minecraft.block.Block",
                     superFqn = "net.minecraft.block.AbstractBlock",
                     interfaces = listOf("net.minecraftforge.common.extensions.IForgeBlock"),
+                    methods = listOf(
+                        "isIn" to "(Lnet/minecraft/tags/ITag;)Z",
+                        "onFallenUpon" to "(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/entity/Entity;F)V",
+                    ),
                 ),
                 "net.minecraft.block.HorizontalBlock" to classBytes(
                     "net.minecraft.block.HorizontalBlock",
@@ -1002,6 +1189,7 @@ class Forge1182ToForge1165Test {
                 ),
                 "net.minecraft.block.BlockState" to classBytes(
                     "net.minecraft.block.BlockState",
+                    superFqn = "net.minecraft.block.AbstractBlock\$AbstractBlockState",
                     interfaces = listOf("net.minecraftforge.common.extensions.IForgeBlockState"),
                 ),
                 "net.minecraft.block.AbstractBlock" to classBytes("net.minecraft.block.AbstractBlock"),
@@ -1025,11 +1213,13 @@ class Forge1182ToForge1165Test {
                     "net.minecraft.item.ItemStack",
                     methods = listOf(
                         "damageItem" to "(ILnet/minecraft/entity/LivingEntity;Ljava/util/function/Consumer;)V",
+                        "getItem" to "()Lnet/minecraft/item/Item;",
                     ),
                 ),
                 "net.minecraft.item.Item" to classBytes(
                     "net.minecraft.item.Item",
                     interfaces = listOf("net.minecraftforge.common.extensions.IForgeItem"),
+                    methods = listOf("isIn" to "(Lnet/minecraft/tags/ITag;)Z"),
                 ),
                 "net.minecraft.client.renderer.model.IBakedModel" to classBytes(
                     "net.minecraft.client.renderer.model.IBakedModel",
@@ -1137,7 +1327,14 @@ class Forge1182ToForge1165Test {
                 ),
                 "net.minecraft.client.Minecraft" to classBytes(
                     "net.minecraft.client.Minecraft",
-                    methods = listOf("clickMouse" to "()V"),
+                    fields = listOf(
+                        "fontRenderer" to "Lnet/minecraft/client/gui/FontRenderer;",
+                        "currentScreen" to "Lnet/minecraft/client/gui/screen/Screen;",
+                    ),
+                    methods = listOf(
+                        "getInstance" to "()Lnet/minecraft/client/Minecraft;",
+                        "clickMouse" to "()V",
+                    ),
                 ),
                 "net.minecraft.util.math.vector.Vector3d" to classBytes("net.minecraft.util.math.vector.Vector3d", fields = listOf("ZERO" to "Lnet/minecraft/util/math/vector/Vector3d;")),
                 "net.minecraft.util.math.AxisAlignedBB" to classBytes("net.minecraft.util.math.AxisAlignedBB"),
@@ -3906,6 +4103,9 @@ class Forge1182ToForge1165Test {
                         artifact(reobfArtifact) {
                             classifier = null
                         }
+                        artifact sourcesJar {
+                            classifier 'sources'
+                        }
                     }
                 }
             }
@@ -3915,6 +4115,7 @@ class Forge1182ToForge1165Test {
         assertTrue("archiveClassifier = 'dev'" in archBuild, archBuild)
         assertTrue("classifier = null" in archBuild, archBuild)
         assertFalse("archiveClassifier = null" in archBuild, archBuild)
+        assertTrue("archiveClassifier = 'sources'" in archBuild, archBuild)
 
         val okProj = tempDir.resolve("m10-plopper-ok")
         val okDir = okProj.resolve("src/main/java/com/example/m10plop")
@@ -4066,5 +4267,391 @@ class Forge1182ToForge1165Test {
         assertTrue(res.errors.isEmpty(), "Unexpected errors: ${res.errors}")
         val out = Files.readString(file)
         assertTrue("stack.damageItem(1, player, (p) -> p.sendBreakAnimation(hand));" in out, out)
+    }
+
+    @Test
+    fun `N-term short-circuit pattern instanceof downlevels cleanly and refuses unsafe else shape`() {
+        val pair = makeSdkPair()
+        val okProj = tempDir.resolve("m11-and-chain-ok")
+        val okDir = okProj.resolve("src/main/java/com/example/m11and")
+        Files.createDirectories(okDir)
+        val okFile = okDir.resolve("ArrowCheck.java")
+        Files.writeString(
+            okFile,
+            """
+            package com.example.m11and;
+
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.entity.projectile.Arrow;
+
+            public class ArrowCheck {
+                private Entity getTarget() { return null; }
+
+                public void check(boolean enabled, Object second) {
+                    if (enabled && getTarget() instanceof Arrow arrow && !arrow.isRemoved()) {
+                        arrow.discard();
+                    }
+                    if (enabled && getTarget() instanceof final Arrow a && second instanceof String s && !s.isEmpty()) {
+                        a.discard();
+                    }
+                }
+            }
+            """.trimIndent(),
+        )
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val okRes = pass.apply(okProj)
+        assertTrue(okRes.errors.isEmpty(), "Unexpected errors: ${okRes.errors}")
+        val out = Files.readString(okFile)
+        assertTrue("import net.minecraft.entity.projectile.ArrowEntity;" in out, out)
+        assertTrue("if (enabled)" in out, out)
+        assertTrue("final Object __mpInst0 = getTarget();" in out, out)
+        assertTrue("if (__mpInst0 instanceof ArrowEntity)" in out, out)
+        assertTrue("ArrowEntity arrow = (ArrowEntity) __mpInst0;" in out, out)
+        assertTrue("final ArrowEntity a = (ArrowEntity) __mpInst1;" in out, out)
+        assertTrue("if (second instanceof String)" in out, out)
+        assertTrue("String s = (String) second;" in out, out)
+        assertFalse("instanceof Arrow arrow" in out, out)
+        assertFalse("instanceof final Arrow a" in out, out)
+        assertFalse("instanceof String s" in out, out)
+
+        // Negative: N-term middle pattern with `else` must fail closed
+        val negProj = tempDir.resolve("m11-and-chain-neg")
+        val negDir = negProj.resolve("src/main/java/com/example/m11andneg")
+        Files.createDirectories(negDir)
+        Files.writeString(
+            negDir.resolve("UnsafeElseChain.java"),
+            """
+            package com.example.m11andneg;
+
+            public class UnsafeElseChain {
+                public int test(boolean pre, Object obj) {
+                    if (pre && obj instanceof String s && !s.isEmpty()) {
+                        return s.length();
+                    } else {
+                        return -1;
+                    }
+                }
+            }
+            """.trimIndent(),
+        )
+        val negRes = pass.analyze(negProj)
+        assertTrue(negRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "instanceof" in it }, negRes.errors.toString())
+    }
+
+    @Test
+    fun `TagKey backports verified Block, Item, EntityType, Fluid tags across files and fails closed on unsupported registries or missing vanilla tags`() {
+        val pair = makeSdkPair()
+        val okProj = tempDir.resolve("m11-tagkey-ok")
+        val okDir = okProj.resolve("src/main/java/com/example/m11tags")
+        Files.createDirectories(okDir)
+        val defFile = okDir.resolve("ModTags.java")
+        val useFile = okDir.resolve("TagUser.java")
+        Files.writeString(
+            defFile,
+            """
+            package com.example.m11tags;
+
+            import net.minecraft.core.Registry;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.tags.BlockTags;
+            import net.minecraft.tags.EntityTypeTags;
+            import net.minecraft.tags.FluidTags;
+            import net.minecraft.tags.ItemTags;
+            import net.minecraft.tags.TagKey;
+            import net.minecraft.world.entity.EntityType;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.material.Fluid;
+            import net.minecraftforge.registries.ForgeRegistries;
+
+            public class ModTags {
+                public static final TagKey<Item> IGNORED = ItemTags.create(new ResourceLocation("demo", "ignored"));
+                public static final TagKey<Block> MY_BLOCKS = TagKey.create(Registry.BLOCK_REGISTRY, new ResourceLocation("demo", "blocks"));
+                public static final TagKey<EntityType<?>> MY_MOBS = EntityTypeTags.create(new ResourceLocation("demo", "mobs"));
+                public static final TagKey<Fluid> MY_FLUIDS = ForgeRegistries.FLUIDS.tags().createTagKey(new ResourceLocation("demo", "fluids"));
+                public static final TagKey<EntityType<?>> BY_ID = EntityTypeTags.getTagById("demo:by_id");
+                public static final java.util.List<TagKey<Block>> WHITELIST = java.util.Collections.singletonList(MY_BLOCKS);
+            }
+            """.trimIndent(),
+        )
+        Files.writeString(
+            useFile,
+            """
+            package com.example.m11tags;
+
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.tags.BlockTags;
+            import net.minecraft.tags.ItemTags;
+            import net.minecraft.world.entity.EntityType;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.state.BlockState;
+            import net.minecraft.world.level.material.FluidState;
+            import net.minecraftforge.registries.ForgeRegistries;
+
+            public class TagUser {
+                public boolean check(ItemStack stack, BlockState state, Block blk, EntityType<?> entityType, FluidState fluidState) {
+                    if (stack.is(ModTags.IGNORED) || stack.is(ItemTags.PLANKS)) return true;
+                    if (state.is(ModTags.MY_BLOCKS) || state.is(BlockTags.LOGS)) return true;
+                    if (blk.builtInRegistryHolder().is(ModTags.MY_BLOCKS)) return true;
+                    if (ModTags.WHITELIST.stream().noneMatch(t -> ForgeRegistries.BLOCKS.tags().getTag(t).contains(blk))) return false;
+                    if (entityType.is(ModTags.MY_MOBS)) return true;
+                    if (fluidState.is(ModTags.MY_FLUIDS)) return true;
+                    if (ForgeRegistries.ITEMS.tags().getTag(ModTags.IGNORED).contains(stack.getItem())) return true;
+                    if (ForgeRegistries.ENTITIES.tags().getTag(ModTags.BY_ID).isEmpty()) return false;
+                    ResourceLocation id = ModTags.IGNORED.location();
+                    return id != null;
+                }
+            }
+            """.trimIndent(),
+        )
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val okRes = pass.apply(okProj)
+        assertTrue(okRes.errors.isEmpty(), "Unexpected errors: ${okRes.errors}")
+
+        val defOut = Files.readString(defFile)
+        assertFalse("TagKey" in defOut, defOut)
+        assertTrue("import net.minecraft.tags.ITag;" in defOut, defOut)
+        assertTrue("public static final ITag.INamedTag<Item> IGNORED = ItemTags.createOptional(new ResourceLocation(\"demo\", \"ignored\"));" in defOut, defOut)
+        assertTrue("public static final ITag.INamedTag<Block> MY_BLOCKS = BlockTags.createOptional(new ResourceLocation(\"demo\", \"blocks\"));" in defOut, defOut)
+        assertTrue("public static final ITag.INamedTag<EntityType<?>> MY_MOBS = EntityTypeTags.createOptional(new ResourceLocation(\"demo\", \"mobs\"));" in defOut, defOut)
+        assertTrue("public static final ITag.INamedTag<Fluid> MY_FLUIDS = FluidTags.createOptional(new ResourceLocation(\"demo\", \"fluids\"));" in defOut, defOut)
+        assertTrue("public static final ITag.INamedTag<EntityType<?>> BY_ID = EntityTypeTags.getTagById(\"demo:by_id\");" in defOut, defOut)
+
+        val useOut = Files.readString(useFile)
+        assertTrue("stack.getItem().isIn(ModTags.IGNORED)" in useOut, useOut)
+        assertTrue("stack.getItem().isIn(ItemTags.PLANKS)" in useOut, useOut)
+        assertTrue("state.isIn(ModTags.MY_BLOCKS)" in useOut, useOut)
+        assertTrue("state.isIn(BlockTags.LOGS)" in useOut, useOut)
+        assertTrue("blk.isIn(ModTags.MY_BLOCKS)" in useOut, useOut)
+        assertTrue("ModTags.WHITELIST.stream().noneMatch(t -> t.contains(blk))" in useOut, useOut)
+        assertTrue("entityType.isContained(ModTags.MY_MOBS)" in useOut, useOut)
+        assertTrue("fluidState.isTagged(ModTags.MY_FLUIDS)" in useOut, useOut)
+        assertTrue("ModTags.IGNORED.contains(stack.getItem())" in useOut, useOut)
+        assertTrue("ModTags.BY_ID.getAllElements().isEmpty()" in useOut, useOut)
+        assertTrue("ModTags.IGNORED.getName()" in useOut, useOut)
+        assertFalse(".tags()" in useOut, useOut)
+
+        // Negative 1: TagKey<Biome> + TagKey.create(BIOME_REGISTRY) + TagKey.codec + raw TagKey + ForgeRegistries.BIOMES.tags()
+        val negProj = tempDir.resolve("m11-tagkey-neg")
+        val negDir = negProj.resolve("src/main/java/com/example/m11tagsneg")
+        Files.createDirectories(negDir)
+        Files.writeString(
+            negDir.resolve("BadTags.java"),
+            """
+            package com.example.m11tagsneg;
+
+            import net.minecraft.core.Registry;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.tags.BlockTags;
+            import net.minecraft.tags.TagKey;
+            import net.minecraft.world.level.biome.Biome;
+            import net.minecraft.world.level.block.state.BlockState;
+            import net.minecraftforge.registries.ForgeRegistries;
+
+            public class BadTags {
+                public static final TagKey<Biome> BIOME_TAG = TagKey.create(Registry.BIOME_REGISTRY, new ResourceLocation("demo", "b"));
+                public static final Object CODEC = TagKey.codec(Registry.ITEM_REGISTRY);
+                public boolean check(BlockState state, Object raw) {
+                    boolean a = raw instanceof TagKey;
+                    boolean b = state.is(BlockTags.CANDLES);
+                    boolean c = ForgeRegistries.BIOMES.tags().getTag(BIOME_TAG).contains(null);
+                    return a || b || c;
+                }
+            }
+            """.trimIndent(),
+        )
+        val negRes = pass.analyze(negProj)
+        assertTrue(negRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "Biome" in it }, negRes.errors.toString())
+        assertTrue(negRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "BIOME_REGISTRY" in it }, negRes.errors.toString())
+        assertTrue(negRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "codec" in it }, negRes.errors.toString())
+        assertTrue(negRes.errors.any { "[MISSING_TARGET_SDK]" in it && "CANDLES" in it }, negRes.errors.toString())
+        assertTrue(negRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "BIOMES.tags()" in it }, negRes.errors.toString())
+    }
+
+    @Test
+    fun `getEntitiesOfClass Predicate lambda infers entity class from ClassExpr arg`() {
+        val pair = makeSdkPair()
+        val proj = tempDir.resolve("m11-ent-lambda")
+        val dir = proj.resolve("src/main/java/com/example/m11ent")
+        Files.createDirectories(dir)
+        val file = dir.resolve("EntityScan.java")
+        Files.writeString(
+            file,
+            """
+            package com.example.m11ent;
+
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.phys.AABB;
+
+            public class EntityScan {
+                public Object scan(Level level, AABB box) {
+                    return level.getEntitiesOfClass(Entity.class, box, e -> !e.isRemoved());
+                }
+            }
+            """.trimIndent(),
+        )
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val res = pass.apply(proj)
+        assertTrue(res.errors.isEmpty(), "Unexpected errors: ${res.errors}")
+        val out = Files.readString(file)
+        assertTrue("e -> !e.removed" in out, out)
+    }
+
+    @Test
+    fun `Block fallOn 5-arg backports losslessly to Block onFallenUpon 4-arg and refuses side-effectful state arg`() {
+        val pair = makeSdkPair()
+        val okProj = tempDir.resolve("m11-fallon-ok")
+        val okDir = okProj.resolve("src/main/java/com/example/m11fall")
+        Files.createDirectories(okDir)
+        val okFile = okDir.resolve("SoftBlock.java")
+        Files.writeString(
+            okFile,
+            """
+            package com.example.m11fall;
+
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.state.BlockState;
+
+            public class SoftBlock extends Block {
+                @Override
+                public void fallOn(Level world, BlockState state, BlockPos pos, Entity entity, float fallDistance) {
+                    super.fallOn(world, state, pos, entity, fallDistance * 0.5F);
+                }
+
+                public void delegate(Block other, Level world, BlockState state, BlockPos pos, Entity entity, float dist) {
+                    other.fallOn(world, state, pos, entity, dist);
+                }
+            }
+            """.trimIndent(),
+        )
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val okRes = pass.apply(okProj)
+        assertTrue(okRes.errors.isEmpty(), "Unexpected errors: ${okRes.errors}")
+        val out = Files.readString(okFile)
+        assertTrue("public void onFallenUpon(World world, BlockPos pos, Entity entity, float fallDistance)" in out, out)
+        assertTrue("super.onFallenUpon(world, pos, entity, fallDistance * 0.5F);" in out, out)
+        assertTrue("other.onFallenUpon(world, pos, entity, dist);" in out, out)
+        assertFalse("fallOn(" in out, out)
+
+        // Negative: side-effectful BlockState arg in 5-arg fallOn call must refuse
+        val negProj = tempDir.resolve("m11-fallon-neg")
+        val negDir = negProj.resolve("src/main/java/com/example/m11fallneg")
+        Files.createDirectories(negDir)
+        Files.writeString(
+            negDir.resolve("UnsafeFall.java"),
+            """
+            package com.example.m11fallneg;
+
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.state.BlockState;
+
+            public class UnsafeFall {
+                private BlockState computeState() { return null; }
+                public void call(Block b, Level w, BlockPos p, Entity e) {
+                    b.fallOn(w, computeState(), p, e, 2.0F);
+                }
+            }
+            """.trimIndent(),
+        )
+        val negRes = pass.analyze(negProj)
+        assertTrue(negRes.errors.any { "[EVALUATION_ORDER_UNSAFE]" in it && "fallOn" in it }, negRes.errors.toString())
+    }
+
+    @Test
+    fun `subclass declaring unchanged field prevents ancestor field rename hijack such as TextComponent EMPTY`() {
+        val pair = makeSdkPair()
+        val proj = tempDir.resolve("m11-field-shadow")
+        val dir = proj.resolve("src/main/java/com/example/m11shadow")
+        Files.createDirectories(dir)
+        val file = dir.resolve("EmptyTextUse.java")
+        Files.writeString(
+            file,
+            """
+            package com.example.m11shadow;
+
+            import net.minecraft.network.chat.FormattedText;
+            import net.minecraft.network.chat.MutableComponent;
+            import net.minecraft.network.chat.TextComponent;
+
+            public class EmptyTextUse {
+                public MutableComponent make() {
+                    FormattedText ft = FormattedText.EMPTY;
+                    return ft != null ? TextComponent.EMPTY.copy() : null;
+                }
+            }
+            """.trimIndent(),
+        )
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val res = pass.apply(proj)
+        assertTrue(res.errors.isEmpty(), "Unexpected errors: ${res.errors}")
+        val out = Files.readString(file)
+        assertTrue("ITextProperties ft = ITextProperties.field_240651_c_;" in out, out)
+        assertTrue("StringTextComponent.EMPTY.deepCopy()" in out, out)
+        assertFalse("StringTextComponent.field_240651_c_" in out, out)
+    }
+
+    @Test
+    fun `5-arg Screen renderComponentTooltip with default Minecraft font backports to func_243308_b and refuses custom font`() {
+        val pair = makeSdkPair()
+        val okProj = tempDir.resolve("m11-tooltip-ok")
+        val okDir = okProj.resolve("src/main/java/com/example/m11tip")
+        Files.createDirectories(okDir)
+        val okFile = okDir.resolve("TipHelper.java")
+        Files.writeString(
+            okFile,
+            """
+            package com.example.m11tip;
+
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import java.util.Collections;
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.network.chat.Component;
+
+            public class TipHelper {
+                public static void draw(PoseStack poseStack, Component tip, int x, int y) {
+                    Minecraft mc = Minecraft.getInstance();
+                    mc.screen.renderComponentTooltip(poseStack, Collections.singletonList(tip), x, y, mc.font);
+                }
+            }
+            """.trimIndent(),
+        )
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val okRes = pass.apply(okProj)
+        assertTrue(okRes.errors.isEmpty(), "Unexpected errors: ${okRes.errors}")
+        val out = Files.readString(okFile)
+        assertTrue("mc.currentScreen.func_243308_b(poseStack, Collections.singletonList(tip), x, y);" in out, out)
+
+        // Negative: custom non-default Font must fail closed
+        val negProj = tempDir.resolve("m11-tooltip-neg")
+        val negDir = negProj.resolve("src/main/java/com/example/m11tipneg")
+        Files.createDirectories(negDir)
+        Files.writeString(
+            negDir.resolve("CustomFontTip.java"),
+            """
+            package com.example.m11tipneg;
+
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import java.util.Collections;
+            import net.minecraft.client.gui.Font;
+            import net.minecraft.client.gui.screens.Screen;
+            import net.minecraft.network.chat.Component;
+
+            public class CustomFontTip {
+                public static void draw(Screen s, PoseStack poseStack, Component tip, Font customFont) {
+                    s.renderComponentTooltip(poseStack, Collections.singletonList(tip), 0, 0, customFont);
+                }
+            }
+            """.trimIndent(),
+        )
+        val negRes = pass.analyze(negProj)
+        assertTrue(negRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "renderComponentTooltip" in it }, negRes.errors.toString())
     }
 }

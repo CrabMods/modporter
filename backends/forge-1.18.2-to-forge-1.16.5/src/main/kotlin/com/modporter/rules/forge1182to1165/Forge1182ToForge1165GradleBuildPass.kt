@@ -289,7 +289,9 @@ internal class Forge1182ToForge1165GradleBuildPass(
         val classifierRe = Regex("""^([ \t]*)classifier(?:[ \t]*=[ \t]*|[ \t]+|[ \t]*\([ \t]*)(['"][^'"]*['"]|[A-Za-z_][A-Za-z0-9_.]*)[ \t]*\)?""")
         val appendixRe = Regex("""^([ \t]*)appendix(?:[ \t]*=[ \t]*|[ \t]+|[ \t]*\([ \t]*)(['"][^'"]*['"]|[A-Za-z_][A-Za-z0-9_.]*)[ \t]*\)?""")
         val baseNameRe = Regex("""^([ \t]*)baseName(?:[ \t]*=[ \t]*|[ \t]+|[ \t]*\([ \t]*)(['"][^'"]*['"]|[A-Za-z_][A-Za-z0-9_.]*)[ \t]*\)?""")
-        val skipBlockStartRe = Regex("""\b(?:publishing|artifact)\b[^{]*\{""")
+        // Only `artifact(x) { ... }` (parenthesized Groovy call) configures a MavenArtifact where `classifier` is valid;
+        // `artifact sourcesJar { ... }` (unparenthesized) configures the `Jar` task itself, which requires `archiveClassifier` in Gradle 8.
+        val skipBlockStartRe = Regex("""\bartifact\s*\([^)]*\)\s*\{""")
 
         var braceDepth = 0
         val skipStartDepths = ArrayDeque<Int>()

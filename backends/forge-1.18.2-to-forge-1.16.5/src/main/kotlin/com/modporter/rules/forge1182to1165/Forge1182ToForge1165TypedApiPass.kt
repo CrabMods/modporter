@@ -15,6 +15,7 @@ import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.CastExpr
 import com.github.javaparser.ast.expr.CharLiteralExpr
+import com.github.javaparser.ast.expr.ClassExpr
 import com.github.javaparser.ast.expr.DoubleLiteralExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
@@ -103,6 +104,7 @@ internal class Forge1182ToForge1165TypedApiPass(
         Forge1182SemanticRewriters.RULE_JAVA8_STDLIB,
         Forge1182OverlayRegistryBackport.RULE_OVERLAY_REGISTRY,
         Forge1182BlockEntityTickerBackport.RULE_BLOCK_ENTITY_TICKER,
+        Forge1182TagKeyBackport.RULE_TAG_KEY,
         Forge1182Java8Downleveler.RULE_RECORD_DOWNLEVEL,
         Forge1182Java8Downleveler.RULE_PATTERN_INSTANCEOF,
         Forge1182Java8Downleveler.RULE_SWITCH_DOWNLEVEL,
@@ -196,6 +198,16 @@ internal class Forge1182ToForge1165TypedApiPass(
                 resolveTypeFqn(cit, imp, wc, p, hierarchy.sourceClassFqns, sourceIndex)
             },
         )
+        val tagIndex = Forge1182TagKeyBackport.planProjectTagKeys(
+            parsedFiles = parsedFiles,
+            typeFqn = { unit, td -> typeFqn(unit, td) },
+            resolveTypeFqnInCu = { unit, cit ->
+                val imp = buildSimpleImportMap(unit)
+                val wc = buildWildcardPackageList(unit)
+                val p = unit.packageDeclaration.map { it.nameAsString }.orElse("")
+                resolveTypeFqn(cit, imp, wc, p, hierarchy.sourceClassFqns, sourceIndex)
+            },
+        )
         val bridgePackage = parsedFiles
             .mapNotNull { it.third.packageDeclaration.map { pd -> pd.nameAsString }.orElse(null)?.takeIf(String::isNotEmpty) }
             .distinct()
@@ -208,7 +220,7 @@ internal class Forge1182ToForge1165TypedApiPass(
         for ((file, rel, cu) in parsedFiles) {
             val fileChanges = mutableListOf<Change>()
             val fileErrors = mutableListOf<String>()
-            val fileUsedBridge = transformCompilationUnit(cu, rel, sourceIndex, targetIndex, hierarchy, fileChanges, fileErrors, bridgePackage, tickerPlan)
+            val fileUsedBridge = transformCompilationUnit(cu, rel, sourceIndex, targetIndex, hierarchy, fileChanges, fileErrors, bridgePackage, tickerPlan, tagIndex)
             if (fileUsedBridge) needsOverlayBridge = true
             errors += fileErrors
 
@@ -329,6 +341,7 @@ internal class Forge1182ToForge1165TypedApiPass(
         errors: MutableList<String>,
         bridgePackage: String = cu.packageDeclaration.map { it.nameAsString }.orElse("").ifEmpty { "modporter.overlay" },
         tickerPlan: Forge1182BlockEntityTickerBackport.ProjectTickerPlan = Forge1182BlockEntityTickerBackport.ProjectTickerPlan.EMPTY,
+        tagIndex: Forge1182TagKeyBackport.ProjectTagIndex = Forge1182TagKeyBackport.ProjectTagIndex.EMPTY,
     ): Boolean {
         val mappings = sdkContext.mappings
         val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
@@ -392,6 +405,22 @@ internal class Forge1182ToForge1165TypedApiPass(
             rel = rel,
             plan = tickerPlan,
             simpleToOldFqn = simpleToOldFqn,
+            changes = changes,
+            errors = errors,
+        )
+
+        Forge1182TagKeyBackport.rewriteCompilationUnit(
+            cu = cu,
+            rel = rel,
+            simpleToOldFqn = simpleToOldFqn,
+            sourceIndex = sourceIndex,
+            targetIndex = targetIndex,
+            projectTagIndex = tagIndex,
+            ancestorsOf = ::ancestorsOf,
+            typeFqn = { unit, td -> typeFqn(unit, td) },
+            resolveOwner = { expr -> resolveOwnerType(expr, simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, ::enclosingTypeAncestors) },
+            resolveTypeFqn = { cit -> resolveTypeFqn(cit, simpleToOldFqn, wildcardPackages, pkg, hierarchy.sourceClassFqns, sourceIndex) },
+            neededImports = neededImports,
             changes = changes,
             errors = errors,
         )
@@ -1290,6 +1319,14 @@ internal class Forge1182ToForge1165TypedApiPass(
             if (stackOwner == "net.minecraft.world.item.ItemStack") {
                 resolveOwnerType(parentCall.arguments[1], simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, enclosingTypeAncestors)?.let { return it }
                 return "net.minecraft.world.entity.LivingEntity"
+            }
+        }
+
+        // 0d. EntityGetter#getEntitiesOfClass(Class<T>, AABB, Predicate<? super T>) -> lambda param 0 is T
+        if (paramIndex == 0 && callName == "getEntitiesOfClass" && parentCall.arguments.size == 3 && parentCall.arguments[2] === lambda) {
+            val clsExpr = parentCall.arguments[0] as? ClassExpr
+            if (clsExpr != null) {
+                resolveTypeFqn(clsExpr.type as? ClassOrInterfaceType, simpleToOldFqn, wildcardPackages, pkg, hierarchy.sourceClassFqns, sourceIndex)?.let { return it }
             }
         }
 

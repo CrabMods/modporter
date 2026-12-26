@@ -121,6 +121,15 @@ internal class Forge1182ToForge1165Mappings private constructor(
                     return targetName
                 }
             }
+            // Stop walking ancestors when the declaring class defines `mojName` and its mapped 1.16.5 target
+            // declares the same unchanged field name (e.g. TextComponent.EMPTY vs FormattedText.EMPTY).
+            val targetAnc = mapClassName(anc1182, targetIndex) ?: anc1182.takeIf { targetIndex.has(it) }
+            if (sourceIndex.declaredFields(anc1182).any { it.name == mojName } &&
+                targetAnc != null &&
+                targetIndex.declaredFields(targetAnc).any { it.name == mojName }
+            ) {
+                return null
+            }
         }
         return null
     }
@@ -727,6 +736,7 @@ internal class Forge1182ToForge1165Mappings private constructor(
             Triple("net.minecraft.client.Minecraft", "isLocalServer", 0) to "isSingleplayer",
             Triple("net.minecraft.client.Minecraft", "updateTitle", 0) to "updateWindowTitle",
             Triple("net.minecraft.client.gui.screens.Screen", "addRenderableWidget", 1) to "addButton",
+            Triple("net.minecraft.client.gui.screens.Screen", "renderComponentTooltip", 4) to "func_243308_b",
             Triple("net.minecraft.client.gui.components.AbstractWidget", "isHoveredOrFocused", 0) to "isHovered",
             Triple("net.minecraft.client.KeyMapping", "getTranslatedKeyMessage", 0) to "getBoundKeyLocalizedText",
             Triple("net.minecraft.util.StringRepresentable", "getSerializedName", 0) to "getString",
@@ -791,6 +801,7 @@ internal class Forge1182ToForge1165Mappings private constructor(
             "net.minecraft.client.renderer.ShaderInstance" to "1.17+ Blaze3D Core Shader API (ShaderInstance) does not exist in Minecraft 1.16.5",
             "net.minecraftforge.client.event.RegisterShadersEvent" to "1.17+ Forge RegisterShadersEvent does not exist in Forge 1.16.5",
             "net.minecraft.client.renderer.RenderStateShard${'$'}ShaderStateShard" to "1.17+ Blaze3D ShaderStateShard does not exist in Minecraft 1.16.5",
+            "net.minecraft.world.level.material.FogType" to "1.17+ FogType enum (including powder snow fog) does not exist in Minecraft 1.16.5",
         )
 
         /** 1.17/1.18-only vanilla resource/block/item/entity IDs checked in data & asset JSON. */
