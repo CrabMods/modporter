@@ -144,17 +144,17 @@ class Neo262To2612BuildPass internal constructor(
             when (key) {
                 "org.gradle.java.home" -> null
                 "minecraft_version", "minecraftVersion", "mc_version", "mcVersion" ->
-                    if (value.startsWith("26.2")) "$prefix$key$sep$targetMc" else line
+                    if (isExact262Version(value)) "$prefix$key$sep$targetMc" else line
                 "minecraft_version_range", "minecraftVersionRange", "mc_version_range", "mcVersionRange",
                 "minecraft_dependency", "minecraftDependency" ->
-                    if (value.contains("26.2")) "$prefix$key$sep$targetMcRange" else line
+                    if (is262VersionRange(value)) "$prefix$key$sep$targetMcRange" else line
                 "neo_version", "neoVersion", "neoforge_version", "neoforgeVersion" ->
-                    if (value.startsWith("26.2") || ((value.startsWith("[") || value.startsWith("(")) && value.contains("26.2"))) {
+                    if (isExact262Version(value) || is262BracketRange(value)) {
                         "$prefix$key$sep$targetNeo"
                     } else line
                 "neo_version_range", "neoVersionRange", "neoforge_version_range", "neoforgeVersionRange",
                 "neoforge_dependency", "neoforgeDependency", "neo_dependency", "neoDependency" ->
-                    if (value.contains("26.2")) "$prefix$key$sep$targetNeoRange" else line
+                    if (is262VersionRange(value)) "$prefix$key$sep$targetNeoRange" else line
                 else -> line
             }
         }
@@ -164,16 +164,75 @@ class Neo262To2612BuildPass internal constructor(
     internal fun migrateBuildScript(text: String, kotlinDsl: Boolean): String {
         val targetPlugin = context.target.buildPluginVersion ?: Neo262To2612Rules.TARGET_MODDEV_VERSION
         val targetNeo = context.target.loaderVersion ?: Neo262To2612Rules.TARGET_NEO_VERSION
-        var out = text
-        val moddevPattern = if (kotlinDsl) MODDEV_KTS else MODDEV_GROOVY
-        out = moddevPattern.replace(out) { m ->
-            val existing = m.groupValues[2]
-            if (isNewerModDev(existing, targetPlugin)) "${m.groupValues[1]}$targetPlugin${m.groupValues[3]}" else m.value
+        val tokens = tokenizeGradleDsl(text, kotlinDsl)
+        val replacements = mutableListOf<Triple<Int, Int, String>>()
+        val blockStack = ArrayDeque<String?>()
+        var parenDepth = 0
+
+        for (i in tokens.indices) {
+            val tok = tokens[i]
+            when (tok.kind) {
+                DslTokenKind.LPAREN -> {
+                    parenDepth++
+                    continue
+                }
+                DslTokenKind.RPAREN -> {
+                    if (parenDepth > 0) parenDepth--
+                    continue
+                }
+                DslTokenKind.LBRACE -> {
+                    val owner = if (parenDepth == 0) detectBlockOwner(tokens, i) else null
+                    blockStack.addLast(owner)
+                    continue
+                }
+                DslTokenKind.RBRACE -> {
+                    if (blockStack.isNotEmpty()) blockStack.removeLast()
+                    continue
+                }
+                else -> Unit
+            }
+
+            if (parenDepth != 0 || !isStatementStart(tokens, i) || tok.kind != DslTokenKind.IDENT) continue
+
+            // 1. ModDevGradle plugin version strictly inside top-level plugins { ... } or pluginManagement { plugins { ... } }
+            if (tok.text == "id" && isPluginsBlock(blockStack)) {
+                matchModDevPluginVersion(tokens, i, kotlinDsl)?.let { verTok ->
+                    val existing = verTok.stringValue
+                    if (existing != null && SEMVER_TRIPLE.matches(existing) && isNewerModDev(existing, targetPlugin)) {
+                        replacements += Triple(verTok.contentStart, verTok.contentEnd, targetPlugin)
+                    }
+                }
+                continue
+            }
+
+            // 2. Direct depth-1 neoForge { version = '26.2.*' } / version.set("26.2.*")
+            if (tok.text == "version" && isDirectNeoForgeBlock(blockStack)) {
+                matchNeoForgeVersionValue(tokens, i, kotlinDsl)?.let { verTok ->
+                    val existing = verTok.stringValue
+                    if (existing != null && EXACT_262_NEO_VERSION.matches(existing)) {
+                        replacements += Triple(verTok.contentStart, verTok.contentEnd, targetNeo)
+                    }
+                }
+                continue
+            }
+
+            // 3. Direct top-level qualified neoForge.version = '26.2.*' / neoForge.version.set("26.2.*")
+            if (tok.text == "neoForge" && isTopLevelOrSubprojectsScope(blockStack)) {
+                matchQualifiedNeoForgeVersionValue(tokens, i)?.let { verTok ->
+                    val existing = verTok.stringValue
+                    if (existing != null && EXACT_262_NEO_VERSION.matches(existing)) {
+                        replacements += Triple(verTok.contentStart, verTok.contentEnd, targetNeo)
+                    }
+                }
+            }
         }
-        out = NEO_VERSION_LITERAL.replace(out) { m ->
-            "${m.groupValues[1]}$targetNeo${m.groupValues[3]}"
+
+        if (replacements.isEmpty()) return text
+        val sb = StringBuilder(text)
+        for ((start, end, value) in replacements.sortedByDescending { it.first }) {
+            sb.replace(start, end, value)
         }
-        return out
+        return sb.toString()
     }
 
     internal fun migrateVersionCatalog(text: String): String {
@@ -183,7 +242,14 @@ class Neo262To2612BuildPass internal constructor(
         val eol = if (text.contains("\r\n")) "\r\n" else "\n"
         val trailing = text.endsWith("\n")
         val lines = text.split(Regex("\r?\n")).let { if (trailing && it.lastOrNull() == "") it.dropLast(1) else it }
+        var currentSection: String? = null
         val updated = lines.map { line ->
+            val header = line.substringBefore('#').trim()
+            if (header.startsWith("[") && header.endsWith("]") && !header.startsWith("[[")) {
+                currentSection = header.substring(1, header.length - 1).trim()
+                return@map line
+            }
+            if (currentSection != null && currentSection != "versions") return@map line
             val m = TOML_VERSION_ENTRY.matchEntire(line) ?: return@map line
             val prefix = m.groupValues[1]
             val key = m.groupValues[2]
@@ -191,11 +257,11 @@ class Neo262To2612BuildPass internal constructor(
             val value = m.groupValues[4]
             val suffix = m.groupValues[5]
             when {
-                key in setOf("minecraft", "minecraft_version", "minecraftVersion", "mc") && value.startsWith("26.2") ->
+                key in setOf("minecraft", "minecraft_version", "minecraftVersion", "mc") && isExact262Version(value) ->
                     "$prefix$key$sep$targetMc$suffix"
-                key in setOf("neoforge", "neo", "neo_version", "neoVersion", "neoforge_version") && value.startsWith("26.2") ->
+                key in setOf("neoforge", "neo", "neo_version", "neoVersion", "neoforge_version") && isExact262Version(value) ->
                     "$prefix$key$sep$targetNeo$suffix"
-                key in setOf("moddev", "moddevgradle", "moddev_version") && isNewerModDev(value, targetPlugin) ->
+                key in setOf("moddev", "moddevgradle", "moddev_version") && SEMVER_TRIPLE.matches(value) && isNewerModDev(value, targetPlugin) ->
                     "$prefix$key$sep$targetPlugin$suffix"
                 else -> line
             }
@@ -224,10 +290,10 @@ class Neo262To2612BuildPass internal constructor(
             if (rangeMatch != null && !rangeMatch.groupValues[2].contains("${'$'}{")) {
                 val value = rangeMatch.groupValues[2]
                 when (currentDepModId) {
-                    "minecraft" -> if (value.contains("26.2")) {
+                    "minecraft" -> if (is262VersionRange(value)) {
                         "${rangeMatch.groupValues[1]}$targetMcRange${rangeMatch.groupValues[3]}"
                     } else line
-                    "neoforge" -> if (value.contains("26.2")) {
+                    "neoforge" -> if (is262VersionRange(value)) {
                         "${rangeMatch.groupValues[1]}$targetNeoRange${rangeMatch.groupValues[3]}"
                     } else line
                     else -> line
@@ -236,6 +302,456 @@ class Neo262To2612BuildPass internal constructor(
         }
         return updated.joinToString(eol) + if (trailing) eol else ""
     }
+
+    private fun isExact262Version(value: String): Boolean = EXACT_262_VERSION.matches(value.trim())
+
+    private fun is262BracketRange(value: String): Boolean = RANGE_LOWER_BOUND_262.containsMatchIn(value.trim())
+
+    private fun is262VersionRange(value: String): Boolean {
+        val trimmed = value.trim()
+        return EXACT_262_VERSION.matches(trimmed) || RANGE_LOWER_BOUND_262.containsMatchIn(trimmed)
+    }
+
+    private fun isPluginsBlock(stack: ArrayDeque<String?>): Boolean {
+        if (stack.size == 1 && stack[0] == "plugins") return true
+        if (stack.size == 2 && stack[0] == "pluginManagement" && stack[1] == "plugins") return true
+        return false
+    }
+
+    private fun isDirectNeoForgeBlock(stack: ArrayDeque<String?>): Boolean {
+        if (stack.size == 1 && stack[0] == "neoForge") return true
+        if (stack.size == 2 && stack[0] in SUBPROJECT_BLOCK_OWNERS && stack[1] == "neoForge") return true
+        return false
+    }
+
+    private fun isTopLevelOrSubprojectsScope(stack: ArrayDeque<String?>): Boolean {
+        if (stack.isEmpty()) return true
+        if (stack.size == 1 && stack[0] in SUBPROJECT_BLOCK_OWNERS) return true
+        return false
+    }
+
+    private fun detectBlockOwner(tokens: List<DslToken>, lbraceIdx: Int): String? {
+        var j = lbraceIdx - 1
+        while (j >= 0 && tokens[j].kind == DslTokenKind.NEWLINE) j--
+        if (j < 0 || tokens[j].kind != DslTokenKind.IDENT) return null
+        return if (isStatementStart(tokens, j)) tokens[j].text else null
+    }
+
+    private fun isStatementStart(tokens: List<DslToken>, idx: Int): Boolean {
+        val prev = tokens.getOrNull(idx - 1) ?: return true
+        return prev.kind == DslTokenKind.NEWLINE || prev.kind == DslTokenKind.LBRACE || prev.kind == DslTokenKind.SEMI
+    }
+
+    private fun isStatementEnd(tokens: List<DslToken>, idx: Int): Boolean {
+        val next = tokens.getOrNull(idx) ?: return true
+        return next.kind == DslTokenKind.NEWLINE || next.kind == DslTokenKind.SEMI || next.kind == DslTokenKind.RBRACE
+    }
+
+    private fun isPluginStatementSuffix(tokens: List<DslToken>, idx: Int): Boolean {
+        if (isStatementEnd(tokens, idx)) return true
+        val next = tokens.getOrNull(idx) ?: return true
+        return (next.kind == DslTokenKind.IDENT && next.text == "apply") || next.kind == DslTokenKind.DOT
+    }
+
+    private fun matchModDevPluginVersion(tokens: List<DslToken>, idIdx: Int, kotlinDsl: Boolean): DslToken? {
+        var cur = idIdx + 1
+        val pluginIdTok: DslToken
+        if (tokens.getOrNull(cur)?.kind == DslTokenKind.LPAREN &&
+            tokens.getOrNull(cur + 1)?.kind == DslTokenKind.STRING &&
+            tokens.getOrNull(cur + 2)?.kind == DslTokenKind.RPAREN
+        ) {
+            pluginIdTok = tokens[cur + 1]
+            cur += 3
+        } else if (!kotlinDsl && tokens.getOrNull(cur)?.kind == DslTokenKind.STRING) {
+            pluginIdTok = tokens[cur]
+            cur += 1
+        } else {
+            return null
+        }
+
+        if (pluginIdTok.stringValue !in MODDEV_PLUGIN_IDS) return null
+
+        // `.version("x.y.z")`
+        if (tokens.getOrNull(cur)?.kind == DslTokenKind.DOT &&
+            tokens.getOrNull(cur + 1)?.kind == DslTokenKind.IDENT &&
+            tokens[cur + 1].text == "version" &&
+            tokens.getOrNull(cur + 2)?.kind == DslTokenKind.LPAREN &&
+            tokens.getOrNull(cur + 3)?.kind == DslTokenKind.STRING &&
+            tokens.getOrNull(cur + 4)?.kind == DslTokenKind.RPAREN &&
+            isPluginStatementSuffix(tokens, cur + 5)
+        ) {
+            return tokens[cur + 3]
+        }
+
+        // `version "x.y.z"` or `version("x.y.z")`
+        if (tokens.getOrNull(cur)?.kind == DslTokenKind.IDENT && tokens[cur].text == "version") {
+            if (tokens.getOrNull(cur + 1)?.kind == DslTokenKind.STRING &&
+                isPluginStatementSuffix(tokens, cur + 2)
+            ) {
+                return tokens[cur + 1]
+            }
+            if (tokens.getOrNull(cur + 1)?.kind == DslTokenKind.LPAREN &&
+                tokens.getOrNull(cur + 2)?.kind == DslTokenKind.STRING &&
+                tokens.getOrNull(cur + 3)?.kind == DslTokenKind.RPAREN &&
+                isPluginStatementSuffix(tokens, cur + 4)
+            ) {
+                return tokens[cur + 2]
+            }
+        }
+        return null
+    }
+
+    private fun matchNeoForgeVersionValue(tokens: List<DslToken>, verIdx: Int, kotlinDsl: Boolean): DslToken? {
+        // `version = '26.2.0.95'` or `version = "26.2.0.95"`
+        if (tokens.getOrNull(verIdx + 1)?.kind == DslTokenKind.EQ &&
+            tokens.getOrNull(verIdx + 2)?.kind == DslTokenKind.STRING &&
+            isStatementEnd(tokens, verIdx + 3)
+        ) {
+            return tokens[verIdx + 2]
+        }
+        // `version.set("26.2.0.95")`
+        if (tokens.getOrNull(verIdx + 1)?.kind == DslTokenKind.DOT &&
+            tokens.getOrNull(verIdx + 2)?.kind == DslTokenKind.IDENT &&
+            tokens[verIdx + 2].text == "set" &&
+            tokens.getOrNull(verIdx + 3)?.kind == DslTokenKind.LPAREN &&
+            tokens.getOrNull(verIdx + 4)?.kind == DslTokenKind.STRING &&
+            tokens.getOrNull(verIdx + 5)?.kind == DslTokenKind.RPAREN &&
+            isStatementEnd(tokens, verIdx + 6)
+        ) {
+            return tokens[verIdx + 4]
+        }
+        // Groovy method call style `version '26.2.0.95'` or `version('26.2.0.95')`
+        if (!kotlinDsl) {
+            if (tokens.getOrNull(verIdx + 1)?.kind == DslTokenKind.STRING &&
+                isStatementEnd(tokens, verIdx + 2)
+            ) {
+                return tokens[verIdx + 1]
+            }
+            if (tokens.getOrNull(verIdx + 1)?.kind == DslTokenKind.LPAREN &&
+                tokens.getOrNull(verIdx + 2)?.kind == DslTokenKind.STRING &&
+                tokens.getOrNull(verIdx + 3)?.kind == DslTokenKind.RPAREN &&
+                isStatementEnd(tokens, verIdx + 4)
+            ) {
+                return tokens[verIdx + 2]
+            }
+        }
+        return null
+    }
+
+    private fun matchQualifiedNeoForgeVersionValue(tokens: List<DslToken>, nfIdx: Int): DslToken? {
+        if (tokens.getOrNull(nfIdx + 1)?.kind != DslTokenKind.DOT ||
+            tokens.getOrNull(nfIdx + 2)?.kind != DslTokenKind.IDENT ||
+            tokens[nfIdx + 2].text != "version"
+        ) {
+            return null
+        }
+        if (tokens.getOrNull(nfIdx + 3)?.kind == DslTokenKind.EQ &&
+            tokens.getOrNull(nfIdx + 4)?.kind == DslTokenKind.STRING &&
+            isStatementEnd(tokens, nfIdx + 5)
+        ) {
+            return tokens[nfIdx + 4]
+        }
+        if (tokens.getOrNull(nfIdx + 3)?.kind == DslTokenKind.DOT &&
+            tokens.getOrNull(nfIdx + 4)?.kind == DslTokenKind.IDENT &&
+            tokens[nfIdx + 4].text == "set" &&
+            tokens.getOrNull(nfIdx + 5)?.kind == DslTokenKind.LPAREN &&
+            tokens.getOrNull(nfIdx + 6)?.kind == DslTokenKind.STRING &&
+            tokens.getOrNull(nfIdx + 7)?.kind == DslTokenKind.RPAREN &&
+            isStatementEnd(tokens, nfIdx + 8)
+        ) {
+            return tokens[nfIdx + 6]
+        }
+        return null
+    }
+
+    private fun tokenizeGradleDsl(text: String, kotlinDsl: Boolean): List<DslToken> {
+        val out = mutableListOf<DslToken>()
+        val n = text.length
+        var i = 0
+        while (i < n) {
+            val c = text[i]
+            when {
+                c == ' ' || c == '\t' || c == '\r' || c == '\u000C' -> i++
+                c == '\n' -> {
+                    out += DslToken(DslTokenKind.NEWLINE, i, i + 1, "\n")
+                    i++
+                }
+                c == '/' && i + 1 < n && text[i + 1] == '/' -> {
+                    i += 2
+                    while (i < n && text[i] != '\n') i++
+                }
+                c == '/' && i + 1 < n && text[i + 1] == '*' -> {
+                    i += 2
+                    var depth = 1
+                    while (i < n && depth > 0) {
+                        if (kotlinDsl && text[i] == '/' && i + 1 < n && text[i + 1] == '*') {
+                            depth++
+                            i += 2
+                        } else if (text[i] == '*' && i + 1 < n && text[i + 1] == '/') {
+                            depth--
+                            i += 2
+                        } else {
+                            i++
+                        }
+                    }
+                }
+                c == '"' && i + 2 < n && text[i + 1] == '"' && text[i + 2] == '"' -> {
+                    val start = i
+                    i += 3
+                    val contentStart = i
+                    var hasEscapeOrInterp = false
+                    var closed = false
+                    while (i < n) {
+                        if (!kotlinDsl && text[i] == '\\' && i + 1 < n) {
+                            hasEscapeOrInterp = true
+                            i += 2
+                            continue
+                        }
+                        if (text[i] == '$') {
+                            hasEscapeOrInterp = true
+                            if (i + 1 < n && text[i + 1] == '{') {
+                                i = skipInterpolationBlock(text, i + 2, kotlinDsl)
+                                continue
+                            }
+                        }
+                        if (text[i] == '"' && i + 2 < n && text[i + 1] == '"' && text[i + 2] == '"') {
+                            val contentEnd = i
+                            i += 3
+                            closed = true
+                            val raw = if (!hasEscapeOrInterp) text.substring(contentStart, contentEnd) else null
+                            out += DslToken(DslTokenKind.STRING, start, i, text.substring(start, i), raw, contentStart, contentEnd)
+                            break
+                        }
+                        i++
+                    }
+                    if (!closed) {
+                        out += DslToken(DslTokenKind.STRING, start, i, text.substring(start, i), null, contentStart, i)
+                    }
+                }
+                !kotlinDsl && c == '\'' && i + 2 < n && text[i + 1] == '\'' && text[i + 2] == '\'' -> {
+                    val start = i
+                    i += 3
+                    val contentStart = i
+                    var hasEscape = false
+                    var closed = false
+                    while (i < n) {
+                        if (text[i] == '\\' && i + 1 < n) {
+                            hasEscape = true
+                            i += 2
+                            continue
+                        }
+                        if (text[i] == '\'' && i + 2 < n && text[i + 1] == '\'' && text[i + 2] == '\'') {
+                            val contentEnd = i
+                            i += 3
+                            closed = true
+                            val raw = if (!hasEscape) text.substring(contentStart, contentEnd) else null
+                            out += DslToken(DslTokenKind.STRING, start, i, text.substring(start, i), raw, contentStart, contentEnd)
+                            break
+                        }
+                        i++
+                    }
+                    if (!closed) {
+                        out += DslToken(DslTokenKind.STRING, start, i, text.substring(start, i), null, contentStart, i)
+                    }
+                }
+                c == '"' -> {
+                    val start = i
+                    i++
+                    val contentStart = i
+                    var hasEscapeOrInterp = false
+                    var closed = false
+                    while (i < n && text[i] != '\n') {
+                        if (text[i] == '\\' && i + 1 < n) {
+                            hasEscapeOrInterp = true
+                            i += 2
+                            continue
+                        }
+                        if (text[i] == '$') {
+                            hasEscapeOrInterp = true
+                            if (i + 1 < n && text[i + 1] == '{') {
+                                i = skipInterpolationBlock(text, i + 2, kotlinDsl)
+                                continue
+                            }
+                        }
+                        if (text[i] == '"') {
+                            val contentEnd = i
+                            i++
+                            closed = true
+                            val raw = if (!hasEscapeOrInterp) text.substring(contentStart, contentEnd) else null
+                            out += DslToken(DslTokenKind.STRING, start, i, text.substring(start, i), raw, contentStart, contentEnd)
+                            break
+                        }
+                        i++
+                    }
+                    if (!closed) {
+                        out += DslToken(DslTokenKind.STRING, start, i, text.substring(start, i), null, contentStart, i)
+                    }
+                }
+                c == '\'' -> {
+                    val start = i
+                    i++
+                    val contentStart = i
+                    var hasEscape = false
+                    var closed = false
+                    while (i < n && text[i] != '\n') {
+                        if (text[i] == '\\' && i + 1 < n) {
+                            hasEscape = true
+                            i += 2
+                            continue
+                        }
+                        if (text[i] == '\'') {
+                            val contentEnd = i
+                            i++
+                            closed = true
+                            val raw = if (!kotlinDsl && !hasEscape) text.substring(contentStart, contentEnd) else null
+                            out += DslToken(DslTokenKind.STRING, start, i, text.substring(start, i), raw, contentStart, contentEnd)
+                            break
+                        }
+                        i++
+                    }
+                    if (!closed) {
+                        out += DslToken(DslTokenKind.STRING, start, i, text.substring(start, i), null, contentStart, i)
+                    }
+                }
+                c == '=' && i + 1 < n && text[i + 1] == '=' -> {
+                    out += DslToken(DslTokenKind.EQEQ, i, i + 2, "==")
+                    i += 2
+                }
+                (c == '!' || c == '<' || c == '>' || c == '+' || c == '-' || c == '*' || c == '/' || c == '%') &&
+                    i + 1 < n && text[i + 1] == '=' -> {
+                    out += DslToken(DslTokenKind.OTHER, i, i + 2, text.substring(i, i + 2))
+                    i += 2
+                }
+                c == '{' -> {
+                    out += DslToken(DslTokenKind.LBRACE, i, i + 1, "{")
+                    i++
+                }
+                c == '}' -> {
+                    out += DslToken(DslTokenKind.RBRACE, i, i + 1, "}")
+                    i++
+                }
+                c == '(' -> {
+                    out += DslToken(DslTokenKind.LPAREN, i, i + 1, "(")
+                    i++
+                }
+                c == ')' -> {
+                    out += DslToken(DslTokenKind.RPAREN, i, i + 1, ")")
+                    i++
+                }
+                c == '.' -> {
+                    out += DslToken(DslTokenKind.DOT, i, i + 1, ".")
+                    i++
+                }
+                c == '=' -> {
+                    out += DslToken(DslTokenKind.EQ, i, i + 1, "=")
+                    i++
+                }
+                c == ';' -> {
+                    out += DslToken(DslTokenKind.SEMI, i, i + 1, ";")
+                    i++
+                }
+                c == ',' -> {
+                    out += DslToken(DslTokenKind.COMMA, i, i + 1, ",")
+                    i++
+                }
+                c.isLetter() || c == '_' -> {
+                    val start = i
+                    i++
+                    while (i < n && (text[i].isLetterOrDigit() || text[i] == '_')) i++
+                    out += DslToken(DslTokenKind.IDENT, start, i, text.substring(start, i))
+                }
+                else -> {
+                    out += DslToken(DslTokenKind.OTHER, i, i + 1, c.toString())
+                    i++
+                }
+            }
+        }
+        return out
+    }
+
+    private fun skipInterpolationBlock(text: String, startIdx: Int, kotlinDsl: Boolean): Int {
+        val n = text.length
+        var i = startIdx
+        var depth = 1
+        while (i < n && depth > 0) {
+            val c = text[i]
+            when {
+                c == '/' && i + 1 < n && text[i + 1] == '/' -> {
+                    i += 2
+                    while (i < n && text[i] != '\n') i++
+                }
+                c == '/' && i + 1 < n && text[i + 1] == '*' -> {
+                    i += 2
+                    while (i < n && !(text[i] == '*' && i + 1 < n && text[i + 1] == '/')) i++
+                    if (i + 1 < n) i += 2
+                }
+                c == '"' -> {
+                    i++
+                    while (i < n && text[i] != '\n') {
+                        if (text[i] == '\\' && i + 1 < n) {
+                            i += 2
+                            continue
+                        }
+                        if (text[i] == '"') {
+                            i++
+                            break
+                        }
+                        i++
+                    }
+                }
+                !kotlinDsl && c == '\'' -> {
+                    i++
+                    while (i < n && text[i] != '\n') {
+                        if (text[i] == '\\' && i + 1 < n) {
+                            i += 2
+                            continue
+                        }
+                        if (text[i] == '\'') {
+                            i++
+                            break
+                        }
+                        i++
+                    }
+                }
+                c == '{' -> {
+                    depth++
+                    i++
+                }
+                c == '}' -> {
+                    depth--
+                    i++
+                }
+                else -> i++
+            }
+        }
+        return i
+    }
+
+    private enum class DslTokenKind {
+        IDENT,
+        STRING,
+        LBRACE,
+        RBRACE,
+        LPAREN,
+        RPAREN,
+        DOT,
+        EQ,
+        EQEQ,
+        SEMI,
+        COMMA,
+        NEWLINE,
+        OTHER,
+    }
+
+    private data class DslToken(
+        val kind: DslTokenKind,
+        val start: Int,
+        val end: Int,
+        val text: String,
+        val stringValue: String? = null,
+        val contentStart: Int = -1,
+        val contentEnd: Int = -1,
+    )
 
     private fun isNewerModDev(current: String, target: String): Boolean {
         val c = current.split('.').map { it.toIntOrNull() ?: return false }
@@ -254,10 +770,17 @@ class Neo262To2612BuildPass internal constructor(
         const val RULE_MODS_TOML = "neoforge-26.2-to-neoforge-26.1.2.build.mods-toml"
         const val RULE_WRAPPER_REFUSED = "neoforge-26.2-to-neoforge-26.1.2.refuse.gradle-wrapper-unsupported"
 
+        private val MODDEV_PLUGIN_IDS = setOf(
+            "net.neoforged.moddev",
+            "net.neoforged.moddev.repositories",
+        )
+        private val SUBPROJECT_BLOCK_OWNERS = setOf("allprojects", "subprojects")
+
         private val PROP_LINE = Regex("""^(\s*)([A-Za-z0-9_.]+)(\s*=\s*)(.*?)\s*$""")
-        private val MODDEV_GROOVY = Regex("""(id\s+['"]net\.neoforged\.moddev(?:\.repositories)?['"]\s+version\s+['"])([0-9]+\.[0-9]+\.[0-9]+)(['"])""")
-        private val MODDEV_KTS = Regex("""(id\s*\(\s*"net\.neoforged\.moddev(?:\.repositories)?"\s*\)\s*version\s*\(\s*")([0-9]+\.[0-9]+\.[0-9]+)("\s*\))""")
-        private val NEO_VERSION_LITERAL = Regex("""((?:version\s*=\s*|neoForge\s*\{\s*version\s*=\s*)['"])(26\.2\.[0-9]+(?:\.[0-9]+)?(?:-[A-Za-z0-9._-]+)?)(['"])""")
+        private val EXACT_262_VERSION = Regex("""^26\.2(?:\.[0-9]+)*(?:-[A-Za-z0-9._-]+)?$""")
+        private val EXACT_262_NEO_VERSION = Regex("""^26\.2\.[0-9]+(?:\.[0-9]+)?(?:-[A-Za-z0-9._-]+)?$""")
+        private val RANGE_LOWER_BOUND_262 = Regex("""^[\[(]\s*26\.2(?![0-9])""")
+        private val SEMVER_TRIPLE = Regex("""^[0-9]+\.[0-9]+\.[0-9]+$""")
         private val GRADLE_VERSION_IN_URL = Regex("""gradle-([0-9]+)\.([0-9]+)(?:\.[0-9]+)?-(?:bin|all)\.zip""")
         private val TOML_MODID = Regex("""^modId\s*=\s*["']([a-zA-Z0-9_.-]+)["'](?:\s*#.*)?$""")
         private val TOML_VERSION_RANGE = Regex("""^(\s*versionRange\s*=\s*["'])([^"']*)(["'].*)$""")
