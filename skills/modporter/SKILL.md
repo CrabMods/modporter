@@ -34,14 +34,14 @@ For `forge@1.20.1` -> `neoforge@26.1.2`, run the two single-edge hops sequential
 <!-- modporter:auto:skill-workflow:start -->
 ## 1. Verify and extract the component ZIP
 
-Use the [published ZIP](https://github.com/CrabMods/modporter/releases/download/v0.5.17/modporter-0.5.17-components.zip) with Java 17+. Verify its companion `.zip.sha256`. Stop on failure. Use a fresh extraction directory for each version.
+Use the [published ZIP](https://github.com/CrabMods/modporter/releases/download/v0.5.18/modporter-0.5.18-components.zip) with Java 17+. Verify its companion `.zip.sha256`. Stop on failure. Use a fresh extraction directory for each version.
 
 ```sh
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.17/modporter-0.5.17-components.zip &&
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.17/modporter-0.5.17-components.zip.sha256 &&
-sha256sum -c modporter-0.5.17-components.zip.sha256 &&
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.18/modporter-0.5.18-components.zip &&
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.18/modporter-0.5.18-components.zip.sha256 &&
+sha256sum -c modporter-0.5.18-components.zip.sha256 &&
 test ! -e ./modporter-cli &&
-unzip -q modporter-0.5.17-components.zip -d ./modporter-cli &&
+unzip -q modporter-0.5.18-components.zip -d ./modporter-cli &&
 ./modporter-cli/modporter routes
 ```
 
@@ -51,8 +51,8 @@ On macOS, use `shasum -a 256 -c` for the checksum.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$zip = 'modporter-0.5.17-components.zip'
-$url = 'https://github.com/CrabMods/modporter/releases/download/v0.5.17/' + $zip
+$zip = 'modporter-0.5.18-components.zip'
+$url = 'https://github.com/CrabMods/modporter/releases/download/v0.5.18/' + $zip
 Invoke-WebRequest $url -OutFile $zip
 Invoke-WebRequest "$url.sha256" -OutFile "$zip.sha256"
 $expected = (Get-Content -Raw "$zip.sha256").Split(" ")[0]

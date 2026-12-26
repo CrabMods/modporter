@@ -6,8 +6,8 @@ pipelines. Choose a source and target to preview changes to Java code, Gradle
 builds and resources before converting a copy of your project.
 
 <!-- modporter:auto:header-links:start -->
-**[Component ZIP](https://github.com/CrabMods/modporter/releases/download/v0.5.17/modporter-0.5.17-components.zip)** ·
-**[Download v0.5.17](https://github.com/CrabMods/modporter/releases/tag/v0.5.17)** ·
+**[Component ZIP](https://github.com/CrabMods/modporter/releases/download/v0.5.18/modporter-0.5.18-components.zip)** ·
+**[Download v0.5.18](https://github.com/CrabMods/modporter/releases/tag/v0.5.18)** ·
 **[Interactive Showcase](https://crabmods.com/tools/modporter)** ·
 **[Tested Mods (41)](docs/tested-mods.json)** ·
 **[Architecture](docs/ARCHITECTURE.md)** ·
@@ -41,7 +41,7 @@ builds and resources before converting a copy of your project.
 ## Quick Start
 
 <!-- modporter:auto:quickstart:start -->
-Download one [component ZIP](https://github.com/CrabMods/modporter/releases/download/v0.5.17/modporter-0.5.17-components.zip) for all **15** bundled migration pipelines. Requires **Java 17+**.
+Download one [component ZIP](https://github.com/CrabMods/modporter/releases/download/v0.5.18/modporter-0.5.18-components.zip) for all **15** bundled migration pipelines. Requires **Java 17+**.
 Keep `core/`, `lib/`, `components/` and `components.lock.json` together. The launcher loads the pipeline selected by `--from` and `--to`.
 Extract each release into a new directory to avoid mixing component versions.
 
@@ -49,8 +49,8 @@ Extract each release into a new directory to avoid mixing component versions.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$zip = 'modporter-0.5.17-components.zip'
-$url = 'https://github.com/CrabMods/modporter/releases/download/v0.5.17/' + $zip
+$zip = 'modporter-0.5.18-components.zip'
+$url = 'https://github.com/CrabMods/modporter/releases/download/v0.5.18/' + $zip
 Invoke-WebRequest $url -OutFile $zip
 Invoke-WebRequest "$url.sha256" -OutFile "$zip.sha256"
 $expected = (Get-Content -Raw "$zip.sha256").Split(" ")[0]
@@ -67,12 +67,12 @@ Use `.\modporter-cli\modporter.cmd` in place of `./modporter-cli/modporter` in t
 On macOS, replace `sha256sum -c` with `shasum -a 256 -c`. Stop if any installation step fails.
 
 ```sh
-# 1. Download, verify and extract v0.5.17 in a fresh directory
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.17/modporter-0.5.17-components.zip &&
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.17/modporter-0.5.17-components.zip.sha256 &&
-sha256sum -c modporter-0.5.17-components.zip.sha256 &&
+# 1. Download, verify and extract v0.5.18 in a fresh directory
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.18/modporter-0.5.18-components.zip &&
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.18/modporter-0.5.18-components.zip.sha256 &&
+sha256sum -c modporter-0.5.18-components.zip.sha256 &&
 test ! -e ./modporter-cli &&
-unzip -q modporter-0.5.17-components.zip -d ./modporter-cli &&
+unzip -q modporter-0.5.18-components.zip -d ./modporter-cli &&
 ./modporter-cli/modporter routes
 
 # 2. Inspect the project and preview a pipeline

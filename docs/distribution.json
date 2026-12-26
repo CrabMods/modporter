@@ -1,7 +1,7 @@
 {
-  "tag": "v0.5.17",
-  "archive": "modporter-0.5.17-components.zip",
-  "sha256": "107f1cd33cb882333b6292efa64aae63775a9bc259120c758c2143525b6b6151",
+  "tag": "v0.5.18",
+  "archive": "modporter-0.5.18-components.zip",
+  "sha256": "f3b1df5e4e8f6917f79853bb2658dc771d5e019575c6b9cac4933496576e4f55",
   "pipelines": {
     "fabric-1.20.1-to-fabric-1.21.1": "backend-fabric-1201",
     "fabric-1.21.1-to-fabric-26.1.2": "backend-fabric-2612",
