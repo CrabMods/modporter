@@ -7,11 +7,13 @@ import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.Modifier
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.ConstructorDeclaration
+import com.github.javaparser.ast.body.EnumDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.CastExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
@@ -19,6 +21,7 @@ import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.IntegerLiteralExpr
 import com.github.javaparser.ast.expr.LambdaExpr
+import com.github.javaparser.ast.expr.LiteralExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
@@ -34,6 +37,7 @@ import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
+import com.github.javaparser.ast.stmt.ThrowStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.PrimitiveType
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
@@ -123,6 +127,18 @@ internal class Fabric1201TypedApiPass(
         "fabric.h1.structure-processor-codec",
         "fabric.h1.block-pathfinding-api",
         "fabric.h1.confirm-link-screen",
+        "fabric.h1.tool-material-api",
+        "fabric.h1.item-settings-max-damage",
+        "fabric.h1.vertex-consumer-next",
+        "fabric.h1.item-is-suitable-for",
+        "fabric.h1.equipment-slot-api",
+        "fabric.h1.trade-offer-list-nbt",
+        "fabric.h1.trade-offer-ctor",
+        "fabric.h1.block-on-break-override",
+        "fabric.h1.baked-quad-factory",
+        "fabric.h1.persistent-state-api",
+        "fabric.h1.attribute-modifier-record",
+        "fabric.h1.living-entity-apply-food-effects",
     )
 
     private enum class PayloadKind { SINGLE_FLOAT, RAW_BUF }
@@ -494,6 +510,7 @@ internal class Fabric1201TypedApiPass(
             ctx.applyCoreAndEntityRules()
             ctx.applyComponentAndRegistryRules()
             ctx.applyRecipeAndBlockMixinRules()
+            ctx.applyWave10SdkRules()
             ctx.applyClientAndPayloadRules()
             if (ctx.modified && write) {
                 staging.stageWrite(file, cu.toString())
@@ -741,6 +758,17 @@ internal class Fabric1201TypedApiPass(
                         mark("fabric.h1.food-component", mc.begin.map { it.line }.orElse(1),
                             "Replace FoodComponent.getStatusEffects() with effects()", before, mc.toString())
                     }
+                    "isSnack" -> {
+                        val scope = mc.scope.orElse(null) ?: continue
+                        if (mc.arguments.isNotEmpty() || !isProvenFoodComponentReceiver(resolver, scope)) continue
+                        if (sdk.targetIndex?.hasMethod("net.minecraft.component.type.FoodComponent", "eatSeconds") == false) continue
+                        val before = mc.toString()
+                        val repl = parseExpr("(${scope}.eatSeconds() <= 0.8F)")
+                        mc.replace(repl)
+                        mark("fabric.h1.food-component", mc.begin.map { it.line }.orElse(1),
+                            "Replace FoodComponent.isSnack() with exact 1.21.1 eatSeconds() <= 0.8F check",
+                            before, repl.toString())
+                    }
                     "hunger" -> {
                         if (mc.arguments.size != 1 || !isProvenFoodBuilderReceiver(resolver, mc.scope.orElse(null))) continue
                         if (sdk.targetIndex?.hasMethod("net.minecraft.component.type.FoodComponent\$Builder", "nutrition") == false) continue
@@ -781,6 +809,23 @@ internal class Fabric1201TypedApiPass(
                             mark("fabric.h1.food-component", mc.begin.map { it.line }.orElse(1),
                                 "Replace stack.getItem().isFood() with stack.contains(DataComponentTypes.FOOD)",
                                 mc.toString(), repl.toString())
+                        } else if (scope != null && mc.arguments.isEmpty() &&
+                            sdk.targetIndex?.hasMethod("net.minecraft.item.Item", "getComponents") != false
+                        ) {
+                            val itemFqn = resolver.resolveExprType(scope)?.replace('$', '.') ?: continue
+                            if (!resolver.isSubtypeOrEqual(itemFqn, setOf("net.minecraft.item.Item"))) continue
+                            val dataCompArg = if (resolver.isSimpleNameSafeAt(mc, "DataComponentTypes", "net.minecraft.component.DataComponentTypes", willImportTarget = true, allowVarCollision = false)) {
+                                ensureImport(cu, "net.minecraft.component.DataComponentTypes")
+                                NameExpr("DataComponentTypes.FOOD")
+                            } else {
+                                resolver.buildQualifiedExpr("net.minecraft.component.DataComponentTypes.FOOD")
+                            }
+                            val before = mc.toString()
+                            val repl = MethodCallExpr(MethodCallExpr(scope.clone(), "getComponents"), "contains").addArgument(dataCompArg)
+                            mc.replace(repl)
+                            mark("fabric.h1.food-component", mc.begin.map { it.line }.orElse(1),
+                                "Replace Item.isFood() with item.getComponents().contains(DataComponentTypes.FOOD)",
+                                before, repl.toString())
                         }
                     }
                     "getFoodComponent" -> {
@@ -819,6 +864,26 @@ internal class Fabric1201TypedApiPass(
                                 before, repl.toString())
                         }
                     }
+                }
+            }
+            // Rewrite Item::isFood method references to 1.21.1 DataComponentTypes.FOOD lambda
+            if (sdk.targetIndex?.hasMethod("net.minecraft.item.Item", "getComponents") != false) {
+                for (mref in cu.findAll(MethodReferenceExpr::class.java).toList()) {
+                    if (mref.identifier != "isFood") continue
+                    val scopeFqn = resolver.resolveStaticTypeExpr(mref.scope)?.replace('$', '.') ?: continue
+                    if (scopeFqn != "net.minecraft.item.Item") continue
+                    val dataCompExpr = if (resolver.isSimpleNameSafeAt(mref, "DataComponentTypes", "net.minecraft.component.DataComponentTypes", willImportTarget = true, allowVarCollision = false)) {
+                        ensureImport(cu, "net.minecraft.component.DataComponentTypes")
+                        "DataComponentTypes.FOOD"
+                    } else {
+                        "net.minecraft.component.DataComponentTypes.FOOD"
+                    }
+                    val before = mref.toString()
+                    val repl = parseExpr("(_mpItem -> _mpItem.getComponents().contains($dataCompExpr))")
+                    mref.replace(repl)
+                    mark("fabric.h1.food-component", mref.begin.map { it.line }.orElse(1),
+                        "Replace Item::isFood method reference with DataComponentTypes.FOOD check",
+                        before, repl.toString())
                 }
             }
             // Update Pair<StatusEffectInstance, Float> loops iterating food.effects()
@@ -1331,6 +1396,7 @@ internal class Fabric1201TypedApiPass(
                     "net.minecraft.block.HorizontalFacingBlock",
                     "net.minecraft.block.BlockWithEntity",
                     "net.minecraft.block.FacingBlock",
+                    "net.minecraft.block.HorizontalConnectingBlock",
                 )
                 fun needsBlockCodec(td: ClassOrInterfaceDeclaration, visited: MutableSet<String> = mutableSetOf()): Boolean {
                     val tdCu = td.findCompilationUnit().orElse(cu)
@@ -4175,6 +4241,1111 @@ internal class Fabric1201TypedApiPass(
                     }
                 }
             }
+    }
+
+    private fun FilePassCtx.applyWave10SdkRules() {
+        fun isPureExpr(e: Expression): Boolean = when (val u = unwrapExpr(e)) {
+            is LiteralExpr, is ThisExpr, is NameExpr, is LambdaExpr, is com.github.javaparser.ast.expr.TypeExpr -> true
+            is FieldAccessExpr -> isPureExpr(u.scope)
+            is MethodReferenceExpr -> isPureExpr(u.scope)
+            else -> false
+        }
+
+        // Rule: fabric.h1.tool-material-api
+        // Paired-SDK verified: 1.20.1 ToolMaterial.getMiningLevel() -> 1.21.1 ToolMaterial.getInverseTag().
+        // Only synthesizes getInverseTag() when every mining level is provably a constant vanilla level (0..4).
+        if (sdk.targetIndex?.hasMethod("net.minecraft.item.ToolMaterial", "getInverseTag") != false &&
+            sdk.targetIndex?.hasMethod("net.minecraft.item.ToolMaterial", "getMiningLevel") != true
+        ) {
+            fun inverseTagForLevel(lvl: Int): String? = when (lvl) {
+                0 -> "net.minecraft.registry.tag.BlockTags.INCORRECT_FOR_WOODEN_TOOL"
+                1 -> "net.minecraft.registry.tag.BlockTags.INCORRECT_FOR_STONE_TOOL"
+                2 -> "net.minecraft.registry.tag.BlockTags.INCORRECT_FOR_IRON_TOOL"
+                3 -> "net.minecraft.registry.tag.BlockTags.INCORRECT_FOR_DIAMOND_TOOL"
+                4 -> "net.minecraft.registry.tag.BlockTags.INCORRECT_FOR_NETHERITE_TOOL"
+                else -> null
+            }
+            for (td in cu.findAll(TypeDeclaration::class.java).toList()) {
+                val isToolMaterial = when (td) {
+                    is ClassOrInterfaceDeclaration -> !td.isInterface && !td.isAbstract &&
+                        resolver.isSubtypeOrEqual(resolver.typeDeclFqn(td), setOf("net.minecraft.item.ToolMaterial"))
+                    is EnumDeclaration -> td.implementedTypes.any { impl ->
+                        val fqn = resolver.resolveTypeFqn(impl)?.replace('$', '.')
+                        fqn != null && resolver.isSubtypeOrEqual(fqn, setOf("net.minecraft.item.ToolMaterial"))
+                    }
+                    else -> false
+                }
+                if (!isToolMaterial) continue
+                if (td.methods.any { it.nameAsString == "getInverseTag" && it.parameters.isEmpty() }) continue
+                val miningMethod = td.methods.firstOrNull {
+                    it.nameAsString == "getMiningLevel" && it.parameters.isEmpty() && it.type.asString() == "int"
+                } ?: continue
+                val line = miningMethod.begin.map { it.line }.orElse(1)
+                val bodyStmts = miningMethod.body.map { it.statements }.orElse(null)
+                val singleRet = (bodyStmts?.singleOrNull() as? ReturnStmt)?.expression?.orElse(null)?.let { unwrapExpr(it) }
+                val directLvl = (singleRet as? IntegerLiteralExpr)?.asNumber()?.toInt()
+                val directTag = directLvl?.let { inverseTagForLevel(it) }
+                if (directTag != null) {
+                    miningMethod.annotations.filter { it.nameAsString == "Override" || it.nameAsString == "java.lang.Override" }
+                        .forEach { it.remove() }
+                    val newMethod = parser.parseBodyDeclaration<MethodDeclaration>(
+                        "@Override\npublic net.minecraft.registry.tag.TagKey<net.minecraft.block.Block> getInverseTag() {\n    return $directTag;\n}"
+                    ).result.orElseThrow()
+                    td.addMember(newMethod)
+                    mark(
+                        "fabric.h1.tool-material-api",
+                        line,
+                        "Synthesize 1.21.1 ToolMaterial.getInverseTag() for constant mining level $directLvl on ${td.nameAsString}",
+                        "getMiningLevel() -> $directLvl",
+                        "getInverseTag() -> $directTag",
+                    )
+                    continue
+                }
+                val fieldName = when (singleRet) {
+                    is NameExpr -> singleRet.nameAsString
+                    is FieldAccessExpr -> if (singleRet.scope is ThisExpr) singleRet.nameAsString else null
+                    else -> null
+                }
+                var enumLevelsProven = false
+                if (td is EnumDeclaration && fieldName != null && td.entries.isNotEmpty()) {
+                    val fieldDecl = td.fields.firstOrNull { fd ->
+                        fd.isFinal && fd.elementType.asString() == "int" &&
+                            fd.variables.any { it.nameAsString == fieldName }
+                    }
+                    if (fieldDecl != null) {
+                        val allEntriesValid = td.entries.all { entry ->
+                            val ctor = td.constructors.firstOrNull { it.parameters.size == entry.arguments.size }
+                                ?: return@all false
+                            val assigns = ctor.body.findAll(AssignExpr::class.java).filter { ae ->
+                                val tgt = unwrapExpr(ae.target)
+                                (tgt is NameExpr && tgt.nameAsString == fieldName) ||
+                                    (tgt is FieldAccessExpr && tgt.scope is ThisExpr && tgt.nameAsString == fieldName)
+                            }
+                            if (assigns.size != 1) return@all false
+                            val rhs = unwrapExpr(assigns[0].value) as? NameExpr ?: return@all false
+                            val pIdx = ctor.parameters.indexOfFirst { it.nameAsString == rhs.nameAsString }
+                            if (pIdx < 0) return@all false
+                            val argExpr = unwrapExpr(entry.arguments[pIdx]) as? IntegerLiteralExpr ?: return@all false
+                            inverseTagForLevel(argExpr.asNumber().toInt()) != null
+                        }
+                        enumLevelsProven = allEntriesValid
+                    }
+                }
+                if (enumLevelsProven) {
+                    miningMethod.annotations.filter { it.nameAsString == "Override" || it.nameAsString == "java.lang.Override" }
+                        .forEach { it.remove() }
+                    val newMethod = parser.parseBodyDeclaration<MethodDeclaration>(
+                        """@Override
+public net.minecraft.registry.tag.TagKey<net.minecraft.block.Block> getInverseTag() {
+    return switch (this.getMiningLevel()) {
+        case 0 -> net.minecraft.registry.tag.BlockTags.INCORRECT_FOR_WOODEN_TOOL;
+        case 1 -> net.minecraft.registry.tag.BlockTags.INCORRECT_FOR_STONE_TOOL;
+        case 2 -> net.minecraft.registry.tag.BlockTags.INCORRECT_FOR_IRON_TOOL;
+        case 3 -> net.minecraft.registry.tag.BlockTags.INCORRECT_FOR_DIAMOND_TOOL;
+        case 4 -> net.minecraft.registry.tag.BlockTags.INCORRECT_FOR_NETHERITE_TOOL;
+        default -> throw new IllegalStateException("Unsupported mining level: " + this.getMiningLevel());
+    };
+}"""
+                    ).result.orElseThrow()
+                    td.addMember(newMethod)
+                    mark(
+                        "fabric.h1.tool-material-api",
+                        line,
+                        "Synthesize 1.21.1 ToolMaterial.getInverseTag() from proven vanilla mining levels (0..4) on enum ${td.nameAsString}",
+                        "@Override int getMiningLevel()",
+                        "getInverseTag() switch on getMiningLevel()",
+                    )
+                } else {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h1.tool-material-api",
+                            file,
+                            line,
+                            "[NON_LOSSLESS_FEATURE] ToolMaterial.getMiningLevel() on ${td.nameAsString} does not resolve to proven constant vanilla mining levels (0..4); cannot losslessly synthesize 1.21.1 getInverseTag()."
+                        )
+                    )
+                }
+            }
+        }
+
+        // Rule: fabric.h1.item-settings-max-damage
+        // Paired-SDK verified: 1.20.1 Item.Settings.maxDamageIfAbsent(int) was removed in 1.21.1.
+        // Losslessly equivalent to maxDamage(int) strictly on a fresh Item.Settings chain with no prior maxDamage(...).
+        if (sdk.targetIndex?.hasMethod("net.minecraft.item.Item\$Settings", "maxDamage", "(I)Lnet/minecraft/item/Item\$Settings;") != false &&
+            sdk.targetIndex?.hasMethod("net.minecraft.item.Item\$Settings", "maxDamageIfAbsent") != true
+        ) {
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString != "maxDamageIfAbsent" || mc.arguments.size != 1) continue
+                val sc = mc.scope.orElse(null) ?: continue
+                val scFqn = resolver.resolveExprType(sc)?.replace('$', '.') ?: continue
+                if (!resolver.isSubtypeOrEqual(scFqn, setOf("net.minecraft.item.Item.Settings"))) continue
+                val line = mc.begin.map { it.line }.orElse(1)
+                var cur: Expression? = unwrapExpr(sc)
+                var sawPriorDamage = false
+                while (cur is MethodCallExpr) {
+                    if (cur.nameAsString == "maxDamage" || cur.nameAsString == "maxDamageIfAbsent") {
+                        sawPriorDamage = true
+                        break
+                    }
+                    cur = cur.scope.orElse(null)?.let { unwrapExpr(it) }
+                }
+                val freshSettingsRoot = cur is ObjectCreationExpr &&
+                    resolver.resolveTypeFqn(cur.type)?.replace('$', '.')?.let {
+                        resolver.isSubtypeOrEqual(it, setOf("net.minecraft.item.Item.Settings"))
+                    } == true
+                if (sawPriorDamage || !freshSettingsRoot) {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h1.item-settings-max-damage",
+                            file,
+                            line,
+                            "[NON_LOSSLESS_FEATURE] Item.Settings.maxDamageIfAbsent(...) on a pre-existing or already-damaged Settings instance is not provably equivalent to 1.21.1 maxDamage(...)."
+                        )
+                    )
+                    continue
+                }
+                val before = mc.toString()
+                mc.setName("maxDamage")
+                mark(
+                    "fabric.h1.item-settings-max-damage",
+                    line,
+                    "Replace Item.Settings.maxDamageIfAbsent(int) on fresh Item.Settings chain with maxDamage(int)",
+                    before,
+                    mc.toString(),
+                )
+            }
+        }
+
+        // Rule: fabric.h1.vertex-consumer-next
+        // Paired-SDK verified: 1.20.1 VertexConsumer.next() was removed in 1.21.1 (vertices auto-advance).
+        if (sdk.targetIndex?.hasMethod("net.minecraft.client.render.VertexConsumer", "next") != true) {
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString != "next" || mc.arguments.isNotEmpty()) continue
+                val sc = mc.scope.orElse(null) ?: continue
+                val scFqn = resolver.resolveExprType(sc)?.replace('$', '.') ?: continue
+                if (!resolver.isSubtypeOrEqual(scFqn, setOf("net.minecraft.client.render.VertexConsumer"))) continue
+                val line = mc.begin.map { it.line }.orElse(1)
+                val parent = mc.parentNode.orElse(null)
+                if (parent is ExpressionStmt) {
+                    val before = mc.toString()
+                    if (sc is MethodCallExpr) {
+                        mc.replace(sc.clone())
+                        mark(
+                            "fabric.h1.vertex-consumer-next",
+                            line,
+                            "Remove deleted 1.20.1 VertexConsumer.next() terminator from vertex chain",
+                            before,
+                            sc.toString(),
+                        )
+                    } else if (isPureExpr(sc)) {
+                        parent.remove()
+                        mark(
+                            "fabric.h1.vertex-consumer-next",
+                            line,
+                            "Remove standalone deleted 1.20.1 VertexConsumer.next() statement",
+                            before,
+                            "(removed)",
+                        )
+                    } else {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric.h1.vertex-consumer-next",
+                                file,
+                                line,
+                                "[EVALUATION_ORDER_UNSAFE] Cannot safely drop VertexConsumer.next() on non-statement receiver expression '$sc'."
+                            )
+                        )
+                    }
+                } else {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h1.vertex-consumer-next",
+                            file,
+                            line,
+                            "[NON_LOSSLESS_FEATURE] Cannot remove VertexConsumer.next() outside an expression statement."
+                        )
+                    )
+                }
+            }
+        }
+
+        // Rule: fabric.h1.item-is-suitable-for
+        // Paired-SDK verified: 1.20.1 FabricItem.isSuitableFor(ItemStack, BlockState) -> 1.21.1 ItemStack.isSuitableFor(BlockState).
+        if (sdk.targetIndex?.hasMethod("net.minecraft.item.ItemStack", "isSuitableFor", "(Lnet/minecraft/block/BlockState;)Z") != false) {
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString != "isSuitableFor" || mc.arguments.size != 2) continue
+                val sc = mc.scope.orElse(null) ?: continue
+                if (sc is SuperExpr) continue
+                val scFqn = resolver.resolveExprType(sc)?.replace('$', '.') ?: continue
+                if (!resolver.isSubtypeOrEqual(scFqn, setOf("net.minecraft.item.Item"))) continue
+                val arg0 = mc.getArgument(0)
+                val arg1 = mc.getArgument(1)
+                val arg0Fqn = resolver.resolveExprType(arg0)?.replace('$', '.') ?: continue
+                val arg1Fqn = resolver.resolveExprType(arg1)?.replace('$', '.') ?: continue
+                if (arg0Fqn != "net.minecraft.item.ItemStack" || arg1Fqn != "net.minecraft.block.BlockState") continue
+                val line = mc.begin.map { it.line }.orElse(1)
+                val hasCustomOverride = (allTypes[scFqn] as? ClassOrInterfaceDeclaration)?.methods?.any { m ->
+                    m.nameAsString == "isSuitableFor" && m.parameters.size == 2
+                } == true
+                if (hasCustomOverride) {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h1.item-is-suitable-for",
+                            file,
+                            line,
+                            "[NON_LOSSLESS_FEATURE] Type '$scFqn' defines a custom 2-arg isSuitableFor(ItemStack, BlockState) override; cannot redirect to ItemStack.isSuitableFor(BlockState)."
+                        )
+                    )
+                    continue
+                }
+                if (!isPureExpr(sc)) {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h1.item-is-suitable-for",
+                            file,
+                            line,
+                            "[EVALUATION_ORDER_UNSAFE] Cannot drop side-effectful Item receiver '$sc' when migrating isSuitableFor(ItemStack, BlockState)."
+                        )
+                    )
+                    continue
+                }
+                val before = mc.toString()
+                val repl = MethodCallExpr(arg0.clone(), "isSuitableFor", NodeList(arg1.clone()))
+                mc.replace(repl)
+                mark(
+                    "fabric.h1.item-is-suitable-for",
+                    line,
+                    "Migrate FabricItem.isSuitableFor(ItemStack, BlockState) to 1.21.1 ItemStack.isSuitableFor(BlockState)",
+                    before,
+                    repl.toString(),
+                )
+            }
+        }
+
+        // Rule: fabric.h1.equipment-slot-api
+        // Paired-SDK verified: static 1.20.1 MobEntity.getPreferredEquipmentSlot(ItemStack) moved to instance
+        // LivingEntity.getPreferredEquipmentSlot; static equipment-slot lookup uses Equipment.fromStack(stack) (single eval).
+        if (sdk.targetIndex?.hasMethod("net.minecraft.item.Equipment", "fromStack", "(Lnet/minecraft/item/ItemStack;)Lnet/minecraft/item/Equipment;") != false) {
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString != "getPreferredEquipmentSlot" || mc.arguments.size != 1) continue
+                val sc = mc.scope.orElse(null) ?: continue
+                if (resolver.resolveStaticTypeExpr(sc)?.replace('$', '.') != "net.minecraft.entity.mob.MobEntity") continue
+                val line = mc.begin.map { it.line }.orElse(1)
+                val stackArg = mc.getArgument(0)
+                val before = mc.toString()
+                val repl = parseExpr(
+                    "java.util.Optional.ofNullable(net.minecraft.item.Equipment.fromStack($stackArg))" +
+                        ".map(net.minecraft.item.Equipment::getSlotType)" +
+                        ".orElse(net.minecraft.entity.EquipmentSlot.MAINHAND)"
+                )
+                mc.replace(repl)
+                mark(
+                    "fabric.h1.equipment-slot-api",
+                    line,
+                    "Replace static MobEntity.getPreferredEquipmentSlot(stack) with single-eval Equipment.fromStack(stack)",
+                    before,
+                    repl.toString(),
+                )
+            }
+        }
+
+        // Rule: fabric.h1.trade-offer-list-nbt
+        // Paired-SDK verified: 1.20.1 new TradeOfferList(NbtCompound) & TradeOfferList.toNbt() were replaced in 1.21.1
+        // by TradeOfferList.CODEC using RegistryOps<NbtElement> (entity.getRegistryManager().getOps(NbtOps.INSTANCE)).
+        if (sdk.targetIndex?.hasField("net.minecraft.village.TradeOfferList", "CODEC") != false &&
+            sdk.targetIndex?.hasMethod("net.minecraft.village.TradeOfferList", "toNbt") != true
+        ) {
+            fun resolveEntityRegMgrExpr(anchor: com.github.javaparser.ast.Node): String? {
+                val enclosingCallable = anchor.findAncestor(com.github.javaparser.ast.body.CallableDeclaration::class.java).orElse(null)
+                    ?: return null
+                if (enclosingCallable.isStatic) return null
+                val td = anchor.findAncestor(TypeDeclaration::class.java).orElse(null) ?: return null
+                val mixinTargets = resolver.resolveMixinTargets(td)
+                if (mixinTargets.isNotEmpty()) {
+                    return if (mixinTargets.all { resolver.isSubtypeOrEqual(it, setOf("net.minecraft.entity.Entity")) }) {
+                        "((net.minecraft.entity.Entity) (Object) this).getRegistryManager()"
+                    } else {
+                        null
+                    }
+                }
+                return if (resolver.isSubtypeOrEqual(resolver.typeDeclFqn(td), setOf("net.minecraft.entity.Entity"))) {
+                    "this.getRegistryManager()"
+                } else {
+                    null
+                }
+            }
+            for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+                if (oce.arguments.size != 1) continue
+                if (resolver.resolveTypeFqn(oce.type)?.replace('$', '.') != "net.minecraft.village.TradeOfferList") continue
+                val arg0 = oce.getArgument(0)
+                val arg0Fqn = resolver.resolveExprType(arg0)?.replace('$', '.')
+                if (arg0Fqn != "net.minecraft.nbt.NbtCompound") continue
+                val line = oce.begin.map { it.line }.orElse(1)
+                val regMgr = resolveEntityRegMgrExpr(oce)
+                if (regMgr == null) {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h1.trade-offer-list-nbt",
+                            file,
+                            line,
+                            "[NON_LOSSLESS_FEATURE] new TradeOfferList(NbtCompound) requires a RegistryWrapper.WrapperLookup in 1.21.1, which is not in scope outside an Entity instance method."
+                        )
+                    )
+                    continue
+                }
+                val before = oce.toString()
+                val repl = parseExpr(
+                    "net.minecraft.village.TradeOfferList.CODEC.parse($regMgr.getOps(net.minecraft.nbt.NbtOps.INSTANCE), $arg0)" +
+                        ".result().orElseGet(net.minecraft.village.TradeOfferList::new)"
+                )
+                oce.replace(repl)
+                mark(
+                    "fabric.h1.trade-offer-list-nbt",
+                    line,
+                    "Migrate new TradeOfferList(NbtCompound) to 1.21.1 TradeOfferList.CODEC.parse(...)",
+                    before,
+                    repl.toString(),
+                )
+            }
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString != "toNbt" || mc.arguments.isNotEmpty()) continue
+                val sc = mc.scope.orElse(null) ?: continue
+                if (resolver.resolveExprType(sc)?.replace('$', '.') != "net.minecraft.village.TradeOfferList") continue
+                val line = mc.begin.map { it.line }.orElse(1)
+                val regMgr = resolveEntityRegMgrExpr(mc)
+                if (regMgr == null) {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h1.trade-offer-list-nbt",
+                            file,
+                            line,
+                            "[NON_LOSSLESS_FEATURE] TradeOfferList.toNbt() requires a RegistryWrapper.WrapperLookup in 1.21.1, which is not in scope outside an Entity instance method."
+                        )
+                    )
+                    continue
+                }
+                val before = mc.toString()
+                val repl = parseExpr(
+                    "((net.minecraft.nbt.NbtCompound) net.minecraft.village.TradeOfferList.CODEC" +
+                        ".encodeStart($regMgr.getOps(net.minecraft.nbt.NbtOps.INSTANCE), $sc).getOrThrow())"
+                )
+                mc.replace(repl)
+                mark(
+                    "fabric.h1.trade-offer-list-nbt",
+                    line,
+                    "Migrate TradeOfferList.toNbt() to 1.21.1 TradeOfferList.CODEC.encodeStart(...)",
+                    before,
+                    repl.toString(),
+                )
+            }
+        }
+
+        // Rule: fabric.h1.trade-offer-ctor
+        // Paired-SDK verified: 1.20.1 TradeOffer(ItemStack buy1, [ItemStack buy2,] ItemStack sell, ...)
+        // -> 1.21.1 TradeOffer(TradedItem buy1, [Optional<TradedItem> buy2,] ItemStack sell, ...).
+        // Fails closed unless every buy ItemStack is provably bare (no custom 1.20.1 NBT/components).
+        if (sdk.targetIndex?.hasClass("net.minecraft.village.TradedItem") != false) {
+            fun isBareItemStackCtor(e: Expression): ObjectCreationExpr? {
+                val u = unwrapExpr(e) as? ObjectCreationExpr ?: return null
+                if (resolver.resolveTypeFqn(u.type)?.replace('$', '.') != "net.minecraft.item.ItemStack") return null
+                if (u.arguments.size !in 1..2) return null
+                val a0Fqn = resolver.resolveExprType(u.getArgument(0))?.replace('$', '.')
+                if (a0Fqn != null && a0Fqn.contains("RegistryEntry")) return null
+                return u
+            }
+            fun isItemStackEmptyExpr(e: Expression): Boolean {
+                val u = unwrapExpr(e) as? FieldAccessExpr ?: return false
+                return u.nameAsString == "EMPTY" &&
+                    resolver.resolveStaticTypeExpr(u.scope)?.replace('$', '.') == "net.minecraft.item.ItemStack"
+            }
+            fun isProvenBarePrivateField(e: Expression, anchor: com.github.javaparser.ast.Node): Boolean {
+                val u = unwrapExpr(e)
+                val fieldName = when (u) {
+                    is NameExpr -> u.nameAsString
+                    is FieldAccessExpr -> if (u.scope is ThisExpr) u.nameAsString else return false
+                    else -> return false
+                }
+                val td = anchor.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return false
+                if (!td.isPrivate) return false
+                val fd = td.fields.firstOrNull { f ->
+                    f.isPrivate && f.isFinal && f.variables.any { it.nameAsString == fieldName }
+                } ?: return false
+                if (resolver.resolveTypeFqn(fd.elementType)?.replace('$', '.') != "net.minecraft.item.ItemStack") return false
+                val tdFqn = resolver.typeDeclFqn(td)
+                val ctorParamIndices = linkedMapOf<Int, Int>()
+                for (ctor in td.constructors) {
+                    val assigns = ctor.body.findAll(AssignExpr::class.java).filter { ae ->
+                        val tgt = unwrapExpr(ae.target)
+                        (tgt is NameExpr && tgt.nameAsString == fieldName) ||
+                            (tgt is FieldAccessExpr && tgt.scope is ThisExpr && tgt.nameAsString == fieldName)
+                    }
+                    if (assigns.size != 1) return false
+                    val rhs = unwrapExpr(assigns[0].value) as? NameExpr ?: return false
+                    val pIdx = ctor.parameters.indexOfFirst { it.nameAsString == rhs.nameAsString }
+                    if (pIdx < 0) return false
+                    ctorParamIndices[ctor.parameters.size] = pIdx
+                }
+                if (ctorParamIndices.isEmpty()) return false
+                val instantiations = cu.findAll(ObjectCreationExpr::class.java).filter { call ->
+                    resolver.resolveTypeFqn(call.type)?.replace('$', '.') == tdFqn
+                }
+                if (instantiations.isEmpty()) return false
+                return instantiations.all { call ->
+                    val pIdx = ctorParamIndices[call.arguments.size] ?: return@all false
+                    isBareItemStackCtor(call.getArgument(pIdx)) != null
+                }
+            }
+            fun convertBuyStack(e: Expression, anchor: com.github.javaparser.ast.Node): Expression? {
+                val bareCtor = isBareItemStackCtor(e)
+                if (bareCtor != null) {
+                    val argsStr = bareCtor.arguments.joinToString(", ") { it.toString() }
+                    return parseExpr("new net.minecraft.village.TradedItem($argsStr)")
+                }
+                if (isProvenBarePrivateField(e, anchor)) {
+                    return parseExpr("new net.minecraft.village.TradedItem($e.getItem(), $e.getCount())")
+                }
+                return null
+            }
+            for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+                if (oce.arguments.size !in 5..8) continue
+                if (resolver.resolveTypeFqn(oce.type)?.replace('$', '.') != "net.minecraft.village.TradeOffer") continue
+                val buy1 = oce.getArgument(0)
+                val buy1Fqn = resolver.resolveExprType(buy1)?.replace('$', '.')
+                if (buy1Fqn != "net.minecraft.item.ItemStack") continue
+                val line = oce.begin.map { it.line }.orElse(1)
+                val convertedBuy1 = convertBuyStack(buy1, oce)
+                if (convertedBuy1 == null) {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h1.trade-offer-ctor",
+                            file,
+                            line,
+                            "[NON_LOSSLESS_FEATURE] TradeOffer buy ItemStack '$buy1' is not provably free of custom 1.20.1 NBT/components; cannot losslessly convert to 1.21.1 TradedItem."
+                        )
+                    )
+                    continue
+                }
+                if (oce.arguments.size == 5) {
+                    val before = oce.toString()
+                    oce.setArgument(0, convertedBuy1)
+                    mark(
+                        "fabric.h1.trade-offer-ctor",
+                        line,
+                        "Migrate 5-arg TradeOffer(ItemStack, ...) to 1.21.1 TradeOffer(TradedItem, ...)",
+                        before,
+                        oce.toString(),
+                    )
+                } else {
+                    val buy2 = oce.getArgument(1)
+                    val buy2Fqn = resolver.resolveExprType(buy2)?.replace('$', '.')
+                    if (buy2Fqn != "net.minecraft.item.ItemStack" && !isItemStackEmptyExpr(buy2)) continue
+                    val convertedBuy2 = if (isItemStackEmptyExpr(buy2)) {
+                        parseExpr("java.util.Optional.empty()")
+                    } else {
+                        val inner = convertBuyStack(buy2, oce)
+                        if (inner == null) {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.h1.trade-offer-ctor",
+                                    file,
+                                    line,
+                                    "[NON_LOSSLESS_FEATURE] TradeOffer second buy ItemStack '$buy2' is not provably free of custom 1.20.1 NBT/components; cannot losslessly convert to 1.21.1 Optional<TradedItem>."
+                                )
+                            )
+                            continue
+                        }
+                        parseExpr("java.util.Optional.of($inner)")
+                    }
+                    val before = oce.toString()
+                    oce.setArgument(0, convertedBuy1)
+                    oce.setArgument(1, convertedBuy2)
+                    mark(
+                        "fabric.h1.trade-offer-ctor",
+                        line,
+                        "Migrate ${oce.arguments.size}-arg TradeOffer(ItemStack, ItemStack, ...) to 1.21.1 TradeOffer(TradedItem, Optional<TradedItem>, ...)",
+                        before,
+                        oce.toString(),
+                    )
+                }
+            }
+        }
+
+        // Rule: fabric.h1.block-on-break-override
+        // Paired-SDK verified: 1.20.1 void Block.onBreak(World, BlockPos, BlockState, PlayerEntity)
+        // -> 1.21.1 BlockState Block.onBreak(World, BlockPos, BlockState, PlayerEntity).
+        if (sdk.targetIndex?.hasMethod(
+                "net.minecraft.block.Block",
+                "onBreak",
+                "(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/block/BlockState;Lnet/minecraft/entity/player/PlayerEntity;)Lnet/minecraft/block/BlockState;",
+            ) != false
+        ) {
+            fun collectOwnedReturns(node: com.github.javaparser.ast.Node, out: MutableList<ReturnStmt>) {
+                for (child in node.childNodes) {
+                    when (child) {
+                        is LambdaExpr, is TypeDeclaration<*> -> continue
+                        is ObjectCreationExpr -> if (child.anonymousClassBody.isPresent) continue
+                        is ReturnStmt -> out.add(child)
+                        else -> collectOwnedReturns(child, out)
+                    }
+                }
+            }
+            fun isSuperOnBreakStmt(stmt: com.github.javaparser.ast.stmt.Statement): MethodCallExpr? {
+                val expr = (stmt as? ExpressionStmt)?.expression as? MethodCallExpr ?: return null
+                if (expr.nameAsString != "onBreak" || expr.arguments.size != 4) return null
+                return if (expr.scope.orElse(null) is SuperExpr) expr else null
+            }
+            for (td in cu.findAll(ClassOrInterfaceDeclaration::class.java).toList()) {
+                if (td.isInterface) continue
+                if (td.annotations.any { it.nameAsString == "Mixin" || it.nameAsString == "org.spongepowered.asm.mixin.Mixin" }) continue
+                if (!resolver.isSubtypeOrEqual(resolver.typeDeclFqn(td), setOf("net.minecraft.block.Block"))) continue
+                for (m in td.methods) {
+                    if (m.nameAsString != "onBreak" || !m.type.isVoidType || m.parameters.size != 4) continue
+                    val p0 = resolver.resolveTypeFqn(m.parameters[0].type)?.replace('$', '.')
+                    val p1 = resolver.resolveTypeFqn(m.parameters[1].type)?.replace('$', '.')
+                    val p2 = resolver.resolveTypeFqn(m.parameters[2].type)?.replace('$', '.')
+                    val p3 = resolver.resolveTypeFqn(m.parameters[3].type)?.replace('$', '.')
+                    if (p0 != "net.minecraft.world.World" ||
+                        p1 != "net.minecraft.util.math.BlockPos" ||
+                        p2 != "net.minecraft.block.BlockState" ||
+                        p3 != "net.minecraft.entity.player.PlayerEntity"
+                    ) continue
+                    val body = m.body.orElse(null) ?: continue
+                    val line = m.begin.map { it.line }.orElse(1)
+                    val stateParam = m.parameters[2].nameAsString
+                    val blockStateTypeName = if (resolver.isSimpleNameSafeAt(m, "BlockState", "net.minecraft.block.BlockState", willImportTarget = true)) {
+                        ensureImport(cu, "net.minecraft.block.BlockState")
+                        "BlockState"
+                    } else {
+                        "net.minecraft.block.BlockState"
+                    }
+                    m.setType(com.github.javaparser.StaticJavaParser.parseType(blockStateTypeName))
+                    val ownedReturns = mutableListOf<ReturnStmt>()
+                    collectOwnedReturns(body, ownedReturns)
+                    val stmts = body.statements
+                    val firstSuper = stmts.firstOrNull()?.let { isSuperOnBreakStmt(it) }
+                    val lastSuper = stmts.lastOrNull()?.let { isSuperOnBreakStmt(it) }
+                    val superCount = stmts.count { isSuperOnBreakStmt(it) != null }
+                    if (lastSuper != null && superCount == 1) {
+                        for (ret in ownedReturns) {
+                            if (ret.expression.isEmpty) ret.setExpression(NameExpr(stateParam))
+                        }
+                        stmts[stmts.size - 1] = ReturnStmt(lastSuper.clone())
+                    } else if (firstSuper != null) {
+                        val declStmt = parser.parseStatement("$blockStateTypeName _mpBreakState = $firstSuper;").result.orElseThrow()
+                        stmts[0] = declStmt
+                        for (ret in ownedReturns) {
+                            if (ret.expression.isEmpty) ret.setExpression(NameExpr("_mpBreakState"))
+                        }
+                        val tail = stmts.lastOrNull()
+                        if (tail !is ReturnStmt && tail !is ThrowStmt) {
+                            body.addStatement(ReturnStmt(NameExpr("_mpBreakState")))
+                        }
+                    } else {
+                        for (ret in ownedReturns) {
+                            if (ret.expression.isEmpty) ret.setExpression(NameExpr(stateParam))
+                        }
+                        val tail = stmts.lastOrNull()
+                        if (tail !is ReturnStmt && tail !is ThrowStmt) {
+                            body.addStatement(ReturnStmt(NameExpr(stateParam)))
+                        }
+                    }
+                    mark(
+                        "fabric.h1.block-on-break-override",
+                        line,
+                        "Migrate Block.onBreak override return type from void to 1.21.1 BlockState",
+                        "void onBreak(World, BlockPos, BlockState, PlayerEntity)",
+                        "$blockStateTypeName onBreak(World, BlockPos, BlockState, PlayerEntity)",
+                    )
+                }
+            }
+        }
+
+        // Rule: fabric.h1.baked-quad-factory
+        // Paired-SDK verified: 1.21.1 BakedQuadFactory.bake (8 args) & uvLock (3 args) dropped trailing Identifier modelId.
+        if (sdk.targetIndex?.hasMethod(
+                "net.minecraft.client.render.model.BakedQuadFactory",
+                "bake",
+                "(Lorg/joml/Vector3f;Lorg/joml/Vector3f;Lnet/minecraft/client/render/model/json/ModelElementFace;Lnet/minecraft/client/texture/Sprite;Lnet/minecraft/util/math/Direction;Lnet/minecraft/client/render/model/ModelBakeSettings;Lnet/minecraft/client/render/model/json/ModelRotation;Z)Lnet/minecraft/client/render/model/BakedQuad;",
+            ) != false
+        ) {
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                val isBake9 = mc.nameAsString == "bake" && mc.arguments.size == 9
+                val isUvLock4 = mc.nameAsString == "uvLock" && mc.arguments.size == 4
+                if (!isBake9 && !isUvLock4) continue
+                val sc = mc.scope.orElse(null) ?: continue
+                val scFqn = if (isUvLock4) {
+                    (resolver.resolveStaticTypeExpr(sc) ?: resolver.resolveExprType(sc))?.replace('$', '.')
+                } else {
+                    resolver.resolveExprType(sc)?.replace('$', '.')
+                }
+                if (scFqn != "net.minecraft.client.render.model.BakedQuadFactory") continue
+                val line = mc.begin.map { it.line }.orElse(1)
+                val dropped = mc.arguments.last()
+                if (!isPureExpr(dropped)) {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h1.baked-quad-factory",
+                            file,
+                            line,
+                            "[EVALUATION_ORDER_UNSAFE] Cannot drop side-effectful trailing Identifier argument '$dropped' in BakedQuadFactory.${mc.nameAsString}."
+                        )
+                    )
+                    continue
+                }
+                val before = mc.toString()
+                mc.arguments.removeAt(mc.arguments.size - 1)
+                mark(
+                    "fabric.h1.baked-quad-factory",
+                    line,
+                    "Drop removed trailing Identifier modelId argument from BakedQuadFactory.${mc.nameAsString}",
+                    before,
+                    mc.toString(),
+                )
+            }
+            // @Mixin(BakedQuadFactory) handlers targeting bake/uvLock with removed 1.20.1 Identifier modelId param
+            for (td in cu.findAll(TypeDeclaration::class.java).toList()) {
+                if ("net.minecraft.client.render.model.BakedQuadFactory" !in resolver.resolveMixinTargets(td)) continue
+                for (m in td.methods) {
+                    val hookAnns = m.annotations.filterIsInstance<NormalAnnotationExpr>().filter { ann ->
+                        ann.nameAsString in setOf(
+                            "Inject", "org.spongepowered.asm.mixin.injection.Inject",
+                            "Redirect", "org.spongepowered.asm.mixin.injection.Redirect",
+                            "ModifyArg", "org.spongepowered.asm.mixin.injection.ModifyArg",
+                            "ModifyVariable", "org.spongepowered.asm.mixin.injection.ModifyVariable",
+                            "ModifyArgs", "org.spongepowered.asm.mixin.injection.ModifyArgs",
+                        )
+                    }
+                    if (hookAnns.isEmpty()) continue
+                    var targetsBake = false
+                    var targetsUvLock = false
+                    var isInjectOnly = true
+                    val methodLits = mutableListOf<StringLiteralExpr>()
+                    for (ann in hookAnns) {
+                        if (ann.nameAsString != "Inject" && ann.nameAsString != "org.spongepowered.asm.mixin.injection.Inject") {
+                            isInjectOnly = false
+                        }
+                        val methVal = getAnnotationAttr(ann, "method") ?: continue
+                        for (lit in methVal.findAll(StringLiteralExpr::class.java)) {
+                            val v = lit.value
+                            if (v == "bake" || v.startsWith("bake(")) {
+                                targetsBake = true
+                                methodLits.add(lit)
+                            } else if (v == "uvLock" || v.startsWith("uvLock(")) {
+                                targetsUvLock = true
+                                methodLits.add(lit)
+                            }
+                        }
+                    }
+                    if (!targetsBake && !targetsUvLock) continue
+                    val idParamIdx = when {
+                        targetsBake && m.parameters.size >= 9 &&
+                            resolver.resolveTypeFqn(m.parameters[8].type)?.replace('$', '.') == "net.minecraft.util.Identifier" -> 8
+                        targetsUvLock && m.parameters.size >= 4 &&
+                            resolver.resolveTypeFqn(m.parameters[3].type)?.replace('$', '.') == "net.minecraft.util.Identifier" -> 3
+                        else -> -1
+                    }
+                    val hasLegacyDesc = methodLits.any { it.value.contains("Lnet/minecraft/util/Identifier;") }
+                    if (idParamIdx < 0 && !hasLegacyDesc) continue
+                    val line = m.begin.map { it.line }.orElse(1)
+                    val idParamName = if (idParamIdx >= 0) m.parameters[idParamIdx].nameAsString else null
+                    val readsModelId = idParamName != null && m.body.map { body ->
+                        body.findAll(NameExpr::class.java).any { it.nameAsString == idParamName }
+                    }.orElse(false)
+                    if (!isInjectOnly || readsModelId) {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric.h1.baked-quad-factory",
+                                file,
+                                line,
+                                "[NON_LOSSLESS_FEATURE] @Mixin(BakedQuadFactory) handler '${m.nameAsString}' depends on removed 1.20.1 Identifier modelId parameter; no lossless 1.21.1 equivalent exists."
+                            )
+                        )
+                        continue
+                    }
+                    if (idParamIdx >= 0) m.parameters.removeAt(idParamIdx)
+                    for (lit in methodLits) {
+                        if (lit.value.contains("Lnet/minecraft/util/Identifier;")) {
+                            lit.setString(lit.value.replace("Lnet/minecraft/util/Identifier;", ""))
+                        }
+                    }
+                    mark(
+                        "fabric.h1.baked-quad-factory",
+                        line,
+                        "Drop unused removed 1.20.1 Identifier modelId parameter from @Mixin(BakedQuadFactory) @Inject '${m.nameAsString}'",
+                        "Identifier ${idParamName ?: "modelId"}",
+                        "(removed)",
+                    )
+                }
+            }
+        }
+
+        // Rule: fabric.h1.persistent-state-api
+        // Paired-SDK verified: 1.21.1 PersistentState.writeNbt adds RegistryWrapper.WrapperLookup param and
+        // PersistentStateManager.getOrCreate takes PersistentState.Type<>(supplier, (nbt, lookup) -> ..., null).
+        if (sdk.targetIndex?.hasClass("net.minecraft.world.PersistentState\$Type") != false &&
+            sdk.targetIndex?.hasMethod(
+                "net.minecraft.world.PersistentState",
+                "writeNbt",
+                "(Lnet/minecraft/nbt/NbtCompound;Lnet/minecraft/registry/RegistryWrapper\$WrapperLookup;)Lnet/minecraft/nbt/NbtCompound;",
+            ) != false
+        ) {
+            for (td in cu.findAll(ClassOrInterfaceDeclaration::class.java).toList()) {
+                if (td.isInterface) continue
+                if (!resolver.isSubtypeOrEqual(resolver.typeDeclFqn(td), setOf("net.minecraft.world.PersistentState"))) continue
+                for (m in td.methods) {
+                    if (m.nameAsString != "writeNbt" || m.parameters.size != 1) continue
+                    if (resolver.resolveTypeFqn(m.parameters[0].type)?.replace('$', '.') != "net.minecraft.nbt.NbtCompound") continue
+                    val line = m.begin.map { it.line }.orElse(1)
+                    val lookupType = com.github.javaparser.StaticJavaParser.parseType("net.minecraft.registry.RegistryWrapper.WrapperLookup")
+                    m.addParameter(Parameter(lookupType, "_mpRegistryLookup"))
+                    m.body.ifPresent { body ->
+                        for (sc in body.findAll(MethodCallExpr::class.java).toList()) {
+                            if (sc.nameAsString == "writeNbt" && sc.arguments.size == 1 && sc.scope.orElse(null) is SuperExpr) {
+                                sc.addArgument(NameExpr("_mpRegistryLookup"))
+                            }
+                        }
+                    }
+                    mark(
+                        "fabric.h1.persistent-state-api",
+                        line,
+                        "Add 1.21.1 RegistryWrapper.WrapperLookup parameter to PersistentState.writeNbt override",
+                        "writeNbt(NbtCompound)",
+                        "writeNbt(NbtCompound, RegistryWrapper.WrapperLookup)",
+                    )
+                }
+            }
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                val sc = mc.scope.orElse(null) ?: continue
+                if (resolver.resolveExprType(sc)?.replace('$', '.') != "net.minecraft.world.PersistentStateManager") continue
+                val line = mc.begin.map { it.line }.orElse(1)
+                if (mc.nameAsString == "getOrCreate" && mc.arguments.size == 3) {
+                    val readFn = mc.getArgument(0)
+                    val supplier = mc.getArgument(1)
+                    val stateId = mc.getArgument(2)
+                    if (!isPureExpr(readFn) && !isPureExpr(supplier)) {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric.h1.persistent-state-api",
+                                file,
+                                line,
+                                "[EVALUATION_ORDER_UNSAFE] Cannot safely reorder side-effectful readFn and supplier arguments in PersistentStateManager.getOrCreate."
+                            )
+                        )
+                        continue
+                    }
+                    val uRead = unwrapExpr(readFn)
+                    val deserExpr: Expression? = when (uRead) {
+                        is MethodReferenceExpr -> {
+                            if (!isPureExpr(uRead.scope)) null
+                            else if (uRead.identifier == "new") parseExpr("(_mpNbt, _mpLookup) -> new ${uRead.scope}(_mpNbt)")
+                            else parseExpr("(_mpNbt, _mpLookup) -> ${uRead.scope}.${uRead.identifier}(_mpNbt)")
+                        }
+                        is LambdaExpr -> {
+                            if (uRead.parameters.size != 1) null
+                            else {
+                                val cloned = uRead.clone()
+                                cloned.setEnclosingParameters(true)
+                                val p0 = cloned.parameters[0]
+                                if (p0.type.isUnknownType) {
+                                    cloned.addParameter(Parameter(com.github.javaparser.ast.type.UnknownType(), "_mpLookup"))
+                                } else {
+                                    cloned.addParameter(
+                                        Parameter(
+                                            com.github.javaparser.StaticJavaParser.parseType("net.minecraft.registry.RegistryWrapper.WrapperLookup"),
+                                            "_mpLookup",
+                                        )
+                                    )
+                                }
+                                cloned
+                            }
+                        }
+                        is NameExpr, is FieldAccessExpr -> {
+                            if (isPureExpr(uRead)) parseExpr("(_mpNbt, _mpLookup) -> $uRead.apply(_mpNbt)") else null
+                        }
+                        else -> null
+                    }
+                    if (deserExpr == null) {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric.h1.persistent-state-api",
+                                file,
+                                line,
+                                "[EVALUATION_ORDER_UNSAFE] Cannot safely adapt PersistentStateManager.getOrCreate deserializer '$readFn' to 1.21.1 PersistentState.Type."
+                            )
+                        )
+                        continue
+                    }
+                    val before = mc.toString()
+                    val typeObj = parseExpr("new net.minecraft.world.PersistentState.Type<>($supplier, $deserExpr, null)")
+                    mc.setArguments(NodeList(typeObj, stateId.clone()))
+                    mark(
+                        "fabric.h1.persistent-state-api",
+                        line,
+                        "Migrate PersistentStateManager.getOrCreate(readFn, supplier, id) to 1.21.1 PersistentState.Type",
+                        before,
+                        mc.toString(),
+                    )
+                } else if (mc.nameAsString == "get" && mc.arguments.size == 2) {
+                    val a0Fqn = resolver.resolveExprType(mc.getArgument(0))?.replace('$', '.')
+                    if (a0Fqn != "net.minecraft.world.PersistentState.Type") {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric.h1.persistent-state-api",
+                                file,
+                                line,
+                                "[NON_LOSSLESS_FEATURE] PersistentStateManager.get(Function, String) requires a 1.21.1 PersistentState.Type with a Supplier constructor not supplied by this call."
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        // Rule: fabric.h1.attribute-modifier-record
+        // Paired-SDK verified: 1.21.1 EntityAttributeModifier became a record (value(), operation(), id(): Identifier)
+        // and EntityAttributeModifier.Operation constants renamed to ADD_VALUE / ADD_MULTIPLIED_BASE / ADD_MULTIPLIED_TOTAL.
+        if (sdk.targetIndex?.hasMethod("net.minecraft.entity.attribute.EntityAttributeModifier", "operation") != false &&
+            sdk.targetIndex?.hasMethod("net.minecraft.entity.attribute.EntityAttributeModifier", "getOperation") != true
+        ) {
+            val opRenames = mapOf(
+                "ADDITION" to "ADD_VALUE",
+                "MULTIPLY_BASE" to "ADD_MULTIPLIED_BASE",
+                "MULTIPLY_TOTAL" to "ADD_MULTIPLIED_TOTAL",
+            )
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.arguments.isNotEmpty()) continue
+                val sc = mc.scope.orElse(null) ?: continue
+                if (resolver.resolveExprType(sc)?.replace('$', '.') != "net.minecraft.entity.attribute.EntityAttributeModifier") continue
+                val line = mc.begin.map { it.line }.orElse(1)
+                when (mc.nameAsString) {
+                    "getOperation" -> {
+                        val before = mc.toString()
+                        mc.setName("operation")
+                        mark(
+                            "fabric.h1.attribute-modifier-record",
+                            line,
+                            "Replace EntityAttributeModifier.getOperation() with 1.21.1 record accessor operation()",
+                            before,
+                            mc.toString(),
+                        )
+                    }
+                    "getValue" -> {
+                        val before = mc.toString()
+                        mc.setName("value")
+                        mark(
+                            "fabric.h1.attribute-modifier-record",
+                            line,
+                            "Replace EntityAttributeModifier.getValue() with 1.21.1 record accessor value()",
+                            before,
+                            mc.toString(),
+                        )
+                    }
+                    "getId", "getName" -> {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric.h1.attribute-modifier-record",
+                                file,
+                                line,
+                                "[NON_LOSSLESS_FEATURE] EntityAttributeModifier.${mc.nameAsString}() was removed/replaced by Identifier id() in 1.21.1 (UUID/String identity has no lossless mapping)."
+                            )
+                        )
+                    }
+                }
+            }
+            for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+                if (resolver.resolveTypeFqn(oce.type)?.replace('$', '.') != "net.minecraft.entity.attribute.EntityAttributeModifier") continue
+                val line = oce.begin.map { it.line }.orElse(1)
+                val a0Fqn = oce.arguments.firstOrNull()?.let { resolver.resolveExprType(it)?.replace('$', '.') }
+                val isLegacyCtor = oce.arguments.size == 4 ||
+                    (oce.arguments.size == 3 && (a0Fqn == "java.lang.String" || oce.getArgument(0) is StringLiteralExpr))
+                if (isLegacyCtor) {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h1.attribute-modifier-record",
+                            file,
+                            line,
+                            "[NON_LOSSLESS_FEATURE] Legacy UUID/String EntityAttributeModifier constructor was replaced by (Identifier, double, Operation) in 1.21.1."
+                        )
+                    )
+                }
+            }
+            for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+                val newConst = opRenames[fa.nameAsString] ?: continue
+                if (resolver.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') !=
+                    "net.minecraft.entity.attribute.EntityAttributeModifier.Operation"
+                ) continue
+                val line = fa.begin.map { it.line }.orElse(1)
+                val before = fa.toString()
+                fa.setName(newConst)
+                mark(
+                    "fabric.h1.attribute-modifier-record",
+                    line,
+                    "Migrate EntityAttributeModifier.Operation.${before.substringAfterLast('.')} to 1.21.1 $newConst",
+                    before,
+                    fa.toString(),
+                )
+            }
+            val staticOpPrefix = "net.minecraft.entity.attribute.EntityAttributeModifier.Operation."
+            for (imp in cu.imports.toList()) {
+                if (!imp.isStatic || imp.isAsterisk) continue
+                val full = imp.nameAsString
+                if (!full.startsWith(staticOpPrefix)) continue
+                val oldConst = full.removePrefix(staticOpPrefix)
+                val newConst = opRenames[oldConst] ?: continue
+                val line = imp.begin.map { it.line }.orElse(1)
+                imp.setName("$staticOpPrefix$newConst")
+                for (ne in cu.findAll(NameExpr::class.java).toList()) {
+                    if (ne.nameAsString == oldConst && resolver.resolveExprType(ne) == null) {
+                        ne.setName(newConst)
+                    }
+                }
+                mark(
+                    "fabric.h1.attribute-modifier-record",
+                    line,
+                    "Migrate static import EntityAttributeModifier.Operation.$oldConst to 1.21.1 $newConst",
+                    full,
+                    "$staticOpPrefix$newConst",
+                )
+            }
+        }
+
+        // Rule: fabric.h1.living-entity-apply-food-effects
+        // Paired-SDK bytecode proof: 1.20.1 private LivingEntity.applyFoodEffects(ItemStack, World, LivingEntity)
+        // had a single vanilla caller inside LivingEntity.eatFood(World, ItemStack) passing (stack, world, this).
+        // In 1.21.1 applyFoodEffects takes only (FoodComponent) and is still invoked at the exact same point in
+        // eatFood(World, ItemStack, FoodComponent). Non-cancellable HEAD/TAIL @Inject handlers migrate losslessly
+        // to @Inject(method="eatFood(...)", at=@At(value="INVOKE", target="...applyFoodEffects(FoodComponent)V")).
+        if (sdk.targetIndex?.hasMethod(
+                "net.minecraft.entity.LivingEntity",
+                "applyFoodEffects",
+                "(Lnet/minecraft/component/type/FoodComponent;)V",
+            ) != false &&
+            sdk.targetIndex?.hasMethod(
+                "net.minecraft.entity.LivingEntity",
+                "applyFoodEffects",
+                "(Lnet/minecraft/item/ItemStack;Lnet/minecraft/world/World;Lnet/minecraft/entity/LivingEntity;)V",
+            ) != true &&
+            sdk.targetIndex?.hasMethod(
+                "net.minecraft.entity.LivingEntity",
+                "eatFood",
+                "(Lnet/minecraft/world/World;Lnet/minecraft/item/ItemStack;Lnet/minecraft/component/type/FoodComponent;)Lnet/minecraft/item/ItemStack;",
+            ) != false
+        ) {
+            val hookNames = setOf(
+                "Inject", "org.spongepowered.asm.mixin.injection.Inject",
+                "Redirect", "org.spongepowered.asm.mixin.injection.Redirect",
+                "ModifyArg", "org.spongepowered.asm.mixin.injection.ModifyArg",
+                "ModifyVariable", "org.spongepowered.asm.mixin.injection.ModifyVariable",
+                "ModifyArgs", "org.spongepowered.asm.mixin.injection.ModifyArgs",
+            )
+            for (td in cu.findAll(TypeDeclaration::class.java).toList()) {
+                if ("net.minecraft.entity.LivingEntity" !in resolver.resolveMixinTargets(td)) continue
+                for (m in td.methods) {
+                    val hookAnns = m.annotations.filterIsInstance<NormalAnnotationExpr>().filter { it.nameAsString in hookNames }
+                    if (hookAnns.isEmpty()) continue
+                    val matchingAnns = hookAnns.filter { ann ->
+                        val mv = getAnnotationAttr(ann, "method") ?: return@filter false
+                        mv.findAll(StringLiteralExpr::class.java).any { lit ->
+                            lit.value == "applyFoodEffects" || lit.value.startsWith("applyFoodEffects(")
+                        }
+                    }
+                    if (matchingAnns.isEmpty()) continue
+                    val line = m.begin.map { it.line }.orElse(1)
+                    if (matchingAnns.size != 1) {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric.h1.living-entity-apply-food-effects",
+                                file,
+                                line,
+                                "[NON_LOSSLESS_FEATURE] Multiple Mixin hooks on LivingEntity.applyFoodEffects cannot be migrated losslessly."
+                            )
+                        )
+                        continue
+                    }
+                    val ann = matchingAnns[0]
+                    val isInject = ann.nameAsString == "Inject" || ann.nameAsString == "org.spongepowered.asm.mixin.injection.Inject"
+                    val isCancellable = getAnnotationAttr(ann, "cancellable")?.toString() == "true"
+                    val has4LegacyParams = m.parameters.size == 4 &&
+                        resolver.resolveTypeFqn(m.parameters[0].type)?.replace('$', '.') == "net.minecraft.item.ItemStack" &&
+                        resolver.resolveTypeFqn(m.parameters[1].type)?.replace('$', '.') == "net.minecraft.world.World" &&
+                        resolver.resolveTypeFqn(m.parameters[2].type)?.replace('$', '.') == "net.minecraft.entity.LivingEntity" &&
+                        (resolver.resolveTypeFqn(m.parameters[3].type)?.replace('$', '.') == "org.spongepowered.asm.mixin.injection.callback.CallbackInfo" ||
+                            m.parameters[3].type.asString() == "CallbackInfo")
+                    val isAlready121 = m.parameters.size == 2 &&
+                        resolver.resolveTypeFqn(m.parameters[0].type)?.replace('$', '.') == "net.minecraft.component.type.FoodComponent"
+                    if (isAlready121) continue
+                    val ciName = if (has4LegacyParams) m.parameters[3].nameAsString else null
+                    val cancelsInBody = ciName != null && m.body.map { body ->
+                        body.findAll(MethodCallExpr::class.java).any { mc ->
+                            mc.nameAsString == "cancel" && mc.scope.map { it.toString() == ciName }.orElse(false)
+                        }
+                    }.orElse(false)
+                    val atExpr = getAnnotationAttr(ann, "at")
+                    val atPoint: String? = when (atExpr) {
+                        is SingleMemberAnnotationExpr -> (atExpr.memberValue as? StringLiteralExpr)?.value
+                        is NormalAnnotationExpr -> {
+                            val pairs = atExpr.pairs
+                            if (pairs.size == 1 && pairs[0].nameAsString == "value") {
+                                (pairs[0].value as? StringLiteralExpr)?.value
+                            } else null
+                        }
+                        else -> null
+                    }
+                    if (!isInject || isCancellable || cancelsInBody || !has4LegacyParams || (atPoint != "HEAD" && atPoint != "TAIL")) {
+                        refusals.add(
+                            RuleRefusal(
+                                "fabric.h1.living-entity-apply-food-effects",
+                                file,
+                                line,
+                                "[NON_LOSSLESS_FEATURE] @Mixin(LivingEntity) hook on removed 3-arg applyFoodEffects(ItemStack, World, LivingEntity) is cancellable, non-HEAD/TAIL, or non-standard and cannot map losslessly to 1.21.1 eatFood."
+                            )
+                        )
+                        continue
+                    }
+                    val body = m.body.orElse(null) ?: continue
+                    val stackParam = m.parameters[0].clone()
+                    val worldParam = m.parameters[1].clone()
+                    val targetParamName = m.parameters[2].nameAsString
+                    val ciParamName = m.parameters[3].nameAsString
+                    val newMethodStr = "eatFood(Lnet/minecraft/world/World;Lnet/minecraft/item/ItemStack;Lnet/minecraft/component/type/FoodComponent;)Lnet/minecraft/item/ItemStack;"
+                    val shiftClause = if (atPoint == "TAIL") ", shift = org.spongepowered.asm.mixin.injection.At.Shift.AFTER" else ""
+                    val newAtAnn = parser.parseAnnotation(
+                        "@At(value = \"INVOKE\", target = \"Lnet/minecraft/entity/LivingEntity;applyFoodEffects(Lnet/minecraft/component/type/FoodComponent;)V\"$shiftClause)"
+                    ).result.orElseThrow()
+                    for (pair in ann.pairs) {
+                        when (pair.nameAsString) {
+                            "method" -> pair.setValue(StringLiteralExpr(newMethodStr))
+                            "at" -> pair.setValue(newAtAnn)
+                        }
+                    }
+                    val foodCompParam = Parameter(
+                        com.github.javaparser.StaticJavaParser.parseType("net.minecraft.component.type.FoodComponent"),
+                        "_mpFoodComponent",
+                    )
+                    val cirParam = Parameter(
+                        com.github.javaparser.StaticJavaParser.parseType(
+                            "org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<net.minecraft.item.ItemStack>"
+                        ),
+                        ciParamName,
+                    )
+                    m.setParameters(NodeList(worldParam, stackParam, foodCompParam, cirParam))
+                    val usesTarget = body.findAll(NameExpr::class.java).any { it.nameAsString == targetParamName }
+                    if (usesTarget) {
+                        val bindStmt = parser.parseStatement(
+                            "net.minecraft.entity.LivingEntity $targetParamName = (net.minecraft.entity.LivingEntity) (Object) this;"
+                        ).result.orElseThrow()
+                        body.statements.add(0, bindStmt)
+                    }
+                    mark(
+                        "fabric.h1.living-entity-apply-food-effects",
+                        line,
+                        "Retarget @Mixin(LivingEntity) @Inject(applyFoodEffects, $atPoint) to 1.21.1 eatFood INVOKE applyFoodEffects(FoodComponent)",
+                        "@Inject(method = \"applyFoodEffects\", at = @At(\"$atPoint\"))",
+                        "@Inject(method = \"$newMethodStr\", at = @At(value = \"INVOKE\", target = \"...applyFoodEffects(FoodComponent)V\"$shiftClause))",
+                    )
+                }
+            }
+        }
     }
 
     private fun FilePassCtx.applyClientAndPayloadRules() {

@@ -127,6 +127,9 @@ internal object Fabric1201ProjectLayout {
             javaRels.add("src/client/java")
             resRels.add("src/client/resources")
         }
+        if (root.resolve("src/main/generated").isDirectory()) {
+            resRels.add("src/main/generated")
+        }
         if (root.resolve("src/gametest/java").isDirectory()) {
             javaRels.add("src/gametest/java")
         }
@@ -157,6 +160,7 @@ internal object Fabric1201ProjectLayout {
                     if (root.resolve("$sub/src/main/java").isDirectory()) javaRels.add("$sub/src/main/java")
                     if (root.resolve("$sub/src/client/java").isDirectory()) javaRels.add("$sub/src/client/java")
                     if (root.resolve("$sub/src/main/resources").isDirectory()) resRels.add("$sub/src/main/resources")
+                    if (root.resolve("$sub/src/main/generated").isDirectory()) resRels.add("$sub/src/main/generated")
                     if (root.resolve("$sub/src/client/resources").isDirectory()) resRels.add("$sub/src/client/resources")
                 }
             }
@@ -170,31 +174,35 @@ internal object Fabric1201ProjectLayout {
         val clientJavaRoot = if (isSplitEnvironment) root.resolve("src/client/java") else javaRoots.first()
         val clientResourceRoot = if (isSplitEnvironment) root.resolve("src/client/resources") else resRoots.first()
 
-        val fabricModJson = resRoots.map { it.resolve("fabric.mod.json") }.firstOrNull { it.isRegularFile() }
+        val allFabricModJsons = resRoots.map { it.resolve("fabric.mod.json") }.filter { it.isRegularFile() }
+        val fabricModJson = allFabricModJsons.firstOrNull()
         var modId: String? = null
         val mixins = mutableListOf<MixinDeclaration>()
+        val seenMixinConfigs = mutableSetOf<String>()
 
-        if (fabricModJson != null) {
-            val obj = runCatching { Json.parseToJsonElement(fabricModJson.readText().removePrefix("\uFEFF")).jsonObject }.getOrNull()
-            modId = obj?.get("id")?.jsonPrimitive?.content
-            val mixinArray = obj?.get("mixins") as? JsonArray
-            if (mixinArray != null) {
-                for (el in mixinArray) {
-                    val (cfgName, env) = when (el) {
-                        is JsonPrimitive -> el.content to "*"
-                        is JsonObject -> (el["config"]?.jsonPrimitive?.content ?: continue) to
-                            (el["environment"]?.jsonPrimitive?.content ?: "*")
-                        else -> continue
-                    }
-                    val cfgPath = resRoots.map { it.resolve(cfgName) }.firstOrNull { it.isRegularFile() }
-                    val cfgObj = cfgPath?.let { p -> runCatching { Json.parseToJsonElement(p.readText().removePrefix("\uFEFF")).jsonObject }.getOrNull() }
-                    val pkg = cfgObj?.get("package")?.jsonPrimitive?.content
-                    val req = cfgObj?.get("required")?.jsonPrimitive?.booleanOrNull ?: true
-                    val common = (cfgObj?.get("mixins") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
-                    val client = (cfgObj?.get("client") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
-                    val server = (cfgObj?.get("server") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
-                    mixins.add(MixinDeclaration(cfgName, env, cfgPath, pkg, req, common, client, server))
+        for (fmj in allFabricModJsons) {
+            val obj = runCatching { Json.parseToJsonElement(fmj.readText().removePrefix("\uFEFF")).jsonObject }.getOrNull() ?: continue
+            if (modId == null) modId = obj["id"]?.jsonPrimitive?.content
+            val mixinArray = obj["mixins"] as? JsonArray ?: continue
+            val fmjResRoot = fmj.parent
+            for (el in mixinArray) {
+                val (cfgName, env) = when (el) {
+                    is JsonPrimitive -> el.content to "*"
+                    is JsonObject -> (el["config"]?.jsonPrimitive?.content ?: continue) to
+                        (el["environment"]?.jsonPrimitive?.content ?: "*")
+                    else -> continue
                 }
+                val cfgPath = fmjResRoot.resolve(cfgName).takeIf { it.isRegularFile() }
+                    ?: resRoots.map { it.resolve(cfgName) }.firstOrNull { it.isRegularFile() }
+                val dedupeKey = cfgPath?.toAbsolutePath()?.normalize()?.toString() ?: cfgName
+                if (!seenMixinConfigs.add(dedupeKey)) continue
+                val cfgObj = cfgPath?.let { p -> runCatching { Json.parseToJsonElement(p.readText().removePrefix("\uFEFF")).jsonObject }.getOrNull() }
+                val pkg = cfgObj?.get("package")?.jsonPrimitive?.content
+                val req = cfgObj?.get("required")?.jsonPrimitive?.booleanOrNull ?: true
+                val common = (cfgObj?.get("mixins") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
+                val client = (cfgObj?.get("client") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
+                val server = (cfgObj?.get("server") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
+                mixins.add(MixinDeclaration(cfgName, env, cfgPath, pkg, req, common, client, server))
             }
         }
 

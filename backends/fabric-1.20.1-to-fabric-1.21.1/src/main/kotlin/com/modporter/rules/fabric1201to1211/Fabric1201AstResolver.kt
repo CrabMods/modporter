@@ -29,14 +29,20 @@ import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.TypePatternExpr
+import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.BreakStmt
 import com.github.javaparser.ast.stmt.CatchClause
+import com.github.javaparser.ast.stmt.ContinueStmt
 import com.github.javaparser.ast.stmt.ForEachStmt
 import com.github.javaparser.ast.stmt.ForStmt
 import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.stmt.LocalClassDeclarationStmt
+import com.github.javaparser.ast.stmt.ReturnStmt
+import com.github.javaparser.ast.stmt.Statement
 import com.github.javaparser.ast.stmt.SwitchEntry
+import com.github.javaparser.ast.stmt.ThrowStmt
 import com.github.javaparser.ast.stmt.TryStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.Type
@@ -312,6 +318,7 @@ internal class Fabric1201AstResolver(
 
     fun resolveStaticTypeExpr(expr: Expression): String? {
         return when (expr) {
+            is com.github.javaparser.ast.expr.TypeExpr -> resolveTypeFqn(expr.type)
             is NameExpr -> {
                 if (findDeclaredVariableType(expr, expr.nameAsString) != null) return null
                 resolveUnqualifiedType(expr.nameAsString, expr)
@@ -361,6 +368,11 @@ internal class Fabric1201AstResolver(
             }
             is FieldAccessExpr -> {
                 resolveStaticTypeExpr(expr)?.let { return it }
+                if (expr.scope is ThisExpr) {
+                    findEnclosingType(expr)?.let { td ->
+                        lookupFieldType(typeDeclFqn(td), expr.nameAsString)?.let { return it }
+                    }
+                }
                 val scopeFqn = resolveExprType(expr.scope) ?: return null
                 lookupFieldType(scopeFqn, expr.nameAsString)?.let { return it }
             }
@@ -374,6 +386,11 @@ internal class Fabric1201AstResolver(
                 }
                 if (ownerFqn != null) {
                     lookupMethodReturnType(ownerFqn, expr.nameAsString)?.let { return it }
+                    if (expr.nameAsString == "get" && expr.arguments.size == 1 && scopeOpt.isPresent &&
+                        (ownerFqn == "java.util.List" || ownerFqn == "java.util.ArrayList" || ownerFqn == "java.util.LinkedList")
+                    ) {
+                        resolveCollectionFirstTypeArg(scopeOpt.get())?.let { return it }
+                    }
                 }
             }
         }
@@ -584,6 +601,10 @@ internal class Fabric1201AstResolver(
                                 val v = expr.variables.firstOrNull { it.nameAsString == varName }
                                 if (v != null) return resolveVarDeclType(v)
                             }
+                        } else if (stmt is IfStmt && stmt.elseStmt.isEmpty && definitelyExits(stmt.thenStmt)) {
+                            // JLS §6.3.1.6 guard-clause flow scoping: if (!(x instanceof T v)) return;
+                            val pat = findNegatedGuardPattern(stmt.condition, varName)
+                            if (pat != null) return resolveTypeFqn(pat.type)
                         }
                     }
                 }
@@ -770,19 +791,166 @@ internal class Fabric1201AstResolver(
         return resolveTypeFqn(args.last())?.replace('$', '.')
     }
 
-    private fun resolveLambdaParamType(lambda: LambdaExpr, paramIdx: Int): String? {
-        val fiFqn = resolveLambdaFunctionalInterface(lambda) ?: return null
-        YARN_SAM_PARAMS[fiFqn]?.getOrNull(paramIdx)?.let { return it }
-        val ct = bytecodeIndex?.getClass(fiFqn) ?: return null
-        val objectMethods = setOf("equals", "hashCode", "toString")
-        val abstractMethods = runCatching {
-            ct.methods.filter { m ->
-                javassist.Modifier.isAbstract(m.modifiers) && m.name !in objectMethods
+    private fun extractFirstTypeArgFqn(type: Type): String? {
+        val cit = type as? ClassOrInterfaceType ?: return null
+        val args = cit.typeArguments.orElse(null) ?: return null
+        if (args.isEmpty()) return null
+        return resolveTypeFqn(args.first())?.replace('$', '.')
+    }
+
+    private fun resolveCollectionFirstTypeArg(expr: Expression): String? {
+        var curExpr = expr
+        while (curExpr is EnclosedExpr) curExpr = curExpr.inner
+        val varName = when (curExpr) {
+            is NameExpr -> curExpr.nameAsString
+            is FieldAccessExpr -> if (curExpr.scope is ThisExpr) curExpr.nameAsString else return null
+            else -> return null
+        }
+        var cur: Node? = expr.parentNode.orElse(null)
+        while (cur != null) {
+            when (cur) {
+                is BlockStmt -> {
+                    for (stmt in cur.statements) {
+                        if (stmt.isExpressionStmt) {
+                            val e = stmt.asExpressionStmt().expression
+                            if (e is VariableDeclarationExpr) {
+                                val v = e.variables.firstOrNull { it.nameAsString == varName }
+                                if (v != null) return extractFirstTypeArgFqn(v.type)
+                            }
+                        }
+                    }
+                }
+                is CallableDeclaration<*> -> {
+                    val p = cur.parameters.firstOrNull { it.nameAsString == varName }
+                    if (p != null) return extractFirstTypeArgFqn(p.type)
+                }
+                is TypeDeclaration<*> -> {
+                    for (fd in cur.members.filterIsInstance<FieldDeclaration>()) {
+                        val v = fd.variables.firstOrNull { it.nameAsString == varName }
+                        if (v != null) return extractFirstTypeArgFqn(v.type)
+                    }
+                }
             }
-        }.getOrNull().orEmpty()
-        if (abstractMethods.size != 1) return null
-        val params = runCatching { abstractMethods[0].parameterTypes }.getOrNull() ?: return null
-        return params.getOrNull(paramIdx)?.name?.replace('$', '.')
+            cur = cur.parentNode.orElse(null)
+        }
+        return null
+    }
+
+    private fun definitelyExits(stmt: Statement): Boolean = when (stmt) {
+        is ReturnStmt, is ThrowStmt, is BreakStmt, is ContinueStmt -> true
+        is BlockStmt -> stmt.statements.lastOrNull()?.let { definitelyExits(it) } == true
+        else -> false
+    }
+
+    private fun findNegatedGuardPattern(cond: Expression, varName: String): TypePatternExpr? {
+        var cur = cond
+        while (cur is EnclosedExpr) cur = cur.inner
+        if (cur is UnaryExpr && cur.operator == UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
+            return cur.expression.findAll(TypePatternExpr::class.java).firstOrNull { it.nameAsString == varName }
+        }
+        return null
+    }
+
+    private fun resolveLambdaParamType(lambda: LambdaExpr, paramIdx: Int): String? {
+        val fiFqn = resolveLambdaFunctionalInterface(lambda)
+        if (fiFqn != null) {
+            YARN_SAM_PARAMS[fiFqn]?.getOrNull(paramIdx)?.let { return it }
+            val ct = bytecodeIndex?.getClass(fiFqn)
+            if (ct != null) {
+                val objectMethods = setOf("equals", "hashCode", "toString")
+                val abstractMethods = runCatching {
+                    ct.methods.filter { m ->
+                        javassist.Modifier.isAbstract(m.modifiers) && m.name !in objectMethods
+                    }
+                }.getOrNull().orEmpty()
+                if (abstractMethods.size == 1) {
+                    val params = runCatching { abstractMethods[0].parameterTypes }.getOrNull()
+                    params?.getOrNull(paramIdx)?.name?.replace('$', '.')?.let { return it }
+                }
+            }
+        }
+        // Generic Registry<T>/TagKey<T> -> 1-param functional-interface unification against declared method signatures
+        if (lambda.parameters.size == 1 && paramIdx == 0) {
+            inferGenericRegistryLambdaParamType(lambda)?.let { return it }
+        }
+        if (symbolSolverActive) {
+            runCatching { lambda.parameters[paramIdx].resolve().type.describe() }.getOrNull()?.let { desc ->
+                val clean = stripGenerics(desc).replace('$', '.')
+                if (clean.contains('.')) return clean
+            }
+        }
+        return null
+    }
+
+    private fun inferGenericRegistryLambdaParamType(lambda: LambdaExpr): String? {
+        var child: Node = lambda
+        var parent: Node? = lambda.parentNode.orElse(null)
+        while (parent is EnclosedExpr) {
+            child = parent
+            parent = parent.parentNode.orElse(null)
+        }
+        val mc = parent as? MethodCallExpr ?: return null
+        val argIdx = mc.arguments.indexOfFirst { it === child }
+        if (argIdx < 0) return null
+        val ownerFqn = mc.scope.orElse(null)?.let { sc ->
+            resolveStaticTypeExpr(sc) ?: resolveExprType(sc)
+        }?.replace('$', '.') ?: findEnclosingType(mc)?.let { typeDeclFqn(it) } ?: return null
+        val ownerTd = allTypes[ownerFqn] ?: return null
+        val candidates = ownerTd.members.filterIsInstance<MethodDeclaration>().filter { md ->
+            md.nameAsString == mc.nameAsString && md.parameters.size == mc.arguments.size
+        }
+        val singleArgFiNames = setOf("Predicate", "Consumer", "Function", "UnaryOperator")
+        val registryContainerNames = setOf("Registry", "DefaultedRegistry", "RegistryKey", "TagKey")
+        val bindings = linkedSetOf<String>()
+        for (md in candidates) {
+            val tpNames = md.typeParameters.map { it.nameAsString }.toSet()
+            if (tpNames.isEmpty()) continue
+            val lambdaParamType = md.parameters[argIdx].type as? ClassOrInterfaceType ?: continue
+            if (lambdaParamType.nameAsString !in singleArgFiNames) continue
+            val fiArgs = lambdaParamType.typeArguments.orElse(null) ?: continue
+            val boundTp = (fiArgs.firstOrNull() as? ClassOrInterfaceType)?.takeIf { it.scope.isEmpty && it.nameAsString in tpNames }?.nameAsString
+                ?: continue
+            for (j in md.parameters.indices) {
+                if (j == argIdx) continue
+                val pt = md.parameters[j].type as? ClassOrInterfaceType ?: continue
+                if (pt.nameAsString !in registryContainerNames) continue
+                val ptArgs = pt.typeArguments.orElse(null) ?: continue
+                val refTp = (ptArgs.firstOrNull() as? ClassOrInterfaceType)?.takeIf { it.scope.isEmpty }?.nameAsString
+                if (refTp != boundTp) continue
+                val elemFqn = resolveRegistryElementType(mc.arguments[j]) ?: continue
+                bindings.add(elemFqn)
+            }
+        }
+        return bindings.singleOrNull()
+    }
+
+    private fun resolveRegistryElementType(expr: Expression): String? {
+        var cur = expr
+        while (cur is EnclosedExpr) cur = cur.inner
+        val regFieldMap = mapOf(
+            "ITEM" to "net.minecraft.item.Item",
+            "BLOCK" to "net.minecraft.block.Block",
+            "ENTITY_TYPE" to "net.minecraft.entity.EntityType",
+            "FLUID" to "net.minecraft.fluid.Fluid",
+            "STATUS_EFFECT" to "net.minecraft.entity.effect.StatusEffect",
+            "BLOCK_ENTITY_TYPE" to "net.minecraft.block.entity.BlockEntityType",
+            "POTION" to "net.minecraft.potion.Potion",
+            "ENCHANTMENT" to "net.minecraft.enchantment.Enchantment",
+            "SOUND_EVENT" to "net.minecraft.sound.SoundEvent",
+        )
+        if (cur is FieldAccessExpr) {
+            val scFqn = resolveStaticTypeExpr(cur.scope)?.replace('$', '.')
+            if (scFqn == "net.minecraft.registry.Registries" || scFqn == "net.minecraft.registry.RegistryKeys") {
+                return regFieldMap[cur.nameAsString]
+            }
+        }
+        if (cur is MethodCallExpr && cur.nameAsString == "of" && cur.arguments.size == 2) {
+            val scFqn = cur.scope.orElse(null)?.let { resolveStaticTypeExpr(it)?.replace('$', '.') }
+            if (scFqn == "net.minecraft.registry.tag.TagKey") {
+                return resolveRegistryElementType(cur.getArgument(0))
+            }
+        }
+        return null
     }
 
     private fun findChildContaining(parent: Node, descendant: Node): Node? {
@@ -1174,6 +1342,27 @@ internal class Fabric1201AstResolver(
             "java.io.File",
             "java.nio.file.Path",
             "mezz.jei.fabric.platform.RenderHelper",
+            "net.minecraft.client.render.VertexConsumer",
+            "net.minecraft.item.Equipment",
+            "net.minecraft.item.ItemConvertible",
+            "net.minecraft.entity.EquipmentSlot",
+            "net.minecraft.village.TradeOfferList",
+            "net.minecraft.village.TradeOffer",
+            "net.minecraft.village.TradedItem",
+            "net.minecraft.entity.passive.MerchantEntity",
+            "net.minecraft.entity.passive.VillagerEntity",
+            "net.minecraft.entity.passive.WanderingTraderEntity",
+            "net.minecraft.client.render.model.BakedQuadFactory",
+            "net.minecraft.entity.attribute.EntityAttributeModifier",
+            "net.minecraft.entity.attribute.EntityAttributeModifier.Operation",
+            "net.minecraft.world.PersistentState",
+            "net.minecraft.world.PersistentState.Type",
+            "net.minecraft.world.PersistentStateManager",
+            "net.minecraft.block.HorizontalConnectingBlock",
+            "net.minecraft.nbt.NbtOps",
+            "net.minecraft.registry.Registries",
+            "net.minecraft.registry.tag.BlockTags",
+            "net.minecraft.registry.tag.TagKey",
         )
 
         val YARN_HIERARCHY: Map<String, Set<String>> = mapOf(
@@ -1255,7 +1444,13 @@ internal class Fabric1201AstResolver(
             "net.minecraft.recipe.SpecialCraftingRecipe" to setOf("net.minecraft.recipe.CraftingRecipe"),
             "net.minecraft.recipe.ShulkerBoxColoringRecipe" to setOf("net.minecraft.recipe.SpecialCraftingRecipe"),
             "net.minecraft.block.AbstractCauldronBlock" to setOf("net.minecraft.block.Block"),
+            "net.minecraft.block.HorizontalConnectingBlock" to setOf("net.minecraft.block.Block"),
             "net.minecraft.fluid.FlowableFluid" to setOf("net.minecraft.fluid.Fluid"),
+            "net.minecraft.entity.passive.MerchantEntity" to setOf("net.minecraft.entity.passive.PassiveEntity"),
+            "net.minecraft.entity.passive.VillagerEntity" to setOf("net.minecraft.entity.passive.MerchantEntity"),
+            "net.minecraft.entity.passive.WanderingTraderEntity" to setOf("net.minecraft.entity.passive.MerchantEntity"),
+            "net.minecraft.item.Item" to setOf("net.minecraft.item.ItemConvertible"),
+            "net.fabricmc.fabric.api.item.v1.FabricItemSettings" to setOf("net.minecraft.item.Item.Settings"),
         )
 
         val YARN_SAM_PARAMS: Map<String, List<String>> = mapOf(
@@ -1283,6 +1478,7 @@ internal class Fabric1201AstResolver(
             ("net.minecraft.client.option.GameOptions" to "debugEnabled") to "boolean",
             ("net.minecraft.text.TextContent" to "EMPTY") to "net.minecraft.text.TextContent",
             ("net.minecraft.text.PlainTextContent" to "EMPTY") to "net.minecraft.text.PlainTextContent",
+            ("net.minecraft.item.ItemStack" to "EMPTY") to "net.minecraft.item.ItemStack",
         )
 
         val YARN_METHOD_RETURNS: Map<Pair<String, String>, String> = mapOf(
@@ -1313,6 +1509,30 @@ internal class Fabric1201AstResolver(
             ("net.minecraft.component.type.FoodComponent.Builder" to "meat") to "net.minecraft.component.type.FoodComponent.Builder",
             ("net.minecraft.component.type.FoodComponent.Builder" to "statusEffect") to "net.minecraft.component.type.FoodComponent.Builder",
             ("net.minecraft.component.type.FoodComponent.Builder" to "usingConvertsTo") to "net.minecraft.component.type.FoodComponent.Builder",
+            ("net.minecraft.item.Item" to "getDefaultStack") to "net.minecraft.item.ItemStack",
+            ("net.minecraft.client.render.VertexConsumer" to "vertex") to "net.minecraft.client.render.VertexConsumer",
+            ("net.minecraft.client.render.VertexConsumer" to "color") to "net.minecraft.client.render.VertexConsumer",
+            ("net.minecraft.client.render.VertexConsumer" to "texture") to "net.minecraft.client.render.VertexConsumer",
+            ("net.minecraft.client.render.VertexConsumer" to "overlay") to "net.minecraft.client.render.VertexConsumer",
+            ("net.minecraft.client.render.VertexConsumer" to "light") to "net.minecraft.client.render.VertexConsumer",
+            ("net.minecraft.client.render.VertexConsumer" to "normal") to "net.minecraft.client.render.VertexConsumer",
+            ("net.minecraft.client.render.VertexConsumer" to "fixedColor") to "net.minecraft.client.render.VertexConsumer",
+            ("net.minecraft.item.Item.Settings" to "maxCount") to "net.minecraft.item.Item.Settings",
+            ("net.minecraft.item.Item.Settings" to "maxDamage") to "net.minecraft.item.Item.Settings",
+            ("net.minecraft.item.Item.Settings" to "maxDamageIfAbsent") to "net.minecraft.item.Item.Settings",
+            ("net.minecraft.item.Item.Settings" to "recipeRemainder") to "net.minecraft.item.Item.Settings",
+            ("net.minecraft.item.Item.Settings" to "rarity") to "net.minecraft.item.Item.Settings",
+            ("net.minecraft.item.Item.Settings" to "fireproof") to "net.minecraft.item.Item.Settings",
+            ("net.minecraft.item.Item.Settings" to "food") to "net.minecraft.item.Item.Settings",
+            ("net.minecraft.item.Item.Settings" to "attributeModifiers") to "net.minecraft.item.Item.Settings",
+            ("net.minecraft.item.Item.Settings" to "component") to "net.minecraft.item.Item.Settings",
+            ("net.fabricmc.fabric.api.item.v1.FabricItemSettings" to "maxCount") to "net.fabricmc.fabric.api.item.v1.FabricItemSettings",
+            ("net.fabricmc.fabric.api.item.v1.FabricItemSettings" to "maxDamage") to "net.fabricmc.fabric.api.item.v1.FabricItemSettings",
+            ("net.fabricmc.fabric.api.item.v1.FabricItemSettings" to "maxDamageIfAbsent") to "net.fabricmc.fabric.api.item.v1.FabricItemSettings",
+            ("net.minecraft.nbt.NbtCompound" to "getCompound") to "net.minecraft.nbt.NbtCompound",
+            ("net.minecraft.world.BlockView" to "getBlockState") to "net.minecraft.block.BlockState",
+            ("net.minecraft.entity.LivingEntity" to "getMainHandStack") to "net.minecraft.item.ItemStack",
+            ("net.minecraft.entity.LivingEntity" to "getOffHandStack") to "net.minecraft.item.ItemStack",
         )
 
         fun stripGenerics(raw: String): String {

@@ -3800,4 +3800,527 @@ class Fabric1201MigrationTest {
         val rNeg = Fabric1201ResourceAndValidationPass(Fabric1201SdkContext(null)).apply(negAdv)
         assertTrue(rNeg.refusals.any { it.ruleId == "fabric.h1.advancement-json-schema" }, "Expected advancement icon.nbt refusal: ${rNeg.refusals}")
     }
+
+    @Test
+    fun `migrates ToolMaterial getInverseTag, fresh Item_Settings maxDamageIfAbsent, VertexConsumer next, and Item isSuitableFor while refusing unsafe shapes`() {
+        val proj = tempDir.resolve("wave10a-pos")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/DemoMaterials.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.item.ToolMaterial;
+                    import net.minecraft.recipe.Ingredient;
+                    public enum DemoMaterials implements ToolMaterial {
+                        WOOD(0, 59), STONE(1, 131), IRON(2, 250), DIAMOND(3, 1561), NETHERITE(4, 2031);
+                        private final int miningLevel;
+                        private final int durability;
+                        DemoMaterials(int miningLevel, int durability) {
+                            this.miningLevel = miningLevel;
+                            this.durability = durability;
+                        }
+                        @Override public int getDurability() { return durability; }
+                        @Override public float getMiningSpeedMultiplier() { return 6.0F; }
+                        @Override public float getAttackDamage() { return 2.0F; }
+                        @Override public int getMiningLevel() { return this.miningLevel; }
+                        @Override public int getEnchantability() { return 10; }
+                        @Override public Ingredient getRepairIngredient() { return Ingredient.EMPTY; }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/CustomTool.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.client.render.VertexConsumer;
+                    import net.minecraft.item.Item;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.item.MiningToolItem;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.world.World;
+                    public class CustomTool extends MiningToolItem {
+                        public CustomTool() { super(1.0F, -2.0F, DemoMaterials.IRON, null, new Item.Settings().maxCount(1).maxDamageIfAbsent(250)); }
+                        public boolean check(ItemStack stack, World world, BlockPos pos) {
+                            if (!(stack.getItem() instanceof CustomTool tool)) return false;
+                            return tool.isSuitableFor(stack, world.getBlockState(pos));
+                        }
+                        public void render(VertexConsumer vc) {
+                            vc.vertex(0f, 0f, 0f).color(1f, 1f, 1f, 1f).light(0xF000F0).normal(0f, 1f, 0f).next();
+                            vc.next();
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val r = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(proj)
+        assertEquals(0, r.errorCount, "Unexpected errors: ${r.refusals}")
+
+        val matSrc = proj.resolve("java/com/synth/demo/DemoMaterials.java").readText()
+        assertTrue(matSrc.contains("getInverseTag()"), matSrc)
+        assertTrue(matSrc.contains("INCORRECT_FOR_NETHERITE_TOOL"), matSrc)
+        assertFalse(matSrc.contains("@Override\n    public int getMiningLevel()"), matSrc)
+
+        val toolSrc = proj.resolve("java/com/synth/demo/CustomTool.java").readText()
+        assertTrue(toolSrc.contains(".maxDamage(250)"), toolSrc)
+        assertFalse(toolSrc.contains("maxDamageIfAbsent"), toolSrc)
+        assertTrue(toolSrc.contains("stack.isSuitableFor(world.getBlockState(pos))"), toolSrc)
+        assertFalse(toolSrc.contains(".next()"), toolSrc)
+
+        // Negatives: level 5 ToolMaterial, pre-existing Settings maxDamageIfAbsent, prior maxDamage + maxDamageIfAbsent, side-effectful receiver isSuitableFor
+        val negProj = tempDir.resolve("wave10a-neg")
+        writeSyntheticProject(
+            negProj,
+            mapOf(
+                "com/synth/demo/BadTool.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.item.Item;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.item.ToolMaterial;
+                    import net.minecraft.recipe.Ingredient;
+                    public class BadTool implements ToolMaterial {
+                        @Override public int getDurability() { return 10; }
+                        @Override public float getMiningSpeedMultiplier() { return 1f; }
+                        @Override public float getAttackDamage() { return 1f; }
+                        @Override public int getMiningLevel() { return 5; }
+                        @Override public int getEnchantability() { return 1; }
+                        @Override public Ingredient getRepairIngredient() { return Ingredient.EMPTY; }
+                        public Item.Settings badSettings(Item.Settings s) { return s.maxDamageIfAbsent(50); }
+                        public Item.Settings doubleDamage() { return new Item.Settings().maxDamage(10).maxDamageIfAbsent(50); }
+                        private Item pickItem() { return null; }
+                        public boolean badSuitable(ItemStack stack, BlockState state) { return pickItem().isSuitableFor(stack, state); }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rNeg = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(negProj)
+        assertTrue(rNeg.refusals.any { it.ruleId == "fabric.h1.tool-material-api" }, "Expected ToolMaterial refusal: ${rNeg.refusals}")
+        assertTrue(rNeg.refusals.count { it.ruleId == "fabric.h1.item-settings-max-damage" } == 2, "Expected 2 maxDamageIfAbsent refusals: ${rNeg.refusals}")
+        assertTrue(rNeg.refusals.any { it.ruleId == "fabric.h1.item-is-suitable-for" }, "Expected side-effectful isSuitableFor refusal: ${rNeg.refusals}")
+        assertTrue(negProj.resolve("java/com/synth/demo/BadTool.java").readText().contains("maxDamageIfAbsent"), "Refused file must remain untouched")
+    }
+
+    @Test
+    fun `migrates EquipmentSlot static lookup, FoodComponent isSnack and Item isFood via generic Registry lambda inference, and TradeOfferList or TradeOffer APIs while refusing unprovable cases`() {
+        val proj = tempDir.resolve("wave10b-pos")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/TagReg.java" to """
+                    package com.synth.demo;
+                    import java.util.function.Predicate;
+                    import net.minecraft.registry.Registry;
+                    public class TagReg {
+                        public static <T> void register(Registry<T> reg, Predicate<T> pred) {}
+                    }
+                """.trimIndent(),
+                "com/synth/demo/AutoTags.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.entity.EquipmentSlot;
+                    import net.minecraft.entity.mob.MobEntity;
+                    import net.minecraft.item.Item;
+                    import net.minecraft.registry.Registries;
+                    public class AutoTags {
+                        public static void init() {
+                            TagReg.register(Registries.ITEM, Item::isFood);
+                            TagReg.register(Registries.ITEM, item -> item.isFood() && item.getFoodComponent().isSnack());
+                            TagReg.register(Registries.ITEM, item -> MobEntity.getPreferredEquipmentSlot(item.getDefaultStack()) == EquipmentSlot.HEAD);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/DemoVillagerMixin.java" to """
+                    package com.synth.demo;
+                    import java.util.ArrayList;
+                    import java.util.List;
+                    import net.minecraft.entity.passive.VillagerEntity;
+                    import net.minecraft.nbt.NbtCompound;
+                    import net.minecraft.village.TradeOfferList;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    @Mixin(VillagerEntity.class)
+                    public abstract class DemoVillagerMixin {
+                        private List<TradeOfferList> offers = new ArrayList<>();
+                        public void load(NbtCompound nbt) {
+                            offers.add(new TradeOfferList(nbt.getCompound("old")));
+                        }
+                        public void save(NbtCompound nbt) {
+                            nbt.put("old", this.offers.get(0).toNbt());
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/DemoTrades.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.item.Items;
+                    import net.minecraft.village.TradeOffer;
+                    public class DemoTrades {
+                        private static final class BuyHelper {
+                            private final ItemStack buy;
+                            public BuyHelper(ItemStack stack) { this.buy = stack; }
+                            public TradeOffer build() {
+                                return new TradeOffer(this.buy, new ItemStack(Items.EMERALD, 1), 10, 2, 0.05F);
+                            }
+                        }
+                        public static TradeOffer direct() {
+                            BuyHelper h = new BuyHelper(new ItemStack(Items.COAL, 15));
+                            return new TradeOffer(new ItemStack(Items.EMERALD, 4), ItemStack.EMPTY, new ItemStack(Items.APPLE, 2), 8, 1, 0.05F);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val r = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(proj)
+        assertEquals(0, r.errorCount, "Unexpected errors: ${r.refusals}")
+
+        val tagSrc = proj.resolve("java/com/synth/demo/AutoTags.java").readText()
+        assertTrue(tagSrc.contains("_mpItem -> _mpItem.getComponents().contains(DataComponentTypes.FOOD)"), tagSrc)
+        assertTrue(tagSrc.contains("item.getComponents().contains(DataComponentTypes.FOOD)"), tagSrc)
+        assertTrue(tagSrc.contains("item.getComponents().get(DataComponentTypes.FOOD).eatSeconds() <= 0.8F"), tagSrc)
+        assertTrue(tagSrc.contains("net.minecraft.item.Equipment.fromStack(item.getDefaultStack())"), tagSrc)
+        assertFalse(tagSrc.contains("MobEntity.getPreferredEquipmentSlot"), tagSrc)
+
+        val mixSrc = proj.resolve("java/com/synth/demo/DemoVillagerMixin.java").readText()
+        assertTrue(mixSrc.contains("TradeOfferList.CODEC.parse("), mixSrc)
+        assertTrue(mixSrc.contains("TradeOfferList.CODEC.encodeStart("), mixSrc)
+        assertFalse(mixSrc.contains(".toNbt()"), mixSrc)
+
+        val trSrc = proj.resolve("java/com/synth/demo/DemoTrades.java").readText()
+        assertTrue(trSrc.contains("new net.minecraft.village.TradedItem(this.buy.getItem(), this.buy.getCount())"), trSrc)
+        assertTrue(trSrc.contains("new net.minecraft.village.TradedItem(Items.EMERALD, 4)"), trSrc)
+        assertTrue(trSrc.contains("java.util.Optional.empty()"), trSrc)
+
+        // Negatives: TradeOfferList outside Entity + unproven TradeOffer buy ItemStack
+        val negProj = tempDir.resolve("wave10b-neg")
+        writeSyntheticProject(
+            negProj,
+            mapOf(
+                "com/synth/demo/BadTrades.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.nbt.NbtCompound;
+                    import net.minecraft.village.TradeOffer;
+                    import net.minecraft.village.TradeOfferList;
+                    public class BadTrades {
+                        public static TradeOfferList readStatic(NbtCompound nbt) { return new TradeOfferList(nbt); }
+                        public static NbtCompound writeStatic(TradeOfferList list) { return list.toNbt(); }
+                        public static TradeOffer unproven(ItemStack buy, ItemStack sell) {
+                            return new TradeOffer(buy, sell, 5, 1, 0.05F);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rNeg = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(negProj)
+        assertTrue(rNeg.refusals.count { it.ruleId == "fabric.h1.trade-offer-list-nbt" } == 2, "Expected 2 TradeOfferList refusals: ${rNeg.refusals}")
+        assertTrue(rNeg.refusals.any { it.ruleId == "fabric.h1.trade-offer-ctor" }, "Expected TradeOffer refusal: ${rNeg.refusals}")
+    }
+
+    @Test
+    fun `migrates Block onBreak override, HorizontalConnectingBlock getCodec, BakedQuadFactory 8-arg bake, PersistentState API, and EntityAttributeModifier record while refusing unsafe shapes`() {
+        val proj = tempDir.resolve("wave10c-pos")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/CustomFence.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.block.HorizontalConnectingBlock;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.world.World;
+                    public class CustomFence extends HorizontalConnectingBlock {
+                        public CustomFence(Settings settings) { super(2f, 2f, 16f, 16f, 24f, settings); }
+                        @Override
+                        public void onBreak(World world, BlockPos pos, BlockState state, PlayerEntity player) {
+                            super.onBreak(world, pos, state, player);
+                            if (pos.getY() < 0) return;
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/QuadHelper.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.render.model.BakedQuad;
+                    import net.minecraft.client.render.model.BakedQuadFactory;
+                    import net.minecraft.util.Identifier;
+                    public class QuadHelper {
+                        private final BakedQuadFactory factory = new BakedQuadFactory();
+                        public BakedQuad make(Identifier id) {
+                            return factory.bake(null, null, null, null, null, null, null, true, id);
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/SavedState.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.entity.attribute.EntityAttributeModifier;
+                    import net.minecraft.nbt.NbtCompound;
+                    import net.minecraft.world.PersistentState;
+                    import net.minecraft.world.PersistentStateManager;
+                    public class SavedState extends PersistentState {
+                        @Override
+                        public NbtCompound writeNbt(NbtCompound nbt) { return nbt; }
+                        public static SavedState fromNbt(NbtCompound nbt) { return new SavedState(); }
+                        public static SavedState load(PersistentStateManager mgr) {
+                            return mgr.getOrCreate(SavedState::fromNbt, SavedState::new, "demo_state");
+                        }
+                        public static double eval(EntityAttributeModifier mod) {
+                            if (mod.getOperation() == EntityAttributeModifier.Operation.ADDITION) return mod.getValue();
+                            if (mod.getOperation() == EntityAttributeModifier.Operation.MULTIPLY_BASE) return mod.getValue() * 2.0;
+                            if (mod.getOperation() == EntityAttributeModifier.Operation.MULTIPLY_TOTAL) return mod.getValue() * 3.0;
+                            return 0.0;
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val r = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(proj)
+        assertEquals(0, r.errorCount, "Unexpected errors: ${r.refusals}")
+
+        val fenceSrc = proj.resolve("java/com/synth/demo/CustomFence.java").readText()
+        assertTrue(fenceSrc.contains("getCodec()"), fenceSrc)
+        assertTrue(fenceSrc.contains("public BlockState onBreak("), fenceSrc)
+        assertTrue(fenceSrc.contains("BlockState _mpBreakState = super.onBreak(world, pos, state, player);"), fenceSrc)
+        assertTrue(fenceSrc.contains("return _mpBreakState;"), fenceSrc)
+
+        val quadSrc = proj.resolve("java/com/synth/demo/QuadHelper.java").readText()
+        assertTrue(quadSrc.contains("factory.bake(null, null, null, null, null, null, null, true)"), quadSrc)
+
+        val stateSrc = proj.resolve("java/com/synth/demo/SavedState.java").readText()
+        assertTrue(stateSrc.contains("writeNbt(NbtCompound nbt, net.minecraft.registry.RegistryWrapper.WrapperLookup _mpRegistryLookup)"), stateSrc)
+        assertTrue(stateSrc.contains("new net.minecraft.world.PersistentState.Type<>(SavedState::new, (_mpNbt, _mpLookup) -> SavedState.fromNbt(_mpNbt), null)"), stateSrc)
+        assertTrue(stateSrc.contains("mod.operation()"), stateSrc)
+        assertTrue(stateSrc.contains("mod.value()"), stateSrc)
+        assertTrue(stateSrc.contains("Operation.ADD_VALUE"), stateSrc)
+        assertTrue(stateSrc.contains("Operation.ADD_MULTIPLIED_BASE"), stateSrc)
+        assertTrue(stateSrc.contains("Operation.ADD_MULTIPLIED_TOTAL"), stateSrc)
+
+        // Negatives: side-effectful BakedQuadFactory id, PersistentStateManager.get, side-effectful getOrCreate, EntityAttributeModifier.getId / UUID ctor
+        val negProj = tempDir.resolve("wave10c-neg")
+        writeSyntheticProject(
+            negProj,
+            mapOf(
+                "com/synth/demo/BadState.java" to """
+                    package com.synth.demo;
+                    import java.util.UUID;
+                    import java.util.function.Function;
+                    import java.util.function.Supplier;
+                    import net.minecraft.client.render.model.BakedQuad;
+                    import net.minecraft.client.render.model.BakedQuadFactory;
+                    import net.minecraft.entity.attribute.EntityAttributeModifier;
+                    import net.minecraft.nbt.NbtCompound;
+                    import net.minecraft.util.Identifier;
+                    import net.minecraft.world.PersistentState;
+                    import net.minecraft.world.PersistentStateManager;
+                    public class BadState extends PersistentState {
+                        @Override public NbtCompound writeNbt(NbtCompound nbt) { return nbt; }
+                        private Identifier computeId() { return null; }
+                        public BakedQuad badQuad(BakedQuadFactory f) {
+                            return f.bake(null, null, null, null, null, null, null, true, computeId());
+                        }
+                        private Function<NbtCompound, BadState> mkRead() { return null; }
+                        private Supplier<BadState> mkSup() { return null; }
+                        public BadState badGet(PersistentStateManager m) { return m.get(nbt -> new BadState(), "k"); }
+                        public BadState badOrder(PersistentStateManager m) { return m.getOrCreate(mkRead(), mkSup(), "k"); }
+                        public Object badMod(EntityAttributeModifier mod, UUID u) {
+                            EntityAttributeModifier m2 = new EntityAttributeModifier(u, "hp", 2.0, EntityAttributeModifier.Operation.ADDITION);
+                            return mod.getId();
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rNeg = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(negProj)
+        assertTrue(rNeg.refusals.any { it.ruleId == "fabric.h1.baked-quad-factory" }, "Expected BakedQuadFactory refusal: ${rNeg.refusals}")
+        assertTrue(rNeg.refusals.count { it.ruleId == "fabric.h1.persistent-state-api" } == 2, "Expected 2 PersistentState refusals: ${rNeg.refusals}")
+        assertTrue(rNeg.refusals.count { it.ruleId == "fabric.h1.attribute-modifier-record" } == 2, "Expected 2 EntityAttributeModifier refusals: ${rNeg.refusals}")
+    }
+
+    @Test
+    fun `migrates src_main_generated datagen roots, fabric_mod_json placeholder ranges in gradle_properties, subproject JiJ remapping and mixins, plus BakedQuadFactory Mixin guard`() {
+        val proj = tempDir.resolve("wave10d-pos")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/UnusedQuadMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.render.model.BakedQuad;
+                    import net.minecraft.client.render.model.BakedQuadFactory;
+                    import net.minecraft.client.render.model.ModelBakeSettings;
+                    import net.minecraft.client.render.model.json.ModelElementFace;
+                    import net.minecraft.client.render.model.json.ModelRotation;
+                    import net.minecraft.client.texture.Sprite;
+                    import net.minecraft.util.Identifier;
+                    import net.minecraft.util.math.Direction;
+                    import org.joml.Vector3f;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    @Mixin(BakedQuadFactory.class)
+                    public class UnusedQuadMixin {
+                        @Inject(method = "bake", at = @At("HEAD"))
+                        private void onBake(Vector3f a, Vector3f b, ModelElementFace c, Sprite d, Direction e, ModelBakeSettings f, ModelRotation g, boolean h, Identifier modelId, CallbackInfoReturnable<BakedQuad> cir) {
+                            if (h) return;
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        proj.resolve("settings.gradle").writeText("rootProject.name = 'demo'\ninclude 'api'\n")
+        proj.resolve("build.gradle").writeText(
+            """
+            plugins {
+                id "fabric-loom" version "0.12-SNAPSHOT" apply false
+            }
+            allprojects {
+                apply plugin: "fabric-loom"
+                dependencies {
+                    mappings "net.fabricmc:yarn:${'$'}{project.yarn_mappings}:v2"
+                }
+            }
+            sourceSets.main.java.srcDirs += ['java']
+            sourceSets.main.resources.srcDirs += ['resources']
+            dependencies {
+                implementation include(project(path: ":api", configuration: "namedElements"))
+            }
+            """.trimIndent()
+        )
+        proj.resolve("gradle.properties").writeText("minecraft_version=1.20.1\nyarn_mappings=1.20.1+build.10\nmc_version_range=1.20.1\njava_version_range=>=17\n")
+        proj.resolve("resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"minecraft":"${'$'}{mc_version_range}","java":"${'$'}{java_version_range}"}}"""
+        )
+        val genTag = proj.resolve("src/main/generated/data/demo/tags/blocks/mineable/paxel.json")
+        Files.createDirectories(genTag.parent)
+        genTag.writeText("""{"replace":false,"values":["minecraft:stone"]}""")
+        val genRecipe = proj.resolve("src/main/generated/data/demo/recipes/paxel.json")
+        Files.createDirectories(genRecipe.parent)
+        genRecipe.writeText("""{"type":"minecraft:crafting_shaped","pattern":["A"],"key":{"A":{"item":"minecraft:stick"}},"result":{"item":"minecraft:stick"}}""")
+        val apiBuild = proj.resolve("api/build.gradle")
+        Files.createDirectories(apiBuild.parent)
+        apiBuild.writeText("archivesBaseName = project.archives_base_name + '-api'\n")
+        val apiFmj = proj.resolve("api/src/main/resources/fabric.mod.json")
+        Files.createDirectories(apiFmj.parent)
+        apiFmj.writeText("""{"schemaVersion":1,"id":"demo-api","version":"1.0.0","mixins":["demo-api.mixins.json"],"depends":{"minecraft":"1.20.1"}}""")
+        val apiMix = proj.resolve("api/src/main/resources/demo-api.mixins.json")
+        apiMix.writeText("""{"required":true,"package":"com.synth.demo.api.mixin","compatibilityLevel":"JAVA_17","mixins":[]}""")
+
+        val ctx = Fabric1201SdkContext(null, deferWritesToFinalPass = true)
+        val r1 = Fabric1201GradleBuildPass(ctx).apply(proj)
+        val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
+        val r3 = Fabric1201ResourceAndValidationPass(ctx).apply(proj)
+        assertEquals(0, r1.errorCount + r2.errorCount + r3.errorCount, "Unexpected errors: ${r1.refusals + r2.refusals + r3.refusals}")
+
+        val propsOut = proj.resolve("gradle.properties").readText()
+        assertTrue(propsOut.contains("mc_version_range=~1.21.1"), propsOut)
+        assertTrue(propsOut.contains("java_version_range=>=21"), propsOut)
+        val rootBuildOut = proj.resolve("build.gradle").readText()
+        assertTrue(rootBuildOut.contains("apply plugin: 'net.fabricmc.fabric-loom-remap'"), rootBuildOut)
+        assertTrue(rootBuildOut.contains("implementation project(path: \":api\", configuration: \"namedElements\")"), rootBuildOut)
+        assertTrue(rootBuildOut.contains("include project(\":api\")"), rootBuildOut)
+        assertTrue(apiBuild.readText().contains("useLegacyMixinAp.set(true)"), apiBuild.readText())
+        assertTrue(apiMix.readText().contains("\"JAVA_21\""), apiMix.readText())
+        assertTrue(Files.isRegularFile(proj.resolve("src/main/generated/data/demo/tags/block/mineable/paxel.json")))
+        val migratedGenRecipe = proj.resolve("src/main/generated/data/demo/recipe/paxel.json")
+        assertTrue(Files.isRegularFile(migratedGenRecipe))
+        assertTrue(migratedGenRecipe.readText().contains("\"id\": \"minecraft:stick\""))
+        val unusedMixSrc = proj.resolve("java/com/synth/demo/UnusedQuadMixin.java").readText()
+        assertFalse(unusedMixSrc.contains("Identifier modelId"), unusedMixSrc)
+
+        // Negative: @Mixin(BakedQuadFactory) reading removed Identifier modelId must fail closed
+        val negProj = tempDir.resolve("wave10d-neg")
+        writeSyntheticProject(
+            negProj,
+            mapOf(
+                "com/synth/demo/ReadingQuadMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.client.render.model.BakedQuad;
+                    import net.minecraft.client.render.model.BakedQuadFactory;
+                    import net.minecraft.client.render.model.ModelBakeSettings;
+                    import net.minecraft.client.render.model.json.ModelElementFace;
+                    import net.minecraft.client.render.model.json.ModelRotation;
+                    import net.minecraft.client.texture.Sprite;
+                    import net.minecraft.util.Identifier;
+                    import net.minecraft.util.math.Direction;
+                    import org.joml.Vector3f;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+                    @Mixin(BakedQuadFactory.class)
+                    public class ReadingQuadMixin {
+                        @Inject(method = "bake", at = @At("HEAD"))
+                        private void onBake(Vector3f a, Vector3f b, ModelElementFace c, Sprite d, Direction e, ModelBakeSettings f, ModelRotation g, boolean h, Identifier modelId, CallbackInfoReturnable<BakedQuad> cir) {
+                            if (modelId.getPath().equals("stone")) return;
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rNeg = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(negProj)
+        assertTrue(rNeg.refusals.any { it.ruleId == "fabric.h1.baked-quad-factory" }, "Expected BakedQuadFactory modelId read refusal: ${rNeg.refusals}")
+    }
+
+    @Test
+    fun `retargets non-cancellable LivingEntity applyFoodEffects HEAD and TAIL Inject to 1_21_1 eatFood INVOKE while refusing cancellable or non-HEAD hooks`() {
+        val proj = tempDir.resolve("wave10e-pos")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/FoodMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.entity.LivingEntity;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.world.World;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(LivingEntity.class)
+                    public abstract class FoodMixin {
+                        @Inject(method = "applyFoodEffects", at = @At("HEAD"))
+                        private void onEatHead(ItemStack stack, World world, LivingEntity target, CallbackInfo ci) {
+                            if (!world.isClient && target.isAlive() && !stack.isEmpty()) return;
+                        }
+                        @Inject(method = "applyFoodEffects", at = @At("TAIL"))
+                        private void onEatTail(ItemStack stack, World world, LivingEntity target, CallbackInfo ci) {
+                            if (world.isClient) return;
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val r = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(proj)
+        assertEquals(0, r.errorCount, "Unexpected errors: ${r.refusals}")
+        val out = proj.resolve("java/com/synth/demo/FoodMixin.java").readText()
+        assertTrue(out.contains("eatFood(Lnet/minecraft/world/World;Lnet/minecraft/item/ItemStack;Lnet/minecraft/component/type/FoodComponent;)Lnet/minecraft/item/ItemStack;"), out)
+        assertTrue(out.contains("Lnet/minecraft/entity/LivingEntity;applyFoodEffects(Lnet/minecraft/component/type/FoodComponent;)V"), out)
+        assertTrue(out.contains("At.Shift.AFTER"), out)
+        assertTrue(out.contains("LivingEntity target = (net.minecraft.entity.LivingEntity) (Object) this;"), out)
+        assertTrue(out.contains("CallbackInfoReturnable<net.minecraft.item.ItemStack> ci"), out)
+
+        // Negatives: cancellable=true and non-HEAD/TAIL @At("RETURN") must fail closed
+        val negProj = tempDir.resolve("wave10e-neg")
+        writeSyntheticProject(
+            negProj,
+            mapOf(
+                "com/synth/demo/BadFoodMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.entity.LivingEntity;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.world.World;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(LivingEntity.class)
+                    public abstract class BadFoodMixin {
+                        @Inject(method = "applyFoodEffects", at = @At("HEAD"), cancellable = true)
+                        private void badCancel(ItemStack stack, World world, LivingEntity target, CallbackInfo ci) {
+                            ci.cancel();
+                        }
+                        @Inject(method = "applyFoodEffects", at = @At("RETURN"))
+                        private void badAt(ItemStack stack, World world, LivingEntity target, CallbackInfo ci) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rNeg = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(negProj)
+        assertTrue(rNeg.refusals.count { it.ruleId == "fabric.h1.living-entity-apply-food-effects" } == 2, "Expected 2 applyFoodEffects refusals: ${rNeg.refusals}")
+    }
 }

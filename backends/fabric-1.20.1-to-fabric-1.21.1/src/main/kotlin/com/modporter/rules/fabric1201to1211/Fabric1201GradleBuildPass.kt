@@ -9,6 +9,11 @@ import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.routes.MigrationContext
 import java.nio.file.Files
 import java.nio.file.Path
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
@@ -163,6 +168,40 @@ internal class Fabric1201GradleBuildPass(
         }
 
         // 2. gradle.properties
+        // Discover ${prop} placeholders referenced by fabric.mod.json depends.{minecraft,java}
+        val fmjMcRangeProps = linkedSetOf<String>()
+        val fmjJavaRangeProps = linkedSetOf<String>()
+        val placeholderRx = Regex("""^\$\{([A-Za-z0-9_.-]+)\}$""")
+        for (resRoot in info.resourceRoots) {
+            val fmj = resRoot.resolve("fabric.mod.json")
+            if (!fmj.isRegularFile()) continue
+            val obj = runCatching { Json.parseToJsonElement(fmj.readText().removePrefix("\uFEFF")).jsonObject }.getOrNull() ?: continue
+            val deps = obj["depends"] as? JsonObject ?: continue
+            fun collectPlaceholders(key: String, dest: MutableSet<String>) {
+                when (val el = deps[key]) {
+                    is JsonPrimitive -> if (el.isString) placeholderRx.matchEntire(el.content.trim())?.let { dest.add(it.groupValues[1]) }
+                    is JsonArray -> for (item in el) {
+                        if (item is JsonPrimitive && item.isString) {
+                            placeholderRx.matchEntire(item.content.trim())?.let { dest.add(it.groupValues[1]) }
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+            collectPlaceholders("minecraft", fmjMcRangeProps)
+            collectPlaceholders("java", fmjJavaRangeProps)
+        }
+        fun is120LockedMcRange(raw: String): Boolean {
+            val v = raw.trim()
+            return v == "1.20.1" || v == "=1.20.1" || v == "~1.20" || v == "~1.20.1" || v == "1.20.x" || v == "1.20" ||
+                Regex("""^>=1\.20(?:\.\d+)?\s+<1\.21(?:\.0)?$""").matches(v) ||
+                Regex("""^>=1\.20(?:\.\d+)?\s+<=1\.20(?:\.\d+)?$""").matches(v)
+        }
+        fun isBelowJava21Range(raw: String): Boolean {
+            val m = Regex("""^(?:>=|=)?(\d+)$""").matchEntire(raw.trim()) ?: return false
+            return (m.groupValues[1].toIntOrNull() ?: return false) in 8..20
+        }
+
         val propsFile = root.resolve("gradle.properties")
         if (propsFile.isRegularFile()) {
             val orig = propsFile.readText()
@@ -178,9 +217,11 @@ internal class Fabric1201GradleBuildPass(
                 val sep = m.groupValues[3]
                 val oldVal = m.groupValues[4]
 
-                val newVal: String? = when (key) {
-                    "minecraft_version" -> "1.21.1"
-                    "yarn_mappings" -> sdk.targetYarnVersion
+                val newVal: String? = when {
+                    key == "minecraft_version" -> "1.21.1"
+                    key == "yarn_mappings" -> sdk.targetYarnVersion
+                    key in fmjMcRangeProps && is120LockedMcRange(oldVal) -> "~1.21.1"
+                    key in fmjJavaRangeProps && isBelowJava21Range(oldVal) -> ">=$TARGET_JAVA"
                     else -> {
                         val modId = DEP_MOD_BY_PROP[key]
                         if (modId != null) {
@@ -231,7 +272,7 @@ internal class Fabric1201GradleBuildPass(
             val nl = if (orig.contains("\r\n")) "\r\n" else "\n"
             var updated = orig
 
-            // Loom plugin
+            // Loom plugin (plugins {} block and allprojects/subprojects apply plugin)
             val loomRegex = Regex("""id\s+(['"])fabric-loom\1\s+version\s+(['"])[^'"]+\2""")
             if (loomRegex.containsMatchIn(updated)) {
                 val replaced = loomRegex.replace(updated, "id '$TARGET_LOOM_PLUGIN' version '$TARGET_LOOM_VERSION'")
@@ -250,6 +291,49 @@ internal class Fabric1201GradleBuildPass(
                     accepted.add("fabric.h1.loom-plugin")
                     updated = replaced
                 }
+            }
+            val applyLoomRx = Regex("""apply\s+plugin\s*:\s*(['"])fabric-loom\1""")
+            if (applyLoomRx.containsMatchIn(updated)) {
+                val before = applyLoomRx.find(updated)!!.value
+                updated = applyLoomRx.replace(updated, "apply plugin: '$TARGET_LOOM_PLUGIN'")
+                changes.add(
+                    Change(
+                        buildFile,
+                        1,
+                        "Switch applied Fabric Loom plugin to $TARGET_LOOM_PLUGIN for Loom 1.18 remap builds",
+                        before,
+                        "apply plugin: '$TARGET_LOOM_PLUGIN'",
+                        Confidence.HIGH,
+                        "fabric.h1.loom-plugin",
+                    )
+                )
+                accepted.add("fabric.h1.loom-plugin")
+            }
+            // Loom 1.18 subproject Jar-in-Jar: split `implementation include(project(path: ':sub', configuration: 'namedElements'))`
+            // so compile uses namedElements while JiJ bundles the Intermediary-remapped subproject JAR.
+            val subJijRx = Regex(
+                """(?m)^([ \t]*)(implementation|api|modImplementation)\s+include\s*\(\s*project\s*\(\s*path\s*:\s*(['"])([^'"]+)\3\s*,\s*configuration\s*:\s*(['"])namedElements\5\s*\)\s*\)\s*$"""
+            )
+            if (subJijRx.containsMatchIn(updated)) {
+                val before = subJijRx.find(updated)!!.value.trim()
+                updated = subJijRx.replace(updated) { m ->
+                    val ind = m.groupValues[1]
+                    val cfg = m.groupValues[2]
+                    val subPath = m.groupValues[4]
+                    "${ind}${cfg} project(path: \"$subPath\", configuration: \"namedElements\")${nl}${ind}include project(\"$subPath\")"
+                }
+                changes.add(
+                    Change(
+                        buildFile,
+                        1,
+                        "Split subproject namedElements include so Loom 1.18 bundles remapped Intermediary JAR",
+                        before,
+                        "implementation project(path: ..., configuration: \"namedElements\") + include project(...)",
+                        Confidence.HIGH,
+                        "fabric.h1.loom-plugin",
+                    )
+                )
+                accepted.add("fabric.h1.loom-plugin")
             }
 
             // Java 17 -> 21: scope-aware rewrite for Gradle 9
@@ -542,6 +626,29 @@ internal class Fabric1201GradleBuildPass(
                         )
                     )
                     accepted.add("fabric.h1.java-release")
+                }
+                val subFmj = root.resolve(sub).resolve("src/main/resources/fabric.mod.json")
+                val subHasMixins = subFmj.isRegularFile() && runCatching {
+                    val obj = Json.parseToJsonElement(subFmj.readText().removePrefix("\uFEFF")).jsonObject
+                    (obj["mixins"] as? JsonArray)?.isNotEmpty() == true
+                }.getOrDefault(false)
+                if (subHasMixins && !updated.contains("useLegacyMixinAp")) {
+                    val subNl = if (updated.contains("\r\n")) "\r\n" else "\n"
+                    val subSlug = sub.replace('/', '-')
+                    val subRefmapBlock = "${subNl}loom {${subNl}\tmixin {${subNl}\t\tuseLegacyMixinAp.set(true)${subNl}\t\tdefaultRefmapName.set(\"$subSlug-refmap.json\")${subNl}\t}${subNl}}${subNl}"
+                    updated = updated.trimEnd() + subNl + subRefmapBlock
+                    changes.add(
+                        Change(
+                            subBuild,
+                            1,
+                            "Enable Loom legacy Mixin AP in subproject '$sub' for Yarn 1.21.1 mixins",
+                            "(no loom.mixin block)",
+                            "loom { mixin { useLegacyMixinAp = true } }",
+                            Confidence.HIGH,
+                            "fabric.h1.mixin-legacy-ap",
+                        )
+                    )
+                    accepted.add("fabric.h1.mixin-legacy-ap")
                 }
                 if (updated != orig && write) {
                     staging.stageWrite(subBuild, updated)
