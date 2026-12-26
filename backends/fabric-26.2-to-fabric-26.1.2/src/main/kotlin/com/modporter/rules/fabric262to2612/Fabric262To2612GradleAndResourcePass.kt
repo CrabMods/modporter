@@ -37,6 +37,7 @@ internal class Fabric262To2612GradleAndResourcePass(
     override val registeredRuleIds = setOf(
         RULE_GRADLE_WRAPPER,
         RULE_LOOM_PLUGIN,
+        RULE_JAVA_VERSION,
         RULE_REMAP_REFUSAL,
         RULE_GRADLE_PROPERTIES,
         RULE_DEPENDENCY_COORD,
@@ -52,6 +53,7 @@ internal class Fabric262To2612GradleAndResourcePass(
     companion object {
         const val RULE_GRADLE_WRAPPER = "fabric-26.2-to-fabric-26.1.2.build.gradle-wrapper"
         const val RULE_LOOM_PLUGIN = "fabric-26.2-to-fabric-26.1.2.build.loom-plugin"
+        const val RULE_JAVA_VERSION = "fabric-26.2-to-fabric-26.1.2.build.java-version"
         const val RULE_REMAP_REFUSAL = "fabric-26.2-to-fabric-26.1.2.build.remap-refusal"
         const val RULE_GRADLE_PROPERTIES = "fabric-26.2-to-fabric-26.1.2.build.gradle-properties"
         const val RULE_DEPENDENCY_COORD = "fabric-26.2-to-fabric-26.1.2.build.dependency-coord"
@@ -195,7 +197,24 @@ internal class Fabric262To2612GradleAndResourcePass(
             "fabric_api_version_range",
             "fabric_api_range",
         )
+        val dynamicJavaVersionProps = linkedSetOf(
+            "java_version",
+            "java_release",
+            "java_version_min",
+            "target_java",
+            "target_java_version",
+            "min_java_version",
+        )
+        if (origBuildText.isNotEmpty()) {
+            val buildJavaPropRx = Regex(
+                """(?:options\.release|JavaVersion\.toVersion|JavaLanguageVersion\.of)\s*[=(][^;\r\n]*?(?:project\.|\$\{(?:project\.)?|property\(['"])([A-Za-z0-9_.-]+)"""
+            )
+            for (pm in buildJavaPropRx.findAll(origBuildText)) {
+                dynamicJavaVersionProps.add(pm.groupValues[1])
+            }
+        }
         val placeholderPropRx = Regex("""^\$\{(?:project\.)?([A-Za-z0-9_.-]+)\}$""")
+        val embeddedPlaceholderPropRx = Regex("""\$\{(?:project\.)?([A-Za-z0-9_.-]+)\}""")
         info.fabricModJson?.takeIf { it.isRegularFile() }?.let { fmjFile ->
             runCatching { Json.parseToJsonElement(fmjFile.readText()).jsonObject }.getOrNull()?.let { rootObj ->
                 val fmjDeps = rootObj["depends"] as? JsonObject
@@ -214,6 +233,11 @@ internal class Fabric262To2612GradleAndResourcePass(
                 collectPlaceholders(fmjDeps?.get("fabric-api"), fapiPlaceholders)
                 for (p in fapiPlaceholders) {
                     if (p !in dynamicDepModByProp) dynamicFapiRangeProps.add(p)
+                }
+                (fmjDeps?.get("java") as? JsonPrimitive)?.takeIf { it.isString }?.let { javaPrim ->
+                    for (m in embeddedPlaceholderPropRx.findAll(javaPrim.content)) {
+                        dynamicJavaVersionProps.add(m.groupValues[1])
+                    }
                 }
             }
         }
@@ -243,6 +267,7 @@ internal class Fabric262To2612GradleAndResourcePass(
                     in dynamicMcRangeProps -> migrateMinecraftRange(oldVal)
                     in dynamicLoaderRangeProps -> migrateFabricLoaderRange(oldVal, propsFile, lineNo, RULE_GRADLE_PROPERTIES, exec)
                     in dynamicFapiRangeProps -> migrateFabricApiRange(oldVal, propsFile, lineNo, RULE_GRADLE_PROPERTIES, exec)
+                    in dynamicJavaVersionProps -> migrateJavaVersionProperty(key, oldVal, propsFile, lineNo, exec)
                     "supported_minecraft_versions" -> null
                     else -> {
                         val modId = dynamicDepModByProp[key]
@@ -394,6 +419,8 @@ internal class Fabric262To2612GradleAndResourcePass(
                     }
                 }
             }
+            // 3a. Lower explicit Java 26 build settings to target Java 25; fail closed on --enable-preview or Java 27+
+            updated = migrateBuildJavaVersionSettings(buildFile, updated, exec, changes)
             // 3b. Fail closed on third-party dependencies explicitly targeting 26.2 or transitively requiring 26.2 Fabric/MC in cached POM/module metadata
             checkThirdParty262Dependencies(buildFile, updated, effectiveProps, exec)
             if (updated != origBuildText) stagedWrites[buildFile] = updated
@@ -444,8 +471,19 @@ internal class Fabric262To2612GradleAndResourcePass(
                     val javaEl = deps["java"]
                     if (javaEl is JsonPrimitive && javaEl.isString) {
                         val oldJava = javaEl.content.trim()
-                        if (oldJava in setOf(">=8", ">=16", ">=17", ">=21")) {
-                            deps["java"] = JsonPrimitive(">=$TARGET_JAVA")
+                        val newJava = when {
+                            oldJava in setOf(">=8", ">=16", ">=17", ">=21") -> ">=$TARGET_JAVA"
+                            oldJava.matches(Regex("""^(>=|>|=)?26$""")) -> ">=$TARGET_JAVA"
+                            oldJava.matches(Regex("""^(>=|>|=)?(?:2[7-9]|[3-9][0-9])$""")) -> {
+                                exec.match(RULE_JAVA_VERSION, fmj, 1).refuse(
+                                    "[NON_LOSSLESS_FEATURE] fabric.mod.json requires Java '$oldJava' which cannot be losslessly lowered to target Java $TARGET_JAVA."
+                                )
+                                null
+                            }
+                            else -> null
+                        }
+                        if (newJava != null && newJava != oldJava) {
+                            deps["java"] = JsonPrimitive(newJava)
                             fmjChanged = true
                         }
                     }
@@ -459,21 +497,27 @@ internal class Fabric262To2612GradleAndResourcePass(
                         }
                     }
                     val fapiEl = deps["fabric-api"]
-                    if (fapiEl is JsonPrimitive && fapiEl.isString) {
-                        val oldFapi = fapiEl.content.trim()
-                        val newFapi = migrateFabricApiRange(oldFapi, fmj, 1, RULE_FABRIC_MOD_JSON, exec)
-                        if (newFapi != null && newFapi != oldFapi) {
-                            deps["fabric-api"] = JsonPrimitive(newFapi)
-                            fmjChanged = true
-                        }
-                    } else if (fapiEl is JsonArray && fapiEl.all { it is JsonPrimitive && it.isString }) {
-                        val rawItems = fapiEl.map { it.jsonPrimitive.content.trim() }
-                        val mapped = rawItems.map { item -> migrateFabricApiRange(item, fmj, 1, RULE_FABRIC_MOD_JSON, exec) ?: item }
-                        if (mapped != rawItems) {
-                            deps["fabric-api"] = buildJsonArray {
-                                for (m in mapped) add(JsonPrimitive(m))
+                    if (fapiEl != null) {
+                        if ("fabric-api" !in sdk.targetModsById) {
+                            exec.match(RULE_FABRIC_MOD_JSON, fmj, 1).refuse(
+                                "[MISSING_TARGET_SDK] Required fabric.mod.json dependency 'fabric-api' has no verified target $TARGET_MC_VERSION SDK/mod artifact."
+                            )
+                        } else if (fapiEl is JsonPrimitive && fapiEl.isString) {
+                            val oldFapi = fapiEl.content.trim()
+                            val newFapi = migrateFabricApiRange(oldFapi, fmj, 1, RULE_FABRIC_MOD_JSON, exec)
+                            if (newFapi != null && newFapi != oldFapi) {
+                                deps["fabric-api"] = JsonPrimitive(newFapi)
+                                fmjChanged = true
                             }
-                            fmjChanged = true
+                        } else if (fapiEl is JsonArray && fapiEl.all { it is JsonPrimitive && it.isString }) {
+                            val rawItems = fapiEl.map { it.jsonPrimitive.content.trim() }
+                            val mapped = rawItems.map { item -> migrateFabricApiRange(item, fmj, 1, RULE_FABRIC_MOD_JSON, exec) ?: item }
+                            if (mapped != rawItems) {
+                                deps["fabric-api"] = buildJsonArray {
+                                    for (m in mapped) add(JsonPrimitive(m))
+                                }
+                                fmjChanged = true
+                            }
                         }
                     }
                     // Fail closed on required third-party or deprecated fabric.mod.json depends absent from target 26.1.2 SDK
@@ -706,6 +750,101 @@ internal class Fabric262To2612GradleAndResourcePass(
         )
     }
 
+    private fun migrateJavaVersionProperty(
+        key: String,
+        oldVal: String,
+        file: Path,
+        lineNo: Int,
+        exec: RuleExecution,
+    ): String? {
+        val trimmed = oldVal.trim()
+        val m26 = Regex("""^(>=|>|=)?26$""").matchEntire(trimmed)
+        if (m26 != null) {
+            return "${m26.groupValues[1]}$TARGET_JAVA"
+        }
+        if (Regex("""^(>=|>|=)?(?:2[7-9]|[3-9][0-9])$""").matches(trimmed)) {
+            exec.match(RULE_JAVA_VERSION, file, lineNo).refuse(
+                "[NON_LOSSLESS_FEATURE] gradle.properties '$key=$trimmed' requires Java > 26 which cannot be losslessly lowered to target Java $TARGET_JAVA."
+            )
+        }
+        return null
+    }
+
+    private fun migrateBuildJavaVersionSettings(
+        buildFile: Path,
+        buildText: String,
+        exec: RuleExecution,
+        changes: MutableList<Change>,
+    ): String {
+        val previewRx = Regex("""--enable-preview""")
+        val unsupportedHighJavaRx = Regex(
+            """\b(?:VERSION_(?:2[7-9]|[3-9][0-9])|JavaLanguageVersion\.of\s*\(\s*(?:2[7-9]|[3-9][0-9])\s*\)|options\.release(?:\.set\s*\(\s*|\s*=\s*)(?:2[7-9]|[3-9][0-9])\b|JavaVersion\.toVersion\s*\(\s*(?:2[7-9]|[3-9][0-9])\s*\))"""
+        )
+        for ((idx, rawLine) in buildText.split(Regex("""\r?\n""")).withIndex()) {
+            val trimmed = rawLine.trim()
+            if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) continue
+            val lineNo = idx + 1
+            if (previewRx.containsMatchIn(rawLine)) {
+                exec.match(RULE_JAVA_VERSION, buildFile, lineNo).refuse(
+                    "[NON_LOSSLESS_FEATURE] Build enables '--enable-preview'; Java preview features cannot be losslessly lowered to target Java $TARGET_JAVA."
+                )
+            }
+            val hi = unsupportedHighJavaRx.find(rawLine)
+            if (hi != null) {
+                exec.match(RULE_JAVA_VERSION, buildFile, lineNo).refuse(
+                    "[NON_LOSSLESS_FEATURE] Build specifies '${hi.value}' (> Java 26) which cannot be losslessly lowered to target Java $TARGET_JAVA."
+                )
+            }
+        }
+
+        val nl = if (buildText.contains("\r\n")) "\r\n" else "\n"
+        val patterns: List<Pair<Regex, (MatchResult) -> String>> = listOf(
+            Regex("""(\boptions\.release\s*=\s*)26\b""") to { m -> "${m.groupValues[1]}$TARGET_JAVA" },
+            Regex("""(\boptions\.release\.set\s*\(\s*)26(\s*\))""") to { m -> "${m.groupValues[1]}$TARGET_JAVA${m.groupValues[2]}" },
+            Regex("""(\bJavaLanguageVersion\.of\s*\(\s*)26(\s*\))""") to { m -> "${m.groupValues[1]}$TARGET_JAVA${m.groupValues[2]}" },
+            Regex("""(\bJavaVersion\.toVersion\s*\(\s*)26(\s*\))""") to { m -> "${m.groupValues[1]}$TARGET_JAVA${m.groupValues[2]}" },
+            Regex("""\bVERSION_26\b""") to { _ -> "VERSION_$TARGET_JAVA" },
+            Regex("""(\b(?:sourceCompatibility|targetCompatibility)\s*=\s*)(['"]?)26\2\b""") to { m ->
+                "${m.groupValues[1]}${m.groupValues[2]}$TARGET_JAVA${m.groupValues[2]}"
+            },
+            Regex("""(\b(?:int|var|val|def)\s+[A-Za-z0-9_]*[Jj]ava[A-Za-z0-9_]*\s*=\s*)26\b""") to { m ->
+                "${m.groupValues[1]}$TARGET_JAVA"
+            },
+        )
+        val outLines = mutableListOf<String>()
+        var anyChanged = false
+        for ((idx, rawLine) in buildText.split(Regex("""\r?\n""")).withIndex()) {
+            val trimmed = rawLine.trim()
+            if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) {
+                outLines.add(rawLine)
+                continue
+            }
+            var cur = rawLine
+            for ((rx, repl) in patterns) {
+                cur = rx.replace(cur, repl)
+            }
+            if (cur != rawLine) {
+                val lineNo = idx + 1
+                val match = exec.match(RULE_JAVA_VERSION, buildFile, lineNo)
+                changes.add(
+                    Change(
+                        buildFile,
+                        lineNo,
+                        "Lower explicit Java 26 build configuration to target Java $TARGET_JAVA for Fabric $TARGET_MC_VERSION",
+                        rawLine.trim(),
+                        cur.trim(),
+                        Confidence.HIGH,
+                        RULE_JAVA_VERSION,
+                    )
+                )
+                match.accept()
+                anyChanged = true
+            }
+            outLines.add(cur)
+        }
+        return if (anyChanged) outLines.joinToString(nl) else buildText
+    }
+
     private fun satisfiesSemVer(tgt: SemVerCore, op: String, bound: SemVerCore): Boolean = when (op) {
         "", "=" -> tgt == bound
         ">=" -> tgt >= bound
@@ -713,7 +852,11 @@ internal class Fabric262To2612GradleAndResourcePass(
         "<=" -> tgt <= bound
         "<" -> tgt < bound
         "~" -> tgt >= bound && tgt.major == bound.major && tgt.minor == bound.minor
-        "^" -> tgt >= bound && tgt.major == bound.major
+        "^" -> when {
+            bound.major > 0 -> tgt >= bound && tgt.major == bound.major
+            bound.minor > 0 -> tgt >= bound && tgt.major == 0 && tgt.minor == bound.minor
+            else -> tgt >= bound && tgt.major == 0 && tgt.minor == 0 && tgt.patch == bound.patch
+        }
         else -> false
     }
 
@@ -728,7 +871,16 @@ internal class Fabric262To2612GradleAndResourcePass(
         exec: RuleExecution,
     ): String? {
         val trimmed = oldRange.trim()
-        if (trimmed.isEmpty() || trimmed == "*" || trimmed.contains("\${") || trimmed.startsWith("$")) return null
+        if (trimmed.isEmpty() || trimmed.contains("\${") || trimmed.startsWith("$")) return null
+
+        val tgtRaw = sdk.targetModsById["fabric-api"]?.version
+        if (tgtRaw == null) {
+            exec.match(ruleId, file, line).refuse(
+                "[MISSING_TARGET_SDK] Missing target $TARGET_MC_VERSION SDK JAR for fabric-api range '$trimmed' (mod id 'fabric-api')."
+            )
+            return null
+        }
+        if (trimmed == "*") return null
 
         val compRx = Regex("""^(>=|>|<=|<|~|\^|=)?(\d+\.\d+(?:\.\d+)?(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?)$""")
         val wildcardRx = Regex("""^(\d+)\.(\d+)\.[xX*]$""")
@@ -763,13 +915,6 @@ internal class Fabric262To2612GradleAndResourcePass(
             parsed.add(Triple(op, ver, tok))
         }
 
-        val tgtRaw = sdk.targetModsById["fabric-api"]?.version
-        if (tgtRaw == null) {
-            exec.match(ruleId, file, line).refuse(
-                "[MISSING_TARGET_SDK] Missing target $TARGET_MC_VERSION SDK JAR for fabric-api range '$trimmed' (mod id 'fabric-api')."
-            )
-            return null
-        }
         val tgt = parseSemVerCore(tgtRaw)
         if (tgt == null) {
             exec.match(ruleId, file, line).refuse(
@@ -786,6 +931,12 @@ internal class Fabric262To2612GradleAndResourcePass(
             if (op in setOf("<", "<=") && !satisfiesSemVer(tgt, op, v)) {
                 exec.match(ruleId, file, line).refuse(
                     "[NON_LOSSLESS_FEATURE] fabric-api upper-bound constraint '$trimmed' excludes target $TARGET_MC_VERSION fabric-api '$tgtRaw'."
+                )
+                return null
+            }
+            if (op in setOf("^", "~") && !satisfiesSemVer(tgt, op, v) && tgt > v) {
+                exec.match(ruleId, file, line).refuse(
+                    "[NON_LOSSLESS_FEATURE] fabric-api upper-bound caret/tilde constraint '$trimmed' excludes newer target $TARGET_MC_VERSION fabric-api '$tgtRaw'."
                 )
                 return null
             }

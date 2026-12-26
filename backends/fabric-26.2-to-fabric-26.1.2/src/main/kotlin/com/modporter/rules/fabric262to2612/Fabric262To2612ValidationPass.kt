@@ -4,6 +4,7 @@ import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
@@ -48,6 +49,8 @@ internal class Fabric262To2612ValidationPass(
             "net.minecraft.commands.arguments.TeamColorArgument",
             "net.minecraft.advancements.predicates.entity.CubeMobPredicate",
             "net.fabricmc.fabric.api.client.rendering.v1.level.LevelExtractionEvents",
+            "java.lang.StableValue",
+            "java.util.concurrent.StructuredTaskScope",
         )
 
         private val SDK_PREFIXES = listOf(
@@ -111,6 +114,7 @@ internal class Fabric262To2612ValidationPass(
                 cu = cu,
                 allTypes = allTypes,
                 knownTypeFqns = forbiddenTypes,
+                sdk = sdk,
             )
             val reported = mutableSetOf<Pair<Int, String>>()
             fun report(line: Int, fqn: String, kind: String) {
@@ -146,6 +150,28 @@ internal class Fabric262To2612ValidationPass(
                 val fqn = resolver.resolveStaticTypeExpr(fa)?.replace('$', '.') ?: continue
                 if (isMissingInTargetSdk(fqn)) {
                     report(fa.begin.map { it.line }.orElse(1), fqn, "static type reference")
+                }
+            }
+            if (sdk.sourceClassIndex.isNotEmpty() && sdk.targetClassIndex.isNotEmpty()) {
+                val reportedMethods = mutableSetOf<Pair<Int, String>>()
+                for (mc in cu.findAll(MethodCallExpr::class.java)) {
+                    val sc = mc.scope.orElse(null) ?: continue
+                    val recvFqn = (resolver.resolveExprType(sc) ?: resolver.resolveStaticTypeExpr(sc))
+                        ?.replace('$', '.')
+                        ?: continue
+                    if (SDK_PREFIXES.none { recvFqn.startsWith(it) }) continue
+                    if (!sdk.hasClassInSourceSdk(recvFqn) || !sdk.hasClassInTargetSdk(recvFqn)) continue
+                    val mName = mc.nameAsString
+                    if (sdk.hasMethodInSourceHierarchy(recvFqn, mName) && !sdk.hasMethodInTargetHierarchy(recvFqn, mName)) {
+                        val line = mc.begin.map { it.line }.orElse(1)
+                        val key = "$recvFqn.$mName"
+                        if (reportedMethods.add(line to key)) {
+                            exec.match(RULE_VALIDATE_NO_262_ONLY_APIS, file, line).refuse(
+                                "[MISSING_TARGET_SDK] 26.2-only SDK method '$key' does not exist in Minecraft/Fabric 26.1.2 SDK."
+                            )
+                            foundViolation = true
+                        }
+                    }
                 }
             }
         }

@@ -42,6 +42,7 @@ internal class Fabric262To2612SdkContext(
         val methods: Set<String>,
         val methodDescriptors: Map<String, List<String>> = emptyMap(),
         val superInternalName: String? = null,
+        val interfaceInternalNames: List<String> = emptyList(),
         val methodInvokes: Map<String, Set<String>> = emptyMap(),
         val methodFields: Map<String, Set<String>> = emptyMap(),
     )
@@ -54,6 +55,8 @@ internal class Fabric262To2612SdkContext(
 
     private val sourceMemberCache = mutableMapOf<String, ClassMembers?>()
     private val targetMemberCache = mutableMapOf<String, ClassMembers?>()
+    private val sourceMethodHierarchyCache = mutableMapOf<Pair<String, String>, Boolean>()
+    private val targetMethodHierarchyCache = mutableMapOf<Pair<String, String>, Boolean>()
 
     /**
      * Tracks whether an earlier pass in the same pipeline run recorded any refusal/error,
@@ -328,15 +331,63 @@ internal class Fabric262To2612SdkContext(
         return null
     }
 
-    fun hasMethodInTargetHierarchy(fqnOrInternal: String, methodName: String): Boolean {
-        var cur: String? = if ('/' in fqnOrInternal) fqnOrInternal else toJvmInternalName(fqnOrInternal)
-        val visited = mutableSetOf<String>()
-        while (cur != null && cur != "java/lang/Object" && visited.size < 16 && visited.add(cur)) {
-            val members = declaredMembersInTarget(cur) ?: break
-            if (methodName in members.methods) return true
-            cur = members.superInternalName
+    fun hasMethodInSourceHierarchy(fqnOrInternal: String, methodName: String): Boolean {
+        val root = if ('/' in fqnOrInternal) fqnOrInternal else toJvmInternalName(fqnOrInternal)
+        return sourceMethodHierarchyCache.getOrPut(root to methodName) {
+            val queue = ArrayDeque<String>()
+            val visited = mutableSetOf<String>()
+            queue.add(root)
+            while (queue.isNotEmpty() && visited.size < 64) {
+                val cur = queue.removeFirst()
+                if (cur == "java/lang/Object" || !visited.add(cur)) continue
+                val members = declaredMembersInSource(cur) ?: continue
+                if (methodName in members.methods) return@getOrPut true
+                members.superInternalName?.let { queue.add(it) }
+                members.interfaceInternalNames.forEach { queue.add(it) }
+            }
+            false
         }
-        return false
+    }
+
+    fun hasMethodInTargetHierarchy(fqnOrInternal: String, methodName: String): Boolean {
+        val root = if ('/' in fqnOrInternal) fqnOrInternal else toJvmInternalName(fqnOrInternal)
+        return targetMethodHierarchyCache.getOrPut(root to methodName) {
+            val queue = ArrayDeque<String>()
+            val visited = mutableSetOf<String>()
+            queue.add(root)
+            while (queue.isNotEmpty() && visited.size < 64) {
+                val cur = queue.removeFirst()
+                if (cur == "java/lang/Object" || !visited.add(cur)) continue
+                val members = declaredMembersInTarget(cur) ?: continue
+                if (methodName in members.methods) return@getOrPut true
+                members.superInternalName?.let { queue.add(it) }
+                members.interfaceInternalNames.forEach { queue.add(it) }
+            }
+            false
+        }
+    }
+
+    fun lookupMethodReturnTypeInSource(fqnOrInternal: String, methodName: String, arity: Int): String? {
+        val root = if ('/' in fqnOrInternal) fqnOrInternal else toJvmInternalName(fqnOrInternal)
+        val queue = ArrayDeque<String>()
+        val visited = mutableSetOf<String>()
+        val returns = linkedSetOf<String>()
+        queue.add(root)
+        while (queue.isNotEmpty() && visited.size < 64) {
+            val cur = queue.removeFirst()
+            if (cur == "java/lang/Object" || !visited.add(cur)) continue
+            val members = declaredMembersInSource(cur) ?: continue
+            val descs = members.methodDescriptors[methodName].orEmpty()
+            for (d in descs) {
+                val parsed = parseMethodDescriptor(d) ?: continue
+                if (parsed.paramTypes.size == arity && parsed.returnType != "void") {
+                    returns.add(parsed.returnType)
+                }
+            }
+            members.superInternalName?.let { queue.add(it) }
+            members.interfaceInternalNames.forEach { queue.add(it) }
+        }
+        return if (returns.size == 1) returns.first() else null
     }
 
     fun hasFieldInTargetHierarchy(fqnOrInternal: String, fieldName: String): Boolean {
@@ -408,7 +459,13 @@ internal class Fabric262To2612SdkContext(
                 null
             }
             val ifaceCount = dis.readUnsignedShort()
-            dis.skipExact(ifaceCount * 2)
+            val interfaceInternals = mutableListOf<String>()
+            repeat(ifaceCount) {
+                val ifaceCpIdx = dis.readUnsignedShort()
+                if (ifaceCpIdx in 1 until cpCount) {
+                    utf8.getOrNull(classNameIdx[ifaceCpIdx])?.let { interfaceInternals.add(it) }
+                }
+            }
 
             fun skipAttrs() {
                 val attrCount = dis.readUnsignedShort()
@@ -484,6 +541,7 @@ internal class Fabric262To2612SdkContext(
                 methods = methods,
                 methodDescriptors = methodDescriptors,
                 superInternalName = superInternal,
+                interfaceInternalNames = interfaceInternals,
                 methodInvokes = methodInvokes,
                 methodFields = methodFields,
             )

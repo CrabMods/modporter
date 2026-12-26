@@ -14,6 +14,7 @@ import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.ArrayInitializerExpr
 import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
+import com.github.javaparser.ast.expr.CastExpr
 import com.github.javaparser.ast.expr.ClassExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
@@ -24,6 +25,7 @@ import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
+import com.github.javaparser.ast.expr.NullLiteralExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
@@ -75,6 +77,7 @@ internal class Fabric262To2612ApiPass(
         RULE_BLOCK_ENTITY_TYPE_CTOR,
         RULE_TAGS_PROVIDER_TAG_TO_BUILDER,
         RULE_EMISSIVE_RENDERING_PREDICATE,
+        RULE_COLLISION_CONTEXT_OVERLOAD,
         RULE_MEMBER_UNWRAPPINGS,
         RULE_HUD_HIDE_TO_OPTIONS,
         RULE_MIXIN_HUD_TO_GUI,
@@ -96,6 +99,7 @@ internal class Fabric262To2612ApiPass(
         const val RULE_BLOCK_ENTITY_TYPE_CTOR = "fabric-26.2-to-fabric-26.1.2.api.block-entity-type-ctor"
         const val RULE_TAGS_PROVIDER_TAG_TO_BUILDER = "fabric-26.2-to-fabric-26.1.2.api.tags-provider-tag-to-builder"
         const val RULE_EMISSIVE_RENDERING_PREDICATE = "fabric-26.2-to-fabric-26.1.2.api.emissive-rendering-predicate"
+        const val RULE_COLLISION_CONTEXT_OVERLOAD = "fabric-26.2-to-fabric-26.1.2.api.collision-context-overload"
         const val RULE_MEMBER_UNWRAPPINGS = "fabric-26.2-to-fabric-26.1.2.api.member-unwrappings"
         const val RULE_HUD_HIDE_TO_OPTIONS = "fabric-26.2-to-fabric-26.1.2.api.hud-hide-to-options"
         const val RULE_MIXIN_HUD_TO_GUI = "fabric-26.2-to-fabric-26.1.2.mixin.hud-to-gui"
@@ -237,10 +241,13 @@ internal class Fabric262To2612ApiPass(
             add("net.minecraft.client.renderer.GameRenderer")
             add("net.minecraft.client.renderer.LevelRenderer")
             add("net.minecraft.util.LightCoordsUtil")
+            add("net.minecraft.world.entity.Entity")
             add("net.minecraft.world.entity.EntityType")
             add("net.minecraft.world.entity.EntityTypes")
             add("net.minecraft.world.entity.EntitySpawnReason")
             add("net.minecraft.world.entity.EntitySpawnRequest")
+            add("net.minecraft.world.level.CollisionGetter")
+            add("net.minecraft.world.phys.shapes.CollisionContext")
             add("net.minecraft.world.level.block.Block")
             add("net.minecraft.world.level.block.Blocks")
             add("net.minecraft.world.level.block.state.BlockBehaviour")
@@ -331,6 +338,10 @@ internal class Fabric262To2612ApiPass(
             }
             if (applyEmissiveRenderingPredicate(file, cu, resolver, exec, changes)) {
                 fileModified = true
+            }
+            if (applyCollisionContextOverload(file, cu, resolver, exec, changes)) {
+                fileModified = true
+                potentiallyOrphanedImports.add("net.minecraft.world.phys.shapes.CollisionContext")
             }
 
             // E. Static field relocations (EntityTypes.* -> EntityType.*, BlockEntityTypes.* -> BlockEntityType.*, Hud.NAUSEA_LOCATION -> Gui.NAUSEA_LOCATION, BlockTags.CONCRETE_POWDERS -> CONCRETE_POWDER)
@@ -2104,6 +2115,191 @@ internal class Fabric262To2612ApiPass(
             )
             match.accept()
             changed = true
+        }
+        return changed
+    }
+
+    /**
+     * Backports Minecraft 26.2 `CollisionContext` overloads (`Entity.collideBoundingBox(CollisionContext, ...)`
+     * and `CollisionGetter.getBlockCollisionsFromContext(CollisionContext, AABB)`) to their Minecraft 26.1.2
+     * `@Nullable Entity` counterparts (`Entity.collideBoundingBox(@Nullable Entity, ...)` and
+     * `CollisionGetter.getBlockCollisions(@Nullable Entity, AABB)`), strictly verified against target 26.1.2 bytecode.
+     *
+     * Rewrites ONLY provably lossless `CollisionContext.empty()` -> `(Entity) null` and 1-arg
+     * `CollisionContext.of(entity)` -> `entity`; fails closed (`[NON_LOSSLESS_FEATURE]`) on any other
+     * `CollisionContext` expression (e.g., `of(entity, true)`, `emptyWithFluidCollisions()`, variables).
+     */
+    private fun applyCollisionContextOverload(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric262To2612AstResolver,
+        exec: RuleExecution,
+        changes: MutableList<Change>,
+    ): Boolean {
+        var changed = false
+        val ccFqn = "net.minecraft.world.phys.shapes.CollisionContext"
+        val entityFqn = "net.minecraft.world.entity.Entity"
+        val cgFqn = "net.minecraft.world.level.CollisionGetter"
+        val targetCollideDesc =
+            "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/phys/Vec3;Lnet/minecraft/world/phys/AABB;Lnet/minecraft/world/level/Level;Ljava/util/List;)Lnet/minecraft/world/phys/Vec3;"
+        val targetBlockCollisionsDesc =
+            "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/phys/AABB;)Ljava/lang/Iterable;"
+
+        fun unwrap(expr: Expression): Expression {
+            var cur = expr
+            while (cur is EnclosedExpr) cur = cur.inner
+            return cur
+        }
+
+        fun isCollisionContextStaticCall(expr: MethodCallExpr): Boolean {
+            val sc = expr.scope.orElse(null)
+            return if (sc != null) {
+                resolver.resolveStaticTypeExpr(sc)?.replace('$', '.') == ccFqn
+            } else {
+                resolver.staticImportOwnerFor(expr.nameAsString)?.replace('$', '.') == ccFqn
+            }
+        }
+
+        fun isCollisionContextExpr(expr: Expression): Boolean {
+            val inner = unwrap(expr)
+            if (inner is MethodCallExpr && isCollisionContextStaticCall(inner)) return true
+            return resolver.resolveExprType(inner)?.replace('$', '.') == ccFqn
+        }
+
+        fun tryConvertCollisionContextArg(arg: Expression, anchor: Node): Pair<Expression, String>? {
+            val inner = unwrap(arg)
+            if (inner !is MethodCallExpr || !isCollisionContextStaticCall(inner)) return null
+            if (inner.nameAsString == "empty" && inner.arguments.isEmpty()) {
+                val entityType = if (resolver.isSimpleNameSafeAt(anchor, "Entity", entityFqn, willImportTarget = true)) {
+                    ensureImport(cu, entityFqn)
+                    ClassOrInterfaceType(null, "Entity")
+                } else {
+                    resolver.buildQualifiedType(entityFqn)
+                }
+                return CastExpr(entityType, NullLiteralExpr()) to "CollisionContext.empty() -> ($entityType) null"
+            }
+            if (inner.nameAsString == "of" && inner.arguments.size == 1) {
+                val entArg = inner.getArgument(0)
+                if (isCollisionContextExpr(entArg)) return null
+                val entFqn = resolver.resolveExprType(entArg)?.replace('$', '.')
+                if (entFqn != null && entFqn != "null" && !resolver.isSubtypeOrEqual(entFqn, setOf(entityFqn))) {
+                    return null
+                }
+                return entArg.clone() to "CollisionContext.of($entArg) -> $entArg"
+            }
+            return null
+        }
+
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            // Case 1: Entity.collideBoundingBox(CollisionContext, Vec3, AABB, Level, List<VoxelShape>)
+            if (mc.nameAsString == "collideBoundingBox" && mc.arguments.size == 5) {
+                val sc = mc.scope.orElse(null)
+                val isEntityStatic = if (sc != null) {
+                    resolver.resolveStaticTypeExpr(sc)?.replace('$', '.') == entityFqn
+                } else {
+                    val encl = resolver.findEnclosingTypeAndFqn(mc)
+                    val shadowed = encl?.first?.members?.filterIsInstance<MethodDeclaration>()
+                        ?.any { it.nameAsString == "collideBoundingBox" && it.parameters.size == 5 } == true
+                    !shadowed && (
+                        resolver.staticImportOwnerFor("collideBoundingBox")?.replace('$', '.') == entityFqn ||
+                            (encl != null && resolver.isSubtypeOrEqual(encl.second.replace('$', '.'), setOf(entityFqn)))
+                        )
+                }
+                if (!isEntityStatic) continue
+                val arg0 = mc.getArgument(0)
+                if (!isCollisionContextExpr(arg0)) continue
+
+                val line = mc.begin.map { it.line }.orElse(1)
+                if (sdk.targetClassIndex.isNotEmpty()) {
+                    val entityMembers = sdk.declaredMembersInTarget("net/minecraft/world/entity/Entity")
+                    val descs = entityMembers?.methodDescriptors?.get("collideBoundingBox").orEmpty()
+                    if (targetCollideDesc !in descs) {
+                        exec.match(RULE_COLLISION_CONTEXT_OVERLOAD, file, line).refuse(
+                            "[MISSING_TARGET_SDK] Target 26.1.2 SDK does not provide Entity.collideBoundingBox(@Nullable Entity, Vec3, AABB, Level, List)."
+                        )
+                        continue
+                    }
+                }
+                val conv = tryConvertCollisionContextArg(arg0, mc)
+                if (conv == null) {
+                    exec.match(RULE_COLLISION_CONTEXT_OVERLOAD, file, line).refuse(
+                        "[NON_LOSSLESS_FEATURE] Entity.collideBoundingBox(CollisionContext, ...) with '$arg0' cannot be losslessly backported to 26.1.2 Entity.collideBoundingBox(@Nullable Entity, ...); only CollisionContext.empty() and 1-arg CollisionContext.of(Entity) have lossless equivalents."
+                    )
+                    continue
+                }
+                val before = mc.toString()
+                val match = exec.match(RULE_COLLISION_CONTEXT_OVERLOAD, file, line)
+                mc.setArgument(0, conv.first)
+                changes.add(
+                    Change(
+                        file,
+                        line,
+                        "Backport 26.2 Entity.collideBoundingBox(CollisionContext, ...) to 26.1.2 Entity overload (${conv.second})",
+                        before,
+                        mc.toString(),
+                        Confidence.HIGH,
+                        RULE_COLLISION_CONTEXT_OVERLOAD,
+                    )
+                )
+                match.accept()
+                changed = true
+                continue
+            }
+
+            // Case 2: CollisionGetter.getBlockCollisionsFromContext(CollisionContext, AABB) -> getBlockCollisions(@Nullable Entity, AABB)
+            if (mc.nameAsString == "getBlockCollisionsFromContext" && mc.arguments.size == 2) {
+                val sc = mc.scope.orElse(null)
+                val recvFqn: String?
+                var shadowed = false
+                if (sc != null) {
+                    recvFqn = resolver.resolveExprType(sc)?.replace('$', '.')
+                } else {
+                    val encl = resolver.findEnclosingTypeAndFqn(mc)
+                    recvFqn = encl?.second?.replace('$', '.')
+                    if (encl != null) {
+                        shadowed = encl.first.members.filterIsInstance<MethodDeclaration>()
+                            .any { it.nameAsString == "getBlockCollisionsFromContext" && it.parameters.size == 2 }
+                    }
+                }
+                if (shadowed || recvFqn == null || !resolver.isSubtypeOrEqual(recvFqn, setOf(cgFqn))) continue
+
+                val line = mc.begin.map { it.line }.orElse(1)
+                if (sdk.targetClassIndex.isNotEmpty()) {
+                    val cgMembers = sdk.declaredMembersInTarget("net/minecraft/world/level/CollisionGetter")
+                    val descs = cgMembers?.methodDescriptors?.get("getBlockCollisions").orEmpty()
+                    if (targetBlockCollisionsDesc !in descs) {
+                        exec.match(RULE_COLLISION_CONTEXT_OVERLOAD, file, line).refuse(
+                            "[MISSING_TARGET_SDK] Target 26.1.2 SDK does not provide CollisionGetter.getBlockCollisions(@Nullable Entity, AABB)."
+                        )
+                        continue
+                    }
+                }
+                val arg0 = mc.getArgument(0)
+                val conv = tryConvertCollisionContextArg(arg0, mc)
+                if (conv == null) {
+                    exec.match(RULE_COLLISION_CONTEXT_OVERLOAD, file, line).refuse(
+                        "[NON_LOSSLESS_FEATURE] CollisionGetter.getBlockCollisionsFromContext(CollisionContext, AABB) with '$arg0' cannot be losslessly backported to 26.1.2 getBlockCollisions(@Nullable Entity, AABB); only CollisionContext.empty() and 1-arg CollisionContext.of(Entity) have lossless equivalents."
+                    )
+                    continue
+                }
+                val before = mc.toString()
+                val match = exec.match(RULE_COLLISION_CONTEXT_OVERLOAD, file, line)
+                mc.setName("getBlockCollisions")
+                mc.setArgument(0, conv.first)
+                changes.add(
+                    Change(
+                        file,
+                        line,
+                        "Backport 26.2 CollisionGetter.getBlockCollisionsFromContext to 26.1.2 getBlockCollisions (${conv.second})",
+                        before,
+                        mc.toString(),
+                        Confidence.HIGH,
+                        RULE_COLLISION_CONTEXT_OVERLOAD,
+                    )
+                )
+                match.accept()
+                changed = true
+            }
         }
         return changed
     }

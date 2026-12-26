@@ -56,6 +56,7 @@ internal class Fabric262To2612AstResolver(
     private val knownTypeFqns: Set<String> = emptySet(),
     private val sourceSolver: TypeSolver? = null,
     private val targetSolver: TypeSolver? = null,
+    private val sdk: Fabric262To2612SdkContext? = null,
 ) {
     private val pkgName: String = cu.packageDeclaration.map { it.nameAsString }.orElse("")
 
@@ -565,7 +566,17 @@ internal class Fabric262To2612AstResolver(
                     resolveMixinTargets(td).firstOrNull() ?: typeDeclFqn(td)
                 }
                 if (ownerFqn != null) {
-                    lookupMethodReturnType(ownerFqn, expr.nameAsString)?.let { return it }
+                    if (ownerFqn.replace('$', '.') == "com.mojang.brigadier.context.CommandContext" &&
+                        expr.nameAsString == "getSource" &&
+                        expr.arguments.isEmpty() &&
+                        scopeOpt.isPresent
+                    ) {
+                        val sc = scopeOpt.get()
+                        if (sc is NameExpr) {
+                            findDeclaredVariableTypeArg0(sc, sc.nameAsString)?.let { return it }
+                        }
+                    }
+                    lookupMethodReturnType(ownerFqn, expr.nameAsString, expr.arguments.size)?.let { return it }
                 }
             }
         }
@@ -774,7 +785,7 @@ internal class Fabric262To2612AstResolver(
         return null
     }
 
-    private fun lookupMethodReturnType(ownerFqn: String, methodName: String): String? {
+    private fun lookupMethodReturnType(ownerFqn: String, methodName: String, arity: Int = 0): String? {
         val visited = mutableSetOf<String>()
         val queue = ArrayDeque<String>()
         queue.add(stripGenerics(ownerFqn).replace('$', '.'))
@@ -790,7 +801,44 @@ internal class Fabric262To2612AstResolver(
                     }
                 }
             }
+            sdk?.lookupMethodReturnTypeInSource(cur, methodName, arity)?.let { return it }
             hierarchyParents[cur]?.forEach { queue.add(it) }
+        }
+        return null
+    }
+
+    private fun findDeclaredVariableTypeArg0(anchor: Node, varName: String): String? {
+        fun extractArg0(t: Type): String? {
+            val cit = t as? ClassOrInterfaceType ?: return null
+            val args = cit.typeArguments.orElse(null) ?: return null
+            return if (args.size == 1) resolveTypeFqn(args[0]) else null
+        }
+        var cur: Node? = anchor
+        while (cur != null) {
+            when (cur) {
+                is BlockStmt -> {
+                    val child = findChildContaining(cur, anchor)
+                    for (stmt in cur.statements) {
+                        if (child != null && stmt === child) break
+                        if (stmt.isExpressionStmt) {
+                            val vde = stmt.asExpressionStmt().expression as? VariableDeclarationExpr ?: continue
+                            val v = vde.variables.firstOrNull { it.nameAsString == varName }
+                            if (v != null) return extractArg0(v.type)
+                        }
+                    }
+                }
+                is CallableDeclaration<*> -> {
+                    val p = cur.parameters.firstOrNull { it.nameAsString == varName }
+                    if (p != null) return extractArg0(p.type)
+                }
+                is TypeDeclaration<*> -> {
+                    for (fd in cur.members.filterIsInstance<FieldDeclaration>()) {
+                        val v = fd.variables.firstOrNull { it.nameAsString == varName }
+                        if (v != null) return extractArg0(v.type)
+                    }
+                }
+            }
+            cur = cur.parentNode.orElse(null)
         }
         return null
     }
@@ -1149,6 +1197,7 @@ internal class Fabric262To2612AstResolver(
             "net.minecraft.world.entity.LivingEntity" to setOf("net.minecraft.world.entity.Entity"),
             "net.minecraft.client.multiplayer.ClientLevel" to setOf("net.minecraft.world.level.Level"),
             "net.minecraft.server.level.ServerLevel" to setOf("net.minecraft.world.level.Level"),
+            "net.minecraft.world.level.Level" to setOf("net.minecraft.world.level.CollisionGetter"),
             "net.minecraft.network.chat.MutableComponent" to setOf("net.minecraft.network.chat.Component"),
             "net.minecraft.network.chat.Component" to setOf("net.minecraft.network.chat.FormattedText"),
             "net.minecraft.world.level.block.PointedDripstoneBlock" to setOf("net.minecraft.world.level.block.SpeleothemBlock"),
@@ -1191,6 +1240,12 @@ internal class Fabric262To2612AstResolver(
             ("net.minecraft.client.renderer.GameRenderer" to "mainRenderTarget") to "com.mojang.blaze3d.pipeline.RenderTarget",
             ("net.minecraft.client.renderer.GameRenderer" to "renderBuffers") to "net.minecraft.client.renderer.RenderBuffers",
             ("net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.Context" to "client") to "net.minecraft.client.Minecraft",
+            ("net.minecraft.world.phys.shapes.CollisionContext" to "empty") to "net.minecraft.world.phys.shapes.CollisionContext",
+            ("net.minecraft.world.phys.shapes.CollisionContext" to "emptyWithFluidCollisions") to "net.minecraft.world.phys.shapes.CollisionContext",
+            ("net.minecraft.world.phys.shapes.CollisionContext" to "of") to "net.minecraft.world.phys.shapes.CollisionContext",
+            ("net.minecraft.world.phys.shapes.CollisionContext" to "positionContext") to "net.minecraft.world.phys.shapes.CollisionContext",
+            ("net.minecraft.world.phys.shapes.CollisionContext" to "placementContext") to "net.minecraft.world.phys.shapes.CollisionContext",
+            ("net.minecraft.world.phys.shapes.CollisionContext" to "withPosition") to "net.minecraft.world.phys.shapes.CollisionContext",
             ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "of") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
             ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "ofFullCopy") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",
             ("net.minecraft.world.level.block.state.BlockBehaviour.Properties" to "ofLegacyCopy") to "net.minecraft.world.level.block.state.BlockBehaviour.Properties",

@@ -1754,6 +1754,415 @@ class Fabric262To2612MigrationTest {
         )
         val resDeprecated = Fabric262To2612GradleAndResourcePass(sdkWithJij).apply(dirDeprecatedFabric)
         assertTrue(resDeprecated.refusals.any { it.reason.contains("[MISSING_TARGET_SDK]") && it.reason.contains("'fabric'") }, "${resDeprecated.refusals}")
+
+        // Negative 3: "fabric-api": "*" when target SDK lacks fabric-api JAR -> refuses [MISSING_TARGET_SDK] atomically!
+        val dirStarMissingFapi = tempDir.resolve("dep-star-missing-fapi")
+        writeProject(dirStarMissingFapi)
+        val fmjStarMissing = dirStarMissingFapi.resolve("src/main/resources/fabric.mod.json")
+        fmjStarMissing.writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.20.1","minecraft":"~26.2","fabric-api":"*","java":">=25"}}"""
+        )
+        val origStarFmj = fmjStarMissing.readText()
+        val resStarMissing = Fabric262To2612GradleAndResourcePass(
+            Fabric262To2612SdkContext(targetClasspathOverride = listOf(loaderJar))
+        ).apply(dirStarMissingFapi)
+        assertTrue(
+            resStarMissing.refusals.any {
+                it.ruleId == Fabric262To2612GradleAndResourcePass.RULE_FABRIC_MOD_JSON &&
+                    it.reason.contains("[MISSING_TARGET_SDK]") &&
+                    it.reason.contains("fabric-api")
+            },
+            "${resStarMissing.refusals}"
+        )
+        assertEquals(origStarFmj, fmjStarMissing.readText())
+    }
+
+    @Test
+    fun `enforces strict 0_x and 0_0_x caret SemVer bounds for fabric-api depends`() {
+        val sdk = targetSdkWithLoaderAndFapi() // fabric-api = 0.155.5+26.1.2
+
+        // Positive 1: ^0.155.0 is satisfied by 0.155.5 (same minor) -> left untouched
+        val dirCaretSat = tempDir.resolve("fapi-caret-sat")
+        writeProject(dirCaretSat)
+        dirCaretSat.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.20.1","minecraft":"~26.2","fabric-api":"^0.155.0","java":">=25"}}"""
+        )
+        val resCaretSat = Fabric262To2612GradleAndResourcePass(sdk).apply(dirCaretSat)
+        assertTrue(resCaretSat.refusals.isEmpty(), "${resCaretSat.refusals}")
+        assertTrue(dirCaretSat.resolve("src/main/resources/fabric.mod.json").readText().contains("\"^0.155.0\""))
+
+        // Positive 2: ^0.161.2 (26.2 lower bound) -> backported to >=0.155.5+26.1.2
+        val dirCaret262 = tempDir.resolve("fapi-caret-262")
+        writeProject(dirCaret262)
+        dirCaret262.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.20.1","minecraft":"~26.2","fabric-api":"^0.161.2","java":">=25"}}"""
+        )
+        val resCaret262 = Fabric262To2612GradleAndResourcePass(sdk).apply(dirCaret262)
+        assertTrue(resCaret262.refusals.isEmpty(), "${resCaret262.refusals}")
+        assertTrue(dirCaret262.resolve("src/main/resources/fabric.mod.json").readText().contains("\">=0.155.5+26.1.2\""))
+
+        // Negative 1: ^0.154.0 locks minor (<0.155.0), excluding 0.155.5 -> refuses [NON_LOSSLESS_FEATURE]
+        val dirCaretMinorExclude = tempDir.resolve("fapi-caret-minor-exclude")
+        writeProject(dirCaretMinorExclude)
+        dirCaretMinorExclude.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.20.1","minecraft":"~26.2","fabric-api":"^0.154.0","java":">=25"}}"""
+        )
+        val resMinorExcl = Fabric262To2612GradleAndResourcePass(sdk).apply(dirCaretMinorExclude)
+        assertTrue(resMinorExcl.refusals.any { it.reason.contains("[NON_LOSSLESS_FEATURE]") && it.reason.contains("caret") }, "${resMinorExcl.refusals}")
+
+        // Negative 2: ^0.0.3 locks patch (<0.0.4), excluding target 0.0.4+26.1.2 -> refuses [NON_LOSSLESS_FEATURE]
+        val loaderJar = writeSyntheticModJar(tempDir.resolve("loader-004.jar"), "fabricloader", "0.19.5")
+        val fapi004Jar = writeSyntheticModJar(tempDir.resolve("fapi-004.jar"), "fabric-api", "0.0.4+26.1.2")
+        val sdk004 = Fabric262To2612SdkContext(targetClasspathOverride = listOf(loaderJar, fapi004Jar))
+        val dirCaretPatchExclude = tempDir.resolve("fapi-caret-patch-exclude")
+        writeProject(dirCaretPatchExclude)
+        dirCaretPatchExclude.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.20.1","minecraft":"~26.2","fabric-api":"^0.0.3","java":">=25"}}"""
+        )
+        val resPatchExcl = Fabric262To2612GradleAndResourcePass(sdk004).apply(dirCaretPatchExclude)
+        assertTrue(resPatchExcl.refusals.any { it.reason.contains("[NON_LOSSLESS_FEATURE]") && it.reason.contains("caret") }, "${resPatchExcl.refusals}")
+    }
+
+    @Test
+    fun `lowers explicit Java 26 build and property settings to Java 25 and refuses preview or Java 27 plus or Java 26 stdlib APIs`() {
+        val sdk = targetSdkWithLoaderAndFapi()
+
+        // Positive: Groovy build.gradle + gradle.properties + fabric.mod.json with explicit Java 26 -> lowered to 25
+        val dirOk = tempDir.resolve("java26-lower-ok")
+        writeProject(dirOk)
+        dirOk.resolve("gradle.properties").writeText(
+            dirOk.resolve("gradle.properties").readText() +
+                "java_release=26\n" +
+                "java_version_min=26\n" +
+                "java_version=26\n"
+        )
+        dirOk.resolve("build.gradle").writeText(
+            """
+            plugins { id 'net.fabricmc.fabric-loom' version '1.20.2' }
+            dependencies {
+                minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
+                implementation "net.fabricmc:fabric-loader:${'$'}{project.loader_version}"
+                implementation "net.fabricmc.fabric-api:fabric-api:${'$'}{project.fabric_version}"
+            }
+            java {
+                toolchain { languageVersion = JavaLanguageVersion.of(26) }
+                sourceCompatibility = JavaVersion.VERSION_26
+                targetCompatibility = JavaVersion.toVersion(26)
+            }
+            tasks.withType(JavaCompile).configureEach {
+                it.options.release = 26
+                it.options.release.set(26)
+            }
+            """.trimIndent() + "\n"
+        )
+        dirOk.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.20.1","minecraft":"~26.2","java":">=26"}}"""
+        )
+        val okRes = Fabric262To2612GradleAndResourcePass(sdk).apply(dirOk)
+        assertTrue(okRes.refusals.isEmpty(), "${okRes.refusals}")
+        val outProps = dirOk.resolve("gradle.properties").readText()
+        assertTrue(outProps.contains("java_release=25") && outProps.contains("java_version_min=25") && outProps.contains("java_version=25"), outProps)
+        val outBuild = dirOk.resolve("build.gradle").readText()
+        assertTrue(outBuild.contains("JavaLanguageVersion.of(25)"), outBuild)
+        assertTrue(outBuild.contains("JavaVersion.VERSION_25"), outBuild)
+        assertTrue(outBuild.contains("JavaVersion.toVersion(25)"), outBuild)
+        assertTrue(outBuild.contains("it.options.release = 25"), outBuild)
+        assertTrue(outBuild.contains("it.options.release.set(25)"), outBuild)
+        assertTrue(dirOk.resolve("src/main/resources/fabric.mod.json").readText().contains("\"java\": \">=25\""))
+
+        // Negative 1: --enable-preview in build.gradle -> refuses [NON_LOSSLESS_FEATURE] with zero disk writes
+        val dirPreview = tempDir.resolve("java26-preview-refuse")
+        writeProject(dirPreview)
+        val previewBuild = dirPreview.resolve("build.gradle")
+        previewBuild.writeText(
+            previewBuild.readText() +
+                "tasks.withType(JavaCompile).configureEach { it.options.compilerArgs += ['--enable-preview']; it.options.release = 26 }\n"
+        )
+        val origPreviewBuild = previewBuild.readText()
+        val resPreview = Fabric262To2612GradleAndResourcePass(sdk).apply(dirPreview)
+        assertTrue(
+            resPreview.refusals.any {
+                it.ruleId == Fabric262To2612GradleAndResourcePass.RULE_JAVA_VERSION &&
+                    it.reason.contains("[NON_LOSSLESS_FEATURE]") &&
+                    it.reason.contains("--enable-preview")
+            },
+            "${resPreview.refusals}"
+        )
+        assertEquals(origPreviewBuild, previewBuild.readText())
+
+        // Negative 2: Java 27 in gradle.properties / build.gradle -> refuses [NON_LOSSLESS_FEATURE]
+        val dirJava27 = tempDir.resolve("java27-refuse")
+        writeProject(dirJava27)
+        dirJava27.resolve("gradle.properties").writeText(dirJava27.resolve("gradle.properties").readText() + "java_version=27\n")
+        val resJava27 = Fabric262To2612GradleAndResourcePass(sdk).apply(dirJava27)
+        assertTrue(resJava27.refusals.any { it.ruleId == Fabric262To2612GradleAndResourcePass.RULE_JAVA_VERSION && it.reason.contains("[NON_LOSSLESS_FEATURE]") }, "${resJava27.refusals}")
+
+        // Negative 3: Java 26-only stdlib API (java.lang.StableValue) -> ValidationPass refuses [NON_LOSSLESS_FEATURE]
+        val dirStableVal = tempDir.resolve("java26-stablevalue")
+        writeProject(
+            dirStableVal,
+            javaFiles = mapOf(
+                "com/synth/demo/UsesStableValue.java" to """
+                    package com.synth.demo;
+                    import java.lang.StableValue;
+                    public class UsesStableValue { StableValue<String> sv; }
+                """.trimIndent() + "\n"
+            ),
+        )
+        val resSv = Fabric262To2612ValidationPass(sdk).apply(dirStableVal)
+        assertTrue(resSv.refusals.any { it.reason.contains("[NON_LOSSLESS_FEATURE]") && it.reason.contains("StableValue") }, "${resSv.refusals}")
+    }
+
+    @Test
+    fun `backports CollisionContext empty and 1-arg of to Entity overloads with bytecode proof and refuses arbitrary CollisionContext`() {
+        val targetJar = tempDir.resolve("mc-26.1.2-collision.jar")
+        writeSyntheticJar(
+            targetJar,
+            mapOf(
+                "net/minecraft/world/entity/Entity" to minimalClassBytes(
+                    "net/minecraft/world/entity/Entity",
+                    fields = emptyList(),
+                    methods = listOf("collideBoundingBox"),
+                    methodDescs = mapOf(
+                        "collideBoundingBox" to "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/phys/Vec3;Lnet/minecraft/world/phys/AABB;Lnet/minecraft/world/level/Level;Ljava/util/List;)Lnet/minecraft/world/phys/Vec3;",
+                    ),
+                ),
+                "net/minecraft/world/level/CollisionGetter" to minimalClassBytes(
+                    "net/minecraft/world/level/CollisionGetter",
+                    fields = emptyList(),
+                    methods = listOf("getBlockCollisions"),
+                    methodDescs = mapOf(
+                        "getBlockCollisions" to "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/phys/AABB;)Ljava/lang/Iterable;",
+                    ),
+                ),
+            ),
+        )
+        val sdkOk = Fabric262To2612SdkContext(targetJarOverride = targetJar)
+
+        // Positive: CollisionContext.empty() -> (Entity) null and CollisionContext.of(player) -> player (plus unused CollisionContext import pruned)
+        val dirOk = tempDir.resolve("collision-ok")
+        writeProject(
+            dirOk,
+            javaFiles = mapOf(
+                "com/synth/demo/CollisionTest.java" to """
+                    package com.synth.demo;
+                    import java.util.List;
+                    import net.minecraft.world.entity.Entity;
+                    import net.minecraft.world.entity.player.Player;
+                    import net.minecraft.world.level.Level;
+                    import net.minecraft.world.phys.AABB;
+                    import net.minecraft.world.phys.Vec3;
+                    import net.minecraft.world.phys.shapes.CollisionContext;
+                    public class CollisionTest {
+                        public Object run(Player player, Vec3 mv, AABB box, Level level) {
+                            Vec3 v1 = Entity.collideBoundingBox(CollisionContext.empty(), mv, box, level, List.of());
+                            Vec3 v2 = Entity.collideBoundingBox(CollisionContext.of(player), mv, box, level, List.of());
+                            Vec3 v3 = Entity.collideBoundingBox(player, mv, box, level, List.of());
+                            Iterable<?> c1 = level.getBlockCollisionsFromContext(CollisionContext.empty(), box);
+                            Iterable<?> c2 = level.getBlockCollisionsFromContext(CollisionContext.of(player), box);
+                            return new Object[] { v1, v2, v3, c1, c2 };
+                        }
+                    }
+                """.trimIndent() + "\n"
+            ),
+        )
+        val okRes = Fabric262To2612ApiPass(sdkOk).apply(dirOk)
+        assertTrue(okRes.refusals.isEmpty(), "${okRes.refusals}")
+        val outOk = dirOk.resolve("src/main/java/com/synth/demo/CollisionTest.java").readText()
+        assertTrue(outOk.contains("Vec3 v1 = Entity.collideBoundingBox((Entity) null, mv, box, level, List.of());"), outOk)
+        assertTrue(outOk.contains("Vec3 v2 = Entity.collideBoundingBox(player, mv, box, level, List.of());"), outOk)
+        assertTrue(outOk.contains("Vec3 v3 = Entity.collideBoundingBox(player, mv, box, level, List.of());"), outOk)
+        assertTrue(outOk.contains("level.getBlockCollisions((Entity) null, box)"), outOk)
+        assertTrue(outOk.contains("level.getBlockCollisions(player, box)"), outOk)
+        assertFalse(outOk.contains("CollisionContext"), outOk)
+
+        // Shadowed local Entity/CollisionContext must remain completely untouched
+        val dirShadow = tempDir.resolve("collision-shadow")
+        writeProject(
+            dirShadow,
+            javaFiles = mapOf(
+                "com/synth/demo/ShadowCollision.java" to """
+                    package com.synth.demo;
+                    import java.util.List;
+                    public class ShadowCollision {
+                        static class CollisionContext { static CollisionContext empty() { return new CollisionContext(); } }
+                        static class Entity { static Object collideBoundingBox(CollisionContext c, Object a, Object b, Object d, List<?> l) { return null; } }
+                        public Object run() { return Entity.collideBoundingBox(CollisionContext.empty(), null, null, null, List.of()); }
+                    }
+                """.trimIndent() + "\n"
+            ),
+        )
+        val shadowRes = Fabric262To2612ApiPass(sdkOk).apply(dirShadow)
+        assertTrue(shadowRes.refusals.isEmpty() && shadowRes.changes.isEmpty(), "${shadowRes.refusals} ${shadowRes.changes}")
+
+        // Negative 1: arbitrary CollisionContext expressions (var, 2-arg of, emptyWithFluidCollisions) -> refuse [NON_LOSSLESS_FEATURE]
+        val dirBad = tempDir.resolve("collision-bad")
+        writeProject(
+            dirBad,
+            javaFiles = mapOf(
+                "com/synth/demo/BadCollision.java" to """
+                    package com.synth.demo;
+                    import java.util.List;
+                    import net.minecraft.world.entity.Entity;
+                    import net.minecraft.world.entity.player.Player;
+                    import net.minecraft.world.level.Level;
+                    import net.minecraft.world.phys.AABB;
+                    import net.minecraft.world.phys.Vec3;
+                    import net.minecraft.world.phys.shapes.CollisionContext;
+                    public class BadCollision {
+                        public Object bad(CollisionContext ctx, Player player, Vec3 mv, AABB box, Level level) {
+                            Vec3 a = Entity.collideBoundingBox(ctx, mv, box, level, List.of());
+                            Vec3 b = Entity.collideBoundingBox(CollisionContext.of(player, true), mv, box, level, List.of());
+                            Vec3 c = Entity.collideBoundingBox(CollisionContext.emptyWithFluidCollisions(), mv, box, level, List.of());
+                            return new Object[] { a, b, c };
+                        }
+                    }
+                """.trimIndent() + "\n"
+            ),
+        )
+        val badRes = Fabric262To2612ApiPass(sdkOk).apply(dirBad)
+        assertEquals(
+            3,
+            badRes.refusals.count {
+                it.ruleId == Fabric262To2612ApiPass.RULE_COLLISION_CONTEXT_OVERLOAD &&
+                    it.reason.contains("[NON_LOSSLESS_FEATURE]")
+            },
+            "${badRes.refusals}"
+        )
+
+        // Negative 2: target SDK populated without Entity.collideBoundingBox(Entity, ...) -> refuses [MISSING_TARGET_SDK]
+        val badSdkJar = tempDir.resolve("mc-26.1.2-no-collide.jar")
+        writeSyntheticJar(
+            badSdkJar,
+            mapOf("net/minecraft/resources/Identifier" to minimalClassBytes("net/minecraft/resources/Identifier", emptyList(), emptyList())),
+        )
+        val dirNoSdk = tempDir.resolve("collision-no-sdk")
+        writeProject(
+            dirNoSdk,
+            javaFiles = mapOf(
+                "com/synth/demo/NoSdkCollision.java" to """
+                    package com.synth.demo;
+                    import java.util.List;
+                    import net.minecraft.world.entity.Entity;
+                    import net.minecraft.world.level.Level;
+                    import net.minecraft.world.phys.AABB;
+                    import net.minecraft.world.phys.Vec3;
+                    import net.minecraft.world.phys.shapes.CollisionContext;
+                    public class NoSdkCollision {
+                        public Vec3 f(Vec3 mv, AABB box, Level level) {
+                            return Entity.collideBoundingBox(CollisionContext.empty(), mv, box, level, List.of());
+                        }
+                    }
+                """.trimIndent() + "\n"
+            ),
+        )
+        val noSdkRes = Fabric262To2612ApiPass(Fabric262To2612SdkContext(targetJarOverride = badSdkJar)).apply(dirNoSdk)
+        assertTrue(
+            noSdkRes.refusals.any {
+                it.ruleId == Fabric262To2612ApiPass.RULE_COLLISION_CONTEXT_OVERLOAD &&
+                    it.reason.contains("[MISSING_TARGET_SDK]")
+            },
+            "${noSdkRes.refusals}"
+        )
+    }
+
+    @Test
+    fun `validation pass catches 26_2-only SDK methods through var and CommandContext chains while accepting methods present in 26_1_2`() {
+        val srcJar = tempDir.resolve("mc-26.2-meth.jar")
+        val tgtJar = tempDir.resolve("mc-26.1.2-meth.jar")
+        val srcClasses = mapOf(
+            "net/minecraft/commands/CommandSourceStack" to minimalClassBytes(
+                "net/minecraft/commands/CommandSourceStack",
+                fields = emptyList(),
+                methods = listOf("getServer"),
+                methodDescs = mapOf("getServer" to "()Lnet/minecraft/server/MinecraftServer;"),
+            ),
+            "net/minecraft/server/MinecraftServer" to minimalClassBytes(
+                "net/minecraft/server/MinecraftServer",
+                fields = emptyList(),
+                methods = listOf("getWorldData"),
+                methodDescs = mapOf("getWorldData" to "()Lnet/minecraft/world/level/storage/WorldData;"),
+            ),
+            "net/minecraft/world/level/storage/WorldData" to minimalClassBytes(
+                "net/minecraft/world/level/storage/WorldData",
+                fields = emptyList(),
+                methods = listOf("isAllowCommands", "setAllowCommands"),
+                methodDescs = mapOf("isAllowCommands" to "()Z", "setAllowCommands" to "(Z)V"),
+            ),
+        )
+        val tgtClasses = mapOf(
+            "net/minecraft/commands/CommandSourceStack" to minimalClassBytes(
+                "net/minecraft/commands/CommandSourceStack",
+                fields = emptyList(),
+                methods = listOf("getServer"),
+                methodDescs = mapOf("getServer" to "()Lnet/minecraft/server/MinecraftServer;"),
+            ),
+            "net/minecraft/server/MinecraftServer" to minimalClassBytes(
+                "net/minecraft/server/MinecraftServer",
+                fields = emptyList(),
+                methods = listOf("getWorldData"),
+                methodDescs = mapOf("getWorldData" to "()Lnet/minecraft/world/level/storage/WorldData;"),
+            ),
+            "net/minecraft/world/level/storage/WorldData" to minimalClassBytes(
+                "net/minecraft/world/level/storage/WorldData",
+                fields = emptyList(),
+                methods = listOf("isAllowCommands"),
+                methodDescs = mapOf("isAllowCommands" to "()Z"),
+            ),
+        )
+        writeSyntheticJar(srcJar, srcClasses)
+        writeSyntheticJar(tgtJar, tgtClasses)
+        val sdk = Fabric262To2612SdkContext(sourceJarOverride = srcJar, targetJarOverride = tgtJar)
+
+        // Negative: 26.2-only WorldData.setAllowCommands via CommandContext<CommandSourceStack> + var -> refuses [MISSING_TARGET_SDK]
+        val dirBad = tempDir.resolve("val-262-only-method")
+        writeProject(
+            dirBad,
+            javaFiles = mapOf(
+                "com/synth/demo/CmdBad.java" to """
+                    package com.synth.demo;
+                    import com.mojang.brigadier.context.CommandContext;
+                    import net.minecraft.commands.CommandSourceStack;
+                    public class CmdBad {
+                        public void run(CommandContext<CommandSourceStack> ctx) {
+                            var source = ctx.getSource();
+                            var server = source.getServer();
+                            server.getWorldData().setAllowCommands(true);
+                        }
+                    }
+                """.trimIndent() + "\n"
+            ),
+        )
+        val badRes = Fabric262To2612ValidationPass(sdk).apply(dirBad)
+        assertTrue(
+            badRes.refusals.any {
+                it.reason.contains("[MISSING_TARGET_SDK]") &&
+                    it.reason.contains("net.minecraft.world.level.storage.WorldData.setAllowCommands")
+            },
+            "${badRes.refusals}"
+        )
+
+        // Positive: WorldData.isAllowCommands present in both 26.2 and 26.1.2 -> passes cleanly!
+        val dirOk = tempDir.resolve("val-2612-method-ok")
+        writeProject(
+            dirOk,
+            javaFiles = mapOf(
+                "com/synth/demo/CmdOk.java" to """
+                    package com.synth.demo;
+                    import com.mojang.brigadier.context.CommandContext;
+                    import net.minecraft.commands.CommandSourceStack;
+                    public class CmdOk {
+                        public boolean run(CommandContext<CommandSourceStack> ctx) {
+                            var source = ctx.getSource();
+                            var server = source.getServer();
+                            return server.getWorldData().isAllowCommands();
+                        }
+                    }
+                """.trimIndent() + "\n"
+            ),
+        )
+        val okRes = Fabric262To2612ValidationPass(sdk).apply(dirOk)
+        assertTrue(okRes.refusals.isEmpty(), "${okRes.refusals}")
     }
 
     @Test
