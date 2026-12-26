@@ -610,8 +610,8 @@ class MultiHopReceiptVerifierTest(unittest.TestCase):
             # 3a. Mutating hop 1 intermediate inventory on disk invalidates reopen fail-closed.
             hop1_proj = inter / "hop-01-forge-1.16.5-to-forge-1.18.2/project"
             hop1_java = hop1_proj / "src/main/java/example/ModMain.java"
-            orig_java = hop1_java.read_text(encoding="utf-8")
-            hop1_java.write_text(orig_java + "// mutated\n", encoding="utf-8")
+            orig_java_bytes = hop1_java.read_bytes()
+            hop1_java.write_bytes(orig_java_bytes + b"// mutated\n")
             with self.assertRaisesRegex(ValueError, "Tampered intermediate inventory at hop 1"):
                 vmr.verify_multihop_receipt(receipt_path, expected_producer_sha256=prod)
 
@@ -640,7 +640,7 @@ class MultiHopReceiptVerifierTest(unittest.TestCase):
                 vmr.verify_multihop_receipt(p_forged_inv, expected_producer_sha256=prod)
 
             # 3c. Stripping provenance from hop 2 fails closed.
-            hop1_java.write_text(orig_java, encoding="utf-8")
+            hop1_java.write_bytes(orig_java_bytes)
             strip_prov = copy.deepcopy(receipt)
             strip_prov["hops"][1]["previousHopProvenanceSha256"] = None
             strip_prov["hops"][1]["hopProvenanceSha256"] = None
