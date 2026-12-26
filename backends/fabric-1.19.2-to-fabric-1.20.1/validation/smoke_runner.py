@@ -345,7 +345,8 @@ def main(argv: list[str] | None = None) -> int:
         "--report",
         str(report_path),
     ]
-    subprocess.run(port_cmd, check=True)
+    port_env = _gradle_env(os.environ, jdk21_home, gradle_home)
+    subprocess.run(port_cmd, env=port_env, check=True)
     report_text = report_path.read_text(encoding="utf-8")
     if not all(f"**Total {metric}**: 0" in report_text for metric in ("errors", "skipped")):
         raise RuntimeError(f"Port report recorded errors in {report_path}")

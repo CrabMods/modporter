@@ -13,6 +13,7 @@ import com.github.javaparser.ast.expr.ArrayInitializerExpr
 import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
+import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.IntegerLiteralExpr
@@ -46,6 +47,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
@@ -501,6 +503,7 @@ internal class Fabric1192TypedApiPass(
         val biomeBridgeFqn = if (basePkg.isEmpty()) BIOME_BRIDGE_SIMPLE else "$basePkg.$BIOME_BRIDGE_SIMPLE"
         var needsLoginHandlerAccessor = false
         var needsBiomeBridge = false
+        val passWrites = linkedMapOf<Path, String>()
 
         for ((file, cu) in parsed) {
             var modified = file in projectModifiedFiles
@@ -2434,8 +2437,8 @@ internal class Fabric1192TypedApiPass(
                 }
             }
 
-            if (modified && write) {
-                file.writeText(cu.toString())
+            if (modified) {
+                passWrites[file.toAbsolutePath().normalize()] = cu.toString()
             }
         }
 
@@ -2467,6 +2470,16 @@ internal class Fabric1192TypedApiPass(
                 )
             )
             sdk.addMixinClass(root, LOGIN_ACCESSOR_SIMPLE)
+        }
+
+        if (sdk.stageAcrossPasses) {
+            if (passWrites.isNotEmpty()) sdk.stageWrites(root, passWrites)
+            if (refusals.isNotEmpty()) sdk.recordRefusals(root, refusals.size)
+        } else if (write && refusals.isEmpty()) {
+            for ((target, content) in passWrites) {
+                target.parent?.let { Files.createDirectories(it) }
+                target.writeText(content)
+            }
         }
 
         return PassResult(
@@ -2562,33 +2575,167 @@ internal class Fabric1192TypedApiPass(
                 }
             }
 
+            val builderChainMethods = setOf("parameter", "optionalParameter", "luck", "putDrop", "random", "add", "addOptional", "addDynamicDrop")
+
+            fun isLootTableGenerateCall(expr: Expression, parent: com.github.javaparser.ast.Node?): Boolean {
+                if (parent !is MethodCallExpr) return false
+                if (parent.nameAsString !in setOf("generateLoot", "generateUnprocessedLoot")) return false
+                if (parent.arguments.firstOrNull() !== expr) return false
+                val sc = parent.scope.orElse(null) ?: return false
+                return resolver.resolveExprType(sc)?.replace('$', '.') == "net.minecraft.loot.LootTable"
+            }
+
+            fun isParameterSetConsumer(buildCall: MethodCallExpr): Boolean {
+                var cur: Expression = buildCall
+                while (cur.parentNode.orElse(null) is EnclosedExpr) {
+                    cur = cur.parentNode.get() as EnclosedExpr
+                }
+                val parent = cur.parentNode.orElse(null) ?: return false
+                if (isLootTableGenerateCall(cur, parent)) return true
+                if (parent is VariableDeclarator && parent.initializer.orElse(null) === cur && parent.type.isVarType) {
+                    val encMd = parent.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+                    val vName = parent.nameAsString
+                    val refs = encMd.body.map { b -> b.findAll(NameExpr::class.java).filter { it.nameAsString == vName } }.orElse(emptyList())
+                    if (refs.isNotEmpty() && refs.all { ne -> isLootTableGenerateCall(ne, ne.parentNode.orElse(null)) }) return true
+                }
+                return false
+            }
+
+            fun isLootContextTypeArg(arg: Expression): Boolean {
+                val argType = resolver.resolveExprType(arg)?.replace('$', '.')
+                return argType == "net.minecraft.loot.context.LootContextType" ||
+                    (arg is FieldAccessExpr && resolver.resolveStaticTypeExpr(arg.scope)?.replace('$', '.') == "net.minecraft.loot.context.LootContextTypes")
+            }
+
+            fun walkBuilderChainTop(start: Expression): Expression {
+                var cur: Expression = start
+                while (true) {
+                    val p = cur.parentNode.orElse(null)
+                    if (p is EnclosedExpr) {
+                        cur = p
+                    } else if (p is MethodCallExpr && p.scope.orElse(null) === cur && p.nameAsString in builderChainMethods) {
+                        cur = p
+                    } else {
+                        return cur
+                    }
+                }
+            }
+
+            fun isDroppedStacksArg(expr: Expression): Boolean {
+                var cur: Expression = expr
+                while (cur.parentNode.orElse(null) is EnclosedExpr) cur = cur.parentNode.get() as EnclosedExpr
+                val p = cur.parentNode.orElse(null) as? MethodCallExpr ?: return false
+                return p.nameAsString == "getDroppedStacks" && p.arguments.size == 2 && p.arguments[1] === cur
+            }
+
             // new LootContext.Builder(serverWorld) -> new LootContextParameterSet.Builder(serverWorld)
+            // ONLY when proven to flow exclusively into LootContextParameterSet consumers (fail-closed otherwise)
             val migratedLocalNames = linkedSetOf<Pair<MethodDeclaration, String>>()
+            val handledBuildCalls = hashSetOf<MethodCallExpr>()
             for (oce in cu.findAll(ObjectCreationExpr::class.java)) {
                 if (oce.arguments.size != 1) continue
                 val tFqn = resolver.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
                 if (tFqn != oldBuilderFqn) continue
                 val arg0Type = resolver.resolveExprType(oce.arguments[0])?.replace('$', '.') ?: continue
                 if (!resolver.isSubtypeOrEqual(arg0Type, setOf("net.minecraft.server.world.ServerWorld"))) continue
+
+                val line = oce.begin.map { it.line }.orElse(1)
+                val chainTop = walkBuilderChainTop(oce)
+                val chainParent = chainTop.parentNode.orElse(null)
+                var provenSafe = false
+                if (chainParent is MethodCallExpr && chainParent.nameAsString == "build" &&
+                    chainParent.arguments.size == 1 && chainParent.scope.orElse(null) === chainTop &&
+                    isLootContextTypeArg(chainParent.arguments[0])
+                ) {
+                    handledBuildCalls.add(chainParent)
+                    if (isParameterSetConsumer(chainParent)) {
+                        provenSafe = true
+                    } else {
+                        refusals.add(
+                            RuleRefusal(
+                                ruleId,
+                                file,
+                                line,
+                                "[NON_LOSSLESS_FEATURE] new LootContext.Builder(ServerWorld).build(...) flows into a LootContext consumer rather than a 1.20.1 LootContextParameterSet consumer."
+                            )
+                        )
+                        continue
+                    }
+                } else if (chainParent is VariableDeclarator && chainParent.initializer.orElse(null) === chainTop) {
+                    val md = chainParent.findAncestor(MethodDeclaration::class.java).orElse(null)
+                    val vName = chainParent.nameAsString
+                    val declTypeOk = chainParent.type.isVarType || resolver.resolveTypeFqn(chainParent.type)?.replace('$', '.') == oldBuilderFqn
+                    val refs = md?.body?.map { b -> b.findAll(NameExpr::class.java).filter { it.nameAsString == vName } }?.orElse(emptyList()).orEmpty()
+                    val allRefsSafe = declTypeOk && refs.isNotEmpty() && refs.all { ne ->
+                        val refTop = walkBuilderChainTop(ne)
+                        val refParent = refTop.parentNode.orElse(null)
+                        when {
+                            refParent is ExpressionStmt -> true
+                            refParent is MethodCallExpr && refParent.nameAsString == "build" &&
+                                refParent.arguments.size == 1 && refParent.scope.orElse(null) === refTop &&
+                                isLootContextTypeArg(refParent.arguments[0]) -> {
+                                handledBuildCalls.add(refParent)
+                                isParameterSetConsumer(refParent)
+                            }
+                            isDroppedStacksArg(refTop) -> true
+                            else -> false
+                        }
+                    }
+                    if (allRefsSafe && md != null) {
+                        provenSafe = true
+                        migratedLocalNames.add(md to vName)
+                    } else {
+                        refusals.add(
+                            RuleRefusal(
+                                ruleId,
+                                file,
+                                line,
+                                "[NON_LOSSLESS_FEATURE] Local LootContext.Builder '$vName' is used outside verified 1.20.1 LootContextParameterSet consumers."
+                            )
+                        )
+                        continue
+                    }
+                } else if (isDroppedStacksArg(chainTop)) {
+                    provenSafe = true
+                }
+
+                if (!provenSafe) {
+                    refusals.add(
+                        RuleRefusal(
+                            ruleId,
+                            file,
+                            line,
+                            "[NON_LOSSLESS_FEATURE] Unattached new LootContext.Builder(ServerWorld) cannot be proven to flow only into 1.20.1 LootContextParameterSet consumers."
+                        )
+                    )
+                    continue
+                }
+
                 val before = oce.type.toString()
                 val nt = makeNewBuilderType(oce, resolver, importsToAdd)
                 oce.setType(nt)
-                mark(oce.begin.map { it.line }.orElse(1), "Migrate new LootContext.Builder(ServerWorld) -> new LootContextParameterSet.Builder(ServerWorld)", before, nt.toString())
-                val vd = oce.findAncestor(VariableDeclarator::class.java).orElse(null)
-                val md = oce.findAncestor(MethodDeclaration::class.java).orElse(null)
-                if (vd != null && md != null) migratedLocalNames.add(md to vd.nameAsString)
+                mark(line, "Migrate new LootContext.Builder(ServerWorld) -> new LootContextParameterSet.Builder(ServerWorld)", before, nt.toString())
             }
 
             for (mc in cu.findAll(MethodCallExpr::class.java)) {
+                if (mc in handledBuildCalls) continue
                 if (mc.nameAsString != "build" || mc.arguments.size != 1) continue
                 val scope = mc.scope.orElse(null) ?: continue
                 val scopeType = resolver.resolveExprType(scope)?.replace('$', '.') ?: continue
                 if (scopeType != oldBuilderFqn) continue
-                val arg0 = mc.arguments[0]
-                val arg0Type = resolver.resolveExprType(arg0)?.replace('$', '.')
-                val isLootCtxType = arg0Type == "net.minecraft.loot.context.LootContextType" ||
-                    (arg0 is FieldAccessExpr && resolver.resolveStaticTypeExpr(arg0.scope)?.replace('$', '.') == "net.minecraft.loot.context.LootContextTypes")
-                if (!isLootCtxType) continue
+                if (!isLootContextTypeArg(mc.arguments[0])) continue
+                val line = mc.begin.map { it.line }.orElse(1)
+                if (!isParameterSetConsumer(mc)) {
+                    refusals.add(
+                        RuleRefusal(
+                            ruleId,
+                            file,
+                            line,
+                            "[NON_LOSSLESS_FEATURE] LootContext.Builder.build(LootContextType) flows into a LootContext consumer; 1.20.1 LootContextParameterSet.Builder.build(...) returns LootContextParameterSet."
+                        )
+                    )
+                    continue
+                }
                 val md = mc.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
                 if (scope is NameExpr) {
                     val vName = scope.nameAsString
@@ -2627,31 +2774,84 @@ internal class Fabric1192TypedApiPass(
             val postResolver = Fabric1192AstResolver(cu, allTypes, typeSolver = sourceSolver, symbolSolverActive = hasSolver)
 
             // Migrate LootContextParameterSet.Builder methods:
-            //   1. .parameter(k, v) -> .add(k, v) and .optionalParameter(k, v) -> .addOptional(k, v)
+            //   1. .parameter(k, v) -> .add(k, v), .optionalParameter(k, v) -> .addOptional(k, v), .putDrop(id, drop) -> .addDynamicDrop(id, drop)
             //   2. .random(seedOrRng) -> move seed to LootTable.generateLoot(params, seed) (fail-closed otherwise)
             val hasBuilderAdd = targetIndex == null || targetIndex.hasMethod("net.minecraft.loot.context.LootContextParameterSet\$Builder", "add")
+            val hasAddDynamicDrop = targetIndex == null || targetIndex.hasMethod("net.minecraft.loot.context.LootContextParameterSet\$Builder", "addDynamicDrop")
+            val hasGetOptional = targetIndex == null || targetIndex.hasMethod("net.minecraft.loot.context.LootContextParameterSet\$Builder", "getOptional")
             if (hasBuilderAdd) {
                 for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
-                    if ((mc.nameAsString != "parameter" && mc.nameAsString != "optionalParameter") || mc.arguments.size != 2) continue
                     val sc = mc.scope.orElse(null) ?: continue
                     val scType = postResolver.resolveExprType(sc)?.replace('$', '.') ?: continue
                     if (scType != newBuilderFqn) continue
                     val line = mc.begin.map { it.line }.orElse(1)
                     val before = mc.toString()
-                    if (mc.nameAsString == "parameter") {
-                        mc.setName("add")
-                        mark(line, "Migrate LootContextParameterSet.Builder.parameter -> add", before, mc.toString())
-                    } else {
-                        mc.setName("addOptional")
-                        mark(line, "Migrate LootContextParameterSet.Builder.optionalParameter -> addOptional", before, mc.toString())
+                    when {
+                        mc.nameAsString == "parameter" && mc.arguments.size == 2 -> {
+                            mc.setName("add")
+                            mark(line, "Migrate LootContextParameterSet.Builder.parameter -> add", before, mc.toString())
+                        }
+                        mc.nameAsString == "optionalParameter" && mc.arguments.size == 2 -> {
+                            mc.setName("addOptional")
+                            mark(line, "Migrate LootContextParameterSet.Builder.optionalParameter -> addOptional", before, mc.toString())
+                        }
+                        mc.nameAsString == "getNullable" && mc.arguments.size == 1 -> {
+                            if (hasGetOptional) {
+                                mc.setName("getOptional")
+                                mark(line, "Migrate LootContextParameterSet.Builder.getNullable -> getOptional", before, mc.toString())
+                            } else {
+                                refusals.add(RuleRefusal(ruleId, file, line, "[MISSING_TARGET_SDK] Target LootContextParameterSet.Builder missing getOptional for getNullable."))
+                            }
+                        }
+                        mc.nameAsString == "putDrop" && mc.arguments.size == 2 -> {
+                            val dropArg = mc.arguments[1]
+                            if (hasAddDynamicDrop && dropArg is LambdaExpr && dropArg.parameters.size == 2) {
+                                val ctxParam = dropArg.parameters[0].nameAsString
+                                val usesCtx = dropArg.body.findAll(NameExpr::class.java).any { it.nameAsString == ctxParam }
+                                if (!usesCtx) {
+                                    dropArg.parameters.removeAt(0)
+                                    mc.setName("addDynamicDrop")
+                                    mark(line, "Migrate LootContextParameterSet.Builder.putDrop((unusedCtx, consumer) -> ...) -> addDynamicDrop((consumer) -> ...)", before, mc.toString())
+                                } else {
+                                    refusals.add(
+                                        RuleRefusal(
+                                            ruleId,
+                                            file,
+                                            line,
+                                            "[NON_LOSSLESS_FEATURE] LootContext.Builder.putDrop lambda references removed LootContext parameter '$ctxParam'; 1.20.1 DynamicDrop only provides Consumer<ItemStack>."
+                                        )
+                                    )
+                                }
+                            } else {
+                                refusals.add(
+                                    RuleRefusal(
+                                        ruleId,
+                                        file,
+                                        line,
+                                        "[NON_LOSSLESS_FEATURE] LootContext.Builder.putDrop cannot be losslessly migrated to 1.20.1 LootContextParameterSet.Builder.addDynamicDrop(Identifier, DynamicDrop)."
+                                    )
+                                )
+                            }
+                        }
                     }
                 }
                 for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
-                    if (mc.nameAsString != "random" || mc.arguments.size != 1) continue
+                    if (mc.nameAsString != "random") continue
                     val sc = mc.scope.orElse(null) ?: continue
                     val scType = postResolver.resolveExprType(sc)?.replace('$', '.') ?: continue
                     if (scType != newBuilderFqn) continue
                     val line = mc.begin.map { it.line }.orElse(1)
+                    if (mc.arguments.size != 1) {
+                        refusals.add(
+                            RuleRefusal(
+                                ruleId,
+                                file,
+                                line,
+                                "[NON_LOSSLESS_FEATURE] LootContext.Builder.random(${mc.arguments.size} args) has no lossless mapping on 1.20.1 LootContextParameterSet.Builder."
+                            )
+                        )
+                        continue
+                    }
                     val rngArg = mc.arguments[0]
                     val rngType = postResolver.resolveExprType(rngArg)?.replace('$', '.')
                     val seedExprStr = when (rngType) {

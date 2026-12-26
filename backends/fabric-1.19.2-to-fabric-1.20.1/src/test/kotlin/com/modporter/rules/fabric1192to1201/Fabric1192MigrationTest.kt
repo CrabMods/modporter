@@ -1728,4 +1728,386 @@ class Fabric1192MigrationTest {
         assertFalse(idx.hasMethod("com.demo.LookupImpl", "getLootTable"))
         assertTrue(idx.hasMethodInHierarchy("com.demo.LookupImpl", "getLootTable"))
     }
+
+    private fun snapshotProjectFiles(root: Path): Map<String, String> {
+        val snap = sortedMapOf<String, String>()
+        Files.walk(root).use { stream ->
+            stream.filter { Files.isRegularFile(it) }.forEach { p ->
+                snap[root.relativize(p).toString().replace('\\', '/')] = p.readText()
+            }
+        }
+        return snap
+    }
+
+    @Test
+    fun `enforces zero disk mutations on cross-pass and intra-pass refusals and during analyze`() {
+        val provider = Fabric1192ToFabric1201RulePackProvider()
+        val route = com.modporter.routes.MigrationRoute(
+            id = "fabric-1.19.2-to-fabric-1.20.1",
+            from = "fabric@1.19.2",
+            to = "fabric@1.20.1",
+            rulePacks = listOf("fabric1192-fabric1201"),
+            validationProfile = "fabric-1.20.1",
+            status = com.modporter.routes.RouteStatus.EXPERIMENTAL,
+        )
+        val ctx = com.modporter.routes.MigrationContext(
+            route = route,
+            source = com.modporter.platforms.PlatformProfile("fabric@1.19.2", 17, "yarn", "0.16.10", "8.10.2", "fabric-loom", "1.8.13", "1.19.2", ">=0.14.21", 10, 9),
+            target = com.modporter.platforms.PlatformProfile("fabric@1.20.1", 17, "yarn", "0.16.10", "8.10.2", "fabric-loom", "1.8.13", "1.20.1", ">=0.14.21", 15, 15),
+        )
+
+        // 1. Cross-pass refusal: Pass 1 & Pass 2 succeed cleanly, Pass 3 refuses pack.mcmeta overlays -> ZERO disk mutations
+        val crossProj = tempDir.resolve("m11-cross-refuse")
+        writeProject(
+            crossProj,
+            mapOf(
+                "com/demo/ValidMod.java" to """
+                    package com.demo;
+                    import net.fabricmc.fabric.api.object.builder.v1.block.FabricBlockSettings;
+                    import net.minecraft.block.Block;
+                    import net.minecraft.block.Material;
+                    public class ValidMod {
+                        public static final Block B = new Block(FabricBlockSettings.of(Material.STONE));
+                    }
+                """.trimIndent() + "\n",
+            ),
+            extraResources = mapOf("pack.mcmeta" to """{"pack":{"pack_format":9},"overlays":{"entries":[]}}"""),
+        )
+        val crossBefore = snapshotProjectFiles(crossProj)
+        val crossPasses = provider.create(ctx, com.modporter.registry.PipelineOptions())
+        val crossResults = crossPasses.map { it.apply(crossProj) }
+        assertTrue(crossResults.any { it.refusals.isNotEmpty() }, "Expected Pass 3 refusal on overlays")
+        assertEquals(crossBefore, snapshotProjectFiles(crossProj), "Cross-pass refusal must leave EVERY file on disk untouched")
+
+        // 2. Cross-pass analyze() on a clean migratable project with generated accessWidener -> ZERO disk mutations
+        val analyzeProj = tempDir.resolve("m11-analyze-clean")
+        writeProject(
+            analyzeProj,
+            mapOf(
+                "com/demo/BiomeMod.java" to """
+                    package com.demo;
+                    import net.minecraft.world.biome.Biome;
+                    public class BiomeMod {
+                        public float rain(Biome b) { return b.getDownfall(); }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val analyzeBefore = snapshotProjectFiles(analyzeProj)
+        val analyzePasses = provider.create(ctx, com.modporter.registry.PipelineOptions())
+        val analyzeResults = analyzePasses.map { it.analyze(analyzeProj) }
+        assertTrue(analyzeResults.all { it.refusals.isEmpty() }, "Unexpected analyze refusals: ${analyzeResults.flatMap { it.refusals }}")
+        assertTrue(analyzeResults.sumOf { it.changes.size } > 0, "Expected reported changes during analyze()")
+        assertEquals(analyzeBefore, snapshotProjectFiles(analyzeProj), "analyze() must never mutate disk")
+
+        // 3. Cross-pass apply() on the same project flushes BOTH GradleBuildPass AND ResourcePass build.gradle edits atomically
+        val applyPasses = provider.create(ctx, com.modporter.registry.PipelineOptions())
+        val applyResults = applyPasses.map { it.apply(analyzeProj) }
+        assertTrue(applyResults.all { it.refusals.isEmpty() }, "Unexpected apply refusals: ${applyResults.flatMap { it.refusals }}")
+        val finalBuildGradle = analyzeProj.resolve("build.gradle").readText()
+        assertTrue(finalBuildGradle.contains("1.8.13"), "GradleBuildPass edit must be preserved: $finalBuildGradle")
+        assertTrue(finalBuildGradle.contains("accessWidenerPath"), "ResourcePass accessWidener edit must build on staged build.gradle: $finalBuildGradle")
+
+        // 4. Intra-pass refusal in GradleBuildPass ([MISSING_TARGET_SDK] on gradle.properties) -> ZERO disk mutations
+        val sdkLockDir = tempDir.resolve("m11-sdk-lock")
+        Files.createDirectories(sdkLockDir)
+        fun writeDummyJar(path: Path, entryName: String, body: String): String {
+            java.util.jar.JarOutputStream(Files.newOutputStream(path)).use { jos ->
+                jos.putNextEntry(java.util.jar.JarEntry(entryName))
+                jos.write(body.toByteArray())
+                jos.closeEntry()
+            }
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            return java.util.HexFormat.of().formatHex(md.digest(Files.readAllBytes(path)))
+        }
+        val srcSha = writeDummyJar(sdkLockDir.resolve("src.jar"), "marker1192.txt", "1.19.2")
+        val tgtSha = writeDummyJar(sdkLockDir.resolve("tgt.jar"), "marker1201.txt", "1.20.1")
+        val lockFile = sdkLockDir.resolve("sdk-lock.json")
+        lockFile.writeText(
+            """
+            {
+              "schema": "modporter.sdk-pair.v1",
+              "route": "fabric-1.19.2-to-fabric-1.20.1",
+              "source": { "path": "src.jar", "sha256": "$srcSha" },
+              "target": { "path": "tgt.jar", "sha256": "$tgtSha" },
+              "sourceClasspath": [],
+              "targetClasspath": []
+            }
+            """.trimIndent() + "\n"
+        )
+        val missingSdkProj = tempDir.resolve("m11-gradle-refuse")
+        writeProject(missingSdkProj, mapOf("com/demo/Ok.java" to "package com.demo; public class Ok {}\n"))
+        val gradleBefore = snapshotProjectFiles(missingSdkProj)
+        val sdkWithEmptyPair = Fabric1192SdkContext(com.modporter.registry.SdkPair.resolve(lockFile, ctx))
+        val gradleRes = Fabric1192GradleBuildPass(sdkWithEmptyPair).apply(missingSdkProj)
+        assertTrue(
+            gradleRes.refusals.any { it.reason.contains("[MISSING_TARGET_SDK]") },
+            "Expected [MISSING_TARGET_SDK] refusal on referenced fabric_version/loader_version, got: ${gradleRes.refusals}",
+        )
+        assertEquals(gradleBefore, snapshotProjectFiles(missingSdkProj), "Intra-pass Gradle refusal must leave wrapper/properties/build untouched")
+
+        // 5. Intra-pass refusal in TypedApiPass (File A valid, File B unknown Material) -> File A untouched on disk
+        val apiProj = tempDir.resolve("m11-api-refuse")
+        writeProject(
+            apiProj,
+            mapOf(
+                "com/demo/FileA.java" to """
+                    package com.demo;
+                    import net.fabricmc.fabric.api.object.builder.v1.block.FabricBlockSettings;
+                    import net.minecraft.block.Block;
+                    import net.minecraft.block.Material;
+                    public class FileA {
+                        public static final Block B = new Block(FabricBlockSettings.of(Material.STONE));
+                    }
+                """.trimIndent() + "\n",
+                "com/demo/FileB.java" to """
+                    package com.demo;
+                    import net.fabricmc.fabric.api.object.builder.v1.block.FabricBlockSettings;
+                    import net.minecraft.block.Block;
+                    import net.minecraft.block.Material;
+                    public class FileB {
+                        public static final Block BAD = new Block(FabricBlockSettings.of(Material.NON_EXISTENT_MAT));
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val apiBefore = snapshotProjectFiles(apiProj)
+        val apiRes = Fabric1192TypedApiPass(Fabric1192SdkContext(null)).apply(apiProj)
+        assertTrue(apiRes.refusals.isNotEmpty(), "Expected intra-pass refusal on unknown Material")
+        assertEquals(apiBefore, snapshotProjectFiles(apiProj), "Intra-pass TypedApiPass refusal must leave FileA untouched on disk")
+    }
+
+    @Test
+    fun `refuses static imports, static wildcard imports, wildcard static calls, static field reads, and same-package deleted 1192 types`() {
+        val sdk = Fabric1192SdkContext(null)
+        val cases = listOf(
+            "static-single" to ("com/demo/A.java" to """
+                package com.demo;
+                import static net.minecraft.network.message.DecoratedContents.EMPTY;
+                public class A { Object x = EMPTY; }
+            """.trimIndent() + "\n"),
+            "static-wildcard" to ("com/demo/B.java" to """
+                package com.demo;
+                import static net.minecraft.network.message.MessageMetadata.*;
+                public class B {}
+            """.trimIndent() + "\n"),
+            "wildcard-static-call" to ("com/demo/C.java" to """
+                package com.demo;
+                import net.minecraft.network.message.*;
+                public class C { Object x() { return MessageMetadata.of(null); } }
+            """.trimIndent() + "\n"),
+            "wildcard-static-field" to ("com/demo/D.java" to """
+                package com.demo;
+                import net.minecraft.network.message.*;
+                public class D { Object x() { return DecoratedContents.EMPTY; } }
+            """.trimIndent() + "\n"),
+            "same-package-type" to ("net/minecraft/network/message/E.java" to """
+                package net.minecraft.network.message;
+                public class E { MessageMetadata m; }
+            """.trimIndent() + "\n"),
+        )
+        for ((name, fileSpec) in cases) {
+            val proj = tempDir.resolve("m11-del-$name")
+            writeProject(proj, mapOf(fileSpec))
+            val res = Fabric1192ResourcePass(sdk).apply(proj)
+            assertTrue(
+                res.refusals.any { it.ruleId == "fabric1192.validate-no-deleted-imports" },
+                "Case '$name' must refuse deleted 1.19.2 symbol, got refusals=${res.refusals}",
+            )
+        }
+    }
+
+    @Test
+    fun `migrates LootContext putDrop to addDynamicDrop, skips Override ItemGroup helper, and refuses LootContext consumers`() {
+        val sdk = Fabric1192SdkContext(null)
+
+        // Positive: putDrop((unusedCtx, consumer) -> ...) -> addDynamicDrop((consumer) -> ...) + @Override ItemGroup helper NOT widened
+        val posProj = tempDir.resolve("m11-loot-pos")
+        writeProject(
+            posProj,
+            mapOf(
+                "com/demo/PutDropAndOverride.java" to """
+                    package com.demo;
+                    import java.util.List;
+                    import net.minecraft.block.Block;
+                    import net.minecraft.item.BlockItem;
+                    import net.minecraft.item.Item;
+                    import net.minecraft.item.ItemGroup;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.loot.LootTable;
+                    import net.minecraft.loot.context.LootContext;
+                    import net.minecraft.loot.context.LootContextParameters;
+                    import net.minecraft.loot.context.LootContextTypes;
+                    import net.minecraft.server.world.ServerWorld;
+                    import net.minecraft.util.Identifier;
+                    public class PutDropAndOverride implements ItemFactory {
+                        public List<ItemStack> gen(LootTable table, ServerWorld sw, Identifier id, ItemStack drop) {
+                            return table.generateLoot(
+                                new LootContext.Builder(sw)
+                                    .parameter(LootContextParameters.BLOCK_STATE, null)
+                                    .putDrop(id, (ctx, consumer) -> consumer.accept(drop))
+                                    .build(LootContextTypes.GIFT)
+                            );
+                        }
+                        @Override
+                        public Item make(Block b, ItemGroup g) {
+                            return new BlockItem(b, new Item.Settings().group(g));
+                        }
+                        public void init(Block b) {
+                            make(b, ItemGroup.DECORATIONS);
+                        }
+                    }
+                    interface ItemFactory {
+                        Item make(Block b, ItemGroup g);
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val posRes = Fabric1192TypedApiPass(sdk).apply(posProj)
+        assertTrue(posRes.refusals.isEmpty(), "Unexpected refusals: ${posRes.refusals}")
+        val posOut = posProj.resolve("src/main/java/com/demo/PutDropAndOverride.java").readText()
+        assertTrue(posOut.contains("new LootContextParameterSet.Builder(sw)"), posOut)
+        assertTrue(posOut.contains(".add(LootContextParameters.BLOCK_STATE, null)"), posOut)
+        assertTrue(posOut.contains(".addDynamicDrop(id, (consumer) -> consumer.accept(drop))"), posOut)
+        assertTrue(posOut.contains("public Item make(Block b, ItemGroup g)"), "@Override method parameter must NOT be widened: $posOut")
+
+        // Negative 1: putDrop lambda uses removed LootContext parameter -> refuse fail-closed
+        val negPutDropCtx = tempDir.resolve("m11-loot-neg-putdrop-ctx")
+        writeProject(
+            negPutDropCtx,
+            mapOf(
+                "com/demo/PutDropUsesCtx.java" to """
+                    package com.demo;
+                    import java.util.List;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.loot.LootTable;
+                    import net.minecraft.loot.context.LootContext;
+                    import net.minecraft.loot.context.LootContextParameters;
+                    import net.minecraft.loot.context.LootContextTypes;
+                    import net.minecraft.server.world.ServerWorld;
+                    import net.minecraft.util.Identifier;
+                    public class PutDropUsesCtx {
+                        public List<ItemStack> gen(LootTable table, ServerWorld sw, Identifier id) {
+                            return table.generateLoot(
+                                new LootContext.Builder(sw)
+                                    .putDrop(id, (ctx, consumer) -> consumer.accept(ctx.get(LootContextParameters.TOOL)))
+                                    .build(LootContextTypes.GIFT)
+                            );
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val negPutDropCtxRes = Fabric1192TypedApiPass(sdk).apply(negPutDropCtx)
+        assertTrue(
+            negPutDropCtxRes.refusals.any { it.ruleId == "fabric1192.loot-context" && it.reason.contains("[NON_LOSSLESS_FEATURE]") },
+            "Expected refusal when putDrop lambda uses LootContext param, got: ${negPutDropCtxRes.refusals}",
+        )
+
+        // Negative 2: putDrop receives a LootContext.Dropper variable -> refuse fail-closed
+        val negPutDropVar = tempDir.resolve("m11-loot-neg-putdrop-var")
+        writeProject(
+            negPutDropVar,
+            mapOf(
+                "com/demo/PutDropVar.java" to """
+                    package com.demo;
+                    import java.util.List;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.loot.LootTable;
+                    import net.minecraft.loot.context.LootContext;
+                    import net.minecraft.loot.context.LootContextTypes;
+                    import net.minecraft.server.world.ServerWorld;
+                    import net.minecraft.util.Identifier;
+                    public class PutDropVar {
+                        public List<ItemStack> gen(LootTable table, ServerWorld sw, Identifier id, LootContext.Dropper drop) {
+                            return table.generateLoot(
+                                new LootContext.Builder(sw)
+                                    .putDrop(id, drop)
+                                    .build(LootContextTypes.GIFT)
+                            );
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val negPutDropVarRes = Fabric1192TypedApiPass(sdk).apply(negPutDropVar)
+        assertTrue(
+            negPutDropVarRes.refusals.any { it.ruleId == "fabric1192.loot-context" && it.reason.contains("[NON_LOSSLESS_FEATURE]") },
+            "Expected refusal when putDrop takes LootContext.Dropper variable, got: ${negPutDropVarRes.refusals}",
+        )
+
+        // Negative 3: LootContext ctx = new LootContext.Builder(sw).build(LootContextTypes.GIFT);
+        val negAssign = tempDir.resolve("m11-loot-neg-assign")
+        writeProject(
+            negAssign,
+            mapOf(
+                "com/demo/AssignCtx.java" to """
+                    package com.demo;
+                    import net.minecraft.loot.context.LootContext;
+                    import net.minecraft.loot.context.LootContextTypes;
+                    import net.minecraft.server.world.ServerWorld;
+                    public class AssignCtx {
+                        LootContext buildIt(ServerWorld sw) {
+                            LootContext ctx = new LootContext.Builder(sw).build(LootContextTypes.GIFT);
+                            return ctx;
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val beforeAssign = snapshotProjectFiles(negAssign)
+        val negAssignRes = Fabric1192TypedApiPass(sdk).apply(negAssign)
+        assertTrue(
+            negAssignRes.refusals.any { it.ruleId == "fabric1192.loot-context" && it.reason.contains("[NON_LOSSLESS_FEATURE]") },
+            "Expected refusal when .build(...) is assigned to LootContext, got: ${negAssignRes.refusals}",
+        )
+        assertEquals(beforeAssign, snapshotProjectFiles(negAssign), "Refused LootContext file must remain untouched on disk")
+
+        // Negative 2: unattached return new LootContext.Builder(sw);
+        val negRet = tempDir.resolve("m11-loot-neg-ret")
+        writeProject(
+            negRet,
+            mapOf(
+                "com/demo/RetBuilder.java" to """
+                    package com.demo;
+                    import net.minecraft.loot.context.LootContext;
+                    import net.minecraft.server.world.ServerWorld;
+                    public class RetBuilder {
+                        LootContext.Builder make(ServerWorld sw) {
+                            return new LootContext.Builder(sw);
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val negRetRes = Fabric1192TypedApiPass(sdk).apply(negRet)
+        assertTrue(
+            negRetRes.refusals.any { it.ruleId == "fabric1192.loot-context" && it.reason.contains("[NON_LOSSLESS_FEATURE]") },
+            "Expected refusal on unattached returned LootContext.Builder, got: ${negRetRes.refusals}",
+        )
+
+        // Negative 3: LootCondition.test(b.build(LootContextTypes.GIFT)) expects LootContext
+        val negCond = tempDir.resolve("m11-loot-neg-cond")
+        writeProject(
+            negCond,
+            mapOf(
+                "com/demo/CondCheck.java" to """
+                    package com.demo;
+                    import net.minecraft.loot.condition.LootCondition;
+                    import net.minecraft.loot.context.LootContext;
+                    import net.minecraft.loot.context.LootContextTypes;
+                    public class CondCheck {
+                        boolean check(LootCondition c, LootContext.Builder b) {
+                            return c.test(b.build(LootContextTypes.GIFT));
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val negCondRes = Fabric1192TypedApiPass(sdk).apply(negCond)
+        assertTrue(
+            negCondRes.refusals.any { it.ruleId == "fabric1192.loot-context" && it.reason.contains("[NON_LOSSLESS_FEATURE]") },
+            "Expected refusal when builder.build(...) is passed to LootCondition.test(LootContext), got: ${negCondRes.refusals}",
+        )
+    }
 }

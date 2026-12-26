@@ -20,12 +20,17 @@ import java.util.jar.JarFile
 import java.util.zip.ZipInputStream
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
 
 /**
  * Shared paired SDK context for a single Fabric 1.19.2 -> Fabric 1.20.1 `--sdk-lock` run.
  * Uses Javassist bytecode indices, JavaParser symbol solvers, and in-memory nested JiJ scanning.
  */
-internal class Fabric1192SdkContext(val sdkPair: SdkPair? = null) {
+internal class Fabric1192SdkContext(
+    val sdkPair: SdkPair? = null,
+    val stageAcrossPasses: Boolean = false,
+) {
     data class GeneratedJava(
         val relPath: String,
         val source: String,
@@ -457,6 +462,84 @@ internal class Fabric1192SdkContext(val sdkPair: SdkPair? = null) {
     private val addedClientEntrypoints = ConcurrentHashMap<Path, MutableSet<String>>()
     private val addedMixinClasses = ConcurrentHashMap<Path, MutableSet<String>>()
     private val addedAccessWidenerEntries = ConcurrentHashMap<Path, MutableSet<String>>()
+    private val stagedWrites = ConcurrentHashMap<Path, MutableMap<Path, String>>()
+    private val stagedRefusalCounts = ConcurrentHashMap<Path, Int>()
+
+    fun beginPipelineRun(project: Path) {
+        val norm = project.toAbsolutePath().normalize()
+        stagedWrites.remove(norm)
+        stagedRefusalCounts.remove(norm)
+        generatedJava.remove(norm)
+        addedMainEntrypoints.remove(norm)
+        addedClientEntrypoints.remove(norm)
+        addedMixinClasses.remove(norm)
+        addedAccessWidenerEntries.remove(norm)
+    }
+
+    fun stageWrite(project: Path, file: Path, content: String) {
+        val normProj = project.toAbsolutePath().normalize()
+        val normFile = file.toAbsolutePath().normalize()
+        stagedWrites.computeIfAbsent(normProj) { linkedMapOf() }[normFile] = content
+    }
+
+    fun stageWrites(project: Path, writes: Map<Path, String>) {
+        if (writes.isEmpty()) return
+        val normProj = project.toAbsolutePath().normalize()
+        val map = stagedWrites.computeIfAbsent(normProj) { linkedMapOf() }
+        for ((k, v) in writes) map[k.toAbsolutePath().normalize()] = v
+    }
+
+    fun readEffectiveText(project: Path, file: Path): String {
+        val normProj = project.toAbsolutePath().normalize()
+        val normFile = file.toAbsolutePath().normalize()
+        return stagedWrites[normProj]?.get(normFile) ?: normFile.readText()
+    }
+
+    fun effectiveExists(project: Path, file: Path): Boolean {
+        val normProj = project.toAbsolutePath().normalize()
+        val normFile = file.toAbsolutePath().normalize()
+        return stagedWrites[normProj]?.containsKey(normFile) == true || Files.exists(normFile)
+    }
+
+    fun stagedJavaFiles(project: Path): Set<Path> {
+        val normProj = project.toAbsolutePath().normalize()
+        return stagedWrites[normProj]?.keys?.filter { it.fileName.toString().endsWith(".java") }?.toSet().orEmpty()
+    }
+
+    fun recordRefusals(project: Path, count: Int) {
+        if (count <= 0) return
+        val normProj = project.toAbsolutePath().normalize()
+        stagedRefusalCounts.merge(normProj, count, Int::plus)
+    }
+
+    fun totalRefusalCount(project: Path): Int =
+        stagedRefusalCounts[project.toAbsolutePath().normalize()] ?: 0
+
+    fun flushStagedWrites(project: Path) {
+        val normProj = project.toAbsolutePath().normalize()
+        val writes = stagedWrites.remove(normProj).orEmpty()
+        for ((target, content) in writes) {
+            target.parent?.let { Files.createDirectories(it) }
+            target.writeText(content)
+        }
+        stagedRefusalCounts.remove(normProj)
+        generatedJava.remove(normProj)
+        addedMainEntrypoints.remove(normProj)
+        addedClientEntrypoints.remove(normProj)
+        addedMixinClasses.remove(normProj)
+        addedAccessWidenerEntries.remove(normProj)
+    }
+
+    fun discardStagedWrites(project: Path) {
+        val normProj = project.toAbsolutePath().normalize()
+        stagedWrites.remove(normProj)
+        stagedRefusalCounts.remove(normProj)
+        generatedJava.remove(normProj)
+        addedMainEntrypoints.remove(normProj)
+        addedClientEntrypoints.remove(normProj)
+        addedMixinClasses.remove(normProj)
+        addedAccessWidenerEntries.remove(normProj)
+    }
 
     fun recordGeneratedJava(project: Path, item: GeneratedJava) {
         generatedJava.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedMapOf() }[item.relPath] = item

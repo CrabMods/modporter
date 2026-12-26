@@ -7,6 +7,7 @@ import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ReportNote
 import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.routes.MigrationContext
+import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
@@ -91,11 +92,13 @@ internal class Fabric1192GradleBuildPass(
 
     private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
+        if (sdk.stageAcrossPasses) sdk.beginPipelineRun(root)
         val info = Fabric1192ProjectLayout.inspect(root)
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
         val notes = mutableListOf<ReportNote>()
         val accepted = mutableListOf<String>()
+        val passWrites = linkedMapOf<Path, String>()
 
         val buildFile = info.buildGradleFile ?: root.resolve("build.gradle")
         if (info.mappingMode == Fabric1192ProjectLayout.MappingMode.AMBIGUOUS) {
@@ -107,6 +110,7 @@ internal class Fabric1192GradleBuildPass(
                     "[AMBIGUOUS_TARGET] Ambiguous mapping configuration: both Yarn and officialMojangMappings declared."
                 )
             )
+            if (sdk.stageAcrossPasses) sdk.recordRefusals(root, refusals.size)
             return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
         }
         if (info.mappingMode == Fabric1192ProjectLayout.MappingMode.OFFICIAL) {
@@ -118,6 +122,7 @@ internal class Fabric1192GradleBuildPass(
                     "[UNSUPPORTED_LOADER_API] This Yarn Fabric 1.19.2 -> 1.20.1 backend does not accept official Mojang-mapped projects."
                 )
             )
+            if (sdk.stageAcrossPasses) sdk.recordRefusals(root, refusals.size)
             return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
         }
 
@@ -158,7 +163,7 @@ internal class Fabric1192GradleBuildPass(
                     )
                 )
                 accepted.add("fabric1192.gradle-wrapper")
-                if (write) wrapperProps.writeText(updated)
+                passWrites[wrapperProps.toAbsolutePath().normalize()] = updated
             }
         }
 
@@ -218,8 +223,8 @@ internal class Fabric1192GradleBuildPass(
                     changed = true
                 }
             }
-            if (changed && write) {
-                propsFile.writeText(updatedLines.joinToString(nl))
+            if (changed) {
+                passWrites[propsFile.toAbsolutePath().normalize()] = updatedLines.joinToString(nl)
             }
         }
 
@@ -231,8 +236,8 @@ internal class Fabric1192GradleBuildPass(
             val isKts = settingsFile.fileName.toString().endsWith(".kts")
             updated = rewriteLoomPluginVersion(updated, isKts, settingsFile, changes, accepted)
             updated = rewriteRemovedJcenter(updated, settingsFile, changes, accepted)
-            if (updated != orig && write) {
-                settingsFile.writeText(updated)
+            if (updated != orig) {
+                passWrites[settingsFile.toAbsolutePath().normalize()] = updated
             }
         }
 
@@ -366,9 +371,19 @@ internal class Fabric1192GradleBuildPass(
                 }
             }
 
-            if (updated != orig && write) {
-                bf.writeText(updated)
+            if (updated != orig) {
+                passWrites[bf.toAbsolutePath().normalize()] = updated
                 notes.add(ReportNote("Build", "Preserved sourceSets, publishing, LICENSE, excludes, and nested include declarations."))
+            }
+        }
+
+        if (sdk.stageAcrossPasses) {
+            if (passWrites.isNotEmpty()) sdk.stageWrites(root, passWrites)
+            if (refusals.isNotEmpty()) sdk.recordRefusals(root, refusals.size)
+        } else if (write && refusals.isEmpty()) {
+            for ((target, content) in passWrites) {
+                target.parent?.let { Files.createDirectories(it) }
+                target.writeText(content)
             }
         }
 

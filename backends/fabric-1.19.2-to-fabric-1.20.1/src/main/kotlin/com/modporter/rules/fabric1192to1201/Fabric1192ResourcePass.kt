@@ -3,6 +3,7 @@ package com.modporter.rules.fabric1192to1201
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -64,6 +65,7 @@ internal class Fabric1192ResourcePass(
         "net.minecraft.network.message.MessageMetadata",
         "net.minecraft.network.message.MessageHeader",
         "net.minecraft.network.message.DecoratedContents",
+        "net.minecraft.loot.context.LootContext.Dropper",
         "net.fabricmc.fabric.api.client.itemgroup.FabricItemGroupBuilder",
         "net.fabricmc.fabric.api.event.client.ClientSpriteRegistryCallback",
     )
@@ -89,11 +91,26 @@ internal class Fabric1192ResourcePass(
         val refusals = mutableListOf<RuleRefusal>()
         val notes = mutableListOf<ReportNote>()
         val accepted = mutableListOf<String>()
+        val passWrites = linkedMapOf<Path, String>()
+
+        fun readEffective(p: Path): String {
+            val norm = p.toAbsolutePath().normalize()
+            return passWrites[norm] ?: sdk.readEffectiveText(root, norm)
+        }
+
+        fun existsEffective(p: Path): Boolean {
+            val norm = p.toAbsolutePath().normalize()
+            return norm in passWrites || sdk.effectiveExists(root, norm)
+        }
+
+        fun stage(p: Path, content: String) {
+            passWrites[p.toAbsolutePath().normalize()] = content
+        }
 
         // 1. Emit generated Java helpers without overwriting differing user files
         for (gen in sdk.generatedJava(root)) {
-            val target = info.primaryJavaRoot.resolve(gen.relPath)
-            val collides = Files.exists(target) && (!target.isRegularFile() || target.readText() != gen.source)
+            val target = info.primaryJavaRoot.resolve(gen.relPath).toAbsolutePath().normalize()
+            val collides = existsEffective(target) && (Files.isDirectory(target) || readEffective(target) != gen.source)
             if (collides) {
                 refusals.add(
                     RuleRefusal(
@@ -107,17 +124,14 @@ internal class Fabric1192ResourcePass(
             }
             changes.add(Change(target, 1, gen.description, "(generated)", gen.relPath, Confidence.HIGH, "fabric1192.emit-generated-java"))
             accepted.add(gen.ruleId)
-            if (write) {
-                Files.createDirectories(target.parent)
-                target.writeText(gen.source)
-            }
+            stage(target, gen.source)
         }
 
         // 2. Update fabric.mod.json (+ generated accessWidener if requested)
         val awEntries = sdk.accessWidenerEntries(root)
         val fmj = info.fabricModJson
         if (fmj != null && fmj.isRegularFile()) {
-            val orig = fmj.readText()
+            val orig = readEffective(fmj)
             val obj = Json.parseToJsonElement(orig).jsonObject.toMutableMap()
             var changed = false
 
@@ -125,15 +139,15 @@ internal class Fabric1192ResourcePass(
                 val existingAwName = (obj["accessWidener"] as? JsonPrimitive)?.content
                 val awName = existingAwName ?: "modporter-1192.accesswidener"
                 val awTarget = if (existingAwName != null) {
-                    info.resourceRoots.map { it.resolve(existingAwName) }.firstOrNull { it.isRegularFile() }
+                    info.resourceRoots.map { it.resolve(existingAwName) }.firstOrNull { existsEffective(it) }
                         ?: info.resourceRoots.first().resolve(existingAwName)
                 } else {
                     info.resourceRoots.first().resolve(awName)
                 }
-                val existingText = if (awTarget.isRegularFile()) awTarget.readText() else "accessWidener v2 named\n"
+                val existingText = if (existsEffective(awTarget) && !Files.isDirectory(awTarget)) readEffective(awTarget) else "accessWidener v2 named\n"
                 val existingLines = existingText.lines().map { it.trim() }.toSet()
                 val missing = awEntries.filter { it.trim() !in existingLines }
-                if (missing.isNotEmpty() || !awTarget.isRegularFile()) {
+                if (missing.isNotEmpty() || !existsEffective(awTarget)) {
                     val updatedAw = buildString {
                         append(existingText.trimEnd())
                         append('\n')
@@ -141,17 +155,14 @@ internal class Fabric1192ResourcePass(
                     }
                     changes.add(Change(awTarget, 1, "Emit Fabric v2 accessWidener entries for narrowed/internal 1.20.1 APIs", "(accessWidener)", missing.joinToString("; "), Confidence.HIGH, "fabric1192.emit-generated-java"))
                     accepted.add("fabric1192.emit-generated-java")
-                    if (write) {
-                        Files.createDirectories(awTarget.parent)
-                        awTarget.writeText(updatedAw)
-                    }
+                    stage(awTarget, updatedAw)
                 }
                 if (existingAwName == null) {
                     obj["accessWidener"] = JsonPrimitive(awName)
                     changed = true
                     val bf = info.buildGradleFile
                     if (bf != null && bf.isRegularFile()) {
-                        val bOrig = bf.readText()
+                        val bOrig = readEffective(bf)
                         if (awName !in bOrig) {
                             val isKts = bf.fileName.toString().endsWith(".kts")
                             val relAw = root.relativize(awTarget).toString().replace('\\', '/')
@@ -162,7 +173,7 @@ internal class Fabric1192ResourcePass(
                             }
                             changes.add(Change(bf, 1, "Register generated accessWidener '$relAw' in Loom block", "(no accessWidenerPath)", relAw, Confidence.HIGH, "fabric1192.emit-generated-java"))
                             accepted.add("fabric1192.emit-generated-java")
-                            if (write) bf.writeText(bOrig.trimEnd() + "\n" + snippet)
+                            stage(bf, bOrig.trimEnd() + "\n" + snippet)
                         }
                     }
                 }
@@ -222,7 +233,7 @@ internal class Fabric1192ResourcePass(
                 val rendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(obj)) + "\n"
                 changes.add(Change(fmj, 1, "Update fabric.mod.json minecraft/loader dependencies and entrypoints", "fabric.mod.json (1.19.2)", "fabric.mod.json (1.20.1)", Confidence.HIGH, "fabric1192.fabric-mod-json"))
                 accepted.add("fabric1192.fabric-mod-json")
-                if (write) fmj.writeText(rendered)
+                stage(fmj, rendered)
             }
 
             // 2b. Register any generated Mixin accessor classes in the project's primary mixins.json
@@ -236,10 +247,10 @@ internal class Fabric1192ResourcePass(
                     }
                 }
                 val mixinFile = mixinConfigName?.let { name ->
-                    info.resourceRoots.map { it.resolve(name) }.firstOrNull { it.isRegularFile() }
+                    info.resourceRoots.map { it.resolve(name) }.firstOrNull { existsEffective(it) }
                 }
                 if (mixinFile != null) {
-                    val mOrig = mixinFile.readText()
+                    val mOrig = readEffective(mixinFile)
                     val mObj = Json.parseToJsonElement(mOrig).jsonObject.toMutableMap()
                     val existing = (mObj["mixins"] as? JsonArray)?.map { it.jsonPrimitive.content }?.toMutableList() ?: mutableListOf()
                     var mChanged = false
@@ -254,7 +265,7 @@ internal class Fabric1192ResourcePass(
                         val rendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(mObj)) + "\n"
                         changes.add(Change(mixinFile, 1, "Register generated Mixin accessor(s) in ${mixinFile.fileName}", "mixins.json", addedMixins.joinToString(", "), Confidence.HIGH, "fabric1192.emit-generated-java"))
                         accepted.add("fabric1192.emit-generated-java")
-                        if (write) mixinFile.writeText(rendered)
+                        stage(mixinFile, rendered)
                     }
                 }
             }
@@ -263,21 +274,25 @@ internal class Fabric1192ResourcePass(
         // 3. Migrate pack.mcmeta, smithing recipes, loot conditions, weather functions
         for (resRoot in info.resourceRoots) {
             if (!Files.isDirectory(resRoot)) continue
-            migratePackMcmeta(resRoot, write, changes, refusals, accepted)
-            migrateResourceFiles(resRoot, write, changes, accepted)
+            migratePackMcmeta(resRoot, ::readEffective, ::stage, changes, refusals, accepted)
+            migrateResourceFiles(resRoot, ::readEffective, ::stage, changes, accepted)
         }
 
-        // 4. Validate zero deleted 1.19.2 imports remain after apply
-        if (write) {
-            val updatedInfo = Fabric1192ProjectLayout.inspect(root)
+        // 4. Validate zero deleted 1.19.2 imports or static/type refs remain (inspecting staged in-memory contents)
+        if (write || sdk.stageAcrossPasses) {
+            val allJavaFiles = linkedSetOf<Path>()
+            for (f in info.allJavaFiles) allJavaFiles.add(f.toAbsolutePath().normalize())
+            for (f in sdk.stagedJavaFiles(root)) allJavaFiles.add(f.toAbsolutePath().normalize())
+            for (f in passWrites.keys) if (f.fileName.toString().endsWith(".java")) allJavaFiles.add(f)
+
             val parser = JavaParser(
                 ParserConfiguration()
                     .setCharacterEncoding(UTF_8)
                     .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
             )
             val parsedUpdated = linkedMapOf<Path, com.github.javaparser.ast.CompilationUnit>()
-            for (file in updatedInfo.allJavaFiles) {
-                val res = parser.parse(file)
+            for (file in allJavaFiles) {
+                val res = parser.parse(readEffective(file))
                 if (!res.isSuccessful || res.result.isEmpty) {
                     refusals.add(RuleRefusal("fabric1192.validate-no-deleted-imports", file, 1, "Failed to parse Java AST during validation."))
                     continue
@@ -286,52 +301,86 @@ internal class Fabric1192ResourcePass(
             }
             val allTypes = Fabric1192AstResolver.collectProjectTypes(parsedUpdated)
             val deletedSet = deleted1192Imports
+            val deletedPackages = deletedSet.map { it.substringBeforeLast('.', "") }.filter { it.isNotEmpty() }.toSet()
+            val knownWithDeleted = Fabric1192AstResolver.DEFAULT_KNOWN_TYPES + deletedSet
             for ((file, cu) in parsedUpdated) {
-                val resolver = Fabric1192AstResolver(cu, allTypes)
-                for (imp in cu.imports) {
-                    if (!imp.isStatic && !imp.isAsterisk && imp.nameAsString in deletedSet) {
+                val resolver = Fabric1192AstResolver(cu, allTypes, knownTypeFqns = knownWithDeleted)
+                val reported = hashSetOf<Pair<Int, String>>()
+                fun refuseDeleted(line: Int, fqn: String, kind: String) {
+                    if (reported.add(line to fqn)) {
                         refusals.add(
                             RuleRefusal(
                                 "fabric1192.validate-no-deleted-imports",
                                 file,
-                                imp.begin.map { it.line }.orElse(1),
-                                "[NON_LOSSLESS_FEATURE] Deleted 1.19.2 import remains after migration: ${imp.nameAsString}"
+                                line,
+                                "[NON_LOSSLESS_FEATURE] Deleted 1.19.2 $kind remains after migration: $fqn"
                             )
                         )
+                    }
+                }
+                for (imp in cu.imports) {
+                    val line = imp.begin.map { it.line }.orElse(1)
+                    if (imp.isStatic) {
+                        val name = imp.nameAsString
+                        if (name in deletedSet) {
+                            refuseDeleted(line, name, "static import")
+                        } else if (!imp.isAsterisk) {
+                            val owner = name.substringBeforeLast('.', "")
+                            if (owner in deletedSet) {
+                                refuseDeleted(line, owner, "static import")
+                            }
+                        }
+                    } else if (!imp.isAsterisk && imp.nameAsString in deletedSet) {
+                        refuseDeleted(line, imp.nameAsString, "import")
                     }
                 }
                 val hasWildcards = cu.imports.any { !it.isStatic && it.isAsterisk }
+                val cuPkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
+                val checkUnqualified = hasWildcards || cuPkg in deletedPackages
                 for (t in cu.findAll(ClassOrInterfaceType::class.java)) {
-                    if (t.scope.isEmpty && !hasWildcards) continue
+                    if (t.scope.isEmpty && !checkUnqualified) continue
                     val fqn = resolver.resolveTypeFqn(t)?.replace('$', '.') ?: continue
                     if (fqn in deletedSet) {
-                        refusals.add(
-                            RuleRefusal(
-                                "fabric1192.validate-no-deleted-imports",
-                                file,
-                                t.begin.map { it.line }.orElse(1),
-                                "[NON_LOSSLESS_FEATURE] Deleted 1.19.2 type reference remains after migration: $fqn"
-                            )
-                        )
+                        refuseDeleted(t.begin.map { it.line }.orElse(1), fqn, "type reference")
                     }
                 }
                 for (fa in cu.findAll(FieldAccessExpr::class.java)) {
-                    val fqn = resolver.resolveStaticTypeExpr(fa)?.replace('$', '.') ?: continue
-                    if (fqn in deletedSet) {
-                        refusals.add(
-                            RuleRefusal(
-                                "fabric1192.validate-no-deleted-imports",
-                                file,
-                                fa.begin.map { it.line }.orElse(1),
-                                "[NON_LOSSLESS_FEATURE] Deleted 1.19.2 qualified static reference remains after migration: $fqn"
-                            )
-                        )
+                    val line = fa.begin.map { it.line }.orElse(1)
+                    val scopeFqn = resolver.resolveStaticTypeExpr(fa.scope)?.replace('$', '.')
+                    if (scopeFqn != null && scopeFqn in deletedSet) {
+                        refuseDeleted(line, scopeFqn, "static field reference")
+                    }
+                    val selfFqn = resolver.resolveStaticTypeExpr(fa)?.replace('$', '.')
+                    if (selfFqn != null && selfFqn in deletedSet) {
+                        refuseDeleted(line, selfFqn, "qualified static reference")
+                    }
+                }
+                for (mc in cu.findAll(MethodCallExpr::class.java)) {
+                    val sc = mc.scope.orElse(null) ?: continue
+                    val scopeFqn = resolver.resolveStaticTypeExpr(sc)?.replace('$', '.') ?: continue
+                    if (scopeFqn in deletedSet) {
+                        refuseDeleted(mc.begin.map { it.line }.orElse(1), scopeFqn, "static method call")
                     }
                 }
             }
             if (refusals.none { it.ruleId == "fabric1192.validate-no-deleted-imports" }) {
                 accepted.add("fabric1192.validate-no-deleted-imports")
-                notes.add(ReportNote("Validation", "Verified zero deleted 1.19.2 imports or qualified refs remain across ${updatedInfo.allJavaFiles.size} Java files."))
+                notes.add(ReportNote("Validation", "Verified zero deleted 1.19.2 imports or static/type refs remain across ${allJavaFiles.size} Java files."))
+            }
+        }
+
+        if (sdk.stageAcrossPasses) {
+            if (passWrites.isNotEmpty()) sdk.stageWrites(root, passWrites)
+            if (refusals.isNotEmpty()) sdk.recordRefusals(root, refusals.size)
+            if (write && sdk.totalRefusalCount(root) == 0) {
+                sdk.flushStagedWrites(root)
+            } else {
+                sdk.discardStagedWrites(root)
+            }
+        } else if (write && refusals.isEmpty()) {
+            for ((target, content) in passWrites) {
+                target.parent?.let { Files.createDirectories(it) }
+                target.writeText(content)
             }
         }
 
@@ -347,7 +396,8 @@ internal class Fabric1192ResourcePass(
 
     private fun migratePackMcmeta(
         resRoot: Path,
-        write: Boolean,
+        readEffective: (Path) -> String,
+        stage: (Path, String) -> Unit,
         changes: MutableList<Change>,
         refusals: MutableList<RuleRefusal>,
         accepted: MutableList<String>,
@@ -355,7 +405,7 @@ internal class Fabric1192ResourcePass(
         val metadata = resRoot.resolve("pack.mcmeta")
         if (!metadata.isRegularFile()) return
         val document = try {
-            Json.parseToJsonElement(metadata.readText()).jsonObject
+            Json.parseToJsonElement(readEffective(metadata)).jsonObject
         } catch (ex: Exception) {
             refusals.add(RuleRefusal("fabric1192.pack-mcmeta", metadata, 1, "Invalid pack.mcmeta JSON: ${ex.message}"))
             return
@@ -376,7 +426,7 @@ internal class Fabric1192ResourcePass(
             val rendered = prettyJson.encodeToString(JsonObject.serializer(), migrated) + "\n"
             changes.add(Change(metadata, 1, "Update pack.mcmeta pack_format to 15 for Minecraft 1.20.1", "pack_format=$beforeFmt", "pack_format=15", Confidence.HIGH, "fabric1192.pack-mcmeta"))
             accepted.add("fabric1192.pack-mcmeta")
-            if (write) metadata.writeText(rendered)
+            stage(metadata, rendered)
         }
     }
 
@@ -392,7 +442,8 @@ internal class Fabric1192ResourcePass(
 
     private fun migrateResourceFiles(
         resRoot: Path,
-        write: Boolean,
+        readEffective: (Path) -> String,
+        stage: (Path, String) -> Unit,
         changes: MutableList<Change>,
         accepted: MutableList<String>,
     ) {
@@ -405,7 +456,7 @@ internal class Fabric1192ResourcePass(
                 val rel = resRoot.relativize(file).toString().replace('\\', '/')
                 when {
                     recipeRx.matches(rel) -> {
-                        val before = Files.readString(file, UTF_8)
+                        val before = readEffective(file)
                         if ("minecraft:smithing" !in before) return@forEach
                         val obj = runCatching { prettyJson.parseToJsonElement(before) as? JsonObject }.getOrNull() ?: return@forEach
                         if (obj["type"] != JsonPrimitive("minecraft:smithing")) return@forEach
@@ -418,11 +469,11 @@ internal class Fabric1192ResourcePass(
                         if (after != before) {
                             changes.add(Change(file, 1, "Migrate legacy minecraft:smithing recipe to minecraft:smithing_transform", "minecraft:smithing", "minecraft:smithing_transform", Confidence.HIGH, "fabric1192.smithing-recipes"))
                             accepted.add("fabric1192.smithing-recipes")
-                            if (write) Files.writeString(file, after, UTF_8)
+                            stage(file, after)
                         }
                     }
                     lootRx.matches(rel) -> {
-                        val before = Files.readString(file, UTF_8)
+                        val before = readEffective(file)
                         if ("minecraft:alternative" !in before) return@forEach
                         val parsed = runCatching { prettyJson.parseToJsonElement(before) }.getOrNull() ?: return@forEach
                         val updated = rewriteAlternativeConditions(parsed)
@@ -430,11 +481,11 @@ internal class Fabric1192ResourcePass(
                             val after = prettyJson.encodeToString(JsonElement.serializer(), updated) + "\n"
                             changes.add(Change(file, 1, "Rename minecraft:alternative loot condition to minecraft:any_of", "minecraft:alternative", "minecraft:any_of", Confidence.HIGH, "fabric1192.loot-any-of"))
                             accepted.add("fabric1192.loot-any-of")
-                            if (write) Files.writeString(file, after, UTF_8)
+                            stage(file, after)
                         }
                     }
                     fnRx.matches(rel) -> {
-                        val before = Files.readString(file, UTF_8)
+                        val before = readEffective(file)
                         val after = weatherRx.replace(before) { m ->
                             val (cmd, raw) = m.destructured
                             when (val s = raw.toInt()) {
@@ -446,7 +497,7 @@ internal class Fabric1192ResourcePass(
                         if (after != before) {
                             changes.add(Change(file, 1, "Update weather command duration to 1.20.1 seconds suffix", before.trim(), after.trim(), Confidence.HIGH, "fabric1192.weather-duration"))
                             accepted.add("fabric1192.weather-duration")
-                            if (write) Files.writeString(file, after, UTF_8)
+                            stage(file, after)
                         }
                     }
                 }

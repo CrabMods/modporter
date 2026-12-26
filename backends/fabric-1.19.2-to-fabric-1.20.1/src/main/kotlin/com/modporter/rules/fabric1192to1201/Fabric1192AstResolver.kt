@@ -168,7 +168,7 @@ internal class Fabric1192AstResolver(
         cu.types.firstOrNull { it.nameAsString == simpleName }?.let { return typeDeclFqn(it) }
         explicitImports[simpleName]?.let { return it }
         val samePkg = if (pkgName.isEmpty()) simpleName else "$pkgName.$simpleName"
-        if (samePkg in allTypes) return samePkg
+        if (samePkg in allTypes || isKnownType(samePkg)) return samePkg
         for (wp in wildcardPackages) {
             val cand = "$wp.$simpleName"
             if (isKnownType(cand)) return cand

@@ -457,6 +457,7 @@ internal object Fabric1192ItemGroupRewriter {
             for (cd in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
                 val clsFqn = resolver.typeDeclFqn(cd)
                 for (md in cd.methods) {
+                    if (md.annotations.any { it.nameAsString == "Override" || it.nameAsString == "java.lang.Override" }) continue
                     for ((pIdx, param) in md.parameters.withIndex()) {
                         val pFqn = resolver.resolveTypeFqn(param.type)?.replace('$', '.') ?: continue
                         if (pFqn != "net.minecraft.item.ItemGroup") continue
