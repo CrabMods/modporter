@@ -459,8 +459,10 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
             self.assertGreater(by_route[expected_route]["ruleCount"], 0, expected_route)
 
         # Verify contract links are preserved across forward, backport, and ONE_WAY merges.
-        self.assertGreaterEqual(by_route["forge-1.8.9-to-forge-1.12.2"]["contractLinkedCount"], 1)
-        self.assertGreaterEqual(by_route["forge-1.16.5-to-forge-1.18.2"]["contractLinkedCount"], 1)
+        self.assertGreaterEqual(by_route["forge-1.8.9-to-forge-1.12.2"]["contractLinkedCount"], 30)
+        self.assertEqual(by_route["neoforge-1.21.1-to-forge-1.20.1"]["ruleCount"], 568)
+        self.assertGreaterEqual(by_route["forge-1.12.2-to-forge-1.16.5"]["contractLinkedCount"], 38)
+        self.assertGreaterEqual(by_route["forge-1.16.5-to-forge-1.18.2"]["contractLinkedCount"], 31)
         self.assertGreaterEqual(by_route["forge-1.20.1-to-forge-1.19.2"]["contractLinkedCount"], 3)
         self.assertGreaterEqual(by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contractLinkedCount"], 3)
 
@@ -475,6 +477,108 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
             self.assertEqual(inventory.digest(written), row["sha256"])
             self.assertEqual(row["sha256"], by_route["forge-1.20.1-to-forge-1.19.2"]["sha256"])
 
+    def test_wave2_committed_unified_v2_definitions_pass_schema_drift_provenance_and_scope_gates(self):
+        import re
+        import check_components
+        import ci_scope
+
+        forbidden_doc_patterns = (
+            re.compile(r"\bmanual\b", re.IGNORECASE),
+            re.compile(r"follow[- ]ups?", re.IGNORECASE),
+            re.compile(r"\bby\s+hand\b", re.IGNORECASE),
+            re.compile(r"hand[- ]edit", re.IGNORECASE),
+            re.compile(r"requires\s+human", re.IGNORECASE),
+            re.compile(r"needs\s+human", re.IGNORECASE),
+            re.compile(r"human\s+verification", re.IGNORECASE),
+            re.compile(r"human\s+review", re.IGNORECASE),
+            re.compile(r"human[- ]in[- ]the[- ]loop", re.IGNORECASE),
+            re.compile(r"comment\s+out", re.IGNORECASE),
+            re.compile(r"commented\s+out", re.IGNORECASE),
+            re.compile(r"\bplaceholder\b", re.IGNORECASE),
+        )
+        live = rules.indexed(ROOT, "pipelines")
+        expected = {
+            "forge-1.8.9-to-forge-1.12.2": {
+                "total": 392,
+                "contracts": 30,
+                "kinds": {"TYPE_RENAME": 389, "METADATA_MAPPING": 1, "RESOURCE_FORMAT": 2},
+            },
+            "neoforge-1.21.1-to-forge-1.20.1": {
+                "total": 595,
+                "contracts": 0,
+                "kinds": {"TYPE_RENAME": 568, "CALL_REWRITE": 3, "METADATA_MAPPING": 1, "RESOURCE_FORMAT": 23},
+            },
+            "forge-1.12.2-to-forge-1.16.5": {
+                "total": 587,
+                "contracts": 38,
+                "kinds": {"TYPE_RENAME": 582, "METADATA_MAPPING": 1, "RESOURCE_FORMAT": 4},
+            },
+            "forge-1.16.5-to-forge-1.18.2": {
+                "total": 4571,
+                "contracts": 31,
+                "kinds": {"TYPE_RENAME": 4568, "RESOURCE_FORMAT": 3},
+            },
+        }
+        wave2_paths = [
+            "scripts/tests/test_unified_rule_v2.py",
+            "src/test/kotlin/com/modporter/rules/unified/Forge189To1122UnifiedShadowPilotTest.kt",
+            "src/test/kotlin/com/modporter/rules/unified/Neo1211ToForge1201UnifiedShadowPilotTest.kt",
+            "src/test/kotlin/com/modporter/rules/unified/Forge1122To1165UnifiedShadowPilotTest.kt",
+            "src/test/kotlin/com/modporter/rules/unified/Forge1165To1182UnifiedShadowPilotTest.kt",
+        ]
+        sha_cache = {}
+        for route_id, counts in expected.items():
+            rel_path = f"docs/rules/unified/{route_id}.unified-v2.json"
+            wave2_paths.append(rel_path)
+            path = ROOT / rel_path
+            self.assertTrue(path.is_file(), f"Missing committed unified-v2 definition: {rel_path}")
+            raw = path.read_bytes()
+            text = raw.decode("utf-8")
+            for pattern in forbidden_doc_patterns:
+                self.assertIsNone(pattern.search(text), f"Forbidden doc wording {pattern.pattern!r} in {rel_path}")
+
+            doc = inventory.read_json(raw)
+            inventory.validate_unified_v2(doc)
+            self.assertEqual(doc["routeId"], route_id)
+            self.assertEqual(doc["from"], self.catalog.routes[route_id]["from"])
+            self.assertEqual(doc["to"], self.catalog.routes[route_id]["to"])
+            self.assertEqual(doc["packId"], live[route_id]["packs"][0])
+            self.assertEqual(len(doc["rules"]), counts["total"])
+
+            kind_counts = {}
+            for rule in doc["rules"]:
+                kind_counts[rule["kind"]] = kind_counts.get(rule["kind"], 0) + 1
+                for ev in rule["evidence"]:
+                    ev_file = ev["location"].split("#", 1)[0]
+                    ev_path = ROOT / ev_file
+                    self.assertTrue(ev_path.is_file(), f"Missing evidence file {ev_file} in {rule['id']}")
+                    if ev.get("sha256"):
+                        actual_sha = sha_cache.setdefault(ev_file, inventory.digest(ev_path.read_bytes()))
+                        self.assertEqual(ev["sha256"], actual_sha, f"Stale evidence sha256 for {ev_file}")
+            self.assertEqual(kind_counts, counts["kinds"])
+
+            # Verify zero contract-to-table and zero cross-table drift against the real untouched backend.
+            rel, _ = rules.check_backend(ROOT, self.catalog, live[route_id])
+            for item in inventory.inventory([(rel_path, raw)], route_id, {path.name: "unified-v2"}):
+                rel.observe(item)
+            route_contracts = [
+                s for s in self.specs
+                if s["route"] == route_id or s.get("reverse", {}).get("route") == route_id
+            ]
+            checked, findings = contracts.check_contract_drift(route_contracts, {route_id: rel}, self.edges)
+            self.assertEqual(findings, [], f"Unexpected drift on {route_id}: {findings}")
+            unified_checked = [c for c in checked if c["surface"] == "contract-to-unified-v2"]
+            self.assertEqual(len(unified_checked), counts["contracts"])
+
+        # Wave 2 additions are purely additive and never invalidate production packages or native routes.
+        self.assertTrue(ci_scope.unchanged_package(wave2_paths))
+        plan = check_components.plan(wave2_paths, self.catalog)
+        self.assertEqual(plan["routes"], [])
+        self.assertEqual(plan["smoke"], [])
+        self.assertEqual(plan["revalidate"], [])
+        self.assertEqual(plan["scans"], [])
+        self.assertEqual(plan["tasks"], [":test"])
+        self.assertFalse(plan["full"])
 
 if __name__ == "__main__":
     unittest.main()
