@@ -460,14 +460,17 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
             self.assertGreater(by_route[expected_route]["ruleCount"], 0, expected_route)
 
         # Verify contract links are preserved across forward, backport, and ONE_WAY merges.
-        self.assertEqual(by_route["forge-1.8.9-to-forge-1.12.2"]["contractLinkedCount"], 30)
+        # Use assertGreaterEqual so expanding docs/rules/contracts/ (e.g., lane-14) merges cleanly.
+        self.assertGreaterEqual(by_route["forge-1.7.10-to-forge-1.8.9"]["contractLinkedCount"], 6)
+        self.assertGreaterEqual(by_route["forge-1.8.9-to-forge-1.12.2"]["contractLinkedCount"], 30)
         self.assertEqual(by_route["neoforge-1.21.1-to-forge-1.20.1"]["ruleCount"], 568)
-        self.assertEqual(by_route["forge-1.12.2-to-forge-1.16.5"]["contractLinkedCount"], 38)
-        self.assertEqual(by_route["forge-1.16.5-to-forge-1.18.2"]["contractLinkedCount"], 31)
-        self.assertEqual(by_route["forge-1.18.2-to-forge-1.19.2"]["contractLinkedCount"], 28)
-        self.assertEqual(by_route["forge-1.19.2-to-forge-1.20.1"]["contractLinkedCount"], 12)
-        self.assertEqual(by_route["forge-1.20.1-to-forge-1.19.2"]["contractLinkedCount"], 12)
-        self.assertGreaterEqual(by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contractLinkedCount"], 3)
+        self.assertGreaterEqual(by_route["forge-1.12.2-to-forge-1.16.5"]["contractLinkedCount"], 38)
+        self.assertGreaterEqual(by_route["forge-1.16.5-to-forge-1.18.2"]["contractLinkedCount"], 31)
+        self.assertGreaterEqual(by_route["forge-1.18.2-to-forge-1.19.2"]["contractLinkedCount"], 28)
+        self.assertGreaterEqual(by_route["forge-1.19.2-to-forge-1.20.1"]["contractLinkedCount"], 12)
+        self.assertGreaterEqual(by_route["forge-1.20.1-to-forge-1.19.2"]["contractLinkedCount"], 12)
+        self.assertGreaterEqual(by_route["forge-1.20.1-to-neoforge-1.21.1"]["contractLinkedCount"], 53)
+        self.assertGreaterEqual(by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contractLinkedCount"], 56)
 
         # Verify writing deterministic output files + manifest works cleanly.
         with tempfile.TemporaryDirectory() as tmp:
@@ -501,15 +504,15 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
         )
         live = rules.indexed(ROOT, "pipelines")
         expected = {
+            "forge-1.7.10-to-forge-1.8.9": {
+                "total": 410,
+                "contracts": 6,
+                "kinds": {"TYPE_RENAME": 408, "CALL_REWRITE": 2},
+            },
             "forge-1.8.9-to-forge-1.12.2": {
                 "total": 392,
                 "contracts": 30,
                 "kinds": {"TYPE_RENAME": 389, "METADATA_MAPPING": 1, "RESOURCE_FORMAT": 2},
-            },
-            "neoforge-1.21.1-to-forge-1.20.1": {
-                "total": 595,
-                "contracts": 0,
-                "kinds": {"TYPE_RENAME": 568, "CALL_REWRITE": 3, "METADATA_MAPPING": 1, "RESOURCE_FORMAT": 23},
             },
             "forge-1.12.2-to-forge-1.16.5": {
                 "total": 587,
@@ -536,16 +539,60 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
                 "contracts": 12,
                 "kinds": {"TYPE_RENAME": 12, "RESOURCE_FORMAT": 4},
             },
+            "forge-1.20.1-to-neoforge-1.21.1": {
+                "total": 79,
+                "contracts": 53,
+                "kinds": {"TYPE_RENAME": 53, "CALL_REWRITE": 3, "METADATA_MAPPING": 1, "RESOURCE_FORMAT": 22},
+            },
+            "neoforge-1.21.1-to-forge-1.20.1": {
+                "total": 595,
+                "contracts": 0,
+                "kinds": {"TYPE_RENAME": 568, "CALL_REWRITE": 3, "METADATA_MAPPING": 1, "RESOURCE_FORMAT": 23},
+            },
+            "neoforge-1.21.1-to-neoforge-26.1.2": {
+                "total": 341,
+                "contracts": 56,
+                "kinds": {"TYPE_RENAME": 333, "CALL_APPEND_LITERAL": 2, "RESOURCE_FORMAT": 6},
+            },
+            "fabric-1.20.1-to-fabric-1.21.1": {
+                "total": 17,
+                "contracts": 0,
+                "kinds": {
+                    "TYPE_RENAME": 3,
+                    "MEMBER_RENAME": 3,
+                    "CALL_REWRITE": 8,
+                    "METADATA_MAPPING": 2,
+                    "RESOURCE_FORMAT": 1,
+                },
+            },
+            "fabric-1.21.1-to-fabric-26.1.2": {
+                "total": 74,
+                "contracts": 0,
+                "kinds": {
+                    "TYPE_RENAME": 63,
+                    "MEMBER_RENAME": 4,
+                    "CALL_REWRITE": 4,
+                    "METADATA_MAPPING": 2,
+                    "RESOURCE_FORMAT": 1,
+                },
+            },
         }
+        # 100% coverage of all 12 registered ModPorter routes across Forge, NeoForge, and Fabric.
+        self.assertEqual(set(expected.keys()), set(live.keys()))
         wave2_paths = [
             "scripts/tests/test_unified_rule_v2.py",
+            "src/test/kotlin/com/modporter/rules/unified/Forge1710To189UnifiedShadowPilotTest.kt",
             "src/test/kotlin/com/modporter/rules/unified/Forge189To1122UnifiedShadowPilotTest.kt",
-            "src/test/kotlin/com/modporter/rules/unified/Neo1211ToForge1201UnifiedShadowPilotTest.kt",
             "src/test/kotlin/com/modporter/rules/unified/Forge1122To1165UnifiedShadowPilotTest.kt",
             "src/test/kotlin/com/modporter/rules/unified/Forge1165To1182UnifiedShadowPilotTest.kt",
             "src/test/kotlin/com/modporter/rules/unified/Forge1182To1192UnifiedShadowPilotTest.kt",
             "src/test/kotlin/com/modporter/rules/unified/Forge1192To1201UnifiedShadowPilotTest.kt",
             "src/test/kotlin/com/modporter/rules/unified/Forge1201To1192UnifiedShadowPilotTest.kt",
+            "src/test/kotlin/com/modporter/rules/unified/Forge1201ToNeo1211UnifiedShadowPilotTest.kt",
+            "src/test/kotlin/com/modporter/rules/unified/Neo1211ToForge1201UnifiedShadowPilotTest.kt",
+            "src/test/kotlin/com/modporter/rules/unified/Neo1211To2612UnifiedShadowPilotTest.kt",
+            "src/test/kotlin/com/modporter/rules/unified/Fabric1201To1211UnifiedShadowPilotTest.kt",
+            "src/test/kotlin/com/modporter/rules/unified/Fabric1211To2612UnifiedShadowPilotTest.kt",
         ]
         loaded_docs = {}
         sha_cache = {}
