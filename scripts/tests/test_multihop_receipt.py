@@ -361,11 +361,11 @@ class MultiHopReceiptVerifierTest(unittest.TestCase):
 
             # 5. Tampered report file
             report = inter / "hop-01-forge-1.18.2-to-forge-1.19.2/report.md"
-            orig_report = report.read_text(encoding="utf-8")
-            report.write_text(orig_report + "tampered\n", encoding="utf-8")
+            orig_report = report.read_bytes()
+            report.write_bytes(orig_report + b"tampered\n")
             with self.assertRaisesRegex(ValueError, "Tampered hop\\[1\\]\\.report"):
                 vmr.verify_multihop_receipt(receipt_path)
-            report.write_text(orig_report, encoding="utf-8")
+            report.write_bytes(orig_report)
 
             # 6. Tampered source directory
             _write_file(src / "extra.txt", "drift\n")
@@ -569,11 +569,11 @@ class MultiHopReceiptVerifierTest(unittest.TestCase):
 
             # 2a. Modifying hop 2 on-disk sdk-2.json invalidates reopen fail-closed.
             sdk2 = base / "sdk-2.json"
-            orig_sdk2 = sdk2.read_text(encoding="utf-8")
-            sdk2.write_text(orig_sdk2 + "\n", encoding="utf-8")
+            orig_sdk2 = sdk2.read_bytes()
+            sdk2.write_bytes(orig_sdk2 + b"\n")
             with self.assertRaisesRegex(ValueError, "Tampered or changed SDK lock at hop 2"):
                 vmr.verify_multihop_receipt(receipt_path, expected_producer_sha256=prod)
-            sdk2.write_text(orig_sdk2, encoding="utf-8")
+            sdk2.write_bytes(orig_sdk2)
 
             # 2b. Mutating hop 1 sdkLockSha256 (even if hop 1 provenance is recomputed and sdkLockPath removed)
             #     still invalidates downstream hop 2's previousHopProvenanceSha256 fail-closed!
@@ -610,8 +610,8 @@ class MultiHopReceiptVerifierTest(unittest.TestCase):
             # 3a. Mutating hop 1 intermediate inventory on disk invalidates reopen fail-closed.
             hop1_proj = inter / "hop-01-forge-1.16.5-to-forge-1.18.2/project"
             hop1_java = hop1_proj / "src/main/java/example/ModMain.java"
-            orig_java = hop1_java.read_text(encoding="utf-8")
-            hop1_java.write_text(orig_java + "// mutated\n", encoding="utf-8")
+            orig_java = hop1_java.read_bytes()
+            hop1_java.write_bytes(orig_java + b"// mutated\n")
             with self.assertRaisesRegex(ValueError, "Tampered intermediate inventory at hop 1"):
                 vmr.verify_multihop_receipt(receipt_path, expected_producer_sha256=prod)
 
@@ -640,7 +640,7 @@ class MultiHopReceiptVerifierTest(unittest.TestCase):
                 vmr.verify_multihop_receipt(p_forged_inv, expected_producer_sha256=prod)
 
             # 3c. Stripping provenance from hop 2 fails closed.
-            hop1_java.write_text(orig_java, encoding="utf-8")
+            hop1_java.write_bytes(orig_java)
             strip_prov = copy.deepcopy(receipt)
             strip_prov["hops"][1]["previousHopProvenanceSha256"] = None
             strip_prov["hops"][1]["hopProvenanceSha256"] = None
@@ -881,6 +881,328 @@ class MultiHopReceiptVerifierTest(unittest.TestCase):
 
             # Baseline still verifies cleanly.
             self.assertTrue(vmr.verify_multihop_receipt(baseline_path, expected_producer_sha256=prod)["verified"])
+
+    def test_strict_replay_check_and_bundle_export_verify_2hop_3hop_and_cross_loader(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            catalog = components.load(ROOT)
+
+            # 1. 2-hop cross-loader registered chain: forge@1.20.1 -> neoforge@1.21.1 -> neoforge@26.1.2
+            r2_path, r2_doc, src2, inter2, prod2 = _build_valid_chain(
+                base / "two",
+                ["forge-1.20.1-to-neoforge-1.21.1", "neoforge-1.21.1-to-neoforge-26.1.2"],
+                allow_experimental=True,
+            )
+            strict2 = vmr.verify_multihop_receipt(r2_path, expected_producer_sha256=prod2, strict_replay_check=True)
+            self.assertTrue(strict2["verified"] and strict2["strictReplayChecked"])
+            self.assertTrue(strict2["distinctHopTreesVerified"] and strict2["distinctHopReportsVerified"])
+            expected_merkle2 = vmr.compute_chain_merkle_root_sha256(
+                r2_doc["sourceInventorySha256"],
+                [h["hopProvenanceSha256"] for h in r2_doc["hops"]],
+            )
+            self.assertEqual(strict2["merkleRootSha256"], expected_merkle2)
+
+            bundle2_path = base / "bundles" / "bundle-2hop.json"
+            bundle2 = vmr.export_multihop_bundle(r2_path, bundle2_path, expected_producer_sha256=prod2)
+            self.assertEqual(bundle2["schema"], vmr.BUNDLE_SCHEMA)
+            self.assertEqual(bundle2["merkleRootSha256"], expected_merkle2)
+            self.assertEqual([h["crossLoader"] for h in bundle2["hops"]], [True, False])
+            self.assertEqual(bundle2["distinctHopTreeCount"], 2)
+            self.assertEqual(bundle2["distinctReportCount"], 2)
+            self.assertEqual(bundle2["distinctRuleReportCount"], 2)
+            verified2 = vmr.verify_multihop_bundle(bundle2_path, expected_receipt_path=r2_path, expected_producer_sha256=prod2)
+            self.assertTrue(verified2["verified"] and verified2["bundleVerified"])
+            self.assertEqual(verified2["bundleDigestSha256"], bundle2["bundleDigestSha256"])
+
+            # CLI --strict-replay-check and --bundle exit 0!
+            self.assertEqual(vmr.main([str(r2_path), "--strict-replay-check", "--expected-producer-sha256", prod2]), 0)
+            self.assertEqual(vmr.main(["--bundle", str(bundle2_path), "--expected-producer-sha256", prod2]), 0)
+
+            # 2. 3-hop SDK-locked registered chain: forge@1.16.5 -> forge@1.18.2 -> forge@1.19.2 -> forge@1.20.1
+            r3_path, _, _, _, prod3 = _build_valid_chain(
+                base / "three",
+                [
+                    "forge-1.16.5-to-forge-1.18.2",
+                    "forge-1.18.2-to-forge-1.19.2",
+                    "forge-1.19.2-to-forge-1.20.1",
+                ],
+                allow_experimental=True,
+            )
+            bundle3_path = base / "bundles" / "bundle-3hop.json"
+            self.assertEqual(
+                vmr.main([str(r3_path), "--export-bundle", str(bundle3_path), "--expected-producer-sha256", prod3]),
+                0,
+            )
+            verified3 = vmr.verify_multihop_bundle(bundle3_path, expected_producer_sha256=prod3)
+            self.assertEqual(verified3["hops"], 3)
+            self.assertTrue(verified3["bundleVerified"])
+
+            # 3. 3-hop cross-loader chain with same-version cross-loader hop:
+            #    forge@1.20.1 -> neoforge@1.21.1 -> fabric@1.21.1 -> fabric@26.1.2
+            xl_routes = dict(catalog.routes)
+            xl_packs = dict(catalog.packs)
+            xl_routes["neoforge-1.21.1-to-fabric-1.21.1"] = {
+                "id": "neoforge-1.21.1-to-fabric-1.21.1",
+                "from": "neoforge@1.21.1",
+                "to": "fabric@1.21.1",
+                "status": "EXPERIMENTAL",
+                "validationProfile": "fabric-1.21.1",
+                "rulePacks": ["neoforge1211-fabric1211"],
+            }
+            xl_packs["neoforge1211-fabric1211"] = {"revision": 1, "requiresSdkPair": False}
+            rxl_path, _, _, _, prod_xl = _build_valid_chain(
+                base / "xl3",
+                [
+                    "forge-1.20.1-to-neoforge-1.21.1",
+                    "neoforge-1.21.1-to-fabric-1.21.1",
+                    "fabric-1.21.1-to-fabric-26.1.2",
+                ],
+                allow_experimental=True,
+                routes_by_id=xl_routes,
+                packs_by_id=xl_packs,
+            )
+            bundle_xl_path = base / "bundles" / "bundle-xl3.json"
+            bundle_xl = vmr.export_multihop_bundle(
+                rxl_path,
+                bundle_xl_path,
+                expected_producer_sha256=prod_xl,
+                routes_by_id=xl_routes,
+                packs_by_id=xl_packs,
+            )
+            self.assertEqual([h["crossLoader"] for h in bundle_xl["hops"]], [True, True, False])
+            verified_xl = vmr.verify_multihop_bundle(
+                bundle_xl_path,
+                expected_receipt_path=rxl_path,
+                expected_producer_sha256=prod_xl,
+                routes_by_id=xl_routes,
+                packs_by_id=xl_packs,
+            )
+            self.assertTrue(verified_xl["verified"] and verified_xl["bundleVerified"])
+
+            # 4. Negative strict-replay & bundle security cases:
+            # 4a. Shared raw report across hops
+            shared = copy.deepcopy(r2_doc)
+            shared["hops"][1]["reportPath"] = shared["hops"][0]["reportPath"]
+            shared["hops"][1]["reportSha256"] = shared["hops"][0]["reportSha256"]
+            p_shared = inter2 / "neg-shared-report.json"
+            p_shared.write_text(json.dumps(shared), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "inside its own hop root"):
+                vmr.verify_multihop_receipt(p_shared, expected_producer_sha256=prod2, strict_replay_check=True)
+            p_shared.unlink()
+
+            # 4b. Identical reportPath == ruleReportPath
+            same = copy.deepcopy(r2_doc)
+            same["hops"][0]["ruleReportPath"] = same["hops"][0]["reportPath"]
+            same["hops"][0]["ruleReportSha256"] = same["hops"][0]["reportSha256"]
+            p_same = inter2 / "neg-same-log.json"
+            p_same.write_text(json.dumps(same), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "distinct reportPath and ruleReportPath"):
+                vmr.verify_multihop_receipt(p_same, expected_producer_sha256=prod2, strict_replay_check=True)
+            p_same.unlink()
+
+            # 4c. Unsigned legacy receipt under strict_replay_check=True
+            leg = copy.deepcopy(r2_doc)
+            for h in leg["hops"]:
+                h["producerSha256"] = None
+                h["previousHopProvenanceSha256"] = None
+                h["hopProvenanceSha256"] = None
+            p_leg = inter2 / "neg-legacy.json"
+            p_leg.write_text(json.dumps(leg), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "complete per-hop Merkle provenance"):
+                vmr.verify_multihop_receipt(p_leg, expected_producer_sha256=prod2, strict_replay_check=True)
+            p_leg.unlink()
+
+            # 4d. Overlapping/nested hop root inside Hop 1's isolated hop root
+            nested_root = inter2 / "hop-01-forge-1.20.1-to-neoforge-1.21.1" / "nested-hop2"
+            nested_proj = nested_root / "project"
+            _write_file(nested_proj / "gradle.properties", "minecraft_version=26.1.2\n")
+            _write_file(nested_proj / "src/main/java/example/ModMain.java", "package example;\nclass ModMain { int stage = 2; }\n")
+            nested_rep = _write_file(nested_root / "report.md", "nested\n")
+            nested_rule = _write_file(nested_root / "rule-report.json", "{}\n")
+            nested = copy.deepcopy(r2_doc)
+            nested["hops"][1]["outputDir"] = "hop-01-forge-1.20.1-to-neoforge-1.21.1/nested-hop2/project"
+            nested["hops"][1]["reportPath"] = "hop-01-forge-1.20.1-to-neoforge-1.21.1/nested-hop2/report.md"
+            nested["hops"][1]["reportSha256"] = sha256(nested_rep)
+            nested["hops"][1]["ruleReportPath"] = "hop-01-forge-1.20.1-to-neoforge-1.21.1/nested-hop2/rule-report.json"
+            nested["hops"][1]["ruleReportSha256"] = sha256(nested_rule)
+            p_nested = inter2 / "neg-nested.json"
+            p_nested.write_text(json.dumps(nested), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "overlapping hop isolated roots"):
+                vmr.verify_multihop_receipt(p_nested, expected_producer_sha256=prod2, strict_replay_check=True)
+            p_nested.unlink()
+
+            # 4e. Export inside sourceDir or overwriting existing bundle refused
+            with self.assertRaisesRegex(ValueError, "outside sourceDir"):
+                vmr.export_multihop_bundle(r2_path, src2 / "bad-bundle.json", expected_producer_sha256=prod2)
+            with self.assertRaisesRegex(ValueError, "already exists"):
+                vmr.export_multihop_bundle(r2_path, bundle2_path, expected_producer_sha256=prod2)
+
+            # 4f. Tampered bundle digest AND forged digest against live receipt rejected
+            tam_b = copy.deepcopy(bundle2)
+            tam_b["merkleRootSha256"] = "f" * 64
+            p_tam_b = base / "bundles" / "tampered.json"
+            p_tam_b.write_text(json.dumps(tam_b), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Tampered multi-hop receipt bundle digest"):
+                vmr.verify_multihop_bundle(p_tam_b, expected_producer_sha256=prod2)
+
+            forged_b = copy.deepcopy(bundle2)
+            forged_b["merkleRootSha256"] = "e" * 64
+            forged_b["bundleDigestSha256"] = vmr.compute_bundle_digest_sha256(forged_b)
+            p_forged_b = base / "bundles" / "forged.json"
+            p_forged_b.write_text(json.dumps(forged_b), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "merkleRootSha256"):
+                vmr.verify_multihop_bundle(p_forged_b, expected_producer_sha256=prod2)
+
+            # 4g. Mismatched explicit receipt path rejected
+            with self.assertRaisesRegex(ValueError, "does not match requested receipt"):
+                vmr.verify_multihop_bundle(bundle2_path, expected_receipt_path=r3_path, expected_producer_sha256=prod2)
+
+    def test_explain_plan_json_schema_validation_and_negative_cases(self):
+        schema_text = vmr.PLAN_SCHEMA_PATH.read_text(encoding="utf-8")
+        schema_doc = json.loads(schema_text)
+        self.assertEqual(schema_doc["properties"]["schema"]["const"], vmr.PLAN_SCHEMA)
+        for forbidden in ("manual", "follow-up", "placeholder"):
+            self.assertNotIn(forbidden, schema_text.lower())
+
+        valid_plan = {
+            "schema": "modporter.multihop-plan.v1",
+            "dryRun": True,
+            "executable": True,
+            "requestedFrom": "forge@1.20.1",
+            "requestedTo": "fabric@1.21.1",
+            "requestedEdges": None,
+            "resolvedFrom": "forge@1.20.1",
+            "resolvedTo": "fabric@1.21.1",
+            "allowExperimental": True,
+            "sourceDir": None,
+            "sourceEvidence": [],
+            "hops": [
+                {
+                    "hopIndex": 1,
+                    "edgeId": "forge-1.20.1-to-neoforge-1.21.1",
+                    "routeId": "forge-1.20.1-to-neoforge-1.21.1",
+                    "from": "forge@1.20.1",
+                    "to": "neoforge@1.21.1",
+                    "routeStatus": "AVAILABLE",
+                    "componentStatus": "STABLE",
+                    "validationProfile": "neoforge-1.21.1-strict11",
+                    "rulePackRevisions": {"forge1201-neoforge1211": 1},
+                    "requiresSdkPair": False,
+                    "sdkLockKey": None,
+                    "sdkLockStatus": "NOT_REQUIRED",
+                    "adjacencyProof": {
+                        "kind": "ADJACENT_VERSION_STEP",
+                        "fromStepIndex": 6,
+                        "toStepIndex": 7,
+                        "stepDelta": 1,
+                        "sameVersionCrossLoader": False,
+                        "valid": True,
+                    },
+                    "fromLoader": "forge",
+                    "toLoader": "neoforge",
+                    "crossLoader": True,
+                    "fromMappingMode": "mojang-mapped",
+                    "toMappingMode": "mojang-mapped",
+                    "mappingChanged": False,
+                    "fromJavaRelease": 17,
+                    "toJavaRelease": 21,
+                    "javaChanged": True,
+                },
+                {
+                    "hopIndex": 2,
+                    "edgeId": "neoforge-1.21.1-to-fabric-1.21.1",
+                    "routeId": "neoforge-1.21.1-to-fabric-1.21.1",
+                    "from": "neoforge@1.21.1",
+                    "to": "fabric@1.21.1",
+                    "routeStatus": "EXPERIMENTAL",
+                    "componentStatus": "EXPERIMENTAL",
+                    "validationProfile": "fabric-1.21.1",
+                    "rulePackRevisions": {"neoforge1211-fabric1211": 1},
+                    "requiresSdkPair": False,
+                    "sdkLockKey": None,
+                    "sdkLockStatus": "NOT_REQUIRED",
+                    "adjacencyProof": {
+                        "kind": "SAME_VERSION_CROSS_LOADER",
+                        "fromStepIndex": 7,
+                        "toStepIndex": 7,
+                        "stepDelta": 0,
+                        "sameVersionCrossLoader": True,
+                        "valid": True,
+                    },
+                    "fromLoader": "neoforge",
+                    "toLoader": "fabric",
+                    "crossLoader": True,
+                    "fromMappingMode": "mojang-mapped",
+                    "toMappingMode": "intermediary",
+                    "mappingChanged": True,
+                    "fromJavaRelease": 21,
+                    "toJavaRelease": 21,
+                    "javaChanged": False,
+                },
+            ],
+            "requiredSdkLockKeys": [],
+            "loaderTransitions": [
+                {"hopIndex": 1, "edgeId": "forge-1.20.1-to-neoforge-1.21.1", "from": "forge", "to": "neoforge", "changed": True},
+                {"hopIndex": 2, "edgeId": "neoforge-1.21.1-to-fabric-1.21.1", "from": "neoforge", "to": "fabric", "changed": True},
+            ],
+            "mappingTransitions": [
+                {"hopIndex": 1, "edgeId": "forge-1.20.1-to-neoforge-1.21.1", "from": "mojang-mapped", "to": "mojang-mapped", "changed": False},
+                {"hopIndex": 2, "edgeId": "neoforge-1.21.1-to-fabric-1.21.1", "from": "mojang-mapped", "to": "intermediary", "changed": True},
+            ],
+            "javaTransitions": [
+                {"hopIndex": 1, "edgeId": "forge-1.20.1-to-neoforge-1.21.1", "from": "17", "to": "21", "changed": True},
+                {"hopIndex": 2, "edgeId": "neoforge-1.21.1-to-fabric-1.21.1", "from": "21", "to": "21", "changed": False},
+            ],
+            "refusals": [],
+        }
+        self.assertEqual(vmr.validate_explain_plan_json(json.dumps(valid_plan))["hops"][1]["adjacencyProof"]["kind"], "SAME_VERSION_CROSS_LOADER")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pfile = Path(tmp) / "plan.json"
+            pfile.write_text(json.dumps(valid_plan), encoding="utf-8")
+            self.assertEqual(vmr.main(["--validate-explain-plan", str(pfile)]), 0)
+
+        # Negative schema cases:
+        extra = copy.deepcopy(valid_plan)
+        extra["unexpected"] = True
+        with self.assertRaisesRegex(ValueError, "violate schema"):
+            vmr.validate_explain_plan_json(extra)
+
+        missing = copy.deepcopy(valid_plan)
+        del missing["dryRun"]
+        with self.assertRaisesRegex(ValueError, "violate schema"):
+            vmr.validate_explain_plan_json(missing)
+
+        bad_dry = copy.deepcopy(valid_plan)
+        bad_dry["dryRun"] = False
+        with self.assertRaisesRegex(ValueError, "dryRun must be boolean true"):
+            vmr.validate_explain_plan_json(bad_dry)
+
+        bad_exec = copy.deepcopy(valid_plan)
+        bad_exec["refusals"] = [{"code": "NO_REGISTERED_PATH", "message": "missing", "edgeId": None}]
+        with self.assertRaisesRegex(ValueError, "executable=True disagrees"):
+            vmr.validate_explain_plan_json(bad_exec)
+
+        bad_status = copy.deepcopy(valid_plan)
+        bad_status["hops"][0]["componentStatus"] = "EXPERIMENTAL"
+        with self.assertRaisesRegex(ValueError, "componentStatus disagrees"):
+            vmr.validate_explain_plan_json(bad_status)
+
+        bad_proof = copy.deepcopy(valid_plan)
+        bad_proof["hops"][0]["adjacencyProof"]["kind"] = "NON_ADJACENT_REFUSED"
+        with self.assertRaisesRegex(ValueError, "adjacencyProof.valid"):
+            vmr.validate_explain_plan_json(bad_proof)
+
+        bad_trans = copy.deepcopy(valid_plan)
+        bad_trans["loaderTransitions"] = bad_trans["loaderTransitions"][:1]
+        with self.assertRaisesRegex(ValueError, "must match hops length"):
+            vmr.validate_explain_plan_json(bad_trans)
+
+        bad_code = copy.deepcopy(valid_plan)
+        bad_code["executable"] = False
+        bad_code["refusals"] = [{"code": "BOGUS_CODE", "message": "bad", "edgeId": None}]
+        with self.assertRaisesRegex(ValueError, "Invalid refusal code"):
+            vmr.validate_explain_plan_json(bad_code)
 
 
 if __name__ == "__main__":
