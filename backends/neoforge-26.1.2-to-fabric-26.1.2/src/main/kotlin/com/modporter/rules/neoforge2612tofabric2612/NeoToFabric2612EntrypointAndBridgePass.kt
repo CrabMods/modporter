@@ -117,7 +117,7 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
         val clientSubs = state.subscriberMethods.filter { it.side == NeoToFabric2612SdkContext.TargetSide.CLIENT }
         val serverSubs = state.subscriberMethods.filter { it.side == NeoToFabric2612SdkContext.TargetSide.SERVER }
 
-        val needMainBootstrap = mainMods.isNotEmpty() || mainSubs.isNotEmpty() || state.biomeSpawns.isNotEmpty() || state.needsNetworkingBridge
+        val needMainBootstrap = mainMods.isNotEmpty() || mainSubs.isNotEmpty() || state.biomeSpawns.isNotEmpty() || state.needsNetworkingBridge || state.needsEnumArgumentBridge
         val needClientBootstrap = state.needsClientBootstrap || clientMods.isNotEmpty() || clientSubs.isNotEmpty() || state.needsClientEventsBridge || state.needsNetworkingBridge
         val needServerBootstrap = state.needsServerBootstrap || serverMods.isNotEmpty() || serverSubs.isNotEmpty()
 
@@ -164,6 +164,14 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
                 generateRegistryBridge(bridgePkg),
             )
         }
+        if (state.needsEnumArgumentBridge) {
+            emitFile(
+                NeoToFabric2612RuleIds.ENTRYPOINT_RUNTIME_BRIDGE,
+                "$bridgeDirRel/ModporterFabricEnumArgument.java",
+                "Generate Fabric 26.1.2 EnumArgument ArgumentTypeRegistry bridge",
+                generateEnumArgumentBridge(bridgePkg),
+            )
+        }
         if (needClientEvents) {
             emitFile(
                 NeoToFabric2612RuleIds.ENTRYPOINT_RUNTIME_BRIDGE,
@@ -180,7 +188,7 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
                 NeoToFabric2612RuleIds.ENTRYPOINT_BOOTSTRAP,
                 "$bridgeDirRel/ModporterFabricBootstrap.java",
                 "Generate Fabric ModInitializer bootstrap for '$modId'",
-                generateMainBootstrap(bridgePkg, modId, mainMods, mainSubs, state.biomeSpawns, needBus, needNetworking),
+                generateMainBootstrap(bridgePkg, modId, mainMods, mainSubs, state.biomeSpawns, needBus, needNetworking, state.needsEnumArgumentBridge),
             )
         }
         if (needClientBootstrap) {
@@ -232,6 +240,7 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
         biomeSpawns: List<NeoToFabric2612SdkContext.BiomeSpawnEntry>,
         needBus: Boolean,
         needNetworking: Boolean,
+        needEnumArgument: Boolean,
     ): String {
         val sb = StringBuilder()
         sb.appendLine("package $bridgePkg;")
@@ -243,6 +252,9 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
         sb.appendLine()
         sb.appendLine("    @Override")
         sb.appendLine("    public void onInitialize() {")
+        if (needEnumArgument) {
+            sb.appendLine("        ModporterFabricEnumArgument.register(MOD_ID);")
+        }
         if (needNetworking) {
             sb.appendLine("        ModporterFabricNetworking.initServerLifecycle();")
         }
@@ -415,15 +427,19 @@ public final class ModporterFabricModContainer {
         return """package $bridgePkg;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.function.Consumer;
 import net.fabricmc.fabric.api.creativetab.v1.CreativeModeTabEvents;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
 
 public final class ModporterFabricBus {
-    private final List<Runnable> deferredRegisters = new ArrayList<>();
+    private record DeferredEntry(int priority, Runnable action) {}
+
+    private final List<DeferredEntry> deferredRegisters = new ArrayList<>();
     private final List<Consumer<ModporterFabricEvents.RegisterEvent>> registerListeners = new ArrayList<>();
     private final List<Consumer<ModporterFabricEvents.EntityAttributeCreationEvent>> attributeListeners = new ArrayList<>();
     private final List<Consumer<ModporterFabricEvents.RegisterSpawnPlacementsEvent>> spawnPlacementListeners = new ArrayList<>();
@@ -431,11 +447,29 @@ public final class ModporterFabricBus {
     private final List<Consumer<ModporterFabricEvents.FMLCommonSetupEvent>> commonSetupListeners = new ArrayList<>();
 $netField    private boolean dispatched = false;
 
+    private static int registryOrderPriority(ResourceKey<? extends Registry<?>> key) {
+        if (key == null) return 60;
+        if (key.equals(Registries.BLOCK)) return 10;
+        if (key.equals(Registries.FLUID)) return 15;
+        if (key.equals(Registries.SOUND_EVENT)) return 18;
+        if (key.equals(Registries.MOB_EFFECT)) return 20;
+        if (key.equals(Registries.DATA_COMPONENT_TYPE)) return 22;
+        if (key.equals(Registries.ENTITY_TYPE)) return 25;
+        if (key.equals(Registries.POTION)) return 28;
+        if (key.equals(Registries.ITEM)) return 40;
+        if (key.equals(Registries.CREATIVE_MODE_TAB)) return 90;
+        return 60;
+    }
+
     public void addDeferredRegister(Runnable action) {
+        addDeferredRegister(null, action);
+    }
+
+    public void addDeferredRegister(ResourceKey<? extends Registry<?>> registryKey, Runnable action) {
         if (dispatched) {
             action.run();
         } else {
-            deferredRegisters.add(action);
+            deferredRegisters.add(new DeferredEntry(registryOrderPriority(registryKey), action));
         }
     }
 
@@ -461,8 +495,9 @@ $netBranch        } else {
         if (dispatched) return;
         dispatched = true;
 
-        for (Runnable r : deferredRegisters) {
-            r.run();
+        deferredRegisters.sort(Comparator.comparingInt(DeferredEntry::priority));
+        for (DeferredEntry entry : deferredRegisters) {
+            entry.action().run();
         }
 
         if (!registerListeners.isEmpty()) {
@@ -749,7 +784,7 @@ public final class ModporterFabricRegistry {
         public void register(ModporterFabricBus bus) {
             if (registered) return;
             registered = true;
-            bus.addDeferredRegister(() -> {
+            bus.addDeferredRegister(this.registryKey, () -> {
                 Registry<T> reg = this.directRegistry != null
                     ? this.directRegistry
                     : (Registry<T>) BuiltInRegistries.REGISTRY.getValue((ResourceKey) this.registryKey);
@@ -1447,6 +1482,22 @@ public final class ModporterFabricEvents {
         public void setCanceled(boolean canceled) { this.canceled = canceled; }
     }
 
+    public static final class LivingDamagePostEvent {
+        private final LivingEntity entity;
+        private final DamageSource source;
+        private final float originalDamage;
+        private final float newDamage;
+        private final boolean blocked;
+        public LivingDamagePostEvent(LivingEntity entity, DamageSource source, float originalDamage, float newDamage, boolean blocked) {
+            this.entity = entity; this.source = source; this.originalDamage = originalDamage; this.newDamage = newDamage; this.blocked = blocked;
+        }
+        public LivingEntity getEntity() { return entity; }
+        public DamageSource getSource() { return source; }
+        public float getOriginalDamage() { return originalDamage; }
+        public float getNewDamage() { return newDamage; }
+        public float getBlockedDamage() { return blocked ? Math.max(0.0F, originalDamage - newDamage) : 0.0F; }
+    }
+
     public static final class LivingDeathEvent {
         private final LivingEntity entity;
         private final DamageSource source;
@@ -1552,6 +1603,10 @@ $payloadEventClass
                     l.accept(ev);
                     return !ev.isCanceled();
                 });
+            } else if (cls == LivingDamagePostEvent.class) {
+                Consumer<LivingDamagePostEvent> l = (Consumer<LivingDamagePostEvent>) listener;
+                ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, baseDamageTaken, damageTaken, blocked) ->
+                    l.accept(new LivingDamagePostEvent(entity, source, baseDamageTaken, damageTaken, blocked)));
             } else if (cls == LivingDeathEvent.class) {
                 Consumer<LivingDeathEvent> l = (Consumer<LivingDeathEvent>) listener;
                 ServerLivingEntityEvents.ALLOW_DEATH.register((entity, source, damageAmount) -> {
@@ -1639,22 +1694,36 @@ import net.fabricmc.fabric.api.client.particle.v1.ParticleProviderRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.BlockColorRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.ModelLayerRegistry;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+import net.fabricmc.fabric.api.client.screen.v1.ScreenKeyboardEvents;
+import net.fabricmc.fabric.api.client.screen.v1.Screens;
 import net.fabricmc.fabric.api.resource.v1.ResourceLoader;
+import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.color.block.BlockTintSource;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.screens.MenuScreens;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.inventory.MenuAccess;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.model.geom.ModelLayerLocation;
 import net.minecraft.client.model.geom.builders.LayerDefinition;
 import net.minecraft.client.multiplayer.MultiPlayerGameMode;
 import net.minecraft.client.particle.ParticleProvider;
 import net.minecraft.client.particle.SpriteSet;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider;
+import net.minecraft.client.renderer.blockentity.BlockEntityRenderers;
+import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
 import net.minecraft.client.renderer.item.properties.conditional.ConditionalItemModelProperties;
 import net.minecraft.client.renderer.item.properties.conditional.ConditionalItemModelProperty;
 import net.minecraft.client.renderer.item.properties.numeric.RangeSelectItemModelProperties;
 import net.minecraft.client.renderer.item.properties.numeric.RangeSelectItemModelProperty;
+import net.minecraft.client.renderer.special.SpecialModelRenderer;
+import net.minecraft.client.renderer.special.SpecialModelRenderers;
 import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.core.particles.ParticleType;
 import net.minecraft.network.Connection;
@@ -1664,10 +1733,14 @@ import net.minecraft.server.packs.PackType;
 import net.minecraft.server.packs.resources.PreparableReloadListener;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.TooltipFlag;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.BlockEntityType;
 
 public final class ModporterFabricClientEvents {
     private ModporterFabricClientEvents() {}
@@ -1722,6 +1795,13 @@ public final class ModporterFabricClientEvents {
         public <T extends Entity> void registerEntityRenderer(EntityType<? extends T> type, EntityRendererProvider<T> provider) {
             EntityRendererRegistry.register(type, provider);
         }
+
+        public <T extends BlockEntity, S extends BlockEntityRenderState> void registerBlockEntityRenderer(
+            BlockEntityType<? extends T> type,
+            BlockEntityRendererProvider<T, S> provider
+        ) {
+            BlockEntityRenderers.register(type, provider);
+        }
     }
 
     public static final class RegisterLayerDefinitions {
@@ -1745,6 +1825,44 @@ public final class ModporterFabricClientEvents {
     public static final class RegisterConditionalItemModelPropertyEvent {
         public void register(Identifier id, MapCodec<? extends ConditionalItemModelProperty> codec) {
             ConditionalItemModelProperties.ID_MAPPER.put(id, codec);
+        }
+    }
+
+    public static final class RegisterSpecialModelRendererEvent {
+        public void register(Identifier id, MapCodec<? extends SpecialModelRenderer.Unbaked<?>> codec) {
+            SpecialModelRenderers.ID_MAPPER.put(id, codec);
+        }
+    }
+
+    @FunctionalInterface
+    public interface GuiLayer {
+        void render(GuiGraphicsExtractor guiGraphics, DeltaTracker deltaTracker);
+    }
+
+    public static final class RegisterGuiLayersEvent {
+        public void registerAbove(Identifier other, Identifier id, GuiLayer layer) {
+            HudElementRegistry.attachElementAfter(other, id, layer::render);
+        }
+
+        public void registerBelow(Identifier other, Identifier id, GuiLayer layer) {
+            HudElementRegistry.attachElementBefore(other, id, layer::render);
+        }
+
+        public void registerAboveAll(Identifier id, GuiLayer layer) {
+            HudElementRegistry.addLast(id, layer::render);
+        }
+
+        public void registerBelowAll(Identifier id, GuiLayer layer) {
+            HudElementRegistry.addFirst(id, layer::render);
+        }
+    }
+
+    public static final class RegisterMenuScreensEvent {
+        public <M extends AbstractContainerMenu, U extends Screen & MenuAccess<M>> void register(
+            MenuType<? extends M> type,
+            MenuScreens.ScreenConstructor<M, U> factory
+        ) {
+            MenuScreens.register(type, factory);
         }
     }
 
@@ -1793,6 +1911,37 @@ public final class ModporterFabricClientEvents {
         private final Screen screen;
         public ScreenInitPostEvent(Screen screen) { this.screen = screen; }
         public Screen getScreen() { return screen; }
+        public void addListener(AbstractWidget widget) { Screens.getWidgets(screen).add(widget); }
+    }
+
+    public static final class ScreenKeyPressedPreEvent {
+        private final Screen screen;
+        private final KeyEvent keyEvent;
+        private boolean canceled = false;
+        public ScreenKeyPressedPreEvent(Screen screen, KeyEvent keyEvent) {
+            this.screen = screen; this.keyEvent = keyEvent;
+        }
+        public Screen getScreen() { return screen; }
+        public KeyEvent getKeyEvent() { return keyEvent; }
+        public int getKeyCode() { return keyEvent.key(); }
+        public boolean isCanceled() { return canceled; }
+        public void setCanceled(boolean canceled) { this.canceled = canceled; }
+    }
+
+    public static final class ScreenRenderPostEvent {
+        private final Screen screen;
+        private final GuiGraphicsExtractor guiGraphics;
+        private final int mouseX;
+        private final int mouseY;
+        private final float partialTick;
+        public ScreenRenderPostEvent(Screen screen, GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTick) {
+            this.screen = screen; this.guiGraphics = guiGraphics; this.mouseX = mouseX; this.mouseY = mouseY; this.partialTick = partialTick;
+        }
+        public Screen getScreen() { return screen; }
+        public GuiGraphicsExtractor getGuiGraphics() { return guiGraphics; }
+        public int getMouseX() { return mouseX; }
+        public int getMouseY() { return mouseY; }
+        public float getPartialTick() { return partialTick; }
     }
 $netBody
     private static void queueOrRun(Runnable r) {
@@ -1828,6 +1977,15 @@ $netBody
         } else if (cls == RegisterConditionalItemModelPropertyEvent.class) {
             Consumer<RegisterConditionalItemModelPropertyEvent> l = (Consumer<RegisterConditionalItemModelPropertyEvent>) listener;
             queueOrRun(() -> l.accept(new RegisterConditionalItemModelPropertyEvent()));
+        } else if (cls == RegisterSpecialModelRendererEvent.class) {
+            Consumer<RegisterSpecialModelRendererEvent> l = (Consumer<RegisterSpecialModelRendererEvent>) listener;
+            queueOrRun(() -> l.accept(new RegisterSpecialModelRendererEvent()));
+        } else if (cls == RegisterGuiLayersEvent.class) {
+            Consumer<RegisterGuiLayersEvent> l = (Consumer<RegisterGuiLayersEvent>) listener;
+            queueOrRun(() -> l.accept(new RegisterGuiLayersEvent()));
+        } else if (cls == RegisterMenuScreensEvent.class) {
+            Consumer<RegisterMenuScreensEvent> l = (Consumer<RegisterMenuScreensEvent>) listener;
+            queueOrRun(() -> l.accept(new RegisterMenuScreensEvent()));
         } else {
             throw new IllegalArgumentException("Unsupported Fabric client mod-bus event class: " + cls.getName());
         }
@@ -1854,6 +2012,19 @@ $netBody
             } else if (cls == ScreenInitPostEvent.class) {
                 Consumer<ScreenInitPostEvent> l = (Consumer<ScreenInitPostEvent>) listener;
                 ScreenEvents.AFTER_INIT.register((client, screen, w, h) -> l.accept(new ScreenInitPostEvent(screen)));
+            } else if (cls == ScreenKeyPressedPreEvent.class) {
+                Consumer<ScreenKeyPressedPreEvent> l = (Consumer<ScreenKeyPressedPreEvent>) listener;
+                ScreenEvents.AFTER_INIT.register((client, screen, w, h) ->
+                    ScreenKeyboardEvents.allowKeyPress(screen).register((s, keyEvent) -> {
+                        ScreenKeyPressedPreEvent ev = new ScreenKeyPressedPreEvent(s, keyEvent);
+                        l.accept(ev);
+                        return !ev.isCanceled();
+                    }));
+            } else if (cls == ScreenRenderPostEvent.class) {
+                Consumer<ScreenRenderPostEvent> l = (Consumer<ScreenRenderPostEvent>) listener;
+                ScreenEvents.AFTER_INIT.register((client, screen, w, h) ->
+                    ScreenEvents.afterExtract(screen).register((s, graphics, mouseX, mouseY, partialTick) ->
+                        l.accept(new ScreenRenderPostEvent(s, graphics, mouseX, mouseY, partialTick))));
             } else if (cls == ClientLoggingInEvent.class) {
                 Consumer<ClientLoggingInEvent> l = (Consumer<ClientLoggingInEvent>) listener;
                 ClientPlayConnectionEvents.JOIN.register((handler, sender, client) ->
@@ -1870,6 +2041,145 @@ $netBody
 }
 """
     }
+
+    private fun generateEnumArgumentBridge(bridgePkg: String): String = """package $bridgePkg;
+
+import com.google.gson.JsonObject;
+import com.mojang.brigadier.StringReader;
+import com.mojang.brigadier.arguments.ArgumentType;
+import com.mojang.brigadier.context.CommandContext;
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import com.mojang.brigadier.exceptions.Dynamic2CommandExceptionType;
+import com.mojang.brigadier.suggestion.Suggestions;
+import com.mojang.brigadier.suggestion.SuggestionsBuilder;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import net.fabricmc.fabric.api.command.v2.ArgumentTypeRegistry;
+import net.minecraft.commands.CommandBuildContext;
+import net.minecraft.commands.SharedSuggestionProvider;
+import net.minecraft.commands.synchronization.ArgumentTypeInfo;
+import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+
+public final class ModporterFabricEnumArgument<T extends Enum<T>> implements ArgumentType<T> {
+    private static final Dynamic2CommandExceptionType INVALID_ENUM = new Dynamic2CommandExceptionType(
+        (found, constants) -> Component.literal("Invalid enum value '" + found + "'; expected one of " + constants)
+    );
+    private static boolean registered = false;
+
+    private final Class<T> enumClass;
+
+    private ModporterFabricEnumArgument(Class<T> enumClass) {
+        this.enumClass = enumClass;
+    }
+
+    public static <R extends Enum<R>> ModporterFabricEnumArgument<R> enumArgument(Class<R> enumClass) {
+        return new ModporterFabricEnumArgument<>(enumClass);
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static void register(String modId) {
+        if (registered) return;
+        registered = true;
+        Class<? extends ModporterFabricEnumArgument<?>> cls = (Class) ModporterFabricEnumArgument.class;
+        ArgumentTypeRegistry.registerArgumentType(
+            Identifier.fromNamespaceAndPath(modId, "enum_argument"),
+            cls,
+            new Info()
+        );
+    }
+
+    @Override
+    public T parse(StringReader reader) throws CommandSyntaxException {
+        String name = reader.readUnquotedString();
+        T[] constants = enumClass.getEnumConstants();
+        for (T constant : constants) {
+            if (constant.name().equals(name)) {
+                return constant;
+            }
+        }
+        for (T constant : constants) {
+            if (constant.name().equalsIgnoreCase(name)) {
+                return constant;
+            }
+        }
+        throw INVALID_ENUM.createWithContext(
+            reader,
+            name,
+            Arrays.stream(constants).map(Enum::name).collect(Collectors.joining(", "))
+        );
+    }
+
+    @Override
+    public <S> CompletableFuture<Suggestions> listSuggestions(CommandContext<S> context, SuggestionsBuilder builder) {
+        return SharedSuggestionProvider.suggest(
+            Stream.of(enumClass.getEnumConstants()).map(e -> e.name().toLowerCase(Locale.ROOT)),
+            builder
+        );
+    }
+
+    @Override
+    public Collection<String> getExamples() {
+        return Stream.of(enumClass.getEnumConstants()).map(Enum::name).limit(2).collect(Collectors.toList());
+    }
+
+    public static final class Info implements ArgumentTypeInfo<ModporterFabricEnumArgument<?>, Info.Template> {
+        @Override
+        public void serializeToNetwork(Template template, FriendlyByteBuf buffer) {
+            buffer.writeUtf(template.enumClass.getName());
+        }
+
+        @Override
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        public Template deserializeFromNetwork(FriendlyByteBuf buffer) {
+            String className = buffer.readUtf();
+            try {
+                Class<?> raw = Class.forName(className);
+                if (!raw.isEnum()) {
+                    throw new IllegalArgumentException("Not an enum class: " + className);
+                }
+                return new Template((Class) raw);
+            } catch (ClassNotFoundException e) {
+                throw new IllegalArgumentException("Unknown enum class: " + className, e);
+            }
+        }
+
+        @Override
+        public void serializeToJson(Template template, JsonObject json) {
+            json.addProperty("enum", template.enumClass.getName());
+        }
+
+        @Override
+        public Template unpack(ModporterFabricEnumArgument<?> argument) {
+            return new Template(argument.enumClass);
+        }
+
+        public final class Template implements ArgumentTypeInfo.Template<ModporterFabricEnumArgument<?>> {
+            final Class<? extends Enum<?>> enumClass;
+
+            Template(Class<? extends Enum<?>> enumClass) {
+                this.enumClass = enumClass;
+            }
+
+            @Override
+            @SuppressWarnings({"unchecked", "rawtypes"})
+            public ModporterFabricEnumArgument<?> instantiate(CommandBuildContext context) {
+                return new ModporterFabricEnumArgument(enumClass);
+            }
+
+            @Override
+            public ArgumentTypeInfo<ModporterFabricEnumArgument<?>, ?> type() {
+                return Info.this;
+            }
+        }
+    }
+}
+"""
 
     companion object {
         private val FABRIC_MOD_ID_RX = Regex("^[a-z][a-z0-9-_]{1,63}$")

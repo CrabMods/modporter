@@ -58,6 +58,7 @@ internal class NeoToFabric2612AstResolver(
     private val symbolSolverActive: Boolean,
     private val knownTypeFqns: Set<String> = emptySet(),
     private val typeSolver: TypeSolver? = null,
+    private val sdk: NeoToFabric2612SdkContext? = null,
 ) {
     val pkgName: String = cu.packageDeclaration.map { it.nameAsString }.orElse("")
 
@@ -315,6 +316,7 @@ internal class NeoToFabric2612AstResolver(
     }
 
     fun resolveExprType(expr: Expression): String? {
+        var precomputedScopeFqn: String? = null
         when (expr) {
             is EnclosedExpr -> return resolveExprType(expr.inner)
             is CastExpr -> return resolveTypeFqn(expr.type)
@@ -333,13 +335,23 @@ internal class NeoToFabric2612AstResolver(
             }
             is FieldAccessExpr -> {
                 resolveStaticTypeExpr(expr)?.let { return it }
-                val scopeFqn = resolveExprType(expr.scope)
+                val scopeFqn = resolveStaticTypeExpr(expr.scope)?.replace('$', '.')
+                    ?: resolveExprType(expr.scope)?.replace('$', '.')
+                precomputedScopeFqn = scopeFqn
                 if (scopeFqn == "net.neoforged.neoforge.common.NeoForge" && expr.nameAsString == "EVENT_BUS") {
                     return "net.neoforged.bus.api.IEventBus"
                 }
             }
             is MethodCallExpr -> {
-                val scopeFqn = expr.scope.map { resolveExprType(it) }.orElse(null)
+                val scopeExpr = expr.scope.orElse(null)
+                val scopeFqn = if (scopeExpr != null) {
+                    resolveStaticTypeExpr(scopeExpr)?.replace('$', '.')
+                        ?: resolveExprType(scopeExpr)?.replace('$', '.')
+                } else {
+                    val enc = findEnclosingType(expr) as? ClassOrInterfaceDeclaration
+                    enc?.extendedTypes?.firstOrNull()?.let { resolveTypeFqn(it)?.replace('$', '.') }
+                }
+                precomputedScopeFqn = scopeFqn
                 if (scopeFqn == "net.neoforged.fml.ModList" && expr.nameAsString == "get") {
                     return "net.neoforged.fml.ModList"
                 }
@@ -355,6 +367,16 @@ internal class NeoToFabric2612AstResolver(
             runCatching { expr.calculateResolvedType().describe() }.getOrNull()?.let { desc ->
                 val clean = stripGenerics(desc)
                 if (clean.contains('.') || clean in PRIMITIVES) return clean
+            }
+        }
+        if (sdk != null && sdk.hasTargetSdk() && precomputedScopeFqn != null &&
+            (precomputedScopeFqn.startsWith("net.minecraft.") ||
+                precomputedScopeFqn.startsWith("com.mojang.") ||
+                precomputedScopeFqn.startsWith("net.neoforged."))
+        ) {
+            when (expr) {
+                is FieldAccessExpr -> sdk.resolveJvmFieldType(precomputedScopeFqn, expr.nameAsString)?.let { return it }
+                is MethodCallExpr -> sdk.resolveJvmMethodReturnType(precomputedScopeFqn, expr.nameAsString, expr.arguments.size)?.let { return it }
             }
         }
         return null

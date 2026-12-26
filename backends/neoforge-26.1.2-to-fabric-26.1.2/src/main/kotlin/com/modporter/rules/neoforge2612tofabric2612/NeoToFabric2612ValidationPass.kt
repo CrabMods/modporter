@@ -261,6 +261,17 @@ internal class NeoToFabric2612ValidationPass(
                                     ok = false
                                 }
                             }
+                        } else if (SIMPLE_METHOD_NAME_RX.matches(cleaned)) {
+                            val anySdkTargetHas = targets.any { t ->
+                                t in allTypes || sdk.targetClassMembers(t)?.methods?.any { it.first == cleaned } != false
+                            }
+                            if (!anySdkTargetHas) {
+                                exec.match(NeoToFabric2612RuleIds.VALIDATE_PORTABLE_MIXINS, file, annLine).refuse(
+                                    RefusalCategory.MISSING_TARGET_SDK,
+                                    "@Mixin '${td.nameAsString}' injector method '$cleaned' was not found in pinned Fabric 26.1.2 SDK target(s) ${targets.joinToString(", ")} (possible NeoForge-patched method).",
+                                )
+                                ok = false
+                            }
                         }
                     }
                 }
@@ -341,5 +352,6 @@ internal class NeoToFabric2612ValidationPass(
         )
         private val EXPLICIT_OWNER_METHOD_RX = Regex("""^L([A-Za-z0-9_/$]+);([A-Za-z0-9_$<>]+)(\([^)]*\).+)$""")
         private val EXPLICIT_OWNER_FIELD_RX = Regex("""^L([A-Za-z0-9_/$]+);([A-Za-z0-9_$]+):(.+)$""")
+        private val SIMPLE_METHOD_NAME_RX = Regex("""^[A-Za-z_][A-Za-z0-9_$]*$""")
     }
 }

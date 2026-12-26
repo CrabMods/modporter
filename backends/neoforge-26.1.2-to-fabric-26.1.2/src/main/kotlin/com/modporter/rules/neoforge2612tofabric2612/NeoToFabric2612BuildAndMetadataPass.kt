@@ -150,8 +150,41 @@ internal class NeoToFabric2612BuildAndMetadataPass(
             convertedAwName = migrateAccessTransformer(atFile, info.primaryResourceRoot, modId, state, changes, exec)
             state.convertedAccessWidenerFileName = convertedAwName
         }
+        if (state.autoWidenedAwEntries.isNotEmpty() && !state.hasBlockingFindings) {
+            val awName = convertedAwName ?: "$modId.accesswidener"
+            val awPath = info.primaryResourceRoot.resolve(awName)
+            val existingText = state.readEffectiveText(awPath)
+            val awLines = linkedSetOf<String>()
+            if (existingText != null) {
+                awLines.addAll(existingText.lineSequence().map { it.trimEnd() }.filter { it.isNotBlank() })
+            } else {
+                awLines.add("accessWidener v2 official")
+            }
+            var addedCount = 0
+            for (entry in state.autoWidenedAwEntries) {
+                if (awLines.add(entry)) addedCount++
+            }
+            if (addedCount > 0) {
+                val content = awLines.joinToString("\n") + "\n"
+                exec.match(NeoToFabric2612RuleIds.ACCESS_TRANSFORMER, awPath, 1).accept()
+                changes.add(
+                    Change(
+                        awPath,
+                        1,
+                        "Emit $addedCount SDK-verified Fabric AccessWidener entry(ies) for NeoForge-widened vanilla member(s)",
+                        "(NeoForge-widened vanilla access)",
+                        awName,
+                        Confidence.HIGH,
+                        NeoToFabric2612RuleIds.ACCESS_TRANSFORMER,
+                    )
+                )
+                state.stageWrite(awPath, content)
+                convertedAwName = awName
+                state.convertedAccessWidenerFileName = awName
+            }
+        }
 
-        // 2. gradle-wrapper.properties -> Gradle 9.5.0 + pinned SHA-256
+        // 2. gradle-wrapper.properties -> Gradle 9.5.0 + pinned SHA-256 (update if present, create if omitted by upstream repo)
         val wrapperProps = root.resolve("gradle/wrapper/gradle-wrapper.properties")
         if (wrapperProps.isRegularFile()) {
             val orig = wrapperProps.readText()
@@ -180,27 +213,37 @@ internal class NeoToFabric2612BuildAndMetadataPass(
                 )
                 state.stageWrite(wrapperProps, updated)
             }
+        } else {
+            val freshWrapper = listOf(
+                "distributionBase=GRADLE_USER_HOME",
+                "distributionPath=wrapper/dists",
+                "distributionUrl=https\\://services.gradle.org/distributions/gradle-$TARGET_GRADLE_VERSION-bin.zip",
+                "distributionSha256Sum=$TARGET_GRADLE_SHA256",
+                "zipStoreBase=GRADLE_USER_HOME",
+                "zipStorePath=wrapper/dists",
+            ).joinToString("\n") + "\n"
+            exec.match(NeoToFabric2612RuleIds.BUILD_GRADLE_WRAPPER, wrapperProps, 1).accept()
+            changes.add(
+                Change(
+                    wrapperProps,
+                    1,
+                    "Create Gradle $TARGET_GRADLE_VERSION wrapper properties (pinned SHA-256) for Fabric Loom $TARGET_LOOM_VERSION",
+                    "(missing gradle-wrapper.properties)",
+                    "gradle-$TARGET_GRADLE_VERSION-bin.zip",
+                    Confidence.HIGH,
+                    NeoToFabric2612RuleIds.BUILD_GRADLE_WRAPPER,
+                )
+            )
+            state.stageWrite(wrapperProps, freshWrapper)
         }
 
-        // 3. settings.gradle / settings.gradle.kts -> Fabric Maven in pluginManagement
+        // 3. settings.gradle / settings.gradle.kts -> Fabric Maven in pluginManagement / dependencyResolutionManagement (preserving author policy)
         val settingsFile = info.settingsFile
         if (settingsFile != null && settingsFile.isRegularFile()) {
             val orig = settingsFile.readText()
             val isKts = settingsFile.fileName.toString().endsWith(".kts")
-            val updated = migrateSettingsGradle(orig, isKts)
+            val updated = migrateSettingsGradle(settingsFile, orig, isKts, changes, exec)
             if (updated != orig) {
-                exec.match(NeoToFabric2612RuleIds.BUILD_SETTINGS_GRADLE, settingsFile, 1).accept()
-                changes.add(
-                    Change(
-                        settingsFile,
-                        1,
-                        "Add Fabric Maven repository to pluginManagement",
-                        settingsFile.fileName.toString(),
-                        "maven.fabricmc.net",
-                        Confidence.HIGH,
-                        NeoToFabric2612RuleIds.BUILD_SETTINGS_GRADLE,
-                    )
-                )
                 state.stageWrite(settingsFile, updated)
             }
         }
@@ -542,17 +585,66 @@ internal class NeoToFabric2612BuildAndMetadataPass(
         return awName
     }
 
-    private fun migrateSettingsGradle(orig: String, isKts: Boolean): String {
-        var current = orig
-        // Remove ModDevGradle settings repositories plugin (incompatible with Fabric Loom / Gradle 9.5)
-        current = Regex("""(?m)^[ \t]*id[ \t]*\(?[ \t]*['"]net\.neoforged\.moddev\.repositories['"][ \t]*\)?(?:[ \t]*version[ \t]*\(?[ \t]*['"][^'"\r\n]+['"][ \t]*\)?)?[ \t]*\r?\n?""")
-            .replace(current, "")
-        // Relax FAIL_ON_PROJECT_REPOS / FAIL_ON_PROJECT_RULES so Fabric Loom & project repositories work cleanly
-        current = current.replace("RepositoriesMode.FAIL_ON_PROJECT_REPOS", "RepositoriesMode.PREFER_PROJECT")
-        current = current.replace("RulesMode.FAIL_ON_PROJECT_RULES", "RulesMode.PREFER_PROJECT")
+    private fun migrateSettingsGradle(
+        file: Path,
+        orig: String,
+        isKts: Boolean,
+        changes: MutableList<Change>,
+        exec: RuleExecution,
+    ): String {
+        val maskedOrig = stripGradleCommentsAndStrings(orig)
+        val policyRx = Regex("""\b(?:RepositoriesMode\.)?FAIL_ON_PROJECT_REPOS\b|\b(?:RulesMode\.)?FAIL_ON_PROJECT_RULES\b""")
+        val policyMatches = policyRx.findAll(maskedOrig).toList()
+        if (policyMatches.isNotEmpty()) {
+            val first = policyMatches.first()
+            val lineNum = orig.substring(0, first.range.first).count { it == '\n' } + 1
+            val foundModes = policyMatches.map { it.value }.distinct().joinToString(", ")
+            exec.match(NeoToFabric2612RuleIds.BUILD_SETTINGS_GRADLE, file, lineNum).refuse(
+                RefusalCategory.NON_LOSSLESS_FEATURE,
+                "${file.fileName} enforces $foundModes, which is incompatible with Fabric Loom $TARGET_LOOM_VERSION plugin-managed project repositories/rules; ModPorter refuses to silently weaken the author's repository/rules policy.",
+            )
+            return orig
+        }
 
-        if (current.contains("maven.fabricmc.net")) return current
-        val repoSnippet = if (isKts) {
+        var current = orig
+        val nl = if (orig.contains("\r\n")) "\r\n" else "\n"
+
+        // 1. Remove ModDevGradle settings repositories plugin strictly inside top-level plugins { ... } block (never touching comments/strings)
+        val pluginsBlock = findGradleBlock(current, "plugins")
+        if (pluginsBlock != null) {
+            val bodyStart = pluginsBlock.first + 1
+            val bodyEnd = pluginsBlock.last
+            val body = current.substring(bodyStart, bodyEnd)
+            val bodyMasked = stripGradleCommentsAndStrings(body)
+            val moddevSettingsRx = Regex(
+                """(?m)^[ \t]*id[ \t]*\(?[ \t]*['"]net\.neoforged\.moddev\.repositories['"][ \t]*\)?(?:[ \t]*version[ \t]*\(?[ \t]*['"][^'"\r\n]+['"][ \t]*\)?)?[ \t]*\r?\n?"""
+            )
+            val toRemove = moddevSettingsRx.findAll(body).filter { m ->
+                val leadingCode = bodyMasked.substring(m.range.first, m.range.last + 1)
+                leadingCode.contains("id")
+            }.toList()
+            if (toRemove.isNotEmpty()) {
+                var newBody = body
+                for (m in toRemove.asReversed()) {
+                    newBody = newBody.removeRange(m.range)
+                }
+                current = current.replaceRange(bodyStart, bodyEnd, newBody)
+                exec.match(NeoToFabric2612RuleIds.BUILD_SETTINGS_GRADLE, file, 1).accept()
+                changes.add(
+                    Change(
+                        file,
+                        1,
+                        "Remove ModDevGradle settings plugin 'net.neoforged.moddev.repositories' from plugins block",
+                        "id 'net.neoforged.moddev.repositories'",
+                        "(removed)",
+                        Confidence.HIGH,
+                        NeoToFabric2612RuleIds.BUILD_SETTINGS_GRADLE,
+                    )
+                )
+            }
+        }
+
+        val fabricRepoSnippet = if (isKts) {
             """        maven {
             name = "Fabric"
             url = uri("https://maven.fabricmc.net/")
@@ -562,21 +654,121 @@ internal class NeoToFabric2612BuildAndMetadataPass(
             name = 'Fabric'
             url = 'https://maven.fabricmc.net/'
         }"""
-        }
-        val pmRepoRx = Regex("""(pluginManagement\s*\{[\s\S]*?repositories\s*\{)""")
-        val pmMatch = pmRepoRx.find(current)
-        if (pmMatch != null) {
-            return current.replaceRange(pmMatch.range, "${pmMatch.groupValues[1]}\n$repoSnippet")
-        }
-        return """pluginManagement {
+        }.replace("\n", nl)
+
+        val mojangRepoSnippet = if (isKts) {
+            """        maven {
+            name = "Mojang"
+            url = uri("https://libraries.minecraft.net/")
+        }"""
+        } else {
+            """        maven {
+            name = 'Mojang'
+            url = 'https://libraries.minecraft.net/'
+        }"""
+        }.replace("\n", nl)
+
+        // 2. Add Fabric Maven strictly inside pluginManagement { repositories { ... } } (comment/string-aware)
+        val pmBlock = findGradleBlock(current, "pluginManagement")
+        if (pmBlock != null) {
+            val pmBodyRange = (pmBlock.first + 1) until pmBlock.last
+            val pmRepos = findGradleBlock(current, "repositories", pmBodyRange)
+            if (pmRepos != null) {
+                val repoBody = current.substring(pmRepos.first + 1, pmRepos.last)
+                if (!codeContainsUrl(repoBody, "maven.fabricmc.net")) {
+                    current = current.replaceRange(pmRepos.first + 1, pmRepos.first + 1, "$nl$fabricRepoSnippet$nl")
+                    exec.match(NeoToFabric2612RuleIds.BUILD_SETTINGS_GRADLE, file, 1).accept()
+                    changes.add(
+                        Change(
+                            file,
+                            1,
+                            "Add Fabric Maven repository to pluginManagement.repositories",
+                            file.fileName.toString(),
+                            "maven.fabricmc.net",
+                            Confidence.HIGH,
+                            NeoToFabric2612RuleIds.BUILD_SETTINGS_GRADLE,
+                        )
+                    )
+                }
+            } else {
+                val insertRepos = """${nl}    repositories {
+$fabricRepoSnippet
+        gradlePluginPortal()
+        mavenCentral()
+    }""".replace("\n", nl)
+                current = current.replaceRange(pmBlock.first + 1, pmBlock.first + 1, insertRepos)
+                exec.match(NeoToFabric2612RuleIds.BUILD_SETTINGS_GRADLE, file, 1).accept()
+                changes.add(
+                    Change(
+                        file,
+                        1,
+                        "Add repositories block with Fabric Maven to pluginManagement",
+                        file.fileName.toString(),
+                        "maven.fabricmc.net",
+                        Confidence.HIGH,
+                        NeoToFabric2612RuleIds.BUILD_SETTINGS_GRADLE,
+                    )
+                )
+            }
+        } else {
+            val header = """pluginManagement {
     repositories {
-$repoSnippet
+$fabricRepoSnippet
         gradlePluginPortal()
         mavenCentral()
     }
 }
 
-$current"""
+""".replace("\n", nl)
+            current = header + current
+            exec.match(NeoToFabric2612RuleIds.BUILD_SETTINGS_GRADLE, file, 1).accept()
+            changes.add(
+                Change(
+                    file,
+                    1,
+                    "Add pluginManagement block with Fabric Maven repository",
+                    file.fileName.toString(),
+                    "maven.fabricmc.net",
+                    Confidence.HIGH,
+                    NeoToFabric2612RuleIds.BUILD_SETTINGS_GRADLE,
+                )
+            )
+        }
+
+        // 3. If dependencyResolutionManagement { repositories { ... } } exists (with compatible mode), also add Fabric & Mojang Maven there
+        val drmBlock = findGradleBlock(current, "dependencyResolutionManagement")
+        if (drmBlock != null) {
+            val drmBodyRange = (drmBlock.first + 1) until drmBlock.last
+            val drmRepos = findGradleBlock(current, "repositories", drmBodyRange)
+            if (drmRepos != null) {
+                val repoBody = current.substring(drmRepos.first + 1, drmRepos.last)
+                val toInsert = buildList {
+                    if (!codeContainsUrl(repoBody, "maven.fabricmc.net")) add(fabricRepoSnippet)
+                    if (!codeContainsUrl(repoBody, "libraries.minecraft.net")) add(mojangRepoSnippet)
+                }
+                if (toInsert.isNotEmpty()) {
+                    current = current.replaceRange(
+                        drmRepos.first + 1,
+                        drmRepos.first + 1,
+                        nl + toInsert.joinToString(nl) + nl,
+                    )
+                    exec.match(NeoToFabric2612RuleIds.BUILD_SETTINGS_GRADLE, file, 1).accept()
+                    changes.add(
+                        Change(
+                            file,
+                            1,
+                            "Add Fabric/Mojang Maven repository(ies) to dependencyResolutionManagement.repositories",
+                            file.fileName.toString(),
+                            "maven.fabricmc.net",
+                            Confidence.HIGH,
+                            NeoToFabric2612RuleIds.BUILD_SETTINGS_GRADLE,
+                        )
+                    )
+                }
+            }
+        }
+
+        return current
     }
 
     private fun migrateBuildGradle(
@@ -591,30 +783,44 @@ $current"""
     ): String {
         var updated = orig
 
-        // 1. Replace ModDevGradle plugin with Fabric Loom 1.17.21 (horizontal whitespace only so trailing newline is preserved)
+        // 1. Replace ModDevGradle plugin with Fabric Loom 1.17.21 strictly inside top-level plugins { ... } block (comment/string-aware)
         val moddevPluginRx = Regex(
             """\bid[ \t]*\(?[ \t]*(['"])net\.neoforged\.moddev\1[ \t]*\)?(?:[ \t]*version[ \t]*\(?[ \t]*(['"])[^'"\r\n]+\2[ \t]*\)?)?"""
         )
-        if (moddevPluginRx.containsMatchIn(updated)) {
-            val before = moddevPluginRx.find(updated)!!.value
-            val rep = if (isKts) {
-                """id("$TARGET_LOOM_PLUGIN") version "$TARGET_LOOM_VERSION""""
-            } else {
-                """id '$TARGET_LOOM_PLUGIN' version '$TARGET_LOOM_VERSION'"""
-            }
-            updated = moddevPluginRx.replace(updated, rep)
-            exec.match(NeoToFabric2612RuleIds.BUILD_GRADLE_SCRIPT, file, 1).accept()
-            changes.add(
-                Change(
-                    file,
-                    1,
-                    "Switch plugin from ModDevGradle to Fabric Loom $TARGET_LOOM_VERSION",
-                    before,
-                    rep,
-                    Confidence.HIGH,
-                    NeoToFabric2612RuleIds.BUILD_GRADLE_SCRIPT,
+        val pluginsRange = findGradleBlock(updated, "plugins")
+        if (pluginsRange != null) {
+            val bodyStart = pluginsRange.first + 1
+            val bodyEnd = pluginsRange.last
+            val body = updated.substring(bodyStart, bodyEnd)
+            val bodyMasked = stripGradleCommentsAndStrings(body)
+            val matches = moddevPluginRx.findAll(body).filter { m ->
+                bodyMasked.substring(m.range.first, m.range.last + 1).contains("id")
+            }.toList()
+            if (matches.isNotEmpty()) {
+                val before = matches.first().value
+                val rep = if (isKts) {
+                    """id("$TARGET_LOOM_PLUGIN") version "$TARGET_LOOM_VERSION""""
+                } else {
+                    """id '$TARGET_LOOM_PLUGIN' version '$TARGET_LOOM_VERSION'"""
+                }
+                var newBody = body
+                for (m in matches.asReversed()) {
+                    newBody = newBody.replaceRange(m.range, rep)
+                }
+                updated = updated.replaceRange(bodyStart, bodyEnd, newBody)
+                exec.match(NeoToFabric2612RuleIds.BUILD_GRADLE_SCRIPT, file, 1).accept()
+                changes.add(
+                    Change(
+                        file,
+                        1,
+                        "Switch plugin from ModDevGradle to Fabric Loom $TARGET_LOOM_VERSION",
+                        before,
+                        rep,
+                        Confidence.HIGH,
+                        NeoToFabric2612RuleIds.BUILD_GRADLE_SCRIPT,
+                    )
                 )
-            )
+            }
         }
 
         // 2. Remove neoForge { ... } block cleanly by balanced braces
@@ -680,34 +886,48 @@ $current"""
             }
         }
 
-        // 3. Scan dependency lines, clean retired NeoForge processResources property refs, and rewrite filesMatching
+        // 3. Scan dependency lines, clean retired NeoForge processResources property refs, and rewrite filesMatching (comment-aware)
         val outLines = mutableListOf<String>()
         var cleanedProps = false
-        for ((idx, line) in updated.split(Regex("""\r?\n""")).withIndex()) {
-            val trimmed = line.trim()
-            if (NEO_INPUT_PROP_LINE_RX.matches(line) ||
-                NEO_IDE_SYNC_LINE_RX.matches(line) ||
-                GEN_MOD_METADATA_SRCDIR_RX.matches(line)
+        val rawLines = updated.split(Regex("""\r?\n"""))
+        val commentMaskedLines = maskGradleCommentsPreservingOffsets(updated).split(Regex("""\r?\n"""))
+        for ((idx, line) in rawLines.withIndex()) {
+            val codeOnlyLine = commentMaskedLines.getOrElse(idx) { line }
+            val codeTrimmed = codeOnlyLine.trim()
+            if (codeTrimmed.isNotEmpty() && (
+                    NEO_INPUT_PROP_LINE_RX.matches(codeOnlyLine) ||
+                        NEO_IDE_SYNC_LINE_RX.matches(codeOnlyLine) ||
+                        GEN_MOD_METADATA_SRCDIR_RX.matches(codeOnlyLine)
+                    )
             ) {
                 cleanedProps = true
                 continue
             }
-            if (isUnportedNeoForgeModDepLine(trimmed)) {
+            if (codeTrimmed.isNotEmpty() && isUnportedNeoForgeModDepLine(codeTrimmed)) {
                 val isOptionalUnusedJei = allowStripUnusedOptionalJei &&
-                    trimmed.contains("mezz.jei:jei-") &&
-                    (trimmed.startsWith("compileOnly") || trimmed.startsWith("localRuntime") || trimmed.startsWith("runtimeOnly"))
+                    codeTrimmed.contains("mezz.jei:jei-") &&
+                    (codeTrimmed.startsWith("compileOnly") || codeTrimmed.startsWith("localRuntime") || codeTrimmed.startsWith("runtimeOnly"))
                 if (isOptionalUnusedJei) {
                     cleanedProps = true
                     continue
                 }
                 exec.match(NeoToFabric2612RuleIds.BUILD_GRADLE_SCRIPT, file, idx + 1).refuse(
                     RefusalCategory.MISSING_TARGET_SDK,
-                    "Required NeoForge-only third-party dependency has no pinned Fabric 26.1.2 target: $trimmed",
+                    "Required NeoForge-only third-party dependency has no pinned Fabric 26.1.2 target: ${line.trim()}",
                 )
             }
             var rewritten = line
-            rewritten = rewritten.replace("\"META-INF/neoforge.mods.toml\"", "\"fabric.mod.json\"")
-            rewritten = rewritten.replace("'META-INF/neoforge.mods.toml'", "'fabric.mod.json'")
+            if (codeTrimmed.isNotEmpty() &&
+                (codeOnlyLine.contains("\"META-INF/neoforge.mods.toml\"") || codeOnlyLine.contains("'META-INF/neoforge.mods.toml'"))
+            ) {
+                val commentIdx = findLineCommentStart(rewritten)
+                val codePart = if (commentIdx >= 0) rewritten.substring(0, commentIdx) else rewritten
+                val commentPart = if (commentIdx >= 0) rewritten.substring(commentIdx) else ""
+                val newCode = codePart
+                    .replace("\"META-INF/neoforge.mods.toml\"", "\"fabric.mod.json\"")
+                    .replace("'META-INF/neoforge.mods.toml'", "'fabric.mod.json'")
+                rewritten = newCode + commentPart
+            }
             outLines.add(rewritten)
         }
         updated = outLines.joinToString("\n")
@@ -957,9 +1177,19 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
         )
 
         private fun stripRemovedNeoExpandEntries(text: String): String {
-            var current = NEO_EXPAND_SOLO_RX.replace(text, "")
-            current = NEO_EXPAND_LEADING_ENTRY_RX.replace(current, "")
-            current = NEO_EXPAND_TRAILING_ENTRY_RX.replace(current, "")
+            fun removeCommentSafe(src: String, rx: Regex): String {
+                val noComments = maskGradleCommentsPreservingOffsets(src)
+                val matches = rx.findAll(noComments).toList()
+                if (matches.isEmpty()) return src
+                var cur = src
+                for (m in matches.asReversed()) {
+                    cur = cur.removeRange(m.range)
+                }
+                return cur
+            }
+            var current = removeCommentSafe(text, NEO_EXPAND_SOLO_RX)
+            current = removeCommentSafe(current, NEO_EXPAND_LEADING_ENTRY_RX)
+            current = removeCommentSafe(current, NEO_EXPAND_TRAILING_ENTRY_RX)
             return current
         }
 
@@ -967,28 +1197,15 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
             val rx = Regex("""(?m)^[ \t]*(?:var|val|def)[ \t]+generateModMetadata[ \t]*=[ \t]*tasks\.register[^{]*\{""")
             var current = text
             while (true) {
-                val match = rx.find(current) ?: break
+                val masked = stripGradleCommentsAndStrings(current)
+                val match = rx.find(masked) ?: break
                 val start = match.range.first
                 var idx = match.range.last
                 var depth = 0
-                var inSingle = false
-                var inDouble = false
-                var inLineComment = false
-                var inBlockComment = false
-                while (idx < current.length) {
-                    val c = current[idx]
-                    val next = current.getOrNull(idx + 1)
-                    when {
-                        inLineComment -> if (c == '\n') inLineComment = false
-                        inBlockComment -> if (c == '*' && next == '/') { inBlockComment = false; idx++ }
-                        inSingle -> if (c == '\\') idx++ else if (c == '\'') inSingle = false
-                        inDouble -> if (c == '\\') idx++ else if (c == '"') inDouble = false
-                        c == '/' && next == '/' -> { inLineComment = true; idx++ }
-                        c == '/' && next == '*' -> { inBlockComment = true; idx++ }
-                        c == '\'' -> inSingle = true
-                        c == '"' -> inDouble = true
-                        c == '{' -> depth++
-                        c == '}' -> {
+                while (idx < masked.length) {
+                    when (masked[idx]) {
+                        '{' -> depth++
+                        '}' -> {
                             depth--
                             if (depth == 0) {
                                 var end = idx + 1
@@ -1017,45 +1234,255 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
         )
 
         fun removeBalancedBlock(text: String, blockName: String): String {
-            val rx = Regex("""(?m)^[ \t]*${Regex.escape(blockName)}[ \t]*\{""")
             var current = text
             while (true) {
-                val match = rx.find(current) ?: break
-                val start = match.range.first
-                var idx = match.range.last
-                var depth = 0
-                var inSingle = false
-                var inDouble = false
-                var inLineComment = false
-                var inBlockComment = false
-                while (idx < current.length) {
-                    val c = current[idx]
-                    val next = current.getOrNull(idx + 1)
-                    when {
-                        inLineComment -> if (c == '\n') inLineComment = false
-                        inBlockComment -> if (c == '*' && next == '/') { inBlockComment = false; idx++ }
-                        inSingle -> if (c == '\\') idx++ else if (c == '\'') inSingle = false
-                        inDouble -> if (c == '\\') idx++ else if (c == '"') inDouble = false
-                        c == '/' && next == '/' -> { inLineComment = true; idx++ }
-                        c == '/' && next == '*' -> { inBlockComment = true; idx++ }
-                        c == '\'' -> inSingle = true
-                        c == '"' -> inDouble = true
-                        c == '{' -> depth++
-                        c == '}' -> {
-                            depth--
-                            if (depth == 0) {
-                                var end = idx + 1
-                                while (end < current.length && (current[end] == '\r' || current[end] == '\n')) end++
-                                current = current.removeRange(start, end)
-                                break
-                            }
-                        }
-                    }
-                    idx++
-                }
-                if (depth != 0) break
+                val blockRange = findGradleBlock(current, blockName) ?: break
+                var headerStart = blockRange.first
+                while (headerStart > 0 && current[headerStart - 1] != '\n') headerStart--
+                var end = blockRange.last + 1
+                while (end < current.length && (current[end] == '\r' || current[end] == '\n')) end++
+                current = current.removeRange(headerStart, end)
             }
             return current
+        }
+
+        /**
+         * Replaces characters inside Gradle/Groovy/Kotlin comments (`//`, `/* */`) and string literals
+         * (`'...'`, `"..."`, `'''...'''`, `"""..."""`) with spaces, preserving 1-to-1 character offsets
+         * and newlines so regex/brace scans never touch comments or strings.
+         */
+        fun stripGradleCommentsAndStrings(text: String): String {
+            val out = CharArray(text.length) { ' ' }
+            var i = 0
+            while (i < text.length) {
+                val c = text[i]
+                val next = text.getOrNull(i + 1)
+                val next2 = text.getOrNull(i + 2)
+                when {
+                    c == '/' && next == '/' -> {
+                        while (i < text.length && text[i] != '\n') i++
+                        if (i < text.length) {
+                            out[i] = '\n'
+                            i++
+                        }
+                    }
+                    c == '/' && next == '*' -> {
+                        i += 2
+                        while (i < text.length) {
+                            if (text[i] == '\n') out[i] = '\n'
+                            if (text[i] == '*' && text.getOrNull(i + 1) == '/') {
+                                i += 2
+                                break
+                            }
+                            i++
+                        }
+                    }
+                    c == '"' && next == '"' && next2 == '"' -> {
+                        i += 3
+                        while (i < text.length) {
+                            if (text[i] == '\n') out[i] = '\n'
+                            if (text[i] == '"' && text.getOrNull(i + 1) == '"' && text.getOrNull(i + 2) == '"') {
+                                i += 3
+                                break
+                            }
+                            i++
+                        }
+                    }
+                    c == '\'' && next == '\'' && next2 == '\'' -> {
+                        i += 3
+                        while (i < text.length) {
+                            if (text[i] == '\n') out[i] = '\n'
+                            if (text[i] == '\'' && text.getOrNull(i + 1) == '\'' && text.getOrNull(i + 2) == '\'') {
+                                i += 3
+                                break
+                            }
+                            i++
+                        }
+                    }
+                    c == '"' -> {
+                        i++
+                        while (i < text.length) {
+                            if (text[i] == '\\') {
+                                i += 2
+                                continue
+                            }
+                            if (text[i] == '\n') {
+                                out[i] = '\n'
+                                i++
+                                break
+                            }
+                            if (text[i] == '"') {
+                                i++
+                                break
+                            }
+                            i++
+                        }
+                    }
+                    c == '\'' -> {
+                        i++
+                        while (i < text.length) {
+                            if (text[i] == '\\') {
+                                i += 2
+                                continue
+                            }
+                            if (text[i] == '\n') {
+                                out[i] = '\n'
+                                i++
+                                break
+                            }
+                            if (text[i] == '\'') {
+                                i++
+                                break
+                            }
+                            i++
+                        }
+                    }
+                    else -> {
+                        out[i] = c
+                        i++
+                    }
+                }
+            }
+            return String(out)
+        }
+
+        /**
+         * Finds the first `<blockName> { ... }` block at brace-depth 0 within [searchRange],
+         * ignoring comments and string literals, returning the inclusive `{`..`}` index range.
+         */
+        fun findGradleBlock(text: String, blockName: String, searchRange: IntRange = text.indices): IntRange? {
+            if (searchRange.isEmpty()) return null
+            val masked = stripGradleCommentsAndStrings(text)
+            val rx = Regex("""${Regex.escape(blockName)}[ \t]*\{""")
+            var depth = 0
+            var pos = searchRange.first
+            while (pos <= searchRange.last) {
+                val c = masked[pos]
+                if (depth == 0 && (pos == searchRange.first || masked[pos - 1].isWhitespace() || masked[pos - 1] == ';')) {
+                    val m = rx.matchAt(masked, pos)
+                    if (m != null && m.range.last <= searchRange.last) {
+                        val openBrace = m.range.last
+                        var d = 0
+                        var j = openBrace
+                        while (j <= searchRange.last) {
+                            when (masked[j]) {
+                                '{' -> d++
+                                '}' -> {
+                                    d--
+                                    if (d == 0) return openBrace..j
+                                }
+                            }
+                            j++
+                        }
+                        return null
+                    }
+                }
+                if (c == '{') depth++ else if (c == '}' && depth > 0) depth--
+                pos++
+            }
+            return null
+        }
+
+        private fun codeContainsUrl(blockBody: String, host: String): Boolean {
+            // Check non-comment text for host URL inside string literals
+            val noComments = maskGradleCommentsPreservingOffsets(blockBody)
+            return noComments.contains(host)
+        }
+
+        /**
+         * Replaces `//` and `/* */` comments with spaces while preserving 1-to-1 character offsets,
+         * newlines, and string literals (including triple-quoted Groovy/Kotlin strings).
+         */
+        private fun maskGradleCommentsPreservingOffsets(text: String): String {
+            val out = text.toCharArray()
+            var i = 0
+            while (i < text.length) {
+                val c = text[i]
+                val next = text.getOrNull(i + 1)
+                val next2 = text.getOrNull(i + 2)
+                when {
+                    c == '/' && next == '/' -> {
+                        while (i < text.length && text[i] != '\n') {
+                            out[i] = ' '
+                            i++
+                        }
+                    }
+                    c == '/' && next == '*' -> {
+                        out[i] = ' '
+                        out[i + 1] = ' '
+                        i += 2
+                        while (i < text.length) {
+                            if (text[i] == '*' && text.getOrNull(i + 1) == '/') {
+                                out[i] = ' '
+                                out[i + 1] = ' '
+                                i += 2
+                                break
+                            }
+                            if (text[i] != '\n') out[i] = ' '
+                            i++
+                        }
+                    }
+                    c == '"' && next == '"' && next2 == '"' -> {
+                        i += 3
+                        while (i < text.length) {
+                            if (text[i] == '"' && text.getOrNull(i + 1) == '"' && text.getOrNull(i + 2) == '"') {
+                                i += 3
+                                break
+                            }
+                            i++
+                        }
+                    }
+                    c == '\'' && next == '\'' && next2 == '\'' -> {
+                        i += 3
+                        while (i < text.length) {
+                            if (text[i] == '\'' && text.getOrNull(i + 1) == '\'' && text.getOrNull(i + 2) == '\'') {
+                                i += 3
+                                break
+                            }
+                            i++
+                        }
+                    }
+                    c == '"' || c == '\'' -> {
+                        val q = c
+                        i++
+                        while (i < text.length) {
+                            if (text[i] == '\\' && i + 1 < text.length) {
+                                i += 2
+                                continue
+                            }
+                            if (text[i] == '\n') {
+                                i++
+                                break
+                            }
+                            if (text[i] == q) {
+                                i++
+                                break
+                            }
+                            i++
+                        }
+                    }
+                    else -> i++
+                }
+            }
+            return String(out)
+        }
+
+        private fun findLineCommentStart(line: String): Int {
+            var inSingle = false
+            var inDouble = false
+            var i = 0
+            while (i < line.length) {
+                val c = line[i]
+                when {
+                    inSingle -> if (c == '\\') i++ else if (c == '\'') inSingle = false
+                    inDouble -> if (c == '\\') i++ else if (c == '"') inDouble = false
+                    c == '\'' -> inSingle = true
+                    c == '"' -> inDouble = true
+                    c == '/' && line.getOrNull(i + 1) == '/' -> return i
+                }
+                i++
+            }
+            return -1
         }
     }
 }

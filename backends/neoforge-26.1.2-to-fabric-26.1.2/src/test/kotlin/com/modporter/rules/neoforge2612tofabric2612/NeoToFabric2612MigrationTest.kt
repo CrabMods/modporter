@@ -10,6 +10,8 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
@@ -673,8 +675,10 @@ class NeoToFabric2612MigrationTest {
                 id 'net.neoforged.moddev.repositories' version '2.0.134'
             }
             dependencyResolutionManagement {
-                repositoriesMode = RepositoriesMode.FAIL_ON_PROJECT_REPOS
-                rulesMode = RulesMode.FAIL_ON_PROJECT_RULES
+                repositoriesMode = RepositoriesMode.PREFER_PROJECT
+                repositories {
+                    mavenCentral()
+                }
             }
             rootProject.name = 'mdk_demo'
             """.trimIndent() + "\n"
@@ -862,8 +866,8 @@ class NeoToFabric2612MigrationTest {
 
         val settings = proj.resolve("settings.gradle").readText()
         assertFalse(settings.contains("net.neoforged.moddev.repositories"))
-        assertFalse(settings.contains("FAIL_ON_PROJECT_REPOS"))
-        assertFalse(settings.contains("FAIL_ON_PROJECT_RULES"))
+        assertTrue(settings.contains("RepositoriesMode.PREFER_PROJECT"))
+        assertTrue(settings.contains("maven.fabricmc.net"))
 
         val build = proj.resolve("build.gradle").readText()
         assertFalse(build.contains("generateModMetadata"))
@@ -872,6 +876,10 @@ class NeoToFabric2612MigrationTest {
         assertFalse(build.contains("mezz.jei"))
         assertTrue(build.contains("localRuntime\n"))
         assertTrue(build.contains("'fabric.mod.json'"))
+
+        val mdkBus = proj.resolve("src/main/java/com/synth/mdk/modporter_fabric/ModporterFabricBus.java").readText()
+        assertTrue(mdkBus.contains("Registries.ENTITY_TYPE") && mdkBus.contains("Registries.ITEM"), mdkBus)
+        assertTrue(mdkBus.contains("deferredRegisters.sort(Comparator.comparingInt(DeferredEntry::priority))"), mdkBus)
 
         // Networking + client bridges emitted cleanly
         assertTrue(proj.resolve("src/main/java/com/synth/mdk/modporter_fabric/ModporterFabricNetworking.java").exists())
@@ -1470,6 +1478,645 @@ class NeoToFabric2612MigrationTest {
     }
 
     @Test
+    fun `migrates M5 HUD layers, Screen events, LivingDamagePost, SpecialModelRenderer, MenuScreens, FakePlayer, EnumArgument and enforces JLS 7_6 and unmapped refusals`() {
+        // Positive: HUD layers + GuiLayer + VanillaGuiLayers + ScreenEvent.KeyPressed.Pre/Render.Post +
+        // LivingDamageEvent.Post + RegisterSpecialModelRendererEvent + RegisterMenuScreensEvent +
+        // FakePlayer/FakePlayerFactory + EnumArgument
+        val posProj = tempDir.resolve("m5-rich-positive")
+        writeNeoForge2612Project(
+            root = posProj,
+            modId = "m5rich",
+            javaFiles = mapOf(
+                "com/synth/m5/Mode.java" to """
+                    package com.synth.m5;
+                    public enum Mode { ALPHA, BETA }
+                """.trimIndent(),
+                "com/synth/m5/M5RichMod.java" to """
+                    package com.synth.m5;
+
+                    import net.minecraft.client.DeltaTracker;
+                    import net.minecraft.client.gui.GuiGraphicsExtractor;
+                    import net.minecraft.resources.Identifier;
+                    import net.minecraft.server.level.ServerLevel;
+                    import net.neoforged.api.distmarker.Dist;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.EventBusSubscriber;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.neoforge.client.event.EntityRenderersEvent;
+                    import net.neoforged.neoforge.client.event.RegisterGuiLayersEvent;
+                    import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
+                    import net.neoforged.neoforge.client.event.RegisterSpecialModelRendererEvent;
+                    import net.neoforged.neoforge.client.event.ScreenEvent;
+                    import net.neoforged.neoforge.client.gui.GuiLayer;
+                    import net.neoforged.neoforge.client.gui.VanillaGuiLayers;
+                    import net.neoforged.neoforge.common.NeoForge;
+                    import net.neoforged.neoforge.common.util.FakePlayer;
+                    import net.neoforged.neoforge.common.util.FakePlayerFactory;
+                    import net.neoforged.neoforge.event.entity.living.LivingDamageEvent;
+                    import net.neoforged.neoforge.server.command.EnumArgument;
+
+                    @Mod("m5rich")
+                    public class M5RichMod {
+                        public M5RichMod(IEventBus modBus, Dist dist) {
+                            NeoForge.EVENT_BUS.addListener(this::onDamagePost);
+                            if (dist.isClient()) {
+                                modBus.addListener(RegisterGuiLayersEvent.class, ClientSide::onHud);
+                                NeoForge.EVENT_BUS.addListener(ClientSide::onScreenKey);
+                                NeoForge.EVENT_BUS.addListener(ClientSide::onScreenRender);
+                            }
+                            Object arg = EnumArgument.enumArgument(Mode.class);
+                        }
+
+                        public void onDamagePost(LivingDamageEvent.Post event) {
+                            float dmg = event.getNewDamage();
+                        }
+
+                        public FakePlayer makeFake(ServerLevel level) {
+                            return FakePlayerFactory.getMinecraft(level);
+                        }
+
+                        @EventBusSubscriber(modid = "m5rich", value = Dist.CLIENT)
+                        public static class ClientSide {
+                            public static final class HudOverlay implements GuiLayer {
+                                @Override
+                                public void render(GuiGraphicsExtractor g, DeltaTracker d) {}
+                            }
+
+                            public static void onHud(RegisterGuiLayersEvent event) {
+                                event.registerAbove(VanillaGuiLayers.CAMERA_OVERLAYS, Identifier.fromNamespaceAndPath("m5rich", "tint"), new HudOverlay());
+                                event.registerAbove(VanillaGuiLayers.HOTBAR, Identifier.fromNamespaceAndPath("m5rich", "bar"), (g, d) -> {});
+                            }
+
+                            @SubscribeEvent
+                            public static void onSpecial(RegisterSpecialModelRendererEvent event) {}
+
+                            @SubscribeEvent
+                            public static void onMenus(RegisterMenuScreensEvent event) {}
+
+                            @SubscribeEvent
+                            public static void onRenderers(EntityRenderersEvent.RegisterRenderers event) {}
+
+                            public static void onScreenKey(ScreenEvent.KeyPressed.Pre event) {
+                                event.setCanceled(true);
+                            }
+
+                            public static void onScreenRender(ScreenEvent.Render.Post event) {
+                                GuiGraphicsExtractor g = event.getGuiGraphics();
+                            }
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val posRefusals = runPipeline(posProj, write = true).flatMap { it.refusals }
+        assertTrue(posRefusals.isEmpty(), "Expected zero refusals, got: $posRefusals")
+        val migrated = posProj.resolve("src/main/java/com/synth/m5/M5RichMod.java").readText()
+        assertFalse(migrated.contains("net.neoforged."), migrated)
+        assertTrue(migrated.contains("VanillaHudElements.MISC_OVERLAYS"))
+        assertTrue(migrated.contains("VanillaHudElements.HOTBAR"))
+        assertTrue(migrated.contains("FakePlayer.get(level)"))
+        assertTrue(migrated.contains("import net.fabricmc.fabric.api.entity.FakePlayer;"))
+        assertTrue(migrated.contains("ModporterFabricEnumArgument.enumArgument(Mode.class)"))
+        assertTrue(migrated.contains("ModporterFabricClientEvents.GuiLayer"))
+        assertTrue(migrated.contains("ModporterFabricClientEvents.ScreenKeyPressedPreEvent"))
+        assertTrue(migrated.contains("ModporterFabricClientEvents.ScreenRenderPostEvent"))
+        assertTrue(migrated.contains("ModporterFabricEvents.LivingDamagePostEvent"))
+        val enumArgFile = posProj.resolve("src/main/java/com/synth/m5/modporter_fabric/ModporterFabricEnumArgument.java")
+        assertTrue(enumArgFile.exists(), "Expected ModporterFabricEnumArgument.java to be generated")
+        assertTrue(enumArgFile.readText().contains("ArgumentTypeRegistry.registerArgumentType"))
+        val bootstrap = posProj.resolve("src/main/java/com/synth/m5/modporter_fabric/ModporterFabricBootstrap.java").readText()
+        assertTrue(bootstrap.contains("ModporterFabricEnumArgument.register(MOD_ID);"))
+        val clientEvents = posProj.resolve("src/main/java/com/synth/m5/modporter_fabric/ModporterFabricClientEvents.java").readText()
+        assertTrue(clientEvents.contains("HudElementRegistry.attachElementAfter"))
+        assertTrue(clientEvents.contains("SpecialModelRenderers.ID_MAPPER.put"))
+        assertTrue(clientEvents.contains("BlockEntityRenderers.register"))
+        assertTrue(clientEvents.contains("MenuScreens.register"))
+        assertTrue(clientEvents.contains("ScreenKeyboardEvents.allowKeyPress"))
+        assertTrue(clientEvents.contains("ScreenEvents.afterExtract"))
+
+        // Negative 1: Unmapped VanillaGuiLayers constant refused fail-closed without disk mutation
+        val badHudProj = tempDir.resolve("refuse-unmapped-vanilla-gui-layer")
+        writeNeoForge2612Project(
+            root = badHudProj,
+            modId = "badhud",
+            javaFiles = mapOf(
+                "com/synth/m5/BadHudMod.java" to """
+                    package com.synth.m5;
+                    import net.minecraft.resources.Identifier;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.neoforge.client.event.RegisterGuiLayersEvent;
+                    import net.neoforged.neoforge.client.gui.VanillaGuiLayers;
+                    @Mod("badhud")
+                    public class BadHudMod {
+                        public BadHudMod(IEventBus modBus) {
+                            modBus.addListener((RegisterGuiLayersEvent e) ->
+                                e.registerAbove(VanillaGuiLayers.NON_EXISTENT_NEO_LAYER, Identifier.fromNamespaceAndPath("badhud", "x"), (g, d) -> {}));
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val badHudRefusals = runPipeline(badHudProj, write = true).flatMap { it.refusals }
+        assertTrue(badHudRefusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("NON_EXISTENT_NEO_LAYER") }, "$badHudRefusals")
+        assertFalse(badHudProj.resolve("src/main/resources/fabric.mod.json").exists())
+
+        // Negative 2: Unsupported FakePlayerFactory method refused fail-closed
+        val badFpProj = tempDir.resolve("refuse-unsupported-fakeplayer-factory")
+        writeNeoForge2612Project(
+            root = badFpProj,
+            modId = "badfp",
+            javaFiles = mapOf(
+                "com/synth/m5/BadFpMod.java" to """
+                    package com.synth.m5;
+                    import net.minecraft.server.level.ServerLevel;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.neoforge.common.util.FakePlayerFactory;
+                    @Mod("badfp")
+                    public class BadFpMod {
+                        public void cleanup(ServerLevel level) { FakePlayerFactory.unloadLevel(level); }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val badFpRefusals = runPipeline(badFpProj, write = true).flatMap { it.refusals }
+        assertTrue(badFpRefusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("unloadLevel") }, "$badFpRefusals")
+        assertFalse(badFpProj.resolve("src/main/resources/fabric.mod.json").exists())
+
+        // Negative 3 (Carbon M4 defensive note): Secondary package-private top-level @Mod/@EventBusSubscriber in differently-named .java file -> JLS §7.6 refusal!
+        val jlsProj = tempDir.resolve("refuse-jls76-secondary-toplevel")
+        val jlsSrc = """
+            package com.synth.m5;
+            import net.neoforged.fml.common.Mod;
+            public class HolderFile {}
+            @Mod("jlsbad")
+            class SecondaryModEntry {}
+        """.trimIndent()
+        writeNeoForge2612Project(
+            root = jlsProj,
+            modId = "jlsbad",
+            javaFiles = mapOf("com/synth/m5/HolderFile.java" to jlsSrc),
+        )
+        val jlsRefusals = runPipeline(jlsProj, write = true).flatMap { it.refusals }
+        assertTrue(jlsRefusals.any { it.reason.startsWith("[NON_LOSSLESS_FEATURE]") && it.reason.contains("JLS") }, "$jlsRefusals")
+        assertEquals(jlsSrc, jlsProj.resolve("src/main/java/com/synth/m5/HolderFile.java").readText())
+        assertFalse(jlsProj.resolve("src/main/resources/fabric.mod.json").exists())
+    }
+
+    @Test
+    fun `refuses FAIL_ON_PROJECT_REPOS and FAIL_ON_PROJECT_RULES atomically while preserving comments, strings, and scoped DSL blocks`() {
+        // Negative 1: Real Groovy settings.gradle with RepositoriesMode.FAIL_ON_PROJECT_REPOS -> fail-closed atomic refusal, file 100% untouched!
+        val repoPolicyProj = tempDir.resolve("refuse-fail-on-project-repos")
+        writeNeoForge2612Project(
+            root = repoPolicyProj,
+            modId = "strictrepos",
+            javaFiles = mapOf(
+                "com/synth/policy/StrictReposMod.java" to """
+                    package com.synth.policy;
+                    import net.neoforged.fml.common.Mod;
+                    @Mod("strictrepos")
+                    public class StrictReposMod {}
+                """.trimIndent(),
+            ),
+        )
+        val strictSettings = """
+            pluginManagement {
+                repositories {
+                    gradlePluginPortal()
+                }
+            }
+            dependencyResolutionManagement {
+                repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+                repositories {
+                    mavenCentral()
+                }
+            }
+            rootProject.name = 'strictrepos'
+        """.trimIndent() + "\n"
+        repoPolicyProj.resolve("settings.gradle").writeText(strictSettings)
+        val origBuild = repoPolicyProj.resolve("build.gradle").readText()
+
+        val repoRefusals = runPipeline(repoPolicyProj, write = true).flatMap { it.refusals }
+        assertTrue(
+            repoRefusals.any {
+                it.reason.startsWith("[NON_LOSSLESS_FEATURE]") && it.reason.contains("FAIL_ON_PROJECT_REPOS")
+            },
+            "Expected fail-closed refusal for FAIL_ON_PROJECT_REPOS, got: $repoRefusals",
+        )
+        assertEquals(strictSettings, repoPolicyProj.resolve("settings.gradle").readText(), "settings.gradle must remain untouched and never weakened to PREFER_PROJECT")
+        assertEquals(origBuild, repoPolicyProj.resolve("build.gradle").readText(), "build.gradle must remain untouched on atomic rollback")
+        assertFalse(repoPolicyProj.resolve("src/main/resources/fabric.mod.json").exists())
+
+        // Negative 2: Real Kotlin settings.gradle.kts with RulesMode.FAIL_ON_PROJECT_RULES -> fail-closed atomic refusal!
+        val rulesPolicyProj = tempDir.resolve("refuse-fail-on-project-rules")
+        writeNeoForge2612Project(
+            root = rulesPolicyProj,
+            modId = "strictrules",
+            isKts = true,
+            javaFiles = mapOf(
+                "com/synth/policy/StrictRulesMod.java" to """
+                    package com.synth.policy;
+                    import net.neoforged.fml.common.Mod;
+                    @Mod("strictrules")
+                    public class StrictRulesMod {}
+                """.trimIndent(),
+            ),
+        )
+        val strictRulesSettings = """
+            pluginManagement {
+                repositories {
+                    gradlePluginPortal()
+                }
+            }
+            dependencyResolutionManagement {
+                rulesMode.set(RulesMode.FAIL_ON_PROJECT_RULES)
+                repositories {
+                    mavenCentral()
+                }
+            }
+            rootProject.name = "strictrules"
+        """.trimIndent() + "\n"
+        rulesPolicyProj.resolve("settings.gradle.kts").writeText(strictRulesSettings)
+
+        val rulesRefusals = runPipeline(rulesPolicyProj, write = true).flatMap { it.refusals }
+        assertTrue(
+            rulesRefusals.any {
+                it.reason.startsWith("[NON_LOSSLESS_FEATURE]") && it.reason.contains("FAIL_ON_PROJECT_RULES")
+            },
+            "Expected fail-closed refusal for FAIL_ON_PROJECT_RULES, got: $rulesRefusals",
+        )
+        assertEquals(strictRulesSettings, rulesPolicyProj.resolve("settings.gradle.kts").readText(), "settings.gradle.kts must remain untouched")
+        assertFalse(rulesPolicyProj.resolve("src/main/resources/fabric.mod.json").exists())
+
+        // Positive 1: Comments and string literals mentioning FAIL_ON_PROJECT_REPOS/RULES and moddev plugins stay untouched;
+        // Fabric Maven is inserted strictly inside pluginManagement.repositories & dependencyResolutionManagement.repositories!
+        val scopedProj = tempDir.resolve("pass-comment-string-scoped-gradle")
+        writeNeoForge2612Project(
+            root = scopedProj,
+            modId = "scopedmod",
+            javaFiles = mapOf(
+                "com/synth/policy/ScopedMod.java" to """
+                    package com.synth.policy;
+                    import net.neoforged.fml.common.Mod;
+                    @Mod("scopedmod")
+                    public class ScopedMod {}
+                """.trimIndent(),
+            ),
+        )
+        scopedProj.resolve("settings.gradle").writeText(
+            """
+            // Note: RepositoriesMode.FAIL_ON_PROJECT_REPOS is intentionally disabled here
+            /* RulesMode.FAIL_ON_PROJECT_RULES and id 'net.neoforged.moddev.repositories' in block comment */
+            pluginManagement {
+                repositories { gradlePluginPortal(); maven { url = 'https://maven.neoforged.net/releases' } }
+            }
+            plugins {
+                id 'net.neoforged.moddev.repositories' version '2.0.148'
+            }
+            dependencyResolutionManagement {
+                repositoriesMode.set(RepositoriesMode.PREFER_PROJECT)
+                repositories {
+                    mavenCentral()
+                }
+            }
+            rootProject.name = 'FAIL_ON_PROJECT_REPOS_note'
+            """.trimIndent() + "\n"
+        )
+        scopedProj.resolve("build.gradle").writeText(
+            """
+            // Commented plugin: id 'net.neoforged.moddev' version '2.0.148'
+            /* Multi-line commented NeoForge dep:
+               compileOnly "top.theillusivec4.curios:curios-neoforge:1.0"
+               id 'net.neoforged.moddev' version '2.0.148'
+            */
+            plugins {
+                id 'java-library'
+                id 'net.neoforged.moddev' version '2.0.148'
+            }
+            processResources {
+                // Keep comment: "META-INF/neoforge.mods.toml"
+                filesMatching("META-INF/neoforge.mods.toml") {
+                    expand(mod_id: 'scopedmod')
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+        // Also delete gradle-wrapper.properties to prove missing wrapper creation works cleanly!
+        Files.deleteIfExists(scopedProj.resolve("gradle/wrapper/gradle-wrapper.properties"))
+
+        val scopedResults = runPipeline(scopedProj, write = true)
+        assertTrue(scopedResults.flatMap { it.refusals }.isEmpty(), "Refusals: ${scopedResults.flatMap { it.refusals }}")
+        assertTrue(scopedResults.flatMap { it.errors }.isEmpty(), "Errors: ${scopedResults.flatMap { it.errors }}")
+
+        val migratedSettings = scopedProj.resolve("settings.gradle").readText()
+        assertTrue(migratedSettings.contains("// Note: RepositoriesMode.FAIL_ON_PROJECT_REPOS is intentionally disabled here"))
+        assertTrue(migratedSettings.contains("/* RulesMode.FAIL_ON_PROJECT_RULES and id 'net.neoforged.moddev.repositories' in block comment */"))
+        assertTrue(migratedSettings.contains("rootProject.name = 'FAIL_ON_PROJECT_REPOS_note'"))
+        assertTrue(migratedSettings.contains("RepositoriesMode.PREFER_PROJECT"))
+        assertEquals(2, Regex("""maven\.fabricmc\.net""").findAll(migratedSettings).count(), "Fabric Maven must be added to both pluginManagement and dependencyResolutionManagement")
+        assertFalse(migratedSettings.contains("} gradlePluginPortal()"), "Inserted Fabric repo must terminate with newline before single-line sibling statements:\n$migratedSettings")
+        val pluginsBlock = NeoToFabric2612BuildAndMetadataPass.findGradleBlock(migratedSettings, "plugins")!!
+        assertFalse(migratedSettings.substring(pluginsBlock.first, pluginsBlock.last + 1).contains("net.neoforged.moddev.repositories"))
+
+        val migratedBuild = scopedProj.resolve("build.gradle").readText()
+        assertTrue(migratedBuild.contains("// Commented plugin: id 'net.neoforged.moddev' version '2.0.148'"))
+        assertTrue(migratedBuild.contains("compileOnly \"top.theillusivec4.curios:curios-neoforge:1.0\""))
+        assertTrue(migratedBuild.contains("// Keep comment: \"META-INF/neoforge.mods.toml\""))
+        assertTrue(migratedBuild.contains("filesMatching(\"fabric.mod.json\")"))
+        assertTrue(migratedBuild.contains("id 'net.fabricmc.fabric-loom' version '1.17.21'"))
+
+        val createdWrapper = scopedProj.resolve("gradle/wrapper/gradle-wrapper.properties")
+        assertTrue(createdWrapper.exists(), "Missing gradle-wrapper.properties should be created")
+        assertTrue(createdWrapper.readText().contains("gradle-9.5.0-bin.zip"))
+    }
+
+    @Test
+    fun `migrates cross-file alphabetical listener, ItemStack_getTagEnchantments, Holder_getKey, ScreenInitPost addListener, SDK-differential auto-AW, and name-only Mixin refusal`() {
+        // Build tiny spec-compliant source (NeoForge) and target (Fabric) JVM bytecode SDK JARs
+        val sdkDir = tempDir.resolve("m5b2-sdk")
+        Files.createDirectories(sdkDir)
+        val sourceSdkJar = sdkDir.resolve("source-neo2612.jar")
+        val targetSdkJar = sdkDir.resolve("target-fab2612.jar")
+        writeMinimalSdkJar(
+            sourceSdkJar,
+            mapOf(
+                "net/minecraft/client/Minecraft" to Triple(
+                    "java/lang/Object",
+                    listOf(Triple(0x0001, "gameRenderer", "Lnet/minecraft/client/renderer/GameRenderer;")),
+                    listOf(Triple(0x0009, "getInstance", "()Lnet/minecraft/client/Minecraft;")),
+                ),
+                "net/minecraft/client/renderer/GameRenderer" to Triple(
+                    "java/lang/Object",
+                    emptyList(),
+                    listOf(Triple(0x0001, "setPostEffect", "(Lnet/minecraft/resources/Identifier;)V")),
+                ),
+                "net/minecraft/world/inventory/AnvilMenu" to Triple(
+                    "java/lang/Object",
+                    emptyList(),
+                    listOf(
+                        Triple(0x0001, "createResult", "()V"),
+                        Triple(0x0001, "createResultInternal", "()V"),
+                    ),
+                ),
+                "net/minecraft/client/gui/components/EditBox" to Triple(
+                    "java/lang/Object",
+                    emptyList(),
+                    listOf(
+                        Triple(0x0001, "setValue", "(Ljava/lang/String;)V"),
+                        Triple(0x0001, "setFilter", "(Ljava/util/function/Predicate;)V"),
+                    ),
+                ),
+            ),
+        )
+        writeMinimalSdkJar(
+            targetSdkJar,
+            mapOf(
+                "net/minecraft/client/Minecraft" to Triple(
+                    "java/lang/Object",
+                    listOf(Triple(0x0001, "gameRenderer", "Lnet/minecraft/client/renderer/GameRenderer;")),
+                    listOf(Triple(0x0009, "getInstance", "()Lnet/minecraft/client/Minecraft;")),
+                ),
+                "net/minecraft/client/renderer/GameRenderer" to Triple(
+                    "java/lang/Object",
+                    emptyList(),
+                    listOf(Triple(0x0002, "setPostEffect", "(Lnet/minecraft/resources/Identifier;)V")), // private in Fabric!
+                ),
+                "net/minecraft/world/inventory/AnvilMenu" to Triple(
+                    "java/lang/Object",
+                    emptyList(),
+                    listOf(Triple(0x0001, "createResult", "()V")), // NO createResultInternal in Fabric!
+                ),
+                "net/minecraft/client/gui/components/EditBox" to Triple(
+                    "java/lang/Object",
+                    emptyList(),
+                    listOf(Triple(0x0001, "setValue", "(Ljava/lang/String;)V")), // NO setFilter in Fabric!
+                ),
+            ),
+        )
+        fun sha256Hex(p: Path): String =
+            HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(p)))
+        val lockFile = sdkDir.resolve("sdk-lock.json")
+        lockFile.writeText(
+            """
+            {
+              "schema": "modporter.sdk-pair.v1",
+              "route": "neoforge-26.1.2-to-fabric-26.1.2",
+              "source": { "path": "source-neo2612.jar", "sha256": "${sha256Hex(sourceSdkJar)}" },
+              "target": { "path": "target-fab2612.jar", "sha256": "${sha256Hex(targetSdkJar)}" },
+              "sourceClasspath": [],
+              "targetClasspath": []
+            }
+            """.trimIndent() + "\n"
+        )
+        val route = MigrationRoutes.get("neoforge-26.1.2-to-fabric-26.1.2")!!
+        val ctx = MigrationContext(route, PlatformProfiles.get(route.source), PlatformProfiles.get(route.target), allowExperimental = true)
+        val sdkPair = SdkPair.resolve(lockFile, ctx)!!
+
+        // Positive: alphabetical AlphaKeyHandler processed before ZetaMod + vanilla extension methods + ScreenInitPost.addListener + auto-AW!
+        val posProj = tempDir.resolve("m5-batch2-positive")
+        writeNeoForge2612Project(
+            root = posProj,
+            modId = "m5b2",
+            javaFiles = mapOf(
+                "com/synth/m5b2/AlphaKeyHandler.java" to """
+                    package com.synth.m5b2;
+                    import net.minecraft.client.Minecraft;
+                    import net.minecraft.client.gui.components.Button;
+                    import net.minecraft.core.Holder;
+                    import net.minecraft.resources.Identifier;
+                    import net.minecraft.world.item.ItemStack;
+                    import net.neoforged.neoforge.client.event.ScreenEvent;
+                    public class AlphaKeyHandler {
+                        public static void onScreenKey(ScreenEvent.KeyPressed.Pre event) {
+                            event.setCanceled(true);
+                            Minecraft.getInstance().gameRenderer.setPostEffect(Identifier.withDefaultNamespace("blur"));
+                        }
+                        public static void onScreenInit(ScreenEvent.Init.Post event, Button btn) {
+                            event.addListener(btn);
+                        }
+                        public static Object inspect(ItemStack stack, Holder<?> holder) {
+                            var ench = stack.getTagEnchantments();
+                            var key = holder.getKey();
+                            Object deep = new StringBuilder()
+                                .append(1).append(2).append(3).append(4).append(5).append(6).append(7).append(8)
+                                .append(9).append(10).append(11).append(12).append(13).append(14).append(15).append(16)
+                                .append(17).append(18).append(19).append(20).append(21).append(22).append(23).append(24)
+                                .append(25).append(26).append(27).append(28).append(29).append(30);
+                            return (ench != null && deep != null) ? key : null;
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/m5b2/ZetaMod.java" to """
+                    package com.synth.m5b2;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.neoforge.common.NeoForge;
+                    @Mod("m5b2")
+                    public class ZetaMod {
+                        public ZetaMod() {
+                            NeoForge.EVENT_BUS.addListener(AlphaKeyHandler::onScreenKey);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val posResults = runPipeline(posProj, write = true, sdkPair = sdkPair)
+        assertTrue(posResults.flatMap { it.refusals }.isEmpty(), "Refusals: ${posResults.flatMap { it.refusals }}")
+        assertTrue(posResults.flatMap { it.errors }.isEmpty(), "Errors: ${posResults.flatMap { it.errors }}")
+
+        val zetaMigrated = posProj.resolve("src/main/java/com/synth/m5b2/ZetaMod.java").readText()
+        assertTrue(
+            zetaMigrated.contains("ModporterFabricClientEvents.EVENT_BUS.addListener(com.synth.m5b2.modporter_fabric.ModporterFabricClientEvents.ScreenKeyPressedPreEvent.class, AlphaKeyHandler::onScreenKey)"),
+            "Cross-file alphabetical listener must resolve already-migrated wrapper back to client event:\n$zetaMigrated",
+        )
+        val alphaMigrated = posProj.resolve("src/main/java/com/synth/m5b2/AlphaKeyHandler.java").readText()
+        assertTrue(alphaMigrated.contains("stack.getEnchantments()"), alphaMigrated)
+        assertTrue(alphaMigrated.contains("holder.unwrapKey().orElse(null)"), alphaMigrated)
+
+        val clientBridge = posProj.resolve("src/main/java/com/synth/m5b2/modporter_fabric/ModporterFabricClientEvents.java").readText()
+        assertTrue(clientBridge.contains("public void addListener(AbstractWidget widget) { Screens.getWidgets(screen).add(widget); }"))
+
+        val autoAw = posProj.resolve("src/main/resources/m5b2.accesswidener")
+        assertTrue(autoAw.exists(), "Expected auto-widened m5b2.accesswidener to be emitted")
+        val awText = autoAw.readText()
+        assertTrue(awText.contains("accessWidener v2 official"), awText)
+        assertTrue(awText.contains("accessible method net/minecraft/client/renderer/GameRenderer setPostEffect (Lnet/minecraft/resources/Identifier;)V"), awText)
+        assertTrue(posProj.resolve("src/main/resources/fabric.mod.json").readText().contains("\"accessWidener\": \"m5b2.accesswidener\""))
+        assertTrue(posProj.resolve("build.gradle").readText().contains("accessWidenerPath = file('src/main/resources/m5b2.accesswidener')"))
+
+        // Negative: Name-only Mixin targeting NeoForge-only AnvilMenu.createResultInternal -> refused atomically [MISSING_TARGET_SDK]!
+        val badMixinProj = tempDir.resolve("refuse-name-only-mixin-neoforge-method")
+        writeNeoForge2612Project(
+            root = badMixinProj,
+            modId = "badmixin",
+            mixinConfigs = mapOf(
+                "badmixin.mixins.json" to """{"required":true,"package":"com.synth.badmixin.mixin","mixins":["AnvilMenuMixin"]}""",
+            ),
+            javaFiles = mapOf(
+                "com/synth/badmixin/BadMixinMod.java" to """
+                    package com.synth.badmixin;
+                    import net.neoforged.fml.common.Mod;
+                    @Mod("badmixin")
+                    public class BadMixinMod {}
+                """.trimIndent(),
+                "com/synth/badmixin/mixin/AnvilMenuMixin.java" to """
+                    package com.synth.badmixin.mixin;
+                    import net.minecraft.world.inventory.AnvilMenu;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(AnvilMenu.class)
+                    public class AnvilMenuMixin {
+                        @Inject(method = "createResultInternal", at = @At("HEAD"))
+                        private void onCreateResult(CallbackInfo ci) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val mixinRefusals = runPipeline(badMixinProj, write = true, sdkPair = sdkPair).flatMap { it.refusals }
+        assertTrue(
+            mixinRefusals.any {
+                it.reason.startsWith("[MISSING_TARGET_SDK]") && it.reason.contains("createResultInternal")
+            },
+            "Expected name-only Mixin refusal for createResultInternal, got: $mixinRefusals",
+        )
+        assertFalse(badMixinProj.resolve("src/main/resources/fabric.mod.json").exists(), "Disk must remain untouched on atomic rollback")
+
+        // Negative 2: NeoForge-patched vanilla method EditBox.setFilter absent in Fabric 26.1.2 SDK -> refused atomically [MISSING_TARGET_SDK]!
+        val badEditBoxProj = tempDir.resolve("refuse-neoforge-patched-editbox-setfilter")
+        writeNeoForge2612Project(
+            root = badEditBoxProj,
+            modId = "badeditbox",
+            javaFiles = mapOf(
+                "com/synth/badeditbox/BadEditBoxMod.java" to """
+                    package com.synth.badeditbox;
+                    import net.minecraft.client.gui.components.EditBox;
+                    import net.neoforged.fml.common.Mod;
+                    @Mod("badeditbox")
+                    public class BadEditBoxMod {
+                        public static void setup(EditBox box) {
+                            box.setFilter(s -> true);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val editBoxRefusals = runPipeline(badEditBoxProj, write = true, sdkPair = sdkPair).flatMap { it.refusals }
+        assertTrue(
+            editBoxRefusals.any {
+                it.reason.startsWith("[MISSING_TARGET_SDK]") && it.reason.contains("EditBox.setFilter")
+            },
+            "Expected SDK-differential refusal for NeoForge-patched EditBox.setFilter, got: $editBoxRefusals",
+        )
+        assertFalse(badEditBoxProj.resolve("src/main/resources/fabric.mod.json").exists(), "Disk must remain untouched on atomic rollback")
+    }
+
+    private fun writeMinimalSdkJar(
+        jarPath: Path,
+        classes: Map<String, Triple<String, List<Triple<Int, String, String>>, List<Triple<Int, String, String>>>>,
+    ) {
+        JarOutputStream(Files.newOutputStream(jarPath)).use { jos ->
+            for ((internalName, spec) in classes) {
+                val (superName, fields, methods) = spec
+                jos.putNextEntry(JarEntry("$internalName.class"))
+                jos.write(buildMinimalClassBytes(internalName, superName, fields, methods))
+                jos.closeEntry()
+            }
+        }
+    }
+
+    private fun buildMinimalClassBytes(
+        internalName: String,
+        superName: String,
+        fields: List<Triple<Int, String, String>>,
+        methods: List<Triple<Int, String, String>>,
+    ): ByteArray {
+        val utf8Indices = linkedMapOf<String, Int>()
+        val cpEntries = mutableListOf<ByteArray>()
+        fun addUtf8(s: String): Int = utf8Indices.getOrPut(s) {
+            val b = ByteArrayOutputStream()
+            DataOutputStream(b).apply { writeByte(1); writeUTF(s) }
+            cpEntries.add(b.toByteArray())
+            cpEntries.size
+        }
+        fun addClass(name: String): Int {
+            val idx = addUtf8(name)
+            val b = ByteArrayOutputStream()
+            DataOutputStream(b).apply { writeByte(7); writeShort(idx) }
+            cpEntries.add(b.toByteArray())
+            return cpEntries.size
+        }
+        val thisIdx = addClass(internalName)
+        val superIdx = addClass(superName)
+        val encodedFields = fields.map { (acc, n, d) -> Triple(acc, addUtf8(n), addUtf8(d)) }
+        val encodedMethods = methods.map { (acc, n, d) -> Triple(acc, addUtf8(n), addUtf8(d)) }
+
+        val out = ByteArrayOutputStream()
+        DataOutputStream(out).apply {
+            writeInt(0xCAFEBABE.toInt())
+            writeShort(0) // minor
+            writeShort(65) // major (Java 21)
+            writeShort(cpEntries.size + 1)
+            for (e in cpEntries) write(e)
+            writeShort(0x0021) // public super
+            writeShort(thisIdx)
+            writeShort(superIdx)
+            writeShort(0) // interfaces
+            writeShort(encodedFields.size)
+            for ((acc, n, d) in encodedFields) {
+                writeShort(acc); writeShort(n); writeShort(d); writeShort(0)
+            }
+            writeShort(encodedMethods.size)
+            for ((acc, n, d) in encodedMethods) {
+                writeShort(acc); writeShort(n); writeShort(d); writeShort(0)
+            }
+            writeShort(0) // class attributes
+        }
+        return out.toByteArray()
+    }
+
+    @Test
     fun `jvm classfile parser extracts fields and methods from compiled bytecode`() {
         val bytes = NeoToFabric2612ContractsMarker::class.java.getResourceAsStream(
             "/com/modporter/rules/neoforge2612tofabric2612/NeoToFabric2612MigrationTest\$NeoToFabric2612ContractsMarker.class"
@@ -1477,12 +2124,20 @@ class NeoToFabric2612MigrationTest {
         val members = NeoToFabric2612SdkContext.parseJvmClassMembers(bytes)
         assertTrue(members.internalName.endsWith("NeoToFabric2612ContractsMarker"))
         assertTrue(("markerField" to "I") in members.fields)
+        assertTrue(("markerField" to "I") in members.publicFields)
+        assertTrue(("hiddenField" to "I") in members.fields)
+        assertFalse(("hiddenField" to "I") in members.publicFields)
         assertTrue(("markerMethod" to "(Ljava/lang/String;)Z") in members.methods)
+        assertTrue(("markerMethod" to "(Ljava/lang/String;)Z") in members.publicMethods)
+        assertTrue(("hiddenMethod" to "()V") in members.methods)
+        assertFalse(("hiddenMethod" to "()V") in members.publicMethods)
     }
 
     internal class NeoToFabric2612ContractsMarker {
         @JvmField
         var markerField: Int = 7
+        private var hiddenField: Int = 3
         fun markerMethod(s: String): Boolean = s.isNotEmpty()
+        private fun hiddenMethod() { hiddenField++ }
     }
 }
