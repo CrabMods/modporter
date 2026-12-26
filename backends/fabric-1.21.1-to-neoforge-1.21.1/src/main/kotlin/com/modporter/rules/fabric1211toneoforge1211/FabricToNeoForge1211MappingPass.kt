@@ -64,6 +64,7 @@ internal class FabricToNeoForge1211MappingPass(
         "f2n.1211.mapping.method-ref-rename",
         "f2n.1211.mapping.mixin-target-remap",
         "f2n.1211.mapping.mixin-neoforge-overload-bridge",
+        "f2n.1211.mapping.mixin-neoforge-itemstack-hook-bridge",
         "f2n.1211.mapping.entity-builder-build-null",
         "f2n.1211.mapping.refusal-ambiguous-mode",
         "f2n.1211.mapping.refusal-missing-tables",
@@ -907,7 +908,16 @@ internal class FabricToNeoForge1211MappingPass(
                 val superFqns = linkedSetOf<String>()
                 when (parent) {
                     is ClassOrInterfaceDeclaration -> {
-                        if (resolveMixinTargets(parent).isNotEmpty()) continue // handled in Phase 5
+                        if (resolveMixinTargets(parent).isNotEmpty()) {
+                            val mixinHandlerAnns = setOf(
+                                "Shadow", "Accessor", "Invoker", "Inject", "Redirect", "Unique",
+                                "ModifyArg", "ModifyArgs", "ModifyConstant", "ModifyExpressionValue",
+                                "ModifyReturnValue", "ModifyVariable", "WrapOperation", "WrapWithCondition",
+                                "WrapMethod", "ModifyReceiver", "Definition",
+                            )
+                            val mdAnnNames = md.annotations.map { it.nameAsString.substringAfterLast('.') }.toSet()
+                            if ("Override" !in mdAnnNames || mdAnnNames.any { it in mixinHandlerAnns }) continue
+                        }
                         for (sup in parent.extendedTypes + parent.implementedTypes) {
                             resolveTypeNodeAnyFqn(sup)?.let { superFqns.addAll(resolveToYarnOwners(it)) }
                         }
@@ -1828,6 +1838,110 @@ internal class FabricToNeoForge1211MappingPass(
                 for (ownerSlash in mixinTargetsSlash) {
                     val invokesByMethod = sdk.getTargetClassMethodInvokes(ownerSlash)
                     if (invokesByMethod.isEmpty()) continue
+
+                    // Bridge NeoForge IItemStackExtension bytecode patches where vanilla `Item;method(args)ret`
+                    // was patched to `ItemStack;method(args)ret` inside the target method body.
+                    if (atPair != null) {
+                        val directInvokes: Set<String>? = if (mDesc != null) {
+                            invokesByMethod[mName to mDesc]
+                        } else {
+                            val sameName = invokesByMethod.entries.filter { it.key.first == mName }
+                            if (sameName.size == 1) sameName.single().value else null
+                        }
+                        if (directInvokes != null) {
+                            for (atAnn in atPair.value.findAll(NormalAnnotationExpr::class.java)) {
+                                if (atAnn.nameAsString.substringAfterLast('.') != "At") continue
+                                val valLit = (atAnn.pairs.firstOrNull { it.nameAsString == "value" }?.value as? StringLiteralExpr)?.value
+                                if (valLit != "INVOKE") continue
+                                val tgtLit = atAnn.pairs.firstOrNull { it.nameAsString == "target" }?.value as? StringLiteralExpr ?: continue
+                                val oldTgt = tgtLit.value.trim()
+                                if (!oldTgt.startsWith("Lnet/minecraft/world/item/Item;") || oldTgt in directInvokes) continue
+                                val stackTgt = "Lnet/minecraft/world/item/ItemStack;" + oldTgt.removePrefix("Lnet/minecraft/world/item/Item;")
+                                if (stackTgt !in directInvokes) continue
+                                val line = tgtLit.begin.map { it.line }.orElse(1)
+                                var bridged = false
+                                when (annSimple) {
+                                    "Inject" -> {
+                                        tgtLit.setString(stackTgt)
+                                        bridged = true
+                                    }
+                                    "WrapOperation" -> {
+                                        val recvParam = md.parameters.firstOrNull()
+                                        val recvSimple = recvParam?.typeAsString?.substringAfterLast('.')
+                                        val opParam = md.parameters.firstOrNull {
+                                            it.typeAsString.substringAfterLast('.').substringBefore('<') == "Operation"
+                                        }
+                                        val body = md.body.orElse(null)
+                                        if (recvParam != null && recvSimple == "Item" && opParam != null && body != null) {
+                                            val p0 = recvParam.nameAsString
+                                            val opName = opParam.nameAsString
+                                            val allUses = body.findAll(NameExpr::class.java).filter { it.nameAsString == p0 }
+                                            val opCallUses = allUses.filter { ne ->
+                                                val mc = ne.parentNode.orElse(null) as? MethodCallExpr
+                                                mc != null && mc.nameAsString == "call" &&
+                                                    mc.scope.map { it.toString() == opName }.orElse(false) &&
+                                                    mc.arguments.firstOrNull() === ne
+                                            }
+                                            val stackType = typeParser.parseType("ItemStack").result.orElse(null)
+                                            if (stackType != null) {
+                                                cu.addImport("net.minecraft.world.item.ItemStack")
+                                                if (opCallUses.size == allUses.size) {
+                                                    recvParam.setType(stackType)
+                                                } else {
+                                                    recvParam.setType(stackType)
+                                                    recvParam.setName("_f2nStack")
+                                                    for (ne in opCallUses) {
+                                                        ne.setName("_f2nStack")
+                                                    }
+                                                    typeParser.parseStatement("net.minecraft.world.item.Item $p0 = _f2nStack.getItem();").result.ifPresent { st ->
+                                                        body.statements.add(0, st)
+                                                    }
+                                                }
+                                                tgtLit.setString(stackTgt)
+                                                bridged = true
+                                            }
+                                        }
+                                    }
+                                    "Redirect", "WrapWithCondition" -> {
+                                        val recvParam = md.parameters.firstOrNull()
+                                        val recvSimple = recvParam?.typeAsString?.substringAfterLast('.')
+                                        val body = md.body.orElse(null)
+                                        if (recvParam != null && recvSimple == "Item" && body != null) {
+                                            val p0 = recvParam.nameAsString
+                                            val stackType = typeParser.parseType("ItemStack").result.orElse(null)
+                                            if (stackType != null) {
+                                                cu.addImport("net.minecraft.world.item.ItemStack")
+                                                recvParam.setType(stackType)
+                                                recvParam.setName("_f2nStack")
+                                                if (body.findAll(NameExpr::class.java).any { it.nameAsString == p0 }) {
+                                                    typeParser.parseStatement("net.minecraft.world.item.Item $p0 = _f2nStack.getItem();").result.ifPresent { st ->
+                                                        body.statements.add(0, st)
+                                                    }
+                                                }
+                                                tgtLit.setString(stackTgt)
+                                                bridged = true
+                                            }
+                                        }
+                                    }
+                                }
+                                if (bridged) {
+                                    changes.add(
+                                        Change(
+                                            javaFile,
+                                            line,
+                                            "Bridge Mixin @$annSimple @At(INVOKE) '$oldTgt' -> '$stackTgt' for NeoForge IItemStackExtension patch on $ownerSlash#$mName",
+                                            oldTgt,
+                                            stackTgt,
+                                            Confidence.HIGH,
+                                            "f2n.1211.mapping.mixin-neoforge-itemstack-hook-bridge",
+                                        )
+                                    )
+                                    exec.match("f2n.1211.mapping.mixin-neoforge-itemstack-hook-bridge", javaFile, line).accept()
+                                    modified = true
+                                }
+                            }
+                        }
+                    }
 
                     var resolvedOrigDesc: String? = null
                     var resolvedCandDesc: String? = null

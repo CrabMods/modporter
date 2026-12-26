@@ -100,6 +100,56 @@ class FabricToNeoForge1211MigrationTest {
         return baos.toByteArray()
     }
 
+    /**
+     * Synthesizes a valid minimal JVM classfile for net/minecraft/world/item/BundleItem mirroring
+     * NeoForge 1.21.1's IItemStackExtension patch:
+     *   overrideStackedOnOther()Z -> invokevirtual net/minecraft/world/item/ItemStack.canFitInsideContainerItems()Z
+     */
+    private fun buildSyntheticNeoForgeBundleItemClassBytes(): ByteArray {
+        val baos = java.io.ByteArrayOutputStream()
+        val dos = java.io.DataOutputStream(baos)
+        dos.writeInt(0xCAFEBABE.toInt())
+        dos.writeShort(0)
+        dos.writeShort(65)
+        dos.writeShort(14) // cp indices 1..13
+        dos.writeByte(1); dos.writeUTF("net/minecraft/world/item/BundleItem") // 1
+        dos.writeByte(7); dos.writeShort(1) // 2
+        dos.writeByte(1); dos.writeUTF("java/lang/Object") // 3
+        dos.writeByte(7); dos.writeShort(3) // 4
+        dos.writeByte(1); dos.writeUTF("net/minecraft/world/item/ItemStack") // 5
+        dos.writeByte(7); dos.writeShort(5) // 6
+        dos.writeByte(1); dos.writeUTF("Code") // 7
+        dos.writeByte(1); dos.writeUTF("overrideStackedOnOther") // 8
+        dos.writeByte(1); dos.writeUTF("()Z") // 9
+        dos.writeByte(1); dos.writeUTF("canFitInsideContainerItems") // 10
+        dos.writeByte(1); dos.writeUTF("()Z") // 11
+        dos.writeByte(12); dos.writeShort(10); dos.writeShort(11) // 12
+        dos.writeByte(10); dos.writeShort(6); dos.writeShort(12) // 13: ItemStack.canFitInsideContainerItems()Z
+
+        dos.writeShort(0x0021)
+        dos.writeShort(2)
+        dos.writeShort(4)
+        dos.writeShort(0)
+        dos.writeShort(0)
+        dos.writeShort(1)
+
+        // overrideStackedOnOther()Z -> aconst_null; invokevirtual #13; ireturn
+        val code = byteArrayOf(0x01, 0xB6.toByte(), 0x00, 0x0D, 0xAC.toByte())
+        dos.writeShort(0x0001)
+        dos.writeShort(8)
+        dos.writeShort(9)
+        dos.writeShort(1)
+        dos.writeShort(7)
+        dos.writeInt(12 + code.size)
+        dos.writeShort(1); dos.writeShort(1)
+        dos.writeInt(code.size); dos.write(code)
+        dos.writeShort(0); dos.writeShort(0)
+
+        dos.writeShort(0)
+        dos.flush()
+        return baos.toByteArray()
+    }
+
     private fun createSyntheticSdkLock(root: Path): SdkPair {
         val jars = root.resolve("sdk/jars")
         Files.createDirectories(jars)
@@ -260,6 +310,7 @@ class FabricToNeoForge1211MigrationTest {
             mapOf(
                 "META-INF/neoforge-target.marker" to "neoforge@1.21.1".toByteArray(UTF_8),
                 "net/minecraft/client/Camera.class" to buildSyntheticNeoForgeCameraClassBytes(),
+                "net/minecraft/world/item/BundleItem.class" to buildSyntheticNeoForgeBundleItemClassBytes(),
             )
         )
 
@@ -2267,7 +2318,11 @@ class FabricToNeoForge1211MigrationTest {
         assertTrue(modJava.contains("EventPriority.LOWEST, false, BlockEvent.BreakEvent.class"), modJava)
         assertTrue(modJava.contains("EventPriority.LOWEST, true, BlockEvent.BreakEvent.class"), modJava)
         assertTrue(modJava.contains("PlayerInteractEvent.LeftClickBlock"), modJava)
+        assertTrue(modJava.contains("PlayerInteractEvent.LeftClickBlock.Action.START"), modJava)
+        assertTrue(modJava.contains("PlayerInteractEvent.LeftClickBlock.Action.CLIENT_HOLD"), modJava)
         assertTrue(modJava.contains("PlayerInteractEvent.RightClickItem"), modJava)
+        assertTrue(modJava.contains("_f2nRes.getResult().consumesAction()"), modJava)
+        assertTrue(modJava.contains("setItemInHand(_f2nEv.getHand(), _f2nRes.getObject())"), modJava)
         assertFalse(modJava.contains("net.fabricmc."), modJava)
 
         val clientJava = okProj.resolve("src/main/java/com/example/demo/DemoClient.java").readText(UTF_8)
@@ -2277,7 +2332,8 @@ class FabricToNeoForge1211MigrationTest {
         assertTrue(clientJava.contains("registerSpecial"), clientJava)
         assertFalse(clientJava.contains("net.fabricmc."), clientJava)
 
-        // Negative: FabricParticleTypes.complex, ParticleFactoryRegistry without owner, and loom:injected_interfaces MUST fail closed
+        // Negative: FabricParticleTypes.complex, ParticleFactoryRegistry without client entrypoint (even when main entrypoint exists!),
+        // non-inline PlayerBlockBreakEvents.AFTER, post-break world query inside AFTER, and loom:injected_interfaces MUST fail closed
         val badProj = tempDir.resolve("m9-refusals")
         writeFabricProject(
             badProj,
@@ -2287,6 +2343,9 @@ class FabricToNeoForge1211MigrationTest {
                   "id": "badm9",
                   "version": "1.0.0",
                   "license": "MIT",
+                  "entrypoints": {
+                    "main": ["com.example.demo.BadM9"]
+                  },
                   "custom": {
                     "loom:injected_interfaces": {
                       "net/minecraft/class_1676": ["com/example/demo/InjectedIface"]
@@ -2297,12 +2356,20 @@ class FabricToNeoForge1211MigrationTest {
             javaFiles = mapOf(
                 "com/example/demo/BadM9.java" to """
                     package com.example.demo;
+                    import net.fabricmc.api.ModInitializer;
                     import net.fabricmc.fabric.api.client.particle.v1.ParticleFactoryRegistry;
+                    import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
                     import net.fabricmc.fabric.api.particle.v1.FabricParticleTypes;
-                    public class BadM9 {
-                        public void run() {
+                    public class BadM9 implements ModInitializer {
+                        private static void onAfter(Object w, Object p, Object pos, Object s, Object be) {}
+                        @Override
+                        public void onInitialize() {
                             FabricParticleTypes.complex(null, null);
                             ParticleFactoryRegistry.getInstance().register(null, null);
+                            PlayerBlockBreakEvents.AFTER.register(BadM9::onAfter);
+                            PlayerBlockBreakEvents.AFTER.register((world, player, pos, state, be) -> {
+                                world.getBlockState(pos);
+                            });
                         }
                     }
                 """.trimIndent(),
@@ -2311,7 +2378,11 @@ class FabricToNeoForge1211MigrationTest {
         val badApi = FabricToNeoForge1211ApiPass(sdk).apply(badProj)
         assertTrue(
             badApi.refusals.count { it.ruleId == "f2n.1211.api.refusal-particle-registry" } >= 2,
-            "Expected >= 2 particle registry refusals, got: ${badApi.refusals}"
+            "Expected >= 2 particle registry refusals (complex + main-only ParticleFactoryRegistry), got: ${badApi.refusals}"
+        )
+        assertTrue(
+            badApi.refusals.count { it.ruleId == "f2n.1211.api.refusal-player-block-break-events" } >= 2,
+            "Expected >= 2 PlayerBlockBreakEvents.AFTER refusals (method-ref + getBlockState query), got: ${badApi.refusals}"
         )
         val badGradle = FabricToNeoForge1211GradlePass(sdk).apply(badProj)
         assertTrue(
@@ -2412,5 +2483,301 @@ class FabricToNeoForge1211MigrationTest {
         assertTrue(outJava.contains("getTarget().setPos(1.0, 2.0, 3.0);"), outJava)
         assertTrue(outJava.contains("h.item().getDefaultInstance();"), outJava)
         assertTrue(outJava.contains("ctx.getSource().hasPermission(2);"), outJava)
+    }
+
+    @Test
+    fun `migrates TradeOfferHelper ServerPlayerEvents ServerEntityWorldChangeEvents and builtin ResourceManagerHelper with strict refusals`() {
+        val sdkPair = createSyntheticSdkLock(tempDir)
+        val sdk = FabricToNeoForge1211SdkContext(sdkPair)
+
+        // Positive: TradeOfferHelper, ServerPlayerEvents (COPY_FROM/AFTER_RESPAWN unused old/JOIN/LEAVE), ServerEntityWorldChangeEvents.AFTER_PLAYER_CHANGE_WORLD, ResourceManagerHelper.registerBuiltinResourcePack (data-only DEFAULT_ENABLED + NORMAL + ALWAYS_ENABLED)
+        val okProj = tempDir.resolve("m10-positive")
+        writeFabricProject(
+            okProj,
+            javaFiles = mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.fabricmc.fabric.api.entity.event.v1.ServerEntityWorldChangeEvents;
+                    import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
+                    import net.fabricmc.fabric.api.object.builder.v1.trade.TradeOfferHelper;
+                    import net.fabricmc.fabric.api.resource.ResourceManagerHelper;
+                    import net.fabricmc.fabric.api.resource.ResourcePackActivationType;
+                    import net.fabricmc.loader.api.FabricLoader;
+                    import net.minecraft.resources.ResourceLocation;
+                    public class DemoMod implements ModInitializer {
+                        @Override
+                        public void onInitialize() {
+                            TradeOfferHelper.registerVillagerOffers(null, 2, factories -> factories.add(null));
+                            TradeOfferHelper.registerWanderingTraderOffers(1, factories -> factories.add(null));
+                            ServerPlayerEvents.COPY_FROM.register((oldP, newP, alive) -> { oldP.toString(); newP.toString(); });
+                            ServerPlayerEvents.AFTER_RESPAWN.register((oldP, newP, alive) -> { newP.toString(); });
+                            ServerPlayerEvents.JOIN.register(player -> player.toString());
+                            ServerPlayerEvents.LEAVE.register(player -> player.toString());
+                            ServerEntityWorldChangeEvents.AFTER_PLAYER_CHANGE_WORLD.register((p, from, to) -> { p.toString(); from.toString(); to.toString(); });
+                            FabricLoader.getInstance().getModContainer("demo").ifPresent(c ->
+                                ResourceManagerHelper.registerBuiltinResourcePack(ResourceLocation.fromNamespaceAndPath("demo", "bonus_data"), c, ResourcePackActivationType.DEFAULT_ENABLED)
+                            );
+                            FabricLoader.getInstance().getModContainer("demo").ifPresent(c ->
+                                ResourceManagerHelper.registerBuiltinResourcePack(ResourceLocation.fromNamespaceAndPath("demo", "opt_pack"), c, "Optional", ResourcePackActivationType.NORMAL)
+                            );
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        Files.createDirectories(okProj.resolve("src/main/resources/resourcepacks/bonus_data/data/minecraft"))
+        Files.createDirectories(okProj.resolve("src/main/resources/resourcepacks/opt_pack/assets/demo"))
+
+        val res = FabricToNeoForge1211ApiPass(sdk).apply(okProj)
+        assertTrue(res.refusals.isEmpty(), "Unexpected M10 refusals: ${res.refusals}")
+        val modJava = okProj.resolve("src/main/java/com/example/demo/DemoMod.java").readText(UTF_8)
+        assertTrue(modJava.contains("VillagerTradesEvent"), modJava)
+        assertTrue(modJava.contains("WandererTradesEvent"), modJava)
+        assertTrue(modJava.contains("PlayerEvent.Clone"), modJava)
+        assertTrue(modJava.contains("!_f2nEv.isWasDeath()"), modJava)
+        assertTrue(modJava.contains("PlayerEvent.PlayerRespawnEvent"), modJava)
+        assertTrue(modJava.contains("_f2nEv.isEndConquered()"), modJava)
+        assertTrue(modJava.contains("PlayerEvent.PlayerLoggedInEvent"), modJava)
+        assertTrue(modJava.contains("PlayerEvent.PlayerLoggedOutEvent"), modJava)
+        assertTrue(modJava.contains("PlayerEvent.PlayerChangedDimensionEvent"), modJava)
+        assertTrue(modJava.contains("f2nRegisterBuiltinResourcePack"), modJava)
+        assertTrue(modJava.contains("AddPackFindersEvent"), modJava)
+        assertTrue(modJava.contains("PackSource.BUILT_IN::decorate"), modJava)
+        assertFalse(modJava.contains("net.fabricmc."), modJava)
+
+        // Negative: 2-arg VillagerOffersAdder, out-of-range level/pool, AFTER_RESPAWN using oldPlayer, AFTER_ENTITY_CHANGE_WORLD, ALLOW_DEATH, ResourceManagerHelper.get(), and DEFAULT_ENABLED with client assets/ MUST fail closed
+        val badProj = tempDir.resolve("m10-refusals")
+        writeFabricProject(
+            badProj,
+            javaFiles = mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.fabricmc.fabric.api.entity.event.v1.ServerEntityWorldChangeEvents;
+                    import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
+                    import net.fabricmc.fabric.api.object.builder.v1.trade.TradeOfferHelper;
+                    import net.fabricmc.fabric.api.resource.ResourceManagerHelper;
+                    import net.fabricmc.fabric.api.resource.ResourcePackActivationType;
+                    import net.fabricmc.loader.api.FabricLoader;
+                    import net.minecraft.resources.ResourceLocation;
+                    public class DemoMod implements ModInitializer {
+                        @Override
+                        public void onInitialize() {
+                            TradeOfferHelper.registerVillagerOffers(null, 1, (factories, rebalanced) -> {});
+                            TradeOfferHelper.registerVillagerOffers(null, 6, factories -> {});
+                            TradeOfferHelper.registerWanderingTraderOffers(3, factories -> {});
+                            ServerPlayerEvents.AFTER_RESPAWN.register((oldP, newP, alive) -> { oldP.toString(); });
+                            ServerPlayerEvents.ALLOW_DEATH.register((p, s, a) -> true);
+                            ServerEntityWorldChangeEvents.AFTER_ENTITY_CHANGE_WORLD.register((o, n, f, t) -> {});
+                            ResourceManagerHelper.get(null);
+                            FabricLoader.getInstance().getModContainer("demo").ifPresent(c ->
+                                ResourceManagerHelper.registerBuiltinResourcePack(ResourceLocation.fromNamespaceAndPath("demo", "client_pack"), c, ResourcePackActivationType.DEFAULT_ENABLED)
+                            );
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        Files.createDirectories(badProj.resolve("src/main/resources/resourcepacks/client_pack/assets/demo"))
+        val badRes = FabricToNeoForge1211ApiPass(sdk).apply(badProj)
+        assertTrue(
+            badRes.refusals.count { it.ruleId == "f2n.1211.api.refusal-trade-offer-helper" } >= 3,
+            "Expected >= 3 TradeOfferHelper refusals, got: ${badRes.refusals}"
+        )
+        assertTrue(
+            badRes.refusals.count { it.ruleId == "f2n.1211.api.refusal-server-player-events" } >= 2,
+            "Expected >= 2 ServerPlayerEvents refusals, got: ${badRes.refusals}"
+        )
+        assertTrue(
+            badRes.refusals.any { it.ruleId == "f2n.1211.api.refusal-server-entity-world-change-events" },
+            "Expected ServerEntityWorldChangeEvents.AFTER_ENTITY_CHANGE_WORLD refusal, got: ${badRes.refusals}"
+        )
+        assertTrue(
+            badRes.refusals.count { it.ruleId == "f2n.1211.api.refusal-resource-manager-helper" } >= 2,
+            "Expected >= 2 ResourceManagerHelper refusals (get + DEFAULT_ENABLED client assets), got: ${badRes.refusals}"
+        )
+    }
+
+    @Test
+    fun `migrates ItemGroupEvents addAfter addBefore prepend and remaps Mixin superclass Override methods`() {
+        val sdkPair = createSyntheticSdkLock(tempDir)
+        val sdk = FabricToNeoForge1211SdkContext(sdkPair)
+
+        // Positive: addAfter / addBefore / prepend in ItemGroupEvents + @Override method on @Mixin extending Minecraft superclass
+        val proj = tempDir.resolve("m10-itemgroup-and-mixin-override")
+        writeFabricProject(
+            proj,
+            javaFiles = mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents;
+                    public class DemoMod implements ModInitializer {
+                        @Override
+                        public void onInitialize() {
+                            ItemGroupEvents.modifyEntriesEvent(null).register(entries -> {
+                                entries.addAfter(null, (Object) null);
+                                entries.addBefore(null, (Object) null);
+                                entries.prepend((Object) null);
+                            });
+                        }
+                    }
+                """.trimIndent(),
+                "com/example/demo/mixin/DemoEntityMixin.java" to """
+                    package com.example.demo.mixin;
+                    import net.minecraft.entity.Entity;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    @Mixin(Entity.class)
+                    public abstract class DemoEntityMixin extends Entity {
+                        @Override
+                        public void setPosition(double x, double y, double z) {
+                            super.setPosition(x, y, z);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val mapRes = FabricToNeoForge1211MappingPass(sdk).apply(proj)
+        assertTrue(mapRes.refusals.isEmpty(), "Unexpected mapping refusals: ${mapRes.refusals}")
+        val apiRes = FabricToNeoForge1211ApiPass(sdk).apply(proj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected api refusals: ${apiRes.refusals}")
+
+        val modJava = proj.resolve("src/main/java/com/example/demo/DemoMod.java").readText(UTF_8)
+        assertTrue(modJava.contains("entries.insertAfter("), modJava)
+        assertTrue(modJava.contains("entries.insertBefore("), modJava)
+        assertTrue(modJava.contains("entries.insertFirst("), modJava)
+        assertFalse(modJava.contains("addAfter("), modJava)
+
+        val mixinJava = proj.resolve("src/main/java/com/example/demo/mixin/DemoEntityMixin.java").readText(UTF_8)
+        assertTrue(mixinJava.contains("public void setPos(double x, double y, double z)"), mixinJava)
+        assertTrue(mixinJava.contains("super.setPos(x, y, z);"), mixinJava)
+
+        // Negative: Predicate addAfter(...) MUST fail closed
+        val badProj = tempDir.resolve("m10-itemgroup-predicate-refusal")
+        writeFabricProject(
+            badProj,
+            javaFiles = mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents;
+                    public class DemoMod implements ModInitializer {
+                        @Override
+                        public void onInitialize() {
+                            ItemGroupEvents.modifyEntriesEvent(null).register(entries -> {
+                                entries.addAfter(stack -> true, (Object) null);
+                            });
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val badRes = FabricToNeoForge1211ApiPass(sdk).apply(badProj)
+        assertTrue(
+            badRes.refusals.any { it.ruleId == "f2n.1211.api.refusal-item-group-events" },
+            "Expected predicate addAfter refusal, got: ${badRes.refusals}"
+        )
+    }
+
+    @Test
+    fun `defers Registry registerForHolder via DeferredHolder and bridges NeoForge ItemStack WrapOperation hooks via target SDK bytecode`() {
+        val sdkPair = createSyntheticSdkLock(tempDir)
+        val sdk = FabricToNeoForge1211SdkContext(sdkPair)
+
+        // Positive: Registry.registerForHolder on non-intrusive BuiltInRegistries.MOB_EFFECT + intrusive direct ctor
+        val okProj = tempDir.resolve("m10-register-for-holder")
+        writeFabricProject(
+            okProj,
+            javaFiles = mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.minecraft.core.Holder;
+                    import net.minecraft.core.Registry;
+                    import net.minecraft.core.registries.BuiltInRegistries;
+                    import net.minecraft.resources.ResourceLocation;
+                    public class DemoMod implements ModInitializer {
+                        public static final Holder<Object> EFF = registerEffect("demo", new Object());
+                        private static Holder<Object> registerEffect(String name, Object effect) {
+                            return Registry.registerForHolder(BuiltInRegistries.MOB_EFFECT, ResourceLocation.fromNamespaceAndPath("demo", name), effect);
+                        }
+                        @Override public void onInitialize() {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val apiRes = FabricToNeoForge1211ApiPass(sdk).apply(okProj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected registerForHolder refusals: ${apiRes.refusals}")
+        val modJava = okProj.resolve("src/main/java/com/example/demo/DemoMod.java").readText(UTF_8)
+        assertTrue(modJava.contains("f2nRegisterDeferredHolder(BuiltInRegistries.MOB_EFFECT"), modJava)
+        assertTrue(modJava.contains("DeferredHolder.create("), modJava)
+
+        // Negative: Holder.Reference return type & eager intrusive registerForHolder MUST fail closed
+        val badProj = tempDir.resolve("m10-register-for-holder-refusal")
+        writeFabricProject(
+            badProj,
+            javaFiles = mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.minecraft.core.Holder;
+                    import net.minecraft.core.Registry;
+                    import net.minecraft.core.registries.BuiltInRegistries;
+                    public class DemoMod implements ModInitializer {
+                        private static Holder.Reference<Object> badRef(Object effect) {
+                            return Registry.registerForHolder(BuiltInRegistries.MOB_EFFECT, null, effect);
+                        }
+                        private static Holder<Object> badIntrusive(Object blk) {
+                            return Registry.registerForHolder(BuiltInRegistries.BLOCK, null, blk);
+                        }
+                        @Override public void onInitialize() {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val badApi = FabricToNeoForge1211ApiPass(sdk).apply(badProj)
+        assertTrue(
+            badApi.refusals.count { it.ruleId == "f2n.1211.api.refusal-eager-registry-use" } >= 2,
+            "Expected >= 2 registerForHolder refusals (Holder.Reference + eager intrusive), got: ${badApi.refusals}"
+        )
+
+        // Bytecode-proven Item -> ItemStack @WrapOperation hook bridge using synthetic BundleItem target classfile
+        val mixinProj = tempDir.resolve("m10-itemstack-hook-bridge")
+        writeFabricProject(
+            mixinProj,
+            mappingsLine = "mappings loom.officialMojangMappings()",
+            javaFiles = mapOf(
+                "com/example/demo/mixin/BundleMixin.java" to """
+                    package com.example.demo.mixin;
+                    import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+                    import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+                    import net.minecraft.world.item.BundleItem;
+                    import net.minecraft.world.item.Item;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    @Mixin(BundleItem.class)
+                    public class BundleMixin {
+                        @WrapOperation(method = "overrideStackedOnOther", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/item/Item;canFitInsideContainerItems()Z"))
+                        private boolean wrapCanFit(Item instance, Operation<Boolean> original) {
+                            return original.call(instance);
+                        }
+                        @WrapOperation(method = "overrideStackedOnOther", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/item/Item;canFitInsideContainerItems()Z"))
+                        private boolean wrapCanFitUsingItem(Item instance, Operation<Boolean> original) {
+                            instance.toString();
+                            return original.call(instance);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val mapRes = FabricToNeoForge1211MappingPass(sdk).apply(mixinProj)
+        assertTrue(mapRes.refusals.isEmpty(), "Unexpected hook bridge refusals: ${mapRes.refusals}")
+        val outMixin = mixinProj.resolve("src/main/java/com/example/demo/mixin/BundleMixin.java").readText(UTF_8)
+        assertTrue(outMixin.contains("Lnet/minecraft/world/item/ItemStack;canFitInsideContainerItems()Z"), outMixin)
+        assertTrue(outMixin.contains("private boolean wrapCanFit(ItemStack instance, Operation<Boolean> original)"), outMixin)
+        assertTrue(outMixin.contains("private boolean wrapCanFitUsingItem(ItemStack _f2nStack, Operation<Boolean> original)"), outMixin)
+        assertTrue(outMixin.contains("net.minecraft.world.item.Item instance = _f2nStack.getItem();"), outMixin)
+        assertTrue(outMixin.contains("return original.call(_f2nStack);"), outMixin)
     }
 }
