@@ -1,5 +1,5 @@
 {
-  "baseCommit": "b4271f513151828d8bb5bc4d5f6d685d5ebdb6a9",
+  "baseCommit": "e6bb6e73c801bf1e5f3983708abdf60829ead743",
   "files": {
     "src/main/kotlin/com/modporter/rules/unified/SymbolResolverAdapter.kt": {
       "blob": "fd63b1bdef507afd8ea4194eb2a34e25abf5c7bd",
