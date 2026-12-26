@@ -531,11 +531,14 @@ def verify_neoforge_262_to_2612_publication(suite, producer, tag):
         return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-f]{64}", value)) and value != "0" * 64
 
     def commit_sha(value):
-        return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-f]{40}", value))
+        return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-f]{40}", value)) and value != "0" * 40
+
+    def source_pin(value):
+        return commit_sha(value) or digest(value)
 
     def no_machine_paths(value):
         raw = json.dumps(value, ensure_ascii=False)
-        return not re.search(r"(?:[A-Za-z]:\\\\|/[Uu]sers/|/[Hh]ome/|/var/lib/mp-lane-)", raw)
+        return not re.search(r"(?:[A-Za-z]:(?:\\\\|/)|/[Uu]sers/|/[Hh]ome/|/var/lib/mp-lane-)", raw)
 
     check(isinstance(suite, dict)
           and suite.get("schema") == "modporter.neoforge-262-to-2612-observations.v1"
@@ -545,13 +548,14 @@ def verify_neoforge_262_to_2612_publication(suite, producer, tag):
           and suite.get("tag") == tag
           and digest(producer) and suite.get("producerSha256") == producer
           and suite.get("policy") in ("verified-upstream-and-vanilla.v2", "verified-upstream-and-vanilla.v4")
+          and suite.get("payloadAlgorithm") == "modporter.strict_artifacts.runtime_payload.v1"
           and suite.get("host") == "Windows"
           and digest(suite.get("componentsZipSha256"))
           and digest(suite.get("sdkLockSha256"))
           and commit_sha(suite.get("producerCommit"))
           and type(suite.get("producerRun")) is int and suite["producerRun"] > 0
           and no_machine_paths(suite),
-          "Wrong NeoForge 26.2 -> 26.1.2 producer, schema, policy, host, or release metadata")
+          "Wrong NeoForge 26.2 -> 26.1.2 producer, schema, policy, payloadAlgorithm, host, or release metadata")
 
     bp = suite.get("baselineProof")
     check(isinstance(bp, dict)
@@ -561,13 +565,20 @@ def verify_neoforge_262_to_2612_publication(suite, producer, tag):
           and bp.get("minecraft") == "26.1.2"
           and bp.get("loader") == "neoforge"
           and bp.get("loaderVersion") == "26.1.2.126"
-          and bp.get("javaMajor") == 25,
+          and type(bp.get("javaMajor")) is int and bp.get("javaMajor") == 25,
           "Missing or invalid NeoForge 26.1.2 baseline control proof")
 
     raw_cases = suite.get("cases")
     check(isinstance(raw_cases, list) and len(raw_cases) > 0,
           "Empty NeoForge 26.2 -> 26.1.2 observation suite")
     seen_ids = set()
+    seen_sources = set()
+    seen_reports = set()
+    seen_project_digests = set()
+    seen_jars = set()
+    seen_payloads = set()
+    seen_runtime_keys = set()
+    seen_receipts = set()
     seen_logs = set()
     required_log_keys = {
         "serverBoot1Log",
@@ -580,11 +591,44 @@ def verify_neoforge_262_to_2612_publication(suite, producer, tag):
     for row in raw_cases:
         check(isinstance(row, dict), "Invalid observation case entry")
         cid = row.get("id")
+        src = row.get("source")
+        rep = row.get("reportSha256")
+        proj = row.get("projectDigest")
+        jar_h = row.get("jarSha256")
+        pay_h = row.get("builtPayload")
+        rk = row.get("runtimeKey")
+        receipts = (
+            row.get("serverBoot1Sha256"),
+            row.get("serverBoot2Sha256"),
+            row.get("clientSha256"),
+        )
         check(isinstance(cid, str) and bool(cid) and cid not in seen_ids,
               f"Invalid or duplicate case id: {cid!r}")
+        check(source_pin(src) and src not in seen_sources,
+              f"Invalid or duplicate case source for {cid}")
+        check(digest(rep) and rep not in seen_reports,
+              f"Invalid or duplicate reportSha256 for {cid}")
+        check(digest(proj) and proj not in seen_project_digests,
+              f"Invalid or duplicate projectDigest for {cid}")
+        check(digest(jar_h) and jar_h not in seen_jars,
+              f"Invalid or duplicate jarSha256 for {cid}")
+        check(digest(pay_h) and pay_h not in seen_payloads,
+              f"Invalid or duplicate builtPayload for {cid}")
+        check(digest(rk) and rk not in seen_runtime_keys,
+              f"Invalid or duplicate runtimeKey for {cid}")
+        check(all(digest(v) for v in receipts)
+              and len(set(receipts)) == 3
+              and seen_receipts.isdisjoint(receipts),
+              f"Invalid, identical, or replayed phase receipt digests for {cid}")
         seen_ids.add(cid)
-        check((commit_sha(row.get("source")) or digest(row.get("source")))
-              and row.get("passed") is True
+        seen_sources.add(src)
+        seen_reports.add(rep)
+        seen_project_digests.add(proj)
+        seen_jars.add(jar_h)
+        seen_payloads.add(pay_h)
+        seen_runtime_keys.add(rk)
+        seen_receipts.update(receipts)
+        check(row.get("passed") is True
               and row.get("clientStrictVerified") is True
               and row.get("serverBoot1Passed") is True
               and row.get("serverBoot2Passed") is True
@@ -592,15 +636,11 @@ def verify_neoforge_262_to_2612_publication(suite, producer, tag):
               and row.get("atomicZeroDiskDiff") is True
               and row.get("verification") == "fresh"
               and row.get("testedProducer") == producer
-              and row.get("jarSha256") == row.get("testedJar")
-              and row.get("builtPayload") == row.get("testedPayload")
-              and all(digest(row.get(k)) for k in (
-                  "reportSha256", "projectDigest", "jarSha256", "testedJar",
-                  "builtPayload", "testedPayload", "testedProducer", "runtimeKey",
-                  "serverBoot1Sha256", "serverBoot2Sha256", "clientSha256",
-              ))
+              and jar_h == row.get("testedJar")
+              and pay_h == row.get("testedPayload")
               and isinstance(row.get("dependencyPayloads"), list)
-              and all(digest(h) for h in row["dependencyPayloads"]),
+              and all(digest(h) for h in row["dependencyPayloads"])
+              and len(set(row["dependencyPayloads"])) == len(row["dependencyPayloads"]),
               f"Incomplete or mismatched evidence for {cid}")
         logs = row.get("rawLogSha256")
         check(isinstance(logs, dict)
@@ -614,19 +654,24 @@ def verify_neoforge_262_to_2612_publication(suite, producer, tag):
     refusals = suite.get("refusals")
     check(isinstance(refusals, list) and len(refusals) > 0,
           "Expected explicit atomic refusal records for NeoForge 26.2 -> 26.1.2")
-    seen_refusals = set()
     for r in refusals:
         check(isinstance(r, dict), "Invalid refusal record")
         rid = r.get("id")
-        check(isinstance(rid, str) and bool(rid) and rid not in seen_refusals,
-              f"Invalid or duplicate refusal id: {rid!r}")
-        seen_refusals.add(rid)
-        check((commit_sha(r.get("source")) or digest(r.get("source")))
-              and digest(r.get("reportSha256"))
-              and r.get("portExit") == 1
+        rsrc = r.get("source")
+        rrep = r.get("reportSha256")
+        check(isinstance(rid, str) and bool(rid) and rid not in seen_ids,
+              f"Invalid or duplicate refusal id (or overlaps passing case): {rid!r}")
+        check(source_pin(rsrc) and rsrc not in seen_sources,
+              f"Invalid or duplicate refusal source (or overlaps passing case) for {rid}")
+        check(digest(rrep) and rrep not in seen_reports,
+              f"Invalid or duplicate refusal reportSha256 (or overlaps passing case) for {rid}")
+        check(type(r.get("portExit")) is int and r["portExit"] == 1
               and type(r.get("errors")) is int and r["errors"] > 0
               and r.get("atomicZeroDiskDiff") is True,
               f"Invalid refusal record for {rid}")
+        seen_ids.add(rid)
+        seen_sources.add(rsrc)
+        seen_reports.add(rrep)
 
 
 def verify_fabric_to_neoforge_1211_publication(suite, producer, tag):
