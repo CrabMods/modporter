@@ -168,6 +168,20 @@
     ]
   },
   {
+    "id": "fabric1211-neoforge1211",
+    "revision": 1,
+    "requiresSdkPair": true,
+    "from": "fabric@1.21.1",
+    "to": "neoforge@1.21.1",
+    "previewOnProjectCopy": true,
+    "validationPatterns": [
+      "net.fabricmc.api.ModInitializer",
+      "net.fabricmc.api.ClientModInitializer",
+      "net.fabricmc.fabric.api.",
+      "fabric.mod.json"
+    ]
+  },
+  {
     "id": "neoforge2612-neoforge1211",
     "revision": 1,
     "from": "neoforge@26.1.2",
