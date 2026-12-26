@@ -243,6 +243,65 @@ class StrictLogAuditTest(unittest.TestCase):
         arbitrary = la.audit_server_log("WARNING: custom mod failure\n" + CLEAN_VANILLA_BOOT, "/tmp/r", log_kind="console", phase="boot1", allowed_budgets=baseline)
         self.assertEqual(len(arbitrary["blockingWarns"]), 1)
 
+    def test_colonless_level_only_timestamped_and_lowercase_severity_prefixes_block(self) -> None:
+        # Exact ChatGPT counterexamples + lowercase/colon-less/level-only variants
+        error_or_fatal_cases = [
+            "[12:00:01] [ERROR] missing texture",
+            "[12:00:02] [main/FATAL] missing model",
+            "[12:00:03] [main/ERROR] missing model",
+            "[12:00:04] [main/SEVERE] missing texture",
+            "[ERROR] missing texture",
+            "[main/error]: missing texture",
+            "[12:00:05] [main/error] missing texture",
+            "error missing model",
+            "error: missing model",
+            "[12:00:06] error missing model",
+            "12:00:07 ERROR missing model",
+            "2026-12-26T04:00:00Z main ERROR missing model",
+            "2026-12-26T04:00:00Z main FATAL missing model",
+            "fatal: unrecoverable crash",
+            "severe missing texture",
+            "[12:00:07] [main/CRIT]: critical failure",
+        ]
+        for line in error_or_fatal_cases:
+            res = la.audit_server_log(line + "\n" + CLEAN_VANILLA_BOOT, "/tmp/r", log_kind="game", phase="boot1")
+            self.assertTrue(
+                bool(res["errors"]) or bool(res["fatals"]),
+                f"Expected blocking error/fatal for {line!r}, got {res}",
+            )
+
+        warn_cases = [
+            "[12:00:01] [WARN] missing translation",
+            "[12:00:02] [main/WARN] missing translation",
+            "[warn] missing translation",
+            "warn: missing translation",
+            "[12:00:03] warn missing translation",
+            "12:00:07 WARN missing model",
+            "2026-12-26T04:00:00Z main WARN missing model",
+        ]
+        for line in warn_cases:
+            res = la.audit_server_log(line + "\n" + CLEAN_VANILLA_BOOT, "/tmp/r", log_kind="game", phase="boot1")
+            self.assertEqual(
+                len(res["blockingWarns"]),
+                1,
+                f"Expected blocking warn for {line!r}, got {res}",
+            )
+
+    def test_structured_info_message_body_mentioning_severity_words_still_passes(self) -> None:
+        benign_info_lines = [
+            "[12:00:01] [main/INFO]: Loaded mod error-handler with WARN threshold 0 and FATAL=false",
+            "[12:00:02] [Server thread/INFO] (ExampleMod): Registered [ERROR] debug command and SEVERE weather biome",
+            "[12:00:03] [main/DEBUG]: error=0 warn=0 fatal=0",
+            "2026-12-26T04:00:00Z main INFO Loaded mod with WARN threshold 0 and ERROR=0",
+            "2026-12-26T04:00:00Z [main/INFO]: Loaded mod with WARN threshold 0",
+        ]
+        log = "\n".join(benign_info_lines) + "\n" + CLEAN_VANILLA_BOOT
+        res = la.audit_server_log(log, "/tmp/r", log_kind="game", phase="boot1")
+        self.assertTrue(res["doneSeen"])
+        self.assertEqual(res["fatals"], [])
+        self.assertEqual(res["errors"], [])
+        self.assertEqual(res["blockingWarns"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

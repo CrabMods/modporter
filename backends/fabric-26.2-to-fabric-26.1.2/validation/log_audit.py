@@ -34,27 +34,63 @@ ENV_OFFLINE_EXACT_MESSAGES: frozenset[str] = frozenset({
     'To change this, set "online-mode" to "true" in the server.properties file.',
 })
 
-# Matches standard Log4j2 Minecraft/Fabric lines with optional leading [HH:MM:SS]:
+# Matches strict colon-delimited Log4j2 Minecraft/Fabric lines with optional leading timestamp:
 #   [12:34:56] [Server thread/WARN]: msg
 #   [12:34:56] [main/WARN] (ModLogger): msg
 #   [main/WARN] [Fake/]: msg
 #   [main/SEVERE]: missing texture
+_TS_TOKEN = r"(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?|\d{2}:\d{2}:\d{2}(?:\.\d+)?)"
+_OPT_LEADING_TS = rf"(?:(?:\[{_TS_TOKEN}\]|{_TS_TOKEN})\s+)?"
+
 _STRUCTURED_LINE_RE = re.compile(
-    r"^(?:\[(?P<time>\d{2}:\d{2}:\d{2})\]\s+)?"
-    r"\[(?P<thread>[^/\]]+)/(?P<level>[A-Z]+)\]"
+    rf"^{_OPT_LEADING_TS}"
+    r"\[(?P<thread>[^/\]]+)/(?P<level>TRACE|DEBUG|INFO|WARN|ERROR|FATAL|SEVERE)\]"
     r"(?:\s+\((?P<paren_logger>[^)]*)\)|\s+\[(?P<bracket_logger>[^\]]*)\])?"
     r":\s?(?P<msg>.*)$"
 )
 
+# Catches colon-less, level-only, and mixed/lowercase bracketed severity prefixes:
+#   [12:00:01] [ERROR] missing texture
+#   [12:00:02] [main/FATAL] missing model
+#   [12:00:01] [main/error]: missing model
+#   [warn] bad config
+_BRACKETED_SEVERITY_FALLBACK_RE = re.compile(
+    rf"^{_OPT_LEADING_TS}"
+    r"\[(?:(?P<thread>[^/\]]+)/)?(?P<level>FATAL|SEVERE|ERROR|WARN|WARNING|CRITICAL|ALERT|EMERG)\]"
+    r"(?:\s+\([^)]*\)|\s+\[[^\]]*\])?"
+    r"(?:\s*:|\s+|$)(?P<msg>.*)$",
+    re.IGNORECASE,
+)
+
+# Catches unknown bracketed Log4j2-like levels (e.g. [12:00:01] [main/CRIT]: ...)
+_UNKNOWN_BRACKETED_LEVEL_RE = re.compile(
+    rf"^{_OPT_LEADING_TS}"
+    r"\[(?P<thread>[^/\]]+)/(?P<level>[A-Za-z]+)\]"
+    r"(?:\s+\([^)]*\)|\s+\[[^\]]*\])?"
+    r"(?:\s*:|\s+|$)"
+)
+
+# Matches an explicit leading bracketed or bare wall-clock / ISO-8601 timestamp prefix
+_LEADING_TIMESTAMP_RE = re.compile(rf"^(?:\[{_TS_TOKEN}\]|{_TS_TOKEN})\s+")
+
+# Matches unbracketed `<thread> <LEVEL>` prefix ONLY immediately following an explicit timestamp:
+#   2026-12-26T04:00:00Z main WARN missing model
+#   12:00:07 main ERROR missing model
+# Strictly checks the level slot right after <thread> (never searches message body!).
+_TS_THREAD_SEVERITY_RE = re.compile(
+    r"^(?P<thread>[A-Za-z0-9_.\-/]+)\s+(?P<level>FATAL|SEVERE|CRITICAL|ERROR|WARN|WARNING)(?:\b|[:\]/])",
+    re.IGNORECASE,
+)
+
 _DONE_MSG_RE = re.compile(r'^Done \([^)]+\)! For help, type "help"$')
 
-# Bare/unstructured diagnostic line detectors (applied ONLY to lines not matching _STRUCTURED_LINE_RE)
+# Bare/unstructured diagnostic line detectors (applied after optional [HH:MM:SS] strip)
 _BARE_FATAL_OR_SEVERE_RE = re.compile(
-    r"^(?:\s*)(?:FATAL|SEVERE)(?:\b|[:\]/])", re.IGNORECASE
+    r"^(?:FATAL|SEVERE|CRITICAL)(?:\b|[:\]/])", re.IGNORECASE
 )
-_BARE_ERROR_RE = re.compile(
-    r"^(?:\s*)(?:"
-    r"ERROR(?:\b|[:\]/])|"
+_BARE_ERROR_PREFIX_RE = re.compile(r"^ERROR(?:\b|[:\]/])", re.IGNORECASE)
+_BARE_EXCEPTION_RE = re.compile(
+    r"^(?:"
     r"Caused by:|"
     r"Exception in thread\s+|"
     r"(?:[a-zA-Z_$][a-zA-Z0-9_$]*\.)+[A-Za-z_$][A-Za-z0-9_$]*(?:Error|Exception)(?::|\s|$)|"
@@ -62,7 +98,7 @@ _BARE_ERROR_RE = re.compile(
     r"net\.fabricmc\.loader\.impl\.FormattedException:"
     r")"
 )
-_BARE_WARN_RE = re.compile(r"^(?:\s*)(?:WARN|WARNING)(?:\b|[:\]/])", re.IGNORECASE)
+_BARE_WARN_RE = re.compile(r"^(?:WARN|WARNING)(?:\b|[:\]/])", re.IGNORECASE)
 
 DiagnosticKey = tuple[str, str, str, str, str, str]
 # (log_kind, phase, level, norm_thread, logger, exact_norm_message)
@@ -185,7 +221,13 @@ def extract_upstream_control_budgets(
             if parsed is None:
                 if include_unstructured_warns:
                     stripped = raw.strip()
-                    if stripped and _BARE_WARN_RE.match(stripped) and not _BARE_FATAL_OR_SEVERE_RE.match(stripped) and not _BARE_ERROR_RE.match(stripped):
+                    if (
+                        stripped
+                        and _BARE_WARN_RE.match(stripped)
+                        and not _BARE_FATAL_OR_SEVERE_RE.match(stripped)
+                        and not _BARE_ERROR_PREFIX_RE.match(stripped)
+                        and not _BARE_EXCEPTION_RE.match(stripped)
+                    ):
                         key: DiagnosticKey = (
                             log_kind,
                             phase,
@@ -338,15 +380,37 @@ def audit_server_log(
             errors.append(f"L{idx} [unknown-level/{level}]: {display}")
             continue
 
-        # Unstructured / bare line checks — NEVER allow bare ERROR/FATAL/SEVERE/WARN bypasses!
+        # Fallback bracketed / colon-less / level-only / lowercase severity prefixes
         stripped = raw.strip()
         if not stripped:
             continue
-        if _BARE_FATAL_OR_SEVERE_RE.match(stripped):
+
+        bm = _BRACKETED_SEVERITY_FALLBACK_RE.match(stripped)
+        if bm is not None:
+            lvl = bm.group("level").upper()
+            if lvl in ("FATAL", "CRITICAL", "ALERT", "EMERG"):
+                fatals.append(f"L{idx} [bracketed-{lvl.lower()}]: {display}")
+            elif lvl in ("SEVERE", "ERROR"):
+                errors.append(f"L{idx} [bracketed-{lvl.lower()}]: {display}")
+            else:
+                blocking_warns.append(f"L{idx} [bracketed-{lvl.lower()}]: {display}")
+            continue
+
+        um = _UNKNOWN_BRACKETED_LEVEL_RE.match(stripped)
+        if um is not None:
+            lvl = um.group("level").upper()
+            if lvl not in ("TRACE", "DEBUG", "INFO"):
+                errors.append(f"L{idx} [unknown-level/{lvl}]: {display}")
+                continue
+
+        # Bare/unstructured diagnostic line checks (after optional leading timestamp strip)
+        ts_match = _LEADING_TIMESTAMP_RE.match(stripped)
+        bare_body = stripped[ts_match.end():] if ts_match is not None else stripped
+        if _BARE_FATAL_OR_SEVERE_RE.match(bare_body):
             fatals.append(f"L{idx} [unstructured-fatal-or-severe]: {display}")
-        elif _BARE_ERROR_RE.match(stripped):
+        elif _BARE_ERROR_PREFIX_RE.match(bare_body) or _BARE_EXCEPTION_RE.match(bare_body):
             errors.append(f"L{idx} [unstructured-error]: {display}")
-        elif _BARE_WARN_RE.match(stripped):
+        elif _BARE_WARN_RE.match(bare_body):
             ukey: DiagnosticKey = (
                 log_kind,
                 phase,
@@ -369,6 +433,16 @@ def audit_server_log(
                     else "unstructured-warn"
                 )
                 blocking_warns.append(f"L{idx} [{reason}]: {display}")
+        elif ts_match is not None:
+            tm = _TS_THREAD_SEVERITY_RE.match(bare_body)
+            if tm is not None:
+                lvl = tm.group("level").upper()
+                if lvl in ("FATAL", "CRITICAL"):
+                    fatals.append(f"L{idx} [ts-thread-{lvl.lower()}]: {display}")
+                elif lvl in ("SEVERE", "ERROR"):
+                    errors.append(f"L{idx} [ts-thread-{lvl.lower()}]: {display}")
+                else:
+                    blocking_warns.append(f"L{idx} [ts-thread-{lvl.lower()}]: {display}")
 
     return {
         "schema": "verified-upstream-and-vanilla.v3",
