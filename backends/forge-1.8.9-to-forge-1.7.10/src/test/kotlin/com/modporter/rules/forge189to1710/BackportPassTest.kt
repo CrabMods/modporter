@@ -1,0 +1,179 @@
+package com.modporter.rules.forge189to1710
+
+import com.modporter.platforms.PlatformProfiles
+import com.modporter.registry.PipelineOptions
+import com.modporter.registry.SdkPair
+import com.modporter.routes.MigrationContext
+import com.modporter.routes.MigrationRoutes
+import com.modporter.rules.RulePacks
+import javassist.bytecode.AccessFlag
+import javassist.bytecode.ClassFile
+import javassist.bytecode.FieldInfo
+import javassist.bytecode.MethodInfo
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.io.DataOutputStream
+import java.nio.file.Files
+import java.nio.file.Path
+import java.security.MessageDigest
+import java.util.HexFormat
+import java.util.jar.JarEntry
+import java.util.jar.JarOutputStream
+import kotlin.test.*
+
+class BackportPassTest {
+    @TempDir lateinit var temp: Path
+    private val route = requireNotNull(MigrationRoutes.get(ROUTE))
+    private val context = MigrationContext(route, PlatformProfiles.get(route.source), PlatformProfiles.get(route.target),
+        allowExperimental = true)
+
+    // Bytecode fixtures exercise the real lock and member reader, without loading any classes.
+    private fun jar(source: Boolean, broken: Boolean = false): String {
+        val file = temp.resolve(if (source) "source.jar" else "target.jar")
+        JarOutputStream(Files.newOutputStream(file)).use { out ->
+            fun owner(name: String, body: ClassFile.() -> Unit) {
+                val type = ClassFile(false, name, null)
+                type.accessFlags = AccessFlag.PUBLIC
+                type.body()
+                out.putNextEntry(JarEntry(name.replace('.', '/') + ".class"))
+                type.write(DataOutputStream(out))
+                out.closeEntry()
+            }
+            fun ClassFile.method(name: String, desc: String) {
+                addMethod(MethodInfo(constPool, name, desc).also { it.accessFlags = AccessFlag.PUBLIC })
+            }
+            fun ClassFile.field(name: String, desc: String, flags: Int) {
+                addField(FieldInfo(constPool, name, desc).also { it.accessFlags = AccessFlag.PUBLIC or AccessFlag.FINAL or flags })
+            }
+            val block = "Lnet/minecraft/block/Block;"
+            val state = "Lnet/minecraft/block/state/IBlockState;"
+            val pos = "Lnet/minecraft/util/BlockPos;"
+            owner(WORLD) {
+                val args = if (source) "($pos)" else "(III)"
+                method("getTileEntity", args + "Lnet/minecraft/tileentity/TileEntity;")
+                method("isAirBlock", args + "Z")
+                method("setBlockToAir", args + "Z")
+                method("markBlockForUpdate", args + "V")
+                if (source) {
+                    method("getBlockState", "($pos)$state")
+                    method("setBlockState", "($pos${state}I)Z")
+                } else {
+                    method("getBlock", "(III)$block")
+                    method("setBlock", if (broken) "(III${block}I)Z" else "(III${block}II)Z")
+                }
+            }
+            owner(BLOCKS) { field("wool", block, AccessFlag.STATIC) }
+            owner(BLOCK) {
+                if (source) {
+                    method("getStateFromMeta", "(I)$state")
+                    method("getMetaFromState", "($state)I")
+                }
+            }
+            if (source) {
+                owner(POSITION) { method("<init>", "(III)V") }
+                owner(STATE) { method("getBlock", "()$block") }
+            }
+            owner(if (source) MOD else OLD_MOD) {
+                accessFlags = accessFlags or AccessFlag.ANNOTATION
+                for (key in listOf("modid", "name", "version", "acceptedMinecraftVersions"))
+                    method(key, "()Ljava/lang/String;")
+            }
+            owner(if (source) FACING else DIRECTION) {
+                for (face in listOf("DOWN", "UP", "NORTH", "SOUTH", "WEST", "EAST"))
+                    field(face, "L" + name.replace('.', '/') + ";", AccessFlag.STATIC or AccessFlag.ENUM)
+                for (axis in "XYZ")
+                    if (source) method("getFrontOffset$axis", "()I") else field("offset$axis", "I", 0)
+            }
+        }
+        val sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)))
+        return """{"path":"${file.fileName}","sha256":"$sha"}"""
+    }
+
+    private fun pass(broken: Boolean = false): com.modporter.core.pipeline.Pass {
+        val lock = temp.resolve("lock.json")
+        Files.writeString(lock, """{"schema":"modporter.sdk-pair.v1","route":"$ROUTE",
+            "source":${jar(true)},"target":${jar(false, broken)},"sourceClasspath":[],"targetClasspath":[]}""")
+        val options = PipelineOptions(sdkPair = SdkPair.resolve(lock, context))
+        return RulePacks.create(PACK, context, options).single()
+    }
+
+    private fun put(root: Path, path: String, content: String) {
+        val file = root.resolve(path)
+        Files.createDirectories(file.parent)
+        Files.writeString(file, content)
+    }
+
+    private fun project(name: String = "input"): Path {
+        val root = temp.resolve(name)
+        put(root, "build.gradle", build189)
+        put(root, "gradle/wrapper/gradle-wrapper.properties", wrapper27)
+        put(root, "src/main/resources/mcmod.info", info189)
+        put(root, "src/main/resources/assets/demo/textures/items/a.png", "unchanged")
+        put(root, "src/main/java/Sample.java", java189("world.isAirBlock(new BlockPos(x, y, z));"))
+        return root
+    }
+
+    private fun snapshot(root: Path) = Files.walk(root).use { files ->
+        files.toList().associate { file ->
+            root.relativize(file).toString() to (Files.getLastModifiedTime(file) to
+                if (Files.isRegularFile(file)) Files.readAllBytes(file).toList() else null)
+        }
+    }
+
+    @Test fun serviceLoaderPreviewThenOneAtomicDecision() {
+        assertFails { RulePacks.create(PACK, context, PipelineOptions()) }
+        val pass = pass()
+        val root = project()
+        val before = snapshot(root)
+        val preview = pass.analyze(root)
+        assertEquals(0, preview.errorCount, preview.refusals.toString())
+        assertTrue(preview.changes.isNotEmpty())
+        assertEquals(before, snapshot(root))
+        val result = pass.apply(root)
+        assertEquals(preview, result)
+        assertTrue(result.fallbacks.isEmpty())
+        assertContains(Files.readString(root.resolve("build.gradle")), "1.7.10-10.13.4.1614")
+        assertContains(Files.readString(root.resolve("gradle/wrapper/gradle-wrapper.properties")), "gradle-2.14-bin")
+        assertContains(Files.readString(root.resolve("src/main/java/Sample.java")), "world.isAirBlock(x, y, z)")
+        assertContains(Files.readString(root.resolve("src/main/resources/mcmod.info")), "1.7.10")
+        assertEquals("unchanged", Files.readString(root.resolve("src/main/resources/assets/demo/textures/items/a.png")))
+    }
+
+    @Test fun anyRefusalLeavesBytesPathsAndTimestampsAlone() {
+        val pass = pass()
+        val bad = listOf(
+            "build.gradle" to (build189 + "\napply plugin: 'other'"),
+            "settings.gradle" to "include 'other'",
+            "gradle/wrapper/gradle-wrapper.properties" to wrapper27.repeat(2),
+            "src/main/java/Z.java" to java189("world.isAirBlock(new BlockPos(next(), y, z));"),
+            "src/main/java/Z.java" to java189("EnumFacing.values();"),
+            "src/main/java/Z.java" to java189("IBlockState s = block.getDefaultState();"),
+            "src/main/resources/assets/demo/blockstates/a.json" to """{"variants":{"normal":{"model":"demo:a"}}}""",
+            "src/main/resources/assets/demo/blockstates/b.json" to """{"multipart":[]}""",
+            "src/main/resources/assets/demo/models/item/c.json" to """{"parent":"item/generated"}""",
+            "src/main/resources/mcmod.info" to "[{}]",
+            "src/main/resources/pack.mcmeta" to """{"pack":{"pack_format":2}}"""
+        )
+        for ((index, entry) in bad.withIndex()) {
+            val root = project("bad$index")
+            put(root, entry.first, entry.second)
+            val before = snapshot(root)
+            val preview = pass.analyze(root)
+            val result = pass.apply(root)
+            assertEquals(preview, result)
+            assertEquals(entry.first, result.refusals.single().file.joinToString("/"))
+            assertTrue(result.changes.isEmpty() && result.fallbacks.isEmpty())
+            assertEquals(before, snapshot(root))
+        }
+    }
+
+    @Test fun wrongTargetOverloadBlocksEvenBuildEdits() {
+        val root = project()
+        val before = snapshot(root)
+        val result = pass(broken = true).apply(root)
+        assertEquals(Rule.SDK.id, result.refusals.single().ruleId)
+        assertContains(result.refusals.single().reason, "setBlock")
+        assertTrue(result.changes.isEmpty())
+        assertEquals(before, snapshot(root))
+    }
+}

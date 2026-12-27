@@ -1,0 +1,16 @@
+{
+  "id": "forge-1.8.9-to-forge-1.7.10",
+  "packs": [
+    "forge189-forge1710"
+  ],
+  "tables": {},
+  "directionSpecific": [
+    "Forge189To1710RulePackProvider.kt",
+    "LegacyBuild.kt",
+    "LegacyResources.kt",
+    "JavaBackport.kt",
+    "WorldPositions.kt",
+    "Directions.kt",
+    "SdkSurface.kt"
+  ]
+}

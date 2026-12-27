@@ -1,0 +1,63 @@
+{
+  "module": "backend-forge-189-to-1710",
+  "api": 1,
+  "version": "1.0.0",
+  "order": 28,
+  "routes": [
+    {
+      "id": "forge-1.8.9-to-forge-1.7.10",
+      "from": "forge@1.8.9",
+      "to": "forge@1.7.10",
+      "rulePacks": [
+        "forge189-forge1710"
+      ],
+      "validationProfile": "forge-1.7.10-backport",
+      "status": "EXPERIMENTAL",
+      "note": "Requires --experimental and --sdk-lock with named Forge 1.8.9 stable_22 and 1.7.10 SDKs. Linux compilation and runtime matrix pending."
+    }
+  ],
+  "packs": [
+    {
+      "id": "forge189-forge1710",
+      "revision": 1,
+      "requiresSdkPair": true,
+      "from": "forge@1.8.9",
+      "to": "forge@1.7.10",
+      "previewOnProjectCopy": true,
+      "validationPatterns": [
+        "net.minecraft.util.BlockPos",
+        "net.minecraft.util.EnumFacing",
+        "net.minecraft.block.state.IBlockState",
+        "net.minecraftforge.fml."
+      ]
+    }
+  ],
+  "profiles": [
+    {
+      "platform": "forge@1.8.9",
+      "javaRelease": 8,
+      "mappingMode": "mcp-srg",
+      "loaderVersion": "11.15.1.2318-1.8.9",
+      "gradleVersion": "2.14",
+      "buildPlugin": "net.minecraftforge.gradle.forge",
+      "buildPluginVersion": "2.1-SNAPSHOT",
+      "minecraftRange": "[1.8.9]"
+    },
+    {
+      "platform": "forge@1.7.10",
+      "javaRelease": 8,
+      "mappingMode": "mcp-srg",
+      "buildPlugin": "forge",
+      "buildPluginVersion": "1.2-SNAPSHOT"
+    }
+  ],
+  "providers": {
+    "forge189-forge1710": "com.modporter.rules.forge189to1710.Forge189To1710RulePackProvider"
+  },
+  "smoke": {
+    "forge-1.8.9-to-forge-1.7.10": {
+      "adapter": "component",
+      "runner": "validation/smoke_runner.py"
+    }
+  }
+}
