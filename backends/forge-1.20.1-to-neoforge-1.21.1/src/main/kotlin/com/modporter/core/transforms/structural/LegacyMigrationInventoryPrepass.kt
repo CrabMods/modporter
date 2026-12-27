@@ -4,10 +4,13 @@ import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
+import com.github.javaparser.ast.stmt.ForEachStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.modporter.core.pipeline.GradleModLayout
 import com.modporter.core.pipeline.PassResult
@@ -623,6 +626,8 @@ internal object ParsedLegacyMigrationSurfaceDetector : LegacyMigrationSurfaceDet
         "net.minecraft.world.level.block.WitherRoseBlock"
     )
     private const val ITEM = "net.minecraft.world.item.Item"
+    private const val CHECKBOX = "net.minecraft.client.gui.components.Checkbox"
+    private const val MISSING_MAPPINGS = "net.minecraftforge.registries.MissingMappingsEvent"
     private const val ITEM_STACK = "net.minecraft.world.item.ItemStack"
     private const val BLOCK_POS = "net.minecraft.core.BlockPos"
     private const val BLOCK_AND_TINT_GETTER =
@@ -643,6 +648,8 @@ internal object ParsedLegacyMigrationSurfaceDetector : LegacyMigrationSurfaceDet
             lootingTypes.values.flatten() +
             oldVanillaPlantBases +
             setOf(
+                CHECKBOX,
+                MISSING_MAPPINGS,
                 ITEM,
                 ITEM_STACK,
                 BLOCK_POS,
@@ -665,6 +672,8 @@ internal object ParsedLegacyMigrationSurfaceDetector : LegacyMigrationSurfaceDet
         val sources = javaSources(normalizedLeaf)
         val units = sources.units
         val index = JavaSourceIndex(units)
+        val unsupported = units.flatMap { unsupportedLegacyApis(it, index) }
+        require(unsupported.isEmpty()) { unsupported.joinToString("\n") }
         val candidates = mutableSetOf<String>()
         if (units.any { hasExactRemovedType(it, index, plantTypes) } ||
             index.hasOwnedPlantOverride()
@@ -725,6 +734,52 @@ internal object ParsedLegacyMigrationSurfaceDetector : LegacyMigrationSurfaceDet
         return LegacyMigrationSurfaceState(candidates, markers, pointer)
     }
 
+    // Inspect original owners before package rewrites or partial alias generation can erase them.
+    private fun unsupportedLegacyApis(source: JavaSourceUnit, index: JavaSourceIndex): List<String> = buildList {
+        if ("Checkbox" in source.masked) {
+            for (type in source.unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                val parent = type.extendedTypes.singleOrNull() ?: continue
+                if (index.resolve(source, parent.nameWithScope) != CHECKBOX) continue
+                for (constructor in type.constructors) {
+                    val call = constructor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt
+                        ?: continue
+                    val legacyShape = call.arguments.size == 6 ||
+                        (call.arguments.size == 7 && call.arguments.last().isBooleanLiteralExpr)
+                    if (!call.isThis && legacyShape) {
+                        add("[NON_LOSSLESS_FEATURE] ${source.file.fileName}:${call.begin.get().line} " +
+                            "Checkbox superclass constructor: the 1.21.1 builder cannot construct a " +
+                            "subclass or preserve the explicit width and height")
+                    }
+                }
+            }
+        }
+        if ("getAllMappings" in source.masked && "remap" in source.masked) {
+            for (method in source.unit.findAll(MethodDeclaration::class.java)) {
+                val events = method.parameters.filter {
+                    val type = it.type as? ClassOrInterfaceType
+                    type != null && index.resolve(source, type.nameWithScope) == MISSING_MAPPINGS
+                }.map { it.nameAsString }
+                if (events.isEmpty()) continue
+                for (loop in method.findAll(ForEachStmt::class.java)) {
+                    val input = loop.iterable as? MethodCallExpr ?: continue
+                    if (input.nameAsString != "getAllMappings" || input.arguments.size != 1 ||
+                        (input.scope.orElse(null) as? NameExpr)?.nameAsString !in events) continue
+                    val mapping = loop.variable.variables.singleOrNull()?.nameAsString ?: continue
+                    // A direct remap over all namespaces has no proven finite set of aliases.
+                    // Keep the separately supported literal-pair helper and getMappings paths intact.
+                    if (loop.body.findAll(MethodCallExpr::class.java).any {
+                            it.nameAsString == "remap" && it.arguments.size == 1 &&
+                                (it.scope.orElse(null) as? NameExpr)?.nameAsString == mapping
+                        }) {
+                        add("[NON_LOSSLESS_FEATURE] ${source.file.fileName}:${loop.begin.get().line} " +
+                            "MissingMappingsEvent.getAllMappings direct remap: " +
+                            "no proven finite registry aliases across all namespaces")
+                    }
+                }
+            }
+        }
+    }
+
     private fun javaSources(leaf: Path): JavaSourceScan {
         val src = leaf.resolve("src/main/java")
         if (!src.isDirectory()) return JavaSourceScan(emptyList(), emptyList(), emptyList())
@@ -778,7 +833,8 @@ internal object ParsedLegacyMigrationSurfaceDetector : LegacyMigrationSurfaceDet
 
     private fun hasLegacyParseFailureHint(source: JavaSourceText): Boolean {
         val masked = source.masked
-        val removedTypes = plantTypes.values.flatten() + lootingTypes.values.flatten()
+        val removedTypes = plantTypes.values.flatten() + lootingTypes.values.flatten() +
+            listOf(CHECKBOX, MISSING_MAPPINGS)
         if (removedTypes.any(masked::contains)) return true
 
         val wildcardRemovedType = (plantTypes + lootingTypes).any { (simple, canonical) ->

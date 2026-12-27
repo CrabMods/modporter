@@ -12,6 +12,7 @@
     "target-members-1.21.1.tsv.gz": "index"
   },
   "directionSpecific": [
+    "LegacyMigrationInventoryPrepass.kt",
     "LegacySourceContractsPass.kt",
     "BuildSystemPass.kt",
     "StructuralRefactorPass.kt",
