@@ -4,6 +4,21 @@ This experimental route requires named Yarn SDKs for both versions. Its build,
 Java and resource passes share a proposed edit set. The last pass validates the
 proposed Java and publishes edits only after every pass has accepted the project.
 
+## Java and resource safeguards
+
+- A two-argument `StringIdentifiable.createCodec` may use the one-argument
+  target only for a private, unexposed index of all enum values keyed by the
+  same final string field as `asString()`. Other decoders require manual review.
+- The resource pass removes a direct `close()` only when its receiver binds to
+  the same declaration as the try resource. A nested declaration can shadow it.
+- Mixin parameter removal requires paired method signatures. For an
+  `@At("INVOKE")` redirect the selected instruction, receiver and arguments
+  must agree in both SDKs. Only unused enclosing captures can be removed.
+  An explicit selector follows the target descriptor even without captures.
+- The final pass checks destination parents and planned paths before writing.
+  It stages files and restores prior files and newly created directories in
+  reverse order if publication fails.
+
 ## Minecraft requirements
 
 `fabric.1182.fabric-mod-json` reads only `depends.minecraft`. Exact pins and

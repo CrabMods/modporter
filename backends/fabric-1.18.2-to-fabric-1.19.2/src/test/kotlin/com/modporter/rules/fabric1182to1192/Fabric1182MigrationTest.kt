@@ -12,6 +12,7 @@ import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -275,6 +276,69 @@ class Fabric1182MigrationTest {
         assertEquals(0, result.totalErrors)
         assertFalse(resources.resolve(path).exists())
         assertEquals("""{"values":["demo:a"]}""", resources.resolve(target).readText())
+    }
+
+    @Test
+    fun refusesBlockedSecondRelocationParent() {
+        val root = tempDir.resolve("second-parent")
+        val tags = "data/demo/tags/worldgen"
+        writeSyntheticProject(root, migratableJava, extraResources = mapOf(
+            "$tags/configured_structure_feature/a.json" to """{"values":["demo:a"]}""",
+            "$tags/configured_structure_feature/z/b.json" to """{"values":["demo:b"]}""",
+            "$tags/structure/z" to "a regular file",
+        ))
+        val before = snapshot(root)
+        for (preview in listOf(true, false)) {
+            val passes = Fabric1182ToFabric1192RulePackProvider().passes(Fabric1182SdkContext())
+            val result = Pipeline(passes, dryRun = preview).run(root)
+            assertTrue(result.passResults.flatMap { it.refusals }.any {
+                it.ruleId == "fabric.1182.worldgen-layout" && "[AMBIGUOUS_TARGET]" in it.reason
+            })
+            assertEquals(before, snapshot(root))
+        }
+    }
+
+    @Test
+    fun refusesPlannedFileDirectoryConflictsInEitherOrder() {
+        val a = Files.createFile(tempDir.resolve("first"))
+        val b = Files.createFile(tempDir.resolve("second"))
+        val leaf = tempDir.resolve("structure/a.json")
+        for (other in listOf(leaf, leaf.resolve("second.json"))) {
+            for (targets in listOf(leaf to other, other to leaf)) {
+                val edits = Fabric1182Edits()
+                edits.relocate(a, targets.first, "a")
+                edits.relocate(b, targets.second, "b")
+                val before = snapshot(tempDir)
+                assertEquals(leaf, edits.conflict())
+                assertFailsWith<IllegalStateException> { edits.publish(tempDir) }
+                assertEquals(before, snapshot(tempDir))
+            }
+        }
+    }
+
+    @Test
+    fun rollsBackEachPublicationFailure() {
+        val a = tempDir.resolve("a.json").also { it.writeText("old a") }
+        val b = tempDir.resolve("b.json").also { it.writeText("old b") }
+        val file = tempDir.resolve("build.gradle").also { it.writeText("old build") }
+        val edits = Fabric1182Edits()
+        edits.relocate(a, tempDir.resolve("structure/a.json"), "new a")
+        edits.relocate(b, tempDir.resolve("structure/z/b.json"), "new b")
+        edits.replace(file, "new build")
+        val before = snapshot(tempDir)
+        // Two installs, backup and install of the replacement, then two source removals.
+        for (failAt in 1..6) {
+            var step = 0
+            val failure = assertFailsWith<java.io.IOException> {
+                edits.publish(tempDir) { from, to ->
+                    if (++step == failAt) throw java.io.IOException("injected at $step")
+                    Files.move(from, to)
+                }
+            }
+            assertEquals("injected at $failAt", failure.message)
+            assertTrue(failure.suppressed.isEmpty())
+            assertEquals(before, snapshot(tempDir))
+        }
     }
 
     @Test
@@ -785,29 +849,161 @@ class Fabric1182MigrationTest {
         assertTrue(fmj.contains("\"minecraft\": \">=1.18.2\""), fmj)
     }
 
+    private fun codecIndex(old: Boolean): Fabric1182SdkContext.BytecodeIndex {
+        val pool = javassist.ClassPool(true)
+        val owner = pool.makeInterface("net.minecraft.util.StringIdentifiable")
+        val arg = if (old) ", java.util.function.Function lookup" else ""
+        owner.addMethod(javassist.CtNewMethod.make(
+            "public static Object createCodec(java.util.function.Supplier values$arg) { return null; }", owner))
+        val jar = tempDir.resolve("codec-$old.jar")
+        java.util.jar.JarOutputStream(Files.newOutputStream(jar)).use { out ->
+            out.putNextEntry(java.util.jar.JarEntry(owner.name.replace('.', '/') + ".class"))
+            out.write(owner.toBytecode())
+            out.closeEntry()
+        }
+        return Fabric1182SdkContext.BytecodeIndex(listOf(jar))
+    }
+
     @Test
-    fun `migrates PlayerManager broadcast, StringIdentifiable createCodec, and strips loom-quiltflower plugin with negative guards`() {
+    fun acceptsOnlyClosedEnumNameIndexes() {
+        val sdk = Fabric1182SdkContext(null, codecIndex(true), codecIndex(false))
+        val exact = """
+            import java.util.Arrays;
+            import java.util.Map;
+            import java.util.stream.Collectors;
+            import net.minecraft.util.StringIdentifiable;
+            enum Mode implements StringIdentifiable {
+                FAST("fast"), SLOW("slow");
+                static final Object CODEC = StringIdentifiable.createCodec(Mode::values, Mode::byName);
+                private static final Map<String, Mode> INDEX = Arrays.stream(values())
+                    .collect(Collectors.toMap(Mode::getKey, item -> item));
+                private final String key;
+                Mode(String key) { this.key = key; }
+                public String getKey() { return this.key; }
+                public String asString() { return this.key; }
+                public static Mode byName(String name) { return INDEX.get(name); }
+            }
+        """.trimIndent()
+        val root = tempDir.resolve("exact")
+        writeSyntheticProject(root, mapOf("Mode.java" to exact))
+        val result = Fabric1182TypedApiPass(sdk).apply(root)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertTrue("StringIdentifiable.createCodec(Mode::values)" in root.resolve("src/main/java/Mode.java").readText())
+        val altered = listOf(
+            exact.replace("INDEX.get(name)", "FAST"),
+            exact.replace("INDEX.get(name)", """INDEX.get("quick".equals(name) ? "fast" : name)"""),
+            exact.replace("INDEX.get(name)", "INDEX.getOrDefault(name, FAST)"),
+            exact.replace("return INDEX", "System.out.println(name); return INDEX"),
+            exact.replace("private static final Map", "public static final Map"),
+            exact.replace("Mode(String key)", """static { INDEX.put("quick", FAST); } Mode(String key)"""),
+            exact.replace("item -> item", "item -> FAST"),
+            exact.replace("getKey() { return this.key;", """getKey() { return "quick";"""),
+        )
+        for ((i, variant) in altered.withIndex()) {
+            val bad = tempDir.resolve("map-$i")
+            writeSyntheticProject(bad, mapOf("Mode.java" to variant))
+            val before = snapshot(bad)
+            val refused = Fabric1182TypedApiPass(sdk).apply(bad)
+            assertTrue(refused.refusals.any { it.ruleId == "fabric.1182.codec.string-identifiable" }, variant)
+            assertEquals(before, snapshot(bad))
+        }
+    }
+
+    @Test
+    fun refusesCustomCodecDecoders() {
+        val decoders = listOf(
+            "Mode::byName",
+            """key -> "quick".equals(key) || "fast".equals(key) ? FAST : null""",
+            """key -> "unknown".equals(key) ? FAST : null""",
+            """key -> { System.out.println(key); return "fast".equals(key) ? FAST : null; }""",
+        )
+        for ((index, decoder) in decoders.withIndex()) {
+            val root = tempDir.resolve("decoder-$index")
+            writeSyntheticProject(root, migratableJava + ("Mode.java" to """
+                import net.minecraft.util.StringIdentifiable;
+                enum Mode implements StringIdentifiable {
+                    FAST;
+                    static final Object CODEC = StringIdentifiable.createCodec(Mode::values, $decoder);
+                    static Mode byName(String key) { return FAST; }
+                    public String asString() { return "fast"; }
+                }
+            """.trimIndent()))
+            val before = snapshot(root)
+            val result = Pipeline(Fabric1182ToFabric1192RulePackProvider().passes(Fabric1182SdkContext())).run(root)
+            assertTrue(result.passResults.flatMap { it.refusals }.any {
+                it.ruleId == "fabric.1182.codec.string-identifiable" && "[NON_LOSSLESS_FEATURE]" in it.reason
+            }, decoder)
+            assertEquals(before, snapshot(root))
+        }
+    }
+
+    @Test
+    fun preservesShadowedResourceCloses() {
+        for ((index, resource) in listOf("Resource r = input", "r").withIndex()) {
+            val root = tempDir.resolve("resource-$index")
+            val input = if (resource == "r") "r" else "input"
+            writeSyntheticProject(root, mapOf("Loader.java" to """
+                import net.minecraft.resource.Resource;
+                class Loader {
+                    interface Handle { void close(); }
+                    void load(Resource $input) throws Exception {
+                        try ($resource) {
+                            class Local {
+                                void finish(Handle r) { r.close(); }
+                            }
+                            Object other = new Object() {
+                                Handle r;
+                                void finish() { r.close(); }
+                            };
+                            r.close();
+                        }
+                    }
+                }
+            """.trimIndent()))
+            val result = Fabric1182TypedApiPass(Fabric1182SdkContext()).apply(root)
+            assertEquals(0, result.errorCount, result.refusals.toString())
+            val migrated = root.resolve("src/main/java/Loader.java").readText()
+            assertFalse("try (" in migrated, migrated)
+            assertEquals(2, Regex("""r[.]close[(][)];""").findAll(migrated).count(), migrated)
+            assertTrue(Regex("""finish[(]Handle r[)]\s*\{\s*r[.]close[(][)];""").containsMatchIn(migrated), migrated)
+            assertTrue(Regex("""finish[(][)]\s*\{\s*r[.]close[(][)];""").containsMatchIn(migrated), migrated)
+        }
+    }
+
+    @Test
+    fun refusesUnprovenNestedResourceCapture() {
+        val root = tempDir.resolve("capture")
+        writeSyntheticProject(root, mapOf("Loader.java" to """
+            import net.minecraft.resource.Resource;
+            class Loader {
+                void load(Resource input) throws Exception {
+                    try (Resource r = input) {
+                        class Local { void finish() throws Exception { r.close(); } }
+                    }
+                }
+            }
+        """.trimIndent()))
+        val before = snapshot(root)
+        val result = Fabric1182TypedApiPass(Fabric1182SdkContext()).apply(root)
+        assertTrue(result.refusals.any { it.ruleId == "fabric.1182.resource.non-closeable" })
+        assertEquals(before, snapshot(root))
+    }
+
+    @Test
+    fun `migrates PlayerManager broadcast and strips loom-quiltflower with negative guards`() {
         val proj = tempDir.resolve("m3-rules-proj")
         writeSyntheticProject(
             proj,
             mapOf(
                 "com/synth/demo/BroadcastAndCodecDemo.java" to """
                     package com.synth.demo;
-                    import com.mojang.serialization.Codec;
                     import net.minecraft.network.MessageType;
                     import net.minecraft.server.MinecraftServer;
                     import net.minecraft.server.network.ServerPlayerEntity;
                     import net.minecraft.text.LiteralText;
                     import net.minecraft.text.Text;
-                    import net.minecraft.util.StringIdentifiable;
                     import net.minecraft.util.Util;
                     public class BroadcastAndCodecDemo {
-                        enum Mode implements StringIdentifiable {
-                            FAST;
-                            public static final Codec<Mode> CODEC = StringIdentifiable.createCodec(Mode::values, Mode::byName);
-                            public static Mode byName(String s) { return FAST; }
-                            @Override public String asString() { return "fast"; }
-                        }
                         static class UnrelatedCodecFactory {
                             static Object createCodec(Object a, Object b) { return a; }
                         }
@@ -836,7 +1032,6 @@ class Fabric1182MigrationTest {
         val rApi = Fabric1182TypedApiPass(ctx).apply(proj)
         assertEquals(0, rApi.errorCount, "Unexpected api refusals: ${rApi.refusals}")
         val java = proj.resolve("src/main/java/com/synth/demo/BroadcastAndCodecDemo.java").readText()
-        assertTrue(java.contains("StringIdentifiable.createCodec(Mode::values)"), java)
         assertTrue(java.contains("UnrelatedCodecFactory.createCodec(\"a\", \"b\")"), java)
         assertTrue(java.contains("server.getPlayerManager().broadcast(t, false);"), java)
         assertTrue(java.contains("server.getPlayerManager().broadcast(t, p -> t, true);"), java)
@@ -1232,67 +1427,144 @@ class Fabric1182MigrationTest {
         assertTrue(reasons.any { "fabric.1182.server.singleplayer-host" in it && "setSinglePlayerName" in it }, reasons.toString())
     }
 
-    @Test
-    fun `drops unused removed target param in Mixin Redirect and Inject and refuses when param is used`() {
-        val proj = tempDir.resolve("mixin-drop-ok")
-        writeSyntheticProject(
-            proj,
-            mapOf(
-                "com/synth/demo/WorldRendererMixinDemo.java" to """
-                    package com.synth.demo;
-                    import net.minecraft.client.render.WorldRenderer;
-                    import net.minecraft.client.sound.SoundInstance;
-                    import net.minecraft.client.sound.SoundManager;
-                    import net.minecraft.entity.player.PlayerEntity;
-                    import net.minecraft.util.math.BlockPos;
-                    import org.spongepowered.asm.mixin.Mixin;
-                    import org.spongepowered.asm.mixin.injection.At;
-                    import org.spongepowered.asm.mixin.injection.Redirect;
-                    @Mixin(WorldRenderer.class)
-                    public class WorldRendererMixinDemo {
-                        @Redirect(method = "processWorldEvent", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/sound/SoundManager;play(Lnet/minecraft/client/sound/SoundInstance;)V"))
-                        public void onSound(SoundManager mgr, SoundInstance sound, PlayerEntity source, int eventId, BlockPos pos, int data) {
-                            if (eventId == 1032) {
-                                mgr.play(sound);
-                            }
-                        }
-                    }
-                """.trimIndent(),
-            ),
-        )
-        val ctx = Fabric1182SdkContext(null)
-        val rOk = Fabric1182TypedApiPass(ctx).apply(proj)
-        assertEquals(0, rOk.errorCount, "Unexpected refusals: ${rOk.refusals}")
-        val java = proj.resolve("src/main/java/com/synth/demo/WorldRendererMixinDemo.java").readText()
-        assertTrue(java.contains("public void onSound(SoundManager mgr, SoundInstance sound, int eventId, BlockPos pos, int data)"), java)
-        assertFalse(java.contains("import net.minecraft.entity.player.PlayerEntity;"), java)
+    private val oldDescriptor = "(Lnet/minecraft/entity/player/PlayerEntity;ILnet/minecraft/util/math/BlockPos;I)V"
+    private val newDescriptor = "(ILnet/minecraft/util/math/BlockPos;I)V"
+    private val oldParams = "PlayerEntity source, int eventId, BlockPos pos, int data"
+    private val newParams = "int eventId, BlockPos pos, int data"
+    private val play = "Lnet/minecraft/client/sound/SoundManager;play(Lnet/minecraft/client/sound/SoundInstance;)V"
+    private val prefix = "SoundManager mgr, SoundInstance sound"
 
-        val bad = tempDir.resolve("mixin-drop-used")
-        writeSyntheticProject(
-            bad,
-            mapOf(
-                "com/synth/demo/WorldRendererUsedMixin.java" to """
-                    package com.synth.demo;
-                    import net.minecraft.client.render.WorldRenderer;
-                    import net.minecraft.client.sound.SoundInstance;
-                    import net.minecraft.client.sound.SoundManager;
-                    import net.minecraft.entity.player.PlayerEntity;
-                    import net.minecraft.util.math.BlockPos;
-                    import org.spongepowered.asm.mixin.Mixin;
-                    import org.spongepowered.asm.mixin.injection.At;
-                    import org.spongepowered.asm.mixin.injection.Redirect;
-                    @Mixin(WorldRenderer.class)
-                    public class WorldRendererUsedMixin {
-                        @Redirect(method = "processWorldEvent", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/sound/SoundManager;play(Lnet/minecraft/client/sound/SoundInstance;)V"))
-                        public void onSound(SoundManager mgr, SoundInstance sound, PlayerEntity source, int eventId, BlockPos pos, int data) {
-                            if (source != null) mgr.play(sound);
-                        }
-                    }
-                """.trimIndent(),
-            ),
-        )
-        val rBad = Fabric1182TypedApiPass(ctx).apply(bad)
-        val reasons = rBad.refusals.map { "${it.ruleId}:${it.reason}" }
-        assertTrue(reasons.any { "fabric.1182.mixin.dropped-target-param" in it && "[NON_LOSSLESS_FEATURE]" in it && "source" in it }, reasons.toString())
+    private fun mixinIndex(old: Boolean): Fabric1182SdkContext.BytecodeIndex {
+        val jar = tempDir.resolve("mixin-$old.jar")
+        val pool = javassist.ClassPool(true)
+        val player = pool.makeClass("net.minecraft.entity.player.PlayerEntity")
+        val pos = pool.makeClass("net.minecraft.util.math.BlockPos")
+        val sound = pool.makeClass("net.minecraft.client.sound.SoundInstance")
+        val manager = pool.makeClass("net.minecraft.client.sound.SoundManager")
+        val helper = pool.makeClass("demo.Helper")
+        val renderer = pool.makeClass("net.minecraft.client.render.WorldRenderer")
+        val args = "int id, ${pos.name} pos, int data"
+        val original = "${player.name} player, $args"
+        manager.addMethod(javassist.CtNewMethod.make("public void play(${sound.name} sound) {}", manager))
+        helper.addMethod(javassist.CtNewMethod.make("public static void run($original) {}", helper))
+        helper.addMethod(javassist.CtNewMethod.make("public static void absent($original) {}", helper))
+        for (name in listOf("processWorldEvent", "f")) {
+            renderer.addMethod(javassist.CtNewMethod.make("""
+                public void $name(${if (old) original else args}) {
+                    ${manager.name} mgr = null;
+                    mgr.play((${sound.name})null);
+                    demo.Helper.run((${player.name})null, id, pos, data);
+                }
+            """.trimIndent(), renderer))
+        }
+        java.util.jar.JarOutputStream(Files.newOutputStream(jar)).use { out ->
+            for (cls in listOf(player, pos, sound, manager, helper, renderer)) {
+                out.putNextEntry(java.util.jar.JarEntry(cls.name.replace('.', '/') + ".class"))
+                out.write(cls.toBytecode())
+                out.closeEntry()
+            }
+        }
+        return Fabric1182SdkContext.BytecodeIndex(listOf(jar))
+    }
+
+    private fun pairedMixinSdk() = Fabric1182SdkContext(null, mixinIndex(true), mixinIndex(false))
+
+    private fun checkHandler(
+        ctx: Fabric1182SdkContext,
+        annotation: String,
+        parameters: String,
+        body: String = "",
+        refusal: String? = null,
+    ): String {
+        val root = Files.createTempDirectory(tempDir, "mixin")
+        writeSyntheticProject(root, mapOf("Handler.java" to """
+            import net.minecraft.client.render.WorldRenderer;
+            import net.minecraft.client.sound.SoundInstance;
+            import net.minecraft.client.sound.SoundManager;
+            import net.minecraft.entity.player.PlayerEntity;
+            import net.minecraft.util.math.BlockPos;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Redirect;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+            @Mixin(WorldRenderer.class)
+            class Handler {
+                $annotation
+                public void handle($parameters) { $body }
+            }
+        """.trimIndent()))
+        val before = snapshot(root)
+        val result = Fabric1182TypedApiPass(ctx).apply(root)
+        if (refusal == null) {
+            assertEquals(0, result.errorCount, result.refusals.toString())
+        } else {
+            assertTrue(result.refusals.any {
+                it.ruleId == "fabric.1182.mixin.dropped-target-param" && refusal in it.reason
+            }, result.refusals.toString())
+            assertEquals(before, snapshot(root))
+        }
+        return root.resolve("src/main/java/Handler.java").readText()
+    }
+
+    private fun redirect(method: String, member: String) =
+        """@Redirect(method = "$method", at = @At(value = "INVOKE", target = "$member"))"""
+
+    @Test
+    fun dropsOnlyVerifiedRedirectCaptures() {
+        val ctx = pairedMixinSdk()
+        val annotation = redirect("processWorldEvent", play)
+        val java = checkHandler(ctx, annotation, "$prefix, $oldParams", "if (eventId == 1032) mgr.play(sound);")
+        assertTrue("handle($prefix, $newParams)" in java, java)
+        assertFalse("import net.minecraft.entity.player.PlayerEntity;" in java, java)
+        checkHandler(ctx, annotation, "$prefix, $oldParams", "if (source != null) mgr.play(sound);", "uses removed parameter 'source'")
+        for (wrong in listOf("Object mgr, SoundInstance sound", "SoundManager mgr, int sound", "SoundInstance sound")) {
+            checkHandler(ctx, annotation, "$wrong, $oldParams", refusal = "unproven instruction")
+        }
+        checkHandler(ctx, redirect("f", "Ldemo/Helper;absent$oldDescriptor"), oldParams, refusal = "unproven instruction")
+        checkHandler(ctx, """@Redirect(method = "f", at = @At("HEAD"))""", oldParams, refusal = "unproven instruction")
+    }
+
+    @Test
+    fun preservesExactSignatureRedirectOperandsWithoutCapture() {
+        val ctx = pairedMixinSdk()
+        val member = "Ldemo/Helper;run$oldDescriptor"
+        for (selector in listOf("f", "f$oldDescriptor")) {
+            val java = checkHandler(ctx, redirect(selector, member), oldParams)
+            assertTrue("handle($oldParams)" in java, java)
+            assertTrue(member in java, java)
+            assertTrue(redirect(selector.replace(oldDescriptor, newDescriptor), member) in java, java)
+        }
+        val both = checkHandler(ctx, redirect("f$oldDescriptor", member),
+            "PlayerEntity operand, int a, BlockPos b, int c, $oldParams")
+        assertTrue("handle(PlayerEntity operand, int a, BlockPos b, int c, $newParams)" in both, both)
+        assertTrue(redirect("f$newDescriptor", member) in both, both)
+    }
+
+    @Test
+    fun refusesExplicitSelectorWithoutPairedIndexes() {
+        val ctx = pairedMixinSdk()
+        for (missing in listOf(Fabric1182SdkContext(null, ctx.sourceIndex, null),
+            Fabric1182SdkContext(null, null, ctx.targetIndex), Fabric1182SdkContext())) {
+            checkHandler(missing, redirect("processWorldEvent$oldDescriptor", play),
+                "$prefix, $oldParams", refusal = "paired SDK signatures")
+        }
+        checkHandler(ctx, redirect("processWorldEvent(I)V", play), "$prefix, $oldParams",
+            refusal = "no unique source and destination")
+    }
+
+    @Test
+    fun rewritesInjectDescriptorAndPreservesCallbackTail() {
+        val ctx = pairedMixinSdk()
+        val annotation = """@Inject(method = "processWorldEvent$oldDescriptor", at = @At("HEAD"))"""
+        val tail = "CallbackInfo ci, String local"
+        val java = checkHandler(ctx, annotation, "$oldParams, $tail", "if (local != null) ci.cancel();")
+        assertTrue(annotation.replace(oldDescriptor, newDescriptor) in java, java)
+        assertTrue("handle($newParams, $tail)" in java, java)
+        assertTrue("ci.cancel();" in java, java)
+        assertFalse("PlayerEntity" in java, java)
+        checkHandler(ctx, annotation, "$oldParams, $tail", "if (source != null) ci.cancel();",
+            "uses removed parameter 'source'")
+        checkHandler(ctx, annotation, "$oldParams, String ci", refusal = "unproven instruction")
     }
 }

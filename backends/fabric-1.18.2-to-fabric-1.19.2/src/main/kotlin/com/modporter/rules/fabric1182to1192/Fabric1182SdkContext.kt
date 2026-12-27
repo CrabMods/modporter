@@ -8,6 +8,8 @@ import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeS
 import com.modporter.registry.SdkPair
 import javassist.ClassPool
 import javassist.CtClass
+import javassist.bytecode.ConstPool
+import javassist.bytecode.Opcode
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -219,6 +221,42 @@ internal class Fabric1182SdkContext(
                 }
             }
             return byParams.values.toList()
+        }
+
+        data class Invocation(val opcode: Int, val operands: List<String>, val result: String)
+
+        /** Match an exact @At(INVOKE) member against actual instructions in the selected method. */
+        fun invocation(enclosing: MethodSig, target: String): Invocation? {
+            if (!target.startsWith('L') || ';' !in target || '(' !in target) return null
+            val owner = target.substringAfter('L').substringBefore(';').replace('/', '.')
+            val name = target.substringAfter(';').substringBefore('(')
+            val desc = target.substring(target.indexOf('('))
+            val member = findAllMethodSigs(owner, name).singleOrNull { it.descriptor == desc } ?: return null
+            val method = getClass(enclosing.owner)?.declaredMethods?.singleOrNull {
+                it.name == enclosing.name && it.signature == enclosing.descriptor
+            } ?: return null
+            val code = method.methodInfo2.codeAttribute?.iterator() ?: return null
+            val pool = method.methodInfo2.constPool
+            val opcodes = mutableSetOf<Int>()
+            while (code.hasNext()) {
+                val pos = code.next()
+                val op = code.byteAt(pos)
+                if (op != Opcode.INVOKESTATIC && op != Opcode.INVOKEVIRTUAL &&
+                    op != Opcode.INVOKEINTERFACE && op != Opcode.INVOKESPECIAL) continue
+                val index = code.u16bitAt(pos + 1)
+                val matches = when (pool.getTag(index)) {
+                    ConstPool.CONST_Methodref -> pool.getMethodrefClassName(index) == owner &&
+                        pool.getMethodrefName(index) == name && pool.getMethodrefType(index) == desc
+                    ConstPool.CONST_InterfaceMethodref -> pool.getInterfaceMethodrefClassName(index) == owner &&
+                        pool.getInterfaceMethodrefName(index) == name && pool.getInterfaceMethodrefType(index) == desc
+                    else -> false
+                }
+                if (matches) opcodes.add(op)
+            }
+            val opcode = opcodes.singleOrNull() ?: return null
+            if ((opcode == Opcode.INVOKESTATIC) != member.isStatic || opcode == Opcode.INVOKESPECIAL) return null
+            val receiver = if (member.isStatic) emptyList() else listOf("L${owner.replace('.', '/')};")
+            return Invocation(opcode, receiver + member.paramTypes, member.returnType)
         }
 
         fun findMethodsByArity(ownerFqn: String, methodName: String, arity: Int): List<MethodSig> {

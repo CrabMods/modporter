@@ -221,11 +221,6 @@ internal class Fabric1182ResourceAndValidationPass(
                 if ("/tags/worldgen/configured_structure_feature/" in rel) {
                     val targetRel = rel.replace("/tags/worldgen/configured_structure_feature/", "/tags/worldgen/structure/")
                     val targetFile = resRoot.resolve(targetRel)
-                    if (Files.exists(targetFile)) {
-                        refusals.add(RuleRefusal("fabric.1182.worldgen-layout", file, 1,
-                            "[AMBIGUOUS_TARGET] Resource destination already exists: $targetRel"))
-                        continue
-                    }
                     val content = file.readText()
                     edits.relocate(file, targetFile, content)
                     changes.add(
@@ -243,11 +238,6 @@ internal class Fabric1182ResourceAndValidationPass(
                 } else if ("/worldgen/configured_structure_feature/" in rel) {
                     val targetRel = rel.replace("/worldgen/configured_structure_feature/", "/worldgen/structure/")
                     val targetFile = resRoot.resolve(targetRel)
-                    if (Files.exists(targetFile)) {
-                        refusals.add(RuleRefusal("fabric.1182.worldgen-layout", file, 1,
-                            "[AMBIGUOUS_TARGET] Resource destination already exists: $targetRel"))
-                        continue
-                    }
                     val parsed = runCatching { Json.parseToJsonElement(file.readText()) as? JsonObject }.getOrNull() ?: continue
                     val entries = LinkedHashMap<String, JsonElement>()
                     for ((k, v) in parsed) {
@@ -287,6 +277,11 @@ internal class Fabric1182ResourceAndValidationPass(
                     accepted.add("fabric.1182.worldgen-layout")
                 }
             }
+        }
+
+        edits.conflict()?.let { conflict ->
+            refusals.add(RuleRefusal("fabric.1182.worldgen-layout", conflict, 1,
+                "[AMBIGUOUS_TARGET] Conflicting project file or resource destination: $conflict"))
         }
 
         // Validate proposed Java, including unchanged files, before any pass touches disk.

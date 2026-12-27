@@ -5,8 +5,10 @@ import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.CallableDeclaration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.EnumDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
@@ -16,15 +18,19 @@ import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.CatchClause
 import com.github.javaparser.ast.stmt.ForEachStmt
 import com.github.javaparser.ast.stmt.ForStmt
 import com.github.javaparser.ast.stmt.LocalClassDeclarationStmt
+import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.stmt.SwitchEntry
 import com.github.javaparser.ast.stmt.TryStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
@@ -464,12 +470,63 @@ internal class Fabric1182AstResolver(
         return false
     }
 
-    fun isPureFunctionRef(expr: Expression): Boolean =
-        when (expr) {
-            is com.github.javaparser.ast.expr.MethodReferenceExpr -> isPureExpression(expr.scope) || expr.scope is com.github.javaparser.ast.expr.TypeExpr
-            is LambdaExpr -> true
-            else -> isPureExpression(expr)
+    /**
+     * Recognize only a closed index of every enum value by its serialized name. The map
+     * must never escape, and the decoder may do nothing except get the unmodified key.
+     */
+    fun isEnumNameLookup(call: MethodCallExpr): Boolean {
+        val owner = call.findAncestor(EnumDeclaration::class.java).orElse(null) ?: return false
+        if (owner.entries.any { it.classBody.isNotEmpty() } ||
+            owner.implementedTypes.none { resolveTypeFqn(it) == "net.minecraft.util.StringIdentifiable" }) return false
+        val codec = call.parentNode.orElse(null) as? VariableDeclarator ?: return false
+        if (owner.fields.none { it.isStatic && it.variables.any { v -> v === codec } }) return false
+        fun reference(expr: Expression): String? {
+            val ref = expr as? MethodReferenceExpr ?: return null
+            if (ref.scope.toString() != owner.nameAsString || isSimpleNameInVariableScope(ref, owner.nameAsString)) return null
+            return ref.identifier
         }
+        if (reference(call.arguments[0]) != "values") return false
+        val decoder = reference(call.arguments[1]) ?: return false
+        fun returned(method: MethodDeclaration): Expression? {
+            if (method.isSynchronized || method.isNative) return null
+            val stmt = method.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt ?: return null
+            return stmt.expression.orElse(null)
+        }
+        val lookup = owner.methods.singleOrNull { it.nameAsString == decoder } ?: return false
+        val key = lookup.parameters.singleOrNull() ?: return false
+        if (!lookup.isStatic || resolveTypeFqn(key.type) != "java.lang.String") return false
+        val get = returned(lookup) as? MethodCallExpr ?: return false
+        val map = get.scope.orElse(null) as? NameExpr ?: return false
+        if (get.nameAsString != "get" || (get.arguments.singleOrNull() as? NameExpr)?.nameAsString != key.nameAsString) return false
+        val field = owner.fields.singleOrNull { it.variables.singleOrNull()?.nameAsString == map.nameAsString } ?: return false
+        if (!field.isStatic || !field.isPrivate || !field.isFinal ||
+            resolveTypeFqn(field.elementType) != "java.util.Map" ||
+            cu.findAll(SimpleName::class.java).count { it.identifier == map.nameAsString } != 2) return false
+        val collect = field.variables.single().initializer.orElse(null) as? MethodCallExpr ?: return false
+        val stream = collect.scope.orElse(null) as? MethodCallExpr ?: return false
+        val values = stream.arguments.singleOrNull() as? MethodCallExpr ?: return false
+        if (values.scope.isPresent || values.nameAsString != "values" || values.arguments.isNotEmpty() ||
+            stream.nameAsString != "stream" || stream.scope.orElse(null)?.let(::resolveStaticTypeExpr) != "java.util.Arrays" ||
+            collect.nameAsString != "collect") return false
+        val toMap = collect.arguments.singleOrNull() as? MethodCallExpr ?: return false
+        if (toMap.nameAsString != "toMap" || toMap.arguments.size != 2 ||
+            toMap.scope.orElse(null)?.let(::resolveStaticTypeExpr) != "java.util.stream.Collectors") return false
+        val identity = toMap.arguments[1] as? LambdaExpr ?: return false
+        val item = identity.parameters.singleOrNull() ?: return false
+        if ((identity.expressionBody.orElse(null) as? NameExpr)?.nameAsString != item.nameAsString) return false
+        fun nameField(methodName: String): String? {
+            val method = owner.methods.singleOrNull { it.nameAsString == methodName } ?: return null
+            if (method.isStatic || method.parameters.isNotEmpty() || resolveTypeFqn(method.type) != "java.lang.String") return null
+            val access = returned(method) as? FieldAccessExpr ?: return null
+            if (access.scope !is ThisExpr || access.scope.asThisExpr().typeName.isPresent) return null
+            return access.nameAsString
+        }
+        val serialized = nameField("asString") ?: return false
+        if (nameField(reference(toMap.arguments[0]) ?: return false) != serialized) return false
+        return owner.fields.any { f ->
+            !f.isStatic && f.isFinal && f.variables.any { it.nameAsString == serialized && resolveTypeFqn(it.type) == "java.lang.String" }
+        }
+    }
 
     fun isSimpleNameInVariableScope(anchor: Node, name: String): Boolean =
         findDeclaredVariableType(anchor, name) != null
@@ -527,6 +584,30 @@ internal class Fabric1182AstResolver(
         varName: String,
         sdkIndex: Fabric1182SdkContext.BytecodeIndex? = null,
     ): String? {
+        return when (val binding = variableDeclaration(anchor, varName)) {
+            is VariableDeclarator -> resolveVarDeclType(binding, sdkIndex)
+            is Parameter -> {
+                if (!binding.type.isUnknownType) return resolveTypeFqn(binding.type)
+                val lambda = binding.parentNode.orElse(null) as? LambdaExpr ?: return null
+                val index = lambda.parameters.indexOfFirst { it === binding }
+                resolveInferredLambdaParamType(lambda, index, sdkIndex)?.let { return it }
+                if (symbolSolverActive) {
+                    runCatching { binding.resolve().type.describe() }.getOrNull()?.let { desc ->
+                        val clean = stripGenerics(desc)
+                        if (clean.contains('.') || clean in PRIMITIVES) return clean
+                    }
+                }
+                null
+            }
+            else -> null
+        }
+    }
+
+    // A cleanup may only consume a reference bound to the very same declaration.
+    // An inherited field in a nested class can hide an enclosing resource.
+    fun resourceBinding(ref: NameExpr): Node? = variableDeclaration(ref, ref.nameAsString, stopAtType = true)
+
+    private fun variableDeclaration(anchor: Node, varName: String, stopAtType: Boolean = false): Node? {
         var cur: Node? = anchor
         while (cur != null) {
             when (cur) {
@@ -538,20 +619,20 @@ internal class Fabric1182AstResolver(
                             val expr = stmt.asExpressionStmt().expression
                             if (expr is VariableDeclarationExpr) {
                                 val v = expr.variables.firstOrNull { it.nameAsString == varName }
-                                if (v != null) return resolveVarDeclType(v, sdkIndex)
+                                if (v != null) return v
                             }
                         }
                     }
                 }
                 is ForEachStmt -> {
                     val v = cur.variableDeclarator
-                    if (v.nameAsString == varName) return resolveVarDeclType(v, sdkIndex)
+                    if (v.nameAsString == varName) return v
                 }
                 is ForStmt -> {
                     for (init in cur.initialization) {
                         if (init is VariableDeclarationExpr) {
                             val v = init.variables.firstOrNull { it.nameAsString == varName }
-                            if (v != null) return resolveVarDeclType(v, sdkIndex)
+                            if (v != null) return v
                         }
                     }
                 }
@@ -559,7 +640,7 @@ internal class Fabric1182AstResolver(
                     for (res in cur.resources) {
                         if (res is VariableDeclarationExpr) {
                             val v = res.variables.firstOrNull { it.nameAsString == varName }
-                            if (v != null) return resolveVarDeclType(v, sdkIndex)
+                            if (v != null) return v
                         }
                     }
                 }
@@ -571,35 +652,26 @@ internal class Fabric1182AstResolver(
                             val expr = stmt.asExpressionStmt().expression
                             if (expr is VariableDeclarationExpr) {
                                 val v = expr.variables.firstOrNull { it.nameAsString == varName }
-                                if (v != null) return resolveVarDeclType(v, sdkIndex)
+                                if (v != null) return v
                             }
                         }
                     }
                 }
-                is CallableDeclaration<*> -> {
-                    val p = cur.parameters.firstOrNull { it.nameAsString == varName }
-                    if (p != null) return resolveTypeFqn(p.type)
-                }
-                is LambdaExpr -> {
-                    val idx = cur.parameters.indexOfFirst { it.nameAsString == varName }
-                    if (idx >= 0) {
-                        val p = cur.parameters[idx]
-                        if (!p.type.isUnknownType) return resolveTypeFqn(p.type)
-                        resolveInferredLambdaParamType(cur, idx, sdkIndex)?.let { return it }
-                        if (symbolSolverActive) {
-                            runCatching { p.resolve().type.describe() }.getOrNull()?.let { desc ->
-                                val clean = stripGenerics(desc)
-                                if (clean.contains('.') || clean in PRIMITIVES) return clean
-                            }
-                        }
-                        return null
+                is CatchClause -> if (cur.parameter.nameAsString == varName) return cur.parameter
+                is CallableDeclaration<*> -> cur.parameters.firstOrNull { it.nameAsString == varName }?.let { return it }
+                is LambdaExpr -> cur.parameters.firstOrNull { it.nameAsString == varName }?.let { return it }
+                is ObjectCreationExpr -> if (cur.anonymousClassBody.isPresent) {
+                    for (field in cur.anonymousClassBody.get().filterIsInstance<FieldDeclaration>()) {
+                        field.variables.firstOrNull { it.nameAsString == varName }?.let { return it }
                     }
+                    if (stopAtType) return null
                 }
                 is TypeDeclaration<*> -> {
                     for (fd in cur.members.filterIsInstance<FieldDeclaration>()) {
                         val v = fd.variables.firstOrNull { it.nameAsString == varName }
-                        if (v != null) return resolveVarDeclType(v, sdkIndex)
+                        if (v != null) return v
                     }
+                    if (stopAtType) return null
                 }
             }
             cur = cur.parentNode.orElse(null)
@@ -849,6 +921,11 @@ internal class Fabric1182AstResolver(
                     "net.minecraft.client.option.SimpleOption",
                     "net.minecraft.resource.Resource",
                     "org.spongepowered.asm.mixin.Mixin",
+                    "org.spongepowered.asm.mixin.injection.At",
+                    "org.spongepowered.asm.mixin.injection.Inject",
+                    "org.spongepowered.asm.mixin.injection.Redirect",
+                    "org.spongepowered.asm.mixin.injection.callback.CallbackInfo",
+                    "org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable",
                     "net.minecraft.util.StringIdentifiable",
                     "net.minecraft.tag.TagKey",
                     "net.minecraft.tag.Tag",

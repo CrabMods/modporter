@@ -11,6 +11,7 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.ArrayInitializerExpr
 import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
@@ -33,6 +34,7 @@ import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.EmptyStmt
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.ForEachStmt
@@ -46,6 +48,7 @@ import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.routes.MigrationContext
+import com.modporter.rules.fabric1182to1192.Fabric1182SdkContext.BytecodeIndex
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
 
@@ -248,6 +251,60 @@ internal class Fabric1182TypedApiPass(
         context.source.platform == "fabric@1.18.2" &&
             context.target.platform == "fabric@1.19.2" &&
             isApplicable(projectDir)
+
+    private fun Fabric1182AstResolver.annotationType(ann: AnnotationExpr): String? =
+        if ('.' in ann.nameAsString) ann.nameAsString else resolveUnqualifiedType(ann.nameAsString, ann)
+
+    private fun NormalAnnotationExpr.member(name: String): Expression? =
+        pairs.singleOrNull { it.nameAsString == name }?.value
+
+    // Both layouts are legal. Only a complete capture follows the invocation operands.
+    private data class Capture(val start: Int?)
+
+    private fun captureLayout(
+        resolver: Fabric1182AstResolver,
+        handler: MethodDeclaration,
+        annotation: NormalAnnotationExpr,
+        source: BytecodeIndex,
+        target: BytecodeIndex,
+        old: BytecodeIndex.MethodSig,
+        new: BytecodeIndex.MethodSig,
+    ): Capture? {
+        if (handler.isStatic != old.isStatic || handler.body.isEmpty) return null
+        fun matches(offset: Int, types: List<String>): Boolean = types.indices.all { i ->
+            val parameter = handler.parameters.getOrNull(offset + i) ?: return@all false
+            val expected = Fabric1182AstResolver.descriptorToFqn(types[i]) ?: return@all false
+            !parameter.isVarArgs && resolver.resolveTypeFqn(parameter.type)?.replace('$', '.') == expected
+        }
+        if (annotation.name.identifier == "Inject") {
+            if (!handler.type.isVoidType) return null
+            val callback = "org.spongepowered.asm.mixin.injection.callback." +
+                if (old.returnType == "V") "CallbackInfo" else "CallbackInfoReturnable"
+            fun callbackAt(index: Int) = handler.parameters.getOrNull(index)?.let {
+                !it.isVarArgs && resolver.resolveTypeFqn(it.type) == callback
+            } == true
+            return when {
+                matches(0, old.paramTypes) && callbackAt(old.paramTypes.size) -> Capture(0)
+                callbackAt(0) -> Capture(null)
+                else -> null
+            }
+        }
+        val at = annotation.member("at") as? NormalAnnotationExpr ?: return null
+        if (resolver.annotationType(at) != "org.spongepowered.asm.mixin.injection.At" ||
+            (at.member("value") as? StringLiteralExpr)?.value != "INVOKE" ||
+            at.pairs.any { it.nameAsString !in setOf("value", "target") }) return null
+        val member = (at.member("target") as? StringLiteralExpr)?.value ?: return null
+        val call = source.invocation(old, member) ?: return null
+        if (call != target.invocation(new, member) || !matches(0, call.operands)) return null
+        val result = Fabric1182AstResolver.descriptorToFqn(call.result) ?: return null
+        if (resolver.resolveTypeFqn(handler.type)?.replace('$', '.') != result) return null
+        val count = call.operands.size
+        return when (handler.parameters.size) {
+            count -> Capture(null)
+            count + old.paramTypes.size -> if (matches(count, old.paramTypes)) Capture(count) else null
+            else -> null
+        }
+    }
 
     override fun plan(projectDir: Path, edits: Fabric1182Edits): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
@@ -857,9 +914,8 @@ internal class Fabric1182TypedApiPass(
             //     (e.g. WorldRenderer#processWorldEvent(PlayerEntity, int, BlockPos, int) -> (int, BlockPos, int))
             // -----------------------------------------------------------------
             for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
-                val mixinAnn = cls.annotations.firstOrNull { ann ->
-                    val resolved = resolver.resolveUnqualifiedType(ann.nameAsString, ann)?.replace('$', '.')
-                    resolved == "org.spongepowered.asm.mixin.Mixin" || ann.nameAsString == "Mixin" || ann.nameAsString == "org.spongepowered.asm.mixin.Mixin"
+                val mixinAnn = cls.annotations.singleOrNull {
+                    resolver.annotationType(it) == "org.spongepowered.asm.mixin.Mixin"
                 } ?: continue
                 val targetClasses = mutableListOf<String>()
                 fun collectClassExprs(expr: Expression) {
@@ -876,100 +932,77 @@ internal class Fabric1182TypedApiPass(
                 val targetClassFqn = targetClasses.single()
 
                 for (md in cls.methods) {
-                    val handlerAnn = md.annotations.firstOrNull { ann ->
-                        ann.nameAsString in setOf(
-                            "Inject", "Redirect",
+                    val handlerAnn = md.annotations.singleOrNull {
+                        resolver.annotationType(it) in setOf(
                             "org.spongepowered.asm.mixin.injection.Inject",
                             "org.spongepowered.asm.mixin.injection.Redirect",
                         )
                     } as? NormalAnnotationExpr ?: continue
-                    val isRedirect = handlerAnn.nameAsString.endsWith("Redirect")
-                    val methodPair = handlerAnn.pairs.firstOrNull { it.nameAsString == "method" } ?: continue
-                    val methodLits = when (val v = methodPair.value) {
-                        is StringLiteralExpr -> listOf(v)
-                        is ArrayInitializerExpr -> v.values.filterIsInstance<StringLiteralExpr>()
-                        else -> emptyList()
-                    }
-                    if (methodLits.size != 1) continue
-                    val methodLit = methodLits.single()
-                    val rawTarget = methodLit.value
-                    val methodName = rawTarget.substringBefore('(')
-                    val explicitDesc = if ('(' in rawTarget) rawTarget.substring(rawTarget.indexOf('(')) else null
-
-                    val diffInfo: Triple<List<String>, List<String>, Int>? = if (sdkIdx != null && targetIdx != null) {
-                        val srcAll = sdkIdx.findAllMethodSigs(targetClassFqn, methodName)
-                        val dstAll = targetIdx.findAllMethodSigs(targetClassFqn, methodName)
-                        val srcSig = if (explicitDesc != null) {
-                            srcAll.singleOrNull { it.descriptor == explicitDesc }
-                        } else {
-                            srcAll.singleOrNull()
-                        }
-                        val dstSig = dstAll.singleOrNull()
-                        if (srcSig != null && dstSig != null && srcSig.paramTypes.size == dstSig.paramTypes.size + 1) {
-                            val srcFqns = srcSig.paramTypes.map { Fabric1182AstResolver.descriptorToFqn(it) ?: it }
-                            val dstFqns = dstSig.paramTypes.map { Fabric1182AstResolver.descriptorToFqn(it) ?: it }
-                            val dropIndices = srcFqns.indices.filter { idx ->
-                                srcFqns.filterIndexed { i, _ -> i != idx } == dstFqns
-                            }
-                            if (dropIndices.size == 1) Triple(srcFqns, dstFqns, dropIndices.single()) else null
-                        } else {
-                            null
-                        }
-                    } else if (targetClassFqn == "net.minecraft.client.render.WorldRenderer" && methodName == "processWorldEvent") {
-                        Triple(
-                            listOf("net.minecraft.entity.player.PlayerEntity", "int", "net.minecraft.util.math.BlockPos", "int"),
-                            listOf("int", "net.minecraft.util.math.BlockPos", "int"),
-                            0,
-                        )
-                    } else {
-                        null
-                    }
-                    if (diffInfo == null) continue
-                    val (srcParamFqns, _, dropIdx) = diffInfo
-                    val offset = if (isRedirect) md.parameters.size - srcParamFqns.size else 0
-                    if (offset < 0 || offset + srcParamFqns.size > md.parameters.size) continue
-                    val allMatch = srcParamFqns.indices.all { i ->
-                        resolver.resolveTypeFqn(md.parameters[offset + i].type)?.replace('$', '.') == srcParamFqns[i]
-                    }
-                    if (!allMatch) continue
-
-                    val droppedParam = md.parameters[offset + dropIdx]
-                    val paramName = droppedParam.nameAsString
+                    val methodLit = when (val methods = handlerAnn.member("method")) {
+                        is StringLiteralExpr -> methods
+                        is ArrayInitializerExpr -> methods.values.singleOrNull() as? StringLiteralExpr
+                        else -> null
+                    } ?: continue
+                    val raw = methodLit.value
+                    val methodName = raw.substringBefore('(')
+                    val explicitDesc = raw.substring(methodName.length).takeIf { it.isNotEmpty() }
                     val line = md.begin.map { it.line }.orElse(1)
-                    val usedInBody = md.body.map { b ->
-                        b.findAll(NameExpr::class.java).any { it.nameAsString == paramName }
-                    }.orElse(false)
-                    if (usedInBody) {
-                        addUniqueRefusal(
-                            "fabric.1182.mixin.dropped-target-param",
-                            line,
-                            "[NON_LOSSLESS_FEATURE] @Mixin(${targetClassFqn.substringAfterLast('.')}) handler '${md.nameAsString}' uses parameter '$paramName' of '$methodName', which was removed in 1.19.2."
-                        )
-                    } else {
-                        val before = md.declarationAsString
-                        val droppedTypeFqn = srcParamFqns[dropIdx]
-                        droppedParam.remove()
-                        if (explicitDesc != null && targetIdx != null) {
-                            targetIdx.findAllMethodSigs(targetClassFqn, methodName).singleOrNull()?.let { dstSig ->
-                                methodLit.setString("$methodName${dstSig.descriptor}")
-                            }
-                        }
-                        // Clean up unused import if dropped parameter type is no longer referenced in CU
-                        val droppedSimple = droppedTypeFqn.substringAfterLast('.')
-                        val stillRef = cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == droppedSimple } ||
-                            cu.findAll(NameExpr::class.java).any { it.nameAsString == droppedSimple }
-                        if (!stillRef) {
-                            cu.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString == droppedTypeFqn }
+                    val rule = "fabric.1182.mixin.dropped-target-param"
+                    fun reject(reason: String) = addUniqueRefusal(rule, line,
+                        "[NON_LOSSLESS_FEATURE] Cannot migrate '${md.nameAsString}' for $targetClassFqn#$raw: $reason")
+                    val worldEvent = targetClassFqn == "net.minecraft.client.render.WorldRenderer" &&
+                        methodName == "processWorldEvent"
+                    // sdkIdx can be the target for unrelated type lookups. Never use it as evidence of the old ABI.
+                    val source = sdk.sourceIndex
+                    if (source == null || targetIdx == null) {
+                        if (worldEvent || explicitDesc != null) reject("paired SDK signatures are required")
+                        continue
+                    }
+                    val oldMethods = source.findAllMethodSigs(targetClassFqn, methodName)
+                    val newMethods = targetIdx.findAllMethodSigs(targetClassFqn, methodName)
+                    val old = oldMethods.singleOrNull { explicitDesc == null || it.descriptor == explicitDesc }
+                    if (old != null && newMethods.any { it.descriptor == old.descriptor }) continue
+                    // Other signature changes belong to their own rules.
+                    if (!worldEvent && oldMethods.none { from ->
+                        newMethods.any { to -> from.paramTypes.size == to.paramTypes.size + 1 }
+                    }) continue
+                    val new = newMethods.singleOrNull()
+                    if (old == null || new == null || old.isStatic != new.isStatic || old.returnType != new.returnType ||
+                        old.owner != new.owner || old.paramTypes.size != new.paramTypes.size + 1
+                    ) {
+                        reject("no unique source and destination signature for a single parameter removal")
+                        continue
+                    }
+                    val drop = old.paramTypes.indices.singleOrNull { index ->
+                        old.paramTypes.filterIndexed { i, _ -> i != index } == new.paramTypes
+                    }
+                    val capture = captureLayout(resolver, md, handlerAnn, source, targetIdx, old, new)
+                    if (drop == null || capture == null) {
+                        reject("unproven instruction, operands or enclosing parameter layout")
+                        continue
+                    }
+                    if (capture.start == null && explicitDesc == null) continue
+                    val droppedParam = capture.start?.let { md.parameters[it + drop] }
+                    if (droppedParam != null && md.body.get().findAll(NameExpr::class.java).any {
+                        it.nameAsString == droppedParam.nameAsString
+                    }) {
+                        reject("uses removed parameter '${droppedParam.nameAsString}'")
+                        continue
+                    }
+                    val before = "$raw ${md.declarationAsString}"
+                    if (droppedParam != null) {
+                        check(droppedParam.remove())
+                        val droppedType = Fabric1182AstResolver.descriptorToFqn(old.paramTypes[drop])
+                        val simple = droppedType?.substringAfterLast('.')
+                        if (cu.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == simple } &&
+                            cu.findAll(NameExpr::class.java).none { it.nameAsString == simple }) {
+                            cu.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString == droppedType }
                                 .toList().forEach { it.remove() }
                         }
-                        mark(
-                            "fabric.1182.mixin.dropped-target-param",
-                            line,
-                            "Remove unused dropped 1.18.2 target parameter '$paramName' from @Mixin(${targetClassFqn.substringAfterLast('.')}) handler '${md.nameAsString}' for '$methodName'",
-                            before,
-                            md.declarationAsString,
-                        )
                     }
+                    if (explicitDesc != null) methodLit.setString("$methodName${new.descriptor}")
+                    mark(rule, line, "Update verified Mixin selector and captures for $targetClassFqn#$methodName",
+                        before, "${methodLit.value} ${md.declarationAsString}")
                 }
             }
 
@@ -1396,32 +1429,33 @@ internal class Fabric1182TypedApiPass(
                     }
                 }
 
-                // StringIdentifiable.createCodec(valuesSupplier, lookupFn) -> StringIdentifiable.createCodec(valuesSupplier)
-                if (mc.nameAsString == "createCodec" && mc.arguments.size == 2 && sc != null) {
-                    val staticOwner = resolver.resolveStaticTypeExpr(sc)?.replace('$', '.')
-                    if (staticOwner == "net.minecraft.util.StringIdentifiable" &&
-                        (targetIdx == null || targetIdx.findMethodsByArity("net.minecraft.util.StringIdentifiable", "createCodec", 1).isNotEmpty())
+                // Constructing a function without side effects proves nothing about decoding
+                // aliases, unknown keys or effects when the decoder is later invoked.
+                if (mc.nameAsString == "createCodec" && mc.arguments.size == 2 &&
+                    sc?.let { resolver.resolveStaticTypeExpr(it) } == "net.minecraft.util.StringIdentifiable"
+                ) {
+                    val owner = "net.minecraft.util.StringIdentifiable"
+                    if (resolver.isEnumNameLookup(mc) &&
+                        sdk.sourceIndex?.findMethodsByArity(owner, "createCodec", 2)?.singleOrNull()?.let {
+                            it.isStatic && it.paramTypes == listOf("Ljava/util/function/Supplier;", "Ljava/util/function/Function;")
+                        } == true && targetIdx?.findMethodsByArity(owner, "createCodec", 1)?.singleOrNull()?.let {
+                            it.isStatic && it.paramTypes == listOf("Ljava/util/function/Supplier;")
+                        } == true
                     ) {
-                        val lookupArg = mc.arguments[1]
-                        if (!resolver.isPureFunctionRef(lookupArg)) {
-                            addUniqueRefusal(
-                                "fabric.1182.codec.string-identifiable",
-                                line,
-                                "[EVALUATION_ORDER_UNSAFE] Cannot drop non-pure lookup expression '$lookupArg' in StringIdentifiable.createCodec(values, lookup)."
-                            )
-                        } else {
-                            val before = mc.toString()
-                            mc.setArguments(NodeList(mc.arguments[0].clone()))
-                            mark(
-                                "fabric.1182.codec.string-identifiable",
-                                line,
-                                "Migrate 2-arg StringIdentifiable.createCodec(values, lookup) to 1-arg createCodec(values)",
-                                before,
-                                mc.toString(),
-                            )
-                        }
+                        val before = mc.toString()
+                        mc.arguments.removeAt(1)
+                        mark("fabric.1182.codec.string-identifiable", line,
+                            "Use the verified enum name index in StringIdentifiable.createCodec", before, mc.toString())
                         continue
                     }
+                    val lookup = mc.arguments[1]
+                    val reason = if (lookup is MethodCallExpr) {
+                        "[EVALUATION_ORDER_UNSAFE] Cannot drop evaluation of lookup '$lookup' in StringIdentifiable.createCodec."
+                    } else {
+                        "[NON_LOSSLESS_FEATURE] Cannot prove StringIdentifiable.createCodec decoder '$lookup' equivalent to name lookup for every key."
+                    }
+                    addUniqueRefusal("fabric.1182.codec.string-identifiable", line, reason)
+                    continue
                 }
 
                 // LivingEntity#getXpToDrop(player) -> getXpToDrop()
@@ -1602,22 +1636,28 @@ internal class Fabric1182TypedApiPass(
                     }
                     val leadingResources = tryStmt.resources.take(prefixCount)
                     val remResources = tryStmt.resources.drop(prefixCount)
-                    val resVarNames = linkedSetOf<String>()
+                    val bindings = linkedMapOf<String, Node?>()
                     val hoistedStmts = mutableListOf<Statement>()
                     for (res in leadingResources) {
                         when (res) {
                             is VariableDeclarationExpr -> {
-                                res.variables.forEach { resVarNames.add(it.nameAsString) }
+                                res.variables.forEach { bindings[it.nameAsString] = it }
                                 hoistedStmts.add(ExpressionStmt(res.clone()))
                             }
-                            is NameExpr -> resVarNames.add(res.nameAsString)
+                            is NameExpr -> bindings[res.nameAsString] = resolver.resourceBinding(res)
                         }
+                    }
+                    if (bindings.containsValue(null)) {
+                        addUniqueRefusal("fabric.1182.resource.non-closeable", line,
+                            "[AMBIGUOUS_TARGET] Cannot resolve the try resource declaration.")
+                        continue
                     }
                     val hasUnclosedStreamInBody = tryStmt.tryBlock.findAll(MethodCallExpr::class.java).any { mc ->
                         if (mc.nameAsString != "getInputStream" && mc.nameAsString != "getReader") return@any false
                         val sc = mc.scope.orElse(null) as? NameExpr ?: return@any false
-                        if (sc.nameAsString !in resVarNames) return@any false
-                        if (resolver.isVariableShadowedBetween(tryStmt, mc, sc.nameAsString)) return@any false
+                        val resource = bindings[sc.nameAsString] ?: return@any false
+                        val binding = resolver.resourceBinding(sc)
+                        if (binding != null && binding !== resource) return@any false
                         val inNestedTryResource = mc.findAncestor(TryStmt::class.java)
                             .map { t -> t !== tryStmt && t.resources.any { r -> r === mc || mc.isDescendantOf(r) } }
                             .orElse(false)
@@ -1632,15 +1672,24 @@ internal class Fabric1182TypedApiPass(
                         continue
                     }
                     val before = tryStmt.toString()
-                    val bodyClone = tryStmt.tryBlock.clone()
-                    for (es in bodyClone.findAll(ExpressionStmt::class.java).toList()) {
-                        val mc = es.expression as? MethodCallExpr ?: continue
-                        if (mc.nameAsString != "close" || mc.arguments.isNotEmpty()) continue
-                        val sc = mc.scope.orElse(null) as? NameExpr ?: continue
-                        if (sc.nameAsString in resVarNames) {
-                            es.remove()
+                    // Resolve on the attached AST. A clone has neither the try declaration
+                    // nor the scopes of an existing-variable resource (try (r)).
+                    val closes = tryStmt.tryBlock.findAll(ExpressionStmt::class.java).filter { stmt ->
+                        val call = stmt.expression as? MethodCallExpr ?: return@filter false
+                        val receiver = call.scope.orElse(null) as? NameExpr ?: return@filter false
+                        val resource = bindings[receiver.nameAsString] ?: return@filter false
+                        if (call.nameAsString != "close" || call.arguments.isNotEmpty()) return@filter false
+                        val binding = resolver.resourceBinding(receiver)
+                        if (binding == null) {
+                            addUniqueRefusal("fabric.1182.resource.non-closeable", line,
+                                "[AMBIGUOUS_TARGET] Cannot bind nested close receiver '$receiver' to the try resource.")
                         }
+                        binding === resource
                     }
+                    for (stmt in closes) {
+                        if (!stmt.remove()) stmt.replace(EmptyStmt())
+                    }
+                    val bodyClone = tryStmt.tryBlock.clone()
                     val outerStmts = NodeList<Statement>()
                     hoistedStmts.forEach { outerStmts.add(it) }
                     if (remResources.isNotEmpty()) {
