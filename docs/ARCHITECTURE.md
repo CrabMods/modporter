@@ -96,17 +96,17 @@ The current registered routes (synced from `routes/migrations.json` and `rules/p
 <!-- modporter:auto:arch-routes:start -->
 | Source | Target | Status | Rule Packs | Validation Profile | CLI Flags |
 | --- | --- | --- | --- | --- | --- |
-| `forge@1.7.10` | `forge@1.8.9` | `EXPERIMENTAL` | `forge1710-forge189` | `forge-1.8.9-legacy-strict7` | `--experimental --offline --sdk-lock ./sdk.json` |
-| `forge@1.8.9` | `forge@1.12.2` | `EXPERIMENTAL` | `forge189-forge1122` | `forge-1.12.2-strict10` | `--experimental --offline --sdk-lock ./sdk.json` |
-| `forge@1.12.2` | `forge@1.16.5` | `EXPERIMENTAL` | `forge1122-forge1165` | `forge-1.16.5-experimental-strict` | `--experimental --offline --sdk-lock ./sdk.json` |
-| `forge@1.16.5` | `forge@1.18.2` | `EXPERIMENTAL` | `forge1165-forge1182` | `forge-1.18.2-strict10` | `--experimental --offline --sdk-lock ./sdk.json` |
-| `forge@1.18.2` | `forge@1.19.2` | `EXPERIMENTAL` | `forge1182-forge1192` | `forge-1.19.2-strict10` | `--experimental --offline --sdk-lock ./sdk.json` |
-| `forge@1.19.2` | `forge@1.20.1` | `EXPERIMENTAL` | `forge1192-forge1201` | `forge-1.20.1-strict12` | `--experimental --offline --sdk-lock ./sdk.json` |
-| `fabric@1.20.1` | `fabric@1.21.1` | `EXPERIMENTAL` | `fabric1201-fabric1211` | `fabric-1.21.1` | `--experimental --offline --sdk-lock ./sdk.json` |
-| `forge@1.20.1` | `forge@1.19.2` | `EXPERIMENTAL` | `forge1201-forge1192` | `forge-1.19.2-strict11` | `--experimental --offline --sdk-lock ./sdk.json` |
+| `forge@1.7.10` | `forge@1.8.9` | `EXPERIMENTAL` | `forge1710-forge189` | `forge-1.8.9-legacy-strict7` | `--experimental` · SDK setup required |
+| `forge@1.8.9` | `forge@1.12.2` | `EXPERIMENTAL` | `forge189-forge1122` | `forge-1.12.2-strict10` | `--experimental` · SDK setup required |
+| `forge@1.12.2` | `forge@1.16.5` | `EXPERIMENTAL` | `forge1122-forge1165` | `forge-1.16.5-experimental-strict` | `--experimental` · SDK setup required |
+| `forge@1.16.5` | `forge@1.18.2` | `EXPERIMENTAL` | `forge1165-forge1182` | `forge-1.18.2-strict10` | `--experimental` · SDK setup required |
+| `forge@1.18.2` | `forge@1.19.2` | `EXPERIMENTAL` | `forge1182-forge1192` | `forge-1.19.2-strict10` | `--experimental` · SDK setup required |
+| `forge@1.19.2` | `forge@1.20.1` | `EXPERIMENTAL` | `forge1192-forge1201` | `forge-1.20.1-strict12` | `--experimental` · SDK setup required |
+| `fabric@1.20.1` | `fabric@1.21.1` | `EXPERIMENTAL` | `fabric1201-fabric1211` | `fabric-1.21.1` | `--experimental` · SDK setup required |
+| `forge@1.20.1` | `forge@1.19.2` | `EXPERIMENTAL` | `forge1201-forge1192` | `forge-1.19.2-strict11` | `--experimental` · SDK setup required |
 | `forge@1.20.1` | `neoforge@1.21.1` | `AVAILABLE` | `forge1201-neoforge1211` | `neoforge-1.21.1-strict11` | *(default)* |
-| `fabric@1.21.1` | `neoforge@1.21.1` | `EXPERIMENTAL` | `fabric1211-neoforge1211` | `neoforge-1.21.1-fabric-port` | `--experimental --offline --sdk-lock ./sdk.json` |
-| `fabric@1.21.1` | `fabric@26.1.2` | `EXPERIMENTAL` | `fabric1211-fabric2612` | `fabric-26.1.2` | `--experimental --offline --sdk-lock ./sdk.json` |
+| `fabric@1.21.1` | `neoforge@1.21.1` | `EXPERIMENTAL` | `fabric1211-neoforge1211` | `neoforge-1.21.1-fabric-port` | `--experimental` · SDK setup required |
+| `fabric@1.21.1` | `fabric@26.1.2` | `EXPERIMENTAL` | `fabric1211-fabric2612` | `fabric-26.1.2` | `--experimental` · SDK setup required |
 | `neoforge@1.21.1` | `forge@1.20.1` | `EXPERIMENTAL` | `neoforge1211-forge1201` | `forge-1.20.1-backport-strict` | `--experimental` |
 | `neoforge@1.21.1` | `neoforge@26.1.2` | `EXPERIMENTAL` | `neoforge1211-neoforge2612` | `neoforge-26.1.2` | `--experimental` |
 | `neoforge@26.1.2` | `neoforge@1.21.1` | `EXPERIMENTAL` | `neoforge2612-neoforge1211` | `neoforge-1.21.1-backport-strict` | `--experimental` |
@@ -315,24 +315,25 @@ checks remain the canonical build gate. The frozen 0.4.0 strict record remains
 historical evidence for its exact tool bytes; architecture tests do not refresh it.
 
 <!-- modporter:auto:arch-validation:start -->
-Current strict coverage across **15** registered routes (**41** mods in [tested-mods.json](tested-mods.json), milestone `v0.5.8`):
+**15 bundled routes** · **98 distinct projects** with published checks · **4 projects** recorded for v0.5.19.
 
-- `forge@1.7.10 -> forge@1.8.9` (`EXPERIMENTAL`): **7** mods ([v0.5.5](strict-0.5.5.json): `7/7`, `46` blocks, `114` items, `2` creatures)
-- `forge@1.8.9 -> forge@1.12.2` (`EXPERIMENTAL`): **13** mods ([v0.5.8](strict-0.5.8.json): `13/13`, `230` blocks, `385` items, `75` creatures)
-- `forge@1.12.2 -> forge@1.16.5` (`EXPERIMENTAL`): [World checks · 12 upstream + 1 prepared](forge1165-world-validation.md#verification-scope)
-- `forge@1.16.5 -> forge@1.18.2` (`EXPERIMENTAL`): **10** mods ([v0.5.8](strict-0.5.8-forge1182.json): `10/10`, `624` blocks, `1057` items, `68` creatures)
-- `forge@1.18.2 -> forge@1.19.2` (`EXPERIMENTAL`): **13** mods ([v0.5.11](strict-0.5.11-forge1192.json): `13/13`, `274` blocks, `502` items, `36` creatures)
-- `forge@1.19.2 -> forge@1.20.1` (`EXPERIMENTAL`): [World checks · 16 projects and limits](forge1201-world-validation.md#verification-scope)
-- `fabric@1.20.1 -> fabric@1.21.1` (`EXPERIMENTAL`): 1 native ([v0.5.12](verification-0.5.12-fabric.json), 6 checks)
-- `forge@1.20.1 -> forge@1.19.2` (`EXPERIMENTAL`): [World checks · scope and limits](forge1192-backport-world-validation.md#verification-scope)
-- `forge@1.20.1 -> neoforge@1.21.1` (`AVAILABLE`): **11** mods ([v0.5.1](strict-0.5.1.json): `11/11`, `274` GameTests)
-- `fabric@1.21.1 -> neoforge@1.21.1` (`EXPERIMENTAL`): Pending strict suite
-- `fabric@1.21.1 -> fabric@26.1.2` (`EXPERIMENTAL`): 1 native + 1 chained ([v0.5.12](verification-0.5.12-fabric.json), 10 checks)
-- `neoforge@1.21.1 -> forge@1.20.1` (`EXPERIMENTAL`): Pending strict suite
-- `neoforge@1.21.1 -> neoforge@26.1.2` (`EXPERIMENTAL`): **11** mods (2 two-hop, 9 prepared; [v0.5.1](strict-0.5.1.json): `33` lanes)
-- `neoforge@26.1.2 -> neoforge@1.21.1` (`EXPERIMENTAL`): Pending strict suite
-- `neoforge@26.2 -> neoforge@26.1.2` (`EXPERIMENTAL`): Pending strict suite
-- Sequential multi-hop `1.20.1 -> 26.1.2`: verified end-to-end on Construction Wand, InstantWorldMirror.
+Across releases, 56 projects have a Strict or GameTest record. The remaining 42 have scoped checks only. Counts include tested libraries and prepared inputs. Each project counts once overall and once on each route where it was checked. A recorded check covers the linked scenario and does not guarantee complete gameplay or compatibility with another build.
+
+- forge@1.7.10 → forge@1.8.9 · 7 total · 0 this release · [v0.5.5 (7)](strict-0.5.5.json)
+- forge@1.8.9 → forge@1.12.2 · 13 total · 0 this release · [v0.5.8 (13)](strict-0.5.8.json), [v0.5.7 (13)](strict-0.5.7.json)
+- forge@1.12.2 → forge@1.16.5 · 13 total · 0 this release · [v0.5.9 (13)](verification-0.5.9-forge1165.json)
+- forge@1.16.5 → forge@1.18.2 · 10 total · 0 this release · [v0.5.8 (10)](strict-0.5.8-forge1182.json)
+- forge@1.18.2 → forge@1.19.2 · 13 total · 0 this release · [v0.5.11 (13)](strict-0.5.11-forge1192.json)
+- forge@1.19.2 → forge@1.20.1 · 16 total · 0 this release · [v0.5.13 (16)](verification-0.5.13-forge1201.json), [v0.5.10 (16)](verification-0.5.10-forge1201.json)
+- fabric@1.20.1 → fabric@1.21.1 · 1 total · 0 this release · [v0.5.12 (1)](verification-0.5.12-fabric.json)
+- forge@1.20.1 → forge@1.19.2 · 7 total · 0 this release · [v0.5.13 (7)](verification-0.5.13-forge1192-backport.json)
+- forge@1.20.1 → neoforge@1.21.1 · 11 total · 0 this release · [v0.5.1 (11)](strict-0.5.1.json), [v0.5.0 (11)](strict-0.5.0.json)
+- fabric@1.21.1 → neoforge@1.21.1 · 8 total · 4 this release · [v0.5.19 (4)](verification-0.5.19-fabric-to-neoforge-1211.json), [v0.5.16 (4)](verification-0.5.16-fabric-to-neoforge-1211.json)
+- fabric@1.21.1 → fabric@26.1.2 · 2 total · 0 this release · [v0.5.12 (2)](verification-0.5.12-fabric.json)
+- neoforge@1.21.1 → forge@1.20.1 · 2 total · 0 this release · [v0.5.14 (2)](verification-0.5.14-neo1211-backport.json)
+- neoforge@1.21.1 → neoforge@26.1.2 · 11 total · 0 this release · [v0.5.1 (11)](strict-0.5.1.json), [v0.5.0 (11)](strict-0.5.0.json)
+- neoforge@26.1.2 → neoforge@1.21.1 · 2 total · 0 this release · [v0.5.15 (2)](verification-0.5.15-neo2612-backport.json)
+- neoforge@26.2 → neoforge@26.1.2 · 4 total · 0 this release · [v0.5.18 (4)](verification-0.5.18-neoforge-262-to-2612.json), [v0.5.17 (4)](verification-0.5.17-neoforge-262-to-2612.json)
 <!-- modporter:auto:arch-validation:end -->
 
 Automatic multi-edge composition inside a single `port` invocation and

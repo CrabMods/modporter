@@ -1,7 +1,6 @@
 # ModPorter — Rule-Based Mod Porter & Migration Tool for Minecraft
 
-ModPorter is a **Minecraft mod porting tool** for multiple Forge and NeoForge
-versions. One component ZIP includes a Java CLI and extensible migration
+ModPorter is a **Minecraft mod porting tool** for Forge, NeoForge and Fabric. One component ZIP includes a Java CLI and extensible migration
 pipelines. Choose a source and target to preview changes to Java code, Gradle
 builds and resources before converting a copy of your project.
 
@@ -9,7 +8,7 @@ builds and resources before converting a copy of your project.
 **[Component ZIP](https://github.com/CrabMods/modporter/releases/download/v0.5.19/modporter-0.5.19-components.zip)** ·
 **[Download v0.5.19](https://github.com/CrabMods/modporter/releases/tag/v0.5.19)** ·
 **[Interactive Showcase](https://crabmods.com/tools/modporter)** ·
-**[Tested Mods (41)](docs/tested-mods.json)** ·
+**[Tested projects (98)](#tested-mods)** ·
 **[Architecture](docs/ARCHITECTURE.md)** ·
 **[Report Issue](https://github.com/CrabMods/modporter/issues)**
 <!-- modporter:auto:header-links:end -->
@@ -17,23 +16,27 @@ builds and resources before converting a copy of your project.
 ## Supported Migration Routes
 
 <!-- modporter:auto:routes:start -->
-| Route | Status | Target Stack | CLI Flags | Strict Result |
+**15 bundled routes** · **98 distinct projects** with published checks · **4 projects** recorded for v0.5.19.
+
+Across releases, 56 projects have a Strict or GameTest record. The remaining 42 have scoped checks only. Counts include tested libraries and prepared inputs. Each project counts once overall and once on each route where it was checked. A recorded check covers the linked scenario and does not guarantee complete gameplay or compatibility with another build.
+
+| Route | Status | Target Stack | CLI Flags | Published project checks |
 | --- | --- | --- | --- | --- |
-| **Forge `1.7.10` -> Forge `1.8.9`** | Experimental | Forge `11.15.1.2318-1.8.9`, Java `8`, Gradle `2.14`, ForgeGradle `2.1-SNAPSHOT` | `--experimental --offline --sdk-lock ./sdk.json` | **7** mods ([v0.5.5](docs/strict-0.5.5.json): `7/7`, `46` blocks, `114` items, `2` creatures) |
-| **Forge `1.8.9` -> Forge `1.12.2`** | Experimental | Forge `14.23.5.2860`, Java `8`, Gradle `4.9`, ForgeGradle `3.0.197` | `--experimental --offline --sdk-lock ./sdk.json` | **13** mods ([v0.5.8](docs/strict-0.5.8.json): `13/13`, `230` blocks, `385` items, `75` creatures) |
-| **Forge `1.12.2` -> Forge `1.16.5`** | Experimental | Forge `36.2.42`, Java `8`, Gradle `8.4`, ForgeGradle `[6.0,6.2)` | `--experimental --offline --sdk-lock ./sdk.json` | [World checks · 12 upstream + 1 prepared](docs/forge1165-world-validation.md#verification-scope) |
-| **Forge `1.16.5` -> Forge `1.18.2`** | Experimental | Forge `40.3.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental --offline --sdk-lock ./sdk.json` | **10** mods ([v0.5.8](docs/strict-0.5.8-forge1182.json): `10/10`, `624` blocks, `1057` items, `68` creatures) |
-| **Forge `1.18.2` -> Forge `1.19.2`** | Experimental | Forge `43.5.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental --offline --sdk-lock ./sdk.json` | **13** mods ([v0.5.11](docs/strict-0.5.11-forge1192.json): `13/13`, `274` blocks, `502` items, `36` creatures) |
-| **Forge `1.19.2` -> Forge `1.20.1`** | Experimental | Forge `47.4.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental --offline --sdk-lock ./sdk.json` | [World checks · 16 projects and limits](docs/forge1201-world-validation.md#verification-scope) |
-| **Fabric `1.20.1` -> Fabric `1.21.1`** | Experimental | Fabric `0.18.4`, Java `21`, Gradle `9.7.0`, net.fabricmc.fabric-loom-remap `1.18.2` | `--experimental --offline --sdk-lock ./sdk.json` | 1 native ([v0.5.12](docs/verification-0.5.12-fabric.json), 6 checks) |
-| **Forge `1.20.1` -> Forge `1.19.2`** | Experimental | Forge `43.5.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental --offline --sdk-lock ./sdk.json` | [World checks · scope and limits](docs/forge1192-backport-world-validation.md#verification-scope) |
-| **Forge `1.20.1` -> NeoForge `1.21.1`** | Available | NeoForge `21.1.230`, Java `21`, Gradle `8.14.4`, ModDevGradle `2.0.140` | *(default)* | **11** mods ([v0.5.1](docs/strict-0.5.1.json): `11/11`, `274` GameTests) |
-| **Fabric `1.21.1` -> NeoForge `1.21.1`** | Experimental | NeoForge `21.1.230`, Java `21`, Gradle `8.14.4`, ModDevGradle `2.0.140` | `--experimental --offline --sdk-lock ./sdk.json` | Pending strict suite |
-| **Fabric `1.21.1` -> Fabric `26.1.2`** | Experimental | Fabric `0.19.5`, Java `25`, unobfuscated, Gradle `9.5.0`, net.fabricmc.fabric-loom `1.17.21` | `--experimental --offline --sdk-lock ./sdk.json` | 1 native + 1 chained ([v0.5.12](docs/verification-0.5.12-fabric.json), 10 checks) |
-| **NeoForge `1.21.1` -> Forge `1.20.1`** | Experimental | Forge `47.4.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental` | Pending strict suite |
-| **NeoForge `1.21.1` -> NeoForge `26.1.2`** | Experimental | NeoForge `26.1.2.126`, Java `25`, unobfuscated, Gradle `9.2.1`, ModDevGradle `2.0.148` | `--experimental` | **11** mods (2 two-hop, 9 prepared; [v0.5.1](docs/strict-0.5.1.json): `33` lanes) |
-| **NeoForge `26.1.2` -> NeoForge `1.21.1`** | Experimental | NeoForge `21.1.230`, Java `21`, Gradle `8.14.4`, ModDevGradle `2.0.140` | `--experimental` | Pending strict suite |
-| **NeoForge `26.2` -> NeoForge `26.1.2`** | Experimental | NeoForge `26.1.2.126`, Java `25`, unobfuscated, Gradle `9.2.1`, ModDevGradle `2.0.148` | `--experimental` | Pending strict suite |
+| **Forge `1.7.10` -> Forge `1.8.9`** | Experimental | Forge `11.15.1.2318-1.8.9`, Java `8`, Gradle `2.14`, ForgeGradle `2.1-SNAPSHOT` | `--experimental` · SDK setup required | 7 total · 0 this release · [v0.5.5 (7)](docs/strict-0.5.5.json) |
+| **Forge `1.8.9` -> Forge `1.12.2`** | Experimental | Forge `14.23.5.2860`, Java `8`, Gradle `4.9`, ForgeGradle `3.0.197` | `--experimental` · SDK setup required | 13 total · 0 this release · [v0.5.8 (13)](docs/strict-0.5.8.json), [v0.5.7 (13)](docs/strict-0.5.7.json) |
+| **Forge `1.12.2` -> Forge `1.16.5`** | Experimental | Forge `36.2.42`, Java `8`, Gradle `8.4`, ForgeGradle `[6.0,6.2)` | `--experimental` · SDK setup required | 13 total · 0 this release · [v0.5.9 (13)](docs/verification-0.5.9-forge1165.json) |
+| **Forge `1.16.5` -> Forge `1.18.2`** | Experimental | Forge `40.3.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental` · SDK setup required | 10 total · 0 this release · [v0.5.8 (10)](docs/strict-0.5.8-forge1182.json) |
+| **Forge `1.18.2` -> Forge `1.19.2`** | Experimental | Forge `43.5.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental` · SDK setup required | 13 total · 0 this release · [v0.5.11 (13)](docs/strict-0.5.11-forge1192.json) |
+| **Forge `1.19.2` -> Forge `1.20.1`** | Experimental | Forge `47.4.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental` · SDK setup required | 16 total · 0 this release · [v0.5.13 (16)](docs/verification-0.5.13-forge1201.json), [v0.5.10 (16)](docs/verification-0.5.10-forge1201.json) |
+| **Fabric `1.20.1` -> Fabric `1.21.1`** | Experimental | Fabric `0.18.4`, Java `21`, Gradle `9.7.0`, net.fabricmc.fabric-loom-remap `1.18.2` | `--experimental` · SDK setup required | 1 total · 0 this release · [v0.5.12 (1)](docs/verification-0.5.12-fabric.json) |
+| **Forge `1.20.1` -> Forge `1.19.2`** | Experimental | Forge `43.5.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental` · SDK setup required | 7 total · 0 this release · [v0.5.13 (7)](docs/verification-0.5.13-forge1192-backport.json) |
+| **Forge `1.20.1` -> NeoForge `1.21.1`** | Available | NeoForge `21.1.230`, Java `21`, Gradle `8.14.4`, ModDevGradle `2.0.140` | *(default)* | 11 total · 0 this release · [v0.5.1 (11)](docs/strict-0.5.1.json), [v0.5.0 (11)](docs/strict-0.5.0.json) |
+| **Fabric `1.21.1` -> NeoForge `1.21.1`** | Experimental | NeoForge `21.1.230`, Java `21`, Gradle `8.14.4`, ModDevGradle `2.0.140` | `--experimental` · SDK setup required | 8 total · 4 this release · [v0.5.19 (4)](docs/verification-0.5.19-fabric-to-neoforge-1211.json), [v0.5.16 (4)](docs/verification-0.5.16-fabric-to-neoforge-1211.json) |
+| **Fabric `1.21.1` -> Fabric `26.1.2`** | Experimental | Fabric `0.19.5`, Java `25`, unobfuscated, Gradle `9.5.0`, net.fabricmc.fabric-loom `1.17.21` | `--experimental` · SDK setup required | 2 total · 0 this release · [v0.5.12 (2)](docs/verification-0.5.12-fabric.json) |
+| **NeoForge `1.21.1` -> Forge `1.20.1`** | Experimental | Forge `47.4.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental` | 2 total · 0 this release · [v0.5.14 (2)](docs/verification-0.5.14-neo1211-backport.json) |
+| **NeoForge `1.21.1` -> NeoForge `26.1.2`** | Experimental | NeoForge `26.1.2.126`, Java `25`, unobfuscated, Gradle `9.2.1`, ModDevGradle `2.0.148` | `--experimental` | 11 total · 0 this release · [v0.5.1 (11)](docs/strict-0.5.1.json), [v0.5.0 (11)](docs/strict-0.5.0.json) |
+| **NeoForge `26.1.2` -> NeoForge `1.21.1`** | Experimental | NeoForge `21.1.230`, Java `21`, Gradle `8.14.4`, ModDevGradle `2.0.140` | `--experimental` | 2 total · 0 this release · [v0.5.15 (2)](docs/verification-0.5.15-neo2612-backport.json) |
+| **NeoForge `26.2` -> NeoForge `26.1.2`** | Experimental | NeoForge `26.1.2.126`, Java `25`, unobfuscated, Gradle `9.2.1`, ModDevGradle `2.0.148` | `--experimental` | 4 total · 0 this release · [v0.5.18 (4)](docs/verification-0.5.18-neoforge-262-to-2612.json), [v0.5.17 (4)](docs/verification-0.5.17-neoforge-262-to-2612.json) |
 
 *Multi-hop `1.20.1 -> 26.1.2` runs sequentially (`1.20.1 -> 1.21.1`, then `1.21.1 -> 26.1.2`); verified end-to-end on Construction Wand, InstantWorldMirror.*
 <!-- modporter:auto:routes:end -->
@@ -81,130 +84,140 @@ unzip -q modporter-0.5.19-components.zip -d ./modporter-cli &&
 
 # 3. Run ONE of the following pipelines.
 
-# 3a. Forge 1.7.10 -> Forge 1.8.9 (Experimental; Java 8 target; requires sdk.json)
-./modporter-cli/modporter port --src ./my-mod --out ./out-1.8.9 \
-  --from forge@1.7.10 --to forge@1.8.9 --experimental --offline --sdk-lock ./sdk.json
-
-# 3b. Forge 1.8.9 -> Forge 1.12.2 (Experimental; Java 8 target; requires sdk.json)
-./modporter-cli/modporter port --src ./my-mod --out ./out-1.12.2 \
-  --from forge@1.8.9 --to forge@1.12.2 --experimental --offline --sdk-lock ./sdk.json
-
-# 3c. Forge 1.12.2 -> Forge 1.16.5 (Experimental; Java 8 target; requires sdk.json)
-./modporter-cli/modporter port --src ./my-mod --out ./out-1.16.5 \
-  --from forge@1.12.2 --to forge@1.16.5 --experimental --offline --sdk-lock ./sdk.json
-
-# 3d. Forge 1.16.5 -> Forge 1.18.2 (Experimental; Java 17 target; requires sdk.json)
-./modporter-cli/modporter port --src ./my-mod --out ./out-1.18.2 \
-  --from forge@1.16.5 --to forge@1.18.2 --experimental --offline --sdk-lock ./sdk.json
-
-# 3e. Forge 1.18.2 -> Forge 1.19.2 (Experimental; Java 17 target; requires sdk.json)
-./modporter-cli/modporter port --src ./my-mod --out ./out-1.19.2 \
-  --from forge@1.18.2 --to forge@1.19.2 --experimental --offline --sdk-lock ./sdk.json
-
-# 3f. Forge 1.19.2 -> Forge 1.20.1 (Experimental; Java 17 target; requires sdk.json)
-./modporter-cli/modporter port --src ./my-mod --out ./out-1.20.1 \
-  --from forge@1.19.2 --to forge@1.20.1 --experimental --offline --sdk-lock ./sdk.json
-
-# 3g. Fabric 1.20.1 -> Fabric 1.21.1 (Experimental; Java 21 target; requires sdk-lock.json)
-./modporter-cli/modporter port --src ./my-mod --out ./out-fabric-1.21.1 \
-  --from fabric@1.20.1 --to fabric@1.21.1 --experimental --offline --sdk-lock ./sdk-1201/sdk-lock.json
-
-# 3h. Forge 1.20.1 -> Forge 1.19.2 (Experimental; Java 17 target; requires sdk.json)
-./modporter-cli/modporter port --src ./my-mod --out ./out-1.19.2 \
-  --from forge@1.20.1 --to forge@1.19.2 --experimental --offline --sdk-lock ./sdk.json
-
-# 3i. Forge 1.20.1 -> NeoForge 1.21.1 (Java 21; auto-resolves SDKs)
+# 3a. Forge 1.20.1 -> NeoForge 1.21.1 (Java 21; auto-resolves SDKs)
 ./modporter-cli/modporter port --src ./my-mod --out ./out-1.21.1 \
   --from forge@1.20.1 --to neoforge@1.21.1
 
-# 3j. Fabric 1.21.1 -> NeoForge 1.21.1 (Experimental; Java 21 target; requires sdk-lock.json)
-./modporter-cli/modporter port --src ./my-mod --out ./out-fabric-1.21.1 \
-  --from fabric@1.21.1 --to neoforge@1.21.1 --experimental --offline --sdk-lock ./sdk-1211/sdk-lock.json
-
-# 3k. Fabric 1.21.1 -> Fabric 26.1.2 (Experimental; Java 25 target; requires sdk-lock.json)
-./modporter-cli/modporter port --src ./my-mod --out ./out-fabric-26.1.2 \
-  --from fabric@1.21.1 --to fabric@26.1.2 --experimental --offline --sdk-lock ./sdk-1211/sdk-lock.json
-
-# 3l. NeoForge 1.21.1 -> Forge 1.20.1 (Experimental; JDK 21 source -> Java 17 / Gradle 8.8)
-export MODPORTER_JAVA_21_HOME=/path/to/jdk-21
+# 3b. NeoForge 1.21.1 -> Forge 1.20.1 (Experimental; JDK 21 source -> Java 17 / Gradle 8.8)
 ./modporter-cli/modporter port --src ./my-mod --out ./out-1.20.1 \
   --from neoforge@1.21.1 --to forge@1.20.1 --experimental
 
-# 3m. NeoForge 1.21.1 -> NeoForge 26.1.2 (Experimental; JDK 21 source -> Java 25 / Gradle 9.2.1)
-export MODPORTER_JAVA_21_HOME=/path/to/jdk-21
-export MODPORTER_JAVA_25_HOME=/path/to/jdk-25
+# 3c. NeoForge 1.21.1 -> NeoForge 26.1.2 (Experimental; JDK 21 source -> Java 25 / Gradle 9.2.1)
 ./modporter-cli/modporter port --src ./my-mod --out ./out-26.1.2 \
   --from neoforge@1.21.1 --to neoforge@26.1.2 --experimental
 
-# 3n. NeoForge 26.1.2 -> NeoForge 1.21.1 (Experimental; JDK 25 source -> Java 21 / Gradle 8.14.4)
-export MODPORTER_JAVA_25_HOME=/path/to/jdk-25
+# 3d. NeoForge 26.1.2 -> NeoForge 1.21.1 (Experimental; JDK 25 source -> Java 21 / Gradle 8.14.4)
 ./modporter-cli/modporter port --src ./my-mod --out ./out-1.21.1 \
   --from neoforge@26.1.2 --to neoforge@1.21.1 --experimental
 
-# 3o. NeoForge 26.2 -> NeoForge 26.1.2 (Experimental; JDK 25 source -> Java 25 / Gradle 9.2.1)
-export MODPORTER_JAVA_25_HOME=/path/to/jdk-25
+# 3e. NeoForge 26.2 -> NeoForge 26.1.2 (Experimental; JDK 25 source -> Java 25 / Gradle 9.2.1)
 ./modporter-cli/modporter port --src ./my-mod --out ./out-26.1.2 \
   --from neoforge@26.2 --to neoforge@26.1.2 --experimental
 ```
 
-- Set `MODPORTER_JAVA_21_HOME` / `MODPORTER_JAVA_25_HOME` when those JDKs are not your active `JAVA_HOME`. Keep `--out` outside `--src`. Prepare `sdk.json` for [forge@1.7.10 -> forge@1.8.9](docs/legacy-world-validation.md), [forge@1.8.9 -> forge@1.12.2](docs/forge1122-world-validation.md), [forge@1.12.2 -> forge@1.16.5](docs/forge1165-world-validation.md), [forge@1.16.5 -> forge@1.18.2](docs/forge1182-world-validation.md), [forge@1.18.2 -> forge@1.19.2](docs/forge1192-world-validation.md), [forge@1.19.2 -> forge@1.20.1](docs/forge1201-world-validation.md), [fabric@1.20.1 -> fabric@1.21.1](docs/fabric-world-validation.md), [forge@1.20.1 -> forge@1.19.2](docs/forge1192-backport-world-validation.md), `fabric@1.21.1 -> neoforge@1.21.1`, [fabric@1.21.1 -> fabric@26.1.2](docs/fabric-world-validation.md).
+- Set `MODPORTER_JAVA_21_HOME` / `MODPORTER_JAVA_25_HOME` when those JDKs are not your active `JAVA_HOME`. Keep `--out` outside `--src`. This ZIP needs a route-specific SDK on the following steps. Use the matching setup guide before running a port. The components lock describes the tool itself. It cannot serve as an SDK. [forge@1.7.10 -> forge@1.8.9](docs/legacy-world-validation.md), [forge@1.8.9 -> forge@1.12.2](docs/forge1122-world-validation.md), [forge@1.12.2 -> forge@1.16.5](docs/forge1165-world-validation.md), [forge@1.16.5 -> forge@1.18.2](docs/forge1182-world-validation.md), [forge@1.18.2 -> forge@1.19.2](docs/forge1192-world-validation.md), [forge@1.19.2 -> forge@1.20.1](docs/forge1201-world-validation.md), [fabric@1.20.1 -> fabric@1.21.1](docs/fabric-world-validation.md), [forge@1.20.1 -> forge@1.19.2](docs/forge1192-backport-world-validation.md), [fabric@1.21.1 -> neoforge@1.21.1](backends/fabric-1.21.1-to-neoforge-1.21.1/validation/prepare_sdk.py), [fabric@1.21.1 -> fabric@26.1.2](docs/fabric-world-validation.md).
 - Install the agent skill (`npx skills add CrabMods/modporter`, [SKILL.md](skills/modporter/SKILL.md)) or copy [modporter-port.yml](examples/github-workflows/modporter-port.yml) into `.github/workflows/`.
 <!-- modporter:auto:quickstart:end -->
 
 ## Tested Mods
 
 <!-- modporter:auto:benchmarks:start -->
-Thank you to the authors and contributors of the projects listed below.
-Explore the [test results by Minecraft version](https://crabmods.com/tools/modporter#matrix) or see the [catalog](docs/tested-mods.json) for source revisions and licenses.
+See the [release index](docs/distribution.json) for all 120 project and route pairs.
+The [project catalog](docs/tested-mods.json) also records attribution and licensing where available.
 
 <details>
-<summary>View all 41 projects in alphabetical order</summary>
+<summary>Browse all 98 projects</summary>
 
-| Original project | Routes tested |
+| Original project | Latest published check on each route |
 | --- | --- |
-| [Archmagus](https://github.com/Agadar/Archmagus/tree/7a776eb4fa4eba423fdc509cccba2703dd2161a6) | `1.8.9 -> 1.12.2` |
-| [Atum 2](https://github.com/TeamMetallurgy/Atum2/tree/a0258c23061f59192367d61e5885b49b26960fe2) | `1.16.5 -> 1.18.2` |
-| [Automagy](https://www.curseforge.com/minecraft/mc-mods/automagy/files/2304977) | `1.8.9 -> 1.12.2` *(reconstructed)* |
-| [Better Diving](https://github.com/Meldexun/BetterDiving/tree/ba922987e656b21c455f3ba5ad504f39c7554b70) | `1.16.5 -> 1.18.2` |
-| [BetterStorage](https://github.com/copygirl/BetterStorage/tree/f48dcb1243df6f1fc2fc8c605de2493f49ef4503) | `1.7.10 -> 1.8.9` |
-| [Beyond the Veil](https://github.com/valeriotor/Beyond-The-Veil/tree/f86887c1) | `1.20.1 -> 1.21.1` · `1.21.1 -> 26.1.2` *(prepared)* |
-| [BigTrees](https://github.com/vidaj/bigtrees/tree/75170fcd05caa49296f7e2f4a99d352813070277) | `1.8.9 -> 1.12.2` |
-| [BuildCraft Additions](https://github.com/AEnterprise/Buildcraft-Additions/tree/63e9ab1ca223a3e14dba203ef661c08309f6410e) | `1.7.10 -> 1.8.9` |
-| [Chinese Workshop](https://github.com/574448121/ChineseWorkshop/tree/4688446c3bf5a604911a3230f57162533cf76d15) | `1.16.5 -> 1.18.2` |
-| [Construct's Armory](https://github.com/illusivesoulworks/constructsarmory/tree/509d429fa367eee2bdcf288cf68e6f4726dfde31) | `1.16.5 -> 1.18.2` |
-| [Construction Wand](https://github.com/Theta-Dev/ConstructionWand/tree/bc64f11a7d799e921995821878a031bcfde4e22a) | `1.20.1 -> 1.21.1 -> 26.1.2` *(two-hop)* |
-| [Create](https://github.com/Creators-of-Create/Create) | `1.20.1 -> 1.21.1` · `1.21.1 -> 26.1.2` *(prepared)* |
-| [Cuchaz Ships](https://github.com/cuchaz/ships-mod/tree/d319e9eb8d14cb5ba75eb9264654e3c2674391c7) | `1.7.10 -> 1.8.9` *(rebuilt dep)* |
-| [Fish's Undead Rising](https://github.com/FuGu0416/Fishs_Undead_Rising/tree/22e08f0a03a65c1dcdc1f5ef06b4728597d12251) | `1.16.5 -> 1.18.2` |
-| [Hot Bath](https://github.com/CrabMods/hotBath/tree/7d284519) | `1.20.1 -> 1.21.1` · `1.21.1 -> 26.1.2` *(prepared)* |
-| [Hydraulicraft](https://github.com/K-4U/Hydraulicraft/tree/45d6e77c3b35920c82e3c05364897128f58f72b6) | `1.8.9 -> 1.12.2` |
-| [InfiniteInvo](https://github.com/Funwayguy/InfiniteInvo/tree/e1213efe9ab90134bd1a007b3ffd4552cf6e6236) | `1.8.9 -> 1.12.2` |
-| [InstantWorldMirror](https://github.com/CrabMods/InstantWorldMirror/tree/eeeafdb6) | `1.20.1 -> 1.21.1 -> 26.1.2` *(two-hop)* |
-| [Intangible](https://www.curseforge.com/minecraft/mc-mods/intangible/files/2284654) | `1.8.9 -> 1.12.2` *(reconstructed)* |
-| [K4Lib](https://github.com/K-4U/K4Lib/tree/6f40112f62d597ffb8d6b76845a8e6d9ad8565cc) | `1.8.9 -> 1.12.2` |
-| [Loot Games](https://github.com/TimeConqueror/LootGames/tree/076767b751c8cc38205df917058f31893b9767c7) | `1.16.5 -> 1.18.2` |
-| [Loot++](https://www.curseforge.com/minecraft/mc-mods/loot/files/2313594) | `1.8.9 -> 1.12.2` *(reconstructed)* |
-| [MCMultiPart](https://github.com/amadornes/MCMultiPart/tree/10d8b589a1e06956b1b36175dfc048d58d23a979) | `1.8.9 -> 1.12.2` |
-| [Mine & Blade: Battlegear 2](https://github.com/Mine-and-blade-admin/Battlegear2/tree/8789c1da0e02321c00b54d2a1838ec9002f45b56) | `1.8.9 -> 1.12.2` |
-| [Open Terrain Generator](https://github.com/PG85/OpenTerrainGenerator/tree/f63635d61a9aaba894275d47e4f58da39d7e8b05) | `1.16.5 -> 1.18.2` |
-| [Paint This!](https://github.com/pau101/Paint-This/tree/49f755f86088d43d45f29d2cad11a53c53fa3754) | `1.8.9 -> 1.12.2` |
-| [Project Blue](https://www.csse.canterbury.ac.nz/greg.ewing/minecraft/mods/ProjectBlue/) | `1.7.10 -> 1.8.9` |
-| [RandomPatches](https://github.com/TheRandomLabs/RandomPatches/tree/acec31ba25abd8d288d9103c6dd650de9ae6cbd2) | `1.16.5 -> 1.18.2` |
-| [RF Windmills](https://github.com/EmilyMansfield/rfwindmill/tree/b00fd2f4cd51a336df89aa720aa106e68fd48c41) | `1.7.10 -> 1.8.9` |
-| [Sakura Mod](https://github.com/0999312/Sakura_mod/tree/0201301e) | `1.20.1 -> 1.21.1` · `1.21.1 -> 26.1.2` *(prepared)* |
-| [ShowerCore](https://github.com/CrabMods/ShowerCore/tree/2f17206e) | `1.20.1 -> 1.21.1` · `1.21.1 -> 26.1.2` *(prepared)* |
-| [StarMeowCraft](https://github.com/rawchickenNEG/StarMeowCraft/tree/77c9f63b) | `1.20.1 -> 1.21.1` · `1.21.1 -> 26.1.2` *(prepared)* |
-| [Steve's Workshop](https://github.com/Vswe/Production) | `1.7.10 -> 1.8.9` *(reconstructed)* |
-| [Thaumcraft](https://www.curseforge.com/minecraft/mc-mods/thaumcraft/files/2287496) | `1.8.9 -> 1.12.2` *(reconstructed)* |
-| [The Aether](https://github.com/The-Aether-Team/The-Aether/tree/2f0be3a5) | `1.20.1 -> 1.21.1` · `1.21.1 -> 26.1.2` *(prepared)* |
-| [Transport](https://github.com/BrassGoggledCoders/Transport/tree/4cb94901f4ae1ca6964162963588cd45be2228d1) | `1.16.5 -> 1.18.2` |
-| [Tubes](https://github.com/Schmoller/Tubes/tree/e9f50892e4accadcdd873980fbf9c3b4012c6e2b) | `1.7.10 -> 1.8.9` |
-| [Twilight Forest](https://github.com/TeamTwilight/twilightforest/tree/1bc3a4c2) | `1.20.1 -> 1.21.1` · `1.21.1 -> 26.1.2` *(prepared)* |
-| [WorldEdit (Forge)](https://github.com/EngineHub/WorldEdit/tree/b04ab0e267285e51bcc064a25cf429f10f9b4aba) | `1.20.1 -> 1.21.1` · `1.21.1 -> 26.1.2` *(prepared)* |
-| [YUNG's Better Portals](https://github.com/YUNG-GANG/YUNGs-Better-Portals/tree/c08eb5f06d5ec90a8d19b3cd06dc1d82283031c3) | `1.16.5 -> 1.18.2` |
-| [Zelda Sword Skills](https://github.com/coolAlias/ZeldaSwordSkills/tree/7cb8b870b42d4f1a87eba4c49a818486ec748f3b) | `1.8.9 -> 1.12.2` |
-
-A two-hop test uses the output of the first migration as input to the second. Prepared inputs are project snapshots assembled for testing. Reconstructed inputs come from a released JAR.
+| AbyssalCraft | [forge@1.12.2 → forge@1.16.5 · v0.5.9 · observation](docs/verification-0.5.9-forge1165.json) |
+| Advancement Book | [forge@1.18.2 → forge@1.19.2 · v0.5.11 · strict](docs/strict-0.5.11-forge1192.json) |
+| Angled Particles | [fabric@1.21.1 → neoforge@1.21.1 · v0.5.16 · observation](docs/verification-0.5.16-fabric-to-neoforge-1211.json) |
+| AppleSkin | [fabric@1.20.1 → fabric@1.21.1 · v0.5.12 · strict](docs/verification-0.5.12-fabric.json)<br>[fabric@1.21.1 → fabric@26.1.2 · v0.5.12 · strict](docs/verification-0.5.12-fabric.json)<br>[neoforge@26.2 → neoforge@26.1.2 · v0.5.18 · observation](docs/verification-0.5.18-neoforge-262-to-2612.json) |
+| [Archmagus](https://github.com/Agadar/Archmagus/tree/7a776eb4fa4eba423fdc509cccba2703dd2161a6) | [forge@1.8.9 → forge@1.12.2 · v0.5.8 · strict](docs/strict-0.5.8.json) |
+| Astikor Carts | [forge@1.19.2 → forge@1.20.1 · v0.5.13 · observation](docs/verification-0.5.13-forge1201.json)<br>[forge@1.20.1 → forge@1.19.2 · v0.5.13 · observation](docs/verification-0.5.13-forge1192-backport.json) |
+| [Atum 2](https://github.com/TeamMetallurgy/Atum2/tree/a0258c23061f59192367d61e5885b49b26960fe2) | [forge@1.16.5 → forge@1.18.2 · v0.5.8 · strict](docs/strict-0.5.8-forge1182.json) |
+| [Automagy](https://www.curseforge.com/minecraft/mc-mods/automagy/files/2304977) | [forge@1.8.9 → forge@1.12.2 · v0.5.8 · strict](docs/strict-0.5.8.json) |
+| Backpacked | [forge@1.19.2 → forge@1.20.1 · v0.5.13 · observation](docs/verification-0.5.13-forge1201.json) |
+| [Better Diving](https://github.com/Meldexun/BetterDiving/tree/ba922987e656b21c455f3ba5ad504f39c7554b70) | [forge@1.16.5 → forge@1.18.2 · v0.5.8 · strict](docs/strict-0.5.8-forge1182.json) |
+| [BetterStorage](https://github.com/copygirl/BetterStorage/tree/f48dcb1243df6f1fc2fc8c605de2493f49ef4503) | [forge@1.7.10 → forge@1.8.9 · v0.5.5 · strict](docs/strict-0.5.5.json) |
+| [Beyond the Veil](https://github.com/valeriotor/Beyond-The-Veil/tree/f86887c1) | [forge@1.20.1 → neoforge@1.21.1 · v0.5.1 · strict](docs/strict-0.5.1.json)<br>[neoforge@1.21.1 → neoforge@26.1.2 · v0.5.1 · strict](docs/strict-0.5.1.json) |
+| [BigTrees](https://github.com/vidaj/bigtrees/tree/75170fcd05caa49296f7e2f4a99d352813070277) | [forge@1.8.9 → forge@1.12.2 · v0.5.8 · strict](docs/strict-0.5.8.json) |
+| Black Hole Storage | [forge@1.19.2 → forge@1.20.1 · v0.5.13 · observation](docs/verification-0.5.13-forge1201.json) |
+| Blocklets | [neoforge@26.2 → neoforge@26.1.2 · v0.5.18 · observation](docs/verification-0.5.18-neoforge-262-to-2612.json) |
+| Breadity | [fabric@1.21.1 → neoforge@1.21.1 · v0.5.19 · observation](docs/verification-0.5.19-fabric-to-neoforge-1211.json) |
+| [BuildCraft Additions](https://github.com/AEnterprise/Buildcraft-Additions/tree/63e9ab1ca223a3e14dba203ef661c08309f6410e) | [forge@1.7.10 → forge@1.8.9 · v0.5.5 · strict](docs/strict-0.5.5.json) |
+| [Chinese Workshop](https://github.com/574448121/ChineseWorkshop/tree/4688446c3bf5a604911a3230f57162533cf76d15) | [forge@1.16.5 → forge@1.18.2 · v0.5.8 · strict](docs/strict-0.5.8-forge1182.json) |
+| Chocolate Quest Repoured | [forge@1.12.2 → forge@1.16.5 · v0.5.9 · observation](docs/verification-0.5.9-forge1165.json) |
+| Communism | [fabric@1.21.1 → neoforge@1.21.1 · v0.5.19 · observation](docs/verification-0.5.19-fabric-to-neoforge-1211.json) |
+| Concrete | [forge@1.12.2 → forge@1.16.5 · v0.5.9 · observation](docs/verification-0.5.9-forge1165.json) |
+| Configurable Raids | [fabric@1.21.1 → neoforge@1.21.1 · v0.5.19 · observation](docs/verification-0.5.19-fabric-to-neoforge-1211.json) |
+| [Construct's Armory](https://github.com/illusivesoulworks/constructsarmory/tree/509d429fa367eee2bdcf288cf68e6f4726dfde31) | [forge@1.16.5 → forge@1.18.2 · v0.5.8 · strict](docs/strict-0.5.8-forge1182.json) |
+| [Construction Wand](https://github.com/Theta-Dev/ConstructionWand/tree/bc64f11a7d799e921995821878a031bcfde4e22a) | [forge@1.20.1 → forge@1.19.2 · v0.5.13 · observation](docs/verification-0.5.13-forge1192-backport.json)<br>[forge@1.20.1 → neoforge@1.21.1 · v0.5.1 · strict](docs/strict-0.5.1.json)<br>[neoforge@1.21.1 → neoforge@26.1.2 · v0.5.1 · strict](docs/strict-0.5.1.json) |
+| Controllable | [forge@1.19.2 → forge@1.20.1 · v0.5.13 · observation](docs/verification-0.5.13-forge1201.json) |
+| Cow Tools | [neoforge@1.21.1 → forge@1.20.1 · v0.5.14 · observation](docs/verification-0.5.14-neo1211-backport.json)<br>[neoforge@26.1.2 → neoforge@1.21.1 · v0.5.15 · observation](docs/verification-0.5.15-neo2612-backport.json) |
+| [Create](https://github.com/Creators-of-Create/Create) | [forge@1.20.1 → neoforge@1.21.1 · v0.5.1 · strict](docs/strict-0.5.1.json)<br>[neoforge@1.21.1 → neoforge@26.1.2 · v0.5.1 · strict](docs/strict-0.5.1.json) |
+| [Cuchaz Ships](https://github.com/cuchaz/ships-mod/tree/d319e9eb8d14cb5ba75eb9264654e3c2674391c7) | [forge@1.7.10 → forge@1.8.9 · v0.5.5 · strict](docs/strict-0.5.5.json) |
+| Davinci's Vessels | [forge@1.12.2 → forge@1.16.5 · v0.5.9 · observation](docs/verification-0.5.9-forge1165.json) |
+| Dungeons Gear | [forge@1.19.2 → forge@1.20.1 · v0.5.13 · observation](docs/verification-0.5.13-forge1201.json) |
+| Dungeons Libraries | [forge@1.19.2 → forge@1.20.1 · v0.5.13 · observation](docs/verification-0.5.13-forge1201.json) |
+| Dungeons Mobs | [forge@1.19.2 → forge@1.20.1 · v0.5.13 · observation](docs/verification-0.5.13-forge1201.json) |
+| Elevator Mod | [forge@1.18.2 → forge@1.19.2 · v0.5.11 · strict](docs/strict-0.5.11-forge1192.json) |
+| Engineer’s Decor | [forge@1.19.2 → forge@1.20.1 · v0.5.13 · observation](docs/verification-0.5.13-forge1201.json) |
+| Familiar Fauna | [forge@1.12.2 → forge@1.16.5 · v0.5.9 · observation](docs/verification-0.5.9-forge1165.json) |
+| [Fish's Undead Rising](https://github.com/FuGu0416/Fishs_Undead_Rising/tree/22e08f0a03a65c1dcdc1f5ef06b4728597d12251) | [forge@1.16.5 → forge@1.18.2 · v0.5.8 · strict](docs/strict-0.5.8-forge1182.json) |
+| Fog Looks Good Now | [forge@1.19.2 → forge@1.20.1 · v0.5.13 · observation](docs/verification-0.5.13-forge1201.json)<br>[forge@1.20.1 → forge@1.19.2 · v0.5.13 · observation](docs/verification-0.5.13-forge1192-backport.json) |
+| GeckoLib | [forge@1.12.2 → forge@1.16.5 · v0.5.9 · observation](docs/verification-0.5.9-forge1165.json) |
+| GeOre | [neoforge@26.2 → neoforge@26.1.2 · v0.5.18 · observation](docs/verification-0.5.18-neoforge-262-to-2612.json) |
+| Goblins & Dungeons | [forge@1.18.2 → forge@1.19.2 · v0.5.11 · strict](docs/strict-0.5.11-forge1192.json) |
+| Greek Fantasy | [forge@1.19.2 → forge@1.20.1 · v0.5.13 · observation](docs/verification-0.5.13-forge1201.json) |
+| Guard Villagers | [forge@1.18.2 → forge@1.19.2 · v0.5.11 · strict](docs/strict-0.5.11-forge1192.json) |
+| [Hot Bath](https://github.com/CrabMods/hotBath/tree/7d284519) | [forge@1.20.1 → forge@1.19.2 · v0.5.13 · observation](docs/verification-0.5.13-forge1192-backport.json)<br>[forge@1.20.1 → neoforge@1.21.1 · v0.5.1 · strict](docs/strict-0.5.1.json)<br>[neoforge@1.21.1 → neoforge@26.1.2 · v0.5.1 · strict](docs/strict-0.5.1.json) |
+| [Hydraulicraft](https://github.com/K-4U/Hydraulicraft/tree/45d6e77c3b35920c82e3c05364897128f58f72b6) | [forge@1.8.9 → forge@1.12.2 · v0.5.8 · strict](docs/strict-0.5.8.json) |
+| Illagers Plus | [forge@1.18.2 → forge@1.19.2 · v0.5.11 · strict](docs/strict-0.5.11-forge1192.json) |
+| [InfiniteInvo](https://github.com/Funwayguy/InfiniteInvo/tree/e1213efe9ab90134bd1a007b3ffd4552cf6e6236) | [forge@1.8.9 → forge@1.12.2 · v0.5.8 · strict](docs/strict-0.5.8.json) |
+| [InstantWorldMirror](https://github.com/CrabMods/InstantWorldMirror/tree/eeeafdb6) | [forge@1.20.1 → neoforge@1.21.1 · v0.5.1 · strict](docs/strict-0.5.1.json)<br>[neoforge@1.21.1 → neoforge@26.1.2 · v0.5.1 · strict](docs/strict-0.5.1.json) |
+| [Intangible](https://www.curseforge.com/minecraft/mc-mods/intangible/files/2284654) | [forge@1.8.9 → forge@1.12.2 · v0.5.8 · strict](docs/strict-0.5.8.json) |
+| Jobs+ | [forge@1.19.2 → forge@1.20.1 · v0.5.13 · observation](docs/verification-0.5.13-forge1201.json) |
+| [K4Lib](https://github.com/K-4U/K4Lib/tree/6f40112f62d597ffb8d6b76845a8e6d9ad8565cc) | [forge@1.8.9 → forge@1.12.2 · v0.5.8 · strict](docs/strict-0.5.8.json) |
+| Lazier AE2 | [forge@1.18.2 → forge@1.19.2 · v0.5.11 · strict](docs/strict-0.5.11-forge1192.json) |
+| LookingGlass | [forge@1.12.2 → forge@1.16.5 · v0.5.9 · observation](docs/verification-0.5.9-forge1165.json) |
+| [Loot Games](https://github.com/TimeConqueror/LootGames/tree/076767b751c8cc38205df917058f31893b9767c7) | [forge@1.16.5 → forge@1.18.2 · v0.5.8 · strict](docs/strict-0.5.8-forge1182.json) |
+| [Loot++](https://www.curseforge.com/minecraft/mc-mods/loot/files/2313594) | [forge@1.8.9 → forge@1.12.2 · v0.5.8 · strict](docs/strict-0.5.8.json) |
+| Low Tech Crafting | [forge@1.19.2 → forge@1.20.1 · v0.5.13 · observation](docs/verification-0.5.13-forge1201.json)<br>[forge@1.20.1 → forge@1.19.2 · v0.5.13 · observation](docs/verification-0.5.13-forge1192-backport.json) |
+| Mana Gear | [forge@1.18.2 → forge@1.19.2 · v0.5.11 · strict](docs/strict-0.5.11-forge1192.json) |
+| Map Album | [fabric@1.21.1 → neoforge@1.21.1 · v0.5.16 · observation](docs/verification-0.5.16-fabric-to-neoforge-1211.json) |
+| [MCMultiPart](https://github.com/amadornes/MCMultiPart/tree/10d8b589a1e06956b1b36175dfc048d58d23a979) | [forge@1.8.9 → forge@1.12.2 · v0.5.8 · strict](docs/strict-0.5.8.json) |
+| [Mine & Blade: Battlegear 2](https://github.com/Mine-and-blade-admin/Battlegear2/tree/8789c1da0e02321c00b54d2a1838ec9002f45b56) | [forge@1.8.9 → forge@1.12.2 · v0.5.8 · strict](docs/strict-0.5.8.json) |
+| MovingWorld | [forge@1.12.2 → forge@1.16.5 · v0.5.9 · observation](docs/verification-0.5.9-forge1165.json) |
+| MrCrayfish’s Gun Mod | [forge@1.19.2 → forge@1.20.1 · v0.5.13 · observation](docs/verification-0.5.13-forge1201.json) |
+| Mystcraft | [forge@1.12.2 → forge@1.16.5 · v0.5.9 · prepared](docs/verification-0.5.9-forge1165.json) |
+| Mysterious Mountain Lib | [forge@1.20.1 → forge@1.19.2 · v0.5.13 · observation](docs/verification-0.5.13-forge1192-backport.json) |
+| Mystical World | [forge@1.18.2 → forge@1.19.2 · v0.5.11 · strict](docs/strict-0.5.11-forge1192.json) |
+| Nature’s Compass | [neoforge@26.2 → neoforge@26.1.2 · v0.5.18 · observation](docs/verification-0.5.18-neoforge-262-to-2612.json) |
+| [Open Terrain Generator](https://github.com/PG85/OpenTerrainGenerator/tree/f63635d61a9aaba894275d47e4f58da39d7e8b05) | [forge@1.16.5 → forge@1.18.2 · v0.5.8 · strict](docs/strict-0.5.8-forge1182.json) |
+| OpenBlocks | [forge@1.12.2 → forge@1.16.5 · v0.5.9 · observation](docs/verification-0.5.9-forge1165.json) |
+| OpenModsLib | [forge@1.12.2 → forge@1.16.5 · v0.5.9 · observation](docs/verification-0.5.9-forge1165.json) |
+| Ore Tweaker | [forge@1.18.2 → forge@1.19.2 · v0.5.11 · strict](docs/strict-0.5.11-forge1192.json) |
+| [Paint This!](https://github.com/pau101/Paint-This/tree/49f755f86088d43d45f29d2cad11a53c53fa3754) | [forge@1.8.9 → forge@1.12.2 · v0.5.8 · strict](docs/strict-0.5.8.json) |
+| Player Presence Logger | [neoforge@1.21.1 → forge@1.20.1 · v0.5.14 · observation](docs/verification-0.5.14-neo1211-backport.json)<br>[neoforge@26.1.2 → neoforge@1.21.1 · v0.5.15 · observation](docs/verification-0.5.15-neo2612-backport.json) |
+| [Project Blue](https://www.csse.canterbury.ac.nz/greg.ewing/minecraft/mods/ProjectBlue/) | [forge@1.7.10 → forge@1.8.9 · v0.5.5 · strict](docs/strict-0.5.5.json) |
+| [RandomPatches](https://github.com/TheRandomLabs/RandomPatches/tree/acec31ba25abd8d288d9103c6dd650de9ae6cbd2) | [forge@1.16.5 → forge@1.18.2 · v0.5.8 · strict](docs/strict-0.5.8-forge1182.json) |
+| Reputation | [forge@1.18.2 → forge@1.19.2 · v0.5.11 · strict](docs/strict-0.5.11-forge1192.json) |
+| [RF Windmills](https://github.com/EmilyMansfield/rfwindmill/tree/b00fd2f4cd51a336df89aa720aa106e68fd48c41) | [forge@1.7.10 → forge@1.8.9 · v0.5.5 · strict](docs/strict-0.5.5.json) |
+| RPG Gods | [forge@1.19.2 → forge@1.20.1 · v0.5.13 · observation](docs/verification-0.5.13-forge1201.json) |
+| RSGauges | [forge@1.19.2 → forge@1.20.1 · v0.5.13 · observation](docs/verification-0.5.13-forge1201.json) |
+| [Sakura Mod](https://github.com/0999312/Sakura_mod/tree/0201301e) | [forge@1.20.1 → neoforge@1.21.1 · v0.5.1 · strict](docs/strict-0.5.1.json)<br>[neoforge@1.21.1 → neoforge@26.1.2 · v0.5.1 · strict](docs/strict-0.5.1.json) |
+| [ShowerCore](https://github.com/CrabMods/ShowerCore/tree/2f17206e) | [forge@1.20.1 → neoforge@1.21.1 · v0.5.1 · strict](docs/strict-0.5.1.json)<br>[neoforge@1.21.1 → neoforge@26.1.2 · v0.5.1 · strict](docs/strict-0.5.1.json) |
+| Splinecart | [fabric@1.21.1 → neoforge@1.21.1 · v0.5.16 · observation](docs/verification-0.5.16-fabric-to-neoforge-1211.json) |
+| [StarMeowCraft](https://github.com/rawchickenNEG/StarMeowCraft/tree/77c9f63b) | [forge@1.20.1 → neoforge@1.21.1 · v0.5.1 · strict](docs/strict-0.5.1.json)<br>[neoforge@1.21.1 → neoforge@26.1.2 · v0.5.1 · strict](docs/strict-0.5.1.json) |
+| [Steve's Workshop](https://github.com/Vswe/Production) | [forge@1.7.10 → forge@1.8.9 · v0.5.5 · strict](docs/strict-0.5.5.json) |
+| Super Circuit Maker 2 | [forge@1.18.2 → forge@1.19.2 · v0.5.11 · strict](docs/strict-0.5.11-forge1192.json) |
+| Telepads | [forge@1.19.2 → forge@1.20.1 · v0.5.13 · observation](docs/verification-0.5.13-forge1201.json)<br>[forge@1.20.1 → forge@1.19.2 · v0.5.13 · observation](docs/verification-0.5.13-forge1192-backport.json) |
+| [Thaumcraft](https://www.curseforge.com/minecraft/mc-mods/thaumcraft/files/2287496) | [forge@1.8.9 → forge@1.12.2 · v0.5.8 · strict](docs/strict-0.5.8.json) |
+| [The Aether](https://github.com/The-Aether-Team/The-Aether/tree/2f0be3a5) | [forge@1.20.1 → neoforge@1.21.1 · v0.5.1 · strict](docs/strict-0.5.1.json)<br>[neoforge@1.21.1 → neoforge@26.1.2 · v0.5.1 · strict](docs/strict-0.5.1.json) |
+| The Betweenlands | [forge@1.12.2 → forge@1.16.5 · v0.5.9 · observation](docs/verification-0.5.9-forge1165.json) |
+| ThreadTweak | [fabric@1.21.1 → neoforge@1.21.1 · v0.5.16 · observation](docs/verification-0.5.16-fabric-to-neoforge-1211.json)<br>[fabric@1.21.1 → fabric@26.1.2 · v0.5.12 · strict](docs/verification-0.5.12-fabric.json) |
+| TKLib | [forge@1.18.2 → forge@1.19.2 · v0.5.11 · strict](docs/strict-0.5.11-forge1192.json) |
+| [Transport](https://github.com/BrassGoggledCoders/Transport/tree/4cb94901f4ae1ca6964162963588cd45be2228d1) | [forge@1.16.5 → forge@1.18.2 · v0.5.8 · strict](docs/strict-0.5.8-forge1182.json) |
+| [Tubes](https://github.com/Schmoller/Tubes/tree/e9f50892e4accadcdd873980fbf9c3b4012c6e2b) | [forge@1.7.10 → forge@1.8.9 · v0.5.5 · strict](docs/strict-0.5.5.json) |
+| [Twilight Forest](https://github.com/TeamTwilight/twilightforest/tree/1bc3a4c2) | [forge@1.20.1 → neoforge@1.21.1 · v0.5.1 · strict](docs/strict-0.5.1.json)<br>[neoforge@1.21.1 → neoforge@26.1.2 · v0.5.1 · strict](docs/strict-0.5.1.json) |
+| UltimateChatTranslator | [fabric@1.21.1 → neoforge@1.21.1 · v0.5.19 · observation](docs/verification-0.5.19-fabric-to-neoforge-1211.json) |
+| WarpDrive | [forge@1.12.2 → forge@1.16.5 · v0.5.9 · observation](docs/verification-0.5.9-forge1165.json) |
+| [WorldEdit (Forge)](https://github.com/EngineHub/WorldEdit/tree/b04ab0e267285e51bcc064a25cf429f10f9b4aba) | [forge@1.20.1 → neoforge@1.21.1 · v0.5.1 · strict](docs/strict-0.5.1.json)<br>[neoforge@1.21.1 → neoforge@26.1.2 · v0.5.1 · strict](docs/strict-0.5.1.json) |
+| [YUNG's Better Portals](https://github.com/YUNG-GANG/YUNGs-Better-Portals/tree/c08eb5f06d5ec90a8d19b3cd06dc1d82283031c3) | [forge@1.16.5 → forge@1.18.2 · v0.5.8 · strict](docs/strict-0.5.8-forge1182.json) |
+| [Zelda Sword Skills](https://github.com/coolAlias/ZeldaSwordSkills/tree/7cb8b870b42d4f1a87eba4c49a818486ec748f3b) | [forge@1.8.9 → forge@1.12.2 · v0.5.8 · strict](docs/strict-0.5.8.json) |
+| Zen Summoning | [forge@1.18.2 → forge@1.19.2 · v0.5.11 · strict](docs/strict-0.5.11-forge1192.json) |
 
 </details>
 <!-- modporter:auto:benchmarks:end -->

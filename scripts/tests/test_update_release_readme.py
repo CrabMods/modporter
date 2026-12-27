@@ -185,7 +185,8 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = _copy_fixture_repo(Path(tmp))
 
-            # Advance release tag to v0.6.0 and verify all three files update.
+            # Normalize the synthetic fixture before changing only its release tag.
+            sync_repository_docs(root, None)
             changed = sync_repository_docs(root, "v0.6.0")
             self.assertEqual(
                 {p.relative_to(root).as_posix() for p in changed},
