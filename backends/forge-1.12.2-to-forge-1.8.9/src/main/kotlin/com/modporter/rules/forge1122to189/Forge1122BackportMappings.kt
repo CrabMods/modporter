@@ -346,6 +346,13 @@ internal class Forge1122BackportMappings private constructor(
             ("net.minecraftforge.fml.common.event.FMLFingerprintViolationEvent" to "getFingerprints") to "fingerprints",
             ("net.minecraftforge.fml.common.event.FMLFingerprintViolationEvent" to "getSource") to "source",
             ("net.minecraftforge.fml.common.event.FMLFingerprintViolationEvent" to "getExpectedFingerprint") to "expectedFingerprint",
+            ("net.minecraftforge.event.entity.living.LivingAttackEvent" to "getSource") to "source",
+            ("net.minecraftforge.event.entity.living.LivingAttackEvent" to "getAmount") to "ammount",
+            ("net.minecraftforge.client.event.RenderLivingEvent" to "getEntity") to "entity",
+            ("net.minecraftforge.client.event.RenderLivingEvent" to "getRenderer") to "renderer",
+            ("net.minecraftforge.client.event.RenderLivingEvent" to "getX") to "x",
+            ("net.minecraftforge.client.event.RenderLivingEvent" to "getY") to "y",
+            ("net.minecraftforge.client.event.RenderLivingEvent" to "getZ") to "z",
         )
 
         /** Verified 1.12.2 1-arg setters that were public fields in Forge 1.8.9 (rewritten only in ExpressionStmt, verified against targetIndex). */

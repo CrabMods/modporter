@@ -68,6 +68,11 @@ internal object Forge1122GameplayAndFmlRewriters {
     const val RULE_NET_HANDLER_DISCONNECT = "forge1122-189.network.disconnect-text"
     const val RULE_BYTEBUF_WRITE_CHAR_SEQUENCE = "forge1122-189.network.bytebuf-write-char-sequence"
     const val RULE_ENTITY_CACHED_UUID_STRING = "forge1122-189.entity.cached-uuid-string"
+    const val RULE_PLAYER_ARMOR_INVENTORY_LIST = "forge1122-189.player.armor-inventory-list"
+    const val RULE_PLAYER_ADD_ITEMSTACK = "forge1122-189.player.add-itemstack-to-inventory"
+    const val RULE_ITEM_TOOLTIP_FLAGS = "forge1122-189.event.item-tooltip-flags"
+    const val RULE_FMLLOG_GET_LOGGER = "forge1122-189.fml.fmllog-get-logger"
+    const val RULE_POTION_EFFECT_CTOR = "forge1122-189.potion.potion-effect-ctor"
     const val RULE_REFUSE_ASM_COREMOD = "forge1122-189.refusal.asm-coremod"
 
     const val RULE_REFUSE_OFFHAND = "forge1122-189.refusal.offhand"
@@ -105,6 +110,11 @@ internal object Forge1122GameplayAndFmlRewriters {
         RULE_NET_HANDLER_DISCONNECT,
         RULE_BYTEBUF_WRITE_CHAR_SEQUENCE,
         RULE_ENTITY_CACHED_UUID_STRING,
+        RULE_PLAYER_ARMOR_INVENTORY_LIST,
+        RULE_PLAYER_ADD_ITEMSTACK,
+        RULE_ITEM_TOOLTIP_FLAGS,
+        RULE_FMLLOG_GET_LOGGER,
+        RULE_POTION_EFFECT_CTOR,
         RULE_REFUSE_ASM_COREMOD,
         RULE_REFUSE_OFFHAND,
         RULE_REFUSE_ADVANCEMENTS,
@@ -176,6 +186,11 @@ internal object Forge1122GameplayAndFmlRewriters {
         if (rewriteNetHandlerDisconnect(relFile, cu, sdkContext, changes, refusals)) modified = true
         if (rewriteByteBufWriteCharSequence(relFile, cu, sdkContext, changes, refusals)) modified = true
         if (rewriteEntityCachedUniqueIdString(relFile, cu, sdkContext, changes)) modified = true
+        if (rewritePlayerArmorInventoryList(relFile, cu, sdkContext, changes)) modified = true
+        if (rewritePlayerAddItemStackToInventory(relFile, cu, sdkContext, changes)) modified = true
+        if (rewriteItemTooltipFlags(relFile, cu, sdkContext, changes)) modified = true
+        if (rewriteFmlLogField(relFile, cu, sdkContext, changes)) modified = true
+        if (rewritePotionEffectConstructors(relFile, cu, sdkContext, changes, refusals)) modified = true
 
         return Output(modified, changes, refusals)
     }
@@ -2117,6 +2132,275 @@ internal object Forge1122GameplayAndFmlRewriters {
                 relFile, line,
                 "Rewrite 1.12.2 Entity#getCachedUniqueIdString() -> 1.8.9 Entity#getUniqueID().toString()",
                 before, replacement.toString(), Confidence.HIGH, RULE_ENTITY_CACHED_UUID_STRING,
+            )
+            modified = true
+        }
+        return modified
+    }
+
+    /**
+     * SDK-verified 1.12.2 `EntityPlayer#getArmorInventoryList()` (`()Ljava/lang/Iterable;`) -> 1.8.9
+     * `java.util.Arrays.asList(player.getInventory())`. Both return the exact 4-slot `inventory.armorInventory`
+     * in identical order; strictly restricted to `EntityPlayer` (never general `Entity`/`EntityLivingBase`).
+     */
+    private fun rewritePlayerArmorInventoryList(
+        relFile: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1122BackportSdkContext,
+        changes: MutableList<Change>,
+    ): Boolean {
+        val sourceIndex = sdkContext.sourceIndex ?: return false
+        val targetIndex = sdkContext.targetIndex ?: return false
+        val playerOwner = "net.minecraft.entity.player.EntityPlayer"
+        val srcDesc = "()Ljava/lang/Iterable;"
+        val tgtGetInv = targetIndex.publicMethod(playerOwner, "getInventory", "()") ?: return false
+        if (tgtGetInv.returnType != "[Lnet/minecraft/item/ItemStack;") return false
+
+        var modified = false
+        for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (call.nameAsString != "getArmorInventoryList" || call.arguments.isNotEmpty()) continue
+            val isPlayerReceiver = runCatching {
+                val decl = call.resolve()
+                if (decl.isStatic || decl.toDescriptor() != srcDesc) return@runCatching false
+                val scope = call.scope.orElse(null)
+                val recvQName = if (scope != null) {
+                    scope.calculateResolvedType().asReferenceType().qualifiedName
+                } else {
+                    decl.declaringType().qualifiedName
+                }
+                val recvBin = sourceIndex.resolveBinaryName(recvQName) ?: return@runCatching false
+                sourceIndex.isSubtype(recvBin, playerOwner)
+            }.getOrDefault(false)
+            if (!isPlayerReceiver) continue
+
+            val line = call.begin.map { it.line }.orElse(1)
+            val before = call.toString()
+            val invCall = call.clone().apply { setName("getInventory") }
+            val replacement = StaticJavaParser.parseExpression<Expression>("java.util.Arrays.asList($invCall)")
+            call.replace(replacement)
+            changes += Change(
+                relFile, line,
+                "Rewrite 1.12.2 EntityPlayer#getArmorInventoryList() -> 1.8.9 java.util.Arrays.asList(getInventory())",
+                before, replacement.toString(), Confidence.HIGH, RULE_PLAYER_ARMOR_INVENTORY_LIST,
+            )
+            modified = true
+        }
+        return modified
+    }
+
+    /**
+     * SDK-verified 1.12.2 `EntityPlayer#addItemStackToInventory(ItemStack)` (`(Lnet/minecraft/item/ItemStack;)Z`)
+     * -> 1.8.9 `player.inventory.addItemStackToInventory(ItemStack)`.
+     */
+    private fun rewritePlayerAddItemStackToInventory(
+        relFile: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1122BackportSdkContext,
+        changes: MutableList<Change>,
+    ): Boolean {
+        val sourceIndex = sdkContext.sourceIndex ?: return false
+        val targetIndex = sdkContext.targetIndex ?: return false
+        val playerOwner = "net.minecraft.entity.player.EntityPlayer"
+        val invOwner = "net.minecraft.entity.player.InventoryPlayer"
+        val desc = "(Lnet/minecraft/item/ItemStack;)Z"
+        val tgtInvField = targetIndex.publicField(playerOwner, "inventory") ?: return false
+        if (tgtInvField.desc != "Lnet/minecraft/entity/player/InventoryPlayer;") return false
+        val tgtAddMethod = targetIndex.publicMethod(invOwner, "addItemStackToInventory", "(Lnet/minecraft/item/ItemStack;)") ?: return false
+        if (tgtAddMethod.returnType != "Z") return false
+
+        var modified = false
+        for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (call.nameAsString != "addItemStackToInventory" || call.arguments.size != 1) continue
+            val actualOwner = runCatching {
+                val decl = call.resolve()
+                if (decl.isStatic || decl.toDescriptor() != desc) return@runCatching null
+                sourceIndex.resolveBinaryName(decl.declaringType().qualifiedName)
+            }.getOrNull() ?: continue
+            if (!sourceIndex.isSubtype(actualOwner, playerOwner)) continue
+
+            val line = call.begin.map { it.line }.orElse(1)
+            val before = call.toString()
+            val scope = call.scope.orElse(null)
+            val newScope: Expression = if (scope != null) {
+                FieldAccessExpr(scope.clone(), "inventory")
+            } else {
+                NameExpr("inventory")
+            }
+            call.setScope(newScope)
+            changes += Change(
+                relFile, line,
+                "Rewrite 1.12.2 EntityPlayer#addItemStackToInventory(ItemStack) -> 1.8.9 inventory.addItemStackToInventory(ItemStack)",
+                before, call.toString(), Confidence.HIGH, RULE_PLAYER_ADD_ITEMSTACK,
+            )
+            modified = true
+        }
+        return modified
+    }
+
+    /**
+     * SDK-verified 1.12.2 `ItemTooltipEvent#getFlags().isAdvanced()` -> 1.8.9 `ItemTooltipEvent#showAdvancedItemTooltips`.
+     * Standalone `event.getFlags()` without `.isAdvanced()` is left untouched and refused fail-closed by member validation.
+     */
+    private fun rewriteItemTooltipFlags(
+        relFile: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1122BackportSdkContext,
+        changes: MutableList<Change>,
+    ): Boolean {
+        val sourceIndex = sdkContext.sourceIndex ?: return false
+        val targetIndex = sdkContext.targetIndex ?: return false
+        val owner = "net.minecraftforge.event.entity.player.ItemTooltipEvent"
+        if (targetIndex.publicField(owner, "showAdvancedItemTooltips")?.desc != "Z") return false
+
+        var modified = false
+        for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (call.nameAsString != "isAdvanced" || call.arguments.isNotEmpty()) continue
+            val inner = call.scope.orElse(null) as? MethodCallExpr ?: continue
+            if (inner.nameAsString != "getFlags" || inner.arguments.isNotEmpty()) continue
+            val innerOwner = runCatching {
+                val decl = inner.resolve()
+                if (decl.isStatic || decl.numberOfParams != 0) return@runCatching null
+                sourceIndex.resolveBinaryName(decl.declaringType().qualifiedName)
+            }.getOrNull() ?: continue
+            if (!sourceIndex.isSubtype(innerOwner, owner)) continue
+
+            val line = call.begin.map { it.line }.orElse(1)
+            val before = call.toString()
+            val innerScope = inner.scope.orElse(null)
+            val replacement: Expression = if (innerScope != null) {
+                FieldAccessExpr(innerScope.clone(), "showAdvancedItemTooltips")
+            } else {
+                NameExpr("showAdvancedItemTooltips")
+            }
+            call.replace(replacement)
+            changes += Change(
+                relFile, line,
+                "Rewrite 1.12.2 ItemTooltipEvent#getFlags().isAdvanced() -> 1.8.9 showAdvancedItemTooltips",
+                before, replacement.toString(), Confidence.HIGH, RULE_ITEM_TOOLTIP_FLAGS,
+            )
+            modified = true
+        }
+        return modified
+    }
+
+    /**
+     * SDK-verified 1.12.2 `FMLLog.log` (`org.apache.logging.log4j.Logger` static field) ->
+     * 1.8.9 `FMLLog.getLogger()`. Never rewrites `FMLLog.log(...)` static method calls.
+     */
+    private fun rewriteFmlLogField(
+        relFile: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1122BackportSdkContext,
+        changes: MutableList<Change>,
+    ): Boolean {
+        val sourceIndex = sdkContext.sourceIndex ?: return false
+        val targetIndex = sdkContext.targetIndex ?: return false
+        val owner = "net.minecraftforge.fml.common.FMLLog"
+        if (sourceIndex.publicField(owner, "log")?.desc != "Lorg/apache/logging/log4j/Logger;") return false
+        if (targetIndex.publicMethod(owner, "getLogger", "()")?.returnType != "Lorg/apache/logging/log4j/Logger;") return false
+
+        var modified = false
+        for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+            if (fa.nameAsString != "log") continue
+            val parent = fa.parentNode.orElse(null)
+            if (parent is AssignExpr && parent.target === fa) continue
+            val scopeStr = fa.scope.toString()
+            val isFmlLog = scopeStr == owner || (scopeStr == "FMLLog" && cu.imports.any {
+                !it.isStatic && (it.nameAsString == owner || (it.isAsterisk && it.nameAsString == "net.minecraftforge.fml.common"))
+            })
+            if (!isFmlLog) continue
+
+            val line = fa.begin.map { it.line }.orElse(1)
+            val before = fa.toString()
+            val replacement = MethodCallExpr(fa.scope.clone(), "getLogger")
+            fa.replace(replacement)
+            changes += Change(
+                relFile, line,
+                "Rewrite 1.12.2 FMLLog.log -> 1.8.9 FMLLog.getLogger()",
+                before, replacement.toString(), Confidence.HIGH, RULE_FMLLOG_GET_LOGGER,
+            )
+            modified = true
+        }
+        return modified
+    }
+
+    /**
+     * SDK-verified 1.12.2 `new PotionEffect(Potion, ...)` constructors ->
+     * 1.8.9 `new PotionEffect(potion.getId(), ...)` for exact matching 2/3/5-arg overloads.
+     * 1-arg `new PotionEffect(Potion)` has no 1-arg `(int)` overload on Forge 1.8.9 and refuses fail-closed.
+     */
+    private fun rewritePotionEffectConstructors(
+        relFile: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1122BackportSdkContext,
+        changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
+    ): Boolean {
+        val targetIndex = sdkContext.targetIndex ?: return false
+        val potionOwner = "net.minecraft.potion.Potion"
+        val effectOwner = "net.minecraft.potion.PotionEffect"
+        if (targetIndex.publicMethod(potionOwner, "getId", "()")?.returnType != "I") return false
+        val targetCtorDescs = targetIndex.constructors(effectOwner)
+            .filter { it.isPublic }
+            .map { it.desc }
+            .toSet()
+        val descriptorMap = mapOf(
+            "(Lnet/minecraft/potion/Potion;I)V" to "(II)V",
+            "(Lnet/minecraft/potion/Potion;II)V" to "(III)V",
+            "(Lnet/minecraft/potion/Potion;IIZZ)V" to "(IIIZZ)V",
+        )
+
+        var modified = false
+        for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+            if (oce.arguments.isEmpty()) continue
+            val decl = runCatching { oce.resolve() }.getOrNull() ?: continue
+            if (decl.declaringType().qualifiedName != effectOwner) continue
+            if (decl.numberOfParams < 1 || decl.getParam(0).type.describe() != potionOwner) continue
+
+            val paramDesc = (0 until decl.numberOfParams).joinToString("") { i ->
+                when (val t = decl.getParam(i).type.describe()) {
+                    "int" -> "I"
+                    "boolean" -> "Z"
+                    "byte" -> "B"
+                    "short" -> "S"
+                    "long" -> "J"
+                    "float" -> "F"
+                    "double" -> "D"
+                    "char" -> "C"
+                    else -> "L${t.replace('.', '/')};"
+                }
+            }
+            val srcDesc = "($paramDesc)V"
+            val line = oce.begin.map { it.line }.orElse(1)
+            val tgtDesc = descriptorMap[srcDesc]
+            if (tgtDesc == null || tgtDesc !in targetCtorDescs) {
+                refusals += Forge1122BackportNameResolution.refusal(
+                    RULE_POTION_EFFECT_CTOR, relFile, line,
+                    RefusalCategory.MISSING_TARGET_SDK,
+                    "1.12.2 constructor PotionEffect$srcDesc has no exact matching constructor on target Forge 1.8.9",
+                )
+                continue
+            }
+
+            val arg0 = oce.arguments[0]
+            if (arg0 is NullLiteralExpr) {
+                refusals += Forge1122BackportNameResolution.refusal(
+                    RULE_POTION_EFFECT_CTOR, relFile, line,
+                    RefusalCategory.NON_LOSSLESS_FEATURE,
+                    "Cannot call Potion#getId() on literal null argument in PotionEffect$srcDesc",
+                )
+                continue
+            }
+            val before = oce.toString()
+            val receiver: Expression = when (arg0) {
+                is NameExpr, is FieldAccessExpr, is MethodCallExpr, is EnclosedExpr -> arg0.clone()
+                else -> EnclosedExpr(arg0.clone())
+            }
+            oce.setArgument(0, MethodCallExpr(receiver, "getId"))
+            changes += Change(
+                relFile, line,
+                "Rewrite 1.12.2 PotionEffect$srcDesc -> 1.8.9 PotionEffect$tgtDesc via Potion#getId()",
+                before, oce.toString(), Confidence.HIGH, RULE_POTION_EFFECT_CTOR,
             )
             modified = true
         }

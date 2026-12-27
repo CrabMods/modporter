@@ -122,6 +122,13 @@ class Forge1122ToForge189RuleContractsTest {
                     Triple("VOID", "Lnet/minecraft/world/biome/Biome;", pubStat),
                 )),
                 ClassSpec("net.minecraft.potion.Potion"),
+                ClassSpec("net.minecraft.potion.PotionEffect", methods = listOf(
+                    Triple("<init>", "(Lnet/minecraft/potion/Potion;)V", pub),
+                    Triple("<init>", "(Lnet/minecraft/potion/Potion;I)V", pub),
+                    Triple("<init>", "(Lnet/minecraft/potion/Potion;II)V", pub),
+                    Triple("<init>", "(Lnet/minecraft/potion/Potion;IIZZ)V", pub),
+                    Triple("<init>", "(Lnet/minecraft/potion/PotionEffect;)V", pub),
+                )),
                 ClassSpec("net.minecraft.init.MobEffects", fields = listOf(
                     Triple("SPEED", "Lnet/minecraft/potion/Potion;", pubStat),
                     Triple("LEVITATION", "Lnet/minecraft/potion/Potion;", pubStat),
@@ -146,6 +153,7 @@ class Forge1122ToForge189RuleContractsTest {
                 ClassSpec("net.minecraft.entity.Entity", fields = listOf(Triple("world", "Lnet/minecraft/world/World;", pub)), methods = listOf(
                     Triple("changeDimension", "(I)Lnet/minecraft/entity/Entity;", pub),
                     Triple("getCachedUniqueIdString", "()Ljava/lang/String;", pub),
+                    Triple("getArmorInventoryList", "()Ljava/lang/Iterable;", pub),
                 )),
                 ClassSpec("net.minecraft.client.renderer.entity.RenderManager", methods = listOf(
                     Triple("renderEntity", "(Lnet/minecraft/entity/Entity;DDDFFZ)V", pub),
@@ -181,10 +189,37 @@ class Forge1122ToForge189RuleContractsTest {
                 ClassSpec("net.minecraft.util.ResourceLocation"),
                 ClassSpec("net.minecraft.entity.item.EntityItem"),
                 ClassSpec("net.minecraft.entity.EntityLivingBase", superName = "net.minecraft.entity.Entity", methods = listOf(Triple("getHeldItemOffhand", "()Lnet/minecraft/item/ItemStack;", pub))),
-                ClassSpec("net.minecraft.entity.player.EntityPlayer", superName = "net.minecraft.entity.EntityLivingBase", interfaces = listOf("net.minecraft.command.ICommandSender"), methods = listOf(
+                ClassSpec("net.minecraft.entity.player.InventoryPlayer", methods = listOf(
+                    Triple("addItemStackToInventory", "(Lnet/minecraft/item/ItemStack;)Z", pub),
+                )),
+                ClassSpec("net.minecraft.entity.player.EntityPlayer", superName = "net.minecraft.entity.EntityLivingBase", interfaces = listOf("net.minecraft.command.ICommandSender"), fields = listOf(
+                    Triple("inventory", "Lnet/minecraft/entity/player/InventoryPlayer;", pub),
+                ), methods = listOf(
                     Triple("sendStatusMessage", "(Lnet/minecraft/util/text/ITextComponent;Z)V", pub),
                     Triple("dropItem", "(Z)Lnet/minecraft/entity/item/EntityItem;", pub),
                     Triple("dropItem", "(Lnet/minecraft/item/ItemStack;Z)Lnet/minecraft/entity/item/EntityItem;", pub),
+                    Triple("getArmorInventoryList", "()Ljava/lang/Iterable;", pub),
+                    Triple("addItemStackToInventory", "(Lnet/minecraft/item/ItemStack;)Z", pub),
+                )),
+                ClassSpec("net.minecraft.util.DamageSource"),
+                ClassSpec("net.minecraftforge.event.entity.living.LivingAttackEvent", superName = "net.minecraftforge.event.entity.living.LivingEvent", methods = listOf(
+                    Triple("getSource", "()Lnet/minecraft/util/DamageSource;", pub),
+                    Triple("getAmount", "()F", pub),
+                )),
+                ClassSpec("net.minecraftforge.client.event.RenderLivingEvent", methods = listOf(
+                    Triple("getEntity", "()Lnet/minecraft/entity/EntityLivingBase;", pub),
+                    Triple("getX", "()D", pub),
+                )),
+                ClassSpec("org.apache.logging.log4j.Logger", isInterface = true, methods = listOf(
+                    Triple("info", "(Ljava/lang/String;)V", pub),
+                )),
+                ClassSpec("net.minecraftforge.fml.common.FMLLog", fields = listOf(
+                    Triple("log", "Lorg/apache/logging/log4j/Logger;", pubStat),
+                ), methods = listOf(
+                    Triple("info", "(Ljava/lang/String;[Ljava/lang/Object;)V", pubStat or AccessFlag.VARARGS),
+                )),
+                ClassSpec("net.minecraft.client.util.ITooltipFlag", isInterface = true, methods = listOf(
+                    Triple("isAdvanced", "()Z", pub),
                 )),
                 ClassSpec("net.minecraftforge.fml.relauncher.ReflectionHelper", methods = listOf(
                     Triple("findMethod", "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;", pubStat or AccessFlag.VARARGS),
@@ -290,6 +325,7 @@ class Forge1122ToForge189RuleContractsTest {
                     methods = listOf(
                         Triple("getItemStack", "()Lnet/minecraft/item/ItemStack;", pub),
                         Triple("getToolTip", "()Ljava/util/List;", pub),
+                        Triple("getFlags", "()Lnet/minecraft/client/util/ITooltipFlag;", pub),
                     ),
                 ),
                 ClassSpec(
@@ -460,7 +496,15 @@ class Forge1122ToForge189RuleContractsTest {
                         Triple("pos", "Lnet/minecraft/util/BlockPos;", pub),
                     ),
                 ),
-                ClassSpec("net.minecraft.potion.Potion", fields = listOf(Triple("moveSpeed", "Lnet/minecraft/potion/Potion;", pubStat))),
+                ClassSpec("net.minecraft.potion.Potion", fields = listOf(Triple("moveSpeed", "Lnet/minecraft/potion/Potion;", pubStat)), methods = listOf(
+                    Triple("getId", "()I", pub),
+                )),
+                ClassSpec("net.minecraft.potion.PotionEffect", methods = listOf(
+                    Triple("<init>", "(II)V", pub),
+                    Triple("<init>", "(III)V", pub),
+                    Triple("<init>", "(IIIZZ)V", pub),
+                    Triple("<init>", "(Lnet/minecraft/potion/PotionEffect;)V", pub),
+                )),
                 ClassSpec("net.minecraft.enchantment.Enchantment", fields = listOf(Triple("sharpness", "Lnet/minecraft/enchantment/Enchantment;", pubStat))),
                 ClassSpec("net.minecraft.world.IBlockAccess", isInterface = true),
                 ClassSpec(
@@ -510,10 +554,32 @@ class Forge1122ToForge189RuleContractsTest {
                 ClassSpec("net.minecraft.util.ResourceLocation"),
                 ClassSpec("net.minecraft.entity.item.EntityItem"),
                 ClassSpec("net.minecraft.entity.EntityLivingBase", superName = "net.minecraft.entity.Entity"),
-                ClassSpec("net.minecraft.entity.player.EntityPlayer", superName = "net.minecraft.entity.EntityLivingBase", interfaces = listOf("net.minecraft.command.ICommandSender"), methods = listOf(
+                ClassSpec("net.minecraft.entity.player.InventoryPlayer", methods = listOf(
+                    Triple("addItemStackToInventory", "(Lnet/minecraft/item/ItemStack;)Z", pub),
+                )),
+                ClassSpec("net.minecraft.entity.player.EntityPlayer", superName = "net.minecraft.entity.EntityLivingBase", interfaces = listOf("net.minecraft.command.ICommandSender"), fields = listOf(
+                    Triple("inventory", "Lnet/minecraft/entity/player/InventoryPlayer;", pub),
+                ), methods = listOf(
                     Triple("getCurrentEquippedItem", "()Lnet/minecraft/item/ItemStack;", pub),
                     Triple("dropOneItem", "(Z)Lnet/minecraft/entity/item/EntityItem;", pub),
                     Triple("dropPlayerItemWithRandomChoice", "(Lnet/minecraft/item/ItemStack;Z)Lnet/minecraft/entity/item/EntityItem;", pub),
+                    Triple("getInventory", "()[Lnet/minecraft/item/ItemStack;", pub),
+                )),
+                ClassSpec("net.minecraft.util.DamageSource"),
+                ClassSpec("net.minecraftforge.event.entity.living.LivingAttackEvent", superName = "net.minecraftforge.event.entity.living.LivingEvent", fields = listOf(
+                    Triple("source", "Lnet/minecraft/util/DamageSource;", pub),
+                    Triple("ammount", "F", pub),
+                )),
+                ClassSpec("net.minecraftforge.client.event.RenderLivingEvent", fields = listOf(
+                    Triple("entity", "Lnet/minecraft/entity/EntityLivingBase;", pub),
+                    Triple("x", "D", pub),
+                )),
+                ClassSpec("org.apache.logging.log4j.Logger", isInterface = true, methods = listOf(
+                    Triple("info", "(Ljava/lang/String;)V", pub),
+                )),
+                ClassSpec("net.minecraftforge.fml.common.FMLLog", methods = listOf(
+                    Triple("getLogger", "()Lorg/apache/logging/log4j/Logger;", pubStat),
+                    Triple("info", "(Ljava/lang/String;[Ljava/lang/Object;)V", pubStat or AccessFlag.VARARGS),
                 )),
                 ClassSpec("net.minecraftforge.fml.relauncher.ReflectionHelper", methods = listOf(
                     Triple("findMethod", "(Ljava/lang/Class;Ljava/lang/Object;[Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;", pubStat or AccessFlag.VARARGS),
@@ -617,6 +683,7 @@ class Forge1122ToForge189RuleContractsTest {
                     fields = listOf(
                         Triple("itemStack", "Lnet/minecraft/item/ItemStack;", pub),
                         Triple("toolTip", "Ljava/util/List;", pub),
+                        Triple("showAdvancedItemTooltips", "Z", pub),
                     ),
                 ),
                 ClassSpec(
@@ -2769,5 +2836,151 @@ public class M7Config {
         )
         valPass.apply(impureProj)
         assertEquals(validBuild, Files.readString(impureProj.resolve("build.gradle"), UTF_8))
+    }
+
+    @Test
+    fun `m8 LivingAttackEvent, RenderLivingEvent, EntityPlayer armor and inventory rules, ItemTooltipEvent getFlags, FMLLog getLogger, and Gradle apply plugin guard`(@TempDir tmp: Path) {
+        val sdkDir = tmp.resolve("sdk")
+        Files.createDirectories(sdkDir)
+        val sdkPair = createSyntheticSdkPair(sdkDir)
+        val ctx = Forge1122BackportSdkContext(sdkPair)
+        val buildPass = Forge1122ToForge189GradleBuildPass(ctx)
+        val resPass = Forge1122ToForge189ResourcePass(ctx)
+        val typedPass = Forge1122ToForge189TypedApiPass(ctx)
+        val valPass = Forge1122ToForge189ValidationPass(ctx)
+
+        val validBuild = """
+            buildscript {
+                repositories { maven { url = 'https://maven.minecraftforge.net' } }
+                dependencies { classpath 'net.minecraftforge.gradle:ForgeGradle:2.3-SNAPSHOT' }
+            }
+            apply plugin: 'net.minecraftforge.gradle.forge'
+            minecraft { version = '1.12.2-14.23.5.2860'; mappings = 'snapshot_20171003'; runDir = 'run' }
+        """.trimIndent() + "\n"
+
+        // 1. Positive: all M8 lossless rules together
+        val okProj = tmp.resolve("m8-positive")
+        val okPkg = okProj.resolve("src/main/java/com/example")
+        Files.createDirectories(okPkg)
+        Files.writeString(okProj.resolve("build.gradle"), validBuild, UTF_8)
+        Files.writeString(
+            okPkg.resolve("M8Mod.java"),
+            """package com.example;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.init.MobEffects;
+import net.minecraft.item.ItemStack;
+import net.minecraft.potion.PotionEffect;
+import net.minecraftforge.client.event.RenderLivingEvent;
+import net.minecraftforge.event.entity.living.LivingAttackEvent;
+import net.minecraftforge.event.entity.player.ItemTooltipEvent;
+import net.minecraftforge.fml.common.FMLLog;
+import net.minecraftforge.fml.common.Mod;
+
+@Mod(modid = "m8demo", version = "1.0")
+public class M8Mod {
+    public boolean check(LivingAttackEvent atk, RenderLivingEvent ren, ItemTooltipEvent tip, EntityPlayer player, ItemStack stack, boolean flag) {
+        FMLLog.log.info("hello");
+        FMLLog.info("static-ok");
+        boolean added = player.addItemStackToInventory(stack);
+        Iterable<ItemStack> armor = player.getArmorInventoryList();
+        PotionEffect e2 = new PotionEffect(MobEffects.SPEED, 200);
+        PotionEffect e5 = new PotionEffect(flag ? MobEffects.SPEED : MobEffects.SPEED, 200, 1, false, true);
+        PotionEffect copy = new PotionEffect(e2);
+        return added && armor != null && e5 != null && copy != null && atk.getSource() != null && atk.getAmount() > 0f && ren.getEntity() != null && ren.getX() >= 0.0 && tip.getFlags().isAdvanced();
+    }
+}
+""",
+            UTF_8,
+        )
+        assertEquals(0, buildPass.apply(okProj).errorCount)
+        assertEquals(0, resPass.apply(okProj).errorCount)
+        val okTyped = typedPass.apply(okProj)
+        assertTrue(okTyped.refusals.isEmpty(), "Expected 0 typed refusals: ${okTyped.refusals}")
+        val okVal = valPass.apply(okProj)
+        assertTrue(okVal.refusals.isEmpty(), "Expected 0 validation refusals: ${okVal.refusals}")
+
+        val src = Files.readString(okPkg.resolve("M8Mod.java"), UTF_8)
+        assertTrue("""FMLLog.getLogger().info("hello");""" in src, src)
+        assertTrue("""FMLLog.info("static-ok");""" in src, src)
+        assertTrue("player.inventory.addItemStackToInventory(stack)" in src, src)
+        assertTrue("java.util.Arrays.asList(player.getInventory())" in src, src)
+        assertTrue("atk.source" in src, src)
+        assertTrue("atk.ammount" in src, src)
+        assertTrue("ren.entity" in src, src)
+        assertTrue("ren.x" in src, src)
+        assertTrue("tip.showAdvancedItemTooltips" in src, src)
+        assertTrue("new PotionEffect(Potion.moveSpeed.getId(), 200)" in src, src)
+        assertTrue("new PotionEffect((flag ? Potion.moveSpeed : Potion.moveSpeed).getId(), 200, 1, false, true)" in src, src)
+        assertTrue("new PotionEffect(e2)" in src, src)
+
+        // 2. Negative (a): Non-player Entity#getArmorInventoryList() must NOT rewrite and must refuse fail-closed
+        val nonPlayerProj = tmp.resolve("m8-nonplayer-armor-refuse")
+        val nonPlayerPkg = nonPlayerProj.resolve("src/main/java/com/example")
+        Files.createDirectories(nonPlayerPkg)
+        Files.writeString(nonPlayerProj.resolve("build.gradle"), validBuild, UTF_8)
+        Files.writeString(
+            nonPlayerPkg.resolve("BadArmor.java"),
+            "package com.example;\nimport net.minecraft.entity.Entity;\npublic class BadArmor { Iterable<?> f(Entity e) { return e.getArmorInventoryList(); } }\n",
+            UTF_8,
+        )
+        buildPass.apply(nonPlayerProj); resPass.apply(nonPlayerProj)
+        val nonPlayerOut = typedPass.apply(nonPlayerProj)
+        assertTrue(
+            nonPlayerOut.refusals.any { it.ruleId == Forge1122TypeAndMemberRewriters.RULE_METHOD_RENAME && "getArmorInventoryList" in it.reason },
+            "Non-player Entity#getArmorInventoryList must refuse fail-closed: ${nonPlayerOut.refusals}",
+        )
+        valPass.apply(nonPlayerProj)
+        assertEquals(validBuild, Files.readString(nonPlayerProj.resolve("build.gradle"), UTF_8))
+
+        // 3. Negative (b): Standalone ItemTooltipEvent#getFlags() (escaping ITooltipFlag) must refuse fail-closed
+        val flagProj = tmp.resolve("m8-tooltip-flag-refuse")
+        val flagPkg = flagProj.resolve("src/main/java/com/example")
+        Files.createDirectories(flagPkg)
+        Files.writeString(flagProj.resolve("build.gradle"), validBuild, UTF_8)
+        Files.writeString(
+            flagPkg.resolve("BadFlag.java"),
+            "package com.example;\nimport net.minecraftforge.event.entity.player.ItemTooltipEvent;\npublic class BadFlag { Object f(ItemTooltipEvent e) { return e.getFlags(); } }\n",
+            UTF_8,
+        )
+        buildPass.apply(flagProj); resPass.apply(flagProj)
+        val flagOut = typedPass.apply(flagProj)
+        assertTrue(
+            flagOut.refusals.any { it.ruleId == Forge1122TypeAndMemberRewriters.RULE_METHOD_RENAME && "getFlags" in it.reason },
+            "Standalone ItemTooltipEvent#getFlags() must refuse fail-closed: ${flagOut.refusals}",
+        )
+        valPass.apply(flagProj)
+        assertEquals(validBuild, Files.readString(flagProj.resolve("build.gradle"), UTF_8))
+
+        // 4. Negative (c): Unmapped `apply plugin: 'net.cazzar.gradle.modsio'` refuses UNSUPPORTED_LOADER_API with zero disk mutation
+        val plugProj = tmp.resolve("m8-apply-plugin-refuse")
+        Files.createDirectories(plugProj)
+        val badPlugBuild = validBuild + "\napply plugin: 'net.cazzar.gradle.modsio'\n"
+        Files.writeString(plugProj.resolve("build.gradle"), badPlugBuild, UTF_8)
+        val plugOut = buildPass.apply(plugProj)
+        assertTrue(
+            plugOut.refusals.any { it.ruleId == Forge1122ToForge189GradleBuildPass.RULE_GRADLE_UNMAPPED_DEP && "net.cazzar.gradle.modsio" in it.reason },
+            "Unmapped apply plugin must refuse fail-closed: ${plugOut.refusals}",
+        )
+        valPass.apply(plugProj)
+        assertEquals(badPlugBuild, Files.readString(plugProj.resolve("build.gradle"), UTF_8))
+
+        // 5. Negative (d): 1-arg PotionEffect(Potion) has no 1-arg (int) ctor on 1.8.9 and refuses fail-closed with zero disk mutation
+        val potProj = tmp.resolve("m8-potion-1arg-refuse")
+        val potPkg = potProj.resolve("src/main/java/com/example")
+        Files.createDirectories(potPkg)
+        Files.writeString(potProj.resolve("build.gradle"), validBuild, UTF_8)
+        Files.writeString(
+            potPkg.resolve("BadPot.java"),
+            "package com.example;\nimport net.minecraft.init.MobEffects;\nimport net.minecraft.potion.PotionEffect;\npublic class BadPot { PotionEffect f() { return new PotionEffect(MobEffects.SPEED); } }\n",
+            UTF_8,
+        )
+        buildPass.apply(potProj); resPass.apply(potProj)
+        val potOut = typedPass.apply(potProj)
+        assertTrue(
+            potOut.refusals.any { it.ruleId == Forge1122GameplayAndFmlRewriters.RULE_POTION_EFFECT_CTOR && "[MISSING_TARGET_SDK]" in it.reason },
+            "1-arg PotionEffect(Potion) must refuse fail-closed: ${potOut.refusals}",
+        )
+        valPass.apply(potProj)
+        assertEquals(validBuild, Files.readString(potProj.resolve("build.gradle"), UTF_8))
     }
 }

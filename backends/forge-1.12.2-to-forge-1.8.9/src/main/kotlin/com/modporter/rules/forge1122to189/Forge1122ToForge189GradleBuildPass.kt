@@ -77,6 +77,7 @@ internal class Forge1122ToForge189GradleBuildPass(
             "groovy",
             "scala",
             "base",
+            "forge",
             "net.minecraftforge.gradle",
             "net.minecraftforge.gradle.forge",
             "com.matthewprenger.cursegradle",
@@ -219,16 +220,19 @@ internal class Forge1122ToForge189GradleBuildPass(
     ) {
         val uncommented = SourceMask.mask(source, literals = false)
 
-        // 0. Refuse unsupported loader/bytecode plugins (LiteLoader, Sponge Mixin / MixinGradle) and unmapped `plugins { id '...' }` entries
-        for (match in Regex("""(?m)^[ \t]*apply\s+plugin\s*:\s*['"](net\.minecraftforge\.gradle\.liteloader|org\.spongepowered\.mixin)['"]""").findAll(uncommented)) {
-            val line = source.take(match.range.first).count { it == '\n' } + 1
-            refusals += Forge1122BackportNameResolution.refusal(
-                RULE_GRADLE_UNMAPPED_DEP,
-                buildRel,
-                line,
-                RefusalCategory.UNSUPPORTED_LOADER_API,
-                "Build plugin '${match.groupValues[1]}' is not supported by the Forge 1.8.9 ForgeGradle 2.1 target",
-            )
+        // 0. Refuse unsupported/unmapped plugins in both `apply plugin: '...'` and `plugins { id '...' }`
+        for (match in Regex("""(?m)^[ \t]*apply\s+plugin\s*:\s*['"]([^'"]+)['"]""").findAll(uncommented)) {
+            val pid = match.groupValues[1]
+            if (pid !in ALLOWED_PLUGINS_BLOCK_IDS) {
+                val line = source.take(match.range.first).count { it == '\n' } + 1
+                refusals += Forge1122BackportNameResolution.refusal(
+                    RULE_GRADLE_UNMAPPED_DEP,
+                    buildRel,
+                    line,
+                    RefusalCategory.UNSUPPORTED_LOADER_API,
+                    "Build plugin '$pid' is not supported by the Forge 1.8.9 ForgeGradle 2.1 target",
+                )
+            }
         }
         val pluginsBlockSpan = findBlockSpan(uncommented, Regex("""(?m)^[ \t]*plugins[ \t]*\{"""))
         if (pluginsBlockSpan != null) {
