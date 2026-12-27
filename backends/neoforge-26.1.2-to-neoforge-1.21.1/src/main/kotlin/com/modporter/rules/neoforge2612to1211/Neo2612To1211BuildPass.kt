@@ -117,43 +117,24 @@ internal class Neo2612To1211BuildPass(
                         next = replaceExactPin(next, loaderKeys, bounded, tested)
                         require(uniqueProperty(next, loaderKeys) == tested) { "Ambiguous NeoForge range" }
                     }
-                    // Do not transfer a calendar-year upper bound to a different version scheme.
+                    // Dispatch on the decoded key/value, including escaped keys and
+                    // whitespace separators. Only edit a single physical literal.
                     val gameKeys = listOf("minecraft_version_range")
                     val gameRange = uniqueProperty(next, gameKeys)
-                    if (gameRange != null && gameRange.startsWith("[26.1.2,27")) {
-                        require(gameRange == "[26.1.2,27)") { "Unverified Minecraft year range" }
-                        val tested = "[${context.target.coordinate.minecraft}]"
-                        next = replaceExactPin(next, gameKeys, gameRange, tested)
-                        require(uniqueProperty(next, gameKeys) == tested) { "Ambiguous Minecraft year range" }
-                    }
-                    // A closed patch interval covering the source permits only the tested target patch.
-                    val closedPatch = Regex("""(?m)^[ \t]*minecraft_version_range[ \t]*=[ \t]*\[26\.1,26\.1\.""")
-                    if (closedPatch.containsMatchIn(next)) {
-                        val rangeKey = "minecraft_version_range"
-                        val sourceRange = "[26.1,26.1.2]"
-                        val targetRange = "[${context.target.coordinate.minecraft}]"
-                        fun effective(text: String): String? {
-                            val props = object : java.util.Properties() {
-                                override fun put(key: Any, value: Any): Any? {
-                                    require(key != rangeKey || !containsKey(key)) { "Duplicate Minecraft patch range" }
-                                    return super.put(key, value)
-                                }
-                            }
-                            props.load(text.reader())
-                            return props.getProperty(rangeKey)?.trimEnd(' ', '\t')
+                    if (gameRange != null) {
+                        val target = when {
+                            gameRange == "[26.1.2,27)" || gameRange == "[26.1,26.1.2]" ->
+                                "[${context.target.coordinate.minecraft}]"
+                            gameRange == context.source.coordinate.minecraft -> context.target.coordinate.minecraft
+                            Regex("""\[26\.1(?:\.[12])?(?:,26\.2[)\]]|,?\)|\])""").matches(gameRange) ->
+                                "[1.21.1,1.22)"
+                            else -> throw IllegalArgumentException("Unverified Minecraft version range: $gameRange")
                         }
-                        require(effective(next) == sourceRange) { "Unverified closed Minecraft patch range" }
-                        next = replaceExactPin(next, listOf(rangeKey), sourceRange, targetRange)
-                        require(effective(next) == targetRange) { "Ambiguous Minecraft patch range" }
-                    }
-                    val mcRange = Regex("""(?m)^([ \t]*minecraft_version_range[ \t]*=[ \t]*)\[26\.1(?:\.[12])?(?:,26\.2[\)\]]|,?\)|\]|\))(?:[ \t]*)(?=\r?$)""")
-                    if (mcRange.containsMatchIn(next)) {
-                        next = mcRange.replace(next) { "${it.groupValues[1]}[1.21.1,1.22)" }
-                    } else {
-                        val mcBareRange = Regex("""(?m)^([ \t]*minecraft_version_range[ \t]*=[ \t]*)26\.1\.2([ \t]*)(?=\r?$)""")
-                        if (mcBareRange.containsMatchIn(next)) {
-                            next = mcBareRange.replace(next) { "${it.groupValues[1]}1.21.1${it.groupValues[2]}" }
-                        }
+                        val literal = Regex("""(?m)^[^\r\n]*[:= \t\f](${Regex.escape(gameRange)})[ \t]*(?=\r?$)""")
+                        val match = literal.findAll(next).singleOrNull { uniqueProperty(it.value, gameKeys) == gameRange }
+                        require(match != null) { "Expected one literal Minecraft version range" }
+                        next = next.replaceRange(match.groups[1]!!.range, target)
+                        require(uniqueProperty(next, gameKeys) == target) { "Ambiguous Minecraft version range" }
                     }
                     val neoRange = Regex("""(?m)^([ \t]*(?:neo_version_range|neoforge_version_range)[ \t]*=[ \t]*)\[26(?:\.1(?:\.\d+(?:\.\d+)?)?)?(?:-[A-Za-z0-9._-]+)?,\)([ \t]*)(?=\r?$)""")
                     if (neoRange.containsMatchIn(next)) {

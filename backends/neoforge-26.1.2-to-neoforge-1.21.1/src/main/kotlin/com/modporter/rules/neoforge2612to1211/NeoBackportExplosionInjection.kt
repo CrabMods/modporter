@@ -14,10 +14,11 @@ import com.modporter.rules.neoforge2612to1211.NeoBackportItemPredicateOwner.Edit
  * independent of the receiver and return type at this invocation. */
 internal object NeoBackportExplosionInjection {
     private const val MIXIN = "org.spongepowered.asm.mixin"
-    private const val CREEPER = "net.minecraft.world.entity.monster.Creeper"
+    const val CREEPER = "net.minecraft.world.entity.monster.Creeper"
+    const val CALLER = "explodeCreeper"
     private const val ARGS = "(Lnet/minecraft/world/entity/Entity;DDDFLnet/minecraft/world/level/Level\$ExplosionInteraction;)"
-    private const val SOURCE = "Lnet/minecraft/server/level/ServerLevel;explode${ARGS}V"
-    private const val TARGET = "Lnet/minecraft/world/level/Level;explode${ARGS}Lnet/minecraft/world/level/Explosion;"
+    const val SOURCE = "Lnet/minecraft/server/level/ServerLevel;explode${ARGS}V"
+    const val TARGET = "Lnet/minecraft/world/level/Level;explode${ARGS}Lnet/minecraft/world/level/Explosion;"
     const val SECTION = "backport-creeper-explosion-arguments"
 
     fun edits(source: String, unit: CompilationUnit, starts: List<Int>, resolved: Boolean): List<Edit> {
@@ -42,7 +43,7 @@ internal object NeoBackportExplosionInjection {
                 method.type.isVoidType && !method.isStatic && method.annotations.size == 1 &&
                 method.parameters.singleOrNull()?.type?.resolve()?.describe() == "$MIXIN.injection.invoke.arg.Args" &&
                 injector.resolve().qualifiedName == "$MIXIN.injection.ModifyArgs" && pair.nameAsString == "at" &&
-                injector.onlyOtherLiteral("method", "explodeCreeper") && at.onlyOtherLiteral("value", "INVOKE")) {
+                injector.onlyOtherLiteral("method", CALLER) && at.onlyOtherLiteral("value", "INVOKE")) {
                 "Unproved Creeper explosion argument injection"
             }
             val pos = literal.begin.orElseThrow()

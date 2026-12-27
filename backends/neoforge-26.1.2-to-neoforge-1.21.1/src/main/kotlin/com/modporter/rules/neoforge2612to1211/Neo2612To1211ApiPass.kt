@@ -270,6 +270,7 @@ internal class Neo2612To1211ApiPass(
                 val mayMoveReverseField = reverseTable.fieldsByName.keys.any { it in before }
                 val mayMoveLoadedDist = "FMLLoader" in before && "getCurrent" in before && "getDist" in before
                 val mayMoveItemApis = NeoBackportItemApis.candidate(before)
+                val mayMoveWorldCalls = NeoBackportWorldCalls.candidate(before)
                 val mayBindItemId = "setId" in before && "register" in before && "Item" in before
                 val mayRestoreShim = NeoBackportGeneratedShims.candidate(before, shimPlan)
                 val mayCheckImports = "net.minecraft." in before || "net.neoforged.neoforge." in before
@@ -281,7 +282,7 @@ internal class Neo2612To1211ApiPass(
                     !mayMoveImport && !mayMoveScreen && !mayMoveSpecial && !mayMoveCustomRecipe &&
                     !mayMoveToolDurability && !mayMoveToolMaterial && !mayMoveTagAppender && !mayMoveArgb &&
                     !mayMoveReverseType && !mayMoveReverseMethod && !mayMoveReverseField && !mayMoveLoadedDist &&
-                    !mayMoveItemApis && !mayBindItemId && !mayRestoreShim && !mayCheckImports
+                    !mayMoveItemApis && !mayMoveWorldCalls && !mayBindItemId && !mayRestoreShim && !mayCheckImports
                 ) {
                     updatedJavaTexts[file] = original
                     continue
@@ -353,7 +354,7 @@ internal class Neo2612To1211ApiPass(
                 } else emptyList()
                 val argb = if (mayMoveArgb) NeoBackportArgbScalar.edits(before, unit) else emptyList()
                 val itemIds = if (mayBindItemId) NeoBackportStaticItemFactories.inlineItemIds(before, unit, symbols.resolved) else emptyList()
-                val worldCalls = if (NeoBackportWorldCalls.candidate(before)) {
+                val worldCalls = if (mayMoveWorldCalls) {
                     NeoBackportWorldCalls.edits(before, unit, lineStarts, symbols.resolved)
                 } else emptyList()
                 val injections = NeoBackportExplosionInjection.edits(before, unit, lineStarts, symbols.resolved)

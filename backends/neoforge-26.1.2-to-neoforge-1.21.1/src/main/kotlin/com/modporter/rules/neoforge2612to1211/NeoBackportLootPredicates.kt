@@ -10,6 +10,7 @@ import kotlin.io.path.readText
 internal object NeoBackportLootPredicates {
     private val path = Regex("src/[^/]+/resources/data/[^/]+/(loot_table|predicate)/.+[.]json")
     private val variants = setOf("cow/variant", "chicken/variant", "pig/variant")
+    private val relatives = listOf("vehicle", "passenger", "targeted_entity")
 
     fun check(project: Path) {
         val src = project.resolve("src")
@@ -34,13 +35,27 @@ internal object NeoBackportLootPredicates {
         val condition = obj["condition"]
         if (condition != null && condition.isJsonPrimitive &&
             condition.asString.removePrefix("minecraft:") == "entity_properties") {
-            val components = obj.getAsJsonObject("predicate")?.getAsJsonObject("components")
-            for (key in components?.keySet().orEmpty()) {
-                require(key.removePrefix("minecraft:") !in variants) {
-                    "$id: Entity variant component $key has no 1.21.1 counterpart"
-                }
-            }
+            checkEntity(obj["predicate"], id)
         }
         obj.entrySet().forEach { visit(it.value, id) }
+    }
+
+    // Only follow EntityPredicate codec fields. Equipment, custom components
+    // and foreign sub-predicates can contain identically named keys.
+    private fun checkEntity(element: JsonElement?, id: String) {
+        if (element == null) return
+        require(element.isJsonObject) { "$id: Expected an entity predicate" }
+        val entity = element.asJsonObject
+        for (key in entity.getAsJsonObject("components")?.keySet().orEmpty()) {
+            require(key.removePrefix("minecraft:") !in variants) {
+                "$id: Entity variant component $key has no 1.21.1 counterpart"
+            }
+        }
+        relatives.forEach { checkEntity(entity[it], id) }
+        val specific = entity.getAsJsonObject("type_specific") ?: return
+        when (specific["type"]?.asString?.removePrefix("minecraft:")) {
+            "player" -> checkEntity(specific["looking_at"], id)
+            "lightning" -> checkEntity(specific["entity_struck"], id)
+        }
     }
 }

@@ -194,6 +194,31 @@ class Neo2612To1211RulesTest {
     }
 
     @Test
+    fun minecraftRangeUsesDecodedPropertyAndUniqueLiteral() {
+        val path = "gradle.properties"
+        val pins = "minecraft_version=26.1.2\r\nneo_version=26.1.2.55-beta\r\n"
+        val key = "minecraft_version_range"
+        val escaped = "minecraft\\u005fversion_range"
+        val closed = "[26.1,26.1.2]"
+        for (prefix in listOf("$key: ", "$key \t", "$escaped=", "$escaped :\t")) {
+            for ((value, target) in listOf(closed to "[1.21.1]", "[26.1.2,27)" to "[1.21.1]",
+                "[26.1.2,26.2)" to "[1.21.1,1.22)", "26.1.2" to "1.21.1")) {
+                val comment = "# $key=$value\r\nother=$value\r\n"
+                val (project, result) = runPipeline(mapOf(path to pins + comment + prefix + value + "  \r\n"))
+                assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
+                assertTrue(project.resolve(path).readText().endsWith(comment + prefix + target + "  \r\n"))
+            }
+        }
+        for (bad in listOf("$key: [26.1,26.1.1]", "$escaped [26.1,26.1.2)",
+            "$key=$closed\n$escaped: $closed", "$key: [26.1,\\\n 26.1.2]",
+            "other=continued\\\n$key=$closed\n$escaped: [26.1,\\\n26.1.2]")) {
+            val (project, result) = runPipeline(mapOf(path to pins + bad))
+            assertTrue(result.totalErrors > 0, bad)
+            assertEquals(pins + bad, project.resolve(path).readText())
+        }
+    }
+
+    @Test
     fun `closed Minecraft patch range pins the tested target and rejects conflicting bounds`() {
         val path = "gradle.properties"
         val pins = "minecraft_version=26.1.2\r\nneo_version=26.1.2.55-beta\r\n"
@@ -271,6 +296,37 @@ class Neo2612To1211RulesTest {
             assertTrue(report.passResults.flatMap { it.errors }.any { "Entity variant component" in it })
             assertEquals(text, project.resolve(path).readText())
             assertEquals(pins, project.resolve("gradle.properties").readText())
+        }
+    }
+
+    @Test
+    fun nestedEntityVariantsRespectPredicateOwners() {
+        val path = "src/main/resources/data/demo/predicate/vehicle.json"
+        val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.126\n"
+        val pig = """{"components":{"minecraft:pig/variant":"minecraft:warm"}}"""
+        fun condition(predicate: String) =
+            """{"condition":"minecraft:entity_properties","entity":"this","predicate":$predicate}"""
+        for (predicate in listOf(
+            """{"vehicle":$pig}""", """{"passenger":$pig}""",
+            """{"vehicle":{"passenger":{"targeted_entity":$pig}}}""",
+            """{"type_specific":{"type":"minecraft:player","looking_at":$pig}}""",
+            """{"type_specific":{"type":"lightning","entity_struck":$pig}}"""
+        )) {
+            val text = condition(predicate)
+            val (root, failed) = runPipeline(mapOf(path to text, "gradle.properties" to pins))
+            assertTrue(failed.passResults.flatMap { it.errors }.any { "Entity variant component minecraft:pig/variant" in it })
+            assertEquals(text, root.resolve(path).readText())
+            assertEquals(pins, root.resolve("gradle.properties").readText())
+        }
+        for (text in listOf(
+            condition("""{"vehicle":$pig}""").replace("minecraft:pig/", "example:pig/"),
+            condition("""{"passenger":$pig}""").replace("minecraft:entity_properties", "example:entity_properties"),
+            condition("""{"type_specific":{"type":"example:player","looking_at":$pig}}"""),
+            condition("""{"equipment":{"head":$pig}}""")
+        )) {
+            val (root, result) = runPipeline(mapOf(path to text))
+            assertEquals(0, result.totalErrors, text)
+            assertEquals(text, root.resolve(path).readText())
         }
     }
 
@@ -371,6 +427,54 @@ class Neo2612To1211RulesTest {
         val (project, result) = runPipeline(mapOf(file to source))
         assertTrue(result.passResults.flatMap { it.errors }.any { "Source classpath required" in it })
         assertEquals(source, project.resolve(file).readText())
+    }
+
+    @Test
+    fun inferredHeightReceiverResolvesAcrossSourceFiles() {
+        val sdk = temp.resolve("net/minecraft/world/level").createDirectories()
+        sdk.resolve("LevelHeightAccessor.java").writeText(
+            "package net.minecraft.world.level; public interface LevelHeightAccessor { int getMaxY(); int getMinY(); }"
+        )
+        sdk.resolve("LevelReader.java").writeText(
+            "package net.minecraft.world.level; public interface LevelReader extends LevelHeightAccessor {}"
+        )
+        val dir = temp.resolve("demo").createDirectories()
+        val provider = """
+            package demo;
+            import net.minecraft.world.level.LevelReader;
+            public interface Provider { LevelReader reader(); Other other(); }
+        """.trimIndent()
+        dir.resolve("Provider.java").writeText(provider)
+        dir.resolve("Other.java").writeText("package demo; public interface Other { int getMaxY(); }")
+        val consumer = """
+            package demo;
+            class Consumer {
+                int top(Provider provider) { var r = provider.reader(); return r.getMaxY() + 1; }
+                int bottom(Provider provider) { var r = provider.reader(); return r.getMinY(); }
+                int other(Provider provider) { var local = provider.other(); return local.getMaxY(); }
+            }
+        """.trimIndent()
+        dir.resolve("Consumer.java").writeText(consumer)
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_25)
+            .setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(temp, config))
+        solver.add(ReflectionTypeSolver())
+        val unit = JavaParser(config).parse(dir.resolve("Consumer.java")).result.orElseThrow()
+        val starts = listOf(0) + consumer.indices.filter { consumer[it] == '\n' }.map { it + 1 }
+        val edits = NeoBackportWorldCalls.edits(consumer, unit, starts, true)
+        val actual = edits.sortedByDescending { it.offset() }.fold(consumer) { s, e ->
+            s.replaceRange(e.offset(), e.offset() + e.before().length, e.after())
+        }
+        assertEquals(consumer.replace("r.getMaxY()", "(r.getMaxBuildHeight() - 1)")
+            .replace("r.getMinY()", "r.getMinBuildHeight()"), actual)
+
+        // The full pass must also reach this file without a classpath, then refuse atomically.
+        val files = mapOf("src/main/java/demo/Provider.java" to provider, "src/main/java/demo/Consumer.java" to consumer,
+            "src/main/java/demo/Other.java" to dir.resolve("Other.java").readText())
+        val (root, report) = runPipeline(files)
+        assertTrue(report.passResults.flatMap { it.errors }.any { "Source classpath required for getMaxY" in it })
+        for ((name, original) in files) assertEquals(original, root.resolve(name).readText())
     }
 
     @Test

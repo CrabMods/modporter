@@ -19,32 +19,33 @@ internal object NeoBackportWorldCalls {
     private const val HEIGHT = "net.minecraft.world.level.LevelHeightAccessor"
     private val heightNames = setOf("getMinY", "getMaxY")
 
-    fun candidate(source: String) = "dropLeash" in source || "removeLeash" in source ||
-        "getOptionalParameter" in source || heightNames.any { it in source }
+    // An inferred receiver can come from another compilation unit. Imports in
+    // this file say nothing about the declaring type of the selected method.
+    private val candidates = leashNames + heightNames + "getOptionalParameter"
+    private val nativeOwners = setOf(LEASHABLE, LOOT, MOB, READER, HEIGHT)
+    fun candidate(source: String) = candidates.any { it in source }
 
     fun edits(source: String, unit: CompilationUnit, starts: List<Int>, resolved: Boolean): List<Edit> {
         val edits = mutableListOf<Edit>()
-        fun relevant(name: String): Boolean = when (name) {
-            in leashNames -> MOB in source || LEASHABLE in source
-            "getOptionalParameter" -> LOOT in source
-            in heightNames -> READER in source || HEIGHT in source || "net.minecraft.world.level.*" in source
-            else -> false
-        }
         for (ref in unit.findAll(MethodReferenceExpr::class.java)) {
-            if (!relevant(ref.identifier)) continue
-            require(resolved && ref.resolve().declaringType().qualifiedName !in setOf(LEASHABLE, LOOT, MOB, READER, HEIGHT)) {
+            if (ref.identifier !in candidates) continue
+            require(resolved && ref.resolve().declaringType().qualifiedName !in nativeOwners) {
                 "Native world method reference needs a function adapter"
             }
         }
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             val name = call.nameAsString
-            if (!relevant(name)) continue
-            val receiver = call.scope.orElse(null) ?: continue
+            if (name !in candidates) continue
             require(resolved) { "Source classpath required for $name" }
+            val method = call.resolve()
+            val owner = method.declaringType().qualifiedName
+            val receiver = call.scope.orElse(null)
+            if (receiver == null) {
+                require(owner !in nativeOwners) { "Unproved implicit world receiver: $name" }
+                continue
+            }
             val type = receiver.calculateResolvedType().describe()
             if (name in heightNames) {
-                val method = call.resolve()
-                val owner = method.declaringType().qualifiedName
                 if (owner !in setOf(READER, HEIGHT) && type !in setOf(READER, HEIGHT)) continue
                 require(type in setOf(READER, HEIGHT) && (owner == HEIGHT || owner == READER && name == "getMinY") &&
                     !method.isStatic && method.returnType.describe() == "int" && method.numberOfParams == 0 &&
@@ -68,7 +69,6 @@ internal object NeoBackportWorldCalls {
             }
             if (name in leashNames && type !in setOf(MOB, LEASHABLE) ||
                 name == "getOptionalParameter" && type != LOOT) continue
-            val method = call.resolve()
             require(!method.isStatic && !call.typeArguments.isPresent) { "Unexpected native $name binding" }
             val pos = call.name.begin.orElseThrow()
             val offset = starts[pos.line - 1] + pos.column - 1
