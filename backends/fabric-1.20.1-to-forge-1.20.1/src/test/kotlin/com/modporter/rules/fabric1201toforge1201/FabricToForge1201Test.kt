@@ -473,6 +473,48 @@ class FabricToForge1201Test {
         }
     }
 
+    @Test fun apiPropertySpellingMustMatchBothTheCoordinateAndTheDescriptor() {
+        fun variant() = project().apply {
+            change("gradle.properties", "fabric_version", "fabric_api_version")
+            change("build.gradle", "project.fabric_version", "project.fabric_api_version")
+            change(json, "\"fabric-api\": \"*\"", "\"fabric-api\": \"0.92.2+1.20.1\"")
+        }
+        val root = variant()
+        val result = pass().apply(root)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertFalse("fabric_api_version" in root.read("gradle.properties") + root.read("build.gradle"))
+        assertTrue("net.minecraftforge:forge:" in root.read("build.gradle"))
+        val duplicate = variant()
+        duplicate.put("gradle.properties", duplicate.read("gradle.properties") + "\nfabric_version=0.92.2+1.20.1\n")
+        refuse(duplicate, "properties")
+        for ((path, old, new) in listOf(
+            Triple("build.gradle", "project.fabric_api_version", "project.fabric_version"),
+            Triple("gradle.properties", "0.92.2+1.20.1", "0.92.9+1.20.1"),
+            Triple(json, "0.92.2+1.20.1", "0.92.9+1.20.1"),
+        )) {
+            val bad = variant()
+            bad.change(path, old, new)
+            refuse(bad, if (path == json) "metadata" else "gradle")
+        }
+    }
+
+    @Test fun identityAliasAndDisabledConfigurationCacheArePreservedWithoutGuessing() {
+        fun variant(extra: String) = project().apply {
+            put("gradle.properties", read("gradle.properties") + "\n$extra\n")
+        }
+        val settings = "modid=route_fixture\norg.gradle.configuration-cache=false"
+        val root = variant(settings)
+        val result = pass().apply(root)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertTrue(settings in root.read("gradle.properties"))
+        assertTrue("modId=\"route_fixture\"" in root.read(toml))
+        refuse(variant("modid=other"), "metadata")
+        refuse(variant("mod_id=route_fixture\nmodid=route_fixture"), "properties")
+        for (value in listOf("true", "FALSE", "false # ignored")) {
+            refuse(variant("org.gradle.configuration-cache=$value"), "properties")
+        }
+    }
+
     @Test fun unreviewedMappingAndApiVersionsDoNotActivateOwners() {
         val api = project()
         api.change("gradle.properties", "0.92.2+1.20.1", "0.999.99+1.20.1")

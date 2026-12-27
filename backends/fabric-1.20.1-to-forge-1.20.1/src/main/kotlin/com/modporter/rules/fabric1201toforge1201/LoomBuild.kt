@@ -176,11 +176,21 @@ internal data class LoomBuild(
             val target = context.target
             val propsText = plan.read("gradle.properties", "properties")
             val props = properties(propsText)
-            val loomKeys = setOf("loader_version", "fabric_version", "yarn_mappings", "loom_version")
-            val allowed = loomKeys + setOf("minecraft_version", "mod_version", "maven_group", "archives_base_name", "mod_id")
+            val apiKeys = setOf("fabric_version", "fabric_api_version")
+            val idKeys = setOf("mod_id", "modid")
+            val loomKeys = apiKeys + setOf("loader_version", "yarn_mappings", "loom_version")
+            val allowed = loomKeys + idKeys + setOf("minecraft_version", "mod_version", "maven_group", "archives_base_name")
+            fun declaredKey(keys: Set<String>): String? {
+                val present = keys.intersect(props.keys)
+                require(present.size <= 1) { "Competing Gradle properties: $present" }
+                return present.singleOrNull()
+            }
+            val apiKey = declaredKey(apiKeys)
+            val idKey = declaredKey(idKeys)
             for ((key, value) in props) {
                 require((key in allowed && identity.matches(value)) ||
                     (key == "org.gradle.jvmargs" && '\\' !in value) ||
+                    (key == "org.gradle.configuration-cache" && value == "false") ||
                     (key == "org.gradle.parallel" && value in setOf("true", "false"))) {
                     "Unsupported or ambiguous property $key"
                 }
@@ -192,17 +202,17 @@ internal data class LoomBuild(
             val text = plan.read("build.gradle", "gradle")
             val archive = "archives_base_name" in props
             val yarn = "yarn_mappings" in props
-            val api = "fabric_version" in props
+            val api = apiKey != null
             if (yarn) require(props.getValue("yarn_mappings") == "1.20.1+build.10") { "Unreviewed Yarn mapping build" }
-            if (api) require(props.getValue("fabric_version") == "0.92.2+1.20.1") { "Unreviewed Fabric API version" }
+            if (apiKey != null) require(props.getValue(apiKey) == "0.92.2+1.20.1") { "Unreviewed Fabric API version" }
             val dependencies = mutableListOf(
                 listOf("minecraft", "\"com.mojang:minecraft:\${project.minecraft_version}\""),
                 if (yarn) listOf("mappings", "\"net.fabricmc:yarn:\${project.yarn_mappings}:v2\"")
                 else listOf("mappings", "loom", ".", "officialMojangMappings", "(", ")"),
                 listOf("modImplementation", "\"net.fabricmc:fabric-loader:\${project.loader_version}\""),
             )
-            if (api) dependencies.add(listOf("modImplementation",
-                "\"net.fabricmc.fabric-api:fabric-api:\${project.fabric_version}\""))
+            if (apiKey != null) dependencies.add(listOf("modImplementation",
+                "\"net.fabricmc.fabric-api:fabric-api:\${project.$apiKey}\""))
             var expand = false
             script(text) {
                 block("plugins") {
@@ -261,7 +271,15 @@ internal data class LoomBuild(
                 .joinToString("\n").trimEnd() + "\ndistributionUrl=https\\://services.gradle.org/distributions/" +
                 "gradle-${target.gradleVersion}-bin.zip\ndistributionSha256Sum=${requireNotNull(target.gradleDistributionSha256)}\n"
             plan.replace(WRAPPER, updated, "wrapper", url, "Gradle ${target.gradleVersion} with SHA-256")
-            return LoomBuild(props, yarn, api, expand)
+            // Normalize only the verified metadata view. Preserve the author's identity property on disk.
+            val metadataProperties = props.mapKeys { (key, _) ->
+                when (key) {
+                    apiKey -> "fabric_version"
+                    idKey -> "mod_id"
+                    else -> key
+                }
+            }
+            return LoomBuild(metadataProperties, yarn, api, expand)
         }
     }
 }

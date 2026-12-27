@@ -14,6 +14,8 @@ The [test project](../../../backends/fabric-1.20.1-to-forge-1.20.1/src/test/reso
 
 ### Resource expansion in Groovy
 
+Use at most one of `mod_id` and `modid`. Its value must match the descriptor. The aggregate Fabric API coordinate must reference the exact declared property (`fabric_version` or `fabric_api_version`) at the reviewed version `0.92.2+1.20.1`. Declaring both spellings is ambiguous even when the values agree. An explicit `org.gradle.configuration-cache=false` is preserved.
+
 An empty root `repositories {}` block may appear between the project identity and dependencies. Any repository declaration still requires separate review. The following task declares the same version as its input and its only expansion value.
 
 ```groovy
