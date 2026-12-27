@@ -9,3 +9,8 @@ interface ProjectScopedPass : Pass {
     /** Called once even when the pipeline fails before this pass runs. */
     fun finishProject(projectDir: Path)
 }
+
+/** A project-scoped pass participating in cross-pass staged publication. */
+interface StagedProjectPass : ProjectScopedPass {
+    val publishesProject: Boolean
+}

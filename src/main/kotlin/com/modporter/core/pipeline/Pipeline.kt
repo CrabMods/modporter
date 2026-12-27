@@ -91,7 +91,8 @@ class Pipeline(
 
                 results.add(filtered)
                 logger.info {
-                    "Pass '${pass.name}' complete: ${filtered.changeCount} changes " +
+                    val label = if (filtered.publication == null) "changes" else "planned changes"
+                    "Pass '${pass.name}' complete: ${filtered.changeCount} $label " +
                     "(${filtered.highConfidence} high, ${filtered.mediumConfidence} medium, ${filtered.lowConfidence} low)"
                 }
 
@@ -128,6 +129,16 @@ class Pipeline(
                 }
             }
 
+            // A truncated sequence must never be reported as a successful migration.
+            results.mapNotNull { it.batch }.distinct().forEach { batch ->
+                batch.reportRoot = project
+                if (batch.status == PublicationStatus.STAGED) {
+                    val i = results.indexOfLast { it.batch === batch }
+                    val last = results[i]
+                    results[i] = batch.discard(last.copy(errors = last.errors +
+                        "The required publication gate did not run. Staged changes were discarded."))
+                }
+            }
             return PipelineResult(results, dryRun, pipelineName, migrationContext, unrunPasses)
         } catch (failure: Throwable) {
             pipelineFailure = failure
@@ -153,14 +164,8 @@ class Pipeline(
         }
     }
 
-    private fun summarizePass(pass: Pass, result: PassResult): PassResult {
-        val (visible, hidden) = result.changes.partition { it.confidence.ordinal <= minConfidence.ordinal }
-        return result.copy(
-            changes = visible,
-            registeredRuleIds = result.registeredRuleIds + pass.registeredRuleIds,
-            hiddenRuleChanges = hidden.groupingBy { it.ruleId }.eachCount()
-        )
-    }
+    private fun summarizePass(pass: Pass, result: PassResult): PassResult =
+        result.filtered(minConfidence, pass.registeredRuleIds)
 }
 
 private inline fun <T> recordTiming(scope: String, name: String, run: () -> T): T {
@@ -191,16 +196,67 @@ data class PipelineResult(
     val totalErrors get() = passResults.sumOf { it.errorCount }
     val totalSkipped get() = passResults.sumOf { it.skipped.size }
 
+    /** Null leaves the reporting contract of uninstrumented backends unchanged. */
+    val publication: PublicationStatus?
+        get() {
+            val states = passResults.mapNotNull { it.publication }.distinct()
+            if (states.isEmpty()) return null
+            if (dryRun) return PublicationStatus.PREVIEW
+            if (passResults.any { it.publication == null &&
+                    (it.changes.isNotEmpty() || it.hiddenRuleChanges.isNotEmpty() || it.fallbacks.isNotEmpty())
+                }) return PublicationStatus.PARTIAL_OR_UNKNOWN
+            return states.singleOrNull() ?: PublicationStatus.PARTIAL_OR_UNKNOWN
+        }
+
+    val plannedChanges get() = passResults.sumOf { it.plannedChanges }
+    val committedChanges: Int? get() = publication?.committedChanges(plannedChanges)
+    val recoveryBackupDirs: List<Path> get() = passResults.mapNotNull { it.recoveryBackupDir }.distinct()
+
+    // Existing successful apply receipts consume the original report format.
+    internal val reportPublication get() = publication?.takeUnless { it == PublicationStatus.COMMITTED }
+
+    /** A scratch commit never publishes to the caller. Keep one preview batch per original batch. */
+    fun previewFromCopy(confidence: Confidence, scratch: Path, source: Path): PipelineResult {
+        val previews = mutableMapOf<EditBatch, EditBatch>()
+        fun remap(path: Path) = if (path.startsWith(scratch)) source.resolve(scratch.relativize(path)) else path
+        fun remapText(text: String) = text.replace(scratch.toString(), source.toString())
+        return copy(dryRun = true, passResults = passResults.map { pass ->
+            val filtered = pass.filtered(confidence)
+            val mapped = filtered.copy(
+                changes = filtered.changes.map { it.copy(file = remap(it.file)) },
+                refusals = pass.refusals.map { it.copy(file = remap(it.file), reason = remapText(it.reason)) },
+                fallbacks = pass.fallbacks.map { it.copy(file = remap(it.file), reason = remapText(it.reason)) },
+                errors = pass.errors.map(::remapText), skipped = pass.skipped.map(::remapText),
+                notes = pass.notes.map { it.copy(text = remapText(it.text)) }
+            )
+            pass.batch?.let { batch ->
+                previews.getOrPut(batch) { EditBatch().preview().also { it.reportRoot = source } }.track(mapped)
+            } ?: mapped
+        })
+    }
+
     fun summary(): String = buildString {
+        val outcome = reportPublication
+        val label = if (outcome == null) "changes" else "planned changes"
         appendLine("═══════════════════════════════════════════")
         appendLine("  $pipelineName Pipeline ${if (dryRun) "(DRY RUN)" else ""} Summary")
         appendLine("═══════════════════════════════════════════")
         for (result in passResults) {
             val skippedText = if (result.skipped.isNotEmpty()) ", ${result.skipped.size} skipped" else ""
-            appendLine("  ${result.passName}: ${result.changeCount} changes$skippedText")
+            val count = if (outcome == null) result.changeCount else result.plannedChanges
+            appendLine("  ${result.passName}: $count $label$skippedText")
         }
         appendLine("───────────────────────────────────────────")
-        appendLine("  Total changes: $totalChanges")
+        if (outcome == null) {
+            appendLine("  Total changes: $totalChanges")
+        } else {
+            appendLine("  Publication: $outcome")
+            appendLine("  Planned changes: $plannedChanges")
+            appendLine("  Committed changes: ${committedChanges ?: "unknown"}")
+            for (backupDir in recoveryBackupDirs) {
+                appendLine("  Recovery backup: $backupDir")
+            }
+        }
         appendLine("  Total skipped: $totalSkipped")
         appendLine("  Total errors: $totalErrors")
         appendLine("═══════════════════════════════════════════")

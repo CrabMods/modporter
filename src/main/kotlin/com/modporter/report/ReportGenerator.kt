@@ -1,10 +1,17 @@
 package com.modporter.report
 
 import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.PipelineResult
+import com.modporter.core.pipeline.PublicationStatus
 import com.modporter.core.pipeline.RuleOutcome
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import java.nio.file.Path
 import kotlin.io.path.writeText
 
@@ -13,6 +20,35 @@ import kotlin.io.path.writeText
  */
 class ReportGenerator {
 
+    private fun PassResult.display(path: Path): String {
+        val root = batch?.reportRoot ?: return path.toString()
+        if (!path.isAbsolute) return path.toString()
+        return if (path.startsWith(root)) root.relativize(path).toString().replace('\\', '/').ifEmpty { "." }
+        else "<external>/" + path.fileName
+    }
+
+    private fun sanitizeWithRoot(value: String, root: Path?): String {
+        if (root == null) return value
+        val raw = root.toString()
+        val sep = root.fileSystem.separator
+        val slash = raw.replace('\\', '/')
+        return value
+            .replace(raw + sep, "")
+            .replace(raw, ".")
+            .replace("$slash/", "")
+            .replace(slash, ".")
+    }
+
+    private fun PassResult.sanitize(value: String): String = sanitizeWithRoot(value, batch?.reportRoot)
+
+    private fun displayRecoveryDir(dir: Path, reportRoot: Path?): String {
+        val normalized = dir.toAbsolutePath().normalize()
+        if (reportRoot != null && normalized.startsWith(reportRoot)) {
+            return reportRoot.relativize(normalized).toString().replace('\\', '/')
+        }
+        return "<tmpdir>/${normalized.fileName}"
+    }
+
     fun generateRuleReport(result: PipelineResult, outputPath: Path) {
         val report = RuleReport(
             schemaVersion = 1,
@@ -20,25 +56,74 @@ class ReportGenerator {
             requiredWorldGates = result.migrationContext?.route?.requiredWorldGates.orEmpty(),
             dryRun = result.dryRun,
             passes = result.passResults.map { pass ->
-                RulePassReport(pass.passName, "ran", pass.ruleOutcomes(), pass.errors,
-                    pass.skipped, pass.refusals.map { RuleDecisionReport(it.ruleId, it.file.toString(), it.line, it.reason) },
-                    pass.fallbacks.map { RuleDecisionReport(it.ruleId, it.file.toString(), it.line, it.reason) })
+                RulePassReport(
+                    pass.passName, "ran", pass.ruleOutcomes(),
+                    pass.errors.map { pass.sanitize(it) },
+                    pass.skipped.map { pass.sanitize(it) },
+                    pass.refusals.map { RuleDecisionReport(it.ruleId, pass.display(it.file), it.line, pass.sanitize(it.reason)) },
+                    pass.fallbacks.map { RuleDecisionReport(it.ruleId, pass.display(it.file), it.line, pass.sanitize(it.reason)) }
+                )
             } + result.unrunPasses.map { pass ->
                 RulePassReport(pass.passName, pass.reason.name, pass.registeredRuleIds.sorted().map {
                     RuleOutcome(it, registered = true, changes = 0, hiddenChanges = 0, accepted = 0, refused = 0)
                 })
             }
         )
-        outputPath.writeText(Json { prettyPrint = true; encodeDefaults = true }.encodeToString(RuleReport.serializer(), report))
+        val json = Json { prettyPrint = true; encodeDefaults = true }
+        val outcome = result.reportPublication
+        if (outcome == null) {
+            outputPath.writeText(json.encodeToString(RuleReport.serializer(), report))
+            return
+        }
+        // Keep rule observations (including accepted matches and refusals) intact.
+        val root = json.encodeToJsonElement(RuleReport.serializer(), report).jsonObject
+        val passes = root.getValue("passes").jsonArray.mapIndexed { index, element ->
+            val pass = result.passResults.getOrNull(index)
+            val state = pass?.publication
+            if (pass == null || state == null) element
+            else element.jsonObject.withPublication(if (result.dryRun) PublicationStatus.PREVIEW else state, pass.plannedChanges)
+        }
+        val reportRoot = result.passResults.firstNotNullOfOrNull { it.batch?.reportRoot }
+        val baseDetailed = JsonObject(root + ("passes" to JsonArray(passes))).withPublication(outcome, result.plannedChanges)
+        val detailed = if (result.recoveryBackupDirs.isEmpty()) baseDetailed else JsonObject(
+            baseDetailed + ("recoveryBackups" to JsonArray(
+                result.recoveryBackupDirs.map { JsonPrimitive(displayRecoveryDir(it, reportRoot)) }
+            ))
+        )
+        outputPath.writeText(json.encodeToString(JsonObject.serializer(), detailed))
+    }
+
+    private fun JsonObject.withPublication(status: PublicationStatus, count: Int): JsonObject =
+        JsonObject(this + mapOf(
+            "publication" to JsonPrimitive(status.name),
+            "plannedChanges" to JsonPrimitive(count),
+            "committedChanges" to JsonPrimitive(status.committedChanges(count))
+        ))
+
+    private fun publicationLabel(result: PipelineResult): String {
+        if (result.dryRun) return "DRY RUN (no changes applied)"
+        return if (result.reportPublication == null) "APPLIED" else "APPLY"
     }
 
     fun generate(result: PipelineResult, outputPath: Path) {
         val lowChangeCount = result.passResults.sumOf { it.lowConfidence }
+        val outcome = result.reportPublication
         val report = buildString {
             appendLine("# ${result.pipelineName} Migration Report")
             appendLine()
-            appendLine("**Mode**: ${if (result.dryRun) "DRY RUN (no changes applied)" else "APPLIED"}")
-            appendLine("**Total changes**: ${result.totalChanges}")
+            appendLine("**Mode**: ${publicationLabel(result)}")
+            if (outcome == null) {
+                appendLine("**Total changes**: ${result.totalChanges}")
+            } else {
+                appendLine("**Publication**: $outcome")
+                appendLine("**Planned changes**: ${result.plannedChanges}")
+                appendLine("**Committed changes**: ${result.committedChanges ?: "unknown"}")
+                val reportRoot = result.passResults.firstNotNullOfOrNull { it.batch?.reportRoot }
+                for (backupDir in result.recoveryBackupDirs) {
+                    appendLine("**Recovery backup**: `${displayRecoveryDir(backupDir, reportRoot)}`")
+                }
+                appendLine("Rule counts and validation notes describe the planned edits.")
+            }
             appendLine("**Total skipped**: ${result.totalSkipped}")
             appendLine("**Total errors**: ${result.totalErrors}")
             appendLine()
@@ -54,17 +139,20 @@ class ReportGenerator {
                 context.route.rulePacks.forEach { id ->
                     appendLine("- Rule pack: `$id`, revision ${com.modporter.rules.RulePacks.descriptor(id).revision}")
                 }
-                context.sourceEvidence.forEach { appendLine("- Source evidence: $it") }
+                val reportRoot = result.passResults.firstNotNullOfOrNull { it.batch?.reportRoot }
+                context.sourceEvidence.forEach { appendLine("- Source evidence: ${sanitizeWithRoot(it, reportRoot)}") }
                 appendLine()
             }
 
             appendLine("## Summary by Pass")
             appendLine()
-            appendLine("| Pass | Changes | High | Medium | Low | Skipped | Errors |")
+            val countLabel = if (outcome == null) "Changes" else "Planned changes"
+            appendLine("| Pass | $countLabel | High | Medium | Low | Skipped | Errors |")
             appendLine("|------|---------|------|--------|-----|---------|--------|")
             for (passResult in result.passResults) {
+                val count = if (outcome == null) passResult.changeCount else passResult.plannedChanges
                 appendLine(
-                    "| ${passResult.passName} | ${passResult.changeCount} | " +
+                    "| ${passResult.passName} | $count | " +
                         "${passResult.highConfidence} | ${passResult.mediumConfidence} | " +
                         "${passResult.lowConfidence} | ${passResult.skipped.size} | ${passResult.errorCount} |"
                 )
@@ -76,7 +164,8 @@ class ReportGenerator {
             appendLine("Counts describe this input. An accepted match completed its rule's checks. Runtime acceptance is recorded separately.")
             appendLine("A registered rule with zero outcomes has no recorded match or edit in this run.")
             appendLine()
-            appendLine("| Pass | Rule | Registered | ${if (result.dryRun) "Proposed" else "Reported changes"} | Hidden by confidence | Accepted matches | Fallbacks | Unresolved |")
+            val ruleLabel = if (result.dryRun || outcome != null) "Proposed" else "Reported changes"
+            appendLine("| Pass | Rule | Registered | $ruleLabel | Hidden by confidence | Accepted matches | Fallbacks | Unresolved |")
             appendLine("|------|------|------------|------------------|----------------------|------------------|-----------|------------|")
             for (pass in result.passResults) {
                 for (rule in pass.ruleOutcomes()) {
@@ -91,22 +180,30 @@ class ReportGenerator {
             }
             if (result.unrunPasses.isNotEmpty()) appendLine()
 
-            val fallbacks = result.passResults.flatMap { it.fallbacks }
-            if (fallbacks.isNotEmpty()) {
-                appendLine(if (result.dryRun) "## Selected Fallbacks" else "## Applied Fallbacks")
+            val fallbackGroups = result.passResults.groupBy { pass ->
+                !result.dryRun && (outcome == null || pass.publication == PublicationStatus.COMMITTED)
+            }
+            for ((applied, passes) in fallbackGroups) {
+                val fallbacks = passes.flatMap { pass ->
+                    pass.fallbacks.map { pass.display(it.file) to it }
+                }
+                if (fallbacks.isEmpty()) continue
+                appendLine(if (applied) "## Applied Fallbacks" else "## Selected Fallbacks")
                 appendLine()
-                for (fallback in fallbacks) {
-                    appendLine("- **${fallback.file}:${fallback.line}** `${fallback.ruleId}` — ${fallback.reason}")
+                for ((file, fallback) in fallbacks) {
+                    val pass = passes.first { p -> fallback in p.fallbacks }
+                    appendLine("- **$file:${fallback.line}** `${fallback.ruleId}` — ${pass.sanitize(fallback.reason)}")
                 }
                 appendLine()
             }
 
             // Evidence-bound decisions (dependency pins, dropped dependencies, excluded integrations).
-            val notes = result.passResults.flatMap { pass -> pass.notes.map { pass.passName to it } }
-            for (section in notes.map { it.second.section }.distinct()) {
+            val notes = result.passResults.flatMap { pass -> pass.notes.map { pass to it } }
+            for (section in notes.map { (pass, note) -> pass.sanitize(note.section) }.distinct()) {
                 appendLine("## $section")
                 appendLine()
-                notes.filter { it.second.section == section }.forEach { (pass, note) -> appendLine("- [$pass] ${note.text}") }
+                notes.filter { (pass, note) -> pass.sanitize(note.section) == section }
+                    .forEach { (pass, note) -> appendLine("- [${pass.passName}] ${pass.sanitize(note.text)}") }
                 appendLine()
             }
 
@@ -119,9 +216,9 @@ class ReportGenerator {
                 if (mediumChanges.isNotEmpty()) {
                     appendLine("#### ${passResult.passName}")
                     for (change in mediumChanges) {
-                        appendLine("- **${change.file}:${change.line}** - ${change.description}")
-                        appendLine("  - Before: `${change.before}`")
-                        appendLine("  - After: `${change.after}`")
+                        appendLine("- **${passResult.display(change.file)}:${change.line}** - ${passResult.sanitize(change.description)}")
+                        appendLine("  - Before: `${passResult.sanitize(change.before)}`")
+                        appendLine("  - After: `${passResult.sanitize(change.after)}`")
                     }
                     appendLine()
                 }
@@ -134,9 +231,9 @@ class ReportGenerator {
                 if (lowChanges.isNotEmpty()) {
                     appendLine("#### ${passResult.passName}")
                     for (change in lowChanges) {
-                        appendLine("- **${change.file}:${change.line}** - ${change.description}")
-                        appendLine("  - Before: `${change.before}`")
-                        appendLine("  - After: `${change.after}`")
+                        appendLine("- **${passResult.display(change.file)}:${change.line}** - ${passResult.sanitize(change.description)}")
+                        appendLine("  - Before: `${passResult.sanitize(change.before)}`")
+                        appendLine("  - After: `${passResult.sanitize(change.after)}`")
                     }
                     appendLine()
                 }
@@ -154,7 +251,7 @@ class ReportGenerator {
                     if (passResult.skipped.isNotEmpty()) {
                         appendLine("### ${passResult.passName}")
                         for (skipped in passResult.skipped) {
-                            appendLine("- $skipped")
+                            appendLine("- ${passResult.sanitize(skipped)}")
                         }
                         appendLine()
                     }
@@ -168,10 +265,10 @@ class ReportGenerator {
                     if (passResult.errorCount != 0) {
                         appendLine("### ${passResult.passName}")
                         for (error in passResult.errors) {
-                            appendLine("- $error")
+                            appendLine("- ${passResult.sanitize(error)}")
                         }
                         for (refusal in passResult.refusals) {
-                            appendLine("- $refusal")
+                            appendLine("- ${passResult.display(refusal.file)}:${refusal.line} [${refusal.ruleId}] ${passResult.sanitize(refusal.reason)}")
                         }
                         appendLine()
                     }

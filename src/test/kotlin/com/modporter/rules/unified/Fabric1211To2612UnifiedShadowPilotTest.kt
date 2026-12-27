@@ -121,12 +121,29 @@ class Fabric1211To2612UnifiedShadowPilotTest {
         assertEquals(7, projections.count { it is ReverseProjection.PairedRequired })
     }
 
+    private fun stagedFullPipelineAdapter(targetPassName: String, preserveBuildGradle: Boolean = false): com.modporter.core.pipeline.Pass {
+        val livePasses = RulePacks.create("fabric1211-fabric2612", fabric2612Context(), PipelineOptions(offline = true))
+        val targetPass = livePasses.single { it.name == targetPassName }
+        return object : com.modporter.core.pipeline.Pass by targetPass {
+            override fun apply(projectDir: Path): com.modporter.core.pipeline.PassResult {
+                val buildGradle = projectDir.resolve("build.gradle")
+                val origBuild = if (preserveBuildGradle && buildGradle.isRegularFile()) buildGradle.readText() else null
+                val result = com.modporter.core.pipeline.Pipeline(livePasses).run(projectDir)
+                if (origBuild != null) buildGradle.writeText(origBuild)
+                val targetRes = result.passResults.single { it.passName == targetPassName }
+                val extraErrors = result.passResults.filter { it.passName != targetPassName }.flatMap { it.errors }
+                val extraRefusals = result.passResults.filter { it.passName != targetPassName }.flatMap { it.refusals }
+                return if (extraErrors.isEmpty() && extraRefusals.isEmpty()) targetRes
+                else targetRes.copy(errors = targetRes.errors + extraErrors, refusals = targetRes.refusals + extraRefusals)
+            }
+        }
+    }
+
     @Test
     fun `shadow matches Fabric2612 API passes bit-exact`() {
         val ruleSet = loadRuleSet()
-        val livePasses = RulePacks.create("fabric1211-fabric2612", fabric2612Context(), PipelineOptions(offline = true))
-        val authYarnPass = livePasses.single { it.name == "Fabric 1.21.1 Yarn -> Official Normalization" }
-        val authApiPass = livePasses.single { it.name == "Fabric 1.21.1 -> 26.1.2 Vanilla & Fabric API" }
+        val authYarnPass = stagedFullPipelineAdapter("Fabric 1.21.1 Yarn -> Official Normalization", preserveBuildGradle = true)
+        val authApiPass = stagedFullPipelineAdapter("Fabric 1.21.1 -> 26.1.2 Vanilla & Fabric API", preserveBuildGradle = true)
 
         // 1. Yarn -> Official normalization bit-exact shadow check.
         val yarnFiles = mapOf(
@@ -232,8 +249,7 @@ class Fabric1211To2612UnifiedShadowPilotTest {
         )
         assertEquals(3, resSet.rules.size)
 
-        val authPass = RulePacks.create("fabric1211-fabric2612", fabric2612Context(), PipelineOptions(offline = true))
-            .single { it.name == "Fabric 1.21.1 -> 26.1.2 Gradle & Resources" }
+        val authPass = stagedFullPipelineAdapter("Fabric 1.21.1 -> 26.1.2 Gradle & Resources")
         val resShadow = buildResourceShadowAdapter(resSet)
 
         val resFiles = mapOf(

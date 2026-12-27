@@ -1,0 +1,15 @@
+# Verified 1-to-1 Yarn Fabric 1.20.1 -> Fabric 1.21.1 type renames (SDK-checked)
+net.minecraft.client.item.TooltipContext	net.minecraft.item.tooltip.TooltipType
+net.minecraft.client.item.TooltipData	net.minecraft.item.tooltip.TooltipData
+net.minecraft.item.FoodComponent	net.minecraft.component.type.FoodComponent
+net.minecraft.block.enums.Instrument	net.minecraft.block.enums.NoteBlockInstrument
+net.minecraft.particle.DefaultParticleType	net.minecraft.particle.SimpleParticleType
+net.minecraft.client.util.Session	net.minecraft.client.session.Session
+net.minecraft.text.LiteralTextContent	net.minecraft.text.PlainTextContent.Literal
+net.minecraft.util.math.BlockPointerImpl	net.minecraft.util.math.BlockPointer
+net.minecraft.world.MobSpawnerEntry	net.minecraft.block.spawner.MobSpawnerEntry
+net.minecraft.world.MobSpawnerLogic	net.minecraft.block.spawner.MobSpawnerLogic
+net.minecraft.client.render.entity.feature.SnowmanPumpkinFeatureRenderer	net.minecraft.client.render.entity.feature.SnowGolemPumpkinFeatureRenderer
+net.minecraft.world.spawner.Spawner	net.minecraft.world.spawner.SpecialSpawner
+net.minecraft.server.world.ThreadedAnvilChunkStorage	net.minecraft.server.world.ServerChunkLoadingManager
+net.minecraft.block.SandBlock	net.minecraft.block.ColoredFallingBlock

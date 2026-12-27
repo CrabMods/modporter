@@ -4,6 +4,7 @@ import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pipeline
 import com.modporter.core.pipeline.PipelineResult
 import com.modporter.core.pipeline.ProjectCopy
+import com.modporter.core.pipeline.StagedProjectPass
 import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineOptions
 import com.modporter.rules.OptInPortStage
@@ -26,16 +27,23 @@ object MigrationEngine {
     }
 
     fun run(project: Path, context: MigrationContext, options: PipelineOptions,
-            dryRun: Boolean = false, confidence: Confidence = Confidence.LOW): PipelineResult {
+            dryRun: Boolean = false, confidence: Confidence = Confidence.LOW,
+            output: Path? = null, reportPaths: List<Path> = emptyList()): PipelineResult {
         requireRegisteredRoute(context)
         options.portCandidates.verifyFor(context.target.coordinate)
         val rulePacks = context.route.rulePacks
         val passes = rulePacks.flatMap { RulePacks.create(it, context, options) }
         val name = "${context.source.platform} → ${context.target.platform}"
+        val staged = passes.any { it is StagedProjectPass }
+        if (staged) ProjectCopy.checkReports(project, output, reportPaths)
         if (dryRun && rulePacks.any { RulePacks.descriptor(it).previewOnProjectCopy }) {
             return previewOnCopy(project, Pipeline(passes, Confidence.LOW, false, name, context), confidence)
         }
-        return Pipeline(passes, confidence, dryRun, name, context).run(project)
+        val pipeline = Pipeline(passes, confidence, dryRun, name, context)
+        if (dryRun || output == null) return pipeline.run(project)
+        if (staged) return ProjectCopy.runStaged(project, output, pipeline::run)
+        ProjectCopy.copy(project, output)
+        return pipeline.run(output)
     }
 
     private fun previewOnCopy(project: Path, pipeline: Pipeline, confidence: Confidence): PipelineResult {
@@ -45,13 +53,7 @@ object MigrationEngine {
         try {
             val workingProject = scratch.resolve("project")
             ProjectCopy.copy(project, workingProject)
-            val result = pipeline.run(workingProject)
-            return result.copy(
-                dryRun = true,
-                passResults = result.passResults.map { pass ->
-                    pass.copy(changes = pass.changes.filter { it.confidence.ordinal <= confidence.ordinal })
-                }
-            )
+            return pipeline.run(workingProject).previewFromCopy(confidence, workingProject, project.toAbsolutePath().normalize())
         } finally {
             // The scratch directory belongs to this invocation. Walking it never follows links.
             Files.walk(scratch).use { paths ->

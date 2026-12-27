@@ -564,9 +564,9 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
                 "kinds": {"TYPE_RENAME": 333, "CALL_APPEND_LITERAL": 2, "RESOURCE_FORMAT": 6},
             },
             "fabric-1.20.1-to-fabric-1.21.1": {
-                "total": 17,
+                "total": 28,
                 "contracts": 0,
-                "kinds": {"TYPE_RENAME": 3, "MEMBER_RENAME": 3, "CALL_REWRITE": 8, "METADATA_MAPPING": 2, "RESOURCE_FORMAT": 1},
+                "kinds": {"TYPE_RENAME": 14, "MEMBER_RENAME": 3, "CALL_REWRITE": 8, "METADATA_MAPPING": 2, "RESOURCE_FORMAT": 1},
             },
             "fabric-1.21.1-to-fabric-26.1.2": {
                 "total": 74,

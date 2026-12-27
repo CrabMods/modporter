@@ -17,12 +17,12 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
-          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+          "sha256": "d0b11e1c93e682eb009d18e5ab4c34e9d912b54183cd319aa381b30645e22f9e"
         },
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -55,7 +55,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
-          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+          "sha256": "d0b11e1c93e682eb009d18e5ab4c34e9d912b54183cd319aa381b30645e22f9e"
         }
       ],
       "guards": [
@@ -89,7 +89,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -128,12 +128,12 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         },
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
-          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+          "sha256": "d0b11e1c93e682eb009d18e5ab4c34e9d912b54183cd319aa381b30645e22f9e"
         }
       ],
       "guards": [
@@ -166,7 +166,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -199,7 +199,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -232,7 +232,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -265,7 +265,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -298,7 +298,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -331,7 +331,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -364,7 +364,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -397,7 +397,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -430,7 +430,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -463,7 +463,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -496,7 +496,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -529,7 +529,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -562,7 +562,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -595,7 +595,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -628,7 +628,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -661,7 +661,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -694,7 +694,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -727,7 +727,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -760,7 +760,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -793,7 +793,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -826,7 +826,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -859,7 +859,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -892,7 +892,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -925,7 +925,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -958,7 +958,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -991,7 +991,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1024,7 +1024,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1057,7 +1057,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1090,7 +1090,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1123,7 +1123,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1156,7 +1156,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1189,7 +1189,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1222,7 +1222,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1255,7 +1255,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1288,7 +1288,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1321,7 +1321,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1354,7 +1354,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1393,12 +1393,12 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
-          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+          "sha256": "d0b11e1c93e682eb009d18e5ab4c34e9d912b54183cd319aa381b30645e22f9e"
         },
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1431,7 +1431,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1464,7 +1464,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1497,7 +1497,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1530,7 +1530,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1563,7 +1563,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1602,12 +1602,12 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         },
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
-          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+          "sha256": "d0b11e1c93e682eb009d18e5ab4c34e9d912b54183cd319aa381b30645e22f9e"
         }
       ],
       "guards": [
@@ -1640,7 +1640,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1673,7 +1673,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1706,7 +1706,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1739,7 +1739,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1772,7 +1772,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1805,7 +1805,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1838,7 +1838,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1871,7 +1871,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1904,7 +1904,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1937,7 +1937,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -1970,7 +1970,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -2009,12 +2009,12 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         },
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
-          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+          "sha256": "d0b11e1c93e682eb009d18e5ab4c34e9d912b54183cd319aa381b30645e22f9e"
         }
       ],
       "guards": [
@@ -2047,7 +2047,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -2080,7 +2080,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -2113,7 +2113,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt",
-          "sha256": "1587e3f388834f095e8cb5ee5572fa08d70601265541562cb00c0d5ff4e8e1b2"
+          "sha256": "1d72b2450860b345abe523077b9083d59c233b250fcc3a262bb33d643cf93aed"
         }
       ],
       "guards": [
@@ -2146,7 +2146,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
-          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+          "sha256": "d0b11e1c93e682eb009d18e5ab4c34e9d912b54183cd319aa381b30645e22f9e"
         }
       ],
       "guards": [
@@ -2184,7 +2184,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
-          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+          "sha256": "d0b11e1c93e682eb009d18e5ab4c34e9d912b54183cd319aa381b30645e22f9e"
         }
       ],
       "guards": [
@@ -2222,7 +2222,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
-          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+          "sha256": "d0b11e1c93e682eb009d18e5ab4c34e9d912b54183cd319aa381b30645e22f9e"
         }
       ],
       "guards": [
@@ -2259,7 +2259,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
-          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+          "sha256": "d0b11e1c93e682eb009d18e5ab4c34e9d912b54183cd319aa381b30645e22f9e"
         }
       ],
       "guards": [
@@ -2296,7 +2296,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
-          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+          "sha256": "d0b11e1c93e682eb009d18e5ab4c34e9d912b54183cd319aa381b30645e22f9e"
         }
       ],
       "guards": [
@@ -2340,7 +2340,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
-          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+          "sha256": "d0b11e1c93e682eb009d18e5ab4c34e9d912b54183cd319aa381b30645e22f9e"
         }
       ],
       "guards": [
@@ -2382,7 +2382,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
-          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+          "sha256": "d0b11e1c93e682eb009d18e5ab4c34e9d912b54183cd319aa381b30645e22f9e"
         }
       ],
       "guards": [
@@ -2418,7 +2418,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612VanillaAndFabricApiPass.kt",
-          "sha256": "9c76e26ca115c261fb9a5410c32ee774a23e9076e0cf438df5d13902807ca544"
+          "sha256": "d0b11e1c93e682eb009d18e5ab4c34e9d912b54183cd319aa381b30645e22f9e"
         }
       ],
       "guards": [
@@ -2454,7 +2454,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612GradleAndResourcePass.kt",
-          "sha256": "9361b017e13902336228db6a731ddbba6ebaf42bbbdce7633c111d9f476e63fd"
+          "sha256": "40958b1fbaeaa14b56920da7e6903eb070e955b75eaca681f1f452a5256587a7"
         }
       ],
       "guards": [
@@ -2485,7 +2485,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612GradleAndResourcePass.kt",
-          "sha256": "9361b017e13902336228db6a731ddbba6ebaf42bbbdce7633c111d9f476e63fd"
+          "sha256": "40958b1fbaeaa14b56920da7e6903eb070e955b75eaca681f1f452a5256587a7"
         }
       ],
       "guards": [
@@ -2516,7 +2516,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.21.1-to-fabric-26.1.2/src/main/kotlin/com/modporter/rules/fabric1211to2612/Fabric2612GradleAndResourcePass.kt",
-          "sha256": "9361b017e13902336228db6a731ddbba6ebaf42bbbdce7633c111d9f476e63fd"
+          "sha256": "40958b1fbaeaa14b56920da7e6903eb070e955b75eaca681f1f452a5256587a7"
         }
       ],
       "guards": [

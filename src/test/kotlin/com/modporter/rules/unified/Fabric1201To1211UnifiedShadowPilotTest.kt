@@ -102,15 +102,15 @@ class Fabric1201To1211UnifiedShadowPilotTest {
         assertEquals("fabric@1.20.1", ruleSet.from)
         assertEquals("fabric@1.21.1", ruleSet.to)
         assertEquals("fabric1201-fabric1211", ruleSet.packId)
-        assertEquals(17, ruleSet.rules.size)
-        assertEquals(3, ruleSet.rules.count { it.kind == RuleKind.TYPE_RENAME })
+        assertEquals(28, ruleSet.rules.size)
+        assertEquals(14, ruleSet.rules.count { it.kind == RuleKind.TYPE_RENAME })
         assertEquals(3, ruleSet.rules.count { it.kind == RuleKind.MEMBER_RENAME })
         assertEquals(8, ruleSet.rules.count { it.kind == RuleKind.CALL_REWRITE })
         assertEquals(2, ruleSet.rules.count { it.kind == RuleKind.METADATA_MAPPING })
         assertEquals(1, ruleSet.rules.count { it.kind == RuleKind.RESOURCE_FORMAT })
 
         val projections = ruleSet.projectReverse()
-        assertEquals(6, projections.count { it is ReverseProjection.Projected })
+        assertEquals(17, projections.count { it is ReverseProjection.Projected })
         assertEquals(0, projections.count { it is ReverseProjection.Refused })
         assertEquals(11, projections.count { it is ReverseProjection.PairedRequired })
     }
@@ -118,8 +118,16 @@ class Fabric1201To1211UnifiedShadowPilotTest {
     @Test
     fun `shadow matches Fabric1201TypedApiPass bit-exact`() {
         val ruleSet = loadRuleSet()
-        val authPass = RulePacks.create("fabric1201-fabric1211", fabric1201Context(), PipelineOptions(offline = true))
-            .single { it.name == "Fabric 1.20.1 -> 1.21.1 Typed Java API" }
+        val livePasses = RulePacks.create("fabric1201-fabric1211", fabric1201Context(), PipelineOptions(offline = true))
+        val typedPass = livePasses.single { it.name == "Fabric 1.20.1 -> 1.21.1 Typed Java API" }
+        val publishPass = livePasses.single { it.name == "Fabric 1.20.1 -> 1.21.1 Resources & Validation" }
+        val authPass = object : com.modporter.core.pipeline.Pass by typedPass {
+            override fun apply(projectDir: Path): com.modporter.core.pipeline.PassResult {
+                val res = typedPass.apply(projectDir)
+                val pub = publishPass.apply(projectDir)
+                return if (pub.errorCount == 0) res else res.copy(errors = res.errors + pub.errors, refusals = res.refusals + pub.refusals)
+            }
+        }
         val shadowAdapter = buildTypedApiShadowAdapter(ruleSet, sdkAvailable = { true })
 
         val baseFiles = mapOf(

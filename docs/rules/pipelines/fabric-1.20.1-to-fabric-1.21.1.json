@@ -3,11 +3,14 @@
   "packs": [
     "fabric1201-fabric1211"
   ],
-  "tables": {},
+  "tables": {
+    "type-renames.tsv": "type-pairs"
+  },
   "directionSpecific": [
     "Fabric1201ProjectLayout.kt",
     "Fabric1201AstResolver.kt",
     "Fabric1201SdkContext.kt",
+    "Fabric1201TypeRenameTable.kt",
     "Fabric1201AtlasBridgeGenerator.kt",
     "Fabric1201GradleBuildPass.kt",
     "Fabric1201TypedApiPass.kt",

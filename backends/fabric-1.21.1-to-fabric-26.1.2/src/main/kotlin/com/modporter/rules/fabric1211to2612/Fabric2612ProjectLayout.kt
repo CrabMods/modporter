@@ -38,15 +38,19 @@ internal object Fabric2612ProjectLayout {
         val mixinDeclarations: List<MixinDeclaration>,
         val properties: Map<String, String>,
         val buildGradleText: String?,
+        val extraStagedJavaFiles: List<Path> = emptyList(),
     ) {
         val primaryJavaRoot: Path get() = javaRoots.firstOrNull() ?: root.resolve("src/main/java")
+        val clientJavaRoot: Path get() = root.resolve("src/client/java").takeIf { it.isDirectory() } ?: primaryJavaRoot
         val primaryResourceRoot: Path get() = resourceRoots.firstOrNull() ?: root.resolve("src/main/resources")
         val allJavaFiles: List<Path>
-            get() = javaRoots.filter { it.isDirectory() }.flatMap { dir ->
+            get() = (javaRoots.filter { it.isDirectory() }.flatMap { dir ->
                 Files.walk(dir).use { s ->
                     s.filter { it.isRegularFile() && it.extension == "java" }.sorted().toList()
                 }
-            }.distinct()
+            }.map { it.toAbsolutePath().normalize() } + extraStagedJavaFiles.map { it.toAbsolutePath().normalize() })
+                .distinct()
+                .sorted()
     }
 
     private val SRC_DIR_PLUS_EQ = Regex(
@@ -54,11 +58,14 @@ internal object Fabric2612ProjectLayout {
     )
     private val QUOTED = Regex("""['"]([^'"]+)['"]""")
 
-    fun parseProperties(projectDir: Path): Map<String, String> {
-        val f = projectDir.resolve("gradle.properties")
-        if (!f.isRegularFile()) return emptyMap()
+    fun parseProperties(projectDir: Path, sdk: Fabric2612SdkContext? = null): Map<String, String> {
+        val root = projectDir.toAbsolutePath().normalize()
+        val f = root.resolve("gradle.properties")
+        val exists = sdk?.fileExists(root, f) ?: f.isRegularFile()
+        if (!exists) return emptyMap()
+        val text = sdk?.readText(root, f) ?: f.readText()
         val out = linkedMapOf<String, String>()
-        for (raw in f.readText().lineSequence()) {
+        for (raw in text.lineSequence()) {
             val line = raw.trim()
             if (line.isEmpty() || line.startsWith("#") || line.startsWith("!")) continue
             val eq = line.indexOf('=').takeIf { it >= 0 } ?: line.indexOf(':')
@@ -68,9 +75,32 @@ internal object Fabric2612ProjectLayout {
         return out
     }
 
-    fun detectMappingMode(buildText: String?): MappingMode {
+    fun findVersionCatalogFiles(projectDir: Path, sdk: Fabric2612SdkContext? = null): List<Path> {
+        val root = projectDir.toAbsolutePath().normalize()
+        fun exists(p: Path): Boolean = sdk?.fileExists(root, p) ?: p.isRegularFile()
+        fun read(p: Path): String = sdk?.readText(root, p) ?: p.readText()
+        val found = linkedSetOf<Path>()
+        val std = root.resolve("gradle/libs.versions.toml").normalize()
+        if (exists(std)) found.add(std)
+        val settingsFile = listOf(root.resolve("settings.gradle.kts"), root.resolve("settings.gradle")).firstOrNull { exists(it) }
+        if (settingsFile != null) {
+            val sText = read(settingsFile)
+            val fromFilesRx = Regex("""from\s*\(\s*files\s*\(\s*['"]([^'"]+\.toml)['"]\s*\)\s*\)""")
+            for (m in fromFilesRx.findAll(sText)) {
+                val p = root.resolve(m.groupValues[1]).normalize()
+                if (p.startsWith(root) && exists(p)) found.add(p)
+            }
+        }
+        return found.toList()
+    }
+
+    fun detectMappingMode(buildText: String?, catalogTexts: List<String> = emptyList()): MappingMode {
         if (buildText == null) return MappingMode.UNKNOWN
-        val hasYarn = Regex("""\bmappings\s*\(?\s*['"]net\.fabricmc:yarn:""").containsMatchIn(buildText)
+        val catalogHasYarn = catalogTexts.any { t ->
+            t.contains("net.fabricmc") && Regex("""\bname\s*=\s*['"]yarn['"]|net\.fabricmc:yarn""").containsMatchIn(t)
+        }
+        val hasYarn = Regex("""\bmappings\s*\(?\s*['"]net\.fabricmc:yarn:""").containsMatchIn(buildText) ||
+            (catalogHasYarn && Regex("""\bmappings\b[^\r\n]*\byarn\b""").containsMatchIn(buildText))
         val hasOfficial = Regex("""\bmappings\s*\(?\s*loom\.officialMojangMappings\s*\(\s*\)""").containsMatchIn(buildText)
         return when {
             hasYarn && hasOfficial -> MappingMode.AMBIGUOUS
@@ -80,13 +110,18 @@ internal object Fabric2612ProjectLayout {
         }
     }
 
-    fun inspect(projectDir: Path): ProjectInfo {
+    fun inspect(projectDir: Path, sdk: Fabric2612SdkContext? = null): ProjectInfo {
         val root = projectDir.toAbsolutePath().normalize()
-        val buildFile = root.resolve("build.gradle")
-        val buildText = if (buildFile.isRegularFile()) buildFile.readText() else null
+        fun exists(p: Path): Boolean = sdk?.fileExists(root, p) ?: p.isRegularFile()
+        fun read(p: Path): String = sdk?.readText(root, p) ?: p.readText()
+        val buildFile = root.resolve("build.gradle").takeIf { exists(it) }
+            ?: root.resolve("build.gradle.kts").takeIf { exists(it) }
+        val buildText = buildFile?.let { read(it) }
 
         val javaRels = linkedSetOf("src/main/java")
         val resRels = linkedSetOf("src/main/resources")
+        if (root.resolve("src/client/java").isDirectory()) javaRels.add("src/client/java")
+        if (root.resolve("src/client/resources").isDirectory()) resRels.add("src/client/resources")
         if (buildText != null) {
             for (m in SRC_DIR_PLUS_EQ.findAll(buildText)) {
                 val target = if (m.groupValues[1] == "java") javaRels else resRels
@@ -99,12 +134,18 @@ internal object Fabric2612ProjectLayout {
         val javaRoots = javaRels.map { root.resolve(it) }.filter { it.isDirectory() }.ifEmpty { listOf(root.resolve("src/main/java")) }
         val resRoots = resRels.map { root.resolve(it) }.filter { it.isDirectory() }.ifEmpty { listOf(root.resolve("src/main/resources")) }
 
-        val fmj = resRoots.map { it.resolve("fabric.mod.json") }.firstOrNull { it.isRegularFile() }
+        val props = parseProperties(root, sdk)
+        val catalogTexts = findVersionCatalogFiles(root, sdk).map { read(it) }
+        val fmj = resRoots.map { it.resolve("fabric.mod.json") }.firstOrNull { exists(it) }
         var modId: String? = null
         val mixins = mutableListOf<MixinDeclaration>()
         if (fmj != null) {
-            val obj = runCatching { Json.parseToJsonElement(fmj.readText()).jsonObject }.getOrNull()
-            modId = obj?.get("id")?.jsonPrimitive?.content
+            val obj = runCatching { Json.parseToJsonElement(read(fmj)).jsonObject }.getOrNull()
+            val rawModId = obj?.get("id")?.jsonPrimitive?.content
+            modId = rawModId?.let { raw ->
+                val ph = Regex("""^\$\{([A-Za-z0-9_.-]+)\}$""").matchEntire(raw.trim())
+                if (ph != null) props[ph.groupValues[1]] ?: raw else raw
+            }
             val arr = obj?.get("mixins") as? JsonArray
             if (arr != null) {
                 for (el in arr) {
@@ -114,8 +155,8 @@ internal object Fabric2612ProjectLayout {
                             (el["environment"]?.jsonPrimitive?.content ?: "*")
                         else -> continue
                     }
-                    val cfgPath = resRoots.map { it.resolve(cfgName) }.firstOrNull { it.isRegularFile() }
-                    val cfgObj = cfgPath?.let { p -> runCatching { Json.parseToJsonElement(p.readText()).jsonObject }.getOrNull() }
+                    val cfgPath = resRoots.map { it.resolve(cfgName) }.firstOrNull { exists(it) }
+                    val cfgObj = cfgPath?.let { p -> runCatching { Json.parseToJsonElement(read(p)).jsonObject }.getOrNull() }
                     mixins.add(
                         MixinDeclaration(
                             configName = cfgName,
@@ -131,13 +172,16 @@ internal object Fabric2612ProjectLayout {
                 }
             }
         }
-        return ProjectInfo(root, javaRoots, resRoots, fmj, modId, detectMappingMode(buildText), mixins, parseProperties(root), buildText)
+        val extraStaged = sdk?.stagedJavaFiles(root, javaRoots).orEmpty()
+        return ProjectInfo(root, javaRoots, resRoots, fmj, modId, detectMappingMode(buildText, catalogTexts), mixins, props, buildText, extraStaged)
     }
 
     fun isFabricProject(projectDir: Path): Boolean {
         val root = projectDir.toAbsolutePath().normalize()
         if (!root.resolve("build.gradle").isRegularFile() && !root.resolve("build.gradle.kts").isRegularFile()) return false
         val info = inspect(root)
-        return info.fabricModJson != null || (info.buildGradleText?.contains("fabric-loom") == true)
+        return info.fabricModJson != null ||
+            (info.buildGradleText?.contains("fabric-loom") == true) ||
+            (info.buildGradleText?.contains("libs.plugins.loom") == true)
     }
 }

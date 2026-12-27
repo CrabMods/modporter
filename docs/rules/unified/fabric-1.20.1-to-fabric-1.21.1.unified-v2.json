@@ -6,12 +6,83 @@
   "rules": [
     {
       "confidence": "HIGH",
+      "description": "Rename type net.minecraft.block.enums.Instrument to net.minecraft.block.enums.NoteBlockInstrument",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/resources/routes/fabric1201to1211/type-renames.tsv#5",
+          "sha256": "2f2838d8ccf25d9e860763c07901765ec3f959b47c297ee777f99d80320c0221"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.type.net-minecraft-block-enums-instrument-to-net-minecraft-block-enums-noteblockinstrument",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target net.minecraft.block.enums.NoteBlockInstrument",
+        "MISSING_TARGET_SDK": "Target SDK does not declare net.minecraft.block.enums.NoteBlockInstrument",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.block.enums.NoteBlockInstrument"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.block.enums.Instrument"
+      },
+      "target": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.block.enums.NoteBlockInstrument"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename type net.minecraft.block.SandBlock to net.minecraft.block.ColoredFallingBlock",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/resources/routes/fabric1201to1211/type-renames.tsv#15",
+          "sha256": "2f2838d8ccf25d9e860763c07901765ec3f959b47c297ee777f99d80320c0221"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.type.net-minecraft-block-sandblock-to-net-minecraft-block-coloredfallingblock",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target net.minecraft.block.ColoredFallingBlock",
+        "MISSING_TARGET_SDK": "Target SDK does not declare net.minecraft.block.ColoredFallingBlock",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.block.ColoredFallingBlock"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.block.SandBlock"
+      },
+      "target": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.block.ColoredFallingBlock"
+      }
+    },
+    {
+      "confidence": "HIGH",
       "description": "Rename Fabric Yarn 1.20.1 type net.minecraft.client.item.TooltipContext to Fabric Yarn 1.21.1 net.minecraft.item.tooltip.TooltipType",
       "evidence": [
         {
+          "kind": "table-row",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/resources/routes/fabric1201to1211/type-renames.tsv#2",
+          "sha256": "2f2838d8ccf25d9e860763c07901765ec3f959b47c297ee777f99d80320c0221"
+        },
+        {
           "kind": "source-file",
           "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
-          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+          "sha256": "adca05d220f702e901306f1cba8c65cbb1aa15f5436cf06a8b749cac925b175d"
         }
       ],
       "guards": [
@@ -42,9 +113,14 @@
       "description": "Rename Fabric Yarn 1.20.1 type net.minecraft.client.item.TooltipData to Fabric Yarn 1.21.1 net.minecraft.item.tooltip.TooltipData",
       "evidence": [
         {
+          "kind": "table-row",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/resources/routes/fabric1201to1211/type-renames.tsv#3",
+          "sha256": "2f2838d8ccf25d9e860763c07901765ec3f959b47c297ee777f99d80320c0221"
+        },
+        {
           "kind": "source-file",
           "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
-          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+          "sha256": "adca05d220f702e901306f1cba8c65cbb1aa15f5436cf06a8b749cac925b175d"
         }
       ],
       "guards": [
@@ -72,12 +148,83 @@
     },
     {
       "confidence": "HIGH",
+      "description": "Rename type net.minecraft.client.render.entity.feature.SnowmanPumpkinFeatureRenderer to net.minecraft.client.render.entity.feature.SnowGolemPumpkinFeatureRenderer",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/resources/routes/fabric1201to1211/type-renames.tsv#12",
+          "sha256": "2f2838d8ccf25d9e860763c07901765ec3f959b47c297ee777f99d80320c0221"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.type.net-minecraft-client-render-entity-feature-snowmanpumpkinfeaturerenderer-to-net-minecraft-client-render-entity-feature-snowgolempumpkinfeaturerenderer",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target net.minecraft.client.render.entity.feature.SnowGolemPumpkinFeatureRenderer",
+        "MISSING_TARGET_SDK": "Target SDK does not declare net.minecraft.client.render.entity.feature.SnowGolemPumpkinFeatureRenderer",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.client.render.entity.feature.SnowGolemPumpkinFeatureRenderer"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.client.render.entity.feature.SnowmanPumpkinFeatureRenderer"
+      },
+      "target": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.client.render.entity.feature.SnowGolemPumpkinFeatureRenderer"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename type net.minecraft.client.util.Session to net.minecraft.client.session.Session",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/resources/routes/fabric1201to1211/type-renames.tsv#7",
+          "sha256": "2f2838d8ccf25d9e860763c07901765ec3f959b47c297ee777f99d80320c0221"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.type.net-minecraft-client-util-session-to-net-minecraft-client-session-session",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target net.minecraft.client.session.Session",
+        "MISSING_TARGET_SDK": "Target SDK does not declare net.minecraft.client.session.Session",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.client.session.Session"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.client.util.Session"
+      },
+      "target": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.client.session.Session"
+      }
+    },
+    {
+      "confidence": "HIGH",
       "description": "Rename Fabric Yarn 1.20.1 type net.minecraft.item.FoodComponent to Fabric Yarn 1.21.1 net.minecraft.component.type.FoodComponent",
       "evidence": [
         {
+          "kind": "table-row",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/resources/routes/fabric1201to1211/type-renames.tsv#4",
+          "sha256": "2f2838d8ccf25d9e860763c07901765ec3f959b47c297ee777f99d80320c0221"
+        },
+        {
           "kind": "source-file",
           "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
-          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+          "sha256": "adca05d220f702e901306f1cba8c65cbb1aa15f5436cf06a8b749cac925b175d"
         }
       ],
       "guards": [
@@ -105,12 +252,243 @@
     },
     {
       "confidence": "HIGH",
+      "description": "Rename type net.minecraft.particle.DefaultParticleType to net.minecraft.particle.SimpleParticleType",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/resources/routes/fabric1201to1211/type-renames.tsv#6",
+          "sha256": "2f2838d8ccf25d9e860763c07901765ec3f959b47c297ee777f99d80320c0221"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.type.net-minecraft-particle-defaultparticletype-to-net-minecraft-particle-simpleparticletype",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target net.minecraft.particle.SimpleParticleType",
+        "MISSING_TARGET_SDK": "Target SDK does not declare net.minecraft.particle.SimpleParticleType",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.particle.SimpleParticleType"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.particle.DefaultParticleType"
+      },
+      "target": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.particle.SimpleParticleType"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename type net.minecraft.server.world.ThreadedAnvilChunkStorage to net.minecraft.server.world.ServerChunkLoadingManager",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/resources/routes/fabric1201to1211/type-renames.tsv#14",
+          "sha256": "2f2838d8ccf25d9e860763c07901765ec3f959b47c297ee777f99d80320c0221"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.type.net-minecraft-server-world-threadedanvilchunkstorage-to-net-minecraft-server-world-serverchunkloadingmanager",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target net.minecraft.server.world.ServerChunkLoadingManager",
+        "MISSING_TARGET_SDK": "Target SDK does not declare net.minecraft.server.world.ServerChunkLoadingManager",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.server.world.ServerChunkLoadingManager"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.server.world.ThreadedAnvilChunkStorage"
+      },
+      "target": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.server.world.ServerChunkLoadingManager"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename type net.minecraft.text.LiteralTextContent to net.minecraft.text.PlainTextContent.Literal",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/resources/routes/fabric1201to1211/type-renames.tsv#8",
+          "sha256": "2f2838d8ccf25d9e860763c07901765ec3f959b47c297ee777f99d80320c0221"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.type.net-minecraft-text-literaltextcontent-to-net-minecraft-text-plaintextcontent-literal",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target net.minecraft.text.PlainTextContent.Literal",
+        "MISSING_TARGET_SDK": "Target SDK does not declare net.minecraft.text.PlainTextContent.Literal",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.text.PlainTextContent.Literal"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.text.LiteralTextContent"
+      },
+      "target": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.text.PlainTextContent.Literal"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename type net.minecraft.util.math.BlockPointerImpl to net.minecraft.util.math.BlockPointer",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/resources/routes/fabric1201to1211/type-renames.tsv#9",
+          "sha256": "2f2838d8ccf25d9e860763c07901765ec3f959b47c297ee777f99d80320c0221"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.type.net-minecraft-util-math-blockpointerimpl-to-net-minecraft-util-math-blockpointer",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target net.minecraft.util.math.BlockPointer",
+        "MISSING_TARGET_SDK": "Target SDK does not declare net.minecraft.util.math.BlockPointer",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.util.math.BlockPointer"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.util.math.BlockPointerImpl"
+      },
+      "target": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.util.math.BlockPointer"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename type net.minecraft.world.MobSpawnerEntry to net.minecraft.block.spawner.MobSpawnerEntry",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/resources/routes/fabric1201to1211/type-renames.tsv#10",
+          "sha256": "2f2838d8ccf25d9e860763c07901765ec3f959b47c297ee777f99d80320c0221"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.type.net-minecraft-world-mobspawnerentry-to-net-minecraft-block-spawner-mobspawnerentry",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target net.minecraft.block.spawner.MobSpawnerEntry",
+        "MISSING_TARGET_SDK": "Target SDK does not declare net.minecraft.block.spawner.MobSpawnerEntry",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.block.spawner.MobSpawnerEntry"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.world.MobSpawnerEntry"
+      },
+      "target": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.block.spawner.MobSpawnerEntry"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename type net.minecraft.world.MobSpawnerLogic to net.minecraft.block.spawner.MobSpawnerLogic",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/resources/routes/fabric1201to1211/type-renames.tsv#11",
+          "sha256": "2f2838d8ccf25d9e860763c07901765ec3f959b47c297ee777f99d80320c0221"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.type.net-minecraft-world-mobspawnerlogic-to-net-minecraft-block-spawner-mobspawnerlogic",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target net.minecraft.block.spawner.MobSpawnerLogic",
+        "MISSING_TARGET_SDK": "Target SDK does not declare net.minecraft.block.spawner.MobSpawnerLogic",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.block.spawner.MobSpawnerLogic"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.world.MobSpawnerLogic"
+      },
+      "target": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.block.spawner.MobSpawnerLogic"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename type net.minecraft.world.spawner.Spawner to net.minecraft.world.spawner.SpecialSpawner",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/resources/routes/fabric1201to1211/type-renames.tsv#13",
+          "sha256": "2f2838d8ccf25d9e860763c07901765ec3f959b47c297ee777f99d80320c0221"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "fabric-1.20.1-to-fabric-1.21.1.type.net-minecraft-world-spawner-spawner-to-net-minecraft-world-spawner-specialspawner",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple source types target net.minecraft.world.spawner.SpecialSpawner",
+        "MISSING_TARGET_SDK": "Target SDK does not declare net.minecraft.world.spawner.SpecialSpawner",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows source type for net.minecraft.world.spawner.SpecialSpawner"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.world.spawner.Spawner"
+      },
+      "target": {
+        "namespace": "yarn",
+        "owner": "net.minecraft.world.spawner.SpecialSpawner"
+      }
+    },
+    {
+      "confidence": "HIGH",
       "description": "Rename FoodComponent.getHunger() to FoodComponent.nutrition()",
       "evidence": [
         {
           "kind": "source-file",
           "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
-          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+          "sha256": "adca05d220f702e901306f1cba8c65cbb1aa15f5436cf06a8b749cac925b175d"
         }
       ],
       "guards": [
@@ -147,7 +525,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
-          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+          "sha256": "adca05d220f702e901306f1cba8c65cbb1aa15f5436cf06a8b749cac925b175d"
         }
       ],
       "guards": [
@@ -184,7 +562,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
-          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+          "sha256": "adca05d220f702e901306f1cba8c65cbb1aa15f5436cf06a8b749cac925b175d"
         }
       ],
       "guards": [
@@ -221,7 +599,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
-          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+          "sha256": "adca05d220f702e901306f1cba8c65cbb1aa15f5436cf06a8b749cac925b175d"
         }
       ],
       "guards": [
@@ -265,7 +643,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
-          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+          "sha256": "adca05d220f702e901306f1cba8c65cbb1aa15f5436cf06a8b749cac925b175d"
         }
       ],
       "guards": [
@@ -307,7 +685,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
-          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+          "sha256": "adca05d220f702e901306f1cba8c65cbb1aa15f5436cf06a8b749cac925b175d"
         }
       ],
       "guards": [
@@ -343,7 +721,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
-          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+          "sha256": "adca05d220f702e901306f1cba8c65cbb1aa15f5436cf06a8b749cac925b175d"
         }
       ],
       "guards": [
@@ -381,7 +759,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
-          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+          "sha256": "adca05d220f702e901306f1cba8c65cbb1aa15f5436cf06a8b749cac925b175d"
         }
       ],
       "guards": [
@@ -421,7 +799,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
-          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+          "sha256": "adca05d220f702e901306f1cba8c65cbb1aa15f5436cf06a8b749cac925b175d"
         }
       ],
       "guards": [
@@ -461,7 +839,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
-          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+          "sha256": "adca05d220f702e901306f1cba8c65cbb1aa15f5436cf06a8b749cac925b175d"
         }
       ],
       "guards": [
@@ -498,7 +876,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201TypedApiPass.kt",
-          "sha256": "4469c0029c10017e71c3a9b5dacd7c7d75049b66e7af19a577fe7b21c07832da"
+          "sha256": "adca05d220f702e901306f1cba8c65cbb1aa15f5436cf06a8b749cac925b175d"
         }
       ],
       "guards": [
@@ -536,7 +914,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201ResourceAndValidationPass.kt",
-          "sha256": "cd67d89220df32abefca7845f9f0b511645540c41b79e18d180f65c0741cac4d"
+          "sha256": "fc32698e00015f2a6359eb44eb6e359c1b4f68c43edc7457705cdec80cb227f3"
         }
       ],
       "guards": [
@@ -567,7 +945,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201ResourceAndValidationPass.kt",
-          "sha256": "cd67d89220df32abefca7845f9f0b511645540c41b79e18d180f65c0741cac4d"
+          "sha256": "fc32698e00015f2a6359eb44eb6e359c1b4f68c43edc7457705cdec80cb227f3"
         }
       ],
       "guards": [
@@ -599,7 +977,7 @@
         {
           "kind": "source-file",
           "location": "backends/fabric-1.20.1-to-fabric-1.21.1/src/main/kotlin/com/modporter/rules/fabric1201to1211/Fabric1201ResourceAndValidationPass.kt",
-          "sha256": "cd67d89220df32abefca7845f9f0b511645540c41b79e18d180f65c0741cac4d"
+          "sha256": "fc32698e00015f2a6359eb44eb6e359c1b4f68c43edc7457705cdec80cb227f3"
         }
       ],
       "guards": [

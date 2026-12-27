@@ -1035,8 +1035,16 @@ class MultiLoaderShadowEquivalencePilotTest {
             MigrationRoutes.planner.plan(PlatformCoordinate("fabric", "1.20.1"), PlatformCoordinate("fabric", "1.21.1")),
             allowExperimental = true,
         )
-        val authoritative: Pass = RulePacks.create("fabric1201-fabric1211", ctx, PipelineOptions(offline = true))
-            .single { it.name == "Fabric 1.20.1 -> 1.21.1 Typed Java API" }
+        val livePasses = RulePacks.create("fabric1201-fabric1211", ctx, PipelineOptions(offline = true))
+        val typedPass = livePasses.single { it.name == "Fabric 1.20.1 -> 1.21.1 Typed Java API" }
+        val publishPass = livePasses.single { it.name == "Fabric 1.20.1 -> 1.21.1 Resources & Validation" }
+        val authoritative: Pass = object : Pass by typedPass {
+            override fun apply(projectDir: Path): com.modporter.core.pipeline.PassResult {
+                val res = typedPass.apply(projectDir)
+                val pub = publishPass.apply(projectDir)
+                return if (pub.errorCount == 0) res else res.copy(errors = res.errors + pub.errors, refusals = res.refusals + pub.refusals)
+            }
+        }
 
         fun fabricScaffold(javaRel: String, javaSource: String): Map<String, String> = mapOf(
             "gradle.properties" to "minecraft_version=1.20.1\nyarn_mappings=1.20.1+build.10\nloader_version=0.16.10\nfabric_version=0.92.6+1.20.1\n",

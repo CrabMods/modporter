@@ -5,6 +5,13 @@ import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSol
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
+import com.modporter.core.pipeline.EditBatch
+import com.modporter.core.pipeline.FileBaseline
+import com.modporter.core.pipeline.FilePublishPlan
+import com.modporter.core.pipeline.FilePublishTransaction
+import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.PublishOutcome
+import com.modporter.core.pipeline.PublicationStatus
 import com.modporter.registry.SdkPair
 import javassist.ClassPool
 import javassist.CtClass
@@ -12,8 +19,10 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayInputStream
+import java.io.IOException
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
 import java.util.jar.JarFile
@@ -25,12 +34,15 @@ import kotlin.io.path.isRegularFile
  * Shared paired SDK context for a single Fabric 1.20.1 -> Fabric 1.21.1 `--sdk-lock` run.
  * Uses Javassist bytecode indices, JavaParser symbol solvers, and in-memory nested JiJ scanning.
  */
-internal class Fabric1201SdkContext(val sdkPair: SdkPair? = null) {
+internal class Fabric1201SdkContext(
+    val sdkPair: SdkPair? = null,
+) {
     data class GeneratedJava(
         val relPath: String,
         val source: String,
         val description: String,
         val ruleId: String,
+        val clientSide: Boolean = false,
     )
 
     data class GeneratedResource(
@@ -91,9 +103,35 @@ internal class Fabric1201SdkContext(val sdkPair: SdkPair? = null) {
             }
         }
 
-        fun hasClass(fqn: String): Boolean = fqn in loadedClassNames || runCatching { pool.getOrNull(fqn) != null }.getOrDefault(false)
+        private fun candidateJvmNames(fqn: String): List<String> {
+            val clean = fqn.trim()
+            if (clean.isEmpty()) return emptyList()
+            val out = linkedSetOf(clean)
+            if (!clean.contains('$') && clean.contains('.')) {
+                val parts = clean.split('.')
+                var idx = parts.size - 1
+                while (idx >= 1) {
+                    val outer = parts.subList(0, idx).joinToString(".")
+                    val inner = parts.subList(idx, parts.size).joinToString("$")
+                    out.add("$outer$$inner")
+                    idx--
+                }
+            }
+            return out.toList()
+        }
 
-        fun getClass(fqn: String): CtClass? = runCatching { pool.getOrNull(fqn) }.getOrNull()
+        fun hasClass(fqn: String): Boolean =
+            candidateJvmNames(fqn).any { name ->
+                name in loadedClassNames || runCatching { pool.getOrNull(name) != null }.getOrDefault(false)
+            }
+
+        fun getClass(fqn: String): CtClass? {
+            for (name in candidateJvmNames(fqn)) {
+                val ct = runCatching { pool.getOrNull(name) }.getOrNull()
+                if (ct != null) return ct
+            }
+            return null
+        }
 
         fun findMethods(ownerFqn: String, methodName: String): List<String> {
             val ct = getClass(ownerFqn) ?: return emptyList()
@@ -110,6 +148,49 @@ internal class Fabric1201SdkContext(val sdkPair: SdkPair? = null) {
         fun hasField(ownerFqn: String, fieldName: String): Boolean {
             val ct = getClass(ownerFqn) ?: return false
             return runCatching { ct.getDeclaredField(fieldName) != null }.getOrDefault(false)
+        }
+
+        // An inherited declaration alone does not prove the owner or descriptor encoded
+        // at a Mixin INVOKE site. Inspect the selected caller's actual method references.
+        fun staticCalls(owner: String, method: String, descriptor: String): List<String>? {
+            val caller = getClass(owner)?.declaredMethods?.singleOrNull {
+                it.name == method && it.signature == descriptor
+            } ?: return null
+            val info = caller.methodInfo2
+            val it = info.codeAttribute?.iterator() ?: return null
+            val cp = info.constPool
+            return buildList {
+                while (it.hasNext()) {
+                    val pc = it.next()
+                    if (it.byteAt(pc) != javassist.bytecode.Opcode.INVOKESTATIC) continue
+                    val ref = it.u16bitAt(pc + 1)
+                    if (cp.getTag(ref) != javassist.bytecode.ConstPool.CONST_Methodref) continue
+                    val target = cp.getMethodrefClassName(ref).replace('.', '/')
+                    add("L$target;" + cp.getMethodrefName(ref) + cp.getMethodrefType(ref))
+                }
+            }
+        }
+
+        fun fieldDescriptor(ownerFqn: String, fieldName: String): String? {
+            val ct = getClass(ownerFqn) ?: return null
+            val f = runCatching { ct.getDeclaredField(fieldName) }.getOrNull() ?: return null
+            return runCatching { f.signature }.getOrNull()
+        }
+
+        fun directParents(fqn: String): Set<String> {
+            val ct = getClass(fqn) ?: getClass(fqn.replace('.', '$')) ?: return emptySet()
+            val cf = runCatching { ct.classFile2 }.getOrNull() ?: return emptySet()
+            val parents = linkedSetOf<String>()
+            val sup = cf.superclass
+            if (!sup.isNullOrBlank() && sup != "java.lang.Object") {
+                parents.add(sup.replace('$', '.'))
+            }
+            for (iface in cf.interfaces.orEmpty()) {
+                if (!iface.isNullOrBlank()) {
+                    parents.add(iface.replace('$', '.'))
+                }
+            }
+            return parents
         }
     }
 
@@ -322,45 +403,356 @@ internal class Fabric1201SdkContext(val sdkPair: SdkPair? = null) {
         return solver
     }
 
-    // Per-project shared state accumulated across passes
-    private val generatedJava = ConcurrentHashMap<Path, MutableMap<String, GeneratedJava>>()
-    private val generatedResources = ConcurrentHashMap<Path, MutableMap<String, GeneratedResource>>()
-    private val addedMainEntrypoints = ConcurrentHashMap<Path, MutableSet<String>>()
-    private val addedClientEntrypoints = ConcurrentHashMap<Path, MutableSet<String>>()
-    private val addedClientMixins = ConcurrentHashMap<Path, MutableSet<String>>()
+    private class ProjectRun(root: Path) {
+        val generatedJava = linkedMapOf<String, GeneratedJava>()
+        val generatedResources = linkedMapOf<String, GeneratedResource>()
+        val addedMainEntrypoints = linkedSetOf<String>()
+        val addedClientEntrypoints = linkedSetOf<String>()
+        val addedClientMixins = linkedSetOf<String>()
+        val migratedShapedRecipeTypes = linkedSetOf<String>()
+        val retiredMixinClasses = linkedSetOf<String>()
+        val staging = StagedFs(root)
+        val batch = EditBatch()
+        var refused = false
+    }
+
+    private val runs = ConcurrentHashMap<Path, ProjectRun>()
+    private fun state(project: Path): ProjectRun {
+        val norm = project.toAbsolutePath().normalize()
+        return runs.computeIfAbsent(norm) { ProjectRun(norm) }
+    }
+
+    fun finishProject(project: Path) {
+        runs.remove(project.toAbsolutePath().normalize())?.let { run ->
+            if (run.batch.status == PublicationStatus.STAGED) run.batch.discard()
+            run.staging.clear()
+        }
+    }
+
+    fun trackResult(project: Path, result: PassResult): PassResult =
+        state(project).batch.track(result)
+
+    fun flushOrDiscard(project: Path, result: PassResult, write: Boolean): PassResult {
+        val norm = project.toAbsolutePath().normalize()
+        val run = state(norm)
+        val batch = run.batch
+        val blocked = run.refused || result.errorCount != 0 || result.skipped.isNotEmpty()
+        if (!write) {
+            return batch.preview().track(result)
+        }
+        if (blocked) {
+            return batch.discard(result)
+        }
+        val (plan, planError) = run.staging.buildPublishPlan(norm)
+        if (planError != null || plan == null) {
+            return batch.discard(result.copy(errors = result.errors + (planError ?: "Invalid publication plan.")))
+        }
+        val conflict = FilePublishTransaction.preflight(plan)
+        if (conflict != null) {
+            return batch.discard(result.copy(errors = result.errors + conflict))
+        }
+        return batch.commitTransaction(result) { FilePublishTransaction().execute(plan) }
+    }
+
+    /**
+     * In-memory staged filesystem supporting intra-pass and cross-pass atomic writes, moves,
+     * deletes, and empty-directory cleanups. Published via the shared [FilePublishTransaction]
+     * strictly when write=true and total refusals across all passes == 0.
+     */
+    class StagedFs(
+        private val root: Path? = null,
+        private val executor: (FilePublishPlan) -> PublishOutcome = { FilePublishTransaction().execute(it) },
+    ) {
+        private val writes = linkedMapOf<Path, String>()
+        private val moves = linkedMapOf<Path, Path>() // dst -> original src on disk
+        private val movedSources = linkedSetOf<Path>()
+        private val deletes = linkedSetOf<Path>()
+        private val cleanupEmptyDirs = linkedSetOf<Path>()
+        private val baselines = ConcurrentHashMap<Path, FileBaseline>()
+
+        private fun norm(path: Path): Path = path.toAbsolutePath().normalize()
+
+        private fun recordBaselineIfMissing(path: Path, bytes: ByteArray? = null) {
+            val n = norm(path)
+            if (baselines.containsKey(n)) return
+            if (bytes != null) {
+                baselines.putIfAbsent(n, FileBaseline.Present(FilePublishTransaction.sha256(bytes)))
+                return
+            }
+            when {
+                Files.notExists(n, NOFOLLOW_LINKS) -> baselines.putIfAbsent(n, FileBaseline.Absent)
+                !Files.isSymbolicLink(n) && Files.isRegularFile(n, NOFOLLOW_LINKS) -> {
+                    runCatching { Files.readAllBytes(n) }.getOrNull()?.let { live ->
+                        baselines.putIfAbsent(n, FileBaseline.Present(FilePublishTransaction.sha256(live)))
+                    }
+                }
+            }
+        }
+
+        fun stageWrite(path: Path, content: String) {
+            val n = norm(path)
+            recordBaselineIfMissing(n)
+            deletes.remove(n)
+            writes[n] = content
+        }
+
+        fun stageMove(src: Path, dst: Path) {
+            val ns = norm(src)
+            val nd = norm(dst)
+            if (ns == nd) return
+            recordBaselineIfMissing(ns)
+            recordBaselineIfMissing(nd)
+            deletes.remove(nd)
+            val stagedContent = writes.remove(ns)
+            if (stagedContent != null) {
+                writes[nd] = stagedContent
+                val origSrc = moves.remove(ns)
+                if (origSrc != null) {
+                    moves[nd] = origSrc
+                } else if (Files.exists(ns)) {
+                    deletes.add(ns)
+                    movedSources.add(ns)
+                }
+            } else {
+                val origSrc = moves.remove(ns) ?: ns
+                recordBaselineIfMissing(origSrc)
+                moves[nd] = origSrc
+                movedSources.add(ns)
+                movedSources.add(origSrc)
+            }
+        }
+
+        fun stageDelete(path: Path) {
+            val n = norm(path)
+            recordBaselineIfMissing(n)
+            writes.remove(n)
+            val origSrc = moves.remove(n)
+            if (origSrc != null) {
+                recordBaselineIfMissing(origSrc)
+                deletes.add(origSrc)
+            }
+            deletes.add(n)
+        }
+
+        fun stageCleanupEmptyDir(dir: Path) {
+            cleanupEmptyDirs.add(norm(dir))
+        }
+
+        fun exists(path: Path): Boolean {
+            val n = norm(path)
+            if (n in writes || n in moves) return true
+            if (n in deletes || n in movedSources) return false
+            return Files.exists(n)
+        }
+
+        fun isRegularFile(path: Path): Boolean {
+            val n = norm(path)
+            if (n in writes || n in moves) return true
+            if (n in deletes || n in movedSources) return false
+            return Files.isRegularFile(n)
+        }
+
+        fun readText(path: Path): String {
+            val n = norm(path)
+            writes[n]?.let { return it }
+            val live = moves[n] ?: n
+            val bytes = Files.readAllBytes(live)
+            recordBaselineIfMissing(live, bytes)
+            return bytes.toString(UTF_8)
+        }
+
+        fun readBytes(path: Path): ByteArray {
+            val n = norm(path)
+            writes[n]?.let { return it.toByteArray(UTF_8) }
+            val live = moves[n] ?: n
+            val bytes = Files.readAllBytes(live)
+            recordBaselineIfMissing(live, bytes)
+            return bytes
+        }
+
+        fun listRegularFilesUnder(dir: Path): List<Path> {
+            val nd = norm(dir)
+            val result = linkedSetOf<Path>()
+            if (Files.isDirectory(nd)) {
+                Files.walk(nd).use { s ->
+                    s.filter { Files.isRegularFile(it) }.forEach { p ->
+                        val np = norm(p)
+                        if (np !in deletes && np !in movedSources) result.add(np)
+                    }
+                }
+            }
+            for (p in writes.keys) {
+                if (p.startsWith(nd) && p != nd) result.add(p)
+            }
+            for (p in moves.keys) {
+                if (p.startsWith(nd) && p != nd) result.add(p)
+            }
+            return result.sorted()
+        }
+
+        fun allStagedJavaFiles(baseJavaFiles: List<Path>): List<Path> {
+            val result = linkedSetOf<Path>()
+            for (f in baseJavaFiles) {
+                val nf = norm(f)
+                if (nf !in deletes && nf !in movedSources) result.add(nf)
+            }
+            for (p in writes.keys) {
+                if (p.fileName.toString().endsWith(".java")) result.add(p)
+            }
+            for (p in moves.keys) {
+                if (p.fileName.toString().endsWith(".java")) result.add(p)
+            }
+            return result.sorted()
+        }
+
+        fun blockedAncestor(path: Path): Path? =
+            generateSequence(norm(path).parent) { it.parent }.firstOrNull {
+                it in moves || it in writes ||
+                    (!Files.notExists(it, NOFOLLOW_LINKS) && !Files.isDirectory(it, NOFOLLOW_LINKS))
+            }
+
+        private fun displayRel(base: Path, path: Path): String =
+            if (path.startsWith(base)) base.relativize(path).toString().replace('\\', '/')
+            else path.fileName?.toString() ?: "path"
+
+        fun buildPublishPlan(projectRoot: Path? = root): Pair<FilePublishPlan?, String?> {
+            val destinations = moves.keys + writes.keys
+            val removals = (moves.values + deletes).toSet() - destinations
+            val base = (projectRoot ?: inferCommonRoot(destinations + removals + cleanupEmptyDirs))
+                ?.toAbsolutePath()?.normalize()
+            if (base == null) {
+                if (destinations.isEmpty() && removals.isEmpty() && cleanupEmptyDirs.isEmpty()) {
+                    return null to null
+                }
+                return null to "Missing project root for staged publication."
+            }
+            for (dst in destinations) {
+                if (blockedAncestor(dst) != null) {
+                    return null to "Cannot publish ${displayRel(base, dst)}: blocked or linked parent"
+                }
+                if (dst in moves && !Files.notExists(dst, NOFOLLOW_LINKS)) {
+                    return null to "Cannot publish ${displayRel(base, dst)}: occupied destination"
+                }
+            }
+            for (src in moves.values + deletes) {
+                if (blockedAncestor(src) != null || Files.isSymbolicLink(src) || !Files.isRegularFile(src, NOFOLLOW_LINKS)) {
+                    return null to "Cannot publish ${displayRel(base, src)}: missing or unsafe source"
+                }
+            }
+            val planWrites = linkedMapOf<Path, ByteArray>()
+            for (dst in destinations) {
+                val bytes = writes[dst]?.toByteArray(UTF_8) ?: try {
+                    Files.readAllBytes(moves.getValue(dst))
+                } catch (e: IOException) {
+                    return null to "Cannot publish ${displayRel(base, dst)}: source is not readable (${e.javaClass.simpleName})"
+                }
+                planWrites[dst] = bytes
+            }
+            val planBaselines = LinkedHashMap<Path, FileBaseline>(baselines)
+            for (dst in moves.keys) {
+                planBaselines.putIfAbsent(dst, FileBaseline.Absent)
+            }
+            return FilePublishPlan(
+                root = base,
+                writes = planWrites,
+                deletes = LinkedHashSet(removals),
+                executables = emptySet(),
+                expectedBaselines = planBaselines,
+                cleanupEmptyDirs = LinkedHashSet(cleanupEmptyDirs),
+            ) to null
+        }
+
+        private fun inferCommonRoot(paths: Collection<Path>): Path? {
+            var current = paths.firstOrNull()?.parent ?: return null
+            for (path in paths) {
+                while (!path.startsWith(current)) {
+                    current = current.parent ?: return null
+                }
+            }
+            return current
+        }
+
+        fun flush(projectRoot: Path? = root) {
+            try {
+                val (plan, planError) = buildPublishPlan(projectRoot)
+                if (planError != null) throw IOException(planError)
+                if (plan == null) return
+                when (val outcome = executor(plan)) {
+                    PublishOutcome.Committed -> Unit
+                    is PublishOutcome.Discarded -> throw IOException(outcome.error)
+                    is PublishOutcome.RolledBack -> throw IOException(outcome.error)
+                    is PublishOutcome.PartialOrUnknown -> throw IOException(outcome.errors.joinToString("; "))
+                }
+            } finally {
+                clear()
+            }
+        }
+
+        fun clear() {
+            writes.clear()
+            moves.clear()
+            movedSources.clear()
+            deletes.clear()
+            cleanupEmptyDirs.clear()
+            baselines.clear()
+        }
+    }
+
+    fun staging(project: Path): StagedFs = state(project).staging
+
+    fun recordOutcome(project: Path, blocked: Boolean) {
+        if (blocked) state(project).refused = true
+    }
+
+    fun isBlocked(project: Path): Boolean =
+        runs[project.toAbsolutePath().normalize()]?.refused == true
 
     fun recordGeneratedJava(project: Path, item: GeneratedJava) {
-        generatedJava.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedMapOf() }[item.relPath] = item
+        state(project).generatedJava[item.relPath] = item
     }
 
     fun generatedJava(project: Path): List<GeneratedJava> =
-        generatedJava[project.toAbsolutePath().normalize()]?.values?.toList().orEmpty()
+        runs[project.toAbsolutePath().normalize()]?.generatedJava?.values?.toList().orEmpty()
 
     fun recordGeneratedResource(project: Path, item: GeneratedResource) {
-        generatedResources.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedMapOf() }[item.relPath] = item
+        state(project).generatedResources[item.relPath] = item
     }
 
     fun generatedResources(project: Path): List<GeneratedResource> =
-        generatedResources[project.toAbsolutePath().normalize()]?.values?.toList().orEmpty()
+        runs[project.toAbsolutePath().normalize()]?.generatedResources?.values?.toList().orEmpty()
 
     fun addMainEntrypoint(project: Path, fqn: String) {
-        addedMainEntrypoints.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedSetOf() }.add(fqn)
+        state(project).addedMainEntrypoints.add(fqn)
     }
 
     fun mainEntrypoints(project: Path): Set<String> =
-        addedMainEntrypoints[project.toAbsolutePath().normalize()].orEmpty()
+        runs[project.toAbsolutePath().normalize()]?.addedMainEntrypoints.orEmpty()
 
     fun addClientEntrypoint(project: Path, fqn: String) {
-        addedClientEntrypoints.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedSetOf() }.add(fqn)
+        state(project).addedClientEntrypoints.add(fqn)
     }
 
     fun clientEntrypoints(project: Path): Set<String> =
-        addedClientEntrypoints[project.toAbsolutePath().normalize()].orEmpty()
+        runs[project.toAbsolutePath().normalize()]?.addedClientEntrypoints.orEmpty()
 
     fun addClientMixin(project: Path, simpleName: String) {
-        addedClientMixins.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedSetOf() }.add(simpleName)
+        state(project).addedClientMixins.add(simpleName)
     }
 
     fun clientMixins(project: Path): Set<String> =
-        addedClientMixins[project.toAbsolutePath().normalize()].orEmpty()
+        runs[project.toAbsolutePath().normalize()]?.addedClientMixins.orEmpty()
+
+    fun recordMigratedShapedRecipeType(project: Path, recipeTypeId: String) {
+        state(project).migratedShapedRecipeTypes.add(recipeTypeId)
+    }
+
+    fun migratedShapedRecipeTypeIds(project: Path): Set<String> =
+        runs[project.toAbsolutePath().normalize()]?.migratedShapedRecipeTypes.orEmpty()
+
+    fun recordRetiredMixinClass(project: Path, mixinFqn: String) {
+        state(project).retiredMixinClasses.add(mixinFqn)
+    }
+
+    fun retiredMixinClasses(project: Path): Set<String> =
+        runs[project.toAbsolutePath().normalize()]?.retiredMixinClasses.orEmpty()
 }

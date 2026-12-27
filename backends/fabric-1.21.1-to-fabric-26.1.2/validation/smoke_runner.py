@@ -283,14 +283,26 @@ def _find_built_jars(project_dir: Path) -> list[Path]:
     ]
 
 
+def merge_java_tool_options(existing: str | None) -> str:
+    tokens = (existing or "").strip()
+    additions: list[str] = []
+    if "-Duser.language=" not in tokens:
+        additions.append("-Duser.language=en")
+    if "-Duser.country=" not in tokens:
+        additions.append("-Duser.country=US")
+    if not additions:
+        return tokens
+    if not tokens:
+        return " ".join(additions)
+    return f"{tokens} {' '.join(additions)}"
+
+
 def _gradle_env(base_env: dict[str, str], jdk_home: Path, gradle_home: Path) -> dict[str, str]:
     env = base_env.copy()
     env["JAVA_HOME"] = str(jdk_home)
     env["PATH"] = f"{jdk_home / 'bin'}{os.pathsep}{env.get('PATH', '')}"
     env["GRADLE_USER_HOME"] = str(gradle_home)
-    existing = env.get("JAVA_TOOL_OPTIONS", "").strip()
-    if "-Duser.language=" not in existing:
-        env["JAVA_TOOL_OPTIONS"] = f"{existing} -Duser.language=en -Duser.country=US".strip()
+    env["JAVA_TOOL_OPTIONS"] = merge_java_tool_options(env.get("JAVA_TOOL_OPTIONS"))
     return env
 
 
@@ -427,6 +439,8 @@ def main(argv: list[str] | None = None) -> int:
             check=True,
         )
 
+    port_env = os.environ.copy()
+    port_env["JAVA_TOOL_OPTIONS"] = merge_java_tool_options(port_env.get("JAVA_TOOL_OPTIONS"))
     subprocess.run(
         [
             _java_exe(cli_java_home), "-jar", str(jar_path), "port",
@@ -435,6 +449,7 @@ def main(argv: list[str] | None = None) -> int:
             "--experimental", "--offline", "--sdk-lock", str(sdk_lock),
             "--report", str(report_path),
         ],
+        env=port_env,
         check=True,
     )
     report_text = report_path.read_text(encoding="utf-8")

@@ -5,6 +5,12 @@ import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSol
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
+import com.modporter.core.pipeline.EditBatch
+import com.modporter.core.pipeline.FileBaseline
+import com.modporter.core.pipeline.FilePublishPlan
+import com.modporter.core.pipeline.FilePublishTransaction
+import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.PublishOutcome
 import com.modporter.registry.SdkPair
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -12,6 +18,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayInputStream
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
 import java.util.jar.JarFile
@@ -20,17 +27,83 @@ import kotlin.io.path.isRegularFile
 
 /**
  * Shared paired SDK context for a Fabric 1.21.1 (Yarn or Official) -> unobfuscated Fabric 26.1.2 run.
- * Provides JavaParser SymbolSolvers including in-memory nested Fabric API JiJ JARs (`META-INF/jars`).
+ * Provides JavaParser SymbolSolvers including in-memory nested Fabric API JiJ JARs (`META-INF/jars`),
+ * and buffers cross-pass staged writes for a single publication gate at ValidationPass.
  */
-internal class Fabric2612SdkContext(val sdkPair: SdkPair? = null) {
+internal class Fabric2612SdkContext(
+    val sdkPair: SdkPair? = null,
+    private val mappingsOverride: Fabric2612Mappings? = null,
+    val deferFlush: Boolean = false,
+) {
     data class GeneratedJava(
         val relPath: String,
         val source: String,
         val description: String,
         val ruleId: String,
+        val clientOnly: Boolean = false,
     )
 
     data class ModInfo(val id: String, val version: String, val jar: Path)
+
+    val mappings: Fabric2612Mappings by lazy { mappingsOverride ?: Fabric2612Mappings.load(this) }
+
+    /**
+     * Exact, unique, same-subsystem MC 1.21.1 Official -> MC 26.1.2 top-level package moves
+     * derived directly from `mojang-client-mappings-1.21.1.txt` + target `minecraft-26.1.2.jar`.
+     * Ambiguous simple names or cross-subsystem matches are strictly omitted (fail closed).
+     */
+    val dynamicOfficialClassMoves: Map<String, String> by lazy {
+        val pair = sdkPair ?: return@lazy emptyMap()
+        if (!pair.target.isRegularFile()) return@lazy emptyMap()
+        val mojCandidates = buildList {
+            for (p in pair.sourceClasspath) {
+                if (p.fileName.toString().contains("mojang", ignoreCase = true) && p.fileName.toString().endsWith(".txt")) add(p)
+            }
+            pair.source.parent?.resolve("mojang-client-mappings-1.21.1.txt")?.let { add(it) }
+            pair.target.parent?.resolve("mojang-client-mappings-1.21.1.txt")?.let { add(it) }
+        }
+        val mojTxt = mojCandidates.firstOrNull { it.isRegularFile() } ?: return@lazy emptyMap()
+        runCatching {
+            val oldClasses = linkedSetOf<String>()
+            mojTxt.toFile().forEachLine(UTF_8) { line ->
+                if (line.isNotEmpty() && !line[0].isWhitespace() && !line.startsWith("#")) {
+                    val arrow = line.indexOf(" -> ")
+                    if (arrow > 0) {
+                        val cls = line.substring(0, arrow).trim()
+                        if (cls.startsWith("net.minecraft.") && '$' !in cls) oldClasses.add(cls)
+                    }
+                }
+            }
+            val newClasses = linkedSetOf<String>()
+            val bySimple = linkedMapOf<String, MutableList<String>>()
+            JarFile(pair.target.toFile()).use { jf ->
+                val en = jf.entries()
+                while (en.hasMoreElements()) {
+                    val name = en.nextElement().name
+                    if (name.startsWith("net/minecraft/") && name.endsWith(".class") && '$' !in name && !name.endsWith("package-info.class")) {
+                        val dot = name.removeSuffix(".class").replace('/', '.')
+                        newClasses.add(dot)
+                        bySimple.computeIfAbsent(dot.substringAfterLast('.')) { mutableListOf() }.add(dot)
+                    }
+                }
+            }
+            val moves = linkedMapOf<String, String>()
+            for (oldFqn in oldClasses) {
+                if (oldFqn in newClasses) continue
+                val simple = oldFqn.substringAfterLast('.')
+                val cands = bySimple[simple] ?: continue
+                if (cands.size == 1) {
+                    val targetFqn = cands[0]
+                    val oldSub = oldFqn.split('.').take(3)
+                    val newSub = targetFqn.split('.').take(3)
+                    if (oldSub == newSub) {
+                        moves[oldFqn] = targetFqn
+                    }
+                }
+            }
+            moves
+        }.getOrDefault(emptyMap())
+    }
 
     val targetModsById: Map<String, ModInfo> by lazy {
         val pair = sdkPair ?: return@lazy emptyMap()
@@ -203,25 +276,205 @@ internal class Fabric2612SdkContext(val sdkPair: SdkPair? = null) {
     private val generatedJava = ConcurrentHashMap<Path, MutableMap<String, GeneratedJava>>()
     private val addedCommonMixins = ConcurrentHashMap<Path, MutableSet<String>>()
     private val addedClientMixins = ConcurrentHashMap<Path, MutableSet<String>>()
+    private val generatedMixinPackages = ConcurrentHashMap<Path, String>()
+    private val stagedWrites = ConcurrentHashMap<Path, MutableMap<Path, String>>()
+    private val stagedExecutables = ConcurrentHashMap<Path, MutableSet<Path>>()
+    private val baselineFiles = ConcurrentHashMap<Path, ConcurrentHashMap<Path, FileBaseline>>()
+    private val priorRefusal = ConcurrentHashMap<Path, Boolean>()
+
+    // A provider invocation can have a distinct Gradle root and Java module.
+    // Standalone passes retain their original per-project keys.
+    private var module: Path? = null
+    private var buildRoot: Path? = null
+    private var publication: EditBatch? = null
+
+    fun begin(project: Path, batch: EditBatch) {
+        check(module == null)
+        module = project
+        buildRoot = project
+        publication = batch
+    }
+
+    fun bindBuildRoot(root: Path) {
+        check(requireNotNull(module).startsWith(root))
+        buildRoot = root
+    }
+
+    fun finish() {
+        module?.let(::resetProjectState)
+        module = null
+        buildRoot = null
+        publication = null
+    }
+
+    fun sourceModule(project: Path): Path = module ?: project
+
+    private fun key(project: Path): Path {
+        val path = project.toAbsolutePath().normalize()
+        return if (path == buildRoot) requireNotNull(module) else path
+    }
+
+    fun resetProjectState(project: Path) {
+        val norm = key(project)
+        generatedJava.remove(norm)
+        addedCommonMixins.remove(norm)
+        addedClientMixins.remove(norm)
+        generatedMixinPackages.remove(norm)
+        stagedWrites.remove(norm)
+        stagedExecutables.remove(norm)
+        baselineFiles.remove(norm)
+        priorRefusal.remove(norm)
+    }
+
+    fun markRefusal(project: Path) {
+        priorRefusal[key(project)] = true
+    }
+
+    fun hasPriorRefusal(project: Path): Boolean =
+        priorRefusal[key(project)] == true
+
+    fun readText(project: Path, file: Path): String {
+        val normProj = key(project)
+        val normFile = file.toAbsolutePath().normalize()
+        stagedWrites[normProj]?.get(normFile)?.let { return it }
+        val bytes = Files.readAllBytes(normFile)
+        baselineFiles.computeIfAbsent(normProj) { ConcurrentHashMap() }
+            .putIfAbsent(normFile, FileBaseline.Present(FilePublishTransaction.sha256(bytes)))
+        return bytes.toString(UTF_8)
+    }
+
+    private fun recordBaselineIfMissing(root: Path, file: Path) {
+        val map = baselineFiles.computeIfAbsent(root) { ConcurrentHashMap() }
+        if (map.containsKey(file)) return
+        when {
+            Files.notExists(file, NOFOLLOW_LINKS) -> map.putIfAbsent(file, FileBaseline.Absent)
+            !Files.isSymbolicLink(file) && Files.isRegularFile(file, NOFOLLOW_LINKS) -> {
+                runCatching { Files.readAllBytes(file) }.getOrNull()?.let { bytes ->
+                    map.putIfAbsent(file, FileBaseline.Present(FilePublishTransaction.sha256(bytes)))
+                }
+            }
+        }
+    }
+
+    fun fileExists(project: Path, file: Path): Boolean {
+        val normProj = key(project)
+        val normFile = file.toAbsolutePath().normalize()
+        return (stagedWrites[normProj]?.containsKey(normFile) == true) || normFile.isRegularFile()
+    }
+
+    fun stagedJavaFiles(project: Path, javaRoots: List<Path>): List<Path> {
+        val normProj = key(project)
+        val normRoots = javaRoots.map { it.toAbsolutePath().normalize() }
+        val staged = stagedWrites[normProj]?.keys.orEmpty().filter { p ->
+            p.fileName.toString().endsWith(".java") && normRoots.any { p.startsWith(it) }
+        }
+        return staged.sorted()
+    }
+
+    fun commitStagedPass(
+        project: Path,
+        localWrites: Map<Path, String>,
+        localExecs: Set<Path>,
+        passHasRefusals: Boolean,
+        write: Boolean,
+    ) {
+        val root = key(project)
+        if (passHasRefusals) {
+            if (!deferFlush && write) return
+            markRefusal(root)
+        }
+        // Refusal vetoes publication, not analysis. Later passes must see the
+        // complete plan, including valid changes from the refusing pass.
+        val writes = stagedWrites.computeIfAbsent(root) { linkedMapOf() }
+        for ((path, content) in localWrites) {
+            val norm = path.toAbsolutePath().normalize()
+            recordBaselineIfMissing(root, norm)
+            writes[norm] = content
+        }
+        if (!write) return
+        val execs = stagedExecutables.computeIfAbsent(root) { linkedSetOf() }
+        for (path in localExecs) {
+            val norm = path.toAbsolutePath().normalize()
+            recordBaselineIfMissing(root, norm)
+            execs.add(norm)
+        }
+        if (!deferFlush) {
+            try {
+                when (val outcome = flushStagedInternal(root)) {
+                    PublishOutcome.Committed -> Unit
+                    is PublishOutcome.Discarded -> throw java.io.IOException(outcome.error)
+                    is PublishOutcome.RolledBack -> throw java.io.IOException(outcome.error)
+                    is PublishOutcome.PartialOrUnknown -> throw java.io.IOException(outcome.errors.joinToString("; "))
+                }
+            } finally {
+                stagedWrites.remove(root)
+                stagedExecutables.remove(root)
+                baselineFiles.remove(root)
+            }
+        }
+    }
+
+    fun flushOrDiscardAtValidation(project: Path, result: PassResult, write: Boolean): PassResult {
+        val root = key(project)
+        val batch = publication ?: EditBatch()
+        try {
+            val blocked = hasPriorRefusal(root) || result.errorCount != 0 || result.skipped.isNotEmpty()
+            val conflict = if (blocked) null else FilePublishTransaction.preflight(buildPublishPlan(root))
+            val checked = if (conflict == null) result else result.copy(errors = result.errors + conflict)
+            return when {
+                !write -> batch.preview().track(checked)
+                blocked || conflict != null -> batch.discard(checked)
+                else -> batch.commitTransaction(checked) { flushStagedInternal(root) }
+            }
+        } finally {
+            resetProjectState(root)
+        }
+    }
+
+    private fun buildPublishPlan(root: Path): FilePublishPlan {
+        val base = buildRoot ?: root
+        val writes = linkedMapOf<Path, ByteArray>()
+        for ((path, content) in stagedWrites[root].orEmpty()) {
+            writes[path] = content.toByteArray(UTF_8)
+        }
+        val execs = linkedSetOf<Path>().apply { addAll(stagedExecutables[root].orEmpty()) }
+        val baselines = baselineFiles[root]?.toMap().orEmpty()
+        return FilePublishPlan(
+            root = base,
+            writes = writes,
+            executables = execs,
+            expectedBaselines = baselines,
+        )
+    }
+
+    private fun flushStagedInternal(root: Path): PublishOutcome =
+        FilePublishTransaction().execute(buildPublishPlan(root))
 
     fun recordGeneratedJava(project: Path, item: GeneratedJava) {
-        generatedJava.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedMapOf() }[item.relPath] = item
+        generatedJava.computeIfAbsent(key(project)) { linkedMapOf() }[item.relPath] = item
     }
 
     fun generatedJava(project: Path): List<GeneratedJava> =
-        generatedJava[project.toAbsolutePath().normalize()]?.values?.toList().orEmpty()
+        generatedJava[key(project)]?.values?.toList().orEmpty()
+
+    fun setGeneratedMixinPackage(project: Path, pkg: String) {
+        generatedMixinPackages[key(project)] = pkg
+    }
+
+    fun generatedMixinPackage(project: Path): String? =
+        generatedMixinPackages[key(project)]
 
     fun addCommonMixin(project: Path, simpleName: String) {
-        addedCommonMixins.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedSetOf() }.add(simpleName)
+        addedCommonMixins.computeIfAbsent(key(project)) { linkedSetOf() }.add(simpleName)
     }
 
     fun commonMixins(project: Path): Set<String> =
-        addedCommonMixins[project.toAbsolutePath().normalize()].orEmpty()
+        addedCommonMixins[key(project)].orEmpty()
 
     fun addClientMixin(project: Path, simpleName: String) {
-        addedClientMixins.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedSetOf() }.add(simpleName)
+        addedClientMixins.computeIfAbsent(key(project)) { linkedSetOf() }.add(simpleName)
     }
 
     fun clientMixins(project: Path): Set<String> =
-        addedClientMixins[project.toAbsolutePath().normalize()].orEmpty()
+        addedClientMixins[key(project)].orEmpty()
 }
