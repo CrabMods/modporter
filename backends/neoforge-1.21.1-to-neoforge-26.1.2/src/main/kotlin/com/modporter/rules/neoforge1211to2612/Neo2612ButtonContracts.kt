@@ -2,9 +2,14 @@ package com.modporter.rules.neoforge1211to2612
 
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.ConstructorDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.expr.*
+import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration
 
 /**
  * 1.21.1 AbstractButton#onPress() became 26.1.2 AbstractButton#onPress(InputWithModifiers): AbstractButton#onClick and
@@ -21,10 +26,221 @@ internal object Neo2612ButtonContracts {
     private const val ABSTRACT_WIDGET = "net.minecraft.client.gui.components.AbstractWidget"
     private const val ABSTRACT_BUTTON = "net.minecraft.client.gui.components.AbstractButton"
     private const val BUTTON = "net.minecraft.client.gui.components.Button"
+    private const val GUI_GRAPHICS = "net.minecraft.client.gui.GuiGraphics"
+    private const val GUI_GRAPHICS_EXTRACTOR = "net.minecraft.client.gui.GuiGraphicsExtractor"
     private const val INPUT = "modporter\$input"
     private const val NEUTRAL = "new net.minecraft.client.input.KeyEvent(-1, 0, 0)"
+    private val INT_WIDENING = setOf("byte", "short", "char", "int", "java.lang.Byte", "java.lang.Short", "java.lang.Character", "java.lang.Integer")
+    private val FLOAT_WIDENING = INT_WIDENING + setOf("long", "float", "java.lang.Long", "java.lang.Float")
 
-    private fun lineage(type: com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration): Set<String> =
+    private enum class SuperCallMatch {
+        WIDGET_RENDER,
+        OTHER_OVERLOAD,
+        UNPROVABLE
+    }
+
+    private fun isWidgetRenderDescriptor(params: List<String>): Boolean =
+        params.size == 4 &&
+            params[0] in setOf(GUI_GRAPHICS, GUI_GRAPHICS_EXTRACTOR) &&
+            params.drop(1) == listOf("int", "int", "float")
+
+    private fun isPureExpression(expr: Expression): Boolean = when (expr) {
+        is NameExpr, is LiteralExpr, is ThisExpr -> true
+        is EnclosedExpr -> isPureExpression(expr.inner)
+        is UnaryExpr -> expr.operator in setOf(
+            UnaryExpr.Operator.PLUS,
+            UnaryExpr.Operator.MINUS,
+            UnaryExpr.Operator.BITWISE_COMPLEMENT,
+            UnaryExpr.Operator.LOGICAL_COMPLEMENT
+        ) && isPureExpression(expr.expression)
+        is CastExpr -> expr.type.isPrimitiveType && isPureExpression(expr.expression)
+        is BinaryExpr -> expr.operator in setOf(
+            BinaryExpr.Operator.PLUS,
+            BinaryExpr.Operator.MINUS,
+            BinaryExpr.Operator.MULTIPLY,
+            BinaryExpr.Operator.BINARY_AND,
+            BinaryExpr.Operator.BINARY_OR,
+            BinaryExpr.Operator.XOR,
+            BinaryExpr.Operator.LEFT_SHIFT,
+            BinaryExpr.Operator.SIGNED_RIGHT_SHIFT,
+            BinaryExpr.Operator.UNSIGNED_RIGHT_SHIFT
+        ) && isPureExpression(expr.left) && isPureExpression(expr.right)
+        else -> false
+    }
+
+    private fun classifySuperWidgetCall(
+        call: MethodCallExpr,
+        supers: List<ResolvedReferenceTypeDeclaration>,
+        types: com.github.javaparser.resolution.TypeSolver
+    ): SuperCallMatch {
+        val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull()
+        if (resolved != null && resolved.numberOfParams == 4) {
+            val paramTypes = runCatching { (0..3).map { resolved.getParam(it).type.describe() } }.getOrNull()
+            if (paramTypes != null) {
+                return if (isWidgetRenderDescriptor(paramTypes)) SuperCallMatch.WIDGET_RENDER
+                else SuperCallMatch.OTHER_OVERLOAD
+            }
+        }
+        val argTypes = call.arguments.map { runCatching { it.calculateResolvedType().describe() }.getOrNull() }
+        if (argTypes.any { it == null }) return SuperCallMatch.UNPROVABLE
+        val resolvedArgs = argTypes.filterNotNull()
+        val matchesWidgetArgs = resolvedArgs[0] in setOf(GUI_GRAPHICS, GUI_GRAPHICS_EXTRACTOR) &&
+            resolvedArgs[1] in INT_WIDENING &&
+            resolvedArgs[2] in INT_WIDENING &&
+            resolvedArgs[3] in FLOAT_WIDENING
+        val otherOverloads = mutableListOf<List<String>>()
+        for (sup in supers) {
+            for (declared in sup.declaredMethods) {
+                if (declared.isStatic || declared.name != call.nameAsString || declared.numberOfParams != 4) continue
+                val dParams = runCatching { (0..3).map { declared.getParam(it).type.describe() } }.getOrNull()
+                    ?: return SuperCallMatch.UNPROVABLE
+                if (!isWidgetRenderDescriptor(dParams)) {
+                    otherOverloads += dParams
+                }
+            }
+        }
+        if (!matchesWidgetArgs) {
+            return if (otherOverloads.isNotEmpty()) SuperCallMatch.OTHER_OVERLOAD else SuperCallMatch.UNPROVABLE
+        }
+        if (otherOverloads.any { it == resolvedArgs }) return SuperCallMatch.OTHER_OVERLOAD
+        return SuperCallMatch.WIDGET_RENDER
+    }
+
+    private sealed interface SuperChain {
+        data object NotApplicable : SuperChain
+        data class Proven(
+            val memberMethods: List<MethodDeclaration>,
+            val addMember: (MethodDeclaration) -> Unit,
+            val supers: List<ResolvedReferenceTypeDeclaration>
+        ) : SuperChain
+        data class Unproven(val reason: String) : SuperChain
+    }
+
+    private fun walkSupers(first: ResolvedReferenceTypeDeclaration): List<ResolvedReferenceTypeDeclaration> {
+        val chain = mutableListOf<ResolvedReferenceTypeDeclaration>()
+        val seen = HashSet<String>()
+        var cur: ResolvedReferenceTypeDeclaration? = first
+        while (cur != null && cur.qualifiedName != "java.lang.Object") {
+            if (!seen.add(cur.qualifiedName)) break
+            chain += cur
+            if (!cur.isClass) break
+            val nextRef = cur.asClass().superClass
+            cur = if (nextRef.isPresent) {
+                nextRef.get().typeDeclaration.orElseThrow {
+                    IllegalStateException("Unresolved superclass declaration for ${nextRef.get().qualifiedName}")
+                }
+            } else {
+                null
+            }
+        }
+        return chain
+    }
+
+    private fun resolveSuperChain(method: MethodDeclaration): SuperChain {
+        val parent = method.parentNode.orElse(null)
+        return when (parent) {
+            is ClassOrInterfaceDeclaration -> {
+                if (parent.isInterface) return SuperChain.NotApplicable
+                val members = parent.methods
+                val addMember: (MethodDeclaration) -> Unit = { parent.addMember(it) }
+                if (parent.extendedTypes.isEmpty()) return SuperChain.Proven(members, addMember, emptyList())
+                val superRef = parent.extendedTypes.single()
+                val first = runCatching {
+                    superRef.resolve().asReferenceType().typeDeclaration.orElseThrow()
+                }.getOrElse {
+                    return SuperChain.Unproven("Cannot resolve superclass $superRef of ${parent.nameAsString}: ${it.message}")
+                }
+                val supers = runCatching { walkSupers(first) }.getOrElse {
+                    return SuperChain.Unproven("Cannot resolve ancestor chain of ${parent.nameAsString}: ${it.message}")
+                }
+                SuperChain.Proven(members, addMember, supers)
+            }
+            is ObjectCreationExpr -> {
+                val body = parent.anonymousClassBody.orElse(null) ?: return SuperChain.NotApplicable
+                val members = body.filterIsInstance<MethodDeclaration>()
+                val addMember: (MethodDeclaration) -> Unit = { body.add(it) }
+                val first = runCatching {
+                    parent.type.resolve().asReferenceType().typeDeclaration.orElseThrow()
+                }.getOrElse {
+                    return SuperChain.Unproven("Cannot resolve anonymous superclass ${parent.type}: ${it.message}")
+                }
+                if (first.isInterface) return SuperChain.Proven(members, addMember, emptyList())
+                val supers = runCatching { walkSupers(first) }.getOrElse {
+                    return SuperChain.Unproven("Cannot resolve ancestor chain of anonymous ${parent.type}: ${it.message}")
+                }
+                SuperChain.Proven(members, addMember, supers)
+            }
+            else -> SuperChain.NotApplicable
+        }
+    }
+
+    private fun isDirectInMethod(node: Node, method: MethodDeclaration): Boolean {
+        var cur: Node? = node
+        while (cur != null && cur !== method) {
+            val parent = cur.parentNode.orElse(null) ?: return false
+            if (parent === method) return true
+            if (parent is MethodDeclaration || parent is ConstructorDeclaration || parent is ClassOrInterfaceDeclaration) return false
+            if (parent is ObjectCreationExpr && parent.anonymousClassBody.map { body -> body.any { it === cur } }.orElse(false)) return false
+            cur = parent
+        }
+        return cur === method
+    }
+
+    /**
+     * Whether a concrete superclass strictly below [BUTTON]/[ABSTRACT_BUTTON] (for buttons) or strictly below
+     * [ABSTRACT_WIDGET] (for non-button widgets) directly declares the 4-arg widget render implementation.
+     * In 26.1.2, Button is abstract and leaves extractContents abstract (moved to Button.Plain), while concrete
+     * subclasses such as ImageButton, LegacyImageButton, Checkbox, CycleButton, PlainTextButton, LockIconButton,
+     * and custom mod button bases declare their own extractContents(GuiGraphicsExtractor, int, int, float).
+     */
+    private fun hasConcreteParentWidgetRender(
+        supers: List<ResolvedReferenceTypeDeclaration>,
+        isButton: Boolean
+    ): Boolean {
+        val stopAt = if (isButton) setOf(BUTTON, ABSTRACT_BUTTON, ABSTRACT_WIDGET) else setOf(ABSTRACT_WIDGET)
+        val methodNames = if (isButton) setOf("renderWidget", "extractContents") else setOf("renderWidget", "extractWidgetRenderState")
+        for (sup in supers) {
+            if (sup.qualifiedName in stopAt) return false
+            for (declared in sup.declaredMethods) {
+                if (declared.isStatic || declared.name !in methodNames || declared.numberOfParams != 4) continue
+                val sig = runCatching {
+                    declared.returnType.isVoid &&
+                        declared.getParam(0).type.describe() in setOf(GUI_GRAPHICS, GUI_GRAPHICS_EXTRACTOR) &&
+                        (1..3).map { declared.getParam(it).type.describe() } == listOf("int", "int", "float")
+                }.getOrElse {
+                    throw IllegalArgumentException(
+                        "Cannot prove superclass widget render signature ${sup.qualifiedName}#${declared.name}: ${it.message}"
+                    )
+                }
+                if (sig && !declared.isAbstract) return true
+            }
+        }
+        return false
+    }
+
+    private fun expandDefaultButtonRender(superCall: MethodCallExpr) {
+        val gArg = superCall.getArgument(0) as NameExpr
+        val stmt = superCall.parentNode.orElse(null) as ExpressionStmt
+        val spriteStmt = StaticJavaParser.parseStatement("this.extractDefaultSprite($gArg);")
+        val labelStmt = StaticJavaParser.parseStatement(
+            "this.extractDefaultLabel($gArg.textRendererForWidget(this, net.minecraft.client.gui.GuiGraphicsExtractor.HoveredTextEffects.NONE));"
+        )
+        val parent = stmt.parentNode.orElse(null)
+        if (parent is BlockStmt) {
+            val idx = parent.statements.indexOf(stmt)
+            require(idx >= 0) { "Cannot locate super render statement in block: $superCall" }
+            parent.statements.set(idx, spriteStmt)
+            parent.statements.add(idx + 1, labelStmt)
+        } else {
+            val replacement = BlockStmt().apply {
+                addStatement(spriteStmt)
+                addStatement(labelStmt)
+            }
+            require(stmt.replace(replacement)) { "Cannot replace single-statement super render call: $superCall" }
+        }
+    }
+
+    private fun lineage(type: ResolvedReferenceTypeDeclaration): Set<String> =
         runCatching { type.allAncestors.map { it.qualifiedName }.toSet() + type.qualifiedName }.getOrDefault(setOf(type.qualifiedName))
 
     /** The class declaring [method], or the anonymous class body around it. */
@@ -78,22 +294,83 @@ internal object Neo2612ButtonContracts {
             }
             actions += { call.addArgument(StaticJavaParser.parseExpression(NEUTRAL)) }
         }
+        val handledWidgetSuperCalls = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<MethodCallExpr, Boolean>())
         for (method in unit.findAll(MethodDeclaration::class.java)) {
             if (method.nameAsString != "renderWidget" || method.parameters.size != 4 || method.isStatic || !method.type.isVoidType) continue
-            val ownerClass = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: continue
-            if (ownerClass.getMethodsByName("extractContents").isNotEmpty() || ownerClass.getMethodsByName("extractWidgetRenderState").isNotEmpty()) continue
-            val lineage = owner(method) ?: continue
             val pTypes = method.parameters.map { runCatching { it.type.resolve().describe() }.getOrNull() }
-            if (pTypes[0] !in setOf("net.minecraft.client.gui.GuiGraphics", "net.minecraft.client.gui.GuiGraphicsExtractor") ||
-                pTypes.drop(1) != listOf("int", "int", "float")) continue
-            val superCalls = method.findAll(MethodCallExpr::class.java).filter {
+            val tailMatches = pTypes.drop(1) == listOf("int", "int", "float")
+            if (!tailMatches) continue
+            if (pTypes[0] == null) {
+                val simpleFirst = method.parameters[0].typeAsString.substringAfterLast('.')
+                if (simpleFirst in setOf("GuiGraphics", "GuiGraphicsExtractor")) {
+                    when (val probe = resolveSuperChain(method)) {
+                        is SuperChain.Unproven -> throw IllegalArgumentException(
+                            "Cannot prove widget/button hierarchy for ${method.declarationAsString}: ${probe.reason}"
+                        )
+                        is SuperChain.Proven -> require(probe.supers.none { it.qualifiedName in setOf(ABSTRACT_WIDGET, ABSTRACT_BUTTON) }) {
+                            "Cannot resolve renderWidget parameter type ${method.parameters[0].type}: ${method.declarationAsString}"
+                        }
+                        SuperChain.NotApplicable -> Unit
+                    }
+                }
+                continue
+            }
+            if (pTypes[0] !in setOf(GUI_GRAPHICS, GUI_GRAPHICS_EXTRACTOR)) continue
+            val chain = when (val resolved = resolveSuperChain(method)) {
+                SuperChain.NotApplicable -> continue
+                is SuperChain.Unproven -> throw IllegalArgumentException(
+                    "Cannot prove widget/button hierarchy for ${method.declarationAsString}: ${resolved.reason}"
+                )
+                is SuperChain.Proven -> resolved
+            }
+            val superNames = chain.supers.map { it.qualifiedName }.toSet()
+            val isButton = ABSTRACT_BUTTON in superNames
+            val isWidget = isButton || ABSTRACT_WIDGET in superNames
+            if (!isWidget) continue
+
+            val conflicts = chain.memberMethods.filter {
+                it !== method && it.nameAsString in setOf("extractContents", "extractWidgetRenderState") &&
+                    it.parameters.size == 4 && !it.isStatic
+            }
+            require(conflicts.isEmpty()) {
+                "Conflicting widget render target already declared alongside ${method.declarationAsString}: ${conflicts.joinToString { it.declarationAsString }}"
+            }
+
+            val candidateSuperCalls = method.findAll(MethodCallExpr::class.java).filter { call ->
                 // A 1.21 port may still call the final render dispatcher from its renderWidget override.
                 // Treat that stale super call as the parent implementation, never as a fresh dispatch.
-                it.nameAsString in setOf("renderWidget", "render") && it.arguments.size == 4 &&
-                    it.scope.orElse(null) is SuperExpr && it.findAncestor(MethodDeclaration::class.java).orElse(null) === method
+                call.nameAsString in setOf("renderWidget", "render") &&
+                    call.arguments.size == 4 &&
+                    call.scope.orElse(null) is SuperExpr &&
+                    isDirectInMethod(call, method)
             }
-            if (ABSTRACT_BUTTON !in lineage) {
-                if (ABSTRACT_WIDGET !in lineage) continue
+            val superCalls = mutableListOf<MethodCallExpr>()
+            for (superCall in candidateSuperCalls) {
+                val superScope = superCall.scope.get() as SuperExpr
+                if (superScope.typeName.isPresent) {
+                    val match = classifySuperWidgetCall(superCall, chain.supers, types)
+                    if (match != SuperCallMatch.OTHER_OVERLOAD) {
+                        throw IllegalArgumentException("Qualified super widget render call is not supported: $superCall")
+                    }
+                    continue
+                }
+                when (classifySuperWidgetCall(superCall, chain.supers, types)) {
+                    SuperCallMatch.WIDGET_RENDER -> superCalls += superCall
+                    SuperCallMatch.OTHER_OVERLOAD -> Unit
+                    SuperCallMatch.UNPROVABLE -> throw IllegalArgumentException(
+                        "Cannot prove overload target of super widget render call: $superCall"
+                    )
+                }
+            }
+            val concreteParent = hasConcreteParentWidgetRender(chain.supers, isButton)
+            handledWidgetSuperCalls.addAll(superCalls)
+
+            if (!isButton) {
+                if (superCalls.isNotEmpty()) {
+                    require(concreteParent) {
+                        "Cannot rewrite ${superCalls.first()} without a concrete superclass widget render implementation"
+                    }
+                }
                 actions += {
                     if (method.nameAsString == "renderWidget") {
                         method.setName("extractWidgetRenderState")
@@ -104,19 +381,34 @@ internal object Neo2612ButtonContracts {
                 }
                 continue
             }
+
+            if (!concreteParent) {
+                for (superCall in superCalls) {
+                    require(superCall.getArgument(0) is NameExpr) {
+                        "Cannot expand default button render with non-simple graphics argument: $superCall"
+                    }
+                    require(superCall.arguments.drop(1).all(::isPureExpression)) {
+                        "Cannot expand default button render without dropping side-effecting arguments: $superCall"
+                    }
+                    require(superCall.parentNode.orElse(null) is ExpressionStmt) {
+                        "Cannot expand default button render outside a statement: $superCall"
+                    }
+                }
+            }
+
             // 1.21.1 AbstractButton.renderString uses the caller-supplied font,
             // alpha and RGB even for labels that need clipping and scrolling.
             val labels = method.findAll(MethodCallExpr::class.java).filter { call ->
                 call.nameAsString == "renderString" && call.arguments.size == 3 &&
                     (call.scope.isEmpty || call.scope.get() is ThisExpr || call.scope.get() is SuperExpr) &&
-                    call.findAncestor(MethodDeclaration::class.java).orElse(null) === method &&
+                    isDirectInMethod(call, method) &&
                     runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull() == ABSTRACT_BUTTON
             }
             if (labels.isNotEmpty()) {
-                require(ownerClass.getMethodsByName("modporterButtonLabel").isEmpty()) { "Button label helper name already declared" }
+                require(chain.memberMethods.none { it.nameAsString == "modporterButtonLabel" }) { "Button label helper name already declared" }
                 actions += {
                     labels.forEach { call -> call.setScope(ThisExpr()); call.setName("modporterButtonLabel") }
-                    ownerClass.addMember(StaticJavaParser.parseMethodDeclaration("""
+                    chain.addMember(StaticJavaParser.parseMethodDeclaration("""
                         private void modporterButtonLabel(net.minecraft.client.gui.GuiGraphicsExtractor graphics,
                                 net.minecraft.client.gui.Font font, int argb) {
                             int left = getX() + 2, right = getX() + getWidth() - 2;
@@ -147,17 +439,43 @@ internal object Neo2612ButtonContracts {
                 if (method.nameAsString == "renderWidget") {
                     method.setName("extractContents")
                     for (superCall in superCalls) {
-                        val stmt = superCall.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ExpressionStmt ?: continue
-                        val block = stmt.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.BlockStmt ?: continue
-                        val idx = block.statements.indexOf(stmt)
-                        if (idx >= 0) {
-                            val gArg = superCall.getArgument(0).toString()
-                            block.statements.set(idx, StaticJavaParser.parseStatement("this.extractDefaultSprite($gArg);"))
-                            block.statements.add(idx + 1, StaticJavaParser.parseStatement(
-                                "this.extractDefaultLabel($gArg.textRendererForWidget(this, net.minecraft.client.gui.GuiGraphicsExtractor.HoveredTextEffects.NONE));"))
+                        if (concreteParent) {
+                            superCall.setName("extractContents")
+                        } else {
+                            expandDefaultButtonRender(superCall)
                         }
                     }
                 }
+            }
+        }
+        // Fail closed on any remaining 4-arg super.renderWidget(...) call whose receiver is a widget/button or unprovable.
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "renderWidget" || call.arguments.size != 4 || call in handledWidgetSuperCalls) continue
+            val superScope = call.scope.orElse(null) as? SuperExpr ?: continue
+            val enclosingMethod = call.findAncestor(MethodDeclaration::class.java).orElse(null)
+            if (enclosingMethod != null) {
+                when (val resolved = resolveSuperChain(enclosingMethod)) {
+                    SuperChain.NotApplicable -> Unit
+                    is SuperChain.Unproven -> throw IllegalArgumentException(
+                        "Cannot prove widget/button hierarchy for $call: ${resolved.reason}"
+                    )
+                    is SuperChain.Proven -> {
+                        val superNames = resolved.supers.map { it.qualifiedName }.toSet()
+                        if (ABSTRACT_WIDGET in superNames || ABSTRACT_BUTTON in superNames) {
+                            val match = classifySuperWidgetCall(call, resolved.supers, types)
+                            if (match != SuperCallMatch.OTHER_OVERLOAD) {
+                                if (superScope.typeName.isPresent) {
+                                    throw IllegalArgumentException("Qualified super.renderWidget(...) call is not supported: $call")
+                                }
+                                throw IllegalArgumentException(
+                                    "super.renderWidget(...) outside renderWidget override cannot be rewritten safely: $call"
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (superScope.typeName.isPresent) {
+                throw IllegalArgumentException("Qualified super.renderWidget(...) call is not supported: $call")
             }
         }
         for (call in unit.findAll(MethodCallExpr::class.java)) {
