@@ -184,14 +184,14 @@ def main(argv: list[str] | None = None) -> int:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
     import zip_consumer
-    archive = args.distribution.resolve(strict=True)
-    cli_root = archive.parent / "cli"
+    distribution = args.distribution.resolve(strict=True)
+    cli_root = distribution.parent / "cli"
     cli = str(zip_consumer.launcher(cli_root))
 
     if args.route != ROUTE_ID:
         raise RuntimeError(f"Unsupported route {args.route!r}; expected {ROUTE_ID!r}")
 
-    producer_sha = _sha256(archive)
+    producer_sha = _sha256(distribution)
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     repo_root = Path(__file__).resolve().parents[3]

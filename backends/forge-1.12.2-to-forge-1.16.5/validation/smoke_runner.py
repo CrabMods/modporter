@@ -195,13 +195,13 @@ def main() -> int:
     args = parser.parse_args()
     sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
     import zip_consumer
-    archive = args.distribution.resolve(strict=True)
-    cli_root = archive.parent / "cli"
+    distribution = args.distribution.resolve(strict=True)
+    cli_root = distribution.parent / "cli"
     cli = str(zip_consumer.launcher(cli_root))
     component = zip_consumer.backend(cli_root, args.route)
 
     require(args.route == EXPECTED_ROUTE, f"Unsupported route {args.route!r}; expected {EXPECTED_ROUTE!r}")
-    producer_sha = sha256_file(archive)
+    producer_sha = sha256_file(distribution)
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     result_path = args.result.resolve()
@@ -223,7 +223,7 @@ def main() -> int:
     require(not (args.dimension_fixture and source_raw), "Choose a source or the built-in dimension fixture")
     make_source = dimension_smoke_source if args.dimension_fixture else smoke_source
     source = source_raw.resolve(strict=True) if source_raw else make_source(work, repo_root)
-    sdk_lock = zip_consumer.prepared_lock(archive, args.route)
+    sdk_lock = zip_consumer.prepared_lock(distribution, args.route)
     scope_script = (repo_root / "scripts/verify_forge1165_rule_scope.py").resolve(strict=True)
 
     run_step(
@@ -289,7 +289,7 @@ def main() -> int:
                 archive.testzip() is None and any(name.endswith(".class") for name in archive.namelist()),
                 f"Invalid or empty mod JAR: {product.name}",
             )
-    require(sha256_file(archive) == producer_sha, "Distribution ZIP changed during smoke run")
+    require(sha256_file(distribution) == producer_sha, "Distribution ZIP changed during smoke run")
 
     payload = {
         "passed": True,

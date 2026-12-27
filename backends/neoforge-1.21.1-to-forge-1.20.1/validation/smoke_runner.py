@@ -172,8 +172,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
     import zip_consumer
-    archive = args.distribution.resolve(strict=True)
-    cli_root = archive.parent / "cli"
+    distribution = args.distribution.resolve(strict=True)
+    cli_root = distribution.parent / "cli"
     cli = str(zip_consumer.launcher(cli_root))
     component = zip_consumer.backend(cli_root, args.route)
 
@@ -181,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
         raise RuntimeError(f"Unsupported route {args.route!r}; expected {ROUTE_ID!r}")
 
     repo_root = Path(__file__).resolve().parents[3]
-    producer_sha = _sha256(archive)
+    producer_sha = _sha256(distribution)
     jdk21 = _resolve_jdk("21", "MODPORTER_JAVA_21_HOME", "MODPORTER_GATE_JAVA_21_HOME", "JAVA_HOME_21_X64", "JAVA_HOME")
     jdk17 = _resolve_jdk("17", "MODPORTER_JAVA_17_HOME", "MODPORTER_GATE_JAVA_17_HOME", "JAVA_HOME_17_X64")
     exe = "java.exe" if os.name == "nt" else "java"

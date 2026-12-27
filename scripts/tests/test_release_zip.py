@@ -32,7 +32,11 @@ class DownloadTests(unittest.TestCase):
             runner = path.read_text()
             self.assertIn('cli, "port"', runner, str(path))
             self.assertNotIn('"-jar"', runner)
-            self.assertNotIn('"--sdk-lock"', runner)
+            if path.parts[-3] == 'forge-1.18.2-to-forge-1.19.2':
+                self.assertEqual(runner.count('"--sdk-lock"'), 2)
+                self.assertIn('if custom:\n        port_cmd.extend(["--offline", "--sdk-lock", str(sdk_lock)])', runner)
+            else:
+                self.assertNotIn('"--sdk-lock"', runner)
         for name in ["legacy_forge_standalone.py", "forge1122_standalone.py"]:
             runner = (ROOT / "scripts" / name).read_text()
             self.assertIn("zip_consumer.launcher", runner)

@@ -375,14 +375,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
     import zip_consumer
-    archive = args.distribution.resolve(strict=True)
-    cli_root = archive.parent / "cli"
+    distribution = args.distribution.resolve(strict=True)
+    cli_root = distribution.parent / "cli"
     cli = str(zip_consumer.launcher(cli_root))
 
     if args.route != ROUTE_ID:
         raise RuntimeError(f"Unsupported route {args.route!r}; expected {ROUTE_ID!r}")
 
-    producer_sha = _sha256(archive)
+    producer_sha = _sha256(distribution)
 
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
@@ -404,7 +404,7 @@ def main(argv: list[str] | None = None) -> int:
     gradle_home = gradle_home_raw.resolve()
     gradle_home.mkdir(parents=True, exist_ok=True)
 
-    sdk_lock = zip_consumer.prepared_lock(archive, args.route)
+    sdk_lock = zip_consumer.prepared_lock(distribution, args.route)
 
     input_dir = args.source.resolve(strict=True) if args.source else work / "input-smoke"
     ported_dir = work / "ported"

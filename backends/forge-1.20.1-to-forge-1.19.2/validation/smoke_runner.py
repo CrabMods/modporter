@@ -558,18 +558,18 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
     import zip_consumer
-    archive = args.distribution.resolve(strict=True)
-    cli_root = archive.parent / "cli"
+    distribution = args.distribution.resolve(strict=True)
+    cli_root = distribution.parent / "cli"
     cli = str(zip_consumer.launcher(cli_root))
     component = zip_consumer.backend(cli_root, args.route)
 
     if args.route != ROUTE_ID:
         raise RuntimeError(f"Unsupported route {args.route!r}; expected {ROUTE_ID!r}")
 
-    producer_sha = _sha256(archive)
+    producer_sha = _sha256(distribution)
     repo_root = Path(__file__).resolve().parents[3]
 
-    sdk_lock = zip_consumer.prepared_lock(archive, args.route, prefetch=True)
+    sdk_lock = zip_consumer.prepared_lock(distribution, args.route, prefetch=True)
 
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
