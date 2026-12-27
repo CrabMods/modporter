@@ -2,6 +2,16 @@ package com.modporter.rules.fabric1192to1201
 
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.GradleDslBlock
+import com.modporter.core.pipeline.GradleDslDialect
+import com.modporter.core.pipeline.GradleDslDocument
+import com.modporter.core.pipeline.GradleDslParser
+import com.modporter.core.pipeline.GradleDslStatement
+import com.modporter.core.pipeline.GradleDslStatementKind
+import com.modporter.core.pipeline.GradleDslTextEdit
+import com.modporter.core.pipeline.GradleDslToken
+import com.modporter.core.pipeline.GradleDslTokenKind
+import com.modporter.core.pipeline.GradleStringQuoteStyle
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ReportNote
@@ -59,6 +69,39 @@ internal class Fabric1192GradleBuildPass(
             "arch_version" to "architectury",
             "reach_entity_attributes_version" to "reach-entity-attributes",
             "trinkets_version" to "trinkets",
+        )
+
+        private val ARCHIVE_TASK_NAMES = setOf(
+            "jar",
+            "sourcesJar",
+            "javadocJar",
+            "shadowJar",
+            "remapJar",
+            "remapSourcesJar",
+            "zip",
+            "tar",
+        )
+
+        private val ARCHIVE_CLASS_NAMES = setOf(
+            "Jar",
+            "Zip",
+            "Tar",
+            "ShadowJar",
+            "RemapJarTask",
+            "RemapSourcesJarTask",
+            "AbstractArchiveTask",
+        )
+
+        private val NON_ARCHIVE_ANCESTORS = setOf(
+            "ext",
+            "extra",
+            "publishing",
+            "dependencies",
+            "repositories",
+            "plugins",
+            "pluginManagement",
+            "buildscript",
+            "loom",
         )
 
         private val DEP_MOD_BY_COORD = listOf(
@@ -132,10 +175,10 @@ internal class Fabric1192GradleBuildPass(
 
         val parsedSettings = info.settingsGradleFile
             ?.takeIf { it.isRegularFile() }
-            ?.let { Fabric1192GradleDslScanner.parse(it.readText(), it.fileName.toString().endsWith(".kts")) }
+            ?.let { GradleDslParser.parse(it.readText(), GradleDslDialect.fromFileName(it.fileName.toString())) }
         val parsedBuild = info.buildGradleFile
             ?.takeIf { it.isRegularFile() }
-            ?.let { Fabric1192GradleDslScanner.parse(it.readText(), it.fileName.toString().endsWith(".kts")) }
+            ?.let { GradleDslParser.parse(it.readText(), GradleDslDialect.fromFileName(it.fileName.toString())) }
         val parsedScripts = listOfNotNull(parsedBuild, parsedSettings)
 
         // Discover dependency property mappings directly from `dependencies { ... }` coordinates
@@ -267,7 +310,7 @@ internal class Fabric1192GradleBuildPass(
         val settingsFile = info.settingsGradleFile
         if (settingsFile != null && parsedSettings != null) {
             val updated = rewriteGradleScript(parsedSettings, settingsFile, includeBuildRules = false, changes, refusals, accepted)
-            if (updated != parsedSettings.text) {
+            if (updated != parsedSettings.source) {
                 passWrites[settingsFile.toAbsolutePath().normalize()] = updated
             }
         }
@@ -276,7 +319,7 @@ internal class Fabric1192GradleBuildPass(
         val buildGradleFile = info.buildGradleFile
         if (buildGradleFile != null && parsedBuild != null) {
             val updated = rewriteGradleScript(parsedBuild, buildGradleFile, includeBuildRules = true, changes, refusals, accepted)
-            if (updated != parsedBuild.text) {
+            if (updated != parsedBuild.source) {
                 passWrites[buildGradleFile.toAbsolutePath().normalize()] = updated
                 notes.add(ReportNote("Build", "Preserved sourceSets, publishing, LICENSE, excludes, and nested include declarations."))
             }
@@ -302,14 +345,113 @@ internal class Fabric1192GradleBuildPass(
         )
     }
 
-    private fun isPropertyReferenced(key: String, scripts: List<Fabric1192GradleDslScanner.ParsedScript>): Boolean {
+    private fun lineOf(text: String, offset: Int): Int {
+        var line = 1
+        val limit = offset.coerceIn(0, text.length)
+        for (i in 0 until limit) {
+            if (text[i] == '\n') line++
+        }
+        return line
+    }
+
+    private fun blockSegmentName(blockName: String): String = blockName.substringAfterLast('.')
+
+    private fun stripStringDelimiters(tok: GradleDslToken): String? {
+        if (tok.kind != GradleDslTokenKind.STRING) return null
+        val delimLen = when (tok.quoteStyle) {
+            GradleStringQuoteStyle.SINGLE, GradleStringQuoteStyle.DOUBLE -> 1
+            GradleStringQuoteStyle.TRIPLE_SINGLE, GradleStringQuoteStyle.TRIPLE_DOUBLE -> 3
+            null -> return null
+        }
+        return if (tok.text.length >= delimLen * 2) {
+            tok.text.substring(delimLen, tok.text.length - delimLen)
+        } else null
+    }
+
+    private fun isZeroArgCall(stmt: GradleDslStatement, methodName: String): Boolean =
+        stmt.trailingBlock == null &&
+            stmt.tokens.size == 3 &&
+            stmt.tokens[0].kind == GradleDslTokenKind.IDENTIFIER && stmt.tokens[0].text == methodName &&
+            stmt.tokens[1].kind == GradleDslTokenKind.LPAREN &&
+            stmt.tokens[2].kind == GradleDslTokenKind.RPAREN
+
+    private fun removalRangeForStatement(text: String, start: Int, end: Int): Pair<Int, Int> {
+        var lineStart = start
+        while (lineStart > 0 && text[lineStart - 1] != '\n' && text[lineStart - 1] != '\r') {
+            lineStart--
+        }
+        var lineEnd = end
+        while (lineEnd < text.length && text[lineEnd] != '\n' && text[lineEnd] != '\r') {
+            lineEnd++
+        }
+        val beforeOnLine = text.substring(lineStart, start)
+        val afterOnLine = text.substring(end, lineEnd)
+        if (beforeOnLine.isBlank() && afterOnLine.trim().let { it.isEmpty() || it == ";" }) {
+            var removeEnd = lineEnd
+            if (removeEnd < text.length && text[removeEnd] == '\r') removeEnd++
+            if (removeEnd < text.length && text[removeEnd] == '\n') removeEnd++
+            return lineStart to removeEnd
+        }
+        var removeEnd = end
+        while (removeEnd < lineEnd && (text[removeEnd] == ' ' || text[removeEnd] == '\t')) removeEnd++
+        if (removeEnd < lineEnd && text[removeEnd] == ';') removeEnd++
+        return start to removeEnd
+    }
+
+    private fun isArchiveTaskBlock(block: GradleDslBlock, headerTokens: List<GradleDslToken>, dialect: GradleDslDialect): Boolean {
+        if (headerTokens.isEmpty()) return false
+        if (block.ownerChain.any { blockSegmentName(it) in NON_ARCHIVE_ANCESTORS }) return false
+
+        // 1. Simple or dotted archive task name: jar, tasks.jar, project.tasks.jar, sourcesJar, shadowJar, remapJar
+        if (headerTokens.all { it.kind == GradleDslTokenKind.IDENTIFIER || it.kind == GradleDslTokenKind.DOT }) {
+            val lastIdent = headerTokens.lastOrNull { it.kind == GradleDslTokenKind.IDENTIFIER }?.text
+            if (lastIdent in ARCHIVE_TASK_NAMES) return true
+        }
+
+        // 2. task foo(type: Jar) / task(foo, type: Jar)
+        if (headerTokens.first().kind == GradleDslTokenKind.IDENTIFIER && headerTokens.first().text == "task") {
+            for (i in 0 until headerTokens.size - 2) {
+                if (headerTokens[i].kind == GradleDslTokenKind.IDENTIFIER && headerTokens[i].text == "type" &&
+                    headerTokens[i + 1].kind == GradleDslTokenKind.COLON &&
+                    headerTokens[i + 2].kind == GradleDslTokenKind.IDENTIFIER && headerTokens[i + 2].text in ARCHIVE_CLASS_NAMES
+                ) {
+                    return true
+                }
+            }
+        }
+
+        // 3. tasks.withType(Jar) / tasks.withType<Jar>() / .configureEach / .all
+        val withTypeIdx = headerTokens.indexOfFirst { it.kind == GradleDslTokenKind.IDENTIFIER && it.text == "withType" }
+        if (withTypeIdx >= 0) {
+            val tail = headerTokens.subList(withTypeIdx + 1, headerTokens.size)
+            if (tail.any { it.kind == GradleDslTokenKind.IDENTIFIER && it.text in ARCHIVE_CLASS_NAMES }) return true
+        }
+
+        // 4. tasks.named/getByName/findByName/register/create
+        val taskCallIdx = headerTokens.indexOfFirst {
+            it.kind == GradleDslTokenKind.IDENTIFIER && it.text in setOf("named", "getByName", "findByName", "register", "create")
+        }
+        if (taskCallIdx >= 0) {
+            val callName = headerTokens[taskCallIdx].text
+            val tail = headerTokens.subList(taskCallIdx + 1, headerTokens.size)
+            if (tail.any { it.kind == GradleDslTokenKind.IDENTIFIER && it.text in ARCHIVE_CLASS_NAMES }) return true
+            if (callName in setOf("named", "getByName", "findByName")) {
+                val firstStr = tail.firstOrNull { it.kind == GradleDslTokenKind.STRING }?.unquotedLiteralOrNull(dialect)
+                if (firstStr in ARCHIVE_TASK_NAMES) return true
+            }
+        }
+
+        return false
+    }
+
+    private fun isPropertyReferenced(key: String, scripts: List<GradleDslDocument>): Boolean {
         if (scripts.isEmpty()) return true
         val rx = Regex("""\b${Regex.escape(key)}\b""")
-        return scripts.any { parsed ->
-            parsed.tokens.any { tok ->
+        return scripts.any { doc ->
+            doc.tokens.any { tok ->
                 when (tok.kind) {
-                    Fabric1192GradleDslScanner.TokenKind.IDENT -> tok.text == key
-                    Fabric1192GradleDslScanner.TokenKind.STRING -> rx.containsMatchIn(tok.text)
+                    GradleDslTokenKind.IDENTIFIER -> tok.text == key
+                    GradleDslTokenKind.STRING -> rx.containsMatchIn(tok.text)
                     else -> false
                 }
             }
@@ -331,12 +473,12 @@ internal class Fabric1192GradleBuildPass(
     }
 
     private fun discoverCoordPropertyMods(
-        scripts: List<Fabric1192GradleDslScanner.ParsedScript>,
+        scripts: List<GradleDslDocument>,
     ): Map<String, Set<String>> {
         val out = linkedMapOf<String, MutableSet<String>>()
-        for (parsed in scripts) {
-            for (strTok in dependencyStringTokens(parsed)) {
-                val raw = strTok.unquotedString() ?: continue
+        for (doc in scripts) {
+            for (strTok in dependencyStringTokens(doc)) {
+                val raw = stripStringDelimiters(strTok) ?: continue
                 for ((oldPrefix, modPair) in DEP_MOD_BY_COORD) {
                     if (!raw.startsWith(oldPrefix)) continue
                     val oldVer = raw.removePrefix(oldPrefix)
@@ -350,7 +492,7 @@ internal class Fabric1192GradleBuildPass(
 
     private fun discoverMinecraftVersionProps(
         fmj: Path?,
-        scripts: List<Fabric1192GradleDslScanner.ParsedScript>,
+        scripts: List<GradleDslDocument>,
     ): Set<String> {
         if (fmj == null || !fmj.isRegularFile()) return emptySet()
         val obj = runCatching { Json.parseToJsonElement(fmj.readText()).jsonObject }.getOrNull() ?: return emptySet()
@@ -362,19 +504,14 @@ internal class Fabric1192GradleBuildPass(
     }
 
     private fun dependencyStringTokens(
-        parsed: Fabric1192GradleDslScanner.ParsedScript,
-    ): List<Fabric1192GradleDslScanner.Token> {
-        val out = mutableListOf<Fabric1192GradleDslScanner.Token>()
-        for (block in parsed.allBlocks) {
-            if (block.primaryName != "dependencies") continue
-            for (stmt in block.directStatements) {
-                for (tok in stmt) {
-                    if (tok.kind == Fabric1192GradleDslScanner.TokenKind.STRING) out.add(tok)
-                }
-            }
-            for (child in block.children) {
-                for (tok in child.headerTokens) {
-                    if (tok.kind == Fabric1192GradleDslScanner.TokenKind.STRING) out.add(tok)
+        doc: GradleDslDocument,
+    ): List<GradleDslToken> {
+        val out = mutableListOf<GradleDslToken>()
+        for (block in doc.allBlocks) {
+            if (blockSegmentName(block.name) != "dependencies") continue
+            for (stmt in block.statements) {
+                for (tok in stmt.tokens) {
+                    if (tok.kind == GradleDslTokenKind.STRING) out.add(tok)
                 }
             }
         }
@@ -382,23 +519,23 @@ internal class Fabric1192GradleBuildPass(
     }
 
     private fun rewriteGradleScript(
-        parsed: Fabric1192GradleDslScanner.ParsedScript,
+        doc: GradleDslDocument,
         file: Path,
         includeBuildRules: Boolean,
         changes: MutableList<Change>,
         refusals: MutableList<RuleRefusal>,
         accepted: MutableList<String>,
     ): String {
-        val edits = mutableListOf<Fabric1192GradleDslScanner.TextEdit>()
-        collectLoomPluginEdits(parsed, file, edits, changes, accepted)
-        collectPerScopeJcenterEdits(parsed, file, edits, changes, refusals, accepted)
+        val edits = mutableListOf<GradleDslTextEdit>()
+        collectLoomPluginEdits(doc, file, edits, changes, accepted)
+        collectPerScopeJcenterEdits(doc, file, edits, changes, refusals, accepted)
         if (includeBuildRules) {
-            collectRelease16Edits(parsed, file, edits, changes, accepted)
-            collectArchiveClassifierEdits(parsed, file, edits, changes, accepted)
-            collectDependencyCoordEdits(parsed, file, edits, changes, refusals, accepted)
-            collectRetiredRepoEdits(parsed, file, edits, changes, accepted)
+            collectRelease16Edits(doc, file, edits, changes, accepted)
+            collectArchiveClassifierEdits(doc, file, edits, changes, accepted)
+            collectDependencyCoordEdits(doc, file, edits, changes, refusals, accepted)
+            collectRetiredRepoEdits(doc, file, edits, changes, accepted)
         }
-        return Fabric1192GradleDslScanner.applyEdits(parsed.text, edits)
+        return GradleDslParser.applyEdits(doc.source, edits)
     }
 
     /**
@@ -407,30 +544,29 @@ internal class Fabric1192GradleBuildPass(
      * `pluginManagement { plugins { ... } }` (never inside comments, strings, or assignments).
      */
     private fun collectLoomPluginEdits(
-        parsed: Fabric1192GradleDslScanner.ParsedScript,
+        doc: GradleDslDocument,
         file: Path,
-        edits: MutableList<Fabric1192GradleDslScanner.TextEdit>,
+        edits: MutableList<GradleDslTextEdit>,
         changes: MutableList<Change>,
         accepted: MutableList<String>,
     ) {
-        val replacement = if (parsed.isKts) {
+        val replacement = if (doc.dialect == GradleDslDialect.KOTLIN) {
             """id("$TARGET_LOOM_PLUGIN") version "$TARGET_LOOM_VERSION""""
         } else {
             "id '$TARGET_LOOM_PLUGIN' version '$TARGET_LOOM_VERSION'"
         }
-        for (block in parsed.allBlocks) {
-            if (block.primaryName != "plugins") continue
-            val validParent = block.parent == null || block.parent.primaryName == "pluginManagement"
-            if (!validParent) continue
-            for (stmt in block.directStatements) {
-                val span = matchLoomPluginDeclaration(stmt) ?: continue
-                val before = parsed.text.substring(span.first, span.second)
+        val pluginBlocks = doc.blocks("plugins") + doc.blocks("pluginManagement", "plugins")
+        for (block in pluginBlocks) {
+            for (stmt in block.statements) {
+                if (stmt.statementKind != GradleDslStatementKind.CALL) continue
+                val span = matchLoomPluginDeclaration(stmt.tokens, doc.dialect) ?: continue
+                val before = doc.source.substring(span.first, span.second)
                 if (before == replacement) continue
-                edits.add(Fabric1192GradleDslScanner.TextEdit(span.first, span.second, replacement))
+                edits.add(GradleDslTextEdit(span.first, span.second, replacement))
                 changes.add(
                     Change(
                         file,
-                        parsed.lineOf(span.first),
+                        lineOf(doc.source, span.first),
                         "Update Fabric Loom plugin to $TARGET_LOOM_PLUGIN $TARGET_LOOM_VERSION",
                         before,
                         replacement,
@@ -443,43 +579,43 @@ internal class Fabric1192GradleBuildPass(
         }
     }
 
-    private fun matchLoomPluginDeclaration(stmt: List<Fabric1192GradleDslScanner.Token>): Pair<Int, Int>? {
+    private fun matchLoomPluginDeclaration(stmt: List<GradleDslToken>, dialect: GradleDslDialect): Pair<Int, Int>? {
         if (stmt.size < 4) return null
         var idx = 0
-        if (stmt[idx].kind != Fabric1192GradleDslScanner.TokenKind.IDENT || stmt[idx].text != "id") return null
-        val startOffset = stmt[idx].start
+        if (stmt[idx].kind != GradleDslTokenKind.IDENTIFIER || stmt[idx].text != "id") return null
+        val startOffset = stmt[idx].startOffset
         idx++
 
-        val idHasParen = idx < stmt.size && stmt[idx].text == "("
+        val idHasParen = idx < stmt.size && stmt[idx].kind == GradleDslTokenKind.LPAREN
         if (idHasParen) idx++
-        if (idx >= stmt.size || stmt[idx].unquotedString() != TARGET_LOOM_PLUGIN) return null
+        if (idx >= stmt.size || stmt[idx].unquotedLiteralOrNull(dialect) != TARGET_LOOM_PLUGIN) return null
         idx++
         if (idHasParen) {
-            if (idx >= stmt.size || stmt[idx].text != ")") return null
+            if (idx >= stmt.size || stmt[idx].kind != GradleDslTokenKind.RPAREN) return null
             idx++
         }
 
-        if (idx < stmt.size && stmt[idx].text == ".") idx++
-        if (idx >= stmt.size || stmt[idx].kind != Fabric1192GradleDslScanner.TokenKind.IDENT || stmt[idx].text != "version") return null
+        if (idx < stmt.size && stmt[idx].kind == GradleDslTokenKind.DOT) idx++
+        if (idx >= stmt.size || stmt[idx].kind != GradleDslTokenKind.IDENTIFIER || stmt[idx].text != "version") return null
         idx++
 
-        val verHasParen = idx < stmt.size && stmt[idx].text == "("
+        val verHasParen = idx < stmt.size && stmt[idx].kind == GradleDslTokenKind.LPAREN
         if (verHasParen) idx++
-        // Only rewrite explicit string-literal Loom versions (property references like `settings["loom_version"]` stay via gradle.properties)
-        if (idx >= stmt.size || stmt[idx].kind != Fabric1192GradleDslScanner.TokenKind.STRING) return null
-        var endOffset = stmt[idx].end
+        // Only rewrite explicit non-interpolated string-literal Loom versions (property references stay via gradle.properties)
+        if (idx >= stmt.size || stmt[idx].unquotedLiteralOrNull(dialect) == null) return null
+        var endOffset = stmt[idx].endOffset
         idx++
         if (verHasParen) {
-            if (idx >= stmt.size || stmt[idx].text != ")") return null
-            endOffset = stmt[idx].end
+            if (idx >= stmt.size || stmt[idx].kind != GradleDslTokenKind.RPAREN) return null
+            endOffset = stmt[idx].endOffset
             idx++
         }
 
         // Allow optional trailing `apply false` / `apply(false)` / `.apply(false)` without touching it
         if (idx < stmt.size) {
             var rem = idx
-            if (stmt[rem].text == ".") rem++
-            if (rem >= stmt.size || stmt[rem].kind != Fabric1192GradleDslScanner.TokenKind.IDENT || stmt[rem].text != "apply") {
+            if (stmt[rem].kind == GradleDslTokenKind.DOT) rem++
+            if (rem >= stmt.size || stmt[rem].kind != GradleDslTokenKind.IDENTIFIER || stmt[rem].text != "apply") {
                 return null
             }
         }
@@ -492,25 +628,26 @@ internal class Fabric1192GradleBuildPass(
      * `dependencyResolutionManagement.repositories`, or project `repositories`).
      */
     private fun collectPerScopeJcenterEdits(
-        parsed: Fabric1192GradleDslScanner.ParsedScript,
+        doc: GradleDslDocument,
         file: Path,
-        edits: MutableList<Fabric1192GradleDslScanner.TextEdit>,
+        edits: MutableList<GradleDslTextEdit>,
         changes: MutableList<Change>,
         refusals: MutableList<RuleRefusal>,
         accepted: MutableList<String>,
     ) {
-        for (block in parsed.allBlocks) {
-            if (block.primaryName != "repositories") continue
-            if (block.parent?.primaryName == "publishing") continue
+        for (block in doc.allBlocks) {
+            if (blockSegmentName(block.name) != "repositories") continue
+            val parentName = block.ownerChain.dropLast(1).lastOrNull()?.let(::blockSegmentName)
+            if (parentName == "publishing") continue
 
             // Fail closed on custom `jcenter { ... }` configuration closures inside a repositories block
-            for (child in block.children) {
-                if (child.primaryName == "jcenter") {
+            for (child in block.childBlocks) {
+                if (blockSegmentName(child.name) == "jcenter") {
                     refusals.add(
                         RuleRefusal(
                             "fabric1192.gradle-8-compat",
                             file,
-                            parsed.lineOf(child.headerStart),
+                            lineOf(doc.source, child.headerStartOffset),
                             "[NON_LOSSLESS_FEATURE] Custom jcenter { ... } configuration closure cannot be losslessly replaced with mavenCentral()."
                         )
                     )
@@ -518,15 +655,15 @@ internal class Fabric1192GradleBuildPass(
             }
 
             var hasMavenCentralInThisScope =
-                block.directStatements.any { Fabric1192GradleDslScanner.isZeroArgCall(it, "mavenCentral") } ||
-                    block.children.any { it.primaryName == "mavenCentral" }
+                block.statements.any { isZeroArgCall(it, "mavenCentral") } ||
+                    block.childBlocks.any { blockSegmentName(it.name) == "mavenCentral" }
 
-            for (stmt in block.directStatements) {
-                if (!Fabric1192GradleDslScanner.isZeroArgCall(stmt, "jcenter")) continue
-                val line = parsed.lineOf(stmt.first().start)
+            for (stmt in block.statements) {
+                if (!isZeroArgCall(stmt, "jcenter")) continue
+                val line = lineOf(doc.source, stmt.startOffset)
                 if (hasMavenCentralInThisScope) {
-                    val (rmStart, rmEnd) = Fabric1192GradleDslScanner.removalRangeForStatement(parsed.text, stmt)
-                    edits.add(Fabric1192GradleDslScanner.TextEdit(rmStart, rmEnd, ""))
+                    val (rmStart, rmEnd) = removalRangeForStatement(doc.source, stmt.startOffset, stmt.endOffset)
+                    edits.add(GradleDslTextEdit(rmStart, rmEnd, ""))
                     changes.add(
                         Change(
                             file,
@@ -539,7 +676,7 @@ internal class Fabric1192GradleBuildPass(
                         )
                     )
                 } else {
-                    edits.add(Fabric1192GradleDslScanner.TextEdit(stmt.first().start, stmt.last().end, "mavenCentral()"))
+                    edits.add(GradleDslTextEdit(stmt.startOffset, stmt.endOffset, "mavenCentral()"))
                     hasMavenCentralInThisScope = true
                     changes.add(
                         Change(
@@ -563,32 +700,29 @@ internal class Fabric1192GradleBuildPass(
      * (never inside comments or string literals).
      */
     private fun collectRelease16Edits(
-        parsed: Fabric1192GradleDslScanner.ParsedScript,
+        doc: GradleDslDocument,
         file: Path,
-        edits: MutableList<Fabric1192GradleDslScanner.TextEdit>,
+        edits: MutableList<GradleDslTextEdit>,
         changes: MutableList<Change>,
         accepted: MutableList<String>,
     ) {
-        val codeTokens = parsed.tokens.filter {
-            it.kind != Fabric1192GradleDslScanner.TokenKind.COMMENT &&
-                it.kind != Fabric1192GradleDslScanner.TokenKind.NEWLINE
-        }
+        val codeTokens = doc.tokens.filterNot { it.isTrivia || it.kind == GradleDslTokenKind.NEWLINE }
         var i = 0
         while (i + 4 < codeTokens.size) {
-            if (codeTokens[i].kind == Fabric1192GradleDslScanner.TokenKind.IDENT && codeTokens[i].text == "options" &&
-                codeTokens[i + 1].text == "." &&
-                codeTokens[i + 2].kind == Fabric1192GradleDslScanner.TokenKind.IDENT && codeTokens[i + 2].text == "release"
+            if (codeTokens[i].kind == GradleDslTokenKind.IDENTIFIER && codeTokens[i].text == "options" &&
+                codeTokens[i + 1].kind == GradleDslTokenKind.DOT &&
+                codeTokens[i + 2].kind == GradleDslTokenKind.IDENTIFIER && codeTokens[i + 2].text == "release"
             ) {
-                if (codeTokens[i + 3].text == "=" &&
-                    codeTokens[i + 4].kind == Fabric1192GradleDslScanner.TokenKind.NUMBER && codeTokens[i + 4].text == "16"
+                if (codeTokens[i + 3].kind == GradleDslTokenKind.ASSIGN &&
+                    codeTokens[i + 4].kind == GradleDslTokenKind.NUMBER && codeTokens[i + 4].text == "16"
                 ) {
                     val numTok = codeTokens[i + 4]
-                    val before = parsed.text.substring(codeTokens[i].start, numTok.end)
-                    edits.add(Fabric1192GradleDslScanner.TextEdit(numTok.start, numTok.end, "17"))
+                    val before = doc.source.substring(codeTokens[i].startOffset, numTok.endOffset)
+                    edits.add(GradleDslTextEdit(numTok.startOffset, numTok.endOffset, "17"))
                     changes.add(
                         Change(
                             file,
-                            parsed.lineOf(numTok.start),
+                            lineOf(doc.source, numTok.startOffset),
                             "Update JavaCompile options.release from 16 to 17 for Minecraft 1.20.1",
                             before,
                             before.dropLast(2) + "17",
@@ -601,19 +735,19 @@ internal class Fabric1192GradleBuildPass(
                     continue
                 }
                 if (i + 7 < codeTokens.size &&
-                    codeTokens[i + 3].text == "." &&
-                    codeTokens[i + 4].kind == Fabric1192GradleDslScanner.TokenKind.IDENT && codeTokens[i + 4].text == "set" &&
-                    codeTokens[i + 5].text == "(" &&
-                    codeTokens[i + 6].kind == Fabric1192GradleDslScanner.TokenKind.NUMBER && codeTokens[i + 6].text == "16" &&
-                    codeTokens[i + 7].text == ")"
+                    codeTokens[i + 3].kind == GradleDslTokenKind.DOT &&
+                    codeTokens[i + 4].kind == GradleDslTokenKind.IDENTIFIER && codeTokens[i + 4].text == "set" &&
+                    codeTokens[i + 5].kind == GradleDslTokenKind.LPAREN &&
+                    codeTokens[i + 6].kind == GradleDslTokenKind.NUMBER && codeTokens[i + 6].text == "16" &&
+                    codeTokens[i + 7].kind == GradleDslTokenKind.RPAREN
                 ) {
                     val numTok = codeTokens[i + 6]
-                    val before = parsed.text.substring(codeTokens[i].start, codeTokens[i + 7].end)
-                    edits.add(Fabric1192GradleDslScanner.TextEdit(numTok.start, numTok.end, "17"))
+                    val before = doc.source.substring(codeTokens[i].startOffset, codeTokens[i + 7].endOffset)
+                    edits.add(GradleDslTextEdit(numTok.startOffset, numTok.endOffset, "17"))
                     changes.add(
                         Change(
                             file,
-                            parsed.lineOf(numTok.start),
+                            lineOf(doc.source, numTok.startOffset),
                             "Update JavaCompile options.release from 16 to 17 for Minecraft 1.20.1",
                             before,
                             before.replace("16", "17"),
@@ -637,29 +771,27 @@ internal class Fabric1192GradleBuildPass(
      * `publishing { ... }`, comments, or strings.
      */
     private fun collectArchiveClassifierEdits(
-        parsed: Fabric1192GradleDslScanner.ParsedScript,
+        doc: GradleDslDocument,
         file: Path,
-        edits: MutableList<Fabric1192GradleDslScanner.TextEdit>,
+        edits: MutableList<GradleDslTextEdit>,
         changes: MutableList<Change>,
         accepted: MutableList<String>,
     ) {
-        for (block in parsed.allBlocks) {
-            if (!Fabric1192GradleDslScanner.isArchiveTaskBlock(block)) continue
-            for (stmt in block.directStatements) {
-                if (stmt.size < 3) continue
-                if (stmt[0].kind != Fabric1192GradleDslScanner.TokenKind.IDENT || stmt[0].text != "classifier") continue
-                if (stmt[1].kind != Fabric1192GradleDslScanner.TokenKind.SYMBOL || stmt[1].text != "=") continue
-                val rhsStart = stmt[2].start
-                val rhsEnd = stmt.last().end
-                val rhsText = parsed.text.substring(rhsStart, rhsEnd)
-                val stmtStart = stmt[0].start
-                val before = parsed.text.substring(stmtStart, rhsEnd)
+        for (ownerStmt in doc.allStatements) {
+            val block = ownerStmt.trailingBlock ?: continue
+            if (!isArchiveTaskBlock(block, ownerStmt.tokens, doc.dialect)) continue
+            for (stmt in block.statements) {
+                if (stmt.statementKind != GradleDslStatementKind.ASSIGNMENT) continue
+                if (stmt.assignmentTarget != "classifier" || stmt.trailingBlock != null) continue
+                val valueSpan = stmt.assignmentValueSpan ?: continue
+                val rhsText = valueSpan.slice(doc.source)
+                val before = stmt.span.slice(doc.source)
                 val replacement = "archiveClassifier.set($rhsText)"
-                edits.add(Fabric1192GradleDslScanner.TextEdit(stmtStart, rhsEnd, replacement))
+                edits.add(GradleDslTextEdit(stmt.startOffset, stmt.endOffset, replacement))
                 changes.add(
                     Change(
                         file,
-                        parsed.lineOf(stmtStart),
+                        lineOf(doc.source, stmt.startOffset),
                         "Migrate removed Gradle archive task classifier property to archiveClassifier.set(...)",
                         before,
                         replacement,
@@ -673,29 +805,31 @@ internal class Fabric1192GradleBuildPass(
     }
 
     private fun collectDependencyCoordEdits(
-        parsed: Fabric1192GradleDslScanner.ParsedScript,
+        doc: GradleDslDocument,
         file: Path,
-        edits: MutableList<Fabric1192GradleDslScanner.TextEdit>,
+        edits: MutableList<GradleDslTextEdit>,
         changes: MutableList<Change>,
         refusals: MutableList<RuleRefusal>,
         accepted: MutableList<String>,
     ) {
-        for (strTok in dependencyStringTokens(parsed)) {
-            val raw = strTok.unquotedString() ?: continue
-            val quote = when {
-                strTok.text.startsWith("\"\"\"") -> "\"\"\""
-                strTok.text.startsWith("'''") -> "'''"
-                else -> strTok.text.first().toString()
+        for (strTok in dependencyStringTokens(doc)) {
+            val raw = stripStringDelimiters(strTok) ?: continue
+            val quote = when (strTok.quoteStyle) {
+                GradleStringQuoteStyle.TRIPLE_DOUBLE -> "\"\"\""
+                GradleStringQuoteStyle.TRIPLE_SINGLE -> "'''"
+                GradleStringQuoteStyle.DOUBLE -> "\""
+                GradleStringQuoteStyle.SINGLE -> "'"
+                null -> continue
             }
             for ((oldPrefix, modPair) in DEP_MOD_BY_COORD) {
                 if (!raw.startsWith(oldPrefix)) continue
                 val (modId, newGroupArt) = modPair
                 val oldVer = raw.removePrefix(oldPrefix)
-                val line = parsed.lineOf(strTok.start)
+                val line = lineOf(doc.source, strTok.startOffset)
                 if (oldVer.startsWith("\${") || oldVer.startsWith("$")) {
                     if (newGroupArt != oldPrefix.removeSuffix(":")) {
                         val replacement = "$quote$newGroupArt:$oldVer$quote"
-                        edits.add(Fabric1192GradleDslScanner.TextEdit(strTok.start, strTok.end, replacement))
+                        edits.add(GradleDslTextEdit(strTok.startOffset, strTok.endOffset, replacement))
                         changes.add(
                             Change(
                                 file,
@@ -727,7 +861,7 @@ internal class Fabric1192GradleBuildPass(
                 }
                 val replacement = "$quote$newGroupArt:${targetMod.version}$quote"
                 if (replacement != strTok.text) {
-                    edits.add(Fabric1192GradleDslScanner.TextEdit(strTok.start, strTok.end, replacement))
+                    edits.add(GradleDslTextEdit(strTok.startOffset, strTok.endOffset, replacement))
                     changes.add(
                         Change(
                             file,
@@ -747,9 +881,9 @@ internal class Fabric1192GradleBuildPass(
     }
 
     private fun collectRetiredRepoEdits(
-        parsed: Fabric1192GradleDslScanner.ParsedScript,
+        doc: GradleDslDocument,
         file: Path,
-        edits: MutableList<Fabric1192GradleDslScanner.TextEdit>,
+        edits: MutableList<GradleDslTextEdit>,
         changes: MutableList<Change>,
         accepted: MutableList<String>,
     ) {
@@ -757,19 +891,20 @@ internal class Fabric1192GradleBuildPass(
             "https://ladysnake.jfrog.io/artifactory/mods" to "https://maven.ladysnake.org/releases",
         )
         val seen = hashSetOf<Int>()
-        for (block in parsed.allBlocks) {
-            if (block.primaryName != "repositories" && !block.hasAncestorNamed("repositories")) continue
-            for (tok in parsed.tokensInRange(block.openBrace, block.closeBrace)) {
-                if (tok.kind != Fabric1192GradleDslScanner.TokenKind.STRING) continue
-                if (!seen.add(tok.start)) continue
+        for (block in doc.allBlocks) {
+            if (block.ownerChain.none { blockSegmentName(it) == "repositories" }) continue
+            for (tok in doc.tokens) {
+                if (tok.kind != GradleDslTokenKind.STRING) continue
+                if (tok.startOffset < block.bodyStartOffset || tok.endOffset > block.bodyEndOffset) continue
+                if (!seen.add(tok.startOffset)) continue
                 for ((oldUrl, newUrl) in retiredRepos) {
                     if (oldUrl in tok.text) {
                         val replacement = tok.text.replace(oldUrl, newUrl)
-                        edits.add(Fabric1192GradleDslScanner.TextEdit(tok.start, tok.end, replacement))
+                        edits.add(GradleDslTextEdit(tok.startOffset, tok.endOffset, replacement))
                         changes.add(
                             Change(
                                 file,
-                                parsed.lineOf(tok.start),
+                                lineOf(doc.source, tok.startOffset),
                                 "Update retired Maven repository URL $oldUrl -> $newUrl",
                                 oldUrl,
                                 newUrl,

@@ -2811,6 +2811,43 @@ class Fabric1192MigrationTest {
             "Expected fail-closed refusal for custom jcenter { ... } block, got: ${negRes.refusals}",
         )
         assertEquals(origNegBuild, negProj.resolve("build.gradle").readText(), "build.gradle must not be mutated on refusal")
+
+        // Kotlin DSL (.gradle.kts) parity check via shared GradleDslParser
+        val ktsProj = tempDir.resolve("gradle-dsl-scope-kts")
+        Files.createDirectories(ktsProj.resolve("src/main/resources"))
+        ktsProj.resolve("src/main/resources/fabric.mod.json").writeText("""{"schemaVersion":1,"id":"dslkts","version":"1.0"}""")
+        ktsProj.resolve("build.gradle.kts").writeText(
+            """
+            buildscript {
+                repositories {
+                    mavenCentral()
+                }
+            }
+            plugins {
+                id("fabric-loom") version "1.0.1"
+                // id("fabric-loom") version "0.11.0"
+            }
+            val msg = "id(\"fabric-loom\") version \"0.12.1\""
+            ext {
+                classifier = "server"
+            }
+            repositories {
+                jcenter()
+            }
+            tasks.named<Jar>("jar") {
+                classifier = "dev"
+            }
+            """.trimIndent() + "\n"
+        )
+        val ktsRes = Fabric1192GradleBuildPass(Fabric1192SdkContext(null, stageAcrossPasses = false)).apply(ktsProj)
+        assertTrue(ktsRes.refusals.isEmpty(), "Unexpected Kotlin DSL refusals: ${ktsRes.refusals}")
+        val ktsOut = ktsProj.resolve("build.gradle.kts").readText()
+        assertTrue(ktsOut.contains("""id("fabric-loom") version "1.8.13""""), ktsOut)
+        assertTrue(ktsOut.contains("""// id("fabric-loom") version "0.11.0""""), ktsOut)
+        assertTrue(ktsOut.contains("""val msg = "id(\"fabric-loom\") version \"0.12.1\"""""), ktsOut)
+        assertTrue(ktsOut.contains("ext {\n    classifier = \"server\"\n}"), ktsOut)
+        assertTrue(ktsOut.contains("repositories {\n    mavenCentral()\n}"), ktsOut)
+        assertTrue(ktsOut.contains("tasks.named<Jar>(\"jar\") {\n    archiveClassifier.set(\"dev\")\n}"), ktsOut)
     }
 
     @Test
