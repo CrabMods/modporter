@@ -1455,6 +1455,10 @@ public final class ModPorterServerHolder implements ModInitializer {
                 val isClient = distVal == "CLIENT"
                 val fqn = enclosingClassJvmFqn(pkgName, td)
                 val initStmts = mutableListOf<String>()
+                val handlers = td.methods.filter { m -> m.annotations.any { it.nameAsString == "SubscribeEvent" } }
+                val needsStaticEntry = td.constructors.isNotEmpty() &&
+                    td.constructors.none { it.isPublic && it.parameters.isEmpty() }
+                val staticEntry = "modPorterRegisterEvents"
                 convertSubscribedMethods(td, u, u, null, initStmts, refusals, accepted, configBridgeFqn, netBridgeFqn, activeUnits)
 
                 // Also attach any ModConfigEvent listeners collected in Phase 0.5!
@@ -1470,26 +1474,52 @@ public final class ModPorterServerHolder implements ModInitializer {
                 }
 
                 if (initStmts.isNotEmpty()) {
+                    // NeoForge subscribes static methods without instantiating their owner.
+                    // Fabric Loader's Class::method adapter likewise needs no constructor,
+                    // but resolves by member name alone (including fields and overloads).
+                    if (needsStaticEntry &&
+                        (!td.isPublic || td.parentNode.orElse(null) !is CompilationUnit || td.isInterface ||
+                            !matchesEventOwner(u, "EventBusSubscriber", "net.neoforged.fml.common.EventBusSubscriber") ||
+                            !matchesEventOwner(u, "SubscribeEvent", "net.neoforged.bus.api.SubscribeEvent") ||
+                            handlers.isEmpty() || handlers.any { !it.isStatic } ||
+                            cfgInfo != null || subAnn.isSingleMemberAnnotationExpr ||
+                            (subAnn.isNormalAnnotationExpr && subAnn.asNormalAnnotationExpr().pairs.any {
+                                it.nameAsString !in setOf("modid", "bus") &&
+                                    !(it.nameAsString == "value" && it.value.toString() == "Dist.CLIENT" &&
+                                        matchesEventOwner(u, "Dist", "net.neoforged.api.distmarker.Dist"))
+                            }) ||
+                            td.methods.any { it.nameAsString == staticEntry } ||
+                            td.fields.any { field -> field.variables.any { it.nameAsString == staticEntry } })
+                    ) {
+                        refusals.add(RuleRefusal("neo2fabric.api.refuse-unmapped-event", javaFile,
+                            td.begin.map { it.line }.orElse(1),
+                            "Cannot prove a public static subscriber entrypoint with a unique member name for '$fqn'."))
+                        continue
+                    }
                     val iface = if (isClient) "ClientModInitializer" else "ModInitializer"
                     val ifaceFqn = if (isClient) "net.fabricmc.api.ClientModInitializer" else "net.fabricmc.api.ModInitializer"
                     val initMethod = if (isClient) "onInitializeClient" else "onInitialize"
                     subAnn.remove()
                     u.migratedNeoImports.add("net.neoforged.fml.common.EventBusSubscriber")
                     u.migratedNeoImports.add("net.neoforged.api.distmarker.Dist")
-                    if (td.implementedTypes.none { it.nameAsString == iface }) {
-                        td.addImplementedType(iface)
-                        u.addedImports.add(ifaceFqn)
+                    val entry = if (needsStaticEntry) "$fqn::$staticEntry" else fqn
+                    val m = if (needsStaticEntry) {
+                        td.addMethod(staticEntry, Modifier.Keyword.PUBLIC, Modifier.Keyword.STATIC)
+                    } else {
+                        if (td.implementedTypes.none { it.nameAsString == iface }) {
+                            td.addImplementedType(iface)
+                            u.addedImports.add(ifaceFqn)
+                        }
+                        td.addMethod(initMethod, Modifier.Keyword.PUBLIC).apply { addAnnotation("Override") }
                     }
-                    val m = td.addMethod(initMethod, Modifier.Keyword.PUBLIC)
-                    m.addAnnotation("Override")
                     val body = m.body.get()
                     for (code in initStmts) {
                         body.addStatement(Java21Parser.parseStatement(code))
                     }
-                    if (isClient) sdk.addClientEntrypoint(root, fqn) else sdk.addMainEntrypoint(root, fqn)
+                    if (isClient) sdk.addClientEntrypoint(root, entry) else sdk.addMainEntrypoint(root, entry)
                     u.changed = true
                     val line = td.begin.map { it.line }.orElse(1)
-                    changes.add(Change(javaFile, line, "Convert @EventBusSubscriber '${td.nameAsString}' to Fabric $iface", "@EventBusSubscriber", iface, Confidence.HIGH, "neo2fabric.api.event-bridge"))
+                    changes.add(Change(javaFile, line, "Convert @EventBusSubscriber '${td.nameAsString}' to Fabric $iface", "@EventBusSubscriber", if (needsStaticEntry) entry else iface, Confidence.HIGH, "neo2fabric.api.event-bridge"))
                     accepted.add("neo2fabric.api.event-bridge")
                 }
                 // Empty @EventBusSubscriber after stripping GatherDataEvent: remove annotation cleanly
@@ -3410,14 +3440,27 @@ public final class ModPorterServerHolder implements ModInitializer {
                 accepted.add("neo2fabric.api.player-interact")
                 true
             }
-            eventType == "RegisterCommandsEvent" -> {
+            matchesEventOwner(methodUnit, eventType, "net.neoforged.neoforge.event.RegisterCommandsEvent") -> {
+                // A local dispatcher alias or a reference to an existing field must not
+                // become a self-initializer or a capture of a generated parameter.
+                val reserved = setOf("_mpDispatcher", "_mpRegistryAccess", "_mpEnvironment")
+                if (method.findAll(com.github.javaparser.ast.expr.SimpleName::class.java).any { it.identifier in reserved } ||
+                    callerUnit.cu.findAll(CallableDeclaration::class.java).any { callable ->
+                        (callable !is MethodDeclaration || callable.nameAsString in setOf("onInitialize", "onInitializeServer", "onInitializeClient")) &&
+                            callable.findAll(com.github.javaparser.ast.expr.SimpleName::class.java).any { it.identifier in reserved }
+                    }
+                ) {
+                    refusals.add(RuleRefusal("neo2fabric.api.refuse-unmapped-event", javaFile, line,
+                        "RegisterCommandsEvent callback parameters would capture an existing name in '$mName'."))
+                    return false
+                }
                 rewriteEventGetters(
                     body,
                     pName,
                     mapOf(
-                        "getDispatcher" to "dispatcher",
-                        "getBuildContext" to "registryAccess",
-                        "getCommandSelection" to "environment",
+                        "getDispatcher" to "_mpDispatcher",
+                        "getBuildContext" to "_mpRegistryAccess",
+                        "getCommandSelection" to "_mpEnvironment",
                     )
                 )
                 if (hasRemainingEventRefs(body, pName)) {
@@ -3432,12 +3475,12 @@ public final class ModPorterServerHolder implements ModInitializer {
                 addedImports.add("net.minecraft.server.command.CommandManager")
                 method.setParameters(
                     NodeList(
-                        Parameter(Java21Parser.parseClassOrInterfaceType("CommandDispatcher<ServerCommandSource>"), "dispatcher"),
-                        Parameter(Java21Parser.parseClassOrInterfaceType("CommandRegistryAccess"), "registryAccess"),
-                        Parameter(Java21Parser.parseClassOrInterfaceType("CommandManager.RegistrationEnvironment"), "environment"),
+                        Parameter(Java21Parser.parseClassOrInterfaceType("CommandDispatcher<ServerCommandSource>"), "_mpDispatcher"),
+                        Parameter(Java21Parser.parseClassOrInterfaceType("CommandRegistryAccess"), "_mpRegistryAccess"),
+                        Parameter(Java21Parser.parseClassOrInterfaceType("CommandManager.RegistrationEnvironment"), "_mpEnvironment"),
                     )
                 )
-                initStmts.add("CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> $callTarget(dispatcher, registryAccess, environment));")
+                initStmts.add("CommandRegistrationCallback.EVENT.register((_mpDispatcher, _mpRegistryAccess, _mpEnvironment) -> $callTarget(_mpDispatcher, _mpRegistryAccess, _mpEnvironment));")
                 true
             }
             eventType == "RegisterClientCommandsEvent" -> {

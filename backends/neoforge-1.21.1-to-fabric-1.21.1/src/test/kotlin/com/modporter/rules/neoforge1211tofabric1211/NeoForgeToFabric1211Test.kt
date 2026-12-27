@@ -522,6 +522,8 @@ class NeoForgeToFabric1211Test {
                 @SubscribeEvent
                 public void onRegisterCommands(RegisterCommandsEvent event) {
                     var dispatcher = event.getDispatcher();
+                    var registryAccess = event.getBuildContext();
+                    var environment = event.getCommandSelection();
                     var item = ModItems.SAPPHIRE.get();
                 }
             }
@@ -540,7 +542,10 @@ class NeoForgeToFabric1211Test {
         val modTxt = pkg.resolve("HelperMod.java").readText()
         assertTrue(modTxt.contains("ModItems.register();"))
         assertTrue(modTxt.contains("CommandRegistrationCallback.EVENT.register("))
-        assertTrue(modTxt.contains("CommandDispatcher<ServerCommandSource> dispatcher"))
+        assertTrue(modTxt.contains("CommandDispatcher<ServerCommandSource> _mpDispatcher"))
+        assertTrue(modTxt.contains("var dispatcher = _mpDispatcher;"))
+        assertTrue(modTxt.contains("var registryAccess = _mpRegistryAccess;"))
+        assertTrue(modTxt.contains("var environment = _mpEnvironment;"))
         assertTrue(modTxt.contains("var item = ModItems.SAPPHIRE;"))
         assertFalse(modTxt.contains("event.getDispatcher()"))
 
@@ -3773,6 +3778,94 @@ class NeoForgeToFabric1211Test {
             it.loadClass("com.example.demo.Check").getMethod("run").invoke(null)
         }
     }
+
+    @Test
+    fun commandCallbacksRejectShadowedOwnersAndNameCapture() {
+        for ((index, scenario) in listOf(
+            "foreign.RegisterCommandsEvent" to "var dispatcher = event.getDispatcher();",
+            "net.neoforged.neoforge.event.RegisterCommandsEvent" to "var _mpDispatcher = event.getDispatcher();",
+            "net.neoforged.neoforge.event.RegisterCommandsEvent" to "consume(_mpRegistryAccess);",
+        ).withIndex()) {
+            val (owner, statement) = scenario
+            val project = tempDir.resolve("unsafe-commands-$index")
+            writeNeoForgeProject(project, mapOf("com/example/demo/DemoMod.java" to """
+                package com.example.demo;
+                import net.neoforged.bus.api.SubscribeEvent;
+                import net.neoforged.fml.common.Mod;
+                import $owner;
+                @Mod("demo_mod")
+                public class DemoMod {
+                    private Object _mpRegistryAccess;
+                    private void consume(Object value) {}
+                    @SubscribeEvent
+                    public void commands(RegisterCommandsEvent event) { $statement }
+                }
+            """.trimIndent()))
+            val before = snapshotProjectTree(project)
+            val sdk = testSdk(deferFlushToFinalPass = true)
+            assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(project).refusals.isEmpty())
+            val refused = NeoForgeToFabricApiPass(sdk).apply(project).refusals
+            assertTrue(refused.any { it.ruleId == "neo2fabric.api.refuse-unmapped-event" }, "$scenario: $refused")
+            assertEquals(before, snapshotProjectTree(project))
+        }
+    }
+
+    @Test
+    fun staticSubscribersKeepTheirPrivateConstructorAndUseAMethodEntrypoint() {
+        val project = tempDir.resolve("static-subscriber")
+        val file = "com/example/demo/Events.java"
+        writeNeoForgeProject(project, mapOf(file to subscriberSource()))
+        val sdk = testSdk(deferFlushToFinalPass = true)
+        assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(project).refusals.isEmpty())
+        val api = NeoForgeToFabricApiPass(sdk).apply(project)
+        assertTrue(api.refusals.isEmpty(), api.refusals.toString())
+        val res = NeoForgeToFabricResourcePass(sdk).apply(project)
+        assertTrue(res.refusals.isEmpty(), res.refusals.toString())
+        val java = project.resolve("src/main/java").resolve(file).readText()
+        assertTrue(java.contains("private Events()"), java)
+        assertTrue(java.contains("throw new AssertionError()"), java)
+        assertTrue(java.contains("public static void modPorterRegisterEvents()"), java)
+        assertTrue(java.contains("UseEntityCallback.EVENT.register("), java)
+        assertFalse(java.contains("implements ModInitializer"), java)
+        val metadata = project.resolve("src/main/resources/fabric.mod.json").readText()
+        assertTrue(metadata.contains("\"com.example.demo.Events::modPorterRegisterEvents\""), metadata)
+        assertFalse(metadata.contains("\"com.example.demo.Events\""), metadata)
+    }
+
+    @Test
+    fun refusesUnsafeStaticEntrypointsWithoutWrites() {
+        for ((index, source) in listOf(
+            subscriberSource("static int modPorterRegisterEvents;"),
+            subscriberSource("static void modPorterRegisterEvents(int arg) {}"),
+            subscriberSource().replace("static void interact", "void interact"),
+            subscriberSource().replace("public final class", "final class"),
+            subscriberSource().replace("modid = \"demo_mod\"", "value = { Dist.CLIENT }"),
+            subscriberSource().replace("net.neoforged.bus.api.SubscribeEvent", "foreign.SubscribeEvent"),
+        ).withIndex()) {
+            val project = tempDir.resolve("unsafe-subscriber-$index")
+            writeNeoForgeProject(project, mapOf("com/example/demo/Events.java" to source))
+            val before = snapshotProjectTree(project)
+            val sdk = testSdk(deferFlushToFinalPass = true)
+            assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(project).refusals.isEmpty())
+            val refused = NeoForgeToFabricApiPass(sdk).apply(project).refusals
+            assertTrue(refused.any { it.ruleId == "neo2fabric.api.refuse-unmapped-event" }, "$source: $refused")
+            assertEquals(before, snapshotProjectTree(project))
+        }
+    }
+
+    private fun subscriberSource(member: String = "") = """
+        package com.example.demo;
+        import net.neoforged.bus.api.SubscribeEvent;
+        import net.neoforged.fml.common.EventBusSubscriber;
+        import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
+        @EventBusSubscriber(modid = "demo_mod")
+        public final class Events {
+            private Events() { throw new AssertionError(); }
+            @SubscribeEvent
+            public static void interact(PlayerInteractEvent.EntityInteract event) { event.setCanceled(true); }
+            $member
+        }
+    """.trimIndent()
 
     @Test
     fun refusesAmbiguousClassTokenListenersAtomically() {
