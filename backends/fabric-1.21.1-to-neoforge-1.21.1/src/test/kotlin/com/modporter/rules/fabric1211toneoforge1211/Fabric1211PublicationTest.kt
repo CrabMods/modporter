@@ -111,6 +111,26 @@ class Fabric1211PublicationTest {
     }
 
     @Test
+    fun stableIdentityAllowsEditsButRejectsSameBytesInANewFile() {
+        val root = project("physical")
+        val file = root.resolve("gradle.properties")
+        val replacement = Files.copy(file, temp.resolve("replacement"))
+        val projectFiles = Fabric1211ProjectFiles(root)
+        val original = projectFiles.read(file)
+        assertFailsWith<FabricProjectProblem> {
+            projectFiles.publish(mapOf(file to "maven_group=changed\n"), emptySet(), emptySet()) { step, _ ->
+                if (step == Step.PREPARED) Files.move(replacement, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            }
+        }
+        assertFalse(Files.exists(replacement))
+        assertEquals(original, file.readText())
+        val fresh = Fabric1211ProjectFiles(root)
+        assertEquals(original, fresh.read(file))
+        fresh.publish(mapOf(file to "maven_group=changed\n"), emptySet(), emptySet())
+        assertEquals("maven_group=changed\n", file.readText())
+    }
+
+    @Test
     fun secondWriteRollsBackContentsModesAndDirectories() {
         var count = 0
         refused(project("write")) { step, path ->

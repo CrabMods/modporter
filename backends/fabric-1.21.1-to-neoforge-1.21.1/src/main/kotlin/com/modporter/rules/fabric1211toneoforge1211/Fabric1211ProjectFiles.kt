@@ -46,27 +46,34 @@ internal class Fabric1211ProjectFiles(val root: Path) {
         owned(names.getOrPut(spelling.lowercase()) { path }.toString() == spelling, "Aliased project path")
     }
 
-    private fun attributes(path: Path): BasicFileAttributes? {
+    private data class Entry(val directory: Boolean, val key: Any)
+
+    private fun attributes(path: Path): Entry? {
         checkPath(path)
         val a = try {
             Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
         } catch (_: NoSuchFileException) {
             return null
         }
-        owned(!a.isSymbolicLink && !a.isOther && a.fileKey() != null &&
+        owned(!a.isSymbolicLink && !a.isOther && (a.isRegularFile || a.isDirectory) &&
             path.toRealPath().toString() == path.toString(), "Linked or unverifiable project path")
         if (a.isRegularFile && "unix" in path.fileSystem.supportedFileAttributeViews()) {
             owned(Files.getAttribute(path, "unix:nlink", NOFOLLOW_LINKS) == 1, "Hard-linked project file")
         }
-        return a
+        val key = if (path.fileSystem.separator == "\\") {
+            WindowsProjectIdentity.key(path, a.isDirectory)
+        } else {
+            a.fileKey() ?: throw FabricProjectProblem("Missing project file identity")
+        }
+        return Entry(a.isDirectory, key)
     }
 
     fun directory(path: Path): Boolean {
         checkPath(path)
         if (path != root) directory(path.parent)
         val a = attributes(path)
-        owned(a == null || a.isDirectory, "Expected a project directory")
-        val key = a?.fileKey()
+        owned(a == null || a.directory, "Expected a project directory")
+        val key = a?.key
         if (path in directories) owned(directories[path] == key, "Project directory changed")
         else directories[path] = key
         if (key != null) owned(identities.getOrPut(key) { path } == path, "Aliased project directory")
@@ -77,12 +84,12 @@ internal class Fabric1211ProjectFiles(val root: Path) {
         checkPath(path)
         directory(path.parent)
         val a = attributes(path) ?: return null
-        owned(a.isRegularFile, "Expected a regular project file")
+        owned(!a.directory, "Expected a regular project file")
         val bytes = Files.newInputStream(path, NOFOLLOW_LINKS).use { it.readBytes() }
         val permissions = if ("posix" in path.fileSystem.supportedFileAttributeViews())
             Files.getPosixFilePermissions(path, NOFOLLOW_LINKS) else null
-        owned(attributes(path)?.fileKey() == a.fileKey(), "File changed during read")
-        return Snapshot(a.fileKey(), bytes, permissions)
+        owned(attributes(path)?.key == a.key, "File changed during read")
+        return Snapshot(a.key, bytes, permissions)
     }
 
     private fun original(path: Path): Snapshot? {
@@ -150,7 +157,7 @@ internal class Fabric1211ProjectFiles(val root: Path) {
             ensureParent(dir.parent)
             Files.createDirectory(dir)
             created.add(dir)
-            directories[dir] = attributes(dir)!!.fileKey()
+            directories[dir] = attributes(dir)!!.key
         }
 
         fun sibling(path: Path, prior: Snapshot?, replacement: ByteArray?): Sibling {
@@ -160,7 +167,9 @@ internal class Fabric1211ProjectFiles(val root: Path) {
             if (prior != null) Files.copy(path, temp, NOFOLLOW_LINKS, REPLACE_EXISTING, COPY_ATTRIBUTES)
             if (replacement != null) {
                 Files.write(temp, replacement, NOFOLLOW_LINKS, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)
-                if (path in executables) owned(temp.toFile().setExecutable(true, false), "Cannot set executable mode")
+                if (path in executables && "posix" in path.fileSystem.supportedFileAttributeViews()) {
+                    owned(temp.toFile().setExecutable(true, false), "Cannot set executable mode")
+                }
             }
             val state = snapshot(temp) ?: throw FabricProjectProblem("Missing transaction sibling")
             owned(state.bytes.contentEquals(replacement ?: prior!!.bytes), "Transaction sibling verification failed")
