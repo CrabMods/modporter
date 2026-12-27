@@ -9,6 +9,7 @@
   },
   "directionSpecific": [
     "Neo262BuildPass.kt",
+    "Neo262DependencyRanges.kt",
     "Neo262JeiDependencies.kt",
     "Neo262ResourcesPass.kt",
     "Neo262ApiPass.kt"

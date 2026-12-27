@@ -18,6 +18,7 @@ class Neo262BuildPass(private val context: MigrationContext) : ProjectScopedPass
         RULE_PROPERTIES,
         RULE_BUILD_SCRIPT,
         RULE_MODS_TOML,
+        Neo262DependencyRanges.REFUSAL,
         RULE_WRAPPER_REFUSED,
         Neo262JeiDependencies.RULE,
         Neo262JeiDependencies.REFUSAL,
@@ -103,7 +104,10 @@ class Neo262BuildPass(private val context: MigrationContext) : ProjectScopedPass
                 val toml = dir.resolve(tomlRel)
                 if (!toml.isRegularFile()) continue
                 val before = toml.readText()
-                val after = migrateModsToml(before)
+                val after = Neo262DependencyRanges.migrate(
+                    toml, before, context.target.minecraftRange ?: Neo262Rules.TARGET_MC_RANGE,
+                    context.target.loaderRange ?: Neo262Rules.TARGET_NEO_RANGE, refusals,
+                )
                 record(toml, before, after, "Update literal dependency ranges in neoforge.mods.toml to 26.2", RULE_MODS_TOML)
             }
         }
@@ -191,39 +195,6 @@ class Neo262BuildPass(private val context: MigrationContext) : ProjectScopedPass
         return updated.joinToString(eol) + if (trailing) eol else ""
     }
 
-    internal fun migrateModsToml(text: String): String {
-        val targetMcRange = context.target.minecraftRange ?: Neo262Rules.TARGET_MC_RANGE
-        val targetNeoRange = context.target.loaderRange ?: Neo262Rules.TARGET_NEO_RANGE
-        val eol = if (text.contains("\r\n")) "\r\n" else "\n"
-        val trailing = text.endsWith("\n")
-        val lines = text.split(Regex("\r?\n")).let { if (trailing && it.lastOrNull() == "") it.dropLast(1) else it }
-        var currentDepModId: String? = null
-        val updated = lines.map { line ->
-            val trimmed = line.trim()
-            if (trimmed.startsWith("[[") && trimmed.endsWith("]]")) {
-                currentDepModId = null
-            }
-            val modIdMatch = TOML_MODID.matchEntire(trimmed)
-            if (modIdMatch != null) {
-                currentDepModId = modIdMatch.groupValues[1]
-            }
-            val rangeMatch = TOML_VERSION_RANGE.matchEntire(line)
-            if (rangeMatch != null && !rangeMatch.groupValues[2].contains("${'$'}{")) {
-                val value = rangeMatch.groupValues[2]
-                when (currentDepModId) {
-                    "minecraft" -> if (value.contains("26.1")) {
-                        "${rangeMatch.groupValues[1]}$targetMcRange${rangeMatch.groupValues[3]}"
-                    } else line
-                    "neoforge" -> if (value.contains("26.1")) {
-                        "${rangeMatch.groupValues[1]}$targetNeoRange${rangeMatch.groupValues[3]}"
-                    } else line
-                    else -> line
-                }
-            } else line
-        }
-        return updated.joinToString(eol) + if (trailing) eol else ""
-    }
-
     private fun isOlderModDev(current: String, target: String): Boolean {
         val c = current.split('.').map { it.toIntOrNull() ?: return false }
         val t = target.split('.').map { it.toIntOrNull() ?: return false }
@@ -246,8 +217,6 @@ class Neo262BuildPass(private val context: MigrationContext) : ProjectScopedPass
         private val MODDEV_KTS = Regex("""(id\s*\(\s*"net\.neoforged\.moddev(?:\.repositories)?"\s*\)\s*version\s*\(\s*")([0-9]+\.[0-9]+\.[0-9]+)("\s*\))""")
         private val NEO_VERSION_LITERAL = Regex("""((?:version\s*=\s*|neoForge\s*\{\s*version\s*=\s*)['"])(26\.1\.2\.[0-9]+(?:-[A-Za-z0-9._-]+)?)(['"])""")
         private val GRADLE_VERSION_IN_URL = Regex("""gradle-([0-9]+)\.([0-9]+)(?:\.[0-9]+)?-(?:bin|all)\.zip""")
-        private val TOML_MODID = Regex("""^modId\s*=\s*["']([a-zA-Z0-9_.-]+)["']""")
-        private val TOML_VERSION_RANGE = Regex("""^(\s*versionRange\s*=\s*["'])([^"']*)(["'].*)$""")
         private val TOML_VERSION_ENTRY = Regex("""^(\s*)([A-Za-z0-9_.-]+)(\s*=\s*["'])([^"']+)(["'].*)$""")
     }
 }

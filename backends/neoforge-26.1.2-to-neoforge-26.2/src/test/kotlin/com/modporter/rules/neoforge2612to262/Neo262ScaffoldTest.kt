@@ -14,6 +14,92 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class Neo262ScaffoldTest {
+    @Test
+    fun dependencyTablesBindReorderedKeysAndPreserveSurroundingText(@TempDir dir: Path) {
+        val file = dir.resolve("src/main/resources/META-INF").createDirectories().resolve("neoforge.mods.toml")
+        dir.resolve("build.gradle").writeText("plugins { id 'java' }\n")
+        val original = """
+            [[mods]]
+            modId = 'example'
+            description = '''
+            [[dependencies.example]]
+            modId = 'minecraft'
+            versionRange = '[26.1.2]'
+            '''
+            [[dependencies.example]] # fields in either order
+            versionRange = '[26.1.1,)' # retain
+            type = 'REQUIRED'
+            modId = 'minecraft'
+            [modproperties.example]
+            versionRange = '[26.1.2]'
+            [[dependencies.example]]
+            "modId" = "neoforge"
+            versionRange = "[26.1.2.21-beta,)"
+            [[dependencies.example]]
+            versionRange = '[26.1.2]'
+            modId = 'elsewhere'
+        """.trimIndent().replace("\n", "\r\n")
+        file.writeText(original)
+        val pass = Neo262BuildPass(context())
+        val preview = pass.analyze(dir)
+        assertEquals(Neo262BuildPass.RULE_MODS_TOML, preview.changes.single().ruleId)
+        assertEquals(original, file.readText())
+        val result = pass.apply(dir)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertEquals(original.replace("[26.1.1,)", "[26.2]").replace("[26.1.2.21-beta,)", "[26.2.0.95,)"), file.readText())
+        assertTrue(pass.apply(dir).changes.isEmpty())
+    }
+
+    @Test
+    fun dependencyRangeRejectsMissingOwnershipConflictsAndExclusionsAtomically(@TempDir dir: Path) {
+        val file = dir.resolve("src/main/templates/META-INF").createDirectories().resolve("neoforge.mods.toml")
+        val props = dir.resolve("gradle.properties")
+        val build = dir.resolve("build.gradle")
+        props.writeText(developmentProperties)
+        build.writeText(developmentDependencies)
+        val required = "[[dependencies.example]]\nmodId = 'minecraft'\nversionRange = '[26.1.2]'\n"
+        val pass = Neo262BuildPass(context())
+        for (bad in listOf(
+            required.replace("modId = 'minecraft'\n", ""),
+            required + "modId = 'other'\n",
+            required + "\"versionRange\" = '[26.2]'\n",
+            required + "type = 'incompatible'\n",
+            required.replace("[26.1.2]", "[26.1.2],[27]"),
+            required.replace("[26.1.2]", "[26.1.1]"),
+            required.replace("[26.1.2]", "[26.1.2,\${upper})"),
+            required.replace("minecraft", "\${dependency}"),
+        )) {
+            file.writeText(bad)
+            val refused = pass.apply(dir)
+            assertEquals(Neo262DependencyRanges.REFUSAL, refused.refusals.single().ruleId, bad)
+            assertEquals(bad, file.readText())
+            assertEquals(developmentProperties, props.readText())
+            assertEquals(developmentDependencies, build.readText())
+        }
+    }
+
+    @Test
+    fun dependencyRangesLeaveUnrelatedTablesVersionsAndTemplatesAlone(@TempDir dir: Path) {
+        val file = dir.resolve("src/main/templates/META-INF").createDirectories().resolve("neoforge.mods.toml")
+        dir.resolve("build.gradle").writeText("")
+        val text = """
+            [[mods]]
+            modId = "minecraft"
+            versionRange = "[26.1.2]"
+            [[dependencies.example]]
+            modId = "minecraft"
+            versionRange = "[26.10,)"
+            [[dependencies.example]]
+            modId = "neoforge"
+            versionRange = "${'$'}{neo_version_range}" # 26.1.2
+        """.trimIndent()
+        file.writeText(text)
+        val result = Neo262BuildPass(context()).apply(dir)
+        assertEquals(0, result.errorCount)
+        assertTrue(result.changes.isEmpty())
+        assertEquals(text, file.readText())
+    }
+
     private val developmentDependencies = """
         plugins {
             id 'net.neoforged.moddev' version '2.0.141'
