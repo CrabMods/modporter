@@ -17,6 +17,7 @@ import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.IntegerLiteralExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
@@ -193,6 +194,7 @@ internal class Fabric2612VanillaAndFabricApiPass(
         val validModId = info.modId?.takeIf { it.matches(Regex("[a-z0-9_.-]+")) }
 
         val knownOfficialTypes = setOf(
+            "java.lang.Runnable",
             "net.fabricmc.fabric.api.biome.v1.BiomeModifications",
             "net.fabricmc.fabric.api.biome.v1.BiomeModificationContext",
             "net.minecraft.resources.ResourceLocation",
@@ -444,18 +446,21 @@ internal class Fabric2612VanillaAndFabricApiPass(
             }
 
             // 3. 2D GuiGraphics.pose() -> Matrix3x2fStack (STRICTLY 2D GUI matrices; 3D PoseStack in EntityRenderer/ItemInHandRenderer stays PoseStack!)
-            val guiPoseNames = linkedSetOf<String>()
-            var introducedMatrix3x2fStack = false
+            val poseFqn = "com.mojang.blaze3d.vertex.PoseStack"
+            val matrixFqn = "org.joml.Matrix3x2fStack"
+            // The resolver snapshots imports. Keep new types fully qualified while resolving
+            // uses and aliases, so every lookup goes through the actual lexical declaration.
+            val matrixTypes = mutableListOf<ClassOrInterfaceType>()
+            fun matrixType() = parseType(matrixFqn).asClassOrInterfaceType().also { matrixTypes.add(it) }
+            fun isMatrix2dScope(expr: Expression) = r.resolveExprType(expr) == matrixFqn
             // 3a. @Shadow pose field inside @Mixin(GuiGraphics.class)
             for (td in cu.findAll(TypeDeclaration::class.java)) {
                 if (r.resolveMixinTargets(td).any { it in guiTypes }) {
                     for (fd in td.members.filterIsInstance<FieldDeclaration>()) {
                         if (fd.annotations.none { it.nameAsString.substringAfterLast('.') == "Shadow" }) continue
                         for (v in fd.variables) {
-                            if (v.nameAsString == "pose" && r.resolveTypeFqn(v.type)?.replace('$', '.') == "com.mojang.blaze3d.vertex.PoseStack") {
-                                v.setType(parseType("Matrix3x2fStack"))
-                                guiPoseNames.add(v.nameAsString)
-                                introducedMatrix3x2fStack = true
+                            if (v.nameAsString == "pose" && r.resolveTypeFqn(v.type) == poseFqn) {
+                                v.setType(matrixType())
                                 hitRules.add("fabric.h2.gui-graphics-extractor")
                             }
                         }
@@ -465,44 +470,62 @@ internal class Fabric2612VanillaAndFabricApiPass(
             // 3b. Local variables initialized from GuiGraphics.pose() (or another Matrix3x2fStack expr)
             for (vd in cu.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java).toList()) {
                 val init = vd.initializer.orElse(null) ?: continue
-                val initType = r.resolveExprType(init)?.replace('$', '.')
-                val isGuiPoseInit = initType == "org.joml.Matrix3x2fStack" || (init is NameExpr && init.nameAsString in guiPoseNames)
-                if (isGuiPoseInit) {
-                    val declType = r.resolveTypeFqn(vd.type)?.replace('$', '.')
-                    if (declType == "com.mojang.blaze3d.vertex.PoseStack") {
-                        vd.setType(parseType("Matrix3x2fStack"))
-                        introducedMatrix3x2fStack = true
-                        hitRules.add("fabric.h2.gui-graphics-extractor")
-                    }
-                    guiPoseNames.add(vd.nameAsString)
+                if (r.resolveTypeFqn(vd.type) == poseFqn && isMatrix2dScope(init)) {
+                    vd.setType(matrixType())
+                    hitRules.add("fabric.h2.gui-graphics-extractor")
                 }
             }
-            // 3c. Same-class helper method parameters typed PoseStack where every in-file call site passes a Matrix3x2fStack
+            // 3c. Only private methods have a closed set of Java callers in this nest.
+            // Bind calls to the original signatures before changing any overload.
             for (td in cu.findAll(TypeDeclaration::class.java)) {
-                for (md in td.members.filterIsInstance<MethodDeclaration>()) {
-                    if (md.isPublic || md.annotations.any { it.nameAsString.substringAfterLast('.') in setOf("Override", "Inject", "Redirect", "ModifyArg", "ModifyArgs", "ModifyVariable", "ModifyExpressionValue", "WrapOperation", "WrapWithCondition") }) continue
-                    for ((idx, param) in md.parameters.withIndex()) {
-                        if (r.resolveTypeFqn(param.type)?.replace('$', '.') != "com.mojang.blaze3d.vertex.PoseStack") continue
-                        val calls = td.findAll(MethodCallExpr::class.java).filter {
-                            it.nameAsString == md.nameAsString && it.arguments.size == md.parameters.size &&
-                                (it.scope.isEmpty || it.scope.orElse(null) is com.github.javaparser.ast.expr.ThisExpr)
+                val methods = td.members.filterIsInstance<MethodDeclaration>()
+                for ((name, overloads) in methods.groupBy { it.nameAsString }) {
+                    if (overloads.none { m -> m.parameters.any { r.resolveTypeFqn(it.type) == poseFqn } }) continue
+                    val uses = cu.findAll(MethodCallExpr::class.java).filter { it.nameAsString == name }
+                    val refs = cu.findAll(MethodReferenceExpr::class.java).any { it.identifier == name }
+                    val bindings = uses.map { call ->
+                        val receiver = call.scope.orElse(null)
+                        val own = if (receiver == null || receiver.isThisExpr) {
+                            call.findAncestor(TypeDeclaration::class.java).orElse(null) === td &&
+                                call.findAncestor(ObjectCreationExpr::class.java).map { it.anonymousClassBody.isEmpty }.orElse(true)
+                        } else {
+                            allTypes[r.resolveExprType(receiver)] === td
                         }
-                        if (calls.isNotEmpty() && calls.all { c ->
-                                val a = c.getArgument(idx)
-                                r.resolveExprType(a)?.replace('$', '.') == "org.joml.Matrix3x2fStack" ||
-                                    (a is NameExpr && a.nameAsString in guiPoseNames)
+                        val args = call.arguments.map { arg -> r.resolveExprType(arg) }
+                        val exact = if (own) overloads.singleOrNull { candidate ->
+                            candidate.parameters.size == args.size && candidate.parameters.withIndex().all { (i, p) ->
+                                val source = if (args[i] == matrixFqn) poseFqn else args[i]
+                                source != null && !p.isVarArgs && r.resolveTypeFqn(p.type) == source
                             }
-                        ) {
-                            param.setType(parseType("Matrix3x2fStack"))
-                            guiPoseNames.add(param.nameAsString)
-                            introducedMatrix3x2fStack = true
+                        } else null
+                        Triple(call, args, exact)
+                    }
+                    for (md in overloads) {
+                        for ((idx, param) in md.parameters.withIndex()) {
+                            if (r.resolveTypeFqn(param.type) != poseFqn) continue
+                            val possible = bindings.filter { (call, _, target) ->
+                                call.arguments.size == md.parameters.size && (target == null || target === md)
+                            }
+                            if (possible.none { (call, args, _) ->
+                                    args[idx] == matrixFqn && (call.scope.isEmpty || call.scope.get().isThisExpr ||
+                                        allTypes[r.resolveExprType(call.scope.get())] === td) &&
+                                        call.findAncestor(TypeDeclaration::class.java).orElse(null) === td
+                                }) continue
+                            if (!md.isPrivate || md.annotations.isNotEmpty() || refs ||
+                                overloads.any { m -> m.parameters.any { it.isVarArgs || r.resolveTypeFqn(it.type) == matrixFqn } } ||
+                                possible.any { (_, args, target) -> target !== md || args[idx] != matrixFqn }
+                            ) {
+                                refusals.add(RuleRefusal("fabric.h2.gui-graphics-extractor", file, param.begin.map { it.line }.orElse(1),
+                                    "[NON_LOSSLESS_FEATURE] Cannot prove all callers of ${md.signature} use a GUI matrix at parameter $idx."))
+                                continue
+                            }
+                            param.setType(matrixType())
                             hitRules.add("fabric.h2.gui-graphics-extractor")
                         }
                     }
                 }
             }
-            if (introducedMatrix3x2fStack) {
-                ensureImport(cu, "org.joml.Matrix3x2fStack")
+            if (matrixTypes.isNotEmpty()) {
                 val stillUsesPoseStack = cu.findAll(ClassOrInterfaceType::class.java).any {
                     it.nameAsString == "PoseStack"
                 } || cu.findAll(NameExpr::class.java).any { it.nameAsString == "PoseStack" }
@@ -511,13 +534,6 @@ internal class Fabric2612VanillaAndFabricApiPass(
                 }
             }
             // 3d. Rewrite Matrix3x2fStack method calls (STRICTLY Matrix3x2fStack — NEVER 3D PoseStack or java.util.Stack!)
-            fun isMatrix2dScope(expr: Expression): Boolean {
-                val sf = r.resolveExprType(expr)?.replace('$', '.')
-                if (sf == "org.joml.Matrix3x2fStack") return true
-                if (expr is NameExpr && expr.nameAsString in guiPoseNames) return true
-                if (expr is FieldAccessExpr && expr.scope is com.github.javaparser.ast.expr.ThisExpr && expr.nameAsString in guiPoseNames) return true
-                return false
-            }
             for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
                 val scope = mc.scope.orElse(null) ?: continue
                 if (!isMatrix2dScope(scope)) continue
@@ -571,6 +587,13 @@ internal class Fabric2612VanillaAndFabricApiPass(
                             hitRules.add("fabric.h2.gui-graphics-extractor")
                         }
                     }
+                }
+            }
+
+            for (type in matrixTypes) {
+                if (r.isSimpleNameSafeAt(type, "Matrix3x2fStack", matrixFqn)) {
+                    ensureImport(cu, matrixFqn)
+                    type.removeScope()
                 }
             }
 

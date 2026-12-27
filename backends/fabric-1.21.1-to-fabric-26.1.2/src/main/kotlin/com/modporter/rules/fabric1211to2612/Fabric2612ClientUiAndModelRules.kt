@@ -9,11 +9,15 @@ import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
+import com.github.javaparser.ast.expr.CastExpr
+import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.IntegerLiteralExpr
+import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
@@ -800,8 +804,12 @@ internal object Fabric2612ClientUiAndModelRules {
             val keyMethod = inputFieldMap[fa.nameAsString] ?: continue
             val scopeFqn = r.resolveExprType(fa.scope)?.replace('$', '.') ?: continue
             if (!r.isSubtypeOrEqual(scopeFqn, setOf(CLIENT_INPUT, LEGACY_INPUT))) continue
-            val parent = fa.parentNode.orElse(null)
-            if (parent is AssignExpr && parent.target === fa) {
+            var target: Expression = fa
+            while (target.parentNode.orElse(null) is EnclosedExpr) {
+                target = target.parentNode.get() as EnclosedExpr
+            }
+            val parent = target.parentNode.orElse(null)
+            if (parent is AssignExpr && parent.target === target) {
                 refusals.add(
                     RuleRefusal(
                         "fabric.h2.client-chat-and-camera-api",
@@ -825,14 +833,29 @@ internal object Fabric2612ClientUiAndModelRules {
             if (!r.isSubtypeOrEqual(scopeFqn, setOf(DELTA_TRACKER_TIMER))) continue
             val msArg = mc.getArgument(0)
             val tickArg = mc.getArgument(1) as? BooleanLiteralExpr
-            val isStmt = mc.parentNode.orElse(null) is ExpressionStmt
+            val statement = mc.parentNode.orElse(null) as? ExpressionStmt
+            // JavaParser also wraps expression-bodied lambdas in ExpressionStmt.
+            val discardsResult = when (val context = statement?.parentNode?.orElse(null)) {
+                null -> false
+                is LambdaExpr -> {
+                    val target = when (val parent = context.parentNode.orElse(null)) {
+                        is VariableDeclarator -> parent.type
+                        is CastExpr -> parent.type
+                        else -> null
+                    }
+                    target != null && r.resolveTypeFqn(target) == "java.lang.Runnable"
+                }
+                is com.github.javaparser.ast.stmt.SwitchEntry ->
+                    context.type != com.github.javaparser.ast.stmt.SwitchEntry.Type.EXPRESSION
+                else -> true
+            }
             when {
                 tickArg != null && tickArg.value -> {
                     mc.setName("advanceGameTime")
                     mc.arguments.removeAt(1)
                     hitRules.add("fabric.h2.delta-tracker-timer")
                 }
-                tickArg != null && !tickArg.value && isStmt -> {
+                tickArg != null && !tickArg.value && discardsResult -> {
                     mc.setName("advanceRealTime")
                     mc.arguments.removeAt(1)
                     hitRules.add("fabric.h2.delta-tracker-timer")

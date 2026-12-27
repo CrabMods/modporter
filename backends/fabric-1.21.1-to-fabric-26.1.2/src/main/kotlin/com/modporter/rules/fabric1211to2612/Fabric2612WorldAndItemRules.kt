@@ -4,6 +4,7 @@ import com.github.javaparser.JavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.NodeList
+import com.github.javaparser.ast.body.CallableDeclaration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.ConstructorDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
@@ -20,8 +21,11 @@ import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.UnaryExpr
+import com.github.javaparser.ast.expr.VariableDeclarationExpr
+import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.modporter.core.pipeline.RuleRefusal
 import java.nio.file.Path
@@ -1955,8 +1959,7 @@ internal object Fabric2612WorldAndItemRules {
                 val owner = mc.scope.map { r.resolveStaticTypeExpr(it)?.replace('$', '.') }.orElse(null)
                 if (owner == JUKEBOX_SONG) {
                     val dropped = mc.getArgument(0)
-                    val isSafeDrop = isSafeRegistryAccessDrop(dropped)
-                    if (!isSafeDrop) {
+                    if (!preserveRegistryEvaluation(mc, unwrap(dropped))) {
                         refusals.add(
                             RuleRefusal(
                                 "fabric.h2.mc2612-common-api",
@@ -1974,12 +1977,41 @@ internal object Fabric2612WorldAndItemRules {
         }
     }
 
-    private fun isSafeRegistryAccessDrop(expr: Expression): Boolean = when (val u = unwrap(expr)) {
-        is NameExpr, is com.github.javaparser.ast.expr.ThisExpr, is com.github.javaparser.ast.expr.NullLiteralExpr -> true
-        is FieldAccessExpr -> isSafeRegistryAccessDrop(u.scope)
-        is MethodCallExpr -> u.nameAsString in setOf("registryAccess", "level", "getServer", "overworld") &&
-            u.arguments.isEmpty() && u.scope.map { isSafeRegistryAccessDrop(it) }.orElse(true)
-        else -> false
+    private fun preserveRegistryEvaluation(call: MethodCallExpr, registry: Expression): Boolean {
+        if (registry.isThisExpr || registry.isNullLiteralExpr) return true
+        if (registry is NameExpr) {
+            // Local and parameter reads are inert. A field read may be volatile or trigger class initialization.
+            var child: Node = call
+            while (true) {
+                val owner = child.parentNode.orElse(null) ?: return false
+                when (owner) {
+                    is CallableDeclaration<*> -> return owner.parameters.any { it.nameAsString == registry.nameAsString }
+                    is BlockStmt -> if (owner.statements.takeWhile { it !== child }.any { stmt ->
+                            val decl = (stmt as? ExpressionStmt)?.expression as? VariableDeclarationExpr
+                            decl?.variables?.any { it.nameAsString == registry.nameAsString } == true
+                        }) return true
+                    is TypeDeclaration<*>, is ObjectCreationExpr -> return false
+                }
+                child = owner
+            }
+        }
+        // Preserve even a familiar-looking getter exactly once, immediately before the stack.
+        // Do not lift it out of a conditional, lambda, other call, or multi-declarator statement.
+        if (registry !is MethodCallExpr || registry.typeArguments.isPresent) return false
+        val stmt = when (val parent = call.parentNode.orElse(null)) {
+            is ReturnStmt, is ExpressionStmt -> parent
+            is VariableDeclarator -> {
+                val decl = parent.parentNode.orElse(null) as? VariableDeclarationExpr ?: return false
+                if (decl.variables.size != 1) return false
+                decl.parentNode.orElse(null) as? ExpressionStmt ?: return false
+            }
+            else -> return false
+        }
+        val block = stmt.parentNode.orElse(null) as? BlockStmt ?: return false
+        val index = block.statements.indexOfFirst { it === stmt }
+        if (index < 0) return false
+        block.addStatement(index, ExpressionStmt(registry.clone()))
+        return true
     }
 
     private fun verifyAllBlockTexturesBinaryAlpha(resourceRoots: List<Path>): String? {

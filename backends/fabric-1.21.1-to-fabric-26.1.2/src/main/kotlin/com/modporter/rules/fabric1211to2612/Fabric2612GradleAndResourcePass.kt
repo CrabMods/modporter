@@ -405,7 +405,21 @@ internal class Fabric2612GradleAndResourcePass(
         // 4. build.gradle[.kts] -> unobfuscated Loom 1.17.21, Java 25, standard configs, no mappings/legacy refmap
         if (buildFile.isRegularFile()) {
             val orig = origBuildText
-            var updated = orig
+            // Resolve the input before touching any consumer (including tasks.remapJar).
+            val remap = migrateTopLevelRemapJarBlocks(orig)
+            if (remap == null) {
+                sdk.commitStagedPass(root, emptyMap(), emptySet(), true, write)
+                val refusal = RuleRefusal("fabric.h2.unobf-configs", buildFile, 1,
+                    "[NON_LOSSLESS_FEATURE] Cannot prove the remapJar input artifact and task dependencies. Refusing to substitute a plain jar.")
+                return PassResult(name, emptyList(), refusals = listOf(refusal), registeredRuleIds = registeredRuleIds)
+            }
+            val producer = remap.producer
+            var updated = remap.text
+            if (updated != orig) {
+                changes.add(Change(buildFile, 1, "Retarget Loom archive configuration and dependencies to their proven producers",
+                    "remapJar / remapSourcesJar", "$producer / sourcesJar", Confidence.HIGH, "fabric.h2.unobf-configs"))
+                accepted.add("fabric.h2.unobf-configs")
+            }
             val loomRx = if (isKtsBuild) {
                 Regex("""id\s*\(\s*"(?:net\.fabricmc\.fabric-loom-remap|fabric-loom)"\s*\)(?:\s+version\s+"[^"]+"|\.version\(\s*"[^"]+"\s*\))""")
             } else {
@@ -556,28 +570,28 @@ internal class Fabric2612GradleAndResourcePass(
                 Regex("""\bmodCompileOnly\b""") to "compileOnly",
                 Regex("""\bmodRuntimeOnly\b""") to "runtimeOnly",
                 Regex("""\bmodLocalRuntime\b""") to "runtimeOnly",
-                Regex("""\bartifact\(remapJar\)""") to "artifact(jar)",
-                Regex("""\bmainArtifact\(\s*remapJar\s*\)""") to "mainArtifact(jar)",
-                Regex("""\bmainPublication\s+remapJar\b""") to "mainPublication jar",
-                Regex("""\bmainPublication\(\s*remapJar\s*\)""") to "mainPublication(jar)",
-                Regex("""\breleaseAssets\s*=\s*remapJar\b""") to "releaseAssets = jar",
-                Regex("""\bupload\(\s*([^,\r\n]+),\s*remapJar\s*\)""") to "upload($1, jar)",
+                Regex("""\bartifact\(\s*remapJar\s*\)""") to "artifact($producer)",
+                Regex("""\bmainArtifact\(\s*remapJar\s*\)""") to "mainArtifact($producer)",
+                Regex("""\bmainPublication\s+remapJar\b""") to "mainPublication $producer",
+                Regex("""\bmainPublication\(\s*remapJar\s*\)""") to "mainPublication($producer)",
+                Regex("""\breleaseAssets\s*=\s*remapJar\b""") to "releaseAssets = $producer",
+                Regex("""\bupload\(\s*([^,\r\n]+),\s*remapJar\s*\)""") to "upload($1, $producer)",
                 Regex("""\bmainArtifact\(\s*remapShadowJar\s*\)""") to "mainArtifact(shadowJar)",
                 Regex("""\baddArtifact\(\s*remapSourcesJar\s*\)""") to "addArtifact(sourcesJar)",
-                Regex("""\baddArtifact\(\s*remapJar\s*\)""") to "addArtifact(jar)",
-                Regex("""\bbuiltBy\s+remapJar\b""") to "builtBy jar",
+                Regex("""\baddArtifact\(\s*remapJar\s*\)""") to "addArtifact($producer)",
+                Regex("""\bbuiltBy\s+remapJar\b""") to "builtBy $producer",
                 Regex("""\bbuiltBy\s+remapSourcesJar\b""") to "builtBy sourcesJar",
-                Regex("""\bremapJar\.archiveFile\b""") to "jar.archiveFile",
+                Regex("""\bremapJar\.archiveFile\b""") to "$producer.archiveFile",
                 Regex("""\bremapSourcesJar\.archiveFile\b""") to "sourcesJar.archiveFile",
-                Regex("""\btasks\.remapJar\b""") to "tasks.jar",
+                Regex("""\btasks\.remapJar\b""") to "tasks.$producer",
                 Regex("""\btasks\.remapSourcesJar\b""") to "tasks.sourcesJar",
-                Regex("""\bdependsOn\(\s*(['"])remapJar\1\s*\)""") to """dependsOn("jar")""",
+                Regex("""\bdependsOn\(\s*(['"])remapJar\1\s*\)""") to """dependsOn("$producer")""",
                 Regex("""\bdependsOn\(\s*(['"])remapSourcesJar\1\s*\)""") to """dependsOn("sourcesJar")""",
-                Regex("""\b(uploadFile|file)\s*=\s*remapJar\b""") to "$1 = jar",
-                Regex("""\buploadFile\.set\(\s*remapJar\s*\)""") to "uploadFile.set(jar)",
-                Regex("""\bdependsOn\s+remapJar\b""") to "dependsOn jar",
-                Regex("""\bdependsOn\(\s*remapJar\s*\)""") to "dependsOn(jar)",
-                Regex("""\btasks\.named\(\s*(['"])remapJar\1\s*\)""") to """tasks.named("jar")""",
+                Regex("""\b(uploadFile|file)\s*=\s*remapJar\b""") to "$1 = $producer",
+                Regex("""\buploadFile\.set\(\s*remapJar\s*\)""") to "uploadFile.set($producer)",
+                Regex("""\bdependsOn\s+remapJar\b""") to "dependsOn $producer",
+                Regex("""\bdependsOn\(\s*remapJar\s*\)""") to "dependsOn($producer)",
+                Regex("""\btasks\.named\(\s*(['"])remapJar\1\s*\)""") to """tasks.named("$producer")""",
                 Regex("""\btasks\.named\(\s*(['"])remapSourcesJar\1\s*\)""") to """tasks.named("sourcesJar")""",
             )
             if (!isKtsBuild) {
@@ -639,13 +653,6 @@ internal class Fabric2612GradleAndResourcePass(
                     changes.add(Change(buildFile, 1, "Remove obsolete Parchment mapping lookups/repositories for unobfuscated MC 26.1.2", "getLatestParchmentVersions / parchment()", "(removed)", Confidence.HIGH, "fabric.h2.unobf-configs"))
                     accepted.add("fabric.h2.unobf-configs")
                 }
-            }
-            // Rewrite/strip top-level `remapJar { ... }` blocks for unobfuscated Loom 1.17.21
-            val remapBlockUpdated = migrateTopLevelRemapJarBlocks(updated)
-            if (remapBlockUpdated != updated) {
-                updated = remapBlockUpdated
-                changes.add(Change(buildFile, 1, "Migrate/remove obsolete remapJar { ... } configuration block for unobfuscated Loom 1.17.21", "remapJar { ... }", "(migrated)", Confidence.HIGH, "fabric.h2.unobf-configs"))
-                accepted.add("fabric.h2.unobf-configs")
             }
             // Retarget Maven coordinates (e.g., jei-1.21.1-fabric -> jei-26.1.2-fabric)
             for ((oldPrefix, modPair) in DEP_MOD_BY_COORD) {
@@ -1802,22 +1809,34 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
         return if (trailingNl) "$rendered$nl" else rendered
     }
 
-    private fun migrateTopLevelRemapJarBlocks(text: String): String {
+    private data class RemapPlan(val text: String, val producer: String)
+
+    private fun migrateTopLevelRemapJarBlocks(text: String): RemapPlan? {
+        if (!Regex("""\bremap(?:Sources)?Jar\b""").containsMatchIn(text)) return RemapPlan(text, "jar")
         val nl = if (text.contains("\r\n")) "\r\n" else "\n"
         val trailingNl = text.endsWith("\n")
         val lines = text.split(Regex("""\r?\n""")).let { if (trailingNl && it.isNotEmpty() && it.last().isEmpty()) it.dropLast(1) else it }
         val startRx = Regex("""^([ \t]*)(remapJar|remapSourcesJar)\s*\{\s*$""")
+        val inputRx = Regex("""\b(?:inputFile|input)\b\s*(?:[.=({]|\w)""")
+        val archivePath = Regex("""(?:inputFile|input)\s*=\s*file\(\s*(shadowJar|jar)\.archivePath\s*\)""")
+        val archiveFile = Regex("""(?:inputFile|input)(?:\s*=\s*(shadowJar|jar)\.archiveFile|\.set\(\s*(shadowJar|jar)\.archiveFile\s*\))""")
+        val dependency = Regex("""(?:dependsOn|mustRunAfter)(?:\s*\(\s*(\w+)\s*\)|\s+(\w+))""")
+        var producer = "jar"
+        var mainBlocks = 0
+        var outerDepth = 0
         val out = mutableListOf<String>()
         var i = 0
         while (i < lines.size) {
             val m = startRx.matchEntire(lines[i])
             if (m == null) {
+                outerDepth += braceDelta(lines[i])
                 out.add(lines[i])
                 i++
                 continue
             }
             val indent = m.groupValues[1]
             val taskName = m.groupValues[2]
+            if (taskName == "remapJar") mainBlocks++
             var depth = braceDelta(lines[i])
             var j = i + 1
             val body = mutableListOf<String>()
@@ -1826,16 +1845,38 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                 if (depth > 0) body.add(lines[j])
                 j++
             }
-            val meaningful = body.map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("//") && !it.startsWith("*") && !it.startsWith("/*") }
-            val isRemapOnly = meaningful.isNotEmpty() && meaningful.all { stmt ->
-                Regex("""^(?:dependsOn|mustRunAfter|inputFile|input|addNestedDependencies|remapAccessWidener|injectAccessWidener|nestedJars|atAccessWideners)\b""").containsMatchIn(stmt)
-            }
+            val meaningful = body.map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("//") }
+            val inputs = meaningful.filter { inputRx.containsMatchIn(it) }
             val isArchiveOnly = meaningful.isNotEmpty() && meaningful.all { stmt ->
                 Regex("""^(?:archiveFileName|archiveBaseName|archiveAppendix|archiveClassifier|archiveVersion|duplicatesStrategy|destinationDirectory|from)\b""").containsMatchIn(stmt)
             }
             when {
-                isRemapOnly -> {
-                    // Drop obsolete remapping-only block (unobfuscated Loom 1.17.21 uses jar/shadowJar directly)
+                inputs.isNotEmpty() -> {
+                    // A nested, repeated or computed selection cannot establish one producer for all consumers.
+                    if (taskName != "remapJar" || outerDepth != 0 || depth != 0 || lines[j - 1].trim() != "}" ||
+                        mainBlocks != 1 || inputs.size != 1 || "/*" in text || "'''" in text || "\"\"\"" in text
+                    ) return null
+                    val input = inputs.single()
+                    val match = archivePath.matchEntire(input) ?: archiveFile.matchEntire(input) ?: return null
+                    producer = match.groupValues.drop(1).single { it.isNotEmpty() }
+                    val retained = mutableListOf<String>()
+                    for (line in body) {
+                        val stmt = line.trim()
+                        if (stmt == input) continue
+                        if (stmt.isNotEmpty() && !stmt.startsWith("//")) {
+                            val dep = dependency.matchEntire(stmt) ?: return null
+                            val task = dep.groupValues.drop(1).single { it.isNotEmpty() }
+                            if (task == producer) continue // The producer itself cannot depend on or run after itself.
+                            if (task == taskName) return null
+                        }
+                        retained.add(line)
+                    }
+                    if (retained.isNotEmpty()) {
+                        out.add("$indent$producer {")
+                        out.addAll(retained)
+                        out.add("$indent}")
+                    }
+                    out.add("$indent" + "assemble.dependsOn($producer)")
                 }
                 isArchiveOnly -> {
                     val targetTask = if (taskName == "remapJar") "jar" else "sourcesJar"
@@ -1843,6 +1884,7 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                     out.addAll(body)
                     out.add("$indent}")
                 }
+                meaningful.any { dependency.matches(it) } -> return null
                 else -> {
                     for (k in i until j) out.add(lines[k])
                 }
@@ -1850,6 +1892,10 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
             i = j
         }
         val rendered = out.joinToString(nl)
-        return if (trailingNl) "$rendered$nl" else rendered
+        // Never rewrite consumers to jar when another DSL form still configures an input.
+        if (rendered.lineSequence().any { inputRx.containsMatchIn(it.substringBefore("//")) } ||
+            (producer != "jar" && mainBlocks != 1)
+        ) return null
+        return RemapPlan(if (trailingNl) "$rendered$nl" else rendered, producer)
     }
 }

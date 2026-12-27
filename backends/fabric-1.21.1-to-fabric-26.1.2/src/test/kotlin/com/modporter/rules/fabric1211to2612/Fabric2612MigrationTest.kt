@@ -15,6 +15,233 @@ class Fabric2612MigrationTest {
     lateinit var tempDir: Path
 
     @Test
+    fun `same named GUI local 3D parameter and field bind to separate declarations and overloads`() {
+        val root = tempDir.resolve("pose-bindings")
+        writeProject(root, "mappings loom.officialMojangMappings()", mapOf("demo/Hud.java" to """
+            package demo;
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import net.minecraft.client.gui.GuiGraphics;
+            class Hud {
+                PoseStack m;
+                void draw(GuiGraphics gui) {
+                    PoseStack m = gui.pose();
+                    PoseStack alias = m;
+                    m.pushPose();
+                    drawPart(alias, 1);
+                    this.m.pushPose();
+                }
+                void render3D(PoseStack m) {
+                    m.pushPose();
+                    m.translate(1.0, 2.0, 3.0);
+                    drawPart(m, "world");
+                    m.popPose();
+                }
+                private void drawPart(PoseStack p, int mode) { p.translate(5, 6, 0); }
+                private void drawPart(PoseStack p, String mode) { p.translate(7, 8, 9); }
+            }
+        """.trimIndent()))
+        val result = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val out = root.resolve("src/main/java/demo/Hud.java").readText()
+        assertTrue("Matrix3x2fStack alias = m;" in out && "m.pushMatrix();" in out, out)
+        assertTrue("this.m.pushPose();" in out && "void render3D(PoseStack m)" in out, out)
+        assertTrue("m.pushPose();" in out.substringAfter("void render3D") && "m.popPose();" in out, out)
+        assertTrue("m.translate(1.0, 2.0, 3.0);" in out, out)
+        assertTrue("drawPart(Matrix3x2fStack p, int mode)" in out && "p.translate(5, 6);" in out, out)
+        assertTrue("drawPart(PoseStack p, String mode)" in out && "p.translate(7, 8, 9);" in out, out)
+    }
+
+    @Test
+    fun `GUI helper rejects external mixed qualified and method reference callers atomically`() {
+        val callers = listOf("", "other.paint(m);", "java.util.function.Consumer<PoseStack> f = this::paint;", "paint(m);")
+        for ((i, caller) in callers.withIndex()) {
+            val root = tempDir.resolve("open-helper-$i")
+            val visibility = if (i == 0) "" else "private"
+            val sources = mutableMapOf("demo/Hud.java" to """
+                package demo;
+                import com.mojang.blaze3d.vertex.PoseStack;
+                import net.minecraft.client.gui.GuiGraphics;
+                class Hud {
+                    void draw(GuiGraphics gui) { paint(gui.pose()); }
+                    $visibility void paint(PoseStack m) { m.pushPose(); }
+                    void world(Hud other, PoseStack m) { $caller }
+                }
+            """.trimIndent())
+            if (i == 0) sources["demo/World.java"] = """
+                package demo;
+                import com.mojang.blaze3d.vertex.PoseStack;
+                class World { void render(Hud hud, PoseStack m) { hud.paint(m); } }
+            """.trimIndent()
+            writeProject(root, "mappings loom.officialMojangMappings()", sources)
+            val before = projectContents(root)
+            val result = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(root)
+            assertTrue(result.refusals.any { "all callers" in it.reason }, caller)
+            assertEquals(before, projectContents(root), caller)
+        }
+    }
+
+    @Test
+    fun `timer expression lambda requires a proven void Runnable target`() {
+        for ((i, target) in listOf("Runnable", "IntSupplier", "Runnable", "java.lang.Runnable").withIndex()) {
+            val root = tempDir.resolve("timer-lambda-$i")
+            val shadow = if (i == 2) "interface Runnable { int run(); }" else ""
+            writeProject(root, "mappings loom.officialMojangMappings()", mapOf("demo/TimerTest.java" to """
+                package demo;
+                import java.util.function.IntSupplier;
+                import net.minecraft.client.DeltaTracker;
+                class TimerTest {
+                    $shadow
+                    void run(DeltaTracker.Timer timer, long now) {
+                        $target f = () -> timer.advanceTime(now, false);
+                        IntSupplier game = () -> timer.advanceTime(now, true);
+                    }
+                }
+            """.trimIndent()))
+            val before = projectContents(root)
+            val result = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(root)
+            if (i == 0 || i == 3) {
+                assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+                val out = root.resolve("src/main/java/demo/TimerTest.java").readText()
+                assertTrue("() -> timer.advanceRealTime(now)" in out && "() -> timer.advanceGameTime(now)" in out, out)
+            } else {
+                assertTrue(result.refusals.any { it.ruleId == "fabric.h2.delta-tracker-timer" }, target)
+                assertEquals(before, projectContents(root))
+            }
+        }
+    }
+
+    @Test
+    fun `parenthesized input assignments and compound writes reject all edits while reads migrate`() {
+        val statements = listOf("(p.input.jumping) = true;", "((p.input.jumping)) ^= true;", "(p.input.left) &= false;", "")
+        for ((i, statement) in statements.withIndex()) {
+            val root = tempDir.resolve("input-write-$i")
+            writeProject(root, "mappings loom.officialMojangMappings()", mapOf("demo/Keys.java" to """
+                package demo;
+                import net.minecraft.client.player.LocalPlayer;
+                class Keys {
+                    void read(LocalPlayer p) {
+                        boolean before = (p.input.jumping);
+                        $statement
+                    }
+                }
+            """.trimIndent()))
+            val before = projectContents(root)
+            val result = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(root)
+            if (statement.isEmpty()) {
+                assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+                assertTrue("(p.input.keyPresses.jump())" in root.resolve("src/main/java/demo/Keys.java").readText())
+            } else {
+                assertTrue(result.refusals.any { it.ruleId == "fabric.h2.client-chat-and-camera-api" && "immutable" in it.reason }, statement)
+                assertEquals(before, projectContents(root), statement)
+            }
+        }
+    }
+
+    private fun projectContents(root: Path): Map<String, String> =
+        Files.walk(root).use { paths ->
+            paths.filter { Files.isRegularFile(it) }.toList().associate {
+                root.relativize(it).toString() to java.util.Base64.getEncoder().encodeToString(Files.readAllBytes(it))
+            }
+        }
+
+    @Test
+    fun `shaded input supplies every publication and retains task dependencies`() {
+        val root = tempDir.resolve("shaded")
+        writeProject(root, "mappings loom.officialMojangMappings()", emptyMap())
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() + """
+            unifiedPublishing { mainPublication(remapJar) }
+            remapJar {
+                dependsOn(shadowJar)
+                dependsOn(prepareMetadata)
+                mustRunAfter(verifyMetadata)
+                inputFile.set(shadowJar.archiveFile)
+            }
+            publishing { artifact(remapJar) }
+            publish.dependsOn("remapJar")
+            def output = remapJar.archiveFile
+        """.trimIndent())
+        val result = Fabric2612GradleAndResourcePass(Fabric2612SdkContext(null)).apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val out = build.readText()
+        assertTrue("shadowJar {\n    dependsOn(prepareMetadata)\n    mustRunAfter(verifyMetadata)" in out, out)
+        assertTrue("artifact(shadowJar)" in out && "publish.dependsOn(\"shadowJar\")" in out, out)
+        assertTrue("def output = shadowJar.archiveFile" in out && "remapJar" !in out, out)
+        // Only the shaded archive contains the dependency's class file.
+        val entry = "kotlin/Unit.class"
+        for (task in listOf("jar", "shadowJar")) {
+            java.util.jar.JarOutputStream(Files.newOutputStream(root.resolve("$task.jar"))).use { jar ->
+                if (task == "shadowJar") {
+                    jar.putNextEntry(java.util.jar.JarEntry(entry))
+                    checkNotNull(Unit::class.java.getResourceAsStream("/$entry")).use { it.copyTo(jar) }
+                    jar.closeEntry()
+                }
+            }
+        }
+        val task = Regex("""mainPublication\((\w+)\)""").findAll(out).single().groupValues[1]
+        java.util.jar.JarFile(root.resolve("$task.jar").toFile()).use { jar ->
+            assertTrue(jar.getJarEntry(entry) != null, out)
+        }
+    }
+
+    @Test
+    fun `unknown conditional and conflicting remap producers refuse before any edits`() {
+        val selections = listOf(
+            "remapJar {\n    inputFile = chooseArtifact()\n}",
+            "remapJar {\n    inputFile = file(shadowJar.archivePath)\n    inputFile.set(jar.archiveFile)\n}",
+            "remapJar {\n    dependsOn(shadowJar)\n    inputFile = file(other.archivePath)\n}",
+            "if (shade) {\n    remapJar {\n        inputFile.set(shadowJar.archiveFile)\n    }\n}",
+            "tasks.named('remapJar') { inputFile.set(custom.archiveFile) }",
+            "remapJar.inputFile.set(dynamicInput)",
+        )
+        for ((idx, selection) in selections.withIndex()) {
+            val root = tempDir.resolve("unproven-$idx")
+            writeProject(root, "mappings loom.officialMojangMappings()", emptyMap())
+            val build = root.resolve("build.gradle")
+            build.writeText(build.readText() + selection + "\nunifiedPublishing { mainPublication remapJar }\n")
+            val before = projectContents(root)
+            val result = Fabric2612GradleAndResourcePass(Fabric2612SdkContext(null)).apply(root)
+            assertTrue(result.refusals.any { it.ruleId == "fabric.h2.unobf-configs" && "input artifact" in it.reason }, selection)
+            assertTrue(result.changes.isEmpty(), selection)
+            assertEquals(before, projectContents(root), selection)
+        }
+    }
+
+    @Test
+    fun `jukebox evaluates same name helper once before stack or refuses conditional evaluation`() {
+        for (conditional in listOf(false, true)) {
+            val root = tempDir.resolve("jukebox-$conditional")
+            val call = "JukeboxSong.fromStack(registryAccess(), nextStack())"
+            val body = if (conditional) "flag ? $call : null" else call
+            writeProject(root, "mappings loom.officialMojangMappings()", mapOf("demo/Music.java" to """
+                package demo;
+                import net.minecraft.core.RegistryAccess;
+                import net.minecraft.world.item.ItemStack;
+                import net.minecraft.world.item.JukeboxSong;
+                class Music {
+                    int calls;
+                    RegistryAccess registryAccess() { calls++; return null; }
+                    ItemStack nextStack() { calls *= 2; return null; }
+                    Object play(boolean flag) { return $body; }
+                    Object stable(RegistryAccess access, ItemStack stack) { return JukeboxSong.fromStack(access, stack); }
+                }
+            """.trimIndent()))
+            val before = projectContents(root)
+            val result = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(root)
+            if (conditional) {
+                assertTrue(result.refusals.any { "EVALUATION_ORDER_UNSAFE" in it.reason })
+                assertEquals(before, projectContents(root))
+            } else {
+                assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+                val out = root.resolve("src/main/java/demo/Music.java").readText()
+                assertEquals(1, Regex("""registryAccess\(\);""").findAll(out).count(), out)
+                assertTrue(Regex("""registryAccess\(\);\s+return JukeboxSong\.fromStack\(nextStack\(\)\);""").containsMatchIn(out), out)
+                assertTrue("return JukeboxSong.fromStack(stack);" in out, out)
+            }
+        }
+    }
+
+    @Test
     fun `villager trade invokers require server level without touching unrelated invokers`() {
         val cases = listOf(
             """@Invoker("updateTrades") void refresh();""",
@@ -6094,14 +6321,6 @@ class Fabric2612MigrationTest {
                         parchment("org.parchmentmc.data:parchment-1.21.1:2024.08.04@zip")
                     }
                 }
-                remapJar {
-                    dependsOn(shadowJar)
-                    mustRunAfter(shadowJar)
-                    inputFile = file(shadowJar.archivePath)
-                }
-                unifiedPublishing {
-                    mainPublication remapJar
-                }
             """.trimIndent(),
             mapOf(
                 "com/synth/demo/TrimMaterial.java" to """
@@ -6135,6 +6354,16 @@ class Fabric2612MigrationTest {
         )
         Files.createDirectories(proj.resolve("gradle"))
         proj.resolve("gradle/gradle-daemon-jvm.properties").writeText("toolchainVersion=21\n")
+        Files.writeString(proj.resolve("build.gradle"), """
+            remapJar {
+                dependsOn(shadowJar)
+                mustRunAfter(shadowJar)
+                inputFile = file(shadowJar.archivePath)
+            }
+            unifiedPublishing {
+                mainPublication remapJar
+            }
+        """.trimIndent(), java.nio.file.StandardOpenOption.APPEND)
 
         val sdkCtx = Fabric2612SdkContext(null)
         val aRes = Fabric2612VanillaAndFabricApiPass(sdkCtx).apply(proj)
@@ -6148,6 +6377,7 @@ class Fabric2612MigrationTest {
         assertTrue(javaOut.contains("SoundEvents.GENERIC_EAT.value()"), javaOut)
         assertTrue(javaOut.contains("SoundEvents.LEAD_TIED"), javaOut)
         assertTrue(javaOut.contains("p.input.keyPresses.jump()"), javaOut)
+        assertTrue(javaOut.contains("lvl.registryAccess();"), javaOut)
         assertTrue(javaOut.contains("JukeboxSong.fromStack(st)"), javaOut)
         assertTrue(javaOut.contains("Blocks.IRON_CHAIN"), javaOut)
         assertTrue(javaOut.contains("MobEffects.SLOWNESS"), javaOut)
@@ -6161,7 +6391,9 @@ class Fabric2612MigrationTest {
         assertFalse(bgOut.contains("getLatestParchmentVersions"), bgOut)
         assertFalse(bgOut.contains("parchment()"), bgOut)
         assertFalse(bgOut.contains("remapJar {"), bgOut)
-        assertTrue(bgOut.contains("mainPublication jar"), bgOut)
+        assertTrue(bgOut.contains("mainPublication shadowJar"), bgOut)
+        assertTrue(bgOut.contains("assemble.dependsOn(shadowJar)"), bgOut)
+        assertFalse(bgOut.contains("mainPublication jar"), bgOut)
 
         // Negative: assigning ClientInput.jumping (immutable record in 26.1.2) MUST fail closed!
         val negProj = tempDir.resolve("m11-input-assign-neg")

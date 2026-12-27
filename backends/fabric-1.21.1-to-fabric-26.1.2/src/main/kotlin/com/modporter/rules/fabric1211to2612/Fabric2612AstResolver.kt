@@ -1649,7 +1649,7 @@ internal class Fabric2612AstResolver(
         private val JAVA_LANG_TYPES = setOf(
             "Object", "String", "Class", "System", "Math", "Integer", "Long", "Float", "Double",
             "Boolean", "Byte", "Short", "Character", "StringBuilder", "Throwable", "Exception",
-            "RuntimeException", "IllegalStateException", "IllegalArgumentException", "Error",
+            "RuntimeException", "IllegalStateException", "IllegalArgumentException", "Error", "Runnable",
         )
 
         private val KNOWN_WILDCARD_TYPES = setOf(
