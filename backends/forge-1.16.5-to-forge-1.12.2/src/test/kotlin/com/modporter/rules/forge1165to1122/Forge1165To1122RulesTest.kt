@@ -1775,4 +1775,552 @@ class Forge1165To1122RulesTest {
         assertTrue(badSameLineRes.totalErrors > 0, "Expected fail-closed refusal when unsupported shim call shares line with asStringTooltipList")
         assertFalse(badSameLineDir.resolve("src/main/resources/mcmod.info").exists())
     }
+
+    @Test
+    fun `handles M8 RenderSystem color4f models resource-locations registries loot-context block-log-axis and fails closed`() {
+        val (dir, res) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "m8mod", version = "1.0.0"),
+                "src/main/resources/META-INF/accesstransformer.cfg" to "public-f net.minecraft.item.Item field_77701_a # group\n",
+                "src/main/java/org/acme/m8/M8Mod.java" to """
+                    package org.acme.m8;
+                    import java.util.Random;
+                    import com.mojang.blaze3d.systems.RenderSystem;
+                    import net.minecraft.block.Block;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.block.IGrowable;
+                    import net.minecraft.block.RotatedPillarBlock;
+                    import net.minecraft.client.renderer.model.ModelResourceLocation;
+                    import net.minecraft.entity.Entity;
+                    import net.minecraft.entity.player.PlayerEntity;
+                    import net.minecraft.inventory.IInventory;
+                    import net.minecraft.item.Item;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.loot.LootTable;
+                    import net.minecraft.util.NonNullList;
+                    import net.minecraft.util.ResourceLocation;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.world.World;
+                    import net.minecraft.world.server.ServerWorld;
+                    import net.minecraftforge.event.world.BlockEvent;
+                    import net.minecraftforge.fml.common.Mod;
+                    import org.acme.m8.ModporterLegacyModels;
+                    import org.acme.m8.ModporterLegacyResourceLocations;
+                    import org.acme.m8.ModporterLegacyRegistries;
+                    import org.acme.m8.ModporterLegacyBlockEnums;
+                    import org.acme.m8.ModporterLegacyWorldCompat;
+                    @Mod("m8mod")
+                    public class M8Mod {
+                        public void demo(
+                            World w, BlockPos pos, Entity ent, PlayerEntity p, IInventory inv,
+                            Item item, Block blk, IGrowable ig, Random rand, BlockEvent.EntityPlaceEvent pev,
+                            NonNullList<ItemStack> drops
+                        ) {
+                            RenderSystem.color4f(1.0F, 0.5F, 0.25F, 1.0F);
+                            RenderSystem.color3f(1.0F, 1.0F, 1.0F);
+                            ResourceLocation rl = org.acme.m8.ModporterLegacyResourceLocations.of("m8mod", "thing");
+                            org.acme.m8.ModporterLegacyModels.setCustomModelResourceLocation(item, 0, new ModelResourceLocation(rl, "inventory"));
+                            Block b2 = org.acme.m8.ModporterLegacyRegistries.blocks().getObject(rl);
+                            Item i2 = org.acme.m8.ModporterLegacyRegistries.items().getObject(rl);
+                            Item i3 = org.acme.m8.ModporterLegacyWorldCompat.getItemByNameOrId("minecraft:stone");
+                            Object rec = new org.acme.m8.ModporterLegacyWorldCompat.ShapelessOreRecipe(rl, i3);
+                            boolean isDirt = b2 instanceof ModporterLegacyWorldCompat.BlockDirt || b2 instanceof ModporterLegacyWorldCompat.BlockTorch;
+                            org.acme.m8.ModporterLegacyWorldCompat.spawnEntity(w, ent);
+                            PlayerEntity ep = org.acme.m8.ModporterLegacyWorldCompat.getEventPlayer(pev);
+                            Object eh = org.acme.m8.ModporterLegacyWorldCompat.getEventHand(pev);
+                            org.acme.m8.ModporterLegacyWorldCompat.displayGUIChest(ep, inv);
+                            LootTable lt = org.acme.m8.ModporterLegacyWorldCompat.getLootTableManager(w).getLootTableFromLocation(rl);
+                            net.minecraft.loot.LootContext.Builder lb = new net.minecraft.loot.LootContext.Builder((ServerWorld) w);
+                            lb.withLuck(1.0F).withNullableParameter(net.minecraft.loot.LootParameters.LAST_DAMAGE_PLAYER, p);
+                            lt.fillInventory(inv, rand, lb.build(org.acme.m8.ModporterLegacyWorldCompat.LEGACY_LOOT_PARAMETER_SET));
+                            org.acme.m8.ModporterLegacyWorldCompat.growBlock(ig, w, rand, pos, w.getBlockState(pos));
+                            org.acme.m8.ModporterLegacyWorldCompat.collectBlockDrops(drops, blk, w, pos, w.getBlockState(pos), 0);
+                            if (w.getBlockState(pos).getValues().get(RotatedPillarBlock.AXIS).equals(ModporterLegacyBlockEnums.BlockLogEnumAxis.Y)) {
+                                BlockState s = w.getBlockState(pos).with(RotatedPillarBlock.AXIS, (ModporterLegacyBlockEnums.BlockLogEnumAxis.NONE).toAxis());
+                                if (s != null && isDirt && i2 != null && rec != null && eh != null) {}
+                            }
+                        }
+                    }
+                """.trimIndent(),
+                "src/main/java/org/acme/m8/ModporterLegacyModels.java" to "/** Zero-reflection compatibility bridge for legacy Forge 1.12.2 IModel/TRSRTransformation contracts. */\npackage org.acme.m8;\npublic final class ModporterLegacyModels {}\n",
+                "src/main/java/org/acme/m8/ModporterLegacyResourceLocations.java" to "/** Preserves 1.12.2 permissive ResourceLocation casing and path characters on 1.16.5. */\npackage org.acme.m8;\npublic final class ModporterLegacyResourceLocations {}\n",
+                "src/main/java/org/acme/m8/ModporterLegacyRegistries.java" to "/** Zero-reflection wrapper presenting 1.12.2 RegistryNamespaced views over Forge 1.16.5 IForgeRegistry. */\npackage org.acme.m8;\npublic final class ModporterLegacyRegistries {}\n",
+                "src/main/java/org/acme/m8/ModporterLegacyBlockEnums.java" to "/** Compatibility holders for legacy flattened BlockLog.EnumAxis and BlockLever.EnumOrientation enums. */\npackage org.acme.m8;\npublic final class ModporterLegacyBlockEnums {}\n",
+                "src/main/java/org/acme/m8/ModporterLegacyWorldCompat.java" to "/** Compilation-preserving 1.16.5 world compatibility shim. */\npackage org.acme.m8;\npublic final class ModporterLegacyWorldCompat {}\n",
+            )
+        )
+        assertEquals(0, res.totalErrors, res.passResults.flatMap { it.errors }.joinToString("\n"))
+        assertFalse(dir.resolve("src/main/resources/META-INF/accesstransformer.cfg").exists())
+        for (shim in listOf("ModporterLegacyModels.java", "ModporterLegacyResourceLocations.java", "ModporterLegacyRegistries.java", "ModporterLegacyBlockEnums.java", "ModporterLegacyWorldCompat.java")) {
+            assertFalse(dir.resolve("src/main/java/org/acme/m8/$shim").exists(), "Expected $shim to be pruned")
+        }
+        val out = dir.resolve("src/main/java/org/acme/m8/M8Mod.java").readText()
+        assertFalse("ModporterLegacy" in out, out)
+        assertFalse("RotatedPillarBlock" in out, out)
+        assertFalse("LootParameters" in out, out)
+        assertTrue("GlStateManager.color(1.0F, 0.5F, 0.25F, 1.0F);" in out, out)
+        assertTrue("GlStateManager.color(1.0F, 1.0F, 1.0F);" in out, out)
+        assertTrue("new net.minecraft.util.ResourceLocation(\"m8mod\", \"thing\")" in out, out)
+        assertTrue("net.minecraftforge.client.model.ModelLoader.setCustomModelResourceLocation(item, 0," in out, out)
+        assertTrue("net.minecraft.block.Block.REGISTRY.getObject(rl)" in out, out)
+        assertTrue("net.minecraft.item.Item.REGISTRY.getObject(rl)" in out, out)
+        assertTrue("net.minecraft.item.Item.getByNameOrId(\"minecraft:stone\")" in out, out)
+        assertTrue("new net.minecraftforge.oredict.ShapelessOreRecipe(rl, i3)" in out, out)
+        assertTrue("net.minecraft.block.BlockDirt" in out && "net.minecraft.block.BlockTorch" in out, out)
+        assertTrue("w.spawnEntity(ent);" in out, out)
+        assertTrue("pev.getPlayer()" in out && "pev.getHand()" in out, out)
+        assertTrue("ep.displayGUIChest(inv);" in out, out)
+        assertTrue("w.getLootTableManager().getLootTableFromLocation(rl)" in out, out)
+        assertTrue("net.minecraft.world.storage.loot.LootContext.Builder lb = new net.minecraft.world.storage.loot.LootContext.Builder((WorldServer) w);" in out, out)
+        assertTrue("lb.withLuck(1.0F).withPlayer(p);" in out, out)
+        assertTrue("lt.fillInventory(inv, rand, lb.build());" in out, out)
+        assertTrue("ig.grow(w, rand, pos, w.getBlockState(pos));" in out, out)
+        assertTrue("blk.getDrops(drops, w, pos, w.getBlockState(pos), 0);" in out, out)
+        assertTrue("w.getBlockState(pos).getProperties().get(net.minecraft.block.BlockLog.LOG_AXIS).equals(net.minecraft.block.BlockLog.EnumAxis.Y)" in out, out)
+        assertTrue("w.getBlockState(pos).withProperty(net.minecraft.block.BlockLog.LOG_AXIS, net.minecraft.block.BlockLog.EnumAxis.NONE)" in out, out)
+
+        // Negative: unsupported LootParameters key must fail closed atomically
+        val (badLpDir, badLpRes) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "blp", version = "1.0.0"),
+                "src/main/java/org/acme/blp/BadLp.java" to """
+                    package org.acme.blp;
+                    public class BadLp {
+                        Object x() { return net.minecraft.loot.LootParameters.TOOL; }
+                    }
+                """.trimIndent(),
+            )
+        )
+        assertTrue(badLpRes.totalErrors > 0, "Expected fail-closed refusal for unsupported LootParameters.TOOL")
+        assertFalse(badLpDir.resolve("src/main/resources/mcmod.info").exists())
+
+        // Negative: live un-restored ModporterLegacyModels call must fail closed atomically
+        val (badModDir, badModRes) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "bmod", version = "1.0.0"),
+                "src/main/java/org/acme/bm/BadModels.java" to """
+                    package org.acme.bm;
+                    public class BadModels {
+                        void f() { org.acme.bm.ModporterLegacyModels.setItemStackRenderer(null, null); }
+                    }
+                """.trimIndent(),
+                "src/main/java/org/acme/bm/ModporterLegacyModels.java" to "/** Zero-reflection compatibility bridge for legacy Forge 1.12.2 IModel/TRSRTransformation contracts. */\npackage org.acme.bm;\npublic final class ModporterLegacyModels {}\n",
+            )
+        )
+        assertTrue(badModRes.totalErrors > 0, "Expected fail-closed refusal for live un-restored ModporterLegacyModels shim")
+        assertFalse(badModDir.resolve("src/main/resources/mcmod.info").exists())
+    }
+
+    @Test
+    fun `handles M8 Wave 2 SidedProxy proxy-lifecycle AbstractGui blit EntityAITasks OreDictionary LWJGL MapGen and fails closed on conflicts`() {
+        val (dir, res) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle().replace(
+                    "minecraft 'net.minecraftforge:forge:1.16.5-36.2.42'",
+                    "minecraft 'net.minecraftforge:forge:1.16.5-36.2.42'\n    shade 'javax.vecmath:vecmath:1.5.2'",
+                ),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "m8w2", version = "1.0.0"),
+                "src/main/java/org/acme/m8w2/CommonProxy.java" to """
+                    package org.acme.m8w2;
+                    import java.io.File;
+                    import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
+                    public class CommonProxy {
+                        public void preinit(FMLCommonSetupEvent event) { loadCfg(event); }
+                        public void init(FMLCommonSetupEvent event) {}
+                        private void loadCfg(FMLCommonSetupEvent event) {
+                            File f = new File(net.minecraftforge.fml.loading.FMLPaths.CONFIGDIR.get().toFile(), "m8w2.cfg");
+                            if (f.exists()) {}
+                        }
+                    }
+                """.trimIndent(),
+                "src/main/java/org/acme/m8w2/ClientProxy.java" to """
+                    package org.acme.m8w2;
+                    import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
+                    public class ClientProxy extends CommonProxy {
+                        @Override
+                        public void preinit(FMLCommonSetupEvent event) { super.preinit(event); }
+                        @Override
+                        public void init(FMLCommonSetupEvent event) { super.init(event); }
+                    }
+                """.trimIndent(),
+                "src/main/java/org/acme/m8w2/M8W2Mod.java" to """
+                    package org.acme.m8w2;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.block.HorizontalBlock;
+                    import net.minecraft.block.IGrowable;
+                    import net.minecraft.block.ShulkerBoxBlock;
+                    import net.minecraft.client.gui.AbstractGui;
+                    import net.minecraft.client.settings.KeyBinding;
+                    import net.minecraft.entity.EntityClassification;
+                    import net.minecraft.entity.LivingEntity;
+                    import net.minecraft.entity.ai.attributes.Attributes;
+                    import net.minecraft.entity.ai.goal.Goal;
+                    import net.minecraft.entity.passive.ChickenEntity;
+                    import net.minecraft.item.Item;
+                    import net.minecraft.item.ItemGroup;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.nbt.CompoundNBT;
+                    import net.minecraft.util.ResourceLocation;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.world.World;
+                    import net.minecraft.world.biome.Biome;
+                    import net.minecraft.world.biome.Biomes;
+                    import net.minecraftforge.client.event.RenderGameOverlayEvent;
+                    import net.minecraftforge.client.gui.ForgeIngameGui;
+                    import net.minecraftforge.fml.common.Mod;
+                    import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
+                    @Mod("m8w2")
+                    public class M8W2Mod {
+                        public static CommonProxy proxy;
+                        private static final class ModporterClientProxyCreator {
+                            static java.util.function.Supplier<CommonProxy> supplier() { return () -> new org.acme.m8w2.ClientProxy(); }
+                        }
+                        private static final class ModporterServerProxyCreator {
+                            static java.util.function.Supplier<CommonProxy> supplier() { return () -> new org.acme.m8w2.CommonProxy(); }
+                        }
+                        public M8W2Mod() {
+                            proxy = net.minecraftforge.fml.DistExecutor.unsafeRunForDist(() -> ModporterClientProxyCreator.supplier(), () -> ModporterServerProxyCreator.supplier());
+                            net.minecraftforge.eventbus.api.IEventBus modEventBus = net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext.get().getModEventBus();
+                            modEventBus.addListener(this::preinit);
+                            modEventBus.addListener(net.minecraftforge.eventbus.api.EventPriority.LOW, this::init);
+                        }
+                        public void preinit(FMLCommonSetupEvent event) {
+                            final net.minecraftforge.fml.ModContainer modporterActiveContainer = net.minecraftforge.fml.ModLoadingContext.get().getActiveContainer();
+                            Runnable modporterLifecycleTask = () -> {
+                                System.setProperty("modporter.1165.loaderState", "PREINITIALIZATION");
+                                try {
+                                    proxy.preinit(event);
+                                } catch (Throwable modporterLifecycleErr) {
+                                    throw new RuntimeException(modporterLifecycleErr);
+                                }
+                            };
+                            if (event != null) { event.enqueueWork(modporterLifecycleTask); } else { modporterLifecycleTask.run(); }
+                        }
+                        public void init(FMLCommonSetupEvent event) {
+                            final net.minecraftforge.fml.ModContainer modporterActiveContainer = net.minecraftforge.fml.ModLoadingContext.get().getActiveContainer();
+                            Runnable modporterLifecycleTask = () -> {
+                                System.setProperty("modporter.1165.loaderState", "INITIALIZATION");
+                                try {
+                                    proxy.init(event);
+                                } catch (Throwable modporterLifecycleErr) {
+                                    throw new RuntimeException(modporterLifecycleErr);
+                                }
+                            };
+                            if (event != null) { event.enqueueWork(modporterLifecycleTask); } else { modporterLifecycleTask.run(); }
+                        }
+                        public static void helpers(World w, BlockPos pos, Object growable, ChickenEntity c, ItemStack st, KeyBinding kb, Item it, ModporterLegacyWorldCompat.InitMapGenEvent mge) {
+                            AbstractGui.blit(new com.mojang.blaze3d.matrix.MatrixStack(), 1, 2, 0.0F, 0.0F, 9, 9, 9, 9);
+                            org.acme.m8w2.ModporterLegacyWorldCompat.growBlock(((IGrowable) growable), w, w.rand, pos, w.getBlockState(pos));
+                            c.goalSelector.addGoal(org.acme.m8w2.ModporterLegacyWorldCompat.getTaskEntries(c.goalSelector).size(), null);
+                            ResourceLocation egg = org.acme.m8w2.ModporterLegacyWorldCompat.getSpawnEggEntityId(st);
+                            int[] ids = ModporterLegacyWorldCompat.OreDictionary.getOreIDs(st);
+                            boolean shift = ModporterLegacyLwjgl.Keyboard.isKeyDown(ModporterLegacyLwjgl.Keyboard.KEY_LSHIFT) && ModporterLegacyLwjgl.Keyboard.isKeyDown(kb.getKey().getKeyCode());
+                            Biome b = org.acme.m8w2.ModporterLegacyWorldCompat.worldProvider(w).getBiome(pos);
+                            boolean swamp = org.acme.m8w2.ModporterLegacyWorldCompat.isBiome(b, Biomes.SWAMP) || org.acme.m8w2.ModporterLegacyWorldCompat.isBiome(b, Biomes.SNOWY_TAIGA);
+                            Object regIt = org.acme.m8w2.ModporterModBusRegistrations.noopTranslationKey(org.acme.m8w2.ModporterModBusRegistrations.setCreativeTab(it, ItemGroup.MISC), "m8w2:it");
+                            Object spawns = org.acme.m8w2.ModporterModBusRegistrations.getMutableBiomeSpawnList(b, EntityClassification.MONSTER);
+                            ResourceLocation ek = org.acme.m8w2.ModporterModBusRegistrations.getEntityKey(ChickenEntity.class);
+                            BlockState bs = w.getBlockState(pos);
+                            boolean hasFace = bs.hasProperty(HorizontalBlock.HORIZONTAL_FACING);
+                            boolean guiFlag = ForgeIngameGui.renderHelmet;
+                            ResourceLocation icons = AbstractGui.GUI_ICONS_LOCATION;
+                            Class<?> shulk = ShulkerBoxBlock.class;
+                            if (st.hasTag()) { st.getTag().putInt("k", 1); } else { st.setTag(new CompoundNBT()); }
+                            if (egg != null && ids != null && shift && swamp && regIt != null && mge != null && spawns != null && ek != null && hasFace && guiFlag && icons != null && shulk != null) {}
+                        }
+                        public static double hud(LivingEntity le, RenderGameOverlayEvent.Post ev) {
+                            return le.getAttribute(Attributes.ARMOR_TOUGHNESS).getValue() + ev.getWindow().getScaledWidth();
+                        }
+                        static class DummyGoal extends Goal {
+                            @Override public boolean shouldExecute() { return false; }
+                            @Override public void tick() {}
+                        }
+                        static class DummyItem extends Item {
+                            public DummyItem() { super(new net.minecraft.item.Item.Properties().group(ItemGroup.MISC).maxStackSize(1)); }
+                            @Override
+                            public void addInformation(ItemStack stack, World world, java.util.List<net.minecraft.util.text.ITextComponent> tooltip, net.minecraft.client.util.ITooltipFlag flag) {
+                                tooltip.add(new net.minecraft.util.text.StringTextComponent(new net.minecraft.util.text.TranslationTextComponent("k").getString()));
+                                getOrCreateTag(stack).putInt("xp", 1);
+                            }
+                            private CompoundNBT getOrCreateTag(ItemStack stack) {
+                                if (!stack.hasTag()) stack.setTag(new CompoundNBT());
+                                return stack.getTag();
+                            }
+                            @Override
+                            public void setDamage(ItemStack stack, int damage) {
+                                if (!org.acme.m8w2.ModporterLegacyWorldCompat.enterItemSetDamage(DummyItem.class, stack)) {
+                                    super.setDamage(stack, damage);
+                                    return;
+                                }
+                                try {
+                                    int x = damage;
+                                    if (x < 0) {}
+                                } finally {
+                                    org.acme.m8w2.ModporterLegacyWorldCompat.exitItemSetDamage(DummyItem.class, stack);
+                                }
+                            }
+                        }
+                    }
+                """.trimIndent(),
+                "src/main/java/org/acme/m8w2/ModporterLegacyWorldCompat.java" to "/** Compilation-preserving 1.16.5 world compatibility shim. */\npackage org.acme.m8w2;\npublic final class ModporterLegacyWorldCompat {}\n",
+                "src/main/java/org/acme/m8w2/ModporterLegacyLwjgl.java" to "/** Zero-reflection LWJGL 2 -> LWJGL 3 / GLFW compatibility bridge for Forge 1.16.5. */\npackage org.acme.m8w2;\npublic final class ModporterLegacyLwjgl {}\n",
+                "src/main/java/org/acme/m8w2/ModporterModBusRegistrations.java" to "package org.acme.m8w2;\n@Mod.EventBusSubscriber(modid = \"m8w2\", bus = Mod.EventBusSubscriber.Bus.MOD)\npublic final class ModporterModBusRegistrations { private interface EntityBuilderFn {} private static final String OWN_MOD_ID = \"m8w2\"; public static <T> T noopTranslationKey(T t, String k) { return t; } }\n",
+            )
+        )
+        assertEquals(0, res.totalErrors, res.passResults.flatMap { it.errors }.joinToString("\n"))
+        assertFalse(dir.resolve("src/main/java/org/acme/m8w2/ModporterLegacyWorldCompat.java").exists())
+        assertFalse(dir.resolve("src/main/java/org/acme/m8w2/ModporterLegacyLwjgl.java").exists())
+        assertFalse(dir.resolve("src/main/java/org/acme/m8w2/ModporterModBusRegistrations.java").exists())
+        val modOut = dir.resolve("src/main/java/org/acme/m8w2/M8W2Mod.java").readText()
+        assertTrue("@net.minecraftforge.fml.common.SidedProxy(clientSide = \"org.acme.m8w2.ClientProxy\", serverSide = \"org.acme.m8w2.CommonProxy\")" in modOut, modOut)
+        assertFalse("ModporterClientProxyCreator" in modOut || "DistExecutor" in modOut || "ModporterLegacy" in modOut || "ModporterModBusRegistrations" in modOut, modOut)
+        assertTrue("Gui.drawModalRectWithCustomSizedTexture(1, 2, 0.0F, 0.0F, 9, 9, 9, 9);" in modOut, modOut)
+        assertTrue("((IGrowable) growable).grow(w, w.rand, pos, w.getBlockState(pos));" in modOut, modOut)
+        assertTrue("c.tasks.addTask(c.tasks.taskEntries.size(), null);" in modOut, modOut)
+        assertTrue("net.minecraft.item.ItemMonsterPlacer.getNamedIdFrom(st)" in modOut, modOut)
+        assertTrue("net.minecraftforge.oredict.OreDictionary.getOreIDs(st)" in modOut, modOut)
+        assertTrue("org.lwjgl.input.Keyboard.isKeyDown(org.lwjgl.input.Keyboard.KEY_LSHIFT)" in modOut, modOut)
+        assertTrue("org.lwjgl.input.Keyboard.isKeyDown(kb.getKeyCode())" in modOut, modOut)
+        assertTrue("w.getBiome(pos)" in modOut, modOut)
+        assertTrue("(b == Biomes.SWAMPLAND) || (b == Biomes.COLD_TAIGA)" in modOut, modOut)
+        assertTrue("it.setCreativeTab(CreativeTabs.MISC).setTranslationKey(\"m8w2:it\")" in modOut, modOut)
+        assertTrue("b.getSpawnableList(EnumCreatureType.MONSTER)" in modOut, modOut)
+        assertTrue("net.minecraft.entity.EntityList.getKey(EntityChicken.class)" in modOut, modOut)
+        assertTrue("bs.getPropertyKeys().contains(BlockHorizontal.FACING)" in modOut, modOut)
+        assertTrue("GuiIngameForge.renderHelmet" in modOut, modOut)
+        assertTrue("Gui.ICONS" in modOut, modOut)
+        assertTrue("BlockShulkerBox.class" in modOut, modOut)
+        assertTrue("st.hasTagCompound()" in modOut && "st.getTagCompound().setInteger(\"k\", 1)" in modOut && "st.setTagCompound(new NBTTagCompound())" in modOut, modOut)
+        assertTrue("le.getEntityAttribute(SharedMonsterAttributes.ARMOR_TOUGHNESS).getAttributeValue() + ev.getResolution().getScaledWidth()" in modOut, modOut)
+        assertTrue("public void updateTask() {}" in modOut, modOut)
+        assertTrue("super();\n        this.setCreativeTab(CreativeTabs.MISC);\n        this.setMaxStackSize(1);" in modOut, modOut)
+        assertTrue("java.util.List<String> tooltip" in modOut, modOut)
+        assertTrue("tooltip.add(new net.minecraft.util.text.TextComponentTranslation(\"k\").getUnformattedText());" in modOut, modOut)
+        assertTrue("getOrCreateTag(stack).setInteger(\"xp\", 1);" in modOut, modOut)
+        assertTrue("int x = damage;" in modOut && "enterItemSetDamage" !in modOut, modOut)
+        val commonOut = dir.resolve("src/main/java/org/acme/m8w2/CommonProxy.java").readText()
+        assertTrue("public void preinit(FMLPreInitializationEvent event)" in commonOut, commonOut)
+        assertTrue("public void init(FMLInitializationEvent event)" in commonOut, commonOut)
+        assertTrue("private void loadCfg(FMLPreInitializationEvent event)" in commonOut, commonOut)
+        assertTrue("event.getModConfigurationDirectory()" in commonOut, commonOut)
+        assertFalse("FMLPaths" in commonOut || "FMLCommonSetupEvent" in commonOut, commonOut)
+        val clientOut = dir.resolve("src/main/java/org/acme/m8w2/ClientProxy.java").readText()
+        assertTrue("public void preinit(FMLPreInitializationEvent event)" in clientOut, clientOut)
+        assertTrue("public void init(FMLInitializationEvent event)" in clientOut, clientOut)
+
+        // Negative: proxy method invoked from CONFLICTING phases (PREINITIALIZATION and INITIALIZATION) must fail closed atomically
+        val (badConfDir, badConfRes) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "bconf", version = "1.0.0"),
+                "src/main/java/org/acme/bc/P.java" to """
+                    package org.acme.bc;
+                    import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
+                    public class P { public void shared(FMLCommonSetupEvent e) {} }
+                """.trimIndent(),
+                "src/main/java/org/acme/bc/M.java" to """
+                    package org.acme.bc;
+                    import net.minecraftforge.fml.common.Mod;
+                    import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
+                    @Mod("bconf")
+                    public class M {
+                        P p = new P();
+                        public M() {
+                            net.minecraftforge.eventbus.api.IEventBus b = net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext.get().getModEventBus();
+                            b.addListener(this::a); b.addListener(this::b);
+                        }
+                        public void a(FMLCommonSetupEvent e) {
+                            final net.minecraftforge.fml.ModContainer c = net.minecraftforge.fml.ModLoadingContext.get().getActiveContainer();
+                            Runnable modporterLifecycleTask = () -> { System.setProperty("modporter.1165.loaderState", "PREINITIALIZATION"); try { p.shared(e); } catch (Throwable modporterLifecycleErr) { throw new RuntimeException(modporterLifecycleErr); } };
+                            if (e != null) { e.enqueueWork(modporterLifecycleTask); } else { modporterLifecycleTask.run(); }
+                        }
+                        public void b(FMLCommonSetupEvent e) {
+                            final net.minecraftforge.fml.ModContainer c = net.minecraftforge.fml.ModLoadingContext.get().getActiveContainer();
+                            Runnable modporterLifecycleTask = () -> { System.setProperty("modporter.1165.loaderState", "INITIALIZATION"); try { p.shared(e); } catch (Throwable modporterLifecycleErr) { throw new RuntimeException(modporterLifecycleErr); } };
+                            if (e != null) { e.enqueueWork(modporterLifecycleTask); } else { modporterLifecycleTask.run(); }
+                        }
+                    }
+                """.trimIndent(),
+            )
+        )
+        assertTrue(badConfRes.passResults.flatMap { it.errors }.any { "conflicting Forge lifecycle phases" in it })
+        assertFalse(badConfDir.resolve("src/main/resources/mcmod.info").exists())
+
+        // Negative: arbitrary shade coordinate outside exact javax.vecmath:vecmath:1.5.2 must still fail closed atomically
+        val (badShadeDir, badShadeRes) = runPipeline(
+            mapOf(
+                "build.gradle" to baseBuildGradle().replace(
+                    "minecraft 'net.minecraftforge:forge:1.16.5-36.2.42'",
+                    "minecraft 'net.minecraftforge:forge:1.16.5-36.2.42'\n    shade 'com.example:unmapped:1.0.0'",
+                ),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "bshd", version = "1.0.0"),
+                "src/main/java/org/acme/bshd/ModA.java" to "package org.acme.bshd;\npublic class ModA {}\n",
+            )
+        )
+        assertTrue(badShadeRes.totalErrors > 0, "Expected fail-closed refusal for unmapped shade coordinate")
+        assertFalse(badShadeDir.resolve("src/main/resources/mcmod.info").exists())
+    }
+
+    @Test
+    fun refusesModifiedWrappersAndUnprovenOwnersAtomically() {
+        val samples = listOf(
+            """
+                package demo;
+                import net.minecraft.item.Item;
+                import net.minecraft.item.ItemStack;
+                class Custom extends Item {
+                    public void setDamage(ItemStack stack, int damage) {
+                        if (!demo.ModporterLegacyWorldCompat.enterItemSetDamage(Custom.class, stack)) {
+                            super.setDamage(stack, damage);
+                            return;
+                        }
+                        try { update(); } finally {
+                            persist();
+                            demo.ModporterLegacyWorldCompat.exitItemSetDamage(Custom.class, stack);
+                        }
+                    }
+                }
+            """.trimIndent() to "Modified setDamage guard",
+            """
+                package demo;
+                @net.minecraftforge.fml.common.Mod("samplemod")
+                class Custom {
+                    private static final class ModporterClientProxyCreator {
+                        static final Object important = register();
+                        static java.util.function.Supplier<Object> supplier() { return () -> new demo.Client(); }
+                    }
+                }
+            """.trimIndent() to "Modified forward proxy creator",
+            """
+                package demo;
+                class Custom {
+                    void fill(Other builder) {
+                        builder.withNullableParameter(net.minecraft.loot.LootParameters.THIS_ENTITY, null);
+                    }
+                }
+            """.trimIndent() to "Unsupported 1.16.5 LootParameters",
+            """
+                package demo;
+                import net.minecraft.block.Blocks;
+                class Custom { Object species = Blocks.OAK_LOG; }
+            """.trimIndent() to "Ambiguous flattened log species",
+        )
+        for ((source, diagnostic) in samples) {
+            val files = mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(),
+                "src/main/java/demo/Custom.java" to source,
+                "src/main/java/demo/ModporterLegacyWorldCompat.java" to "/** Compilation-preserving 1.16.5 world compatibility shim. */\npackage demo;\npublic final class ModporterLegacyWorldCompat {}\n",
+            )
+            val (dir, result) = runPipeline(files)
+            val errors = result.passResults.flatMap { it.errors }
+            assertTrue(errors.any { diagnostic in it }, "$diagnostic missing from $errors")
+            for ((path, text) in files) assertEquals(text, dir.resolve(path).readText())
+            assertFalse(dir.resolve("src/main/resources/mcmod.info").exists())
+        }
+    }
+
+    @Test
+    fun preservesUnrelatedBridgeAndOverlayNames() {
+        val src = """
+            package demo;
+            import net.minecraftforge.client.event.RenderGameOverlayEvent;
+            class Custom {
+                int hud(RenderGameOverlayEvent.Post event) { return event.getWindow().getScaledWidth(); }
+                Object own(Other event) { return event.getWindow(); }
+                Object make() { return vendor.ModporterLegacyResourceLocations.of("custom"); }
+                Object local() { return ModporterModBusRegistrations.noopTranslationKey(this, "demo"); }
+            }
+        """.trimIndent()
+        val helper = "package demo;\npublic final class ModporterModBusRegistrations { public static Object noopTranslationKey(Object o, String key) { return o; } }"
+        val helperPath = "src/main/java/demo/ModporterModBusRegistrations.java"
+        val (dir, result) = runPipeline(mapOf(
+            "build.gradle" to baseBuildGradle(),
+            "src/main/resources/META-INF/mods.toml" to baseModsToml(),
+            "src/main/java/demo/Custom.java" to src,
+            helperPath to helper,
+        ))
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
+        assertEquals(helper, dir.resolve(helperPath).readText())
+        val out = dir.resolve("src/main/java/demo/Custom.java").readText()
+        assertTrue("event.getResolution().getScaledWidth()" in out, out)
+        assertTrue("return event.getWindow();" in out, out)
+        assertTrue("vendor.ModporterLegacyResourceLocations.of(\"custom\")" in out, out)
+        assertTrue("ModporterModBusRegistrations.noopTranslationKey(this, \"demo\")" in out, out)
+    }
+
+    @Test
+    fun refusesEagerClientLinkageFromCommonSetupOnly() {
+        val handler = """
+            package demo;
+            import net.minecraft.client.Minecraft;
+            class Hud { private final Minecraft game = Minecraft.getInstance(); }
+        """.trimIndent()
+        for (statement in listOf(
+            "MinecraftForge.EVENT_BUS.register(new Hud());",
+            "net.minecraftforge.fml.client.registry.ClientRegistry.registerKeyBinding(key);",
+        )) {
+            val main = """
+                package demo;
+                import net.minecraftforge.fml.common.Mod;
+                import net.minecraftforge.common.MinecraftForge;
+                import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
+                @Mod("samplemod")
+                public class Example {
+                    public Example() {
+                        net.minecraftforge.eventbus.api.IEventBus bus = net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext.get().getModEventBus();
+                        bus.addListener(this::setup);
+                    }
+                    public void setup(FMLCommonSetupEvent e) { $statement }
+                }
+            """.trimIndent()
+            val files = mapOf(
+                "build.gradle" to baseBuildGradle(),
+                "src/main/resources/META-INF/mods.toml" to baseModsToml(),
+                "src/main/java/demo/Example.java" to main,
+                "src/main/java/demo/Hud.java" to handler,
+            )
+            val (dir, result) = runPipeline(files)
+            val errors = result.passResults.flatMap { it.errors }
+            assertTrue(errors.any { "no proven physical client boundary" in it }, errors.toString())
+            for ((path, text) in files) assertEquals(text, dir.resolve(path).readText())
+            assertFalse(dir.resolve("src/main/resources/mcmod.info").exists())
+
+            val (clientDir, clientResult) = runPipeline(files + (
+                "src/main/java/demo/Example.java" to main.replace("FMLCommonSetupEvent", "FMLClientSetupEvent")
+            ))
+            assertEquals(0, clientResult.totalErrors, clientResult.passResults.flatMap { it.errors }.joinToString())
+            val out = clientDir.resolve("src/main/java/demo/Example.java").readText()
+            assertTrue("e.getSide().isClient()" in out && statement in out, out)
+        }
+    }
+
+    @Test
+    fun rejectsUnresolvedBuildTokensAndFlattenedVanillaRecipeItemsAtomically() {
+        val java = "src/main/java/demo/Example.java"
+        val recipe = "src/main/resources/data/demo/recipes/test.json"
+        val files = mapOf(
+            "build.gradle" to baseBuildGradle(),
+            "src/main/resources/META-INF/mods.toml" to baseModsToml(),
+            java to "package demo;\nimport net.minecraftforge.fml.common.Mod;\n@Mod(Example.ID) class Example { static final String ID = \"samplemod\"; }",
+            recipe to """{"type":"minecraft:crafting_shapeless","ingredients":[{"item":"samplemod:bone_meal"}],"result":{"item":"minecraft:stone"}}""",
+        )
+        val (valid, passed) = runPipeline(files)
+        assertEquals(0, passed.totalErrors, passed.passResults.flatMap { it.errors }.joinToString())
+        assertEquals(files.getValue(recipe), valid.resolve("src/main/resources/assets/demo/recipes/test.json").readText())
+        for ((path, replacement, diagnostic) in listOf(
+            Triple(java, files.getValue(java).replace("samplemod", "@MODID@"), "Unresolved build token"),
+            Triple(recipe, files.getValue(recipe).replace("samplemod:bone_meal", "minecraft:bone_meal"), "flattened recipe item"),
+        )) {
+            val input = files + (path to replacement)
+            val (dir, result) = runPipeline(input)
+            val errors = result.passResults.flatMap { it.errors }
+            assertTrue(errors.any { diagnostic in it }, errors.toString())
+            for ((rel, text) in input) assertEquals(text, dir.resolve(rel).readText())
+            assertFalse(dir.resolve("src/main/resources/mcmod.info").exists())
+        }
+    }
 }

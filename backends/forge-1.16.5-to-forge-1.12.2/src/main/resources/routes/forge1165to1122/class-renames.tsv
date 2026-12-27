@@ -79,6 +79,7 @@ net.minecraft.block.AirBlock	net.minecraft.block.BlockAir
 net.minecraft.block.LadderBlock	net.minecraft.block.BlockLadder
 net.minecraft.block.HopperBlock	net.minecraft.block.BlockHopper
 net.minecraft.block.EnderChestBlock	net.minecraft.block.BlockEnderChest
+net.minecraft.block.ShulkerBoxBlock	net.minecraft.block.BlockShulkerBox
 net.minecraft.block.JukeboxBlock	net.minecraft.block.BlockJukebox
 net.minecraft.block.RedstoneWireBlock	net.minecraft.block.BlockRedstoneWire
 net.minecraft.block.material.PushReaction	net.minecraft.block.material.EnumPushReaction
@@ -184,6 +185,9 @@ net.minecraft.world.LightType	net.minecraft.world.EnumSkyBlock
 net.minecraft.world.Difficulty	net.minecraft.world.EnumDifficulty
 net.minecraft.world.server.ServerBossInfo	net.minecraft.world.BossInfoServer
 net.minecraft.world.storage.IServerWorldInfo	net.minecraft.world.storage.WorldInfo
+net.minecraft.loot.LootTable	net.minecraft.world.storage.loot.LootTable
+net.minecraft.loot.LootContext	net.minecraft.world.storage.loot.LootContext
+net.minecraft.loot.LootTableManager	net.minecraft.world.storage.loot.LootTableManager
 net.minecraft.potion.Effect	net.minecraft.potion.Potion
 net.minecraft.potion.EffectInstance	net.minecraft.potion.PotionEffect
 net.minecraft.potion.Effects	net.minecraft.init.MobEffects
@@ -267,6 +271,7 @@ net.minecraft.inventory.container.IContainerListener	net.minecraft.inventory.ICo
 net.minecraft.inventory.CraftingInventory	net.minecraft.inventory.InventoryCrafting
 net.minecraft.entity.player.PlayerInventory	net.minecraft.entity.player.InventoryPlayer
 net.minecraft.client.gui.AbstractGui	net.minecraft.client.gui.Gui
+net.minecraftforge.client.gui.ForgeIngameGui	net.minecraftforge.client.GuiIngameForge
 net.minecraft.client.gui.screen.Screen	net.minecraft.client.gui.GuiScreen
 net.minecraft.client.gui.screen.IngameMenuScreen	net.minecraft.client.gui.GuiIngameMenu
 net.minecraft.client.gui.screen.MainMenuScreen	net.minecraft.client.gui.GuiMainMenu

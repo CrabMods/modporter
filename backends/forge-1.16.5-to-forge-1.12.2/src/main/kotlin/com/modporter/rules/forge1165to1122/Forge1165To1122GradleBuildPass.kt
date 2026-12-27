@@ -4,6 +4,11 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -73,6 +78,7 @@ internal class Forge1165To1122GradleBuildPass(
             "public net.minecraft.client.renderer.BufferBuilder field_227824_l_",
             "public net.minecraft.client.renderer.BufferBuilder field_227825_m_",
             "public-f net.minecraft.item.Item ister",
+            "public-f net.minecraft.item.Item field_77701_a",
             "public net.minecraft.client.gui.screen.Screen field_230706_i_",
         )
     }
@@ -166,6 +172,7 @@ internal class Forge1165To1122GradleBuildPass(
             val versionVal = proveProjectVersion(bgClean, props)
             val modId = proveModId(project, bgClean, props)
             val archivesName = proveArchivesName(bgClean, props, modId)
+            validatePackagedRecipes(project)
 
             val localWrites = mutableListOf<Pair<Path, String>>()
 
@@ -300,6 +307,41 @@ internal class Forge1165To1122GradleBuildPass(
         return hasMavenLocal
     }
 
+    // The target build packages relocated recipes verbatim. A flattened dye needs
+    // a legacy item AND a metadata value, so relocation alone would ship a broken JAR.
+    private fun validatePackagedRecipes(project: Path) {
+        val root = project.resolve("src/main/resources/data")
+        if (!root.isDirectory(NOFOLLOW_LINKS)) return
+        val flattenedDyes = setOf(
+            "ink_sac", "red_dye", "green_dye", "cocoa_beans", "lapis_lazuli", "purple_dye", "cyan_dye",
+            "light_gray_dye", "gray_dye", "pink_dye", "lime_dye", "yellow_dye", "light_blue_dye",
+            "magenta_dye", "orange_dye", "bone_meal", "white_dye", "black_dye", "brown_dye", "blue_dye",
+        )
+        fun checkItem(value: JsonElement, file: Path) {
+            when (value) {
+                is JsonArray -> value.forEach { checkItem(it, file) }
+                is JsonObject -> {
+                    val item = (value["item"] as? JsonPrimitive)?.content
+                    require(item == null || item.removePrefix("minecraft:") !in flattenedDyes) {
+                        "Cannot package flattened recipe item '$item' without a verified Forge 1.12.2 metadata rewrite in " +
+                            project.relativize(file)
+                    }
+                    value.values.forEach { checkItem(it, file) }
+                }
+                else -> Unit
+            }
+        }
+        Files.walk(root).use { paths ->
+            paths.filter {
+                it.isRegularFile(NOFOLLOW_LINKS) && it.fileName.toString().endsWith(".json") &&
+                    root.relativize(it).let { rel -> rel.nameCount >= 3 && rel.getName(1).toString() == "recipes" }
+            }.sorted().forEach { file ->
+                val recipe = Json.parseToJsonElement(file.readText(UTF_8)) as? JsonObject ?: return@forEach
+                for (key in listOf("key", "ingredients", "result")) recipe[key]?.let { checkItem(it, file) }
+            }
+        }
+    }
+
     private fun validateDependencies(cleanText: String, props: Map<String, String>): List<String> {
         val testDeps = mutableListOf<String>()
         // Strip buildscript { ... } before scanning project dependencies { ... }
@@ -328,6 +370,11 @@ internal class Forge1165To1122GradleBuildPass(
                     (coord.startsWith("junit:junit:") || coord.startsWith("org.junit."))
                 ) {
                     testDeps += "    testCompile '$coord'"
+                    continue
+                }
+                if (cfg == "shade" && coord == "javax.vecmath:vecmath:1.5.2") {
+                    // Forge 1.12.2 already provides java3d:vecmath:1.5.2 on its standard SDK compile/runtime classpath;
+                    // forward route forge-1.12.2-to-forge-1.16.5 adds `shade 'javax.vecmath:vecmath:1.5.2'` strictly as a 1.16.5 polyfill.
                     continue
                 }
                 throw IllegalArgumentException(
@@ -656,7 +703,7 @@ private fun parseAllowlistedDependencyStmt(stmt: String, props: Map<String, Stri
     val s = stmt.trim().removeSuffix(";").trim()
     val identMatch = Regex("""^([A-Za-z_][A-Za-z0-9_]*)""").find(s) ?: return null
     val cfg = identMatch.groupValues[1]
-    if (cfg !in setOf("minecraft", "testImplementation", "testCompile")) return null
+    if (cfg !in setOf("minecraft", "testImplementation", "testCompile", "shade")) return null
     val rest = s.substring(identMatch.range.last + 1).trimStart()
     if (rest.isEmpty()) return null
     val argExpr = if (rest.startsWith('(')) {
