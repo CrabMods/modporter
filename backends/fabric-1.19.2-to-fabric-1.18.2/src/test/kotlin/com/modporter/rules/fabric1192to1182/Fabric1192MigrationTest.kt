@@ -82,6 +82,71 @@ class Fabric1192MigrationTest {
     }
 
     @Test
+    fun `refuse unbound CurseMaven file dependencies without publishing Gradle Java or metadata edits`() {
+        val coordinates = listOf(
+            """modImplementation("curse.maven:label-12002:${'$'}{project.file_id}")""",
+            """modApi include("curse.maven:wrapped-321:${'$'}{project.file_id}")""",
+            """modImplementation(include("curse.maven:other-321:${'$'}fileId"))""",
+            """modApi 'curse.maven:renamed-4096:123456-sources-123457'""",
+            """include(modImplementation("curse.maven:other-321:456"))""",
+            """add("modRuntimeOnly", "curse.maven:library-543:987")""",
+        )
+        for ((index, dependency) in coordinates.withIndex()) {
+            val root = tempDir.resolve("unverified-$index")
+            writeSyntheticProject(root, mapOf("Example.java" to """
+                import net.minecraft.text.Text;
+                class Example { Text title() { return Text.literal("title"); } }
+            """.trimIndent()))
+            val build = root.resolve("build.gradle")
+            build.writeText(build.readText().replace("dependencies {", "dependencies {\n    $dependency"))
+            fun snapshot() = Files.walk(root).use { files ->
+                files.filter { Files.isRegularFile(it) }.toList().associateWith { Files.readAllBytes(it).toList() }
+            }
+            val before = snapshot()
+            val sdk = Fabric1192SdkContext(targetModsOverride = mapOf(
+                "label" to Fabric1192SdkContext.ModInfo("label", "1.0", root.resolve("unrelated.jar")),
+            ))
+            val result = Fabric1192GradleBuildPass(sdk).apply(root)
+            val refusal = result.refusals.single { it.ruleId == "fabric.1192.dependency-coord" }
+            assertTrue(refusal.reason.contains("[MISSING_TARGET_SDK]") && refusal.reason.contains("curse.maven:"))
+            assertEquals(build, refusal.file)
+            assertTrue(build.readText().lines()[refusal.line - 1].contains(dependency))
+            Fabric1192TypedApiPass(sdk).apply(root)
+            Fabric1192ResourceAndValidationPass(sdk).apply(root)
+            assertTrue(sdk.stagedWrites.isEmpty())
+            assertEquals(before, snapshot())
+        }
+    }
+
+    @Test
+    fun `only actual project dependencies are checked including Kotlin DSL calls`() {
+        val root = tempDir.resolve("declarations")
+        writeSyntheticProject(root, emptyMap())
+        val build = root.resolve("build.gradle.kts")
+        Files.move(root.resolve("build.gradle"), build)
+        val script = """
+            plugins { id("fabric-loom") version "1.0-SNAPSHOT" }
+            buildscript { dependencies { classpath("curse.maven:tool-777:99") } }
+            dependencies {
+                mappings("net.fabricmc:yarn:1.19.2+build.28:v2")
+                // modImplementation("curse.maven:comment-777:99")
+                val message = "curse.maven:text-777:99"
+                println("curse.maven:log-777:99")
+                add("testFixtures", "curse.maven:fixture-777:99")
+                modApi(project("curse.maven:unrelated-777:99"))
+                modImplementation("org.example:tool:1.0") { because("curse.maven:reason-777:99") }
+            }
+        """.trimIndent()
+        build.writeText(script)
+        val preview = Fabric1192GradleBuildPass(Fabric1192SdkContext()).analyze(root)
+        assertEquals(0, preview.errorCount, preview.refusals.toString())
+        assertEquals(script, build.readText())
+        build.writeText(script.replace("org.example:tool:1.0", "curse.maven:real-777:99"))
+        val blocked = Fabric1192GradleBuildPass(Fabric1192SdkContext()).analyze(root)
+        assertEquals(1, blocked.refusals.count { it.reason.contains("curse.maven:real-777:99") })
+    }
+
+    @Test
     fun `backports Text factories empty nbt copyContentOnly Gradle build fabric_mod_json and pack_mcmeta`() {
         val proj = tempDir.resolve("text-proj")
         writeSyntheticProject(

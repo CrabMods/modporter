@@ -146,6 +146,39 @@ internal class Fabric1192GradleBuildPass(
             return false
         }
 
+        private val MOD_CONFIGURATIONS = setOf(
+            "modImplementation", "modApi", "modCompileOnly", "modCompileOnlyApi", "modRuntimeOnly",
+            "modLocalRuntime", "implementation", "api", "runtimeOnly", "include",
+        )
+
+        // CurseMaven descriptors are arbitrary labels. The SDK pair binds JAR paths and digests,
+        // so neither a matching mod ID nor a version string proves a project/file ID binding.
+        private fun curseFileDependency(statement: List<Fabric1192GradleDsl.Token>): Fabric1192GradleDsl.Token? {
+            val tokens = statement.filterNot { it.kind == Fabric1192GradleDsl.Kind.NEWLINE }
+            var i = 0
+            fun consumeCall(): String? {
+                val callee = tokens.getOrNull(i) ?: return null
+                if (callee.kind != Fabric1192GradleDsl.Kind.IDENT ||
+                    (callee.text !in MOD_CONFIGURATIONS && callee.text != "add")) return null
+                i++
+                if (tokens.getOrNull(i)?.kind == Fabric1192GradleDsl.Kind.LPAREN) i++
+                return callee.text
+            }
+
+            // Loom allows both include(modApi(...)) and modImplementation include(...).
+            do {
+                val configuration = consumeCall() ?: return null
+                if (configuration == "add") {
+                    val name = tokens.getOrNull(i++) ?: return null
+                    if (name.kind != Fabric1192GradleDsl.Kind.STRING || name.unquoted !in MOD_CONFIGURATIONS ||
+                        tokens.getOrNull(i++)?.kind != Fabric1192GradleDsl.Kind.COMMA) return null
+                }
+            } while (tokens.getOrNull(i)?.kind == Fabric1192GradleDsl.Kind.IDENT)
+            return tokens.getOrNull(i)?.takeIf {
+                it.kind == Fabric1192GradleDsl.Kind.STRING && it.unquoted.startsWith("curse.maven:")
+            }
+        }
+
         private fun expandLineRemovalSpan(src: String, startOffset: Int, endOffset: Int): Pair<Int, Int> {
             var lineStart = startOffset
             while (lineStart > 0 && (src[lineStart - 1] == ' ' || src[lineStart - 1] == '\t')) lineStart--
@@ -476,6 +509,16 @@ internal class Fabric1192GradleBuildPass(
                         val stmtEnd = dsl.statementEndIdx(stmtStart)
                         val stmt = code.subList(stmtStart, stmtEnd)
                         if (stmt.isEmpty() || hasTopLevelAssignment(stmt)) continue
+
+                        val curseFile = curseFileDependency(stmt)
+                        if (curseFile != null) {
+                            refusals.add(RuleRefusal(
+                                "fabric.1192.dependency-coord", buildFile, curseFile.line,
+                                "[MISSING_TARGET_SDK] No verified Fabric 1.18.2 project/file binding for " +
+                                    "CurseMaven dependency '${curseFile.unquoted}'. Verify or port the required dependency first."
+                            ))
+                            continue
+                        }
 
                         for (k in stmt.indices) {
                             val tok = stmt[k]
