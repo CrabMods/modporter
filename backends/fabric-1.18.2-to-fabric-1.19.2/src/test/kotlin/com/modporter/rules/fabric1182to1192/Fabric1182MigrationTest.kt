@@ -1,5 +1,6 @@
 package com.modporter.rules.fabric1182to1192
 
+import com.modporter.core.pipeline.Pipeline
 import java.nio.file.Files
 import java.nio.file.Path
 import org.junit.jupiter.api.Test
@@ -73,6 +74,91 @@ class Fabric1182MigrationTest {
             Files.createDirectories(target.parent)
             target.writeText(body)
         }
+    }
+
+    private val migratableJava = mapOf("Demo.java" to """
+        import net.minecraft.text.LiteralText;
+        class Demo { Object title() { return new LiteralText("keep"); } }
+    """.trimIndent())
+
+    private fun snapshot(root: Path): Map<String, List<Byte>?> = Files.walk(root).use { paths ->
+        paths.toList().associate { file ->
+            root.relativize(file).toString() to if (Files.isDirectory(file)) null else Files.readAllBytes(file).toList()
+        }
+    }
+
+    @Test
+    fun `rejected build or Java never publishes changes from any pass and the next project is independent`() {
+        val passes = Fabric1182ToFabric1192RulePackProvider().passes(Fabric1182SdkContext())
+        val pipeline = Pipeline(passes)
+        val official = tempDir.resolve("official")
+        writeSyntheticProject(official, migratableJava, mappingsLine = "mappings loom.officialMojangMappings()")
+        val oldBuild = snapshot(official)
+        val buildResult = pipeline.run(official)
+        assertTrue(buildResult.passResults.flatMap { it.refusals }.any { it.ruleId == "fabric.1182.loom-plugin" })
+        assertEquals(oldBuild, snapshot(official))
+
+        val rejected = tempDir.resolve("rejected")
+        writeSyntheticProject(rejected, migratableJava + ("Broken.java" to """
+            import net.minecraft.tag.Tag;
+            class Broken { Tag<?> removed; }
+        """.trimIndent()))
+        val before = snapshot(rejected)
+        val rejectedResult = pipeline.run(rejected)
+        assertTrue(rejectedResult.passResults.flatMap { it.refusals }.any { it.ruleId == "fabric.1182.refusal.non-lossless" })
+        assertEquals(before, snapshot(rejected))
+
+        val valid = tempDir.resolve("valid")
+        writeSyntheticProject(valid, migratableJava)
+        val original = snapshot(valid)
+        val preview = Pipeline(passes, dryRun = true).run(valid)
+        assertEquals(0, preview.totalErrors)
+        assertEquals(original, snapshot(valid))
+        val result = pipeline.run(valid)
+        assertEquals(0, result.totalErrors)
+        assertTrue(result.totalChanges > 0)
+        assertTrue(valid.resolve("build.gradle").readText().contains("1.8.13"))
+        assertTrue(valid.resolve("src/main/java/Demo.java").readText().contains("Text.literal("))
+        assertTrue(valid.resolve("src/main/resources/fabric.mod.json").readText().contains("~1.19"))
+        assertEquals(before, snapshot(rejected))
+        assertEquals(oldBuild, snapshot(official))
+    }
+
+    @Test
+    fun `late metadata refusal preserves Java wrapper metadata and both sides of worldgen relocation`() {
+        val root = tempDir.resolve("late")
+        val path = "data/demo/tags/worldgen/configured_structure_feature/a.json"
+        val target = path.replace("configured_structure_feature", "structure")
+        writeSyntheticProject(root, migratableJava, extraResources = mapOf(
+            "pack.mcmeta" to "{invalid",
+            path to """{"values":["demo:a"]}""",
+        ))
+        val pipeline = Pipeline(Fabric1182ToFabric1192RulePackProvider().passes(Fabric1182SdkContext()))
+        val before = snapshot(root)
+        val rejected = pipeline.run(root)
+        assertTrue(rejected.passResults.flatMap { it.refusals }.any { it.ruleId == "fabric.1182.pack-mcmeta" })
+        assertEquals(before, snapshot(root))
+
+        val resources = root.resolve("src/main/resources")
+        resources.resolve("pack.mcmeta").writeText("""{"pack":{"pack_format":8,"description":"test"}}""")
+        val result = pipeline.run(root)
+        assertEquals(0, result.totalErrors)
+        assertFalse(resources.resolve(path).exists())
+        assertEquals("""{"values":["demo:a"]}""", resources.resolve(target).readText())
+    }
+
+    @Test
+    fun `reject conflicting worldgen destinations before modifying either layout`() {
+        val root = tempDir.resolve("collision")
+        val path = "data/demo/worldgen/configured_structure_feature/a.json"
+        writeSyntheticProject(root, migratableJava, extraResources = mapOf(
+            path to """{"config":{}}""",
+            path.replace("configured_structure_feature", "structure") to """{"type":"demo:mine"}""",
+        ))
+        val before = snapshot(root)
+        val result = Pipeline(Fabric1182ToFabric1192RulePackProvider().passes(Fabric1182SdkContext())).run(root)
+        assertTrue(result.passResults.flatMap { it.refusals }.any { it.ruleId == "fabric.1182.worldgen-layout" })
+        assertEquals(before, snapshot(root))
     }
 
     @Test

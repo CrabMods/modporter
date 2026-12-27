@@ -43,13 +43,11 @@ import com.github.javaparser.ast.type.UnknownType
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.routes.MigrationContext
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
-import kotlin.io.path.writeText
 
 /**
  * Type-safe JavaParser AST + paired-SDK bytecode migration pass for Yarn Fabric 1.18.2 -> Fabric 1.19.2.
@@ -59,7 +57,8 @@ import kotlin.io.path.writeText
  */
 internal class Fabric1182TypedApiPass(
     private val sdk: Fabric1182SdkContext,
-) : Pass {
+    edits: Fabric1182Edits? = null,
+) : Fabric1182PlannedPass(edits) {
     override val name = "Fabric 1.18.2 -> 1.19.2 Typed Java API"
     override val order = 20
 
@@ -245,11 +244,7 @@ internal class Fabric1182TypedApiPass(
             context.target.platform == "fabric@1.19.2" &&
             isApplicable(projectDir)
 
-    override fun analyze(projectDir: Path): PassResult = execute(projectDir, write = false)
-
-    override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
-
-    private fun execute(projectDir: Path, write: Boolean): PassResult {
+    override fun plan(projectDir: Path, edits: Fabric1182Edits): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val info = Fabric1182ProjectLayout.inspect(root)
         val changes = mutableListOf<Change>()
@@ -815,7 +810,7 @@ internal class Fabric1182TypedApiPass(
                     } else {
                         null
                     }
-                    if (newAccessor != null && accessorCall != null && parseCall != null) {
+                    if (newAccessor != null && accessorCall != null) {
                         val before = accessorCall.toString()
                         val bapScope = typeScopeExpr(accessorCall, "net.minecraft.command.argument.BlockArgumentParser", oce.type.scope.isPresent)
                         val regScope = typeScopeExpr(accessorCall, "net.minecraft.util.registry.Registry", false)
@@ -2059,10 +2054,8 @@ internal class Fabric1182TypedApiPass(
             }
         }
 
-        if (write) {
-            for (file in modifiedFiles) {
-                parsed[file]?.let { file.writeText(it.toString()) }
-            }
+        for (file in modifiedFiles) {
+            parsed[file]?.let { edits.replace(file, it.toString()) }
         }
 
         return PassResult(

@@ -6,7 +6,6 @@ import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ReportNote
 import com.modporter.core.pipeline.RuleRefusal
@@ -24,7 +23,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Updates fabric.mod.json, mixin compatibility levels, and pack.mcmeta
@@ -33,7 +31,8 @@ import kotlin.io.path.writeText
  */
 internal class Fabric1182ResourceAndValidationPass(
     private val sdk: Fabric1182SdkContext,
-) : Pass {
+    edits: Fabric1182Edits? = null,
+) : Fabric1182PlannedPass(edits, last = true) {
     override val name = "Fabric 1.18.2 -> 1.19.2 Resources & Validation"
     override val order = 30
 
@@ -45,6 +44,7 @@ internal class Fabric1182ResourceAndValidationPass(
         "fabric.1182.validate-no-deleted-imports",
     )
 
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     private val prettyJson = Json { prettyPrint = true; prettyPrintIndent = "  " }
 
     private val deleted1182Types: Set<String> by lazy {
@@ -73,11 +73,7 @@ internal class Fabric1182ResourceAndValidationPass(
             context.target.platform == "fabric@1.19.2" &&
             isApplicable(projectDir)
 
-    override fun analyze(projectDir: Path): PassResult = execute(projectDir, write = false)
-
-    override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
-
-    private fun execute(projectDir: Path, write: Boolean): PassResult {
+    override fun plan(projectDir: Path, edits: Fabric1182Edits): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val info = Fabric1182ProjectLayout.inspect(root)
         val changes = mutableListOf<Change>()
@@ -120,7 +116,7 @@ internal class Fabric1182ResourceAndValidationPass(
                         )
                     )
                     accepted.add("fabric.1182.fabric-mod-json")
-                    if (write) fmj.writeText(rendered)
+                    edits.replace(fmj, rendered)
                 }
             }
         }
@@ -146,7 +142,7 @@ internal class Fabric1182ResourceAndValidationPass(
                     )
                 )
                 accepted.add("fabric.1182.mixin-compat-level")
-                if (write) cfgPath.writeText(rendered)
+                edits.replace(cfgPath, rendered)
             }
         }
 
@@ -203,7 +199,7 @@ internal class Fabric1182ResourceAndValidationPass(
                     )
                 )
                 accepted.add("fabric.1182.pack-mcmeta")
-                if (write) metadata.writeText(rendered)
+                edits.replace(metadata, rendered)
             }
         }
 
@@ -219,13 +215,13 @@ internal class Fabric1182ResourceAndValidationPass(
                 if ("/tags/worldgen/configured_structure_feature/" in rel) {
                     val targetRel = rel.replace("/tags/worldgen/configured_structure_feature/", "/tags/worldgen/structure/")
                     val targetFile = resRoot.resolve(targetRel)
-                    if (Files.exists(targetFile)) continue
-                    val content = file.readText()
-                    if (write) {
-                        Files.createDirectories(targetFile.parent)
-                        targetFile.writeText(content)
-                        Files.deleteIfExists(file)
+                    if (Files.exists(targetFile)) {
+                        refusals.add(RuleRefusal("fabric.1182.worldgen-layout", file, 1,
+                            "[AMBIGUOUS_TARGET] Resource destination already exists: $targetRel"))
+                        continue
                     }
+                    val content = file.readText()
+                    edits.relocate(file, targetFile, content)
                     changes.add(
                         Change(
                             targetFile,
@@ -241,7 +237,11 @@ internal class Fabric1182ResourceAndValidationPass(
                 } else if ("/worldgen/configured_structure_feature/" in rel) {
                     val targetRel = rel.replace("/worldgen/configured_structure_feature/", "/worldgen/structure/")
                     val targetFile = resRoot.resolve(targetRel)
-                    if (Files.exists(targetFile)) continue
+                    if (Files.exists(targetFile)) {
+                        refusals.add(RuleRefusal("fabric.1182.worldgen-layout", file, 1,
+                            "[AMBIGUOUS_TARGET] Resource destination already exists: $targetRel"))
+                        continue
+                    }
                     val parsed = runCatching { Json.parseToJsonElement(file.readText()) as? JsonObject }.getOrNull() ?: continue
                     val entries = LinkedHashMap<String, JsonElement>()
                     for ((k, v) in parsed) {
@@ -266,11 +266,7 @@ internal class Fabric1182ResourceAndValidationPass(
                         entries.putIfAbsent("use_expansion_hack", JsonPrimitive(false))
                     }
                     val rendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(entries)) + "\n"
-                    if (write) {
-                        Files.createDirectories(targetFile.parent)
-                        targetFile.writeText(rendered)
-                        Files.deleteIfExists(file)
-                    }
+                    edits.relocate(file, targetFile, rendered)
                     changes.add(
                         Change(
                             targetFile,
@@ -287,17 +283,16 @@ internal class Fabric1182ResourceAndValidationPass(
             }
         }
 
-        // 4. Validate zero deleted 1.18.2 imports or qualified references remain after apply
-        if (write) {
-            val updatedInfo = Fabric1182ProjectLayout.inspect(root)
+        // Validate proposed Java, including unchanged files, before any pass touches disk.
+        run {
             val parser = JavaParser(
                 ParserConfiguration()
                     .setCharacterEncoding(UTF_8)
                     .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
             )
             val parsedUpdated = linkedMapOf<Path, com.github.javaparser.ast.CompilationUnit>()
-            for (file in updatedInfo.allJavaFiles) {
-                val res = parser.parse(file)
+            for (file in info.allJavaFiles) {
+                val res = parser.parse(edits.effectiveText(file))
                 if (!res.isSuccessful || res.result.isEmpty) {
                     refusals.add(
                         RuleRefusal("fabric.1182.validate-no-deleted-imports", file, 1, "Failed to parse Java AST during validation.")
@@ -354,7 +349,7 @@ internal class Fabric1182ResourceAndValidationPass(
                 notes.add(
                     ReportNote(
                         "Validation",
-                        "Verified zero deleted 1.18.2 imports or qualified references remain across ${updatedInfo.allJavaFiles.size} Java files."
+                        "Verified zero deleted 1.18.2 imports or qualified references remain across ${info.allJavaFiles.size} Java files."
                     )
                 )
             }

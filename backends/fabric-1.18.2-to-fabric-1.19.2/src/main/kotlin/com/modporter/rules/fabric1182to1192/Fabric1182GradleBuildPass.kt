@@ -2,7 +2,6 @@ package com.modporter.rules.fabric1182to1192
 
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ReportNote
 import com.modporter.core.pipeline.RuleRefusal
@@ -10,7 +9,6 @@ import com.modporter.routes.MigrationContext
 import java.nio.file.Path
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Migrates a Yarn Fabric 1.18.2 Gradle build (Java 17) to Yarn Fabric 1.19.2
@@ -19,7 +17,8 @@ import kotlin.io.path.writeText
  */
 internal class Fabric1182GradleBuildPass(
     private val sdk: Fabric1182SdkContext,
-) : Pass {
+    edits: Fabric1182Edits? = null,
+) : Fabric1182PlannedPass(edits) {
     override val name = "Fabric 1.18.2 -> 1.19.2 Gradle Build"
     override val order = 10
     override val migratesBuildRoot = true
@@ -69,11 +68,7 @@ internal class Fabric1182GradleBuildPass(
             context.target.platform == "fabric@1.19.2" &&
             isApplicable(projectDir)
 
-    override fun analyze(projectDir: Path): PassResult = execute(projectDir, write = false)
-
-    override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
-
-    private fun execute(projectDir: Path, write: Boolean): PassResult {
+    override fun plan(projectDir: Path, edits: Fabric1182Edits): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val info = Fabric1182ProjectLayout.inspect(root)
         val changes = mutableListOf<Change>()
@@ -136,7 +131,7 @@ internal class Fabric1182GradleBuildPass(
                     )
                 )
                 accepted.add("fabric.1182.gradle-wrapper")
-                if (write) wrapperProps.writeText(updated)
+                edits.replace(wrapperProps, updated)
             }
         }
 
@@ -197,8 +192,8 @@ internal class Fabric1182GradleBuildPass(
                     changed = true
                 }
             }
-            if (changed && write) {
-                propsFile.writeText(updatedLines.joinToString(nl))
+            if (changed) {
+                edits.replace(propsFile, updatedLines.joinToString(nl))
             }
         }
 
@@ -398,7 +393,7 @@ internal class Fabric1182GradleBuildPass(
 
             if (updated != orig) {
                 notes.add(ReportNote("Build", "Preserved sourceSets, publishing, LICENSE, excludes, and optional integrations."))
-                if (write) buildFile.writeText(updated)
+                edits.replace(buildFile, updated)
             }
         }
 
