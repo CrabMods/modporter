@@ -143,7 +143,21 @@ class Forge1122ToForge189RuleContractsTest {
                     Triple("sendMessage", "(Lnet/minecraft/util/text/ITextComponent;)V", pub),
                     Triple("getServer", "()Lnet/minecraft/server/MinecraftServer;", pub),
                 )),
-                ClassSpec("net.minecraft.entity.Entity", fields = listOf(Triple("world", "Lnet/minecraft/world/World;", pub))),
+                ClassSpec("net.minecraft.entity.Entity", fields = listOf(Triple("world", "Lnet/minecraft/world/World;", pub)), methods = listOf(
+                    Triple("changeDimension", "(I)Lnet/minecraft/entity/Entity;", pub),
+                )),
+                ClassSpec("net.minecraft.client.renderer.entity.RenderManager", methods = listOf(
+                    Triple("renderEntity", "(Lnet/minecraft/entity/Entity;DDDFFZ)V", pub),
+                )),
+                ClassSpec("net.minecraft.client.gui.GuiShareToLan", superName = "net.minecraft.client.gui.GuiScreen", fields = listOf(
+                    Triple("allowCheatsButton", "Lnet/minecraft/client/gui/GuiButton;", AccessFlag.PRIVATE),
+                    Triple("gameModeButton", "Lnet/minecraft/client/gui/GuiButton;", AccessFlag.PRIVATE),
+                    Triple("onlyIn1122Private", "Z", AccessFlag.PRIVATE),
+                )),
+                ClassSpec("net.minecraft.client.resources.ResourcePackRepository\$Entry"),
+                ClassSpec("net.minecraft.client.resources.ResourcePackListEntryFound", methods = listOf(
+                    Triple("getResourcePackEntry", "()Lnet/minecraft/client/resources/ResourcePackRepository\$Entry;", pub),
+                )),
                 ClassSpec("net.minecraft.entity.item.EntityItem"),
                 ClassSpec("net.minecraft.entity.EntityLivingBase", superName = "net.minecraft.entity.Entity", methods = listOf(Triple("getHeldItemOffhand", "()Lnet/minecraft/item/ItemStack;", pub))),
                 ClassSpec("net.minecraft.entity.player.EntityPlayer", superName = "net.minecraft.entity.EntityLivingBase", interfaces = listOf("net.minecraft.command.ICommandSender"), methods = listOf(
@@ -432,6 +446,18 @@ class Forge1122ToForge189RuleContractsTest {
                 ClassSpec("net.minecraft.command.ICommandSender", isInterface = true, methods = listOf(Triple("addChatMessage", "(Lnet/minecraft/util/IChatComponent;)V", pub))),
                 ClassSpec("net.minecraft.entity.Entity", fields = listOf(Triple("worldObj", "Lnet/minecraft/world/World;", pub)), methods = listOf(
                     Triple("dropItem", "(Lnet/minecraft/item/Item;I)Lnet/minecraft/entity/item/EntityItem;", pub),
+                    Triple("travelToDimension", "(I)V", pub),
+                )),
+                ClassSpec("net.minecraft.client.renderer.entity.RenderManager", methods = listOf(
+                    Triple("doRenderEntity", "(Lnet/minecraft/entity/Entity;DDDFFZ)Z", pub),
+                )),
+                ClassSpec("net.minecraft.client.gui.GuiShareToLan", superName = "net.minecraft.client.gui.GuiScreen", fields = listOf(
+                    Triple("field_146596_f", "Lnet/minecraft/client/gui/GuiButton;", AccessFlag.PRIVATE),
+                    Triple("field_146597_g", "Lnet/minecraft/client/gui/GuiButton;", AccessFlag.PRIVATE),
+                )),
+                ClassSpec("net.minecraft.client.resources.ResourcePackRepository\$Entry"),
+                ClassSpec("net.minecraft.client.resources.ResourcePackListEntryFound", methods = listOf(
+                    Triple("func_148318_i", "()Lnet/minecraft/client/resources/ResourcePackRepository\$Entry;", pub),
                 )),
                 ClassSpec("net.minecraft.entity.item.EntityItem"),
                 ClassSpec("net.minecraft.entity.EntityLivingBase", superName = "net.minecraft.entity.Entity"),
@@ -2260,5 +2286,200 @@ public class BadSlot extends GuiSlot {
         )
         valPass.apply(badSlotProj)
         assertEquals(validBuild, Files.readString(badSlotProj.resolve("build.gradle"), UTF_8))
+    }
+
+    @Test
+    fun `m6 expanded stable22 srg tables, gradle 4_9+ tasks_register refusal, private AT field check, changeDimension and RenderManager renderEntity contracts`(@TempDir tmp: Path) {
+        val mappings = Forge1122BackportMappings.INSTANCE
+        assertTrue(mappings.fieldRenames.size >= 1700, "Expected expanded bytecode-verified field table: ${mappings.fieldRenames.size}")
+        assertTrue(mappings.methodRenames.values.flatten().size >= 1300, "Expected expanded bytecode-verified method table")
+        assertEquals("field_146596_f", mappings.fieldRenames["net.minecraft.client.gui.GuiShareToLan" to "allowCheatsButton"]?.toName)
+        assertEquals("field_146597_g", mappings.fieldRenames["net.minecraft.client.gui.GuiShareToLan" to "gameModeButton"]?.toName)
+        assertTrue(
+            mappings.methodRenames[Triple("net.minecraft.client.resources.ResourcePackListEntryFound", "getResourcePackEntry", 0)]
+                ?.any { it.toName == "func_148318_i" } == true,
+        )
+
+        val sdkDir = tmp.resolve("sdk")
+        Files.createDirectories(sdkDir)
+        val sdkPair = createSyntheticSdkPair(sdkDir)
+        val ctx = Forge1122BackportSdkContext(sdkPair)
+        val buildPass = Forge1122ToForge189GradleBuildPass(ctx)
+        val resPass = Forge1122ToForge189ResourcePass(ctx)
+        val typedPass = Forge1122ToForge189TypedApiPass(ctx)
+        val valPass = Forge1122ToForge189ValidationPass(ctx)
+
+        val validBuild = """
+            buildscript {
+                repositories { maven { url = 'https://maven.minecraftforge.net' } }
+                dependencies { classpath 'net.minecraftforge.gradle:ForgeGradle:2.3-SNAPSHOT' }
+            }
+            apply plugin: 'net.minecraftforge.gradle.forge'
+            minecraft { version = '1.12.2-14.23.5.2860'; mappings = 'snapshot_20171003'; runDir = 'run' }
+        """.trimIndent() + "\n"
+
+        // 1. Positive: public AT unlocks GuiShareToLan -> stable_22 SRG field_146596_f/field_146597_g;
+        //    ResourcePackListEntryFound -> func_148318_i; statement-position Entity#changeDimension(int) -> travelToDimension(int);
+        //    RenderManager#renderEntity(7 args) -> doRenderEntity(7 args).
+        val okProj = tmp.resolve("m6-positive")
+        val okPkg = okProj.resolve("src/main/java/com/example")
+        val okRes = okProj.resolve("src/main/resources")
+        Files.createDirectories(okPkg)
+        Files.createDirectories(okRes)
+        Files.writeString(okProj.resolve("build.gradle"), validBuild, UTF_8)
+        Files.writeString(
+            okRes.resolve("demo_at.cfg"),
+            "public net.minecraft.client.gui.GuiShareToLan field_146596_f\npublic net.minecraft.client.gui.GuiShareToLan field_146597_g\n",
+            UTF_8,
+        )
+        Files.writeString(
+            okPkg.resolve("M6Demo.java"),
+            """package com.example;
+import net.minecraft.client.gui.GuiShareToLan;
+import net.minecraft.client.renderer.entity.RenderManager;
+import net.minecraft.client.resources.ResourcePackListEntryFound;
+import net.minecraft.entity.Entity;
+import net.minecraftforge.fml.common.Mod;
+
+@Mod(modid = "m6demo", version = "1.0")
+public class M6Demo {
+    Object run(GuiShareToLan lan, ResourcePackListEntryFound rp, Entity e, RenderManager rm) {
+        Object a = lan.allowCheatsButton;
+        Object b = lan.gameModeButton;
+        e.changeDimension(-1);
+        rm.renderEntity(e, 0.0, 0.0, 0.0, 0.2f, 0.2f, false);
+        return a != null && b != null ? rp.getResourcePackEntry() : null;
+    }
+}
+""",
+            UTF_8,
+        )
+        // Same-arity project overloads must survive, including a consumed local return value.
+        // Real inherited SDK calls in the same subclasses must still migrate.
+        val overloadFile = okPkg.resolve("Overloads.java")
+        Files.writeString(
+            overloadFile,
+            """package com.example;
+import net.minecraft.entity.Entity;
+import net.minecraft.client.renderer.entity.RenderManager;
+class Overloads {
+    static class LocalEntity extends Entity {
+        String changeDimension(String text) { return text; }
+        String check() {
+            changeDimension("local");
+            this.changeDimension("qualified");
+            changeDimension(1);
+            return changeDimension("value");
+        }
+    }
+    static class LocalRenderer extends RenderManager {
+        void renderEntity(String text, double x, double y, double z, float a, float b, boolean flag) {}
+        void check(Entity e) {
+            renderEntity("local", 0d, 0d, 0d, 0f, 0f, false);
+            this.renderEntity("qualified", 0d, 0d, 0d, 0f, 0f, false);
+            renderEntity(e, 0d, 0d, 0d, 0f, 0f, false);
+        }
+    }
+}
+""",
+            UTF_8,
+        )
+        assertEquals(0, buildPass.apply(okProj).errorCount)
+        assertEquals(0, resPass.apply(okProj).errorCount)
+        val okTyped = typedPass.apply(okProj)
+        assertTrue(okTyped.refusals.isEmpty(), "Expected 0 refusals: ${okTyped.refusals}")
+        val okVal = valPass.apply(okProj)
+        assertTrue(okVal.refusals.isEmpty(), "Expected 0 validation refusals: ${okVal.refusals}")
+        val okSrc = Files.readString(okPkg.resolve("M6Demo.java"), UTF_8)
+        assertTrue("lan.field_146596_f" in okSrc, okSrc)
+        assertTrue("lan.field_146597_g" in okSrc, okSrc)
+        assertTrue("e.travelToDimension(-1);" in okSrc, okSrc)
+        assertTrue("rm.doRenderEntity(e, 0.0, 0.0, 0.0, 0.2f, 0.2f, false);" in okSrc, okSrc)
+        assertTrue("rp.func_148318_i()" in okSrc, okSrc)
+        val overloadSrc = Files.readString(overloadFile, UTF_8)
+        assertTrue("""changeDimension("local");""" in overloadSrc, overloadSrc)
+        assertTrue("""this.changeDimension("qualified");""" in overloadSrc, overloadSrc)
+        assertTrue("""return changeDimension("value");""" in overloadSrc, overloadSrc)
+        assertTrue("travelToDimension(1);" in overloadSrc, overloadSrc)
+        assertTrue("""renderEntity("local", 0d, 0d, 0d, 0f, 0f, false);""" in overloadSrc, overloadSrc)
+        assertTrue("""this.renderEntity("qualified", 0d, 0d, 0d, 0f, 0f, false);""" in overloadSrc, overloadSrc)
+        assertTrue("doRenderEntity(e, 0d, 0d, 0d, 0f, 0f, false);" in overloadSrc, overloadSrc)
+
+        // 2. Negative (a): GuiShareToLan#allowCheatsButton WITHOUT public AT refuses fail-closed with zero disk mutation
+        val noAtProj = tmp.resolve("m6-no-at-refuse")
+        val noAtPkg = noAtProj.resolve("src/main/java/com/example")
+        Files.createDirectories(noAtPkg)
+        Files.writeString(noAtProj.resolve("build.gradle"), validBuild, UTF_8)
+        Files.writeString(
+            noAtPkg.resolve("NoAt.java"),
+            "package com.example;\nimport net.minecraft.client.gui.GuiShareToLan;\npublic class NoAt { Object f(GuiShareToLan lan) { return lan.allowCheatsButton; } }\n",
+            UTF_8,
+        )
+        buildPass.apply(noAtProj)
+        resPass.apply(noAtProj)
+        val noAtOut = typedPass.apply(noAtProj)
+        assertTrue(
+            noAtOut.refusals.any { it.ruleId == Forge1122TypeAndMemberRewriters.RULE_FIELD_RENAME && "field_146596_f" in it.reason },
+            "Private target field without public AT must refuse: ${noAtOut.refusals}",
+        )
+        valPass.apply(noAtProj)
+        assertEquals(validBuild, Files.readString(noAtProj.resolve("build.gradle"), UTF_8))
+
+        // 3. Negative (b): Unrenamed private 1.12.2-only field on SDK receiver refuses fail-closed with zero disk mutation
+        val privAbsentProj = tmp.resolve("m6-priv-absent-refuse")
+        val privAbsentPkg = privAbsentProj.resolve("src/main/java/com/example")
+        Files.createDirectories(privAbsentPkg)
+        Files.writeString(privAbsentProj.resolve("build.gradle"), validBuild, UTF_8)
+        Files.writeString(
+            privAbsentPkg.resolve("PrivAbsent.java"),
+            "package com.example;\nimport net.minecraft.client.gui.GuiShareToLan;\npublic class PrivAbsent { boolean f(GuiShareToLan lan) { return lan.onlyIn1122Private; } }\n",
+            UTF_8,
+        )
+        buildPass.apply(privAbsentProj)
+        resPass.apply(privAbsentProj)
+        val privAbsentOut = typedPass.apply(privAbsentProj)
+        assertTrue(
+            privAbsentOut.refusals.any { it.ruleId == Forge1122TypeAndMemberRewriters.RULE_FIELD_RENAME && "onlyIn1122Private" in it.reason },
+            "Absent private SDK field must refuse fail-closed: ${privAbsentOut.refusals}",
+        )
+        valPass.apply(privAbsentProj)
+        assertEquals(validBuild, Files.readString(privAbsentProj.resolve("build.gradle"), UTF_8))
+
+        // 4. Negative (c): Value-consuming Entity#changeDimension(int) refuses NON_LOSSLESS_FEATURE with zero disk mutation
+        val valDimProj = tmp.resolve("m6-change-dim-val-refuse")
+        val valDimPkg = valDimProj.resolve("src/main/java/com/example")
+        Files.createDirectories(valDimPkg)
+        Files.writeString(valDimProj.resolve("build.gradle"), validBuild, UTF_8)
+        Files.writeString(
+            valDimPkg.resolve("ValDim.java"),
+            "package com.example;\nimport net.minecraft.entity.Entity;\npublic class ValDim { Entity f(Entity e) { return e.changeDimension(0); } }\n",
+            UTF_8,
+        )
+        buildPass.apply(valDimProj)
+        resPass.apply(valDimProj)
+        val valDimOut = typedPass.apply(valDimProj)
+        assertTrue(
+            valDimOut.refusals.any {
+                it.ruleId == Forge1122GameplayAndFmlRewriters.RULE_ENTITY_CHANGE_DIMENSION && "[NON_LOSSLESS_FEATURE]" in it.reason
+            },
+            "Value-consuming Entity#changeDimension(int) must refuse NON_LOSSLESS_FEATURE: ${valDimOut.refusals}",
+        )
+        valPass.apply(valDimProj)
+        assertEquals(validBuild, Files.readString(valDimProj.resolve("build.gradle"), UTF_8))
+
+        // 5. Negative (d): Gradle 4.9+ `tasks.register(...)` refuses UNSUPPORTED_LOADER_API with zero disk mutation
+        val regTaskProj = tmp.resolve("m6-tasks-register-refuse")
+        Files.createDirectories(regTaskProj)
+        val regTaskBuild = validBuild + "\ntasks.register('customTask') { doLast { println 'hi' } }\n"
+        Files.writeString(regTaskProj.resolve("build.gradle"), regTaskBuild, UTF_8)
+        val regTaskOut = buildPass.apply(regTaskProj)
+        assertTrue(
+            regTaskOut.refusals.any {
+                it.ruleId == Forge1122ToForge189GradleBuildPass.RULE_GRADLE_UNMAPPED_DEP && "tasks.register" in it.reason
+            },
+            "Gradle 4.9+ tasks.register must refuse fail-closed: ${regTaskOut.refusals}",
+        )
+        valPass.apply(regTaskProj)
+        assertEquals(regTaskBuild, Files.readString(regTaskProj.resolve("build.gradle"), UTF_8))
     }
 }

@@ -119,5 +119,55 @@ class ServerVerifyMetadataAuditTests(unittest.TestCase):
             self.assertEqual(64, len(digest))
 
 
+class ServerIdentityTests(unittest.TestCase):
+    @staticmethod
+    def boot(mid: str, number: int = 1, event_count: int = 3) -> dict:
+        events = ["FMLPostInitializationEvent", "FMLServerStartedEvent", "FMLServerStoppedEvent"]
+        text = "\n".join(f"Sent event {e} to mod {mid}" for e in events[:event_count])
+        return {"boot": f"boot{number}", "loadedMods": server_verify._extract_loaded_mods(text)}
+
+    def test_both_boots_require_compiled_identity_even_without_cli_id(self) -> None:
+        jars = [{"compiledMods": [{"modid": "RealMod", "clientSideOnly": False}]}]
+        ids, errors = server_verify.compiled_identities(jars, False)
+        self.assertEqual([], errors)
+        self.assertEqual({"realmod": False}, ids)
+        self.assertFalse(server_verify.audit_boot_identities(self.boot("RealMod"), ids, ""))
+        self.assertFalse(server_verify.audit_boot_identities(self.boot("RealMod", 2), ids, ""))
+        for boot in (self.boot("other", 2), self.boot("RealMod", 2, 1), self.boot("RealMod", 2, 2)):
+            findings = server_verify.audit_boot_identities(boot, ids, "")
+            self.assertTrue(any("boot2" in f and "realmod" in f for f in findings), findings)
+
+    def test_client_only_requires_unambiguous_fml_disable_marker_on_each_boot(self) -> None:
+        jars = [{"compiledMods": [{"modid": "display", "clientSideOnly": True}]}]
+        ids, errors = server_verify.compiled_identities(jars, True)
+        self.assertEqual([], errors)
+        marker = "Disabling mod display it is client side only."
+        for number in (1, 2):
+            boot = self.boot("Forge", number)
+            self.assertFalse(server_verify.audit_boot_identities(boot, ids, marker))
+            self.assertTrue(server_verify.audit_boot_identities(boot, ids, marker.replace("display", "other")))
+            self.assertTrue(server_verify.audit_boot_identities(self.boot("display", number), ids, marker))
+        self.assertTrue(server_verify.compiled_identities(jars, False)[1])
+
+    def test_rejects_empty_ambiguous_or_builtin_identities(self) -> None:
+        for names in ([], ["mcp"], ["Forge"], ["FML"], ["same", "Same"]):
+            jars = [{"compiledMods": [{"modid": mid, "clientSideOnly": False} for mid in names]}]
+            self.assertTrue(server_verify.compiled_identities(jars, False)[1])
+
+    def test_mixed_jar_cannot_borrow_another_mods_client_only_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            jar = _write_test_jar(Path(td) / "mixed.jar", "server")
+            with zipfile.ZipFile(jar, "a") as zf:
+                zf.writestr("Other.class", _build_minimal_mod_class("Other", "client", client_side_only=True))
+            meta, findings = server_verify.audit_mod_jar_metadata(jar, expected_modid="server", client_side_only=True)
+            self.assertTrue(any("does not set clientSideOnly=true" in f for f in findings), findings)
+            self.assertTrue(server_verify.compiled_identities([meta], True)[1])
+            ids, errors = server_verify.compiled_identities([meta], False)
+            self.assertEqual([], errors)
+            self.assertTrue(server_verify.audit_boot_identities(self.boot("server"), ids, ""))
+            self.assertFalse(server_verify.audit_boot_identities(
+                self.boot("server"), ids, "Disabling mod client it is client side only."))
+
+
 if __name__ == "__main__":
     unittest.main()

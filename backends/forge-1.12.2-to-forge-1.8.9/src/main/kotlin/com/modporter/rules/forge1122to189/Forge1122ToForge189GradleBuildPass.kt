@@ -265,6 +265,18 @@ internal class Forge1122ToForge189GradleBuildPass(
             }
         }
 
+        // 0c. Refuse Gradle 4.9+ Task Configuration Avoidance APIs (`tasks.register` / `tasks.named`) absent in Gradle 2.14
+        for (tm in Regex("""\btasks\.(register|named)\s*\(""").findAll(uncommented)) {
+            val line = source.take(tm.range.first).count { it == '\n' } + 1
+            refusals += Forge1122BackportNameResolution.refusal(
+                RULE_GRADLE_UNMAPPED_DEP,
+                buildRel,
+                line,
+                RefusalCategory.UNSUPPORTED_LOADER_API,
+                "Gradle 4.9+ task configuration API 'tasks.${tm.groupValues[1]}(...)' is unsupported on Gradle 2.14 (ForgeGradle 2.1)",
+            )
+        }
+
         // 1. Refuse fg.deobf(...) explicitly (never silently unwrap 1.12.2 coordinates onto 1.8.9)
         for (match in Regex("""\bfg\.deobf\s*\([^)]*\)""").findAll(uncommented)) {
             val line = source.take(match.range.first).count { it == '\n' } + 1

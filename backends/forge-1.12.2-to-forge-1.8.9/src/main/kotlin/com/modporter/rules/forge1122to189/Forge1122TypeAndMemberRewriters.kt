@@ -722,7 +722,9 @@ internal object Forge1122TypeAndMemberRewriters {
         }
         for (anc in sdkAncestors) {
             val srcField = sourceIndex.declaredFields(anc).firstOrNull { it.name == fieldName } ?: continue
-            if (srcField.isPrivate) continue
+            // Skip private fields of superclasses for unqualified/subclass access (a subclass may shadow them),
+            // but DO verify private fields declared directly on an SDK receiver type (e.g., 1.12.2 AT-widened fields).
+            if (srcField.isPrivate && (node !is FieldAccessExpr || anc != sdkAncestors.first())) continue
             val targetOwner = mappings.classRenames[anc] ?: anc
             val tgtField = targetIndex.findField(targetOwner, fieldName)
             if (tgtField != null) {

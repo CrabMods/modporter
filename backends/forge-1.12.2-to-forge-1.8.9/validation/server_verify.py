@@ -233,7 +233,11 @@ def audit_mod_jar_metadata(
                 f"jar-metadata: expected_modid '{expected_modid}' does not match compiled @Mod modid(s) {valid_compiled_ids}"
             )
 
-    if client_side_only and not any(bool(e.get("clientSideOnly")) for e in compiled):
+    if client_side_only and not any(
+        e.get("clientSideOnly") is True and
+        (not expected_modid or str(e.get("modid")).lower() == expected_modid.lower())
+        for e in compiled
+    ):
         findings.append(
             f"jar-metadata: --client-side-only was requested, but compiled @Mod bytecode in {jar_path.name} does not set clientSideOnly=true"
         )
@@ -523,6 +527,46 @@ def audit_against_vanilla(boot: dict, vanilla_boot: dict) -> list[str]:
     return findings
 
 
+def compiled_identities(jar_metadata: list[dict], client_side_only: bool) -> tuple[dict[str, bool], list[str]]:
+    """Bind the check to every compiled @Mod, even when --expected-modid was omitted."""
+    identities: dict[str, bool] = {}
+    findings: list[str] = []
+    for jar in jar_metadata:
+        for entry in jar["compiledMods"]:
+            mid = entry.get("modid")
+            if not isinstance(mid, str) or not VALID_MODID_RE.fullmatch(mid):
+                findings.append(f"jar-metadata: invalid compiled modid {mid!r}")
+                continue
+            key = mid.lower()
+            if key in {"forge", "fml", "mcp"} or key in identities:
+                findings.append(f"jar-metadata: duplicate or built-in compiled modid '{mid}'")
+                continue
+            identities[key] = entry.get("clientSideOnly") is True
+    if not identities:
+        findings.append("jar-metadata: no candidate mod identity to verify")
+    elif client_side_only != all(identities.values()):
+        findings.append("jar-metadata: --client-side-only mode does not match the compiled mod set")
+    return identities, findings
+
+
+def audit_boot_identities(boot: dict, identities: dict[str, bool], console: str) -> list[str]:
+    findings: list[str] = []
+    loaded = {k.lower(): v for k, v in boot["loadedMods"].items()}
+    for mid, client_only in identities.items():
+        row = loaded.get(mid)
+        if client_only:
+            marker = f"disabling mod {mid} it is client side only."
+            if marker not in console.lower() or row is not None:
+                findings.append(f"{boot['boot']}: client-only mod '{mid}' was not unambiguously disabled")
+            continue
+        # A single post-init event also creates a row in _extract_loaded_mods.
+        # It does not prove the candidate was available when the server started.
+        lifecycle = ("FMLPostInitializationEvent", "FMLServerStartedEvent", "FMLServerStoppedEvent")
+        if not row or "A" not in row["state"] or tuple(row.get("events", ())) != lifecycle:
+            findings.append(f"{boot['boot']}: expected modid '{mid}' missing full FML server lifecycle")
+    return findings
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--server-cache", type=Path, required=True)
@@ -552,6 +596,8 @@ def main() -> None:
         meta, mf = audit_mod_jar_metadata(p, args.expected_modid, args.client_side_only)
         jar_metadata.append({"jar": p.name, **meta})
         jar_meta_findings.extend(mf)
+    identities, identity_findings = compiled_identities(jar_metadata, args.client_side_only)
+    jar_meta_findings.extend(identity_findings)
 
     boot1 = _run_single_boot(work, java8, "boot1")
     boot2 = _run_single_boot(work, java8, "boot2")
@@ -564,26 +610,10 @@ def main() -> None:
         k: v for k, v in boot1["loadedMods"].items()
         if k not in {"mcp", "FML", "Forge"}
     }
-    if args.client_side_only:
-        b1_console = (work / "boot1-console.log").read_text(encoding="utf-8", errors="replace") if (work / "boot1-console.log").is_file() else ""
-        b2_console = (work / "boot2-console.log").read_text(encoding="utf-8", errors="replace") if (work / "boot2-console.log").is_file() else ""
-        if args.expected_modid:
-            marker = f"Disabling mod {args.expected_modid} it is client side only."
-            if marker.lower() not in b1_console.lower():
-                findings.append(f"boot1: expected FML client-side-only recognition marker '{marker}' not found")
-            if marker.lower() not in b2_console.lower():
-                findings.append(f"boot2: expected FML client-side-only recognition marker '{marker}' not found")
-    else:
-        if mod_jars and not non_builtin:
-            findings.append("boot1: no non-builtin mod loaded in FML state table")
-        if args.expected_modid:
-            expected = args.expected_modid.lower()
-            found_ids = {k.lower(): v for k, v in boot1["loadedMods"].items()}
-            if expected not in found_ids or "A" not in found_ids[expected]["state"]:
-                findings.append(f"boot1: expected modid '{args.expected_modid}' not Available in FML loaded mods {list(non_builtin)}")
-            found_ids2 = {k.lower(): v for k, v in boot2["loadedMods"].items()}
-            if expected not in found_ids2 or "A" not in found_ids2[expected]["state"]:
-                findings.append(f"boot2: expected modid '{args.expected_modid}' not Available in FML loaded mods")
+    for boot in (boot1, boot2):
+        log = work / f"{boot['boot']}-console.log"
+        console = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
+        findings.extend(audit_boot_identities(boot, identities, console))
 
     passed = len(findings) == 0
     control_file = cache_dir / "vanilla-1.8.9-control.json"
@@ -609,6 +639,7 @@ def main() -> None:
         ],
         "jarMetadata": jar_metadata,
         "expectedModId": args.expected_modid,
+        "compiledClientOnlyByModId": identities,
         "loadedNonBuiltinMods": non_builtin,
         "blockingFindingCount": len(findings),
         "blockingFindings": findings,

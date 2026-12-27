@@ -63,6 +63,8 @@ internal object Forge1122GameplayAndFmlRewriters {
     const val RULE_VEC3I_GET_DISTANCE = "forge1122-189.math.vec3i-get-distance"
     const val RULE_PLAYER_INTERACT_SUBEVENT = "forge1122-189.event.player-interact-subevent"
     const val RULE_REFLECTION_HELPER = "forge1122-189.fml.reflection-helper"
+    const val RULE_ENTITY_CHANGE_DIMENSION = "forge1122-189.entity.change-dimension"
+    const val RULE_RENDER_MANAGER_ENTITY = "forge1122-189.client.render-manager-entity"
     const val RULE_REFUSE_ASM_COREMOD = "forge1122-189.refusal.asm-coremod"
 
     const val RULE_REFUSE_OFFHAND = "forge1122-189.refusal.offhand"
@@ -95,6 +97,8 @@ internal object Forge1122GameplayAndFmlRewriters {
         RULE_VEC3I_GET_DISTANCE,
         RULE_PLAYER_INTERACT_SUBEVENT,
         RULE_REFLECTION_HELPER,
+        RULE_ENTITY_CHANGE_DIMENSION,
+        RULE_RENDER_MANAGER_ENTITY,
         RULE_REFUSE_ASM_COREMOD,
         RULE_REFUSE_OFFHAND,
         RULE_REFUSE_ADVANCEMENTS,
@@ -162,6 +166,7 @@ internal object Forge1122GameplayAndFmlRewriters {
         if (rewriteVec3iGetDistance(relFile, cu, sdkContext, changes)) modified = true
         if (rewritePlayerInteractSubevents(relFile, cu, sdkContext, projectIndex, changes, refusals)) modified = true
         if (rewriteReflectionHelperCalls(relFile, cu, sdkContext, changes, refusals)) modified = true
+        if (rewriteReturnSignatureMethodCalls(relFile, cu, sdkContext, changes, refusals)) modified = true
 
         return Output(modified, changes, refusals)
     }
@@ -1739,6 +1744,92 @@ internal object Forge1122GameplayAndFmlRewriters {
                 if (cu.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == sub }) {
                     cu.imports.filter { !it.isStatic && it.nameAsString == fqn }.forEach { it.remove() }
                 }
+            }
+        }
+        return modified
+    }
+
+    /**
+     * SDK-verified call-site rewrites where the 1.12.2 and 1.8.9 method signatures have identical
+     * parameter types but differ in return type:
+     * - `Entity#changeDimension(int)` (`(I)LEntity;`) -> `Entity#travelToDimension(int)` (`(I)V`),
+     *   strictly in statement position (`ExpressionStmt`); value-consuming call sites refuse fail-closed.
+     * - `RenderManager#renderEntity(Entity, D, D, D, F, F, Z)` (`(...)V`) ->
+     *   `RenderManager#doRenderEntity(Entity, D, D, D, F, F, Z)` (`(...)Z`), strictly lossless because
+     *   the 1.12.2 method returns `void` and cannot be consumed as a value.
+     */
+    private fun rewriteReturnSignatureMethodCalls(
+        relFile: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1122BackportSdkContext,
+        changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
+    ): Boolean {
+        val sourceIndex = sdkContext.sourceIndex ?: return false
+        val targetIndex = sdkContext.targetIndex ?: return false
+
+        // A project subclass may add an overload of the same arity, even for an implicit
+        // receiver. Bind the call before changing its name or deciding it consumes a value.
+        fun matchesSdkCall(
+            call: MethodCallExpr,
+            owner: String,
+            sourceDesc: String,
+            targetName: String,
+            targetDesc: String,
+        ): Boolean {
+            val actualOwner = runCatching {
+                val declaration = call.resolve()
+                if (declaration.isStatic || declaration.toDescriptor() != sourceDesc) return false
+                sourceIndex.resolveBinaryName(declaration.declaringType().qualifiedName)
+            }.getOrNull() ?: return false
+            if (!sourceIndex.isSubtype(actualOwner, owner)) return false
+            return sourceIndex.declaredMethods(actualOwner).any {
+                it.name == call.nameAsString && it.desc == sourceDesc && it.isPublic && !it.isStatic
+            } && targetIndex.declaredMethods(owner).any {
+                it.name == targetName && it.desc == targetDesc && it.isPublic && !it.isStatic
+            }
+        }
+
+        var modified = false
+        for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+            val name = call.nameAsString
+            val arity = call.arguments.size
+            if (name == "changeDimension" && arity == 1) {
+                if (!matchesSdkCall(
+                        call, "net.minecraft.entity.Entity", "(I)Lnet/minecraft/entity/Entity;",
+                        "travelToDimension", "(I)V",
+                    )) continue
+                val line = call.begin.map { it.line }.orElse(1)
+                if (call.parentNode.orElse(null) !is ExpressionStmt) {
+                    refusals += Forge1122BackportNameResolution.refusal(
+                        RULE_ENTITY_CHANGE_DIMENSION, relFile, line,
+                        RefusalCategory.NON_LOSSLESS_FEATURE,
+                        "1.12.2 Entity#changeDimension(int) returns Entity, whereas 1.8.9 Entity#travelToDimension(int) returns void; value-consuming call '$call' cannot be backported losslessly",
+                    )
+                    continue
+                }
+                val before = call.toString()
+                call.setName("travelToDimension")
+                changes += Change(
+                    relFile, line,
+                    "Rewrite statement-position 1.12.2 Entity#changeDimension(int) -> 1.8.9 Entity#travelToDimension(int)",
+                    before, call.toString(), Confidence.HIGH, RULE_ENTITY_CHANGE_DIMENSION,
+                )
+                modified = true
+            } else if (name == "renderEntity" && arity == 7) {
+                if (!matchesSdkCall(
+                        call, "net.minecraft.client.renderer.entity.RenderManager", "(Lnet/minecraft/entity/Entity;DDDFFZ)V",
+                        "doRenderEntity", "(Lnet/minecraft/entity/Entity;DDDFFZ)Z",
+                    )) continue
+                val line = call.begin.map { it.line }.orElse(1)
+                val before = call.toString()
+                call.setName("doRenderEntity")
+                changes += Change(
+                    relFile, line,
+                    "Rewrite 1.12.2 RenderManager#renderEntity(7 args) -> 1.8.9 RenderManager#doRenderEntity(7 args)",
+                    before, call.toString(), Confidence.HIGH, RULE_RENDER_MANAGER_ENTITY,
+                )
+                modified = true
             }
         }
         return modified
