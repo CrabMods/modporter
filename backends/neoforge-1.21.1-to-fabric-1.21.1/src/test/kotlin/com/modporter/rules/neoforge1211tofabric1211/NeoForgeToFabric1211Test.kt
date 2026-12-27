@@ -144,6 +144,135 @@ class NeoForgeToFabric1211Test {
         }
     }
 
+    private fun loaderCallsProject(name: String, body: String): Path {
+        val root = tempDir.resolve(name)
+        writeNeoForgeProject(root, mapOf("demo/Calls.java" to """
+            package demo;
+            import net.minecraft.world.item.ItemStack;
+            class Calls {
+                static Object forName(String key) { return key; }
+                Object getFoodProperties(Object player) { return player; }
+                void check(ItemStack stack, Object player) throws Exception {
+                    $body
+                }
+            }
+        """.trimIndent()))
+        return root
+    }
+
+    private fun itemStackMappings() = NeoForgeToFabricSdkContext.MappingTable.fromTexts(
+        "net.minecraft.world.item.ItemStack -> cuq:",
+        "tiny\t2\t0\tofficial\tintermediary\nc\tcuq\tnet/minecraft/class_1799\n",
+        "tiny\t2\t0\tintermediary\tnamed\nc\tnet/minecraft/class_1799\tnet/minecraft/item/ItemStack\n",
+    )
+
+    @Test
+    fun refusesEaterHooksAndReflectiveLoaderLookupsBeforeWriting() {
+        val reflection = "neo2fabric.map.refuse-loader-reflection"
+        for ((index, case) in listOf(
+            "stack.getFoodProperties(player);" to "neo2fabric.map.refuse-neoforge-extension",
+            """Class.forName("net.neoforged.neoforge.common.NeoForge");""" to reflection,
+            """java.lang.Class.forName("net.neoforged.bus.api.IEventBus", false, null);""" to reflection,
+            """Class.forName(Calls.class.getModule(), "net.neoforged.fml.ModContainer");""" to reflection,
+        ).withIndex()) {
+            val project = loaderCallsProject("loader-call-$index", case.first)
+            val before = snapshotProjectTree(project)
+            val sdk = testSdk(itemStackMappings(), deferFlushToFinalPass = true)
+            assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(project).refusals.isEmpty())
+            val result = NeoForgeToFabricMappingsPass(sdk).apply(project)
+            assertTrue(result.refusals.any { it.ruleId == case.second }, result.refusals.toString())
+            NeoForgeToFabricResourcePass(sdk).apply(project)
+            assertEquals(before, snapshotProjectTree(project))
+        }
+    }
+
+    @Test
+    fun preservesUnrelatedLookupsAndUserFoodMethods() {
+        val project = loaderCallsProject("unrelated-calls", """
+            this.getFoodProperties(player);
+            Calls.forName("net.neoforged.example.Key");
+            Class.forName("net.neoforgedtools.example.Plugin");
+            Calls Class = this;
+            Class.forName("net.neoforged.example.Key");
+        """.trimIndent())
+        val result = NeoForgeToFabricMappingsPass(testSdk(itemStackMappings())).apply(project)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val source = project.resolve("src/main/java/demo/Calls.java").readText()
+        assertTrue("import net.minecraft.item.ItemStack;" in source)
+        assertTrue("this.getFoodProperties(player)" in source)
+        assertTrue("""Class.forName("net.neoforged.example.Key")""" in source)
+        assertTrue("""Calls.forName("net.neoforged.example.Key")""" in source)
+    }
+
+    private fun languageProject(name: String, manifest: String, entries: String): Path {
+        val root = tempDir.resolve(name)
+        writeNeoForgeProject(root, emptyMap())
+        val resources = root.resolve("src/main/resources")
+        resources.resolve("pack.mcmeta").writeText(manifest)
+        Files.createDirectories(resources.resolve("assets/demo_mod/lang")).resolve("en_us.json").writeText(entries)
+        return root
+    }
+
+    @Test
+    fun updatesOnlyTheFormatOfProvenLanguagePacks() {
+        val entries = """{"demo_mod.key":"15 %s"}"""
+        for ((index, fields) in listOf(
+            """"description":"15 resources","pack_format":15""",
+            """"pack_format":15, "description":"Demo 15"""",
+        ).withIndex()) {
+            val metadata = """{"pack":{$fields}}"""
+            val project = languageProject("language-$index", metadata, entries)
+            val before = snapshotProjectTree(project)
+            val pass = NeoForgeToFabricResourcePass(testSdk())
+            assertTrue("neo2fabric.res.language-pack-format" in pass.analyze(project).acceptedMatches)
+            assertEquals(before, snapshotProjectTree(project))
+            val result = pass.apply(project)
+            assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+            assertEquals(metadata.replace(":15", ": 34"), project.resolve("src/main/resources/pack.mcmeta").readText())
+            assertEquals(entries, project.resolve("src/main/resources/assets/demo_mod/lang/en_us.json").readText())
+        }
+    }
+
+    @Test
+    fun refusesAmbiguousLanguageMetadataAndNonStringTranslationsAtomically() {
+        val metadata = """{"pack":{"description":"Demo","pack_format":15}}"""
+        val entries = """{"key":"value"}"""
+        val duplicate = languageProject("duplicate-pack", metadata, entries)
+        Files.createDirectories(duplicate.resolve("src/generated/resources")).resolve("pack.mcmeta").writeText(metadata)
+        for (project in listOf(
+            duplicate,
+            languageProject("range", metadata.replace("15}", """15,"supported_formats":[15,34]}"""), entries),
+            languageProject("duplicate-key", metadata.replace("15}", """15,"pack_format":15}"""), entries),
+            languageProject("nested", metadata, """{"key":{"text":"nested"}}"""),
+            languageProject("overlay", metadata.replaceFirst("{", """{"overlays":{},"""), entries),
+        )) {
+            val before = snapshotProjectTree(project)
+            val sdk = testSdk(deferFlushToFinalPass = true)
+            assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(project).refusals.isEmpty())
+            val result = NeoForgeToFabricResourcePass(sdk).apply(project)
+            assertTrue(result.refusals.any { it.ruleId == "neo2fabric.res.refuse-language-pack" })
+            assertEquals(before, snapshotProjectTree(project))
+        }
+    }
+
+    @Test
+    fun leavesMixedPacksAndOtherFormatsAlone() {
+        for ((index, other) in listOf("assets/demo_mod/models/item/a.json", "data/demo_mod/a.json",
+            "assets/other/lang/en_us.json", null).withIndex()) {
+            val metadata = """{"pack":{"description":"Demo","pack_format":${if (other == null) 34 else 15}}}"""
+            val project = languageProject("unrelated-pack-$index", metadata, """{"key":"value"}""")
+            if (other != null) {
+                val extra = project.resolve("src/generated/resources/$other")
+                Files.createDirectories(extra.parent)
+                extra.writeText("{}")
+            }
+            val result = NeoForgeToFabricResourcePass(testSdk()).apply(project)
+            assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+            assertFalse("neo2fabric.res.language-pack-format" in result.acceptedMatches)
+            assertEquals(metadata, project.resolve("src/main/resources/pack.mcmeta").readText())
+        }
+    }
+
     private fun projectWithoutWrapper(name: String): Path {
         val root = tempDir.resolve(name)
         writeNeoForgeProject(root, emptyMap())

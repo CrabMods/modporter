@@ -63,6 +63,7 @@ internal class NeoForgeToFabricMappingsPass(
         "neo2fabric.map.vanilla-patch-helper",
         "neo2fabric.map.refuse-missing-mixin-target",
         "neo2fabric.map.refuse-neoforge-extension",
+        "neo2fabric.map.refuse-loader-reflection",
         "neo2fabric.map.ambiguous",
     )
 
@@ -808,8 +809,10 @@ internal class NeoForgeToFabricMappingsPass(
                         }
                     }
                 }
-                // Refuse NeoForge-exclusive IItemStackExtension.onItemUseFirst(UseOnContext)
-                if (oldName == "onItemUseFirst" && call.arguments.size == 1 && scopeExpr != null) {
+                // A food component lookup would discard NeoForge's stack- and eater-specific hook.
+                if ((oldName == "onItemUseFirst" || oldName == "getFoodProperties") &&
+                    call.arguments.size == 1 && scopeExpr != null
+                ) {
                     val scOwner = resolveExprOwner(scopeExpr)
                     if (scOwner == "net.minecraft.world.item.ItemStack") {
                         val line = call.begin.map { it.line }.orElse(1)
@@ -818,7 +821,7 @@ internal class NeoForgeToFabricMappingsPass(
                                 "neo2fabric.map.refuse-neoforge-extension",
                                 javaFile,
                                 line,
-                                "[UNSUPPORTED_LOADER_API] NeoForge IItemStackExtension.onItemUseFirst(UseOnContext) has no lossless equivalent on Fabric ItemStack."
+                                "[UNSUPPORTED_LOADER_API] NeoForge IItemStackExtension.$oldName has no lossless equivalent on Fabric ItemStack."
                             )
                         )
                         continue
@@ -846,6 +849,26 @@ internal class NeoForgeToFabricMappingsPass(
                 }
 
                 val resolvedDecl = runCatching { call.resolve() }.getOrNull()
+                // A literal loader class lookup survives import validation and otherwise fails at startup.
+                if (oldName == "forName" && call.arguments.size in 1..3) {
+                    val nameArg = call.arguments[if (call.arguments.size == 2) 1 else 0]
+                    val binaryName = (nameArg as? StringLiteralExpr)?.asString()
+                    if (binaryName != null && binaryName.startsWith("net.neoforged.")) {
+                        val owner = resolvedDecl?.declaringType()?.qualifiedName
+                        val classScope = scopeExpr?.toString()
+                        val unprovenClass = owner == null && (classScope == "java.lang.Class" ||
+                            (classScope == "Class" && !isShadowedByValue("Class", call) &&
+                                resolveDeclaredTypeSimple("Class") in setOf(null, "java.lang.Class") &&
+                                cu.findAll(TypeDeclaration::class.java).none { it.nameAsString == "Class" }))
+                        if (owner == "java.lang.Class" || unprovenClass) {
+                            refusals.add(RuleRefusal(
+                                "neo2fabric.map.refuse-loader-reflection", javaFile, call.begin.map { it.line }.orElse(1),
+                                "[UNSUPPORTED_LOADER_API] Cannot preserve Class.forName lookup of '$binaryName' on Fabric."
+                            ))
+                            continue
+                        }
+                    }
+                }
                 val paramTypeFqns = resolvedDecl?.let { rd ->
                     runCatching {
                         (0 until rd.numberOfParams).map { idx -> rd.getParam(idx).type.erasure().describe().substringBefore('<') }

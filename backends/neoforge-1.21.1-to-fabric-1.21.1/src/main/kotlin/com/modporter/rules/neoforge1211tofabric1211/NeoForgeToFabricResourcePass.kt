@@ -44,6 +44,8 @@ internal class NeoForgeToFabricResourcePass(
         "neo2fabric.res.biome-modifier",
         "neo2fabric.res.refuse-biome-modifier",
         "neo2fabric.res.resource-conditions",
+        "neo2fabric.res.language-pack-format",
+        "neo2fabric.res.refuse-language-pack",
         "neo2fabric.res.refuse-resource-conditions",
         "neo2fabric.res.mixin-compat",
         "neo2fabric.res.refuse-access-transformer",
@@ -500,6 +502,8 @@ internal class NeoForgeToFabricResourcePass(
             }
         }
 
+        migrateLanguagePack(info, modId, changes, accepted, refusals)
+
         // 2. META-INF/neoforge.mods.toml (or source gradle.properties mod metadata) -> fabric.mod.json
         val fmjPath = info.primaryResourceRoot.resolve("fabric.mod.json")
         run {
@@ -720,6 +724,63 @@ internal class NeoForgeToFabricResourcePass(
             acceptedMatches = accepted,
             registeredRuleIds = registeredRuleIds,
         )
+    }
+
+    // Format 15 and 34 use the same flat string dictionaries. This proof does not
+    // cover models, data packs, overlays or resources owned by another namespace.
+    private fun migrateLanguagePack(
+        info: NeoForgeToFabricProjectLayout.ProjectInfo,
+        modId: String,
+        changes: MutableList<Change>,
+        accepted: MutableList<String>,
+        refusals: MutableList<RuleRefusal>,
+    ) {
+        val roots = info.resourceRoots
+        val manifests = roots.map { it.resolve("pack.mcmeta") }.filter { it.isRegularFile() }
+        if (manifests.isEmpty() || roots.any { Files.exists(it.resolve("data")) }) return
+        val languages = mutableMapOf<String, Path>()
+        fun refuse(path: Path, detail: String) {
+            refusals.add(RuleRefusal("neo2fabric.res.refuse-language-pack", path, 1,
+                "[NON_LOSSLESS_FEATURE] Cannot verify language-only pack conversion: $detail"))
+        }
+        val languagePath = Regex("""${Regex.escape(modId)}/lang/[a-z0-9_]+\.json""")
+        for (dir in roots.map { it.resolve("assets") }.filter { Files.exists(it) }) {
+            Files.walk(dir).use { paths ->
+                for (file in paths.iterator()) {
+                    if (Files.isSymbolicLink(file)) return refuse(file, "linked asset")
+                    if (Files.isDirectory(file)) continue
+                    val path = dir.relativize(file).joinToString("/")
+                    if (!languagePath.matches(path)) return
+                    if (languages.put(path, file) != null) return refuse(file, "duplicate language path")
+                }
+            }
+        }
+        if (languages.isEmpty()) return
+        val manifest = manifests.first()
+        if (manifests.size != 1 || Files.isSymbolicLink(manifest)) return refuse(manifest, "ambiguous pack metadata")
+        val text = manifest.readText()
+        val pack = runCatching { Json.parseToJsonElement(text).jsonObject["pack"]?.jsonObject }.getOrNull()
+            ?: return refuse(manifest, "invalid pack metadata")
+        if (pack["pack_format"] != JsonPrimitive(15)) return
+        val description = pack["description"] as? JsonPrimitive
+        if (description?.isString != true) return refuse(manifest, "expected a plain description")
+        // Match the complete object so duplicate keys cannot disappear in a JSON round trip.
+        val desc = """"description"\s*:\s*${Regex.escape(description.toString())}"""
+        val format = """"pack_format"\s*:\s*15"""
+        val shape = Regex("""\s*\{\s*"pack"\s*:\s*\{\s*(?:$desc\s*,\s*$format|$format\s*,\s*$desc)\s*}\s*}\s*""")
+        if (!shape.matches(text)) return refuse(manifest, "additional or ambiguous pack fields")
+        for (file in languages.values) {
+            val entries = runCatching { Json.parseToJsonElement(file.readText()).jsonObject }.getOrNull()
+            if (entries == null || entries.values.any { it !is JsonPrimitive || !it.isString }) {
+                return refuse(file, "expected a flat dictionary of strings")
+            }
+        }
+        val rendered = text.replaceFirst(Regex(format), "\"pack_format\": 34")
+        sdk.stageWrite(info.root, manifest, rendered)
+        val rule = "neo2fabric.res.language-pack-format"
+        changes.add(Change(manifest, 1, "Update language-only resource pack for Minecraft 1.21.1",
+            "pack_format=15", "pack_format=34", Confidence.HIGH, rule))
+        accepted.add(rule)
     }
 
     /**
