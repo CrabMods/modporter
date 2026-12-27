@@ -114,6 +114,7 @@ class ContractConsistencyTest(unittest.TestCase):
 
     def test_cross_table_merges_require_all_origins_and_refuse_the_inverse(self):
         for cid, arity in (("minecraft.forge189.baked-model", 4), ("minecraft.mutable-component", 7),
+                           ("minecraft.forge1165.jigsaw-placement-placer", 2),
                            ("minecraft.forge1165.dirt-path-block", 2)):
             spec = self.specs[cid]
             self.assertEqual(len(spec["from"]), arity)
@@ -129,6 +130,42 @@ class ContractConsistencyTest(unittest.TestCase):
                     rel.bind(bad)
             with self.assertRaises(ValueError):
                 contracts.project({**spec, "reverse": self.specs["minecraft.atlas-set"]["reverse"]}, self.edges)
+
+    def test_nested_type_keys_keep_their_own_table_spelling(self):
+        for cid, owner, alternate in (
+            ("forge.forge1710.gui-config-entries-boolean-entry",
+             "cpw.mods.fml.client.config.GuiConfigEntries.BooleanEntry",
+             "cpw.mods.fml.client.config.GuiConfigEntries$BooleanEntry"),
+            ("minecraft.forge189.particle-spell-witch-factory",
+             "net.minecraft.client.particle.EntitySpellParticleFX$WitchFactory",
+             "net.minecraft.client.particle.EntitySpellParticleFX.WitchFactory"),
+        ):
+            with self.subTest(contract=cid):
+                spec = self.specs[cid]
+                self.assertEqual(spec["from"], owner)
+                rel, _ = rules.check_backend(ROOT, self.catalog, self.live[spec["route"]])
+                self.assertEqual(len(rel.bind(spec)), 1)
+                with self.assertRaisesRegex(ValueError, "ambiguous type"):
+                    rel.bind({**spec, "from": alternate})
+
+    def test_variant_owners_and_mixed_namespace_jigsaw_aliases(self):
+        model = self.specs["minecraft.forge1165.block-model-variant"]
+        data = self.specs["minecraft.forge1165.blockstate-variant"]
+        self.assertEqual(model["to"], "net.minecraft.client.renderer.block.model.Variant")
+        self.assertEqual(data["to"], "net.minecraft.data.models.blockstates.Variant")
+        rel, _ = rules.check_backend(ROOT, self.catalog, self.live[model["route"]])
+        with self.assertRaisesRegex(ValueError, "ambiguous type"):
+            rel.bind({**model, "to": data["to"]})
+
+        alias = self.specs["minecraft.forge1165.jigsaw-placement-placer"]
+        self.assertEqual([Path(row["path"]).name for row in rel.bind(alias)],
+                         ["class-renames.tsv", "official-1165-to-1182-classes.tsv"])
+        forward, reverse = contracts.project(alias, self.edges)
+        proof = dict.fromkeys(forward["requires"], True)
+        self.assertEqual(contracts.classify(forward, True, proof), "MATCH")
+        self.assertEqual(contracts.classify(reverse, True, proof), "REJECT")
+        del proof["source-namespace"]
+        self.assertEqual(contracts.classify(forward, True, proof), "REJECT")
 
     def test_fml_retained_owner_rows_exclude_packages_and_require_loader_proof(self):
         spec = self.specs["forge.forge1710.mod-event-handler"]

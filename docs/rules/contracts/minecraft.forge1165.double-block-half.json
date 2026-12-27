@@ -1,0 +1,20 @@
+{
+  "id": "minecraft.forge1165.double-block-half",
+  "route": "forge-1.16.5-to-forge-1.18.2",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.state.properties.DoubleBlockHalf",
+  "to": "net.minecraft.world.level.block.state.properties.DoubleBlockHalf",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "source-namespace"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}
