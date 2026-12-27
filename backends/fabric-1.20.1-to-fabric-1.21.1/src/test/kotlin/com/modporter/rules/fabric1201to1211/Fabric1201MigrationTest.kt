@@ -16,6 +16,13 @@ class Fabric1201MigrationTest {
     @TempDir
     lateinit var tempDir: Path
 
+    private fun applyTypedAndValidate(project: Path, sdk: Fabric1201SdkContext): PassResult {
+        val typed = Fabric1201TypedApiPass(sdk).apply(project)
+        val validation = Fabric1201ResourceAndValidationPass(sdk).apply(project)
+        if (typed.errorCount == 0) assertEquals(0, validation.errorCount, validation.refusals.toString())
+        return typed
+    }
+
     private fun writeSyntheticProject(
         root: Path,
         javaFiles: Map<String, String>,
@@ -112,11 +119,14 @@ class Fabric1201MigrationTest {
                 }
             }
         """.trimIndent()
-        val pass = Fabric1201GradleBuildPass(Fabric1201SdkContext())
+        val sdk = Fabric1201SdkContext()
+        val pass = Fabric1201GradleBuildPass(sdk)
         val good = tempDir.resolve("template")
         writeSyntheticProject(good, emptyMap(), template)
         val build = good.resolve("build.gradle")
         assertEquals(0, pass.apply(good).errorCount)
+        assertTrue(build.readText().contains("def targetJavaVersion = 17"))
+        assertEquals(0, Fabric1201ResourceAndValidationPass(sdk).apply(good).errorCount)
         assertTrue(build.readText().contains("def targetJavaVersion = 21"))
         assertTrue(build.readText().contains("it.options.release.set(targetJavaVersion)"))
 
@@ -135,6 +145,76 @@ class Fabric1201MigrationTest {
     }
 
     @Test
+    fun rejectsDerivedToolchainConsumers() {
+        val template = """
+            def targetJavaVersion = 17
+            tasks.withType(JavaCompile).configureEach {
+                it.options.release.set(targetJavaVersion)
+            }
+            java {
+                def javaVersion = JavaVersion.toVersion(targetJavaVersion)
+                EXTRA
+                if (JavaVersion.current() < javaVersion) {
+                    toolchain.languageVersion = JavaLanguageVersion.of(targetJavaVersion)
+                }
+            }
+        """.trimIndent()
+        for ((index, extra) in listOf("project.version = javaVersion.toString()",
+            "def another = javaVersion", "javaVersion = JavaVersion.current()",
+            "println \"${'$'}javaVersion\"", "if (true) { println javaVersion }").withIndex()) {
+            val project = tempDir.resolve("derived-$index")
+            writeSyntheticProject(project, emptyMap(), template.replace("EXTRA", extra))
+            val sdk = Fabric1201SdkContext()
+            val build = project.resolve("build.gradle")
+            val original = build.readText()
+            val result = Fabric1201GradleBuildPass(sdk).apply(project)
+            assertTrue(result.refusals.any { it.ruleId == "fabric.h1.java-release" }, extra)
+            Fabric1201ResourceAndValidationPass(sdk).apply(project)
+            assertEquals(original, build.readText())
+        }
+    }
+
+    @Test
+    fun refusesUnknownOrExcludedMinecraftRequirementsAfterStaging() {
+        for ((index, requirement) in listOf(
+            "\"${'$'}{missing}\"", "\"${'$'}{bad_range}\"", "\">=1.19.4 <1.21-rc.1\"",
+            "\">=1.22\"", "[\"1.16.5\", \"1.19.4\"]", "[\"1.20.x\", \"dynamic\"]", "[]", "false",
+        ).withIndex()) {
+            val project = tempDir.resolve("refused-$index")
+            writeSyntheticProject(project, mapOf("Demo.java" to
+                "class Demo { Object id = new net.minecraft.util.Identifier(\"foo\", \"bar\"); }"))
+            val metadata = project.resolve("resources/fabric.mod.json")
+            metadata.writeText("""{"schemaVersion":1,"id":"demo","version":"1","depends":{"minecraft":$requirement}}""")
+            val props = project.resolve("gradle.properties")
+            props.writeText(props.readText() + "bad_range=>=1.19.4 <1.21-rc.1\n")
+            val sdk = Fabric1201SdkContext()
+            val build = project.resolve("build.gradle")
+            val source = project.resolve("java/Demo.java")
+            val originals = listOf(build, source, metadata, props).associateWith { it.readText() }
+            assertEquals(0, Fabric1201GradleBuildPass(sdk).apply(project).errorCount)
+            assertEquals(0, Fabric1201TypedApiPass(sdk).apply(project).errorCount)
+            for (file in listOf(build, source)) {
+                assertTrue(sdk.staging(project).readText(file) != originals[file])
+                assertEquals(originals[file], file.readText())
+            }
+            val result = Fabric1201ResourceAndValidationPass(sdk).apply(project)
+            assertTrue(result.refusals.any { it.ruleId == "fabric.h1.fabric-mod-json" }, requirement)
+            originals.forEach { (file, before) -> assertEquals(before, file.readText()) }
+        }
+    }
+
+    @Test
+    fun preservesProvenTargetAlternativeWithoutCollapsingTheOr() {
+        val project = tempDir.resolve("compatible")
+        writeSyntheticProject(project, emptyMap())
+        val metadata = project.resolve("resources/fabric.mod.json")
+        val original = """{"schemaVersion":1,"id":"demo","version":"1","depends":{"minecraft":["1.20.x",">=1.21 <=1.21.1"]}}"""
+        metadata.writeText(original)
+        assertEquals(0, Fabric1201ResourceAndValidationPass(Fabric1201SdkContext()).apply(project).errorCount)
+        assertEquals(original, metadata.readText())
+    }
+
+    @Test
     fun `retargets bounded Minecraft predicates in literal and expanded Fabric dependencies`() {
         val proj = tempDir.resolve("bounded")
         writeSyntheticProject(proj, emptyMap())
@@ -149,7 +229,7 @@ class Fabric1201MigrationTest {
         )
         val props = proj.resolve("gradle.properties")
         props.writeText(props.readText() + "mc_range=>1.19 <1.21\nother=>1.19 <1.21\n")
-        val ctx = Fabric1201SdkContext(null, deferWritesToFinalPass = true)
+        val ctx = Fabric1201SdkContext(null)
         assertEquals(0, Fabric1201GradleBuildPass(ctx).apply(proj).errorCount)
         assertEquals(0, Fabric1201TypedApiPass(ctx).apply(proj).errorCount)
         assertEquals(0, Fabric1201ResourceAndValidationPass(ctx).apply(proj).errorCount)
@@ -508,7 +588,7 @@ class Fabric1201MigrationTest {
         val ctx = Fabric1201SdkContext(null)
         val r = Fabric1201TypedApiPass(ctx).apply(proj)
         assertEquals(0, r.errorCount, "Unexpected refusals: ${r.refusals}")
-        val text = proj.resolve("java/com/synth/demo/UnrelatedSymbolsGuard.java").readText()
+        val text = ctx.staging(proj).readText(proj.resolve("java/com/synth/demo/UnrelatedSymbolsGuard.java"))
         assertTrue(text.contains("Identifier.of(\"example\", \"guard\")"))
         assertTrue(text.contains("// getText()"))
         assertTrue(text.contains("public String getWorld()"))
@@ -1876,22 +1956,22 @@ class Fabric1201MigrationTest {
         val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
         assertEquals(0, r2.errorCount, "Typed API errors: ${r2.refusals}")
 
-        val feat = proj.resolve("java/com/synth/demo/DemoFeatureRenderer.java").readText()
+        val feat = ctx.staging(proj).readText(proj.resolve("java/com/synth/demo/DemoFeatureRenderer.java"))
         assertTrue(feat.contains("sheep.hasCustomName()"), "Entity.hasCustomName must NOT be touched: $feat")
         assertTrue(feat.contains("ColorHelper.Argb.fromFloats(1.0f, rgb[0], rgb[1], rgb[2])"), feat)
         assertTrue(feat.contains("ColorHelper.Argb.getRed(modporterRgb)"), feat)
 
-        val be = proj.resolve("java/com/synth/demo/DemoDrawerBe.java").readText()
+        val be = ctx.staging(proj).readText(proj.resolve("java/com/synth/demo/DemoDrawerBe.java"))
         assertTrue(be.contains("toInitialChunkDataNbt(RegistryWrapper.WrapperLookup registryLookup)"), be)
         assertTrue(be.contains("Inventories.writeNbt(tag, items, true, registryLookup)"), be)
 
-        val blk = proj.resolve("java/com/synth/demo/DemoDrawerBlock.java").readText()
+        val blk = ctx.staging(proj).readText(proj.resolve("java/com/synth/demo/DemoDrawerBlock.java"))
         assertTrue(blk.contains("stack.contains(net.minecraft.component.DataComponentTypes.CUSTOM_NAME)"), blk)
         assertTrue(blk.contains("modporterBe.readComponents(modporterBe.createComponentMap()"), blk)
         assertTrue(blk.contains("ItemStack.areItemsAndComponentsEqual("), blk)
         assertTrue(blk.contains("getPickStack(WorldView world, BlockPos pos, BlockState state)"), blk)
 
-        val ent = proj.resolve("java/com/synth/demo/DemoDisplayEntity.java").readText()
+        val ent = ctx.staging(proj).readText(proj.resolve("java/com/synth/demo/DemoDisplayEntity.java"))
         assertTrue(ent.contains("initDataTracker(net.minecraft.entity.data.DataTracker.Builder builder)"), ent)
         assertTrue(ent.contains("super.initDataTracker(builder)"), ent)
         assertTrue(ent.contains("builder.add(null, 0.0f)"), ent)
@@ -1899,11 +1979,11 @@ class Fabric1201MigrationTest {
         assertTrue(ent.contains("modporterStack.encode(this.getRegistryManager(), modporterOut)"), ent)
         assertTrue(ent.contains("ItemStack.fromNbtOrEmpty(this.getRegistryManager()"), ent)
 
-        val ren = proj.resolve("java/com/synth/demo/DemoLivingRenderer.java").readText()
+        val ren = ctx.staging(proj).readText(proj.resolve("java/com/synth/demo/DemoLivingRenderer.java"))
         assertTrue(ren.contains("setupTransforms(Object e, MatrixStack m, float a, float b, float c, float modporterScale)"), ren)
         assertTrue(ren.contains("super.setupTransforms(e, m, a, b, c, modporterScale)"), ren)
 
-        val tip = proj.resolve("java/com/synth/demo/DemoTooltipItem.java").readText()
+        val tip = ctx.staging(proj).readText(proj.resolve("java/com/synth/demo/DemoTooltipItem.java"))
         assertTrue(tip.contains("appendTooltip(ItemStack stack, net.minecraft.item.Item.TooltipContext world, List<Text> tooltip, TooltipType context)"), tip)
         assertTrue(tip.contains("getTooltip(ItemStack stack, net.minecraft.item.Item.TooltipContext modporterTooltipContext, TooltipType ctx, List<Text> lines)"), tip)
         assertTrue(tip.contains("et.create(sw, e -> {") && !tip.contains("et.create(sw, null,"), tip)
@@ -2039,22 +2119,23 @@ class Fabric1201MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val r2 = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(proj)
+        val typedSdk = Fabric1201SdkContext(null)
+        val r2 = Fabric1201TypedApiPass(typedSdk).apply(proj)
         assertEquals(0, r2.errorCount, "Typed API errors: ${r2.refusals}")
 
-        val childEnt = proj.resolve("java/com/synth/demo/sub/ChildDisplayEntity.java").readText()
+        val childEnt = typedSdk.staging(proj).readText(proj.resolve("java/com/synth/demo/sub/ChildDisplayEntity.java"))
         assertTrue(childEnt.contains("initDataTracker(net.minecraft.entity.data.DataTracker.Builder builder)"), childEnt)
         assertTrue(childEnt.contains("super.initDataTracker(builder)"), childEnt)
         assertTrue(childEnt.contains("builder.add(null, (byte) 0)"), childEnt)
 
-        val childBlk = proj.resolve("java/com/synth/demo/sub/ChildStackableBlock.java").readText()
+        val childBlk = typedSdk.staging(proj).readText(proj.resolve("java/com/synth/demo/sub/ChildStackableBlock.java"))
         assertTrue(childBlk.contains("onUseWithItem("), childBlk)
         assertTrue(childBlk.contains("super.onUseWithItem(modporterStack, state, world, pos, player, hand, hit)"), childBlk)
 
-        val baseMix = proj.resolve("java/com/synth/demo/mixin/BaseMobInitMixin.java").readText()
+        val baseMix = typedSdk.staging(proj).readText(proj.resolve("java/com/synth/demo/mixin/BaseMobInitMixin.java"))
         assertFalse(baseMix.contains("Lnet/minecraft/nbt/NbtCompound;"), baseMix)
         assertFalse(baseMix.contains("NbtCompound entityNbt"), baseMix)
-        val subMix = proj.resolve("java/com/synth/demo/mixin/SubMobInitMixin.java").readText()
+        val subMix = typedSdk.staging(proj).readText(proj.resolve("java/com/synth/demo/mixin/SubMobInitMixin.java"))
         assertFalse(subMix.contains("NbtCompound entityNbt"), subMix)
         assertTrue(subMix.contains("super.onInitialize(w, d, r, ed, ci)"), subMix)
 
@@ -3396,7 +3477,7 @@ class Fabric1201MigrationTest {
             "data/demo/recipes/r1.json" to auditRecipe, "data/demo/recipe" to "owned by user",
         ))
         val before = snapshot(root)
-        val ctx = Fabric1201SdkContext(deferWritesToFinalPass = true)
+        val ctx = Fabric1201SdkContext()
         assertEquals(0, Fabric1201GradleBuildPass(ctx).apply(root).errorCount)
         assertEquals(0, Fabric1201TypedApiPass(ctx).apply(root).errorCount)
         val result = Fabric1201ResourceAndValidationPass(ctx).apply(root)
@@ -3435,7 +3516,7 @@ class Fabric1201MigrationTest {
             val root = tempDir.resolve("retry-$early")
             writeSyntheticProject(root, mapOf("com/synth/demo/Sample.java" to auditJava),
                 extraResources = mapOf("data/demo/recipes/r1.json" to auditRecipe))
-            val ctx = Fabric1201SdkContext(deferWritesToFinalPass = true)
+            val ctx = Fabric1201SdkContext()
             val passes = listOf(Fabric1201GradleBuildPass(ctx), Fabric1201TypedApiPass(ctx), Fabric1201ResourceAndValidationPass(ctx))
             val java = root.resolve("java/com/synth/demo/Sample.java")
             val file = if (early == 10) root.resolve("build.gradle") else java
@@ -3445,7 +3526,7 @@ class Fabric1201MigrationTest {
             val first = passes.associate { it.order to it.apply(root) }
             assertTrue(first.getValue(early).errorCount > 0)
             assertEquals(before, snapshot(root))
-            assertFalse(ctx.hasPriorRefusals(root))
+            assertFalse(ctx.isBlocked(root))
             file.writeText(original)
             for (pass in passes) {
                 val result = pass.apply(root)
@@ -3498,9 +3579,10 @@ class Fabric1201MigrationTest {
         val atlas = mapOf("assets/minecraft/atlases/chests.json" to """{"sources":[{"type":"single","resource":"demo:box"}]}""")
         val good = tempDir.resolve("atlas-control")
         writeSyntheticProject(good, mapOf("com/synth/demo/Sample.java" to fixture(loop, selector)), extraResources = atlas)
-        val result = Fabric1201TypedApiPass(Fabric1201SdkContext()).apply(good)
+        val typedSdk = Fabric1201SdkContext()
+        val result = Fabric1201TypedApiPass(typedSdk).apply(good)
         assertEquals(0, result.errorCount, result.refusals.toString())
-        assertFalse(good.resolve("java/com/synth/demo/Sample.java").readText().contains("addDefaultTextures"))
+        assertFalse(typedSdk.staging(good).readText(good.resolve("java/com/synth/demo/Sample.java")).contains("addDefaultTextures"))
         for ((i, body) in listOf(
             "int n = Metrics.recordLoad(); $loop",
             "if (Metrics.recordLoad() > 0) { $loop }",
@@ -3621,7 +3703,7 @@ class Fabric1201MigrationTest {
         val javaBefore = atomicRefuse.resolve("java/com/synth/demo/GoodId.java").readText()
         val fmjBefore = atomicRefuse.resolve("resources/fabric.mod.json").readText()
 
-        val deferCtx = Fabric1201SdkContext(null, deferWritesToFinalPass = true)
+        val deferCtx = Fabric1201SdkContext(null)
         val p1 = Fabric1201GradleBuildPass(deferCtx).apply(atomicRefuse)
         val p2 = Fabric1201TypedApiPass(deferCtx).apply(atomicRefuse)
         val p3 = Fabric1201ResourceAndValidationPass(deferCtx).apply(atomicRefuse)
@@ -3636,7 +3718,7 @@ class Fabric1201MigrationTest {
         assertTrue(atomicRefuse.resolve("resources/data/demo/recipes/r1.json").isRegularFile())
         assertFalse(atomicRefuse.resolve("resources/data/demo/recipe/r1.json").isRegularFile())
 
-        // 2. Cross-pass happy path (deferWritesToFinalPass = true, 0 refusals) flushes ALL 3 passes atomically at end of Pass 30
+        // 2. Cross-pass happy path (0 refusals) flushes ALL 3 passes atomically at end of Pass 30
         val atomicOk = tempDir.resolve("wave9-atomic-ok")
         writeSyntheticProject(
             atomicOk,
@@ -3653,7 +3735,7 @@ class Fabric1201MigrationTest {
                 "data/demo/recipes/r1.json" to """{"type":"minecraft:crafting_shaped","pattern":["A"],"key":{"A":{"item":"minecraft:stick"}},"result":{"item":"minecraft:torch"}}""",
             ),
         )
-        val okCtx = Fabric1201SdkContext(null, deferWritesToFinalPass = true)
+        val okCtx = Fabric1201SdkContext(null)
         assertEquals(0, Fabric1201GradleBuildPass(okCtx).apply(atomicOk).errorCount)
         assertEquals(0, Fabric1201TypedApiPass(okCtx).apply(atomicOk).errorCount)
         // Before Pass 30 runs, Pass 10 & Pass 20 writes are still staged (not yet flushed)
@@ -3702,9 +3784,10 @@ class Fabric1201MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val rPos = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(pos)
+        val typedSdk = Fabric1201SdkContext(null)
+        val rPos = Fabric1201TypedApiPass(typedSdk).apply(pos)
         assertEquals(0, rPos.errorCount, "Unexpected errors: ${rPos.refusals}")
-        val outerSrc = pos.resolve("java/com/synth/demo/Outer.java").readText()
+        val outerSrc = typedSdk.staging(pos).readText(pos.resolve("java/com/synth/demo/Outer.java"))
         assertTrue(outerSrc.contains("MapCodec<com.synth.demo.Outer.SubRecipe> CODEC"), outerSrc)
         assertTrue(outerSrc.contains("new com.synth.demo.Outer.SubRecipe("), outerSrc)
 
@@ -3817,7 +3900,7 @@ class Fabric1201MigrationTest {
         proj.resolve("resources/fabric.mod.json").writeText(
             """{"schemaVersion":1,"id":"demo","version":"1.0.0","mixins":["demo.mixins.json"],"depends":{"fabricloader":">=0.15.0","minecraft":"~1.20.1"}}"""
         )
-        val ctx = Fabric1201SdkContext(null, deferWritesToFinalPass = true)
+        val ctx = Fabric1201SdkContext(null)
         val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
         val r3 = Fabric1201ResourceAndValidationPass(ctx).apply(proj)
         assertEquals(0, r2.errorCount, "Typed API errors: ${r2.refusals}")
@@ -3911,7 +3994,7 @@ class Fabric1201MigrationTest {
             """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.15.0","minecraft":["1.19.4","1.20.x"]}}"""
         )
 
-        val ctx = Fabric1201SdkContext(null, deferWritesToFinalPass = true)
+        val ctx = Fabric1201SdkContext(null)
         val r1 = Fabric1201GradleBuildPass(ctx).apply(proj)
         val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
         val r3 = Fabric1201ResourceAndValidationPass(ctx).apply(proj)
@@ -4067,7 +4150,7 @@ class Fabric1201MigrationTest {
         Files.createDirectories(apiFmj.parent)
         apiFmj.writeText("""{"schemaVersion":1,"id":"demo-api","version":"1.0.0","depends":{"fabricloader":">=0.14.0","minecraft":"1.20.1"}}""")
 
-        val ctx = Fabric1201SdkContext(null, deferWritesToFinalPass = true)
+        val ctx = Fabric1201SdkContext(null)
         val r1 = Fabric1201GradleBuildPass(ctx).apply(proj)
         val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
         val r3 = Fabric1201ResourceAndValidationPass(ctx).apply(proj)
@@ -4142,15 +4225,16 @@ class Fabric1201MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val r = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(proj)
+        val typedSdk = Fabric1201SdkContext(null)
+        val r = Fabric1201TypedApiPass(typedSdk).apply(proj)
         assertEquals(0, r.errorCount, "Unexpected errors: ${r.refusals}")
 
-        val matSrc = proj.resolve("java/com/synth/demo/DemoMaterials.java").readText()
+        val matSrc = typedSdk.staging(proj).readText(proj.resolve("java/com/synth/demo/DemoMaterials.java"))
         assertTrue(matSrc.contains("getInverseTag()"), matSrc)
         assertTrue(matSrc.contains("INCORRECT_FOR_NETHERITE_TOOL"), matSrc)
         assertFalse(matSrc.contains("@Override\n    public int getMiningLevel()"), matSrc)
 
-        val toolSrc = proj.resolve("java/com/synth/demo/CustomTool.java").readText()
+        val toolSrc = typedSdk.staging(proj).readText(proj.resolve("java/com/synth/demo/CustomTool.java"))
         assertTrue(toolSrc.contains(".maxDamage(250)"), toolSrc)
         assertFalse(toolSrc.contains("maxDamageIfAbsent"), toolSrc)
         assertTrue(toolSrc.contains("stack.isSuitableFor(world.getBlockState(pos))"), toolSrc)
@@ -4258,22 +4342,23 @@ class Fabric1201MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val r = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(proj)
+        val typedSdk = Fabric1201SdkContext(null)
+        val r = Fabric1201TypedApiPass(typedSdk).apply(proj)
         assertEquals(0, r.errorCount, "Unexpected errors: ${r.refusals}")
 
-        val tagSrc = proj.resolve("java/com/synth/demo/AutoTags.java").readText()
+        val tagSrc = typedSdk.staging(proj).readText(proj.resolve("java/com/synth/demo/AutoTags.java"))
         assertTrue(tagSrc.contains("_mpItem -> _mpItem.getComponents().contains(DataComponentTypes.FOOD)"), tagSrc)
         assertTrue(tagSrc.contains("item.getComponents().contains(DataComponentTypes.FOOD)"), tagSrc)
         assertTrue(tagSrc.contains("item.getComponents().get(DataComponentTypes.FOOD).eatSeconds() <= 0.8F"), tagSrc)
         assertTrue(tagSrc.contains("net.minecraft.item.Equipment.fromStack(item.getDefaultStack())"), tagSrc)
         assertFalse(tagSrc.contains("MobEntity.getPreferredEquipmentSlot"), tagSrc)
 
-        val mixSrc = proj.resolve("java/com/synth/demo/DemoVillagerMixin.java").readText()
+        val mixSrc = typedSdk.staging(proj).readText(proj.resolve("java/com/synth/demo/DemoVillagerMixin.java"))
         assertTrue(mixSrc.contains("TradeOfferList.CODEC.parse("), mixSrc)
         assertTrue(mixSrc.contains("TradeOfferList.CODEC.encodeStart("), mixSrc)
         assertFalse(mixSrc.contains(".toNbt()"), mixSrc)
 
-        val trSrc = proj.resolve("java/com/synth/demo/DemoTrades.java").readText()
+        val trSrc = typedSdk.staging(proj).readText(proj.resolve("java/com/synth/demo/DemoTrades.java"))
         assertTrue(trSrc.contains("new net.minecraft.village.TradedItem(this.buy.getItem(), this.buy.getCount())"), trSrc)
         assertTrue(trSrc.contains("new net.minecraft.village.TradedItem(Items.EMERALD, 4)"), trSrc)
         assertTrue(trSrc.contains("java.util.Optional.empty()"), trSrc)
@@ -4361,19 +4446,20 @@ class Fabric1201MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val r = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(proj)
+        val typedSdk = Fabric1201SdkContext(null)
+        val r = Fabric1201TypedApiPass(typedSdk).apply(proj)
         assertEquals(0, r.errorCount, "Unexpected errors: ${r.refusals}")
 
-        val fenceSrc = proj.resolve("java/com/synth/demo/CustomFence.java").readText()
+        val fenceSrc = typedSdk.staging(proj).readText(proj.resolve("java/com/synth/demo/CustomFence.java"))
         assertTrue(fenceSrc.contains("getCodec()"), fenceSrc)
         assertTrue(fenceSrc.contains("public BlockState onBreak("), fenceSrc)
         assertTrue(fenceSrc.contains("BlockState _mpBreakState = super.onBreak(world, pos, state, player);"), fenceSrc)
         assertTrue(fenceSrc.contains("return _mpBreakState;"), fenceSrc)
 
-        val quadSrc = proj.resolve("java/com/synth/demo/QuadHelper.java").readText()
+        val quadSrc = typedSdk.staging(proj).readText(proj.resolve("java/com/synth/demo/QuadHelper.java"))
         assertTrue(quadSrc.contains("factory.bake(null, null, null, null, null, null, null, true)"), quadSrc)
 
-        val stateSrc = proj.resolve("java/com/synth/demo/SavedState.java").readText()
+        val stateSrc = typedSdk.staging(proj).readText(proj.resolve("java/com/synth/demo/SavedState.java"))
         assertTrue(stateSrc.contains("writeNbt(NbtCompound nbt, net.minecraft.registry.RegistryWrapper.WrapperLookup _mpRegistryLookup)"), stateSrc)
         assertTrue(stateSrc.contains("new net.minecraft.world.PersistentState.Type<>(SavedState::new, (_mpNbt, _mpLookup) -> SavedState.fromNbt(_mpNbt), null)"), stateSrc)
         assertTrue(stateSrc.contains("mod.operation()"), stateSrc)
@@ -4492,7 +4578,7 @@ class Fabric1201MigrationTest {
         val apiMix = proj.resolve("api/src/main/resources/demo-api.mixins.json")
         apiMix.writeText("""{"required":true,"package":"com.synth.demo.api.mixin","compatibilityLevel":"JAVA_17","mixins":[]}""")
 
-        val ctx = Fabric1201SdkContext(null, deferWritesToFinalPass = true)
+        val ctx = Fabric1201SdkContext(null)
         val r1 = Fabric1201GradleBuildPass(ctx).apply(proj)
         val r2 = Fabric1201TypedApiPass(ctx).apply(proj)
         val r3 = Fabric1201ResourceAndValidationPass(ctx).apply(proj)
@@ -4577,9 +4663,10 @@ class Fabric1201MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val r = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(proj)
+        val typedSdk = Fabric1201SdkContext(null)
+        val r = Fabric1201TypedApiPass(typedSdk).apply(proj)
         assertEquals(0, r.errorCount, "Unexpected errors: ${r.refusals}")
-        val out = proj.resolve("java/com/synth/demo/FoodMixin.java").readText()
+        val out = typedSdk.staging(proj).readText(proj.resolve("java/com/synth/demo/FoodMixin.java"))
         assertTrue(out.contains("eatFood(Lnet/minecraft/world/World;Lnet/minecraft/item/ItemStack;Lnet/minecraft/component/type/FoodComponent;)Lnet/minecraft/item/ItemStack;"), out)
         assertTrue(out.contains("Lnet/minecraft/entity/LivingEntity;applyFoodEffects(Lnet/minecraft/component/type/FoodComponent;)V"), out)
         assertTrue(out.contains("At.Shift.AFTER"), out)
@@ -4661,15 +4748,16 @@ class Fabric1201MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val r = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(proj)
+        val typedSdk = Fabric1201SdkContext(null)
+        val r = Fabric1201TypedApiPass(typedSdk).apply(proj)
         assertEquals(0, r.errorCount, "Unexpected errors: ${r.refusals}")
 
-        val oreSrc = proj.resolve("java/com/synth/demo/OreBlocks.java").readText()
+        val oreSrc = typedSdk.staging(proj).readText(proj.resolve("java/com/synth/demo/OreBlocks.java"))
         assertTrue(oreSrc.contains("new ExperienceDroppingBlock(UniformIntProvider.create(2, 5), Block.Settings.copy(Blocks.STONE).strength(4f).requiresTool())"), oreSrc)
         assertTrue(oreSrc.contains("new ExperienceDroppingBlock(net.minecraft.util.math.intprovider.ConstantIntProvider.ZERO, Block.Settings.copy(Blocks.DEEPSLATE))"), oreSrc)
         assertTrue(oreSrc.contains("super(xp, s);"), oreSrc)
 
-        val itemSrc = proj.resolve("java/com/synth/demo/DrinkAndCloud.java").readText()
+        val itemSrc = typedSdk.staging(proj).readText(proj.resolve("java/com/synth/demo/DrinkAndCloud.java"))
         assertTrue(itemSrc.contains("getMaxUseTime(ItemStack stack, LivingEntity _mpUser)"), itemSrc)
         assertTrue(itemSrc.contains("super.getMaxUseTime(stack, _mpUser)"), itemSrc)
         assertTrue(itemSrc.contains("cloud.setParticleType(net.minecraft.particle.EntityEffectParticleEffect.create(net.minecraft.particle.ParticleTypes.ENTITY_EFFECT, net.minecraft.util.math.ColorHelper.Argb.fullAlpha(0x27ae60)))"), itemSrc)
@@ -4755,7 +4843,9 @@ class Fabric1201MigrationTest {
             }
             """.trimIndent()
         )
-        val r = Fabric1201GradleBuildPass(Fabric1201SdkContext(null)).apply(proj)
+        val ctx = Fabric1201SdkContext()
+        val r = Fabric1201GradleBuildPass(ctx).apply(proj)
+        assertEquals(0, Fabric1201ResourceAndValidationPass(ctx).apply(proj).errorCount)
         assertEquals(0, r.errorCount, "Unexpected Gradle errors: ${r.refusals}")
         val settingsOut = proj.resolve("settings.gradle").readText()
         assertFalse(settingsOut.contains("jcenter()"), settingsOut)
@@ -4902,15 +4992,19 @@ class Fabric1201MigrationTest {
             }
             """.trimIndent()
         )
-        val rG = Fabric1201GradleBuildPass(Fabric1201SdkContext(sdkPair)).apply(gradleProj)
-        val rT = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(gradleProj)
+        val ctx = Fabric1201SdkContext(sdkPair)
+        val rG = Fabric1201GradleBuildPass(ctx).apply(gradleProj)
+        // The partial SDK above supplies only build and @Shadow evidence. Keep the
+        // independent no-SDK type-table fixture separate from that class inventory.
+        val types = Fabric1201SdkContext()
+        val rT = Fabric1201TypedApiPass(types).apply(gradleProj)
         assertEquals(0, rG.errorCount, "Gradle errors: ${rG.refusals}")
         assertEquals(0, rT.errorCount, "Typed API errors: ${rT.refusals}")
-        val gOut = gradleProj.resolve("build.gradle").readText()
+        val gOut = ctx.staging(gradleProj).readText(gradleProj.resolve("build.gradle"))
         assertTrue(gOut.contains("project.java.sourceCompatibility = JavaVersion.VERSION_21; project.java.targetCompatibility = JavaVersion.VERSION_21"), gOut)
-        val pOut = gradleProj.resolve("gradle.properties").readText()
+        val pOut = ctx.staging(gradleProj).readText(gradleProj.resolve("gradle.properties"))
         assertTrue(pOut.contains("yarn_mappings=3"), pOut)
-        val cOut = gradleProj.resolve("java/com/synth/demo/ChunkMixin.java").readText()
+        val cOut = types.staging(gradleProj).readText(gradleProj.resolve("java/com/synth/demo/ChunkMixin.java"))
         assertTrue(cOut.contains("import net.minecraft.server.world.ServerChunkLoadingManager;"), cOut)
         assertTrue(cOut.contains("@Mixin(ServerChunkLoadingManager.class)"), cOut)
     }
@@ -4944,9 +5038,10 @@ class Fabric1201MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val r = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(proj)
+        val typedSdk = Fabric1201SdkContext(null)
+        val r = Fabric1201TypedApiPass(typedSdk).apply(proj)
         assertEquals(0, r.errorCount, "Unexpected errors: ${r.refusals}")
-        val out = proj.resolve("java/com/synth/demo/QuickBlock.java").readText()
+        val out = typedSdk.staging(proj).readText(proj.resolve("java/com/synth/demo/QuickBlock.java"))
         assertTrue(out.contains("import net.minecraft.block.ColoredFallingBlock;"), out)
         assertTrue(out.contains("extends ColoredFallingBlock"), out)
         assertTrue(out.contains("new ColoredFallingBlock(new net.minecraft.util.ColorCode(0xE0C880), AbstractBlock.Settings.create())"), out)
@@ -5150,7 +5245,7 @@ class Fabric1201MigrationTest {
             }
         """.trimIndent()
         fixture.writeText(template)
-        fun migrate() = Fabric1201TypedApiPass(Fabric1201SdkContext(sdkPair)).apply(okProj)
+        fun migrate() = applyTypedAndValidate(okProj, Fabric1201SdkContext(sdkPair))
         val alias = migrate()
         assertEquals(0, alias.errorCount, alias.refusals.toString())
         val changed = fixture.readText()
@@ -5265,7 +5360,7 @@ class Fabric1201MigrationTest {
         file.writeText(input.replace("profile, false", "profile, true"))
         checkRefusal(Fabric1201SdkContext(pair))
         file.writeText(input)
-        val result = Fabric1201TypedApiPass(Fabric1201SdkContext(pair)).apply(project)
+        val result = applyTypedAndValidate(project, Fabric1201SdkContext(pair))
         assertEquals(0, result.errorCount, result.refusals.toString())
         assertTrue(file.readText().contains("server.getSessionService().getTextures(profile).skin()"))
     }
@@ -5348,7 +5443,7 @@ class Fabric1201MigrationTest {
                  "sourceClasspath":[],"targetClasspath":[]}
             """.trimIndent())
             val pair = com.modporter.registry.SdkPair.resolve(lock, ctx)!!
-            fun migrate() = Fabric1201TypedApiPass(Fabric1201SdkContext(pair)).apply(proj)
+            fun migrate() = applyTypedAndValidate(proj, Fabric1201SdkContext(pair))
             fun reject(input: String) {
                 file.writeText(input)
                 val result = migrate()

@@ -9,3 +9,9 @@ interface ProjectScopedPass : Pass {
     /** Called once even when the pipeline fails before this pass runs. */
     fun finishProject(projectDir: Path)
 }
+
+/** One shared project overlay. Only the final pass may install the validated batch. */
+interface StagedProjectPass : ProjectScopedPass {
+    override val migratesBuildRoot: Boolean get() = true
+    val publishesProject: Boolean
+}

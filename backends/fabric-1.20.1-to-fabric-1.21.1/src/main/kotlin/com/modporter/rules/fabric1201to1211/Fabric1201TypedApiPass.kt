@@ -59,7 +59,6 @@ import java.nio.file.Path
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Type-safe JavaParser AST migration pass for Yarn Fabric 1.20.1 -> Fabric 1.21.1.
@@ -527,13 +526,6 @@ internal class Fabric1201TypedApiPass(
         if (migratedShapedSerializerFqns.isNotEmpty()) {
             for (recipeTypeId in collectMigratedShapedRecipeTypeIds(parsed, allTypes, constIdCtx, migratedShapedSerializerFqns)) {
                 sdk.recordMigratedShapedRecipeType(root, recipeTypeId)
-            }
-        }
-
-        if (write) {
-            sdk.recordPassRefusals(root, refusals.size)
-            if (!sdk.deferWritesToFinalPass) {
-                if (refusals.isEmpty()) staging.flush() else staging.clear()
             }
         }
 

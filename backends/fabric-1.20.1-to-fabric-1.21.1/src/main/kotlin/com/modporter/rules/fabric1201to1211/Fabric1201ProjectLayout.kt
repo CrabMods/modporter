@@ -84,28 +84,53 @@ internal object Fabric1201ProjectLayout {
     )
     private val QUOTED_LITERAL = Regex("""['"]([^'"]+)['"]""")
 
-    // Fabric compares whitespace-separated predicates conjunctively. Only retarget a
-    // bounded release interval if it includes the source and excludes the target.
-    private val boundedMinecraft = Regex(
-        """(>=?)1\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?\s+(<=?)1\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?"""
-    )
+    enum class MinecraftRange { COMPATIBLE, RETARGET, OLDER_RELEASE, INCOMPATIBLE, UNSUPPORTED }
 
-    fun is120LockedMinecraftRange(raw: String): Boolean {
+    // Only reviewed release predicates can prove admission. In particular, a failed
+    // parse (pre-release bounds, overflow, dynamic syntax) is never a compatible range.
+    private val releasePredicate = Regex("""(>=?|<=?|=|~|\^)?1\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*|x|X|\*))?""")
+
+    fun minecraftRange(raw: String): MinecraftRange {
         val range = raw.trim()
-        if (range in setOf("1.20.1", "=1.20.1", "~1.20", "~1.20.1", "1.20.x", "1.20")) return true
-        val parts = boundedMinecraft.matchEntire(range)?.groupValues ?: return false
-        fun compareToEndpoint(minor: Int, index: Int): Int? {
-            val boundMinor = parts[index].toIntOrNull() ?: return null
-            val boundPatch = parts[index + 1].ifEmpty { "0" }.toIntOrNull() ?: return null
-            return if (minor != boundMinor) minor.compareTo(boundMinor) else 1.compareTo(boundPatch)
+        if (range == "*") return MinecraftRange.COMPATIBLE
+        val terms = range.split(Regex("""\s+"""))
+        if (terms.size !in 1..2) return MinecraftRange.UNSUPPORTED
+        var source = true
+        var target = true
+        for ((i, term) in terms.withIndex()) {
+            val parts = releasePredicate.matchEntire(term)?.groupValues ?: return MinecraftRange.UNSUPPORTED
+            val op = parts[1]
+            val minor = parts[2].toIntOrNull() ?: return MinecraftRange.UNSUPPORTED
+            val wildcard = parts[3] in setOf("x", "X", "*")
+            if (wildcard && op.isNotEmpty()) return MinecraftRange.UNSUPPORTED
+            val patch = if (wildcard) 0 else parts[3].ifEmpty { "0" }.toIntOrNull() ?: return MinecraftRange.UNSUPPORTED
+            if (terms.size == 2 && !op.startsWith(if (i == 0) ">" else "<")) return MinecraftRange.UNSUPPORTED
+            fun admits(version: Int): Boolean {
+                val cmp = if (version == minor) 1.compareTo(patch) else version.compareTo(minor)
+                return when (op) {
+                    ">=" -> cmp >= 0
+                    ">" -> cmp > 0
+                    "<=" -> cmp <= 0
+                    "<" -> cmp < 0
+                    "~" -> version == minor && cmp >= 0
+                    "^" -> cmp >= 0
+                    else -> if (wildcard) minor == version else cmp == 0
+                }
+            }
+            source = source && admits(20)
+            target = target && admits(21)
+            if (terms.size == 1 && op.isEmpty() && !wildcard && !source && !target &&
+                (minor < 20 || minor == 20 && patch == 0) && range != "1.20") return MinecraftRange.OLDER_RELEASE
         }
-        val lower = compareToEndpoint(20, 2) ?: return false
-        val upper = compareToEndpoint(20, 5) ?: return false
-        val target = compareToEndpoint(21, 5) ?: return false
-        return (lower > 0 || lower == 0 && parts[1] == ">=") &&
-            (upper < 0 || upper == 0 && parts[4] == "<=") &&
-            (target > 0 || target == 0 && parts[4] == "<")
+        return when {
+            target -> MinecraftRange.COMPATIBLE
+            range in setOf("1.20.1", "=1.20.1", "~1.20", "~1.20.1", "1.20.x", "1.20") ||
+                terms.size == 2 && source -> MinecraftRange.RETARGET
+            else -> MinecraftRange.INCOMPATIBLE
+        }
     }
+
+    fun is120LockedMinecraftRange(raw: String) = minecraftRange(raw) == MinecraftRange.RETARGET
 
     fun parseProperties(projectDir: Path): Map<String, String> {
         val propsFile = projectDir.resolve("gradle.properties")

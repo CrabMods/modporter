@@ -30,6 +30,52 @@ object ProjectCopy {
         })
     }
 
+    /** Reports must not themselves mutate a refused project, including via a linked parent. */
+    fun checkReports(source: Path, output: Path?, reports: List<Path>) {
+        val roots = listOfNotNull(source.toRealPath(), output?.let(::resolveDestination))
+        val files = reports.map { report ->
+            val path = resolveDestination(report)
+            require(roots.none { path.startsWith(it) } && !Files.isSymbolicLink(report)) {
+                "Write migration reports outside the source and output projects"
+            }
+            path
+        }
+        require(files.distinct().size == files.size) { "Report files must be distinct" }
+    }
+
+    /** Work on a private sibling. Even a missing chain of output parents appears only on success. */
+    fun runStaged(source: Path, output: Path, run: (Path) -> PipelineResult): PipelineResult {
+        val target = resolveDestination(output)
+        require(!target.startsWith(source.toRealPath())) { "Output must not be inside the source project" }
+        val existed = target.exists()
+        require(!existed || target.isDirectory() && Files.list(target).use { it.findAny().isEmpty }) {
+            "Output directory must be empty"
+        }
+        val parent = generateSequence(target.parent) { it.parent }.first { it.exists() }
+        val relative = parent.relativize(target)
+        val scratch = Files.createTempDirectory(parent, ".modporter-port-")
+        try {
+            val project = scratch.resolve(relative)
+            copy(source, project)
+            val result = run(project)
+            if (result.totalErrors == 0 && result.totalSkipped == 0) {
+                val top = relative.getName(0)
+                // Never merge into a destination created by another invocation.
+                if (existed) {
+                    require(Files.list(target).use { it.findAny().isEmpty }) { "Output is no longer empty" }
+                    Files.move(project, target, StandardCopyOption.REPLACE_EXISTING)
+                } else {
+                    Files.move(scratch.resolve(top), parent.resolve(top))
+                }
+            }
+            return result
+        } finally {
+            Files.walk(scratch).use { paths ->
+                paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
+            }
+        }
+    }
+
     private fun resolveDestination(destination: Path): Path {
         val absolute = destination.toAbsolutePath().normalize()
         // A new output can still be reached through a Windows short name, junction, or symlink.

@@ -15,7 +15,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Migrates a Yarn Fabric 1.20.1 Gradle build (Loom 1.8.x, Gradle 8.x, Java 17)
@@ -105,10 +104,6 @@ internal class Fabric1201GradleBuildPass(
                     "Ambiguous mapping configuration: both Yarn and officialMojangMappings declared."
                 )
             )
-            if (write) {
-                sdk.recordPassRefusals(root, refusals.size)
-                staging.clear()
-            }
             return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
         }
         if (info.mappingMode == Fabric1201ProjectLayout.MappingMode.OFFICIAL) {
@@ -120,10 +115,6 @@ internal class Fabric1201GradleBuildPass(
                     "This Yarn H1 backend does not accept official Mojang-mapped Fabric 1.20.1 projects."
                 )
             )
-            if (write) {
-                sdk.recordPassRefusals(root, refusals.size)
-                staging.clear()
-            }
             return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
         }
 
@@ -441,20 +432,28 @@ internal class Fabric1201GradleBuildPass(
             if (uses.any { release.matches(code(it.value)) } && uses.any { declaration.matches(code(it.value)) }) {
                 val binding = uses.singleOrNull { declaration.matches(code(it.value)) }
                 val guard = "if (targetJavaVersion >= 10 || JavaVersion.current().isJava10Compatible()) {"
-                val consumers = setOf(
-                    guard,
-                    "def javaVersion = JavaVersion.toVersion(targetJavaVersion)",
-                    "toolchain.languageVersion = JavaLanguageVersion.of(targetJavaVersion)",
-                )
+                val alias = "def javaVersion = JavaVersion.toVersion(targetJavaVersion)"
+                val toolchain = "toolchain.languageVersion = JavaLanguageVersion.of(targetJavaVersion)"
+                val guardedToolchain = listOf("java {", alias, "if (JavaVersion.current() < javaVersion) {", toolchain, "}", "}")
                 val compileBlock = Regex("""tasks\.withType\(JavaCompile\)(?:\.configureEach)?\s*\{""")
                 val encoding = Regex("""(?:it\.)?options\.encoding\s*=\s*(['"])UTF-8\1""")
                 val releaseLine = uses.singleOrNull { release.matches(code(it.value)) }
                 val safe = if (binding == null || releaseLine == null || binding.index >= releaseLine.index) false else {
                     val body = targetLines.subList(binding.index + 1, releaseLine.index)
                         .map(::code).filter(String::isNotEmpty)
+                    // Match the complete closures, including their closing braces. A second use of
+                    // the derived local (even via another alias or a GString) invalidates this proof.
+                    val endCompile = if (body.lastOrNull() == guard) listOf("}", "}") else listOf("}")
+                    val following = targetLines.drop(releaseLine.index + 1).map(::code).filter(String::isNotEmpty)
+                    val consumers = following.drop(endCompile.size)
+                    val remaining = uses.filter { it.index > releaseLine.index }.map { code(it.value) }
+                    val provenToolchain = remaining.isEmpty() ||
+                        remaining == listOf(alias, toolchain) && consumers.take(guardedToolchain.size) == guardedToolchain ||
+                        remaining == listOf(toolchain) && consumers.take(3) == listOf("java {", toolchain, "}")
                     compileBlock.matches(body.firstOrNull().orEmpty()) &&
-                        body.drop(1).all { encoding.matches(it) || it == guard } &&
-                        uses.all { it == binding || it == releaseLine || it.index > binding.index && code(it.value) in consumers } &&
+                        body.drop(1).dropLast(endCompile.size - 1).all { encoding.matches(it) } &&
+                        following.take(endCompile.size) == endCompile && provenToolchain &&
+                        uses.none { it.index < binding.index } &&
                         !updated.contains("/*") && !updated.contains("\"\"\"") && !updated.contains("'".repeat(3))
                 }
                 if (!safe) {
@@ -775,13 +774,6 @@ internal class Fabric1201GradleBuildPass(
                 if (updated != orig && write) {
                     staging.stageWrite(subBuild, updated)
                 }
-            }
-        }
-
-        if (write) {
-            sdk.recordPassRefusals(root, refusals.size)
-            if (!sdk.deferWritesToFinalPass) {
-                if (refusals.isEmpty()) staging.flush() else staging.clear()
             }
         }
 

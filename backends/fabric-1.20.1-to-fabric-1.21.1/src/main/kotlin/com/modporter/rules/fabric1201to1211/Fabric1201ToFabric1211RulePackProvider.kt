@@ -2,7 +2,7 @@ package com.modporter.rules.fabric1201to1211
 
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
-import com.modporter.core.pipeline.ProjectScopedPass
+import com.modporter.core.pipeline.StagedProjectPass
 import com.modporter.registry.PipelineOptions
 import com.modporter.routes.MigrationContext
 import com.modporter.rules.RulePackProvider
@@ -16,7 +16,7 @@ class Fabric1201ToFabric1211RulePackProvider : RulePackProvider {
     override val id = "fabric1201-fabric1211"
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
-        val sdkContext = Fabric1201SdkContext(options.sdkPair, deferWritesToFinalPass = true)
+        val sdkContext = Fabric1201SdkContext(options.sdkPair)
         return listOf(
             Fabric1201GradleBuildPass(sdkContext),
             Fabric1201TypedApiPass(sdkContext),
@@ -31,7 +31,8 @@ internal abstract class Fabric1201ProjectPass(
     protected val sdk: Fabric1201SdkContext,
     private val startsRun: Boolean = false,
     private val endsRun: Boolean = false,
-) : ProjectScopedPass {
+) : StagedProjectPass {
+    final override val publishesProject get() = endsRun
     final override val abortOnErrors = false
     final override fun finishProject(projectDir: Path) = sdk.finishProject(projectDir)
     final override fun analyze(projectDir: Path) = runPass(projectDir, write = false)
@@ -42,6 +43,10 @@ internal abstract class Fabric1201ProjectPass(
         var completed = false
         try {
             val result = execute(projectDir, write)
+            if (write) {
+                sdk.recordOutcome(projectDir, result.errorCount != 0 || result.skipped.isNotEmpty())
+                if (endsRun && !sdk.isBlocked(projectDir)) sdk.staging(projectDir).flush()
+            }
             completed = true
             return result
         } finally {

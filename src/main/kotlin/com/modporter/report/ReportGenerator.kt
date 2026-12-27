@@ -5,6 +5,9 @@ import com.modporter.core.pipeline.PipelineResult
 import com.modporter.core.pipeline.RuleOutcome
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.nio.file.Path
 import kotlin.io.path.writeText
 
@@ -14,12 +17,13 @@ import kotlin.io.path.writeText
 class ReportGenerator {
 
     fun generateRuleReport(result: PipelineResult, outputPath: Path) {
+        val safe = result.forReport()
         val report = RuleReport(
             schemaVersion = 1,
             route = result.migrationContext?.route?.id,
             requiredWorldGates = result.migrationContext?.route?.requiredWorldGates.orEmpty(),
             dryRun = result.dryRun,
-            passes = result.passResults.map { pass ->
+            passes = safe.passResults.map { pass ->
                 RulePassReport(pass.passName, "ran", pass.ruleOutcomes(), pass.errors,
                     pass.skipped, pass.refusals.map { RuleDecisionReport(it.ruleId, it.file.toString(), it.line, it.reason) },
                     pass.fallbacks.map { RuleDecisionReport(it.ruleId, it.file.toString(), it.line, it.reason) })
@@ -29,15 +33,33 @@ class ReportGenerator {
                 })
             }
         )
-        outputPath.writeText(Json { prettyPrint = true; encodeDefaults = true }.encodeToString(RuleReport.serializer(), report))
+        val json = Json { prettyPrint = true; encodeDefaults = true }
+        val fields = json.encodeToJsonElement(RuleReport.serializer(), report) as JsonObject
+        val publication = result.publication
+        val payload = if (publication == null) fields else JsonObject(fields + mapOf(
+            "plannedByPass" to JsonArray(publication.plannedByPass.map { JsonPrimitive(it) }),
+            "applied" to JsonPrimitive(result.appliedChanges),
+        ))
+        outputPath.writeText(json.encodeToString(JsonObject.serializer(), payload))
     }
 
-    fun generate(result: PipelineResult, outputPath: Path) {
+    fun generate(result: PipelineResult, outputPath: Path) = writeMarkdown(result.forReport(), outputPath)
+
+    private fun writeMarkdown(result: PipelineResult, outputPath: Path) {
         val lowChangeCount = result.passResults.sumOf { it.lowConfidence }
         val report = buildString {
             appendLine("# ${result.pipelineName} Migration Report")
             appendLine()
-            appendLine("**Mode**: ${if (result.dryRun) "DRY RUN (no changes applied)" else "APPLIED"}")
+            val mode = when {
+                result.dryRun -> "DRY RUN (no changes applied)"
+                result.publication != null && (result.totalErrors > 0 || result.totalSkipped > 0) -> "REFUSED (no changes applied)"
+                else -> "APPLIED"
+            }
+            appendLine("**Mode**: $mode")
+            result.publication?.let {
+                appendLine("**Planned changes**: ${it.plannedByPass.sum()}")
+                appendLine("**Applied changes**: ${result.appliedChanges}")
+            }
             appendLine("**Total changes**: ${result.totalChanges}")
             appendLine("**Total skipped**: ${result.totalSkipped}")
             appendLine("**Total errors**: ${result.totalErrors}")
@@ -201,6 +223,45 @@ class ReportGenerator {
 
         outputPath.writeText(report)
     }
+}
+
+// Keep private exception details in the original result. Both report formats use the
+// same project-relative projection, including notes, source evidence and excerpts.
+private val unsafeDetail = Regex(
+    """(?i)(?:[a-z]:[\\/]|\\\\|(?<![\w.])/(?![/*])|file:/|password|passwd|secret|token\s*[:=]|api[-_]?key|credentials?|org\.gradle\.java\.home)"""
+)
+
+private fun PipelineResult.forReport(): PipelineResult {
+    val root = publication?.root ?: return this
+    fun text(value: String): String {
+        val relative = value.replace(root.toString() + root.fileSystem.separator, "")
+            .replace(root.toString(), ".")
+        return if (unsafeDetail.containsMatchIn(relative)) "[private detail omitted]" else relative.take(512)
+    }
+    fun file(path: Path): Path {
+        val normalized = path.normalize()
+        val relative = when {
+            !normalized.isAbsolute -> normalized
+            normalized.startsWith(root) -> root.relativize(normalized)
+            else -> return Path.of("[external]")
+        }
+        if (relative.startsWith("..")) return Path.of("[external]")
+        return Path.of(text(relative.toString().replace('\\', '/')))
+    }
+    return copy(
+        migrationContext = migrationContext?.let { it.copy(sourceEvidence = it.sourceEvidence.map(::text)) },
+        passResults = passResults.map { pass ->
+            pass.copy(
+                changes = pass.changes.map { it.copy(file = file(it.file), description = text(it.description),
+                    before = text(it.before), after = text(it.after)) },
+                errors = pass.errors.map(::text),
+                skipped = pass.skipped.map(::text),
+                refusals = pass.refusals.map { it.copy(file = file(it.file), reason = text(it.reason)) },
+                fallbacks = pass.fallbacks.map { it.copy(file = file(it.file), reason = text(it.reason)) },
+                notes = pass.notes.map { it.copy(section = text(it.section), text = text(it.text)) },
+            )
+        },
+    )
 }
 
 @Serializable

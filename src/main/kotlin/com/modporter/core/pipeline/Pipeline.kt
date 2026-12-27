@@ -56,6 +56,12 @@ class Pipeline(
         val sortedPasses = passes.filter { pass ->
             observedPhase == null || pass.migratesBuildRoot == (observedPhase == ObservedPhase.BUILD_ROOT)
         }.sortedBy { it.order }
+        val staged = sortedPasses.any { it is StagedProjectPass }
+        if (staged && !dryRun) {
+            require(sortedPasses.withIndex().all { (i, pass) ->
+                pass is StagedProjectPass && pass.migratesBuildRoot && pass.publishesProject == (i == sortedPasses.lastIndex)
+            }) { "A staged project requires one final publisher and a single project root" }
+        }
         val results = mutableListOf<PassResult>()
         val unrunPasses = mutableListOf<UnrunPass>()
         var pipelineFailure: Throwable? = null
@@ -66,6 +72,7 @@ class Pipeline(
                 val passDir = if (pass.migratesBuildRoot) project else modDir
                 val applicable = migrationContext?.let { pass.isApplicable(passDir, it) } ?: pass.isApplicable(passDir)
                 if (!applicable) {
+                    require(!staged || dryRun) { "Required staged pass is not applicable: ${pass.name}" }
                     logger.info { "Skipping pass '${pass.name}' (not applicable)" }
                     unrunPasses += UnrunPass(pass.name, PassSkipReason.NOT_APPLICABLE, pass.registeredRuleIds)
                     continue
@@ -128,7 +135,10 @@ class Pipeline(
                 }
             }
 
-            return PipelineResult(results, dryRun, pipelineName, migrationContext, unrunPasses)
+            val publication = if (staged) ProjectPublication(project, results.map { it.changeCount }) else null
+            val discarded = staged && !dryRun && results.any { it.errorCount != 0 || it.skipped.isNotEmpty() }
+            val reported = if (discarded) results.map { it.copy(changes = emptyList(), hiddenRuleChanges = emptyMap()) } else results
+            return PipelineResult(reported, dryRun, pipelineName, migrationContext, unrunPasses, publication)
         } catch (failure: Throwable) {
             pipelineFailure = failure
             throw failure
@@ -180,13 +190,18 @@ enum class PassSkipReason { NOT_APPLICABLE, EARLIER_FAILURE }
 
 data class UnrunPass(val passName: String, val reason: PassSkipReason, val registeredRuleIds: Set<String>)
 
+/** Keep discarded plans separate from reported edits. The root is only for relative report paths. */
+data class ProjectPublication(val root: Path, val plannedByPass: List<Int>)
+
 data class PipelineResult(
     val passResults: List<PassResult>,
     val dryRun: Boolean,
     val pipelineName: String = "ModPorter",
     val migrationContext: com.modporter.routes.MigrationContext? = null,
-    val unrunPasses: List<UnrunPass> = emptyList()
+    val unrunPasses: List<UnrunPass> = emptyList(),
+    val publication: ProjectPublication? = null,
 ) {
+    val appliedChanges get() = if (dryRun || totalErrors > 0 || totalSkipped > 0) 0 else totalChanges
     val totalChanges get() = passResults.sumOf { it.changeCount }
     val totalErrors get() = passResults.sumOf { it.errorCount }
     val totalSkipped get() = passResults.sumOf { it.skipped.size }
@@ -201,6 +216,7 @@ data class PipelineResult(
         }
         appendLine("───────────────────────────────────────────")
         appendLine("  Total changes: $totalChanges")
+        if (publication != null) appendLine("  Applied changes: $appliedChanges")
         appendLine("  Total skipped: $totalSkipped")
         appendLine("  Total errors: $totalErrors")
         appendLine("═══════════════════════════════════════════")

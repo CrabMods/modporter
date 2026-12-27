@@ -30,7 +30,6 @@ import kotlin.io.path.isRegularFile
  */
 internal class Fabric1201SdkContext(
     val sdkPair: SdkPair? = null,
-    val deferWritesToFinalPass: Boolean = false,
 ) {
     data class GeneratedJava(
         val relPath: String,
@@ -638,11 +637,11 @@ internal class Fabric1201SdkContext(
 
     fun staging(project: Path): StagedFs = state(project).staging
 
-    fun recordPassRefusals(project: Path, count: Int) {
-        if (count > 0) state(project).refused = true
+    fun recordOutcome(project: Path, blocked: Boolean) {
+        if (blocked) state(project).refused = true
     }
 
-    fun hasPriorRefusals(project: Path): Boolean =
+    fun isBlocked(project: Path): Boolean =
         runs[project.toAbsolutePath().normalize()]?.refused == true
 
     fun recordGeneratedJava(project: Path, item: GeneratedJava) {

@@ -11,6 +11,7 @@ import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ReportNote
 import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.routes.MigrationContext
+import com.modporter.rules.fabric1201to1211.Fabric1201ProjectLayout.MinecraftRange
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
@@ -25,7 +26,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Emits generated Java helpers/accessors/initializers, updates fabric.mod.json
@@ -258,28 +258,33 @@ internal class Fabric1201ResourceAndValidationPass(
                         depsChanged = true
                     }
                 }
-                val mcDep = depsMap["minecraft"]
-                when (mcDep) {
-                    is JsonPrimitive -> {
-                        if (mcDep.isString && Fabric1201ProjectLayout.is120LockedMinecraftRange(mcDep.content)) {
+                depsMap["minecraft"]?.let { requirement ->
+                    val alternatives = if (requirement is JsonArray) requirement else listOf(requirement)
+                    val ranges = alternatives.map { element ->
+                        val literal = (element as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+                            ?: return@map MinecraftRange.UNSUPPORTED
+                        val key = Regex("""\$\{([A-Za-z0-9_.-]+)\}""").matchEntire(literal)?.groupValues?.get(1)
+                        if (key == null) return@map Fabric1201ProjectLayout.minecraftRange(literal)
+                        // Prove the effective expansion from the staged properties, not the source value.
+                        val props = root.resolve("gradle.properties")
+                        if (!staging.isRegularFile(props)) return@map MinecraftRange.UNSUPPORTED
+                        val property = Regex("""\s*${Regex.escape(key)}\s*=\s*(.+)""")
+                        val value = staging.readText(props).lineSequence()
+                            .mapNotNull { property.matchEntire(it)?.groupValues?.get(1) }.singleOrNull()
+                        if (value == null || Fabric1201ProjectLayout.minecraftRange(value) != MinecraftRange.COMPATIBLE)
+                            MinecraftRange.UNSUPPORTED else MinecraftRange.COMPATIBLE
+                    }
+                    when {
+                        MinecraftRange.COMPATIBLE in ranges && MinecraftRange.UNSUPPORTED !in ranges -> Unit
+                        MinecraftRange.RETARGET in ranges && ranges.all {
+                            it == MinecraftRange.RETARGET || it == MinecraftRange.OLDER_RELEASE
+                        } -> {
                             depsMap["minecraft"] = JsonPrimitive("~1.21.1")
                             depsChanged = true
                         }
+                        else -> refusals.add(RuleRefusal("fabric.h1.fabric-mod-json", fmj, 1,
+                            "Required Minecraft dependency does not prove 1.21.1 admission: ${ranges.joinToString()}."))
                     }
-                    is JsonArray -> {
-                        val elems = mcDep.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
-                        val locked = elems.filter(Fabric1201ProjectLayout::is120LockedMinecraftRange)
-                        // Collapse an OR only when every other branch is a known older release.
-                        // Preserve placeholders, open ranges and any unknown alternatives verbatim.
-                        val oldRelease = Regex("""1\.(?:[0-9]|1[0-9]|20)(?:\.\d+)?""")
-                        if (elems.size == mcDep.size && locked.isNotEmpty() &&
-                            elems.all { it in locked || oldRelease.matches(it.trim()) }
-                        ) {
-                            depsMap["minecraft"] = JsonPrimitive("~1.21.1")
-                            depsChanged = true
-                        }
-                    }
-                    else -> Unit
                 }
                 val javaDep = depsMap["java"] as? JsonPrimitive
                 if (javaDep != null && javaDep.isString && isBelowJava21Constraint(javaDep.content)) {
@@ -1382,11 +1387,6 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                 if (refusals.none { it.ruleId == "fabric.h1.mixin-target-validation" }) {
                     accepted.add("fabric.h1.mixin-target-validation")
                 }
-            }
-            if (refusals.isEmpty() && !sdk.hasPriorRefusals(root)) {
-                staging.flush()
-            } else {
-                staging.clear()
             }
         }
 

@@ -139,14 +139,6 @@ class PortCommand : CliktCommand(
 
         val inPlace = projectDir.toAbsolutePath().normalize() == sourceRoot &&
             src.toAbsolutePath().normalize() == sourceRoot
-        if (!dryRun && stage == null && !inPlace) {
-            val sourcePath = sourceRoot.toRealPath()
-            val outputPath = projectDir.toAbsolutePath().normalize()
-            if (outputPath.startsWith(sourcePath)) throw UsageError("Output must not be inside the source project")
-            echo("Copying project to $projectDir ...")
-            copyProject(sourceRoot, projectDir)
-        }
-
         val targetDir = if (dryRun || stage != null) sourceRoot else projectDir
         val options = PipelineOptions(
             offline = offline,
@@ -168,17 +160,16 @@ class PortCommand : CliktCommand(
         echo("===========================================")
         echo()
 
-        val result = if (stage == null) MigrationEngine.run(targetDir, context, options, dryRun, confidence)
+        val result = if (stage == null) migrationUsage {
+            MigrationEngine.run(sourceRoot, context, options, dryRun, confidence,
+                output = projectDir.takeUnless { inPlace }, reportPaths = listOfNotNull(report, ruleReport))
+        }
         else migrationUsage { MigrationEngine.runOptInStage(sourceRoot, context, stage, dryRun, confidence) }
         echo(result.summary())
 
         writeMigrationReports(result, report, ruleReport)
 
         failOnBlockingMigrationResult(result)
-    }
-
-    private fun copyProject(src: Path, dest: Path) {
-        migrationUsage { com.modporter.core.pipeline.ProjectCopy.copy(src, dest) }
     }
 
     private fun parseConfidence(value: String): Confidence = when (value.lowercase()) {
@@ -217,7 +208,10 @@ class AnalyzeCommand : CliktCommand(
         val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
         val sdk = migrationUsage { com.modporter.registry.SdkPair.resolve(sdkLock, context) }
         echo("Analyzing mod at: ${request.sourceRoot} (route: ${context.route.id})")
-        val result = MigrationEngine.run(request.sourceRoot, context, PipelineOptions(portCandidates = candidates, sdkPair = sdk), dryRun = true)
+        val result = migrationUsage {
+            MigrationEngine.run(request.sourceRoot, context, PipelineOptions(portCandidates = candidates, sdkPair = sdk),
+                dryRun = true, reportPaths = listOfNotNull(report, ruleReport))
+        }
         echo(result.summary())
 
         writeMigrationReports(result, report, ruleReport)
