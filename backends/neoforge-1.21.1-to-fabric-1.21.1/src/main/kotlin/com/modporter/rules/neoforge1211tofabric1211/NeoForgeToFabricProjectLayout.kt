@@ -51,7 +51,6 @@ internal object NeoForgeToFabricProjectLayout {
         val isKotlinDsl: Boolean,
         val modsToml: Path?,
         val parsedToml: ParsedNeoForgeModsToml?,
-        val accessTransformers: List<Path>,
         val coremodsJson: Path?,
         val properties: Map<String, String>,
     ) {
@@ -60,6 +59,30 @@ internal object NeoForgeToFabricProjectLayout {
 
         val primaryResourceRoot: Path
             get() = resourceRoots.firstOrNull() ?: root.resolve("src/main/resources")
+
+        // Templates supply metadata, not packaged files. A declaration must name
+        // exactly one physical input, even when generated resources are present.
+        fun accessTransformers(metadata: ParsedNeoForgeModsToml?): List<OriginalFile> {
+            val declared = metadata?.accessTransformers.orEmpty()
+            val conventional = "META-INF/accesstransformer.cfg"
+            require(declared.distinct().size == declared.size) { "Duplicate access transformer declaration" }
+            val inputs = mutableListOf<OriginalFile>()
+            for (name in (declared + conventional).distinct()) {
+                require(name.isNotBlank() && name == name.trim() && '\\' !in name && ':' !in name &&
+                    name.split('/').none { it.isEmpty() || it == "." || it == ".." } &&
+                    !name.contains("\${")) { "Invalid relative access transformer name: $name" }
+                val candidates = resourceRoots.mapNotNull { dir ->
+                    val path = dir.resolve(name)
+                    require(path.startsWith(dir) && path != dir && path.normalize() == path)
+                    OriginalFile.capture(root, path).takeIf { it.bytes != null }
+                }
+                if (candidates.isEmpty() && name !in declared) continue
+                val input = requireNotNull(candidates.singleOrNull()) { "Missing or ambiguous access transformer: $name" }
+                require(inputs.none { Files.isSameFile(it.path, input.path) }) { "Aliased access transformer: $name" }
+                inputs.add(input)
+            }
+            return inputs
+        }
 
         val primaryModId: String?
             get() = if (modsToml != null) {
@@ -166,7 +189,7 @@ internal object NeoForgeToFabricProjectLayout {
         val modTables = mutableListOf<MutableMap<String, String>>()
         val depTables = mutableListOf<Pair<String, MutableMap<String, String>>>()
         val mixins = mutableListOf<String>()
-        val ats = mutableListOf<String>()
+        val ats = mutableListOf<String?>()
 
         var multilineKey: String? = null
         var multilineDelim: String? = null
@@ -200,7 +223,7 @@ internal object NeoForgeToFabricProjectLayout {
                 } else if (section == "mixins") {
                     // handled below
                 } else if (section == "accessTransformers") {
-                    // handled below
+                    ats.add(null) // Missing or unsupported file declarations must fail ownership validation.
                 }
                 continue
             }
@@ -242,7 +265,10 @@ internal object NeoForgeToFabricProjectLayout {
             val value = interpolate(unquoteToml(rawVal))
             when {
                 section == "mixins" && key == "config" -> mixins.add(value)
-                section == "accessTransformers" && key == "file" -> ats.add(value)
+                section == "accessTransformers" && key == "file" -> {
+                    if (ats.isNotEmpty() && ats.last() == null) ats[ats.lastIndex] = value
+                    else ats.add("") // Duplicate file key or missing array-of-tables header.
+                }
                 else -> targetMap?.put(key, value)
             }
         }
@@ -296,7 +322,7 @@ internal object NeoForgeToFabricProjectLayout {
             mods = mods,
             dependenciesByMod = depsByMod,
             mixins = mixins.distinct(),
-            accessTransformers = ats.distinct(),
+            accessTransformers = ats.map { it.orEmpty() },
         )
     }
 
@@ -494,12 +520,6 @@ internal object NeoForgeToFabricProjectLayout {
         val modsToml = metadataSearchRoots.map { it.resolve("META-INF/neoforge.mods.toml") }.firstOrNull { it.isRegularFile() }
         val parsedToml = modsToml?.let { parseModsToml(it.readText(), props) }
 
-        val ats = linkedSetOf<Path>()
-        for (decl in parsedToml?.accessTransformers.orEmpty()) {
-            metadataSearchRoots.map { it.resolve(decl) }.firstOrNull { it.isRegularFile() }?.let { ats.add(it) }
-        }
-        metadataSearchRoots.map { it.resolve("META-INF/accesstransformer.cfg") }.firstOrNull { it.isRegularFile() }?.let { ats.add(it) }
-
         val coremods = metadataSearchRoots.map { it.resolve("META-INF/coremods.json") }.firstOrNull { it.isRegularFile() }
 
         return ProjectInfo(
@@ -511,7 +531,6 @@ internal object NeoForgeToFabricProjectLayout {
             isKotlinDsl = buildGradle?.fileName?.toString() == "build.gradle.kts",
             modsToml = modsToml,
             parsedToml = parsedToml,
-            accessTransformers = ats.toList(),
             coremodsJson = coremods,
             properties = props,
         )

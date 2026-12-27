@@ -201,6 +201,14 @@ internal class NeoForgeToFabricGradleBuildPass(
                 )
             )
         }
+        val transformers = try {
+            info.modsToml?.let { sdk.rememberOriginal(root, OriginalFile.capture(root, it)) }
+            info.accessTransformers(info.parsedToml).onEach { sdk.rememberOriginal(root, it) }
+        } catch (ex: Exception) {
+            refusals.add(RuleRefusal("neo2fabric.gradle.unsupported-build", info.modsToml ?: root, 1,
+                "Cannot establish access transformer ownership: ${ex.message}"))
+            emptyList()
+        }
         val wrapperProps = root.resolve("gradle/wrapper/gradle-wrapper.properties")
         // Only a provably absent path may be created. Never follow a link or
         // treat an inaccessible file or a conflicting directory as absent.
@@ -254,7 +262,9 @@ internal class NeoForgeToFabricGradleBuildPass(
             accepted.add("neo2fabric.gradle.wrapper")
             sdk.stageWrite(root, wrapperProps, targetWrapper)
         } else {
-            val orig = wrapperProps.readText()
+            val input = OriginalFile.capture(root, wrapperProps)
+            sdk.rememberOriginal(root, input)
+            val orig = checkNotNull(input.bytes).decodeToString(throwOnInvalidSequence = true)
             var updated = orig
             val distRx = Regex("""(?m)^(distributionUrl\s*=\s*).*$""")
             updated = if (distRx.containsMatchIn(updated)) {
@@ -351,7 +361,10 @@ rootProject.name = '$archivesName'
 
         // 4. build.gradle
         val hasMixins = info.mixinConfigs.isNotEmpty()
-        val hasAw = info.accessTransformers.isNotEmpty()
+        val hasAw = transformers.any { at ->
+            checkNotNull(at.bytes).decodeToString(throwOnInvalidSequence = true).lineSequence()
+                .any { it.substringBefore('#').isNotBlank() }
+        }
         val hasGameTests = info.allJavaFiles.any { jf ->
             runCatching { jf.readText().contains("@GameTestHolder") }.getOrDefault(false)
         }

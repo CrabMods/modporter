@@ -12,7 +12,9 @@ import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.ClassExpr
+import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.LambdaExpr
@@ -28,6 +30,8 @@ import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.ForEachStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
+import com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserFieldDeclaration
+import com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserVariableDeclaration
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
@@ -166,6 +170,45 @@ internal class NeoForgeToFabricMappingsPass(
 
     private fun isMojangNs(fqn: String): Boolean =
         NeoForgeToFabricSdkContext.MappingTable.isMojangNamespace(fqn)
+
+    // Follow the resolved declaration, never another variable with the same spelling.
+    // Bound work even for circular references or exponentially expanding concatenations.
+    private fun constantString(argument: Expression): String? {
+        var remaining = 1024
+        fun evaluate(expr: Expression, depth: Int): String? {
+            if (depth > 64 || --remaining < 0) return null
+            return when (expr) {
+                is EnclosedExpr -> evaluate(expr.inner, depth + 1)
+                is StringLiteralExpr -> expr.asString()
+                is BinaryExpr -> {
+                    if (expr.operator != BinaryExpr.Operator.PLUS) return null
+                    val left = evaluate(expr.left, depth + 1) ?: return null
+                    val right = evaluate(expr.right, depth + 1) ?: return null
+                    if (left.length + right.length > 65535) return null
+                    left + right
+                }
+                is NameExpr, is FieldAccessExpr -> {
+                    val binding = runCatching {
+                        if (expr is NameExpr) expr.resolve() else expr.asFieldAccessExpr().resolve()
+                    }.getOrNull()
+                    val variable = when (binding) {
+                        is JavaParserVariableDeclaration -> binding.variableDeclarator
+                        is JavaParserFieldDeclaration -> binding.variableDeclarator
+                        else -> return null
+                    }
+                    val immutable = when (val parent = variable.parentNode.orElse(null)) {
+                        is FieldDeclaration -> parent.isFinal
+                        is VariableDeclarationExpr -> parent.isFinal
+                        else -> false
+                    }
+                    if (!immutable || variable.typeAsString !in setOf("String", "java.lang.String")) return null
+                    evaluate(variable.initializer.orElse(null) ?: return null, depth + 1)
+                }
+                else -> null
+            }
+        }
+        return evaluate(argument, 0)
+    }
 
     private val tagCreateHelperMap = mapOf(
         "net.minecraft.tags.BlockTags" to "BLOCK",
@@ -892,21 +935,29 @@ internal class NeoForgeToFabricMappingsPass(
                 }
 
                 val resolvedDecl = runCatching { call.resolve() }.getOrNull()
-                // A literal loader class lookup survives import validation and otherwise fails at startup.
+                // Reflection survives import validation. Only inspect the JDK owner, including
+                // the Module overload whose class name is the second argument.
                 if (oldName == "forName" && call.arguments.size in 1..3) {
-                    val nameArg = call.arguments[if (call.arguments.size == 2) 1 else 0]
-                    val binaryName = (nameArg as? StringLiteralExpr)?.asString()
-                    if (binaryName != null && binaryName.startsWith("net.neoforged.")) {
-                        val owner = resolvedDecl?.declaringType()?.qualifiedName
-                        val classScope = scopeExpr?.toString()
-                        val unprovenClass = owner == null && (classScope == "java.lang.Class" ||
-                            (classScope == "Class" && !isShadowedByValue("Class", call) &&
-                                resolveDeclaredTypeSimple("Class") in setOf(null, "java.lang.Class") &&
-                                cu.findAll(TypeDeclaration::class.java).none { it.nameAsString == "Class" }))
-                        if (owner == "java.lang.Class" || unprovenClass) {
+                    val owner = resolvedDecl?.declaringType()?.qualifiedName
+                    val classScope = scopeExpr?.toString()
+                    val classReference = owner == null && when (classScope) {
+                        "java.lang.Class" -> !isShadowedByValue("java", call)
+                        "Class" -> !isShadowedByValue("Class", call) &&
+                            resolveDeclaredTypeSimple("Class") in setOf(null, "java.lang.Class") &&
+                            cu.findAll(TypeDeclaration::class.java).none { it.nameAsString == "Class" }
+                        null -> staticImports[oldName]?.first == "java.lang.Class"
+                        else -> false
+                    }
+                    if (owner == "java.lang.Class" || classReference) {
+                        val nameArg = call.arguments[if (call.arguments.size == 2) 1 else 0]
+                        val binaryName = constantString(nameArg)
+                        val component = if (binaryName?.startsWith('[') == true) {
+                            binaryName.trimStart('[').removePrefix("L")
+                        } else binaryName
+                        if (component == null || component.startsWith("net.neoforged.") || component.startsWith("cpw.mods.")) {
                             refusals.add(RuleRefusal(
                                 "neo2fabric.map.refuse-loader-reflection", javaFile, call.begin.map { it.line }.orElse(1),
-                                "[UNSUPPORTED_LOADER_API] Cannot preserve Class.forName lookup of '$binaryName' on Fabric."
+                                "[UNSUPPORTED_LOADER_API] Cannot verify Class.forName lookup of '${binaryName ?: nameArg}' on Fabric."
                             ))
                             continue
                         }

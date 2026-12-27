@@ -132,13 +132,16 @@ internal class NeoForgeToFabricResourcePass(
         }
 
         // 1. Access transformers -> *.accesswidener (lossless only; else explicit refusal!)
-        val atSearchRoots = (info.resourceRoots + listOf(root.resolve("src/main/templates"))).distinct()
-        val resolvedAts = (
-            info.accessTransformers +
-                parsed?.accessTransformers.orEmpty().mapNotNull { decl ->
-                    atSearchRoots.map { it.resolve(decl) }.firstOrNull { it.isRegularFile() }
-                }
-            ).distinct()
+        val resolvedAts = try {
+            info.modsToml?.let { sdk.rememberOriginal(root, OriginalFile.capture(root, it)) }
+            info.accessTransformers(parsed).onEach { sdk.rememberOriginal(root, it) }
+        } catch (ex: Exception) {
+            refusals.add(RuleRefusal("neo2fabric.res.refuse-access-transformer", info.modsToml ?: root, 1,
+                "Cannot establish access transformer ownership: ${ex.message}"))
+            sdk.finalizePass(root, write, refusals, isFinalPass = true)
+            return PassResult(passName = name, changes = changes, notes = notes, refusals = refusals,
+                acceptedMatches = accepted, registeredRuleIds = registeredRuleIds)
+        }
         var accessWidenerName: String? = null
         val activeJavaFiles = sdk.effectiveJavaFiles(root, info.allJavaFiles)
         val activeJavaText = activeJavaFiles.mapNotNull { sdk.readEffectiveText(root, it) }.joinToString("\n")
@@ -152,8 +155,11 @@ internal class NeoForgeToFabricResourcePass(
         if (resolvedAts.isNotEmpty() || autoAwEntries.isNotEmpty()) {
             val awLines = linkedSetOf("accessWidener\tv2\tnamed")
             var awRefused = false
-            for (atFile in resolvedAts) {
-                for ((idx, rawLine) in atFile.readText(UTF_8).lineSequence().withIndex()) {
+            val convertedFiles = linkedSetOf<Path>()
+            for (input in resolvedAts) {
+                val atFile = input.path
+                val text = checkNotNull(input.bytes).decodeToString(throwOnInvalidSequence = true)
+                for ((idx, rawLine) in text.lineSequence().withIndex()) {
                     val lineNum = idx + 1
                     val line = rawLine.substringBefore('#').trim()
                     if (line.isEmpty()) continue
@@ -182,6 +188,7 @@ internal class NeoForgeToFabricResourcePass(
                         awRefused = true
                     } else {
                         converted.lineSequence().forEach { awLines.add(it) }
+                        convertedFiles.add(atFile)
                     }
                 }
             }
@@ -221,7 +228,7 @@ internal class NeoForgeToFabricResourcePass(
                     accepted.add("neo2fabric.res.access-widener")
                     sdk.setAccessWidener(root, accessWidenerName)
                     sdk.stageWrite(root, awPath, desiredAwText)
-                    resolvedAts.forEach { sdk.stageDelete(root, it) }
+                    convertedFiles.forEach { sdk.stageDelete(root, it) }
                     // Ensure build.gradle wires loom.accessWidenerPath when generated from SDK diff without an explicit AT file
                     val buildGradleFile = root.resolve("build.gradle")
                     val bgTxt = sdk.readEffectiveText(root, buildGradleFile)

@@ -23,7 +23,6 @@ import kotlin.io.path.extension
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Shared paired SDK context for a single `neoforge@1.21.1 -> fabric@1.21.1` `--sdk-lock` run.
@@ -772,6 +771,8 @@ internal class NeoForgeToFabricSdkContext(
     }
 
     fun createSourceSolver(info: NeoForgeToFabricProjectLayout.ProjectInfo): CombinedTypeSolver? {
+        // Injected mapping fixtures still need Java source and JDK symbol ownership.
+        if (sdkPair == null && overrideMappingTable != null) return buildSolver(info, emptyList())
         val pair = sdkPair ?: return null
         return buildSolver(info, listOf(pair.source) + pair.sourceClasspath)
     }
@@ -816,6 +817,7 @@ internal class NeoForgeToFabricSdkContext(
     private val autoAccessWidenerEntries = ConcurrentHashMap<Path, MutableSet<String>>()
     private val stagedWrites = ConcurrentHashMap<Path, LinkedHashMap<Path, String>>()
     private val stagedDeletes = ConcurrentHashMap<Path, LinkedHashSet<Path>>()
+    private val originals = mutableMapOf<Path, MutableMap<Path, OriginalFile>>()
     private val refusedProjects = ConcurrentHashMap.newKeySet<Path>()
 
     fun cacheSourceMetadata(
@@ -833,10 +835,22 @@ internal class NeoForgeToFabricSdkContext(
     fun hadSourceModsTomlFile(project: Path): Boolean =
         cachedHadSourceModsToml[project.toAbsolutePath().normalize()] ?: false
 
+    private fun original(root: Path, file: Path): OriginalFile =
+        originals.getOrPut(root) { linkedMapOf() }.getOrPut(file) { OriginalFile.capture(root, file) }
+
+    fun rememberOriginal(project: Path, input: OriginalFile) {
+        synchronized(stagedWrites) {
+            val root = project.toAbsolutePath().normalize()
+            require(input.path.startsWith(root))
+            originals.getOrPut(root) { linkedMapOf() }.putIfAbsent(input.path, input)?.verify()
+        }
+    }
+
     fun stageWrite(project: Path, file: Path, content: String) {
         val root = project.toAbsolutePath().normalize()
-        val target = file.toAbsolutePath().normalize()
+        val target = file.toAbsolutePath()
         synchronized(stagedWrites) {
+            original(root, target)
             stagedDeletes[root]?.remove(target)
             stagedWrites.computeIfAbsent(root) { linkedMapOf() }[target] = content
         }
@@ -844,8 +858,9 @@ internal class NeoForgeToFabricSdkContext(
 
     fun stageDelete(project: Path, file: Path) {
         val root = project.toAbsolutePath().normalize()
-        val target = file.toAbsolutePath().normalize()
+        val target = file.toAbsolutePath()
         synchronized(stagedWrites) {
+            original(root, target)
             stagedWrites[root]?.remove(target)
             stagedDeletes.computeIfAbsent(root) { linkedSetOf() }.add(target)
         }
@@ -865,6 +880,7 @@ internal class NeoForgeToFabricSdkContext(
         synchronized(stagedWrites) {
             stagedWrites.remove(root)
             stagedDeletes.remove(root)
+            originals.remove(root)
         }
     }
 
@@ -880,12 +896,12 @@ internal class NeoForgeToFabricSdkContext(
 
     fun readEffectiveText(project: Path, file: Path): String? {
         val root = project.toAbsolutePath().normalize()
-        val target = file.toAbsolutePath().normalize()
+        val target = file.toAbsolutePath()
         synchronized(stagedWrites) {
             if (stagedDeletes[root]?.contains(target) == true) return null
             stagedWrites[root]?.get(target)?.let { return it }
+            return original(root, target).bytes?.decodeToString(throwOnInvalidSequence = true)
         }
-        return if (target.isRegularFile()) target.readText(UTF_8) else null
     }
 
     fun effectiveJavaFiles(project: Path, baseJavaFiles: List<Path>): List<Path> {
@@ -918,22 +934,12 @@ internal class NeoForgeToFabricSdkContext(
         }
     }
 
-    fun flushStagedToDisk(project: Path) {
+    fun flushStagedToDisk(project: Path, beforePublish: (Path) -> Unit = {}) {
         val root = project.toAbsolutePath().normalize()
-        val writesSnapshot: Map<Path, String>
-        val deletesSnapshot: Set<Path>
         synchronized(stagedWrites) {
-            writesSnapshot = stagedWrites.remove(root)?.toMap().orEmpty()
-            deletesSnapshot = stagedDeletes.remove(root)?.toSet().orEmpty()
-        }
-        for ((target, content) in writesSnapshot) {
-            target.parent?.let { Files.createDirectories(it) }
-            target.writeText(content, UTF_8)
-        }
-        for (target in deletesSnapshot) {
-            if (target !in writesSnapshot) {
-                Files.deleteIfExists(target)
-            }
+            publishProject(root, originals[root].orEmpty(), stagedWrites[root].orEmpty(),
+                stagedDeletes[root].orEmpty(), beforePublish)
+            clearStaged(root)
         }
     }
 

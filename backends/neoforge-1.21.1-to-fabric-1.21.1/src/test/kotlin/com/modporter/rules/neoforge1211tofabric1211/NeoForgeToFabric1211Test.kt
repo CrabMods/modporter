@@ -2,14 +2,17 @@ package com.modporter.rules.neoforge1211tofabric1211
 
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributes
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -150,6 +153,9 @@ class NeoForgeToFabric1211Test {
             package demo;
             import net.minecraft.world.item.ItemStack;
             class Calls {
+                static final String PREFIX = "net." + "neoforged.";
+                static final String CONTAINER = PREFIX + "fml.ModContainer";
+                static final String SAFE = "java.lang." + "String";
                 static Object forName(String key) { return key; }
                 Object getFoodProperties(Object player) { return player; }
                 void check(ItemStack stack, Object player) throws Exception {
@@ -174,6 +180,14 @@ class NeoForgeToFabric1211Test {
             """Class.forName("net.neoforged.neoforge.common.NeoForge");""" to reflection,
             """java.lang.Class.forName("net.neoforged.bus.api.IEventBus", false, null);""" to reflection,
             """Class.forName(Calls.class.getModule(), "net.neoforged.fml.ModContainer");""" to reflection,
+            """Class.forName(("net.neoforged.bus.api.IEventBus"));""" to reflection,
+            """Class.forName((("net.neoforged.fml.ModContainer")));""" to reflection,
+            """Class.forName(Calls.class.getModule(), ("net.neo" + ("forged.fml." + "ModContainer")));""" to reflection,
+            """java.lang.Class.forName((Calls.CONTAINER), false, null);""" to reflection,
+            """final String name = PREFIX + "bus.api.IEventBus"; Class.forName(name);""" to reflection,
+            """Class.forName("net.neoforged." + player.toString());""" to reflection,
+            """String SAFE = player.toString(); Class.forName(SAFE);""" to reflection,
+            """Class.forName("[Lnet.neoforged.fml.ModContainer;");""" to reflection,
         ).withIndex()) {
             val project = loaderCallsProject("loader-call-$index", case.first)
             val before = snapshotProjectTree(project)
@@ -181,6 +195,9 @@ class NeoForgeToFabric1211Test {
             assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(project).refusals.isEmpty())
             val result = NeoForgeToFabricMappingsPass(sdk).apply(project)
             assertTrue(result.refusals.any { it.ruleId == case.second }, result.refusals.toString())
+            if ("Calls.CONTAINER" in case.first || "final String name" in case.first) {
+                assertTrue(result.refusals.any { it.reason.contains("'net.neoforged.") }, result.refusals.toString())
+            }
             NeoForgeToFabricResourcePass(sdk).apply(project)
             assertEquals(before, snapshotProjectTree(project))
         }
@@ -191,6 +208,11 @@ class NeoForgeToFabric1211Test {
         val project = loaderCallsProject("unrelated-calls", """
             this.getFoodProperties(player);
             Calls.forName("net.neoforged.example.Key");
+            Calls.forName((CONTAINER));
+            Calls.forName(player.toString());
+            final String name = "java.lang." + ("Integer");
+            Class.forName((name));
+            Class.forName(Calls.SAFE);
             Class.forName("net.neoforgedtools.example.Plugin");
             Calls Class = this;
             Class.forName("net.neoforged.example.Key");
@@ -297,8 +319,10 @@ class NeoForgeToFabric1211Test {
         assertEquals(1, result.acceptedMatches.count { it == "neo2fabric.gradle.wrapper" })
         val properties = java.util.Properties()
         wrapper.toFile().reader().use { properties.load(it) }
-        assertEquals("https://services.gradle.org/distributions/gradle-9.7.0-bin.zip", properties.getProperty("distributionUrl"))
-        assertEquals(NeoForgeToFabricGradleBuildPass.TARGET_GRADLE_SHA256, properties.getProperty("distributionSha256Sum"))
+        // Reviewed against the fabric@1.21.1 profile in component.json, independently of the emitter.
+        val reviewed = "https://services.gradle.org/distributions/gradle-9.7.0-bin.zip" to
+            "84fbba45c7f4c64abc77460e1c00f541e9f960e3c7ed2538f1ede19eacd873ae"
+        assertEquals(reviewed, properties.getProperty("distributionUrl") to properties.getProperty("distributionSha256Sum"))
         assertEquals("true", properties.getProperty("validateDistributionUrl"))
         assertFalse(Files.exists(wrapper.resolveSibling("gradle-wrapper.jar")))
     }
@@ -543,6 +567,183 @@ class NeoForgeToFabric1211Test {
         assertNull(resPass.convertAccessTransformerLine("public+f net.minecraft.world.item.Item maxStackSize", table))
         assertNull(resPass.convertAccessTransformerLine("protected net.minecraft.world.item.Item", table))
         assertNull(resPass.convertAccessTransformerLine("public net.minecraft.world.UnknownClass", table))
+    }
+
+    private val validAt = "public net.minecraft.world.item.ItemStack\n"
+
+    private fun transformerProject(name: String, vararg files: String): Path {
+        val project = tempDir.resolve(name)
+        val declarations = files.joinToString("\n") { "[[accessTransformers]]\nfile=\"$it\"" }
+        writeNeoForgeProject(project, emptyMap(), declarations, validAt)
+        return project
+    }
+
+    private fun assertAtRefused(project: Path) {
+        val before = snapshotProjectTree(project)
+        val sdk = testSdk(itemStackMappings(), deferFlushToFinalPass = true)
+        val gradle = NeoForgeToFabricGradleBuildPass(sdk).apply(project)
+        assertTrue(gradle.refusals.any { it.ruleId == "neo2fabric.gradle.unsupported-build" }, project.toString())
+        val result = NeoForgeToFabricResourcePass(sdk).apply(project)
+        assertTrue(result.refusals.any { it.ruleId == "neo2fabric.res.refuse-access-transformer" }, project.toString())
+        assertEquals(before, snapshotProjectTree(project))
+    }
+
+    @Test
+    fun refusesOutsideRootAndCommentsOnlyTransformerEscapes() {
+        val outside = tempDir.resolve("outside.cfg")
+        for ((index, content) in listOf(validAt, "# comments only\n").withIndex()) {
+            outside.writeText(content)
+            assertAtRefused(transformerProject("escape-$index", "../../../../outside.cfg"))
+            assertAtRefused(transformerProject("absolute-$index", outside.toString().replace('\\', '/')))
+            assertEquals(content, outside.readText())
+        }
+        val project = transformerProject("project-escape", "../private.cfg")
+        project.resolve("src/main/private.cfg").writeText(validAt)
+        assertAtRefused(project)
+    }
+
+    @Test
+    fun refusesAliasedMissingAndAmbiguousTransformers() {
+        val standard = "META-INF/accesstransformer.cfg"
+        for ((i, name) in listOf("./$standard", "META-INF/../$standard", "META-INF//accesstransformer.cfg",
+            "META-INF\\accesstransformer.cfg", "missing.cfg").withIndex()) {
+            assertAtRefused(transformerProject("alias-$i", name))
+        }
+        assertAtRefused(transformerProject("duplicate", standard, standard))
+        val ambiguous = transformerProject("ambiguous", standard)
+        val other = ambiguous.resolve("src/generated/resources/$standard")
+        Files.createDirectories(other.parent)
+        other.writeText(validAt)
+        assertAtRefused(ambiguous)
+        val outside = tempDir.resolve("other")
+        Files.createDirectory(outside)
+        outside.resolve("rules.cfg").writeText(validAt)
+        val linked = transformerProject("symlink", "link.cfg")
+        Files.createSymbolicLink(linked.resolve("src/main/resources/link.cfg"), outside.resolve("rules.cfg"))
+        assertAtRefused(linked)
+        val ancestor = transformerProject("ancestor", "links/rules.cfg")
+        Files.createSymbolicLink(ancestor.resolve("src/main/resources/links"), outside)
+        assertAtRefused(ancestor)
+        val hard = transformerProject("hardlink", "hard.cfg")
+        Files.createLink(hard.resolve("src/main/resources/hard.cfg"), hard.resolve("src/main/resources/$standard"))
+        assertAtRefused(hard)
+        assertEquals(validAt, outside.resolve("rules.cfg").readText())
+    }
+
+    @Test
+    fun preservesOwnedCommentsOnlyTransformerAlongsideConvertedInput() {
+        val project = transformerProject("owned", "notes.cfg", "META-INF/accesstransformer.cfg")
+        val resources = project.resolve("src/main/resources")
+        val notes = resources.resolve("notes.cfg")
+        notes.writeText("# documentation\r\n")
+        val result = NeoForgeToFabricResourcePass(testSdk(itemStackMappings())).apply(project)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        assertEquals("# documentation\r\n", notes.readText())
+        assertFalse(Files.exists(resources.resolve("META-INF/accesstransformer.cfg")))
+        assertTrue(resources.resolve("demo_mod.accesswidener").readText().contains("net/minecraft/item/ItemStack"))
+    }
+
+    @Test
+    fun refusesTransformerOrDeclarationChangedBetweenPasses() {
+        for (changeDeclaration in listOf(false, true)) {
+            val root = transformerProject("changed-between-$changeDeclaration", "META-INF/accesstransformer.cfg")
+            val sdk = testSdk(itemStackMappings(), deferFlushToFinalPass = true)
+            assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(root).refusals.isEmpty())
+            val meta = root.resolve("src/main/resources/META-INF")
+            val changed = meta.resolve(if (changeDeclaration) "neoforge.mods.toml" else "accesstransformer.cfg")
+            changed.writeText(changed.readText() + "# concurrent change\n")
+            val before = snapshotProjectTree(root)
+            val result = NeoForgeToFabricResourcePass(sdk).apply(root)
+            assertTrue(result.refusals.any { it.ruleId == "neo2fabric.res.refuse-access-transformer" })
+            assertEquals(before, snapshotProjectTree(root))
+        }
+    }
+
+    private fun fileKey(path: Path) = Files.readAttributes(path, BasicFileAttributes::class.java).fileKey()
+
+    private fun checkPublicationRollback(failAt: Int) {
+        val root = Files.createDirectory(tempDir.resolve("rollback-$failAt"))
+        val targets = listOf("one", "generated/nested/two", "three", "four").map { root.resolve(it) }
+        val originals = targets.filterIndexed { i, _ -> i != 1 }
+        originals.forEach { it.writeText("original ${it.fileName}") }
+        val before = snapshotProjectTree(root)
+        val keys = originals.associateWith(::fileKey)
+        val sdk = testSdk(deferFlushToFinalPass = true)
+        sdk.stageWrite(root, targets[0], "first edit")
+        sdk.stageWrite(root, targets[0], "replacement")
+        sdk.stageWrite(root, targets[1], "new file")
+        sdk.stageDelete(root, targets[2])
+        sdk.stageDelete(root, targets[3])
+        val visited = mutableListOf<Path>()
+        assertFailsWith<IOException> {
+            sdk.flushStagedToDisk(root) { target ->
+                visited.add(target)
+                if (target == targets[failAt]) {
+                    assertEquals("replacement", targets[0].readText())
+                    if (failAt == 3) {
+                        assertEquals("new file", targets[1].readText())
+                        assertFalse(Files.exists(targets[2]))
+                    }
+                    throw IOException("injected publication failure")
+                }
+            }
+        }
+        assertEquals(targets.take(failAt + 1), visited)
+        assertEquals(before, snapshotProjectTree(root))
+        assertEquals(keys, originals.associateWith(::fileKey))
+        assertEquals(originals.toSet(), Files.list(root).use { it.toList().toSet() })
+        assertEquals("replacement", sdk.readEffectiveText(root, targets[0]))
+        assertFalse(sdk.effectiveFileExists(root, targets[3]))
+        sdk.flushStagedToDisk(root)
+        assertEquals(mapOf("one" to "replacement", "generated/nested/two" to "new file"), snapshotProjectTree(root))
+    }
+
+    @Test
+    fun rollsBackSecondWriteFailure() = checkPublicationRollback(1)
+
+    @Test
+    fun rollsBackFinalDeleteFailure() = checkPublicationRollback(3)
+
+    @Test
+    fun rechecksFullPlanBeforePublishingFirstWrite() {
+        val root = Files.createDirectory(tempDir.resolve("changed-input"))
+        val first = root.resolve("first")
+        val last = root.resolve("last")
+        last.writeText("source")
+        val sdk = testSdk()
+        sdk.stageWrite(root, first, "new")
+        sdk.stageWrite(root, last, "replace")
+        last.writeText("concurrent edit")
+        sdk.stageWrite(root, last, "replace again")
+        assertFailsWith<IllegalStateException> {
+            sdk.flushStagedToDisk(root) { throw AssertionError("started publishing a stale plan") }
+        }
+        assertEquals(mapOf("last" to "concurrent edit"), snapshotProjectTree(root))
+    }
+
+    @Test
+    fun rechecksTransformerIdentityAndBytesAtDeletion() {
+        for (replace in listOf(true, false)) {
+            val root = transformerProject("changed-at-$replace")
+            val at = root.resolve("src/main/resources/META-INF/accesstransformer.cfg")
+            val input = NeoForgeToFabricProjectLayout.inspect(root).accessTransformers(null).single()
+            val sdk = testSdk()
+            sdk.rememberOriginal(root, input)
+            val generated = root.resolve("out")
+            sdk.stageWrite(root, generated, "generated")
+            sdk.stageDelete(root, at)
+            assertFailsWith<IllegalStateException> {
+                sdk.flushStagedToDisk(root) { target ->
+                    if (target == at) {
+                        assertTrue(Files.exists(generated))
+                        if (replace) Files.move(at, root.resolve("saved-original"))
+                        at.writeText(if (replace) validAt else "# new bytes\n")
+                    }
+                }
+            }
+            assertEquals(if (replace) validAt else "# new bytes\n", at.readText())
+            assertFalse(Files.exists(generated))
+        }
     }
 
     @Test
@@ -4164,9 +4365,65 @@ class NeoForgeToFabric1211Test {
 
     @Test
     fun staticSubscribersKeepTheirPrivateConstructorAndUseAMethodEntrypoint() {
-        val project = tempDir.resolve("static-subscriber")
+        checkStaticSubscriber("private", subscriberSource(), "private Events()")
+    }
+
+    @Test
+    fun staticSubscribersNeverRunThrowingPublicConstructors() {
+        checkStaticSubscriber("public", subscriberSource().replace("private Events()", "public Events()"), "public Events()")
+    }
+
+    @Test
+    fun staticSubscribersNeverRunInstanceInitializers() {
+        val source = subscriberSource().replace("private Events() {", "{ if (System.nanoTime() != 0) ")
+        checkStaticSubscriber("implicit", source, "System.nanoTime()")
+    }
+
+    @Test
+    fun configSubscribersRequireOwnedStaticListenersBeforePublishing() {
+        val source = """
+            package demo;
+            import net.neoforged.bus.api.SubscribeEvent;
+            import net.neoforged.fml.common.EventBusSubscriber;
+            import net.neoforged.fml.event.config.ModConfigEvent;
+            import net.neoforged.neoforge.common.ModConfigSpec;
+            @EventBusSubscriber(modid = "demo_mod", bus = EventBusSubscriber.Bus.MOD)
+            public class Events {
+                public Events() { throw new AssertionError(); }
+                static final ModConfigSpec SPEC = new ModConfigSpec.Builder().build();
+                @SubscribeEvent static void load(final ModConfigEvent event) {}
+            }
+        """.trimIndent()
+        for ((i, input) in listOf(
+            source,
+            source.replace("static void load", "void load"),
+            source.replace("net.neoforged.fml.event.config.ModConfigEvent", "foreign.ModConfigEvent"),
+            source.replace("@SubscribeEvent", "static void load(int i) {} @SubscribeEvent"),
+        ).withIndex()) {
+            val project = tempDir.resolve("config-owner-$i")
+            writeNeoForgeProject(project, mapOf("demo/Events.java" to input))
+            val before = snapshotProjectTree(project)
+            val sdk = testSdk(deferFlushToFinalPass = true)
+            assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(project).refusals.isEmpty())
+            val api = NeoForgeToFabricApiPass(sdk).apply(project)
+            val res = NeoForgeToFabricResourcePass(sdk).apply(project)
+            if (i == 0) {
+                assertTrue(api.refusals.isEmpty() && res.refusals.isEmpty(), "${api.refusals} ${res.refusals}")
+                val out = project.resolve("src/main/java/demo/Events.java").readText()
+                assertTrue("public static void modPorterRegisterEvents()" in out, out)
+                assertTrue("ModPorterConfigSpec.addLoadingListener(Events::load);" in out, out)
+                assertEquals(setOf("demo.Events::modPorterRegisterEvents"), sdk.mainEntrypoints(project))
+            } else {
+                assertTrue(api.refusals.any { it.ruleId == "neo2fabric.api.refuse-unmapped-event" }, input)
+                assertEquals(before, snapshotProjectTree(project))
+            }
+        }
+    }
+
+    private fun checkStaticSubscriber(name: String, source: String, preserved: String) {
+        val project = tempDir.resolve("static-subscriber-$name")
         val file = "com/example/demo/Events.java"
-        writeNeoForgeProject(project, mapOf(file to subscriberSource()))
+        writeNeoForgeProject(project, mapOf(file to source))
         val sdk = testSdk(deferFlushToFinalPass = true)
         assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(project).refusals.isEmpty())
         val api = NeoForgeToFabricApiPass(sdk).apply(project)
@@ -4174,7 +4431,7 @@ class NeoForgeToFabric1211Test {
         val res = NeoForgeToFabricResourcePass(sdk).apply(project)
         assertTrue(res.refusals.isEmpty(), res.refusals.toString())
         val java = project.resolve("src/main/java").resolve(file).readText()
-        assertTrue(java.contains("private Events()"), java)
+        assertTrue(java.contains(preserved), java)
         assertTrue(java.contains("throw new AssertionError()"), java)
         assertTrue(java.contains("public static void modPorterRegisterEvents()"), java)
         assertTrue(java.contains("UseEntityCallback.EVENT.register("), java)
@@ -4188,6 +4445,7 @@ class NeoForgeToFabric1211Test {
     fun refusesUnsafeStaticEntrypointsWithoutWrites() {
         for ((index, source) in listOf(
             subscriberSource("static int modPorterRegisterEvents;"),
+            subscriberSource("static int modPorterRegisterEvents;").replace("private Events()", "public Events()"),
             subscriberSource("static void modPorterRegisterEvents(int arg) {}"),
             subscriberSource().replace("static void interact", "void interact"),
             subscriberSource().replace("public final class", "final class"),
