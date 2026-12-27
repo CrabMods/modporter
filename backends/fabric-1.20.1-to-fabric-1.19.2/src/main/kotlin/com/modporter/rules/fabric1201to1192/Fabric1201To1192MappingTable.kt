@@ -65,7 +65,8 @@ internal class Fabric1201To1192MappingTable(
                 val cf = DataInputStream(jf.getInputStream(entry).buffered()).use { ClassFile(it) }
                 if (cf.name != owner || cf.methods.any { it.name == id }) return false
                 val method = cf.methods.singleOrNull { it.name == name && it.descriptor == "()V" } ?: return false
-                method.accessFlags and (AccessFlag.STATIC or AccessFlag.ABSTRACT or AccessFlag.NATIVE) == 0
+                method.accessFlags and (AccessFlag.STATIC or AccessFlag.ABSTRACT or AccessFlag.NATIVE) == 0 &&
+                    (method.codeAttribute?.codeLength ?: 0) > 0
             }
     }
 

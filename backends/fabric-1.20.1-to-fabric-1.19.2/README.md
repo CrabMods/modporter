@@ -11,7 +11,12 @@ maps can name `update()V` in the source and `step()V` in the target.
 string in the `method` member of a Sponge `@Inject`. It requires a single
 class literal in `@Mixin(Owner.class)`, an instance handler returning
 `void` with only `CallbackInfo`, and a direct Minecraft owner. Explicit
-remapping options are outside this rule.
+remapping options are outside this rule. The only reviewed injection
+point is a single Sponge `@At("HEAD")` on a method with code in both
+SDKs. A slice, shift, ordinal, extra point or unproven count blocks the
+rewrite. Explicit `require`, `expect` and `allow` must each be the literal
+`1`. Without an explicit requirement the declared configs must permit
+one injection.
 
 Both Tiny v2 maps must identify the same Intermediary owner and method,
 the same named owner and the exact descriptor `()V`. The corresponding
@@ -58,5 +63,17 @@ the receiver twice is safe only for the supported local variable or method
 parameter. Fields, computed receivers and nonliteral prefixes are refused.
 Neither rule infers how a 1.19.2 expression was originally written.
 
-The three passes report project-relative locations. Refusal diagnostics
-keep their file, line and rule ID without exposing the staging directory.
+## Publication and reports
+
+Build and Java passes stage edits in memory. On apply, the validation pass
+reports their original rule IDs and counts only after committing the whole
+project. Accepted matches still describe individual checks. A veto discards
+every staged edit. Dry runs report proposed edits without publishing them.
+Both reports use project-relative locations and omit private diagnostics.
+
+Publication prepares verified sibling files and original copies before
+installation. A failed install rolls back the journal in reverse order,
+including new files and directories. If recovery fails, consult the private
+process log for the retained backup. A cleanup failure after commit produces
+a warning. This protects against I/O failures during the run, without
+claiming crash recovery or synchronization with concurrent project writers.

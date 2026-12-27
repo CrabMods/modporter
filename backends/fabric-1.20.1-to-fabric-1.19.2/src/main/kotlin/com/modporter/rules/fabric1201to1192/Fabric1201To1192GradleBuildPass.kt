@@ -159,10 +159,10 @@ internal class Fabric1201To1192GradleBuildPass(
             context.target.platform == "fabric@1.19.2" &&
             isApplicable(projectDir)
 
-    override fun analyze(projectDir: Path): PassResult = execute(projectDir)
-    override fun apply(projectDir: Path): PassResult = execute(projectDir)
+    override fun analyze(projectDir: Path): PassResult = execute(projectDir, analyze = true)
+    override fun apply(projectDir: Path): PassResult = execute(projectDir, analyze = false)
 
-    private fun execute(projectDir: Path): PassResult {
+    private fun execute(projectDir: Path, analyze: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val info = Fabric1201To1192ProjectLayout.inspect(root)
         val changes = mutableListOf<Change>()
@@ -631,17 +631,17 @@ internal class Fabric1201To1192GradleBuildPass(
             if (!metadata.isRegularFile()) continue
             val document = try {
                 Json.parseToJsonElement(metadata.readText()).jsonObject
-            } catch (ex: Exception) {
-                execution.match("fabric.b1201.pack-mcmeta", metadata, 1).refuse("[NON_LOSSLESS_FEATURE] Invalid pack.mcmeta JSON: ${ex.message}")
+            } catch (_: Exception) {
+                execution.match("fabric.b1201.pack-mcmeta", metadata, 1).refuse("[NON_LOSSLESS_FEATURE] Invalid pack.mcmeta JSON.")
                 continue
             }
             if ("overlays" in document) {
-                execution.match("fabric.b1201.pack-mcmeta", metadata, 1).refuse("[NON_LOSSLESS_FEATURE] Pack overlays are unsupported on Minecraft 1.19.2: $metadata")
+                execution.match("fabric.b1201.pack-mcmeta", metadata, 1).refuse("[NON_LOSSLESS_FEATURE] Pack overlays are unsupported on Minecraft 1.19.2.")
                 continue
             }
             val pack = document["pack"] as? JsonObject
             if (pack == null) {
-                execution.match("fabric.b1201.pack-mcmeta", metadata, 1).refuse("[NON_LOSSLESS_FEATURE] Missing 'pack' object in pack.mcmeta: $metadata")
+                execution.match("fabric.b1201.pack-mcmeta", metadata, 1).refuse("[NON_LOSSLESS_FEATURE] Missing 'pack' object in pack.mcmeta.")
                 continue
             }
             val basePack = pack.filterKeys { it !in setOf("pack_format", "supported_formats", "min_format", "max_format") }
@@ -700,7 +700,7 @@ internal class Fabric1201To1192GradleBuildPass(
                     if (secs != null && secs in 1..1_000_000) "${m.groupValues[1]} $secs" else m.value
                 }
                 if (after != before) {
-                    changes.add(Change(fnFile, 1, "Backport 1.20.1 weather command seconds suffix to 1.19.2 integer duration", before.trim(), after.trim(), Confidence.HIGH, "fabric.b1201.datapack-weather-duration"))
+                    changes.add(Change(fnFile, 1, "Backport 1.20.1 weather command seconds suffix to 1.19.2 integer duration", "weather duration in seconds", "integer weather duration", Confidence.HIGH, "fabric.b1201.datapack-weather-duration"))
                     execution.match("fabric.b1201.datapack-weather-duration", fnFile, 1).accept()
                     pendingWrites[fnFile.toAbsolutePath().normalize()] = after
                 }
@@ -708,13 +708,7 @@ internal class Fabric1201To1192GradleBuildPass(
         }
 
         val passResult = execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
-        if (passResult.refusals.isNotEmpty() || passResult.errorCount > 0) {
-            sdk.hasPriorRefusal = true
-            sdk.clearStagedWrites()
-        } else if (!sdk.hasPriorRefusal) {
-            for ((path, content) in pendingWrites) sdk.stageWrite(path, content)
-        }
-        return passResult.relativeLocations(root)
+        return sdk.stage(passResult.relativeLocations(root), pendingWrites, analyze)
     }
 
     /** Loom's generated archive-name-refmap.json need not match a config's explicit resource. */

@@ -33,6 +33,7 @@ internal class Fabric1201To1192ValidationPass(
         "fabric.b1201.validate-no-1201-only-apis",
         "fabric.b1201.validate-target-sdk-types",
         "fabric.b1201.validate-mixin-targets",
+        "fabric.b1201.publish",
     )
 
     private val validatedMixinAnns = setOf(
@@ -242,7 +243,7 @@ internal class Fabric1201To1192ValidationPass(
             sdk.hasPriorRefusal = true
             sdk.clearStagedWrites()
         } else if (write && !sdk.hasPriorRefusal) {
-            sdk.flushStagedWritesIfClean()
+            return sdk.publish(root, passResult.relativeLocations(root))
         } else if (!write) {
             sdk.clearStagedWrites()
         }

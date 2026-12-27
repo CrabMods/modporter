@@ -26,6 +26,7 @@ internal object Fabric1201To1192ProjectLayout {
         val commonMixins: List<String>,
         val clientMixins: List<String>,
         val serverMixins: List<String>,
+        val singleInjectionAllowed: Boolean,
     )
 
     data class ProjectInfo(
@@ -145,9 +146,15 @@ internal object Fabric1201To1192ProjectLayout {
                     val cfgObj = cfgPath?.let { p ->
                         runCatching { Json.parseToJsonElement(p.readText()).jsonObject }.getOrNull()
                     }
+                    val injectors = cfgObj?.get("injectors")
+                    val requiredCount = (injectors as? JsonObject)?.get("defaultRequire")
+                    val singleAllowed = cfgObj != null && (injectors == null || injectors is JsonObject) &&
+                        (requiredCount == null || (requiredCount is JsonPrimitive && !requiredCount.isString &&
+                            requiredCount.content in setOf("0", "1")))
                     mixins.add(
                         MixinDeclaration(
                             configName = cfgName,
+                            singleInjectionAllowed = singleAllowed,
                             environment = env,
                             configPath = cfgPath,
                             packageName = cfgObj?.get("package")?.jsonPrimitive?.content,

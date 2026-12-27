@@ -79,6 +79,7 @@ internal class Fabric1201To1192TypedApiPass(
     companion object {
         private val INTERMEDIARY_METHOD = Regex("method_[0-9]+")
         private const val MIXIN = "org.spongepowered.asm.mixin.Mixin"
+        private const val AT = "org.spongepowered.asm.mixin.injection.At"
         private const val INJECT = "org.spongepowered.asm.mixin.injection.Inject"
         private const val CALLBACK = "org.spongepowered.asm.mixin.injection.callback.CallbackInfo"
 
@@ -248,15 +249,15 @@ internal class Fabric1201To1192TypedApiPass(
             context.target.platform == "fabric@1.19.2" &&
             isApplicable(projectDir)
 
-    override fun analyze(projectDir: Path): PassResult = execute(projectDir)
-    override fun apply(projectDir: Path): PassResult = execute(projectDir)
+    override fun analyze(projectDir: Path): PassResult = execute(projectDir, analyze = true)
+    override fun apply(projectDir: Path): PassResult = execute(projectDir, analyze = false)
 
     private fun isAlwaysUnsupported(fqn: String): Boolean {
         val clean = fqn.replace('$', '.')
         return clean in ALWAYS_UNSUPPORTED_1201_TYPES || ALWAYS_UNSUPPORTED_1201_PREFIXES.any { clean.startsWith(it) }
     }
 
-    private fun execute(projectDir: Path): PassResult {
+    private fun execute(projectDir: Path, analyze: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val info = Fabric1201To1192ProjectLayout.inspect(root)
         val changes = mutableListOf<Change>()
@@ -275,10 +276,9 @@ internal class Fabric1201To1192TypedApiPass(
         for (file in info.allJavaFiles) {
             val result = parser.parse(file)
             if (!result.isSuccessful || result.result.isEmpty) {
-                val msg = result.problems.joinToString("; ") { it.message }
                 refusedFiles.add(file)
                 execution.match("fabric.b1201.refuse-unsupported-1201-feature", file, 1).refuse(
-                    "[NON_LOSSLESS_FEATURE] Failed to parse Java 17 AST: $msg"
+                    "[NON_LOSSLESS_FEATURE] Failed to parse Java 17 AST."
                 )
                 continue
             }
@@ -300,7 +300,7 @@ internal class Fabric1201To1192TypedApiPass(
         }
 
         val knownTypes = buildSet {
-            addAll(listOf(MIXIN, INJECT, CALLBACK))
+            addAll(listOf(MIXIN, INJECT, AT, CALLBACK))
             addAll(combinedClassMap.keys)
             addAll(combinedClassMap.values)
             addAll(ALWAYS_UNSUPPORTED_1201_TYPES)
@@ -491,9 +491,9 @@ internal class Fabric1201To1192TypedApiPass(
                         val mapped = if (owner != null && owner !in allTypes && !md.isStatic && md.type.isVoidType &&
                             callback != null && !callback.isVarArgs && r.resolveTypeFqn(callback.type) == CALLBACK
                         ) table.resolveIntermediaryInjection(owner, selector.value) else null
-                        if (mapped == null) {
+                        if (mapped == null || AT in allTypes || !isSingleHead(ann, r, info)) {
                             refuse("fabric.b1201.mixin-intermediary-inject", selector.begin.map { it.line }.orElse(1),
-                                "[AMBIGUOUS_TARGET] Cannot prove a unique instance ()V @Inject target for ${selector.value} on $owner in both SDKs.")
+                                "[AMBIGUOUS_TARGET] Cannot prove a single HEAD injection into a unique instance ()V method for ${selector.value} on $owner in both SDKs.")
                         } else {
                             selector.setString(mapped)
                             hitRules.add("fabric.b1201.mixin-intermediary-inject")
@@ -1170,13 +1170,34 @@ internal class Fabric1201To1192TypedApiPass(
             }
         }
         val passResult = execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
-        if (passResult.refusals.isNotEmpty() || passResult.errorCount > 0) {
-            sdk.hasPriorRefusal = true
-            sdk.clearStagedWrites()
-        } else if (!sdk.hasPriorRefusal) {
-            for ((path, content) in pendingWrites) sdk.stageWrite(path, content)
+        return sdk.stage(passResult.relativeLocations(root), pendingWrites, analyze)
+    }
+
+    /** One concrete method has exactly one HEAD. No slices, shifts, ordinals or computed counts. */
+    private fun isSingleHead(
+        inject: NormalAnnotationExpr,
+        resolver: Fabric1201To1192AstResolver,
+        info: Fabric1201To1192ProjectLayout.ProjectInfo,
+    ): Boolean {
+        val arguments = inject.pairs.associate { it.nameAsString to it.value }
+        if (arguments.size != inject.pairs.size) return false
+        for ((key, value) in arguments) {
+            when (key) {
+                "method", "at" -> Unit
+                "require", "expect", "allow" -> if (!value.isIntegerLiteralExpr || value.asIntegerLiteralExpr().value != "1") return false
+                "cancellable" -> if (!value.isBooleanLiteralExpr) return false
+                else -> return false
+            }
         }
-        return passResult.relativeLocations(root)
+        if ("require" !in arguments && info.mixinDeclarations.any { !it.singleInjectionAllowed }) return false
+        val at = arguments["at"] as? AnnotationExpr ?: return false
+        if (resolver.resolveTypeName(at.nameAsString, at) != AT) return false
+        val point = when (at) {
+            is SingleMemberAnnotationExpr -> at.memberValue
+            is NormalAnnotationExpr -> at.pairs.singleOrNull()?.takeIf { it.nameAsString == "value" }?.value
+            else -> null
+        }
+        return (point as? StringLiteralExpr)?.value == "HEAD"
     }
 
     /** The legacy constructor reads its receiver twice. Never duplicate a call or a field read. */

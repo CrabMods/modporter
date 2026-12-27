@@ -1,12 +1,21 @@
 package com.modporter.rules.fabric1201to1192
 
+import com.modporter.core.pipeline.Pipeline
+import com.modporter.report.ReportGenerator
+import com.modporter.rules.fabric1201to1192.Fabric1201To1192Publication.Step
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -112,6 +121,130 @@ class Fabric1201To1192MigrationTest {
             assertTrue(ctx.stagedWrites.isEmpty())
             assertEquals(prior, build.readText())
             assertFalse(Files.exists(dir.resolve("settings.gradle")))
+        }
+    }
+
+    private fun snapshot(root: Path): Map<String, List<Byte>?> = Files.walk(root).use { stream ->
+        stream.toList().associate { path ->
+            root.relativize(path).toString() to if (Files.isDirectory(path)) null else Files.readAllBytes(path).toList()
+        }
+    }
+
+    @Test
+    fun `faults at preparation second install and final delete restore every path in reverse`() {
+        for (step in listOf(Step.PREPARE, Step.INSTALL, Step.DELETE)) {
+            val root = Files.createDirectory(tempDir.resolve(step.name))
+            val first = root.resolve("first").also { it.writeText("original") }
+            val created = root.resolve("new/nested/second")
+            val removed = root.resolve("removed").also { it.writeText("remove") }
+            val last = root.resolve("last").also { it.writeText("last") }
+            val original = snapshot(root)
+            val restored = mutableListOf<Path>()
+            val transaction = Fabric1201To1192Publication { phase, path ->
+                if (phase == Step.RESTORE) restored.add(path)
+                if (phase == step && path == (if (step == Step.DELETE) last else created)) {
+                    if (phase == Step.INSTALL) assertEquals("edited", first.readText())
+                    if (phase == Step.DELETE) assertFalse(Files.exists(removed))
+                    throw IOException("intentional $step")
+                }
+            }
+            assertFailsWith<IOException> {
+                transaction.commit(root, linkedMapOf(first to "edited", created to "new", removed to null, last to null))
+            }
+            assertEquals(when (step) {
+                Step.INSTALL -> listOf(first)
+                Step.DELETE -> listOf(removed, created, first)
+                else -> emptyList()
+            }, restored)
+            assertEquals(original, snapshot(root))
+        }
+    }
+
+    @Test
+    fun `failed recovery keeps the original bytes and does not obscure the install error`() {
+        val first = tempDir.resolve("first").also { it.writeText("original") }
+        val last = tempDir.resolve("last").also { it.writeText("last") }
+        val transaction = Fabric1201To1192Publication { step, _ ->
+            if (step == Step.DELETE || step == Step.RESTORE) throw IOException(step.name)
+        }
+        val failure = assertFailsWith<IOException> {
+            transaction.commit(tempDir, linkedMapOf(first to "new", last to null))
+        }
+        assertEquals("DELETE", failure.message)
+        assertEquals("RESTORE", failure.suppressed.single().message)
+        val retained = Files.list(tempDir).use { it.toList().single { p -> p.fileName.toString().startsWith(".modporter-recovery-") } }
+        assertEquals("original", retained.readText())
+        assertEquals("last", last.readText())
+    }
+
+    private fun pipeline(ctx: Fabric1201To1192SdkContext, dryRun: Boolean = false) = Pipeline(
+        listOf(Fabric1201To1192GradleBuildPass(ctx), Fabric1201To1192TypedApiPass(ctx), Fabric1201To1192ValidationPass(ctx)),
+        dryRun = dryRun,
+    )
+
+    @Test
+    fun `cleanup fault after commit is a warning and reports installed rule counts`() {
+        val root = tempDir.resolve("cleanup")
+        writeProject(root, emptyMap())
+        val transaction = Fabric1201To1192Publication { step, _ ->
+            if (step == Step.CLEANUP) throw IOException("intentional cleanup failure")
+        }
+        val result = pipeline(Fabric1201To1192SdkContext(publication = transaction)).run(root)
+        assertEquals(0, result.totalErrors)
+        assertTrue(result.totalChanges > 0 && result.passResults.last().notes.any { it.section == "Cleanup warning" })
+        assertTrue("minecraft_version=1.19.2" in root.resolve("gradle.properties").readText())
+        assertTrue(result.passResults.last().ruleOutcomes().any { it.ruleId == "fabric.b1201.gradle-properties" && it.changes > 0 })
+    }
+
+    @Test
+    fun `real JSON and Markdown reports omit roots and exception payloads and veto all planned edits`() {
+        for (mode in listOf("malformed", "overlay", "missing", "validation", "install", "success", "dry")) {
+            val root = tempDir.resolve("private-project-$mode")
+            val reports = Files.createDirectory(tempDir.resolve("private-reports-$mode"))
+            writeProject(root, mapOf("demo/Example.java" to "package demo; class Example {}"))
+            val pack = root.resolve("src/main/resources/pack.mcmeta")
+            val canary = "token=PRIVATE_CANARY C:\\Users\\PrivateUser $root $reports"
+            when (mode) {
+                "malformed" -> pack.writeText("{bad $canary")
+                "overlay" -> pack.writeText("""{"overlays":{}}""")
+                "missing" -> pack.writeText("{}")
+                "validation" -> root.resolve("src/main/java/demo/Block.kt").writeText("// $canary")
+            }
+            val original = snapshot(root)
+            var attempts = 0
+            val ctx = Fabric1201To1192SdkContext(publication = Fabric1201To1192Publication { step, _ ->
+                if (mode == "install" && step == Step.INSTALL && ++attempts == 2) throw IOException(canary)
+            })
+            val result = pipeline(ctx, dryRun = mode == "dry").run(root)
+            val md = reports.resolve("report.md")
+            val json = reports.resolve("rules.json")
+            ReportGenerator().apply { generate(result, md); generateRuleReport(result, json) }
+            for (text in listOf(md.readText(), json.readText())) {
+                for (needle in listOf("private-project-", "private-reports-", "PRIVATE_CANARY", "PrivateUser", tempDir.fileName.toString())) {
+                    assertFalse(needle in text, "$mode: $needle")
+                }
+            }
+            if (mode != "success") assertEquals(original, snapshot(root), mode)
+            assertTrue(ctx.stagedWrites.isEmpty())
+            val passes = Json.parseToJsonElement(json.readText()).jsonObject.getValue("passes").jsonArray
+            val rules = passes.flatMap { it.jsonObject.getValue("rules").jsonArray }.map { it.jsonObject }
+            assertEquals(result.totalChanges, rules.sumOf { it.getValue("changes").jsonPrimitive.content.toInt() })
+            if (mode == "success" || mode == "dry") {
+                assertTrue(result.totalChanges > 0 && result.totalErrors == 0)
+                assertTrue(result.passResults.flatMap { it.changes }.all { !it.file.isAbsolute })
+            } else {
+                val id = "fabric.b1201." + when (mode) {
+                    "install" -> "publish"
+                    "validation" -> "validate-no-1201-only-apis"
+                    else -> "pack-mcmeta"
+                }
+                assertTrue(result.passResults.flatMap { it.refusals }.any { it.ruleId == id }, mode)
+                assertEquals(0, result.totalChanges)
+                assertTrue("**Total changes**: 0" in md.readText() && "[$id]" in md.readText())
+                val decisions = passes.flatMap { it.jsonObject.getValue("refusals").jsonArray }.map { it.jsonObject }
+                assertTrue(decisions.any { it.getValue("ruleId").jsonPrimitive.content == id })
+                assertTrue(rules.all { it.getValue("hiddenChanges").jsonPrimitive.content == "0" })
+            }
         }
     }
 
@@ -252,6 +385,7 @@ class Fabric1201To1192MigrationTest {
         extraRow: String = "",
         targetDescriptor: String = "()V",
         targetFlags: Int = 0,
+        targetBody: Boolean = true,
     ): Fabric1201To1192MappingTable {
         val owner = "net.minecraft.entity.Example"
         fun archive(name: String, entry: String, bytes: ByteArray): Path {
@@ -262,12 +396,26 @@ class Fabric1201To1192MigrationTest {
             }
             return jar
         }
-        fun minecraft(name: String, method: String, descriptor: String, flags: Int): Path {
+        fun minecraft(archiveName: String, method: String, descriptor: String, flags: Int): Path {
             val cf = javassist.bytecode.ClassFile(false, owner, null)
-            cf.addMethod(javassist.bytecode.MethodInfo(cf.constPool, method, descriptor).apply { accessFlags = flags })
+            cf.addMethod(javassist.bytecode.MethodInfo(cf.constPool, method, descriptor).apply {
+                accessFlags = flags
+                // Source has two RETURN sites, target has only one (or lacks a Code attribute).
+                if (archiveName == "from.jar" || targetBody) {
+                    codeAttribute = javassist.bytecode.Bytecode(cf.constPool, 1, 1).apply {
+                        if (archiveName == "from.jar") {
+                            addIconst(0)
+                            addOpcode(javassist.bytecode.Opcode.IFEQ)
+                            addIndex(4)
+                            addOpcode(javassist.bytecode.Opcode.RETURN)
+                        }
+                        addOpcode(javassist.bytecode.Opcode.RETURN)
+                    }.toCodeAttribute()
+                }
+            })
             val bytes = java.io.ByteArrayOutputStream()
             cf.write(java.io.DataOutputStream(bytes))
-            return archive(name, "net/minecraft/entity/Example.class", bytes.toByteArray())
+            return archive(archiveName, "net/minecraft/entity/Example.class", bytes.toByteArray())
         }
         fun yarn(version: String, method: String, extra: String): Path {
             val data = "tiny\t2\t0\tintermediary\tnamed\nc\tnet/minecraft/class_42\tnet/minecraft/entity/Example\n" +
@@ -296,6 +444,53 @@ class Fabric1201To1192MigrationTest {
             private void hook(CallbackInfo ci) {}
         }
     """.trimIndent()
+
+    @Test
+    fun `two source returns do not prove a second target return or any modified HEAD point`() {
+        val table = injectionTable()
+        for ((i, at) in listOf(
+            """@At(value = "RETURN", ordinal = 1), require = 1""",
+            """@At(value = "HEAD", shift = At.Shift.AFTER)""",
+            """@At("HEAD"), slice = @Slice()""",
+            """@At("HEAD"), require = 2""",
+            """@At("HEAD"), expect = COUNT""",
+            """@At("HEAD"), allow = 2""",
+            """{@At("HEAD"), @At("RETURN")}""",
+            """@other.At("HEAD")""",
+        ).withIndex()) {
+            val dir = tempDir.resolve("point-$i")
+            writeProject(dir, mapOf("demo/Hook.java" to injectionSource().replace("""@At("HEAD")""", at)))
+            val before = snapshot(dir)
+            val result = pipeline(Fabric1201To1192SdkContext(mappingTableOverride = table)).run(dir)
+            assertTrue(result.passResults.flatMap { it.refusals }.any { it.ruleId == "fabric.b1201.mixin-intermediary-inject" }, at)
+            assertEquals(0, result.totalChanges)
+            assertEquals(before, snapshot(dir))
+        }
+    }
+
+    @Test
+    fun `selector and declared refmap commit together only when one HEAD meets the count`() {
+        val table = injectionTable()
+        for (explicit in listOf(false, true)) {
+            val dir = refmapProject("coupled-$explicit", "demo.refmap.json")
+            val config = dir.resolve("src/main/resources/demo.mixins.json")
+            config.writeText(config.readText().replaceFirst("{", """{"injectors":{"defaultRequire":2},"""))
+            val hook = dir.resolve("src/main/java/demo/Hook.java")
+            hook.writeText(if (explicit) injectionSource().replace("""@At("HEAD")""",
+                """@At(value = "HEAD"), require = 1, allow = 1""") else injectionSource())
+            val original = snapshot(dir)
+            val result = pipeline(Fabric1201To1192SdkContext(mappingTableOverride = table)).run(dir)
+            if (explicit) {
+                assertEquals(0, result.totalErrors, result.toString())
+                assertTrue("defaultRefmapName.set('demo.refmap.json')" in dir.resolve("build.gradle").readText())
+                assertTrue("method = \"step()V\"" in hook.readText())
+            } else {
+                assertTrue(result.totalErrors > 0)
+                assertEquals(0, result.totalChanges)
+                assertEquals(original, snapshot(dir))
+            }
+        }
+    }
 
     @Test
     fun `bare Inject joins exact intermediary owner and descriptor in both SDKs and changes only the selector`() {
@@ -337,6 +532,7 @@ class Fabric1201To1192MigrationTest {
             injectionSource() to { injectionTable(extraRow = "\tm\t(I)V\tmethod_101\tother\n") },
             injectionSource() to { injectionTable(targetDescriptor = "()I") },
             injectionSource() to { injectionTable(targetFlags = javassist.bytecode.AccessFlag.STATIC) },
+            injectionSource() to { injectionTable(targetBody = false) },
             injectionSource().replace("Example.class", "{Example.class, Missing.class}") to { injectionTable() },
             injectionSource().replace("CallbackInfo ci", "int arg, CallbackInfo ci") to { injectionTable() },
         )

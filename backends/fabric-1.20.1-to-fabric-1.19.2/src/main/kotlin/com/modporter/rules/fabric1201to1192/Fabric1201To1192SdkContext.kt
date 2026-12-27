@@ -5,7 +5,10 @@ import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSol
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
+import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ReportNote
+import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.registry.SdkPair
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -17,21 +20,34 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.jar.JarFile
+import java.util.logging.Level
+import java.util.logging.Logger
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
-/** Both report writers print refusal locations verbatim. Keep the staging root private. */
+// Do not render arbitrary source snippets, exceptions, or host paths in either report format.
+private val privateText = Regex(
+    """(?i)(?:[a-z]:[\\/]|\\\\|(?<![\w./])(?<!\d\+)/(?=\S)|\b(?:password|token|secret|api[_-]?key)\s*[:=]|[\r\n])"""
+)
+
 internal fun PassResult.relativeLocations(root: Path): PassResult {
     fun relative(file: Path): Path {
-        if (!file.isAbsolute) return file
-        require(file.normalize().startsWith(root)) { "Report location outside the migration project" }
-        return root.relativize(file.normalize()).takeIf { it.toString().isNotEmpty() } ?: Path.of(".")
+        val normalized = root.resolve(file).normalize()
+        require(normalized.startsWith(root)) { "Report location outside the migration project" }
+        val path = root.relativize(normalized)
+        return path.takeIf { it.toString().isNotEmpty() } ?: Path.of(".")
     }
+    fun safe(text: String) = if (privateText.containsMatchIn(text)) "[private detail omitted]" else text.take(512)
     return copy(
-        changes = changes.map { it.copy(file = relative(it.file)) },
-        refusals = refusals.map { it.copy(file = relative(it.file)) },
+        changes = changes.map {
+            it.copy(file = relative(it.file), description = safe(it.description), before = safe(it.before), after = safe(it.after))
+        },
+        errors = errors.map(::safe),
+        skipped = skipped.map(::safe),
+        notes = notes.map { it.copy(text = safe(it.text)) },
+        refusals = refusals.map { it.copy(file = relative(it.file), reason = safe(it.reason)) },
+        fallbacks = fallbacks.map { it.copy(file = relative(it.file), reason = safe(it.reason)) },
     )
 }
 
@@ -44,6 +60,7 @@ internal class Fabric1201To1192SdkContext(
     val sdkPair: SdkPair? = null,
     private val targetModsOverride: Map<String, ModInfo>? = null,
     private val mappingTableOverride: Fabric1201To1192MappingTable? = null,
+    private val publication: Fabric1201To1192Publication = Fabric1201To1192Publication(),
 ) {
     data class ModInfo(val id: String, val version: String, val jar: Path)
 
@@ -53,29 +70,53 @@ internal class Fabric1201To1192SdkContext(
     internal val stagedWrites: MutableMap<Path, String> = linkedMapOf()
     internal var hasPriorRefusal: Boolean = false
 
-    internal fun stageWrite(path: Path, content: String) {
-        stagedWrites[path.toAbsolutePath().normalize()] = content
+    private val stagedChanges = mutableListOf<Change>()
+
+    internal fun stage(result: PassResult, writes: Map<Path, String>, analyze: Boolean): PassResult {
+        if (result.errorCount != 0 || result.skipped.isNotEmpty()) {
+            hasPriorRefusal = true
+            clearStagedWrites()
+        }
+        if (hasPriorRefusal) return result.copy(changes = emptyList())
+        stagedWrites.putAll(writes)
+        // The engine snapshots each result immediately. Only validation can report installed edits.
+        if (analyze) return result
+        stagedChanges.addAll(result.changes)
+        return result.copy(changes = emptyList())
     }
 
-    internal fun readEffectiveText(path: Path): String {
-        val norm = path.toAbsolutePath().normalize()
-        return stagedWrites[norm] ?: path.readText()
-    }
+    internal fun readEffectiveText(path: Path): String =
+        stagedWrites[path.toAbsolutePath().normalize()] ?: path.readText()
 
     internal fun clearStagedWrites() {
         stagedWrites.clear()
+        stagedChanges.clear()
     }
 
-    internal fun flushStagedWritesIfClean() {
-        if (hasPriorRefusal) {
-            stagedWrites.clear()
-            return
+    internal fun publish(root: Path, result: PassResult): PassResult {
+        check(!hasPriorRefusal && result.errorCount == 0)
+        val committed = result.copy(
+            changes = stagedChanges.toList(),
+            registeredRuleIds = result.registeredRuleIds + stagedChanges.map { it.ruleId },
+        )
+        val retained = try {
+            publication.commit(root, stagedWrites)
+        } catch (failure: Exception) {
+            hasPriorRefusal = true
+            Logger.getLogger(javaClass.name).log(Level.SEVERE, "Project installation failed", failure)
+            val detail = if (failure.suppressed.isEmpty()) "No edits committed."
+                else "Recovery incomplete. Inspect the private recovery log before retrying."
+            return result.copy(
+                notes = emptyList(),
+                refusals = listOf(RuleRefusal("fabric.b1201.publish", Path.of("."), 1, "Installation failed. $detail")),
+            )
+        } finally {
+            clearStagedWrites()
         }
-        for ((path, content) in stagedWrites) {
-            path.parent?.let { Files.createDirectories(it) }
-            path.writeText(content)
-        }
-        stagedWrites.clear()
+        if (retained == 0) return committed
+        return committed.copy(notes = committed.notes + ReportNote(
+            "Cleanup warning", "Project committed. $retained temporary file(s) retained. See the private log."
+        ))
     }
 
     val classRenames: Map<String, String> by lazy { loadInjectiveClassRenames() }
