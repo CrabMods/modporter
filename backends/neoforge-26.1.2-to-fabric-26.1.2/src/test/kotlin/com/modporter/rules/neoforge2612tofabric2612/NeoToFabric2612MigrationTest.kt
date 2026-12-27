@@ -2367,6 +2367,239 @@ class NeoToFabric2612MigrationTest {
         assertTrue(ncBuild.contains("include \"com.electronwill.night-config:toml:3.8.3\""), ncBuild)
     }
 
+    private fun clientGetterSdk(): SdkPair {
+        val dir = Files.createDirectories(tempDir.resolve("screen-sdk"))
+        val screen = "net/minecraft/client/gui/screens/Screen"
+        val desc = "Lnet/minecraft/client/Minecraft;"
+        val key = "Lcom/mojang/blaze3d/platform/InputConstants\$Key;"
+        val source = dir.resolve("neo.jar")
+        val target = dir.resolve("fabric.jar")
+        writeMinimalSdkJar(source, mapOf(
+            "net/minecraft/client/KeyMapping" to Triple("java/lang/Object", emptyList(), listOf(Triple(1, "getKey", "()$key"))),
+            screen to Triple("java/lang/Object", emptyList(), listOf(Triple(1, "getMinecraft", "()$desc"))),
+        ))
+        writeMinimalSdkJar(target, mapOf(
+            "net/fabricmc/fabric/api/client/keymapping/v1/KeyMappingHelper" to Triple(
+                "java/lang/Object", emptyList(), listOf(Triple(9, "getBoundKeyOf", "(Lnet/minecraft/client/KeyMapping;)$key")),
+            ),
+            screen to Triple("java/lang/Object", listOf(Triple(4, "minecraft", desc)), emptyList()),
+        ))
+        fun sha(p: Path) = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(p)))
+        val lock = dir.resolve("sdk-lock.json")
+        lock.writeText(
+            """
+            {
+              "schema": "modporter.sdk-pair.v1",
+              "route": "neoforge-26.1.2-to-fabric-26.1.2",
+              "source": { "path": "neo.jar", "sha256": "${sha(source)}" },
+              "target": { "path": "fabric.jar", "sha256": "${sha(target)}" },
+              "sourceClasspath": [], "targetClasspath": []
+            }
+            """.trimIndent()
+        )
+        val route = MigrationRoutes.get("neoforge-26.1.2-to-fabric-26.1.2")!!
+        val ctx = MigrationContext(route, PlatformProfiles.get(route.source), PlatformProfiles.get(route.target), allowExperimental = true)
+        return SdkPair.resolve(lock, ctx)!!
+    }
+
+    @Test
+    fun `screen access without a pinned SDK refuses before writing`() {
+        val proj = tempDir.resolve("screen-no-sdk")
+        val path = "com/synth/nosdk/NoSdk.java"
+        val source = """
+            package com.synth.nosdk;
+            import net.minecraft.client.gui.screens.Screen;
+            import net.neoforged.fml.common.Mod;
+            @Mod("nosdk")
+            public class NoSdk {
+                Object read(Screen s) { return s.getMinecraft(); }
+                Object current(net.minecraft.client.KeyMapping mapping) { return mapping.getKey(); }
+            }
+        """.trimIndent()
+        writeNeoForge2612Project(root = proj, modId = "nosdk", javaFiles = mapOf(path to source))
+        val refusals = runPipeline(proj).flatMap { it.refusals }
+        assertTrue(refusals.any { it.reason.startsWith("[MISSING_TARGET_SDK]") && "getMinecraft" in it.reason }, "$refusals")
+        assertTrue(refusals.any { it.reason.startsWith("[MISSING_TARGET_SDK]") && "KeyMapping.getKey" in it.reason }, "$refusals")
+        assertEquals(source, proj.resolve("src/main/java/$path").readText())
+        assertFalse(proj.resolve("src/main/resources/fabric.mod.json").exists())
+    }
+
+    @Test
+    fun `supports M7 lossless rules (EntityInteract, BreakBlockEvent, Screen getMinecraft AW, ServerLifecycleHooks, server-safe client guards) and refuses unsafe variants atomically`() {
+        // 1. Positive: EntityInteract + EntityInteractSpecific + BreakBlockEvent + Screen.getMinecraft() AW + ServerLifecycleHooks.getCurrentServer() + server-safe client-event guards
+        val posProj = tempDir.resolve("m7-pos-rules")
+        writeNeoForge2612Project(
+            root = posProj,
+            modId = "m7demo",
+            javaFiles = mapOf(
+                "com/synth/m7/M7Mod.java" to """
+                    package com.synth.m7;
+                    import net.minecraft.client.gui.screens.Screen;
+                    import net.minecraft.server.MinecraftServer;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
+                    import net.neoforged.neoforge.client.event.ClientTickEvent;
+                    import net.neoforged.neoforge.client.event.ScreenEvent;
+                    import net.neoforged.neoforge.common.NeoForge;
+                    import net.neoforged.neoforge.server.ServerLifecycleHooks;
+
+                    @Mod("m7demo")
+                    public class M7Mod {
+                        public M7Mod(IEventBus modBus) {
+                            modBus.addListener(this::onClientSetup);
+                            NeoForge.EVENT_BUS.register(new ClientOnlyHandler());
+                        }
+                        private void onClientSetup(FMLClientSetupEvent event) {
+                            NeoForge.EVENT_BUS.addListener(this::onScreenInit);
+                        }
+                        private void onScreenInit(ScreenEvent.Init.Post event) {
+                            Screen s = event.getScreen();
+                            Object mc = s.getMinecraft();
+                            if (mc != null) { mc.toString(); }
+                        }
+                        public static Object bound(net.minecraft.client.KeyMapping mapping) {
+                            return mapping.getKey();
+                        }
+                        public static MinecraftServer currentServer() {
+                            return ServerLifecycleHooks.getCurrentServer();
+                        }
+                        static abstract class OwnScreen extends Screen {
+                            public net.minecraft.client.Minecraft getMinecraft() { return null; }
+                            Object own() { return getMinecraft(); }
+                        }
+                        public static class CustomNonScreen {
+                            public Object getMinecraft() { return null; }
+                            public Object getKey() { return null; }
+                        }
+                        public static Object keepUnrelated(CustomNonScreen h) {
+                            return h.getMinecraft() != null ? h.getMinecraft() : h.getKey();
+                        }
+                    }
+
+                    class ClientOnlyHandler {
+                        @SubscribeEvent
+                        public void onClientTick(ClientTickEvent.Post event) {}
+                    }
+                """.trimIndent(),
+                "com/synth/m7/M7Events.java" to """
+                    package com.synth.m7;
+                    import net.minecraft.world.InteractionResult;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.EventBusSubscriber;
+                    import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
+                    import net.neoforged.neoforge.event.level.block.BreakBlockEvent;
+
+                    @EventBusSubscriber(modid = "m7demo")
+                    public class M7Events {
+                        @SubscribeEvent
+                        public static void onEntityInteract(PlayerInteractEvent.EntityInteract event) {
+                            if (event.getTarget() != null) {
+                                event.setCancellationResult(InteractionResult.SUCCESS);
+                                event.setCanceled(true);
+                            }
+                        }
+                        @SubscribeEvent
+                        public static void onEntityInteractSpecific(PlayerInteractEvent.EntityInteractSpecific event) {
+                            if (event.getSide().isServer() && event.getLocalPos() != null) {
+                                event.setCancellationResult(InteractionResult.SUCCESS);
+                                event.setCanceled(true);
+                            }
+                        }
+                        @SubscribeEvent
+                        public static void onBreakBlock(BreakBlockEvent event) {
+                            if (event.getPlayer() != null && event.getPos() != null) {
+                                event.setCanceled(true);
+                            }
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val posRefusals = runPipeline(posProj, write = true, sdkPair = clientGetterSdk()).flatMap { it.refusals }
+        assertTrue(posRefusals.isEmpty(), "Expected zero refusals for M7 lossless rules, got: $posRefusals")
+        val migrated = posProj.resolve("src/main/java/com/synth/m7/M7Mod.java").readText()
+        assertFalse(migrated.contains("net.neoforged."), migrated)
+        assertTrue(migrated.contains("return getMinecraft();"), migrated)
+        assertTrue(migrated.contains("KeyMappingHelper.getBoundKeyOf(mapping)"), migrated)
+        assertTrue(migrated.contains("h.getKey()"), migrated)
+        assertTrue(migrated.contains("s.minecraft"), "Screen.getMinecraft() must rewrite to Screen.minecraft:\n$migrated")
+        assertTrue(migrated.contains("h.getMinecraft()"), "Unrelated CustomNonScreen.getMinecraft() must stay untouched:\n$migrated")
+        assertTrue(migrated.contains("ModporterFabricEvents.getCurrentServer()"), migrated)
+        val guard = "FabricLoader.getInstance().getEnvironmentType() == net.fabricmc.api.EnvType.CLIENT"
+        assertEquals(3, migrated.split(guard).size - 1, migrated)
+        assertTrue(migrated.substringAfter(guard).substringAfter(guard).substringBefore("}").contains("new ClientOnlyHandler()"), migrated)
+        val awFile = posProj.resolve("src/main/resources/m7demo.accesswidener")
+        assertTrue(awFile.exists(), "Screen.minecraft AW file must be emitted")
+        assertTrue(
+            awFile.readText().contains("accessible field net/minecraft/client/gui/screens/Screen minecraft Lnet/minecraft/client/Minecraft;"),
+            awFile.readText(),
+        )
+        val eventsBridge = posProj.resolve("src/main/java/com/synth/m7/modporter_fabric/ModporterFabricEvents.java").readText()
+        val events = posProj.resolve("src/main/java/com/synth/m7/M7Events.java").readText()
+        assertTrue(events.contains("!event.getLevel().isClientSide()"), events)
+        assertTrue(eventsBridge.contains("UseEntityCallback.EVENT.register"))
+        assertTrue(eventsBridge.contains("if (hitResult == null) return InteractionResult.PASS;"))
+        assertFalse(eventsBridge.contains("Vec3.ZERO"))
+        assertTrue(eventsBridge.contains("PlayerBlockBreakEvents.BEFORE.register"))
+        assertTrue(eventsBridge.contains("public static MinecraftServer getCurrentServer()"))
+        val bootstrapBridge = posProj.resolve("src/main/java/com/synth/m7/modporter_fabric/ModporterFabricBootstrap.java").readText()
+        assertTrue(bootstrapBridge.contains("ModporterFabricEvents.initServerTracking();"))
+
+        // 2. Negative: BreakBlockEvent.setNotifyClient(...) -> NON_LOSSLESS_FEATURE + atomic rollback
+        val breakNotifyProj = tempDir.resolve("m7-neg-break-notify")
+        writeNeoForge2612Project(
+            root = breakNotifyProj,
+            modId = "bnmod",
+            javaFiles = mapOf(
+                "com/synth/bn/BnMod.java" to """
+                    package com.synth.bn;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.EventBusSubscriber;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.neoforge.event.level.block.BreakBlockEvent;
+                    @Mod("bnmod")
+                    @EventBusSubscriber(modid = "bnmod")
+                    public class BnMod {
+                        @SubscribeEvent
+                        public static void onBreak(BreakBlockEvent event) {
+                            event.setNotifyClient(false);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val origBn = breakNotifyProj.resolve("src/main/java/com/synth/bn/BnMod.java").readText()
+        val bnRefusals = runPipeline(breakNotifyProj, write = true).flatMap { it.refusals }
+        assertTrue(bnRefusals.any { it.reason.startsWith("[NON_LOSSLESS_FEATURE]") && it.reason.contains("setNotifyClient") }, "$bnRefusals")
+        assertEquals(origBn, breakNotifyProj.resolve("src/main/java/com/synth/bn/BnMod.java").readText())
+        assertFalse(breakNotifyProj.resolve("src/main/resources/fabric.mod.json").exists())
+
+        // 3. Negative: Unsupported ServerLifecycleHooks internal method (handleExit) -> UNSUPPORTED_LOADER_API + atomic rollback
+        val hooksProj = tempDir.resolve("m7-neg-server-hooks")
+        writeNeoForge2612Project(
+            root = hooksProj,
+            modId = "hooksmod",
+            javaFiles = mapOf(
+                "com/synth/hk/HooksMod.java" to """
+                    package com.synth.hk;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.neoforge.server.ServerLifecycleHooks;
+                    @Mod("hooksmod")
+                    public class HooksMod {
+                        public static void bad() { ServerLifecycleHooks.handleExit(0); }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val origHk = hooksProj.resolve("src/main/java/com/synth/hk/HooksMod.java").readText()
+        val hkRefusals = runPipeline(hooksProj, write = true).flatMap { it.refusals }
+        assertTrue(hkRefusals.any { it.reason.startsWith("[UNSUPPORTED_LOADER_API]") && it.reason.contains("ServerLifecycleHooks.handleExit") }, "$hkRefusals")
+        assertEquals(origHk, hooksProj.resolve("src/main/java/com/synth/hk/HooksMod.java").readText())
+        assertFalse(hooksProj.resolve("src/main/resources/fabric.mod.json").exists())
+    }
+
     @Test
     fun `jvm classfile parser extracts fields and methods from compiled bytecode`() {
         val bytes = NeoToFabric2612ContractsMarker::class.java.getResourceAsStream(

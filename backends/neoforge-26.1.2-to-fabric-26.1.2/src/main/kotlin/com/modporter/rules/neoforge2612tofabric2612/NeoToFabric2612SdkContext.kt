@@ -85,6 +85,7 @@ internal class NeoToFabric2612SdkContext(val sdkPair: SdkPair? = null) {
         var needsServerBootstrap: Boolean = false
         var needsEnumArgumentBridge: Boolean = false
         var needsConfigBridge: Boolean = false
+        var needsServerHooks: Boolean = false
         var needsNightConfigCore: Boolean = false
         var needsNightConfigToml: Boolean = false
         var convertedAccessWidenerFileName: String? = null
@@ -112,6 +113,7 @@ internal class NeoToFabric2612SdkContext(val sdkPair: SdkPair? = null) {
             needsServerBootstrap = false
             needsEnumArgumentBridge = false
             needsConfigBridge = false
+            needsServerHooks = false
             needsNightConfigCore = false
             needsNightConfigToml = false
             convertedAccessWidenerFileName = null
@@ -306,6 +308,35 @@ internal class NeoToFabric2612SdkContext(val sdkPair: SdkPair? = null) {
             }
         }
         return null
+    }
+
+    /** Verify the declaration in the source hierarchy, never a similarly named target method. */
+    fun inheritsScreenGetter(owner: String): Boolean {
+        var current = owner.replace('.', '/')
+        val visited = linkedSetOf<String>()
+        while (visited.add(current)) {
+            if (current == "net/minecraft/client/gui/screens/Screen") return true
+            val members = sourceClassMembers(current) ?: return false
+            if (members.methods.any { it.first == "getMinecraft" && it.second.startsWith("()") }) return false
+            current = members.superInternalName ?: return false
+        }
+        return false
+    }
+
+    fun hasBoundKeyMapping(): Boolean {
+        val source = sourceClassMembers("net.minecraft.client.KeyMapping") ?: return false
+        val helper = targetClassMembers("net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper") ?: return false
+        val key = "Lcom/mojang/blaze3d/platform/InputConstants\$Key;"
+        return ("getKey" to "()$key") in source.publicMethods &&
+            ("getBoundKeyOf" to "(Lnet/minecraft/client/KeyMapping;)$key") in helper.publicMethods
+    }
+
+    fun hasScreenGetterMapping(): Boolean {
+        val screen = "net.minecraft.client.gui.screens.Screen"
+        val desc = "Lnet/minecraft/client/Minecraft;"
+        val source = sourceClassMembers(screen) ?: return false
+        val target = targetClassMembers(screen) ?: return false
+        return ("getMinecraft" to "()$desc") in source.publicMethods && ("minecraft" to desc) in target.fields
     }
 
     /**

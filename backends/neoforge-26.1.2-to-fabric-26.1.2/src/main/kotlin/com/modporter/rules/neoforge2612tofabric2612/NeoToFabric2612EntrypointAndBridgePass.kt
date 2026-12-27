@@ -117,14 +117,14 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
         val clientSubs = state.subscriberMethods.filter { it.side == NeoToFabric2612SdkContext.TargetSide.CLIENT }
         val serverSubs = state.subscriberMethods.filter { it.side == NeoToFabric2612SdkContext.TargetSide.SERVER }
 
-        val needMainBootstrap = mainMods.isNotEmpty() || mainSubs.isNotEmpty() || state.biomeSpawns.isNotEmpty() || state.needsNetworkingBridge || state.needsEnumArgumentBridge
+        val needMainBootstrap = mainMods.isNotEmpty() || mainSubs.isNotEmpty() || state.biomeSpawns.isNotEmpty() || state.needsNetworkingBridge || state.needsEnumArgumentBridge || state.needsServerHooks
         val needClientBootstrap = state.needsClientBootstrap || clientMods.isNotEmpty() || clientSubs.isNotEmpty() || state.needsClientEventsBridge || state.needsNetworkingBridge
         val needServerBootstrap = state.needsServerBootstrap || serverMods.isNotEmpty() || serverSubs.isNotEmpty()
 
         val needNetworking = state.needsNetworkingBridge
         val needConfig = state.needsConfigBridge
         val needBus = state.needsBusBridge || state.needsRegistryBridge || needNetworking || needConfig || mainSubs.any { it.isModBusEvent }
-        val needEvents = state.needsEventsBridge || needBus || needNetworking || needConfig || mainSubs.any { !it.isModBusEvent } || serverSubs.isNotEmpty()
+        val needEvents = state.needsEventsBridge || state.needsServerHooks || needBus || needNetworking || needConfig || mainSubs.any { !it.isModBusEvent } || serverSubs.isNotEmpty()
         val needClientEvents = state.needsClientEventsBridge || needNetworking || clientSubs.isNotEmpty()
 
         if (needNetworking) {
@@ -197,7 +197,7 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
                 NeoToFabric2612RuleIds.ENTRYPOINT_BOOTSTRAP,
                 "$bridgeDirRel/ModporterFabricBootstrap.java",
                 "Generate Fabric ModInitializer bootstrap for '$modId'",
-                generateMainBootstrap(bridgePkg, modId, mainMods, mainSubs, state.biomeSpawns, needBus, needNetworking, state.needsEnumArgumentBridge),
+                generateMainBootstrap(bridgePkg, modId, mainMods, mainSubs, state.biomeSpawns, needBus, needNetworking, state.needsEnumArgumentBridge, state.needsServerHooks),
             )
         }
         if (needClientBootstrap) {
@@ -250,6 +250,7 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
         needBus: Boolean,
         needNetworking: Boolean,
         needEnumArgument: Boolean,
+        needServerHooks: Boolean,
     ): String {
         val sb = StringBuilder()
         sb.appendLine("package $bridgePkg;")
@@ -261,6 +262,9 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
         sb.appendLine()
         sb.appendLine("    @Override")
         sb.appendLine("    public void onInitialize() {")
+        if (needServerHooks) {
+            sb.appendLine("        ModporterFabricEvents.initServerTracking();")
+        }
         if (needEnumArgument) {
             sb.appendLine("        ModporterFabricEnumArgument.register(MOD_ID);")
         }
@@ -1260,6 +1264,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import net.fabricmc.api.EnvType;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.creativetab.v1.FabricCreativeModeTabOutput;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
@@ -1269,7 +1274,9 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLevelEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.player.AttackBlockCallback;
+import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
+import net.fabricmc.fabric.api.event.player.UseEntityCallback;
 import net.fabricmc.fabric.api.event.player.UseItemCallback;
 import net.fabricmc.fabric.api.loot.v3.LootTableEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
@@ -1304,14 +1311,29 @@ import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ItemLike;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.storage.loot.LootTable;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
 
 public final class ModporterFabricEvents {
     private ModporterFabricEvents() {}
 
     public static final GameBus EVENT_BUS = new GameBus();
+    private static volatile MinecraftServer currentServer;
+    private static boolean serverTrackingRegistered = false;
+
+    public static void initServerTracking() {
+        if (serverTrackingRegistered) return;
+        serverTrackingRegistered = true;
+        ServerLifecycleEvents.SERVER_STARTING.register(s -> currentServer = s);
+        ServerLifecycleEvents.SERVER_STOPPED.register(s -> { if (currentServer == s) currentServer = null; });
+    }
+
+    public static MinecraftServer getCurrentServer() {
+        return currentServer;
+    }
 
     public static final class FMLCommonSetupEvent {
         private final List<Runnable> work = new ArrayList<>();
@@ -1564,10 +1586,76 @@ public final class ModporterFabricEvents {
         public Level getLevel() { return level; }
         public InteractionHand getHand() { return hand; }
         public ItemStack getItemStack() { return player.getItemInHand(hand); }
+        public EnvType getSide() { return level.isClientSide() ? EnvType.CLIENT : EnvType.SERVER; }
         public boolean isCanceled() { return canceled; }
         public void setCanceled(boolean c) { this.canceled = c; }
         public InteractionResult getCancellationResult() { return result; }
         public void setCancellationResult(InteractionResult r) { this.result = r; }
+    }
+
+    public static final class EntityInteractEvent {
+        private final Player player;
+        private final Level level;
+        private final InteractionHand hand;
+        private final Entity target;
+        private boolean canceled = false;
+        private InteractionResult result = InteractionResult.PASS;
+        public EntityInteractEvent(Player player, Level level, InteractionHand hand, Entity target) {
+            this.player = player; this.level = level; this.hand = hand; this.target = target;
+        }
+        public Player getEntity() { return player; }
+        public Level getLevel() { return level; }
+        public InteractionHand getHand() { return hand; }
+        public BlockPos getPos() { return target.blockPosition(); }
+        public ItemStack getItemStack() { return player.getItemInHand(hand); }
+        public EnvType getSide() { return level.isClientSide() ? EnvType.CLIENT : EnvType.SERVER; }
+        public Entity getTarget() { return target; }
+        public boolean isCanceled() { return canceled; }
+        public void setCanceled(boolean c) { this.canceled = c; }
+        public InteractionResult getCancellationResult() { return result; }
+        public void setCancellationResult(InteractionResult r) { this.result = r; }
+    }
+
+    public static final class EntityInteractSpecificEvent {
+        private final Player player;
+        private final Level level;
+        private final InteractionHand hand;
+        private final Entity target;
+        private final Vec3 localPos;
+        private boolean canceled = false;
+        private InteractionResult result = InteractionResult.PASS;
+        public EntityInteractSpecificEvent(Player player, Level level, InteractionHand hand, Entity target, Vec3 localPos) {
+            this.player = player; this.level = level; this.hand = hand; this.target = target; this.localPos = localPos;
+        }
+        public Player getEntity() { return player; }
+        public Level getLevel() { return level; }
+        public InteractionHand getHand() { return hand; }
+        public BlockPos getPos() { return target.blockPosition(); }
+        public ItemStack getItemStack() { return player.getItemInHand(hand); }
+        public EnvType getSide() { return level.isClientSide() ? EnvType.CLIENT : EnvType.SERVER; }
+        public Entity getTarget() { return target; }
+        public Vec3 getLocalPos() { return localPos; }
+        public boolean isCanceled() { return canceled; }
+        public void setCanceled(boolean c) { this.canceled = c; }
+        public InteractionResult getCancellationResult() { return result; }
+        public void setCancellationResult(InteractionResult r) { this.result = r; }
+    }
+
+    public static final class BreakBlockEvent {
+        private final Level level;
+        private final Player player;
+        private final BlockPos pos;
+        private final BlockState state;
+        private boolean canceled = false;
+        public BreakBlockEvent(Level level, Player player, BlockPos pos, BlockState state) {
+            this.level = level; this.player = player; this.pos = pos; this.state = state;
+        }
+        public Level getLevel() { return level; }
+        public Player getPlayer() { return player; }
+        public BlockPos getPos() { return pos; }
+        public BlockState getState() { return state; }
+        public boolean isCanceled() { return canceled; }
+        public void setCanceled(boolean c) { this.canceled = c; }
     }
 
     public static final class PlayerLoggedInEvent {
@@ -1745,6 +1833,31 @@ $payloadEventClass$configEventClasses
                     l.accept(ev);
                     if (ev.isCanceled()) return ev.getCancellationResult() == InteractionResult.PASS ? InteractionResult.FAIL : ev.getCancellationResult();
                     return ev.getCancellationResult();
+                });
+            } else if (cls == EntityInteractEvent.class) {
+                Consumer<EntityInteractEvent> l = (Consumer<EntityInteractEvent>) listener;
+                UseEntityCallback.EVENT.register((player, world, hand, entity, hitResult) -> {
+                    EntityInteractEvent ev = new EntityInteractEvent(player, world, hand, entity);
+                    l.accept(ev);
+                    if (ev.isCanceled()) return ev.getCancellationResult() == InteractionResult.PASS ? InteractionResult.FAIL : ev.getCancellationResult();
+                    return InteractionResult.PASS;
+                });
+            } else if (cls == EntityInteractSpecificEvent.class) {
+                Consumer<EntityInteractSpecificEvent> l = (Consumer<EntityInteractSpecificEvent>) listener;
+                UseEntityCallback.EVENT.register((player, world, hand, entity, hitResult) -> {
+                    if (hitResult == null) return InteractionResult.PASS;
+                    Vec3 localPos = hitResult.getLocation().subtract(entity.position());
+                    EntityInteractSpecificEvent ev = new EntityInteractSpecificEvent(player, world, hand, entity, localPos);
+                    l.accept(ev);
+                    if (ev.isCanceled()) return ev.getCancellationResult() == InteractionResult.PASS ? InteractionResult.FAIL : ev.getCancellationResult();
+                    return InteractionResult.PASS;
+                });
+            } else if (cls == BreakBlockEvent.class) {
+                Consumer<BreakBlockEvent> l = (Consumer<BreakBlockEvent>) listener;
+                PlayerBlockBreakEvents.BEFORE.register((world, player, pos, state, blockEntity) -> {
+                    BreakBlockEvent ev = new BreakBlockEvent(world, player, pos, state);
+                    l.accept(ev);
+                    return !ev.isCanceled();
                 });
             } else if (cls == PlayerLoggedInEvent.class) {
                 Consumer<PlayerLoggedInEvent> l = (Consumer<PlayerLoggedInEvent>) listener;
