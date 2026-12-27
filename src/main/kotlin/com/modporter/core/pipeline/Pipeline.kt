@@ -7,6 +7,7 @@ import com.modporter.platforms.ObservedGradleModuleSelection
 import java.util.concurrent.TimeUnit
 
 private val logger = KotlinLogging.logger {}
+private val STAGED_VETO = ReportNote("Transaction", "Refused, 0 applied.")
 
 /**
  * Pipeline orchestrator that runs transformation passes in order.
@@ -22,7 +23,52 @@ class Pipeline(
      * Run all applicable passes on the project.
      */
     fun run(projectDir: Path): PipelineResult =
-        recordTiming("pipeline", pipelineName) { runPasses(projectDir) }
+        if (passes.any { it is StagedPass }) runStaged(projectDir, null)
+        else recordTiming("pipeline", pipelineName) { runPasses(projectDir) }
+
+    fun runStaged(projectDir: Path, output: Path?): PipelineResult {
+        require(passes.isNotEmpty() && passes.all { it is StagedPass }) { "Cannot mix staged and immediate passes" }
+        val project = StagedProject(projectDir.toAbsolutePath().normalize())
+        val results = mutableListOf<PassResult>()
+        val ordered = passes.filterIsInstance<StagedPass>().sortedBy { it.order }
+        fun blocked() = results.any { it.errorCount != 0 || it.skipped.isNotEmpty() }
+        fun fail(reason: String) {
+            val pass = ordered.getOrNull(results.size)
+            if (pass == null) {
+                val last = results.last()
+                results[results.lastIndex] = last.copy(errors = last.errors + reason)
+            } else results.add(PassResult(pass.name, emptyList(), errors = listOf(reason),
+                registeredRuleIds = pass.registeredRuleIds))
+        }
+        try {
+            StagedProject.checkComponents(project.root)
+            for (pass in ordered) {
+                require(migrationContext?.let { pass.isApplicable(project.root, it) } ?: pass.isApplicable(project.root)) {
+                    "Required staged pass is not applicable"
+                }
+                val staged = pass.stage(project)
+                val relative = staged.copy(
+                    changes = staged.changes.map { it.copy(file = project.root.relativize(it.file)) },
+                    refusals = staged.refusals.map { it.copy(file = project.root.relativize(it.file),
+                        reason = com.modporter.report.ReportPaths.clean(it.reason)) },
+                    fallbacks = staged.fallbacks.map { it.copy(file = project.root.relativize(it.file)) },
+                )
+                results.add(summarizePass(pass, relative))
+                if (blocked()) break
+            }
+            if (!dryRun && !blocked()) project.publish(output)
+        } catch (failure: IllegalArgumentException) {
+            fail("[NON_LOSSLESS_FEATURE] " + com.modporter.report.ReportPaths.clean(failure.message.orEmpty()))
+        } catch (failure: java.io.IOException) {
+            fail("[IO_FAILURE] Project transaction failed (${failure.javaClass.simpleName}).")
+        }
+        val finalResults = if (!blocked()) results else results.mapIndexed { index, pass ->
+            pass.copy(changes = emptyList(), hiddenRuleChanges = emptyMap(), acceptedMatches = emptyList(),
+                notes = if (index == 0) listOf(STAGED_VETO) else emptyList())
+        }
+        return PipelineResult(finalResults, dryRun, pipelineName, migrationContext,
+            ordered.drop(results.size).map { UnrunPass(it.name, PassSkipReason.EARLIER_FAILURE, it.registeredRuleIds) })
+    }
 
     enum class ObservedPhase { MODULE, BUILD_ROOT }
 
@@ -187,6 +233,7 @@ data class PipelineResult(
     val migrationContext: com.modporter.routes.MigrationContext? = null,
     val unrunPasses: List<UnrunPass> = emptyList()
 ) {
+    val refusedWithoutPublication get() = passResults.any { STAGED_VETO in it.notes }
     val totalChanges get() = passResults.sumOf { it.changeCount }
     val totalErrors get() = passResults.sumOf { it.errorCount }
     val totalSkipped get() = passResults.sumOf { it.skipped.size }
@@ -201,6 +248,7 @@ data class PipelineResult(
         }
         appendLine("───────────────────────────────────────────")
         appendLine("  Total changes: $totalChanges")
+        if (refusedWithoutPublication) appendLine("  Refused, 0 applied.")
         appendLine("  Total skipped: $totalSkipped")
         appendLine("  Total errors: $totalErrors")
         appendLine("═══════════════════════════════════════════")

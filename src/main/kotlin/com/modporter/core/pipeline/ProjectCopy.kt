@@ -6,7 +6,9 @@ import kotlin.io.path.*
 
 /** Copy project inputs, without carrying previous Gradle outputs or Minecraft worlds into a new port. */
 object ProjectCopy {
-    fun copy(source: Path, destination: Path) {
+    fun copy(source: Path, destination: Path) = copy(source, destination) {}
+
+    internal fun copy(source: Path, destination: Path, checkEntry: (Path) -> Unit) {
         val root = source.toRealPath()
         val target = resolveDestination(destination)
         require(!target.startsWith(root)) { "Output must not be inside the source project" }
@@ -14,6 +16,7 @@ object ProjectCopy {
         val generated = setOf(".git", ".gradle", "build", "out", "run", "run-client", "run-server", "runs")
         Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
             override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                checkEntry(dir)
                 val parentBuild = dir.parent == root || dir.parent?.resolve("build.gradle")?.isRegularFile() == true ||
                     dir.parent?.resolve("build.gradle.kts")?.isRegularFile() == true
                 if (dir != root && parentBuild && dir.name in generated) return FileVisitResult.SKIP_SUBTREE
@@ -22,6 +25,7 @@ object ProjectCopy {
                 return FileVisitResult.CONTINUE
             }
             override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                checkEntry(file)
                 require(!attrs.isSymbolicLink) { "Linked project input needs an explicit source copy: $file" }
                 if (file.parent == root && file.name == ".git") return FileVisitResult.CONTINUE
                 Files.copy(file, target.resolve(root.relativize(file)), StandardCopyOption.REPLACE_EXISTING)

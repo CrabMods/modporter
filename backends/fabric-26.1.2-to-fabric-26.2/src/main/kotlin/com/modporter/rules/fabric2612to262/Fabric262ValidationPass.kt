@@ -5,7 +5,8 @@ import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.type.ClassOrInterfaceType
-import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.StagedPass
+import com.modporter.core.pipeline.StagedProject
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ReportNote
 import com.modporter.core.pipeline.RuleExecution
@@ -19,7 +20,7 @@ import java.nio.file.Path
  */
 internal class Fabric262ValidationPass(
     private val sdk: Fabric262SdkContext,
-) : Pass {
+) : StagedPass {
     override val name = "Fabric 26.1.2 -> 26.2 Validation"
     override val order = 40
 
@@ -67,11 +68,8 @@ internal class Fabric262ValidationPass(
             context.target.platform == "fabric@26.2" &&
             isApplicable(projectDir)
 
-    override fun analyze(projectDir: Path): PassResult = execute(projectDir)
-    override fun apply(projectDir: Path): PassResult = execute(projectDir)
-
-    private fun execute(projectDir: Path): PassResult {
-        val root = projectDir.toAbsolutePath().normalize()
+    override fun stage(project: StagedProject): PassResult {
+        val root = project.root
         val info = Fabric262ProjectLayout.inspect(root)
         val exec = RuleExecution()
         val parser = JavaParser(
@@ -82,7 +80,7 @@ internal class Fabric262ValidationPass(
 
         val parsed = linkedMapOf<Path, CompilationUnit>()
         for (file in info.allJavaFiles) {
-            val result = parser.parse(file)
+            val result = parser.parse(project.text(file))
             if (!result.isSuccessful || result.result.isEmpty) {
                 exec.match(RULE_VALIDATE_NO_DELETED_APIS, file, 1).refuse(
                     "[NON_LOSSLESS_FEATURE] Failed to parse Java AST during validation."

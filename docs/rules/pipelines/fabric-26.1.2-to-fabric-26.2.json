@@ -16,6 +16,8 @@
     "Fabric262ProjectLayout.kt",
     "Fabric262SdkContext.kt",
     "Fabric262ApiPass.kt",
+    "Fabric262BuildScript.kt",
+    "Fabric262Ranges.kt",
     "Fabric262GradleAndResourcePass.kt",
     "Fabric262ValidationPass.kt"
   ]

@@ -1,5 +1,20 @@
 package com.modporter.rules.fabric2612to262
 
+import com.modporter.core.pipeline.Pipeline
+import com.modporter.core.pipeline.PipelineResult
+import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.StagedPass
+import com.modporter.core.pipeline.StagedProject
+import com.modporter.report.ReportGenerator
+import com.modporter.registry.PipelineOptions
+import com.modporter.routes.MigrationEngine
+import com.modporter.routes.MigrationPlan
+import com.modporter.routes.MigrationRoutes
+import java.security.MessageDigest
+import java.util.HexFormat
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.nio.file.Files
@@ -59,7 +74,7 @@ class Fabric262MigrationTest {
             root.resolve("build.gradle").writeText(
                 """
                 plugins {
-                    id '$loomPlugin' version '$loomVersionSpec'
+                    id '$loomPlugin' version "$loomVersionSpec"
                 }
                 dependencies {
                     minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
@@ -82,6 +97,210 @@ class Fabric262MigrationTest {
             val target = root.resolve("src/main/java/$rel")
             Files.createDirectories(target.parent)
             target.writeText(body)
+        }
+    }
+
+    private fun migrate(root: Path, output: Path? = null, preview: Boolean = false, injected: StagedPass? = null): PipelineResult {
+        if (injected == null) {
+            val route = requireNotNull(MigrationRoutes.get("fabric-26.1.2-to-fabric-26.2"))
+            val context = MigrationEngine.context(MigrationPlan(route.source, route.target, listOf(route)),
+                allowExperimental = true)
+            return MigrationEngine.runTo(root, output, context, PipelineOptions(offline = true), dryRun = preview)
+        }
+        val sdk = Fabric262SdkContext(null)
+        return Pipeline(listOfNotNull(Fabric262ApiPass(sdk), Fabric262GradleAndResourcePass(sdk), injected,
+            Fabric262ValidationPass(sdk)), dryRun = preview).runStaged(root, output)
+    }
+
+    // Snapshot the entire isolated case (input, output, external sentinels) BEFORE cleanup.
+    // Missing/extra paths, empty directories, link destinations and file bytes all count.
+    private fun snapshot(case: Path): Map<String, String> = Files.walk(case).use { paths ->
+        paths.toList().associate { path ->
+            case.relativize(path).toString() to when {
+                Files.isSymbolicLink(path) -> "link:" + Files.readSymbolicLink(path)
+                Files.isDirectory(path) -> "directory"
+                else -> HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path)))
+            }
+        }
+    }
+
+    private fun refused(case: Path, root: Path, output: Path?, preview: Boolean, injected: StagedPass? = null): PipelineResult {
+        val before = snapshot(case)
+        val result = migrate(root, output, preview, injected)
+        assertEquals(before, snapshot(case))
+        assertTrue(result.totalErrors > 0, result.summary())
+        assertEquals(0, result.totalChanges)
+        assertTrue("0 applied" in result.summary())
+        assertTrue(result.passResults.flatMap { it.ruleOutcomes() }.all { it.changes == 0 && it.hiddenChanges == 0 })
+        return result
+    }
+
+    private val convertible = """
+        import net.minecraft.core.BlockPos;
+        class Good { Object get(BlockPos pos) { return pos.getCenter(); } }
+    """.trimIndent()
+
+    @Test
+    fun `rejects rooted drive relative and escaping metadata and Gradle roots before preview or apply`() {
+        for (kind in listOf("mixin", "object", "java", "resources")) {
+            for (index in 0..5) {
+                val case = tempDir.resolve("escape-$kind-$index")
+                val root = case.resolve("input")
+                writeProject(root, javaFiles = mapOf("Good.java" to convertible))
+                val outside = Files.createDirectory(case.resolve("outside"))
+                val sentinel = outside.resolve("external.json")
+                sentinel.writeText("""{"compatibilityLevel":"JAVA_21"}""")
+                outside.resolve("Good.java").writeText(convertible)
+                val mixin = kind == "mixin" || kind == "object"
+                val path = listOf(
+                    (if (mixin) sentinel else outside).toAbsolutePath().toString().replace('\\', '/'),
+                    if (mixin) "../../../../outside/external.json" else "../outside",
+                    "C:drive-relative", "C:/absolute", "//server/share", "\\rooted"
+                )[index]
+                if (mixin) {
+                    val file = root.resolve("src/main/resources/fabric.mod.json")
+                    val cfg = JsonPrimitive(path).toString()
+                    val entry = if (kind == "mixin") cfg else """{"config":$cfg,"environment":"client"}"""
+                    file.writeText(file.readText().replace("\"demo.mixins.json\"", entry))
+                } else {
+                    val file = root.resolve("build.gradle")
+                    file.writeText(file.readText() + "sourceSets.main.$kind.srcDirs += ['$path']\n")
+                }
+                refused(case, root, null, true)
+                refused(case, root, null, false)
+                refused(case, root, case.resolve("new-output"), false)
+            }
+        }
+    }
+
+    @Test
+    fun `rejects linked leaf and parent while preserving external sentinels and link targets`() {
+        for (leaf in listOf(true, false)) {
+            val case = tempDir.resolve("linked-$leaf")
+            val root = case.resolve("input")
+            writeProject(root)
+            val outside = Files.createDirectory(case.resolve("external"))
+            val sentinel = outside.resolve("config.json")
+            sentinel.writeText("""{"compatibilityLevel":"JAVA_21"}""")
+            val resources = root.resolve("src/main/resources")
+            Files.createSymbolicLink(resources.resolve("linked"), if (leaf) sentinel else outside)
+            val file = resources.resolve("fabric.mod.json")
+            file.writeText(file.readText().replace("demo.mixins.json", if (leaf) "linked" else "linked/config.json"))
+            refused(case, root, null, true)
+            refused(case, root, null, false)
+            refused(case, root, case.resolve("output"), false)
+        }
+    }
+
+    @Test
+    fun `rejects linked Java roots and files before solving or staging`() {
+        for (leaf in listOf(true, false)) {
+            val case = tempDir.resolve("java-link-$leaf")
+            val root = case.resolve("input")
+            writeProject(root)
+            val outside = Files.createDirectory(case.resolve("external"))
+            val sentinel = outside.resolve("Good.java")
+            sentinel.writeText(convertible)
+            if (leaf) {
+                val source = Files.createDirectories(root.resolve("src/main/java"))
+                Files.createSymbolicLink(source.resolve("Good.java"), sentinel)
+            } else {
+                Files.createSymbolicLink(root.resolve("extra"), outside)
+                val build = root.resolve("build.gradle")
+                build.writeText(build.readText() + "sourceSets.main.java.srcDirs += ['extra']\n")
+            }
+            refused(case, root, null, true)
+            refused(case, root, null, false)
+            refused(case, root, case.resolve("output"), false)
+        }
+    }
+
+    @Test
+    fun `early and late veto keep whole trees unchanged in both orders and output modes`() {
+        for (badFirst in listOf(true, false)) for (veto in listOf("api", "loom", "pack", "validation")) {
+            for (mode in listOf("in-place", "new", "empty", "populated")) {
+                val case = tempDir.resolve("$veto-$mode-$badFirst")
+                val root = case.resolve("input")
+                val bad = when (veto) {
+                    "api" -> """
+                        import net.minecraft.client.Minecraft;
+                        import net.minecraft.core.BlockPos;
+                        class Bad { Object use(Minecraft mc, BlockPos pos) { mc.screen = null; return pos.getCenter(); } }
+                    """.trimIndent()
+                    else -> "class Bad {}"
+                }
+                val names = if (badFirst) "A.java" to "Z.java" else "Z.java" to "A.java"
+                writeProject(root, javaFiles = mapOf(names.first to bad, names.second to convertible),
+                    loomPlugin = if (veto == "loom") "net.fabricmc.fabric-loom-remap" else "net.fabricmc.fabric-loom",
+                    packMcmeta = if (veto == "pack") """{"pack":{},"overlays":{}}""" else null)
+                case.resolve("sentinel").writeText("untouched")
+                val output = case.resolve("output").takeUnless { mode == "in-place" }
+                if (mode == "empty" || mode == "populated") Files.createDirectory(requireNotNull(output))
+                if (mode == "populated") output!!.resolve("prior").writeText("preserve")
+                // Introduce an invalid import ONLY in the overlay after the build pass.
+                val injected = if (veto != "validation") null else object : StagedPass {
+                    override val name = "Validation negative control"
+                    override val order = 35
+                    override fun stage(project: StagedProject): PassResult {
+                        val path = project.root.resolve("src/main/java/${names.first}")
+                        val early = project.root.resolve("src/main/java/${names.second}")
+                        assertTrue("Vec3.atCenterOf(pos)" in project.text(early))
+                        assertTrue("pos.getCenter()" in early.readText())
+                        assertTrue("9.9.4" in project.text(project.root.resolve("gradle/wrapper/gradle-wrapper.properties")))
+                        project.replace(path, "import net.minecraft.util.Tuple; class Bad {}")
+                        return PassResult(name, emptyList())
+                    }
+                }
+                val result = refused(case, root, output, false, injected)
+                val ids = result.passResults.flatMap { it.refusals }.map { it.ruleId }
+                val expected = when (veto) {
+                    "api" -> Fabric262ApiPass.RULE_NON_LOSSLESS_REFUSAL
+                    "loom" -> Fabric262GradleAndResourcePass.RULE_REMAP_REFUSAL
+                    "pack" -> Fabric262GradleAndResourcePass.RULE_PACK_MCMETA
+                    else -> Fabric262ValidationPass.RULE_VALIDATE_NO_DELETED_APIS
+                }
+                assertTrue(expected in ids, "$veto $ids")
+                if (veto == "pack") {
+                    val report = case.resolve("refused.md")
+                    ReportGenerator().generate(result, report)
+                    assertTrue("REFUSED (0 applied)" in report.readText())
+                    assertTrue("**Total changes**: 0" in report.readText())
+                    val json = case.resolve("refused.json")
+                    ReportGenerator().generateRuleReport(result, json)
+                    assertEquals("0", Json.parseToJsonElement(json.readText()).jsonObject.getValue("applied").toString())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `preview is read only and successful publication includes Java build and owned mixin edits`() {
+        for (mode in listOf("in-place", "new", "empty")) {
+            val case = tempDir.resolve("success-$mode")
+            val root = case.resolve("input")
+            writeProject(root, javaFiles = mapOf("Good.java" to convertible, "Other.java" to "class Other {}"))
+            val build = root.resolve("build.gradle")
+            build.writeText(build.readText() + "sourceSets.main.java.srcDirs += ['extra/java']\n")
+            val extra = Files.createDirectories(root.resolve("extra/java"))
+            extra.resolve("More.java").writeText(convertible.replace("Good", "More"))
+            val output = case.resolve("output").takeUnless { mode == "in-place" }
+            if (mode == "empty") Files.createDirectory(requireNotNull(output))
+            val before = snapshot(case)
+            val preview = migrate(root, output, true)
+            assertEquals(0, preview.totalErrors, preview.toString())
+            assertTrue(preview.totalChanges > 0)
+            assertEquals(before, snapshot(case))
+            val original = snapshot(root)
+            val applied = migrate(root, output)
+            assertEquals(0, applied.totalErrors, applied.toString())
+            assertEquals(preview.totalChanges, applied.totalChanges)
+            if (output != null) assertEquals(original, snapshot(root))
+            val target = output ?: root
+            assertTrue("Vec3.atCenterOf(pos)" in target.resolve("src/main/java/Good.java").readText())
+            assertTrue("Vec3.atCenterOf(pos)" in target.resolve("extra/java/More.java").readText())
+            assertTrue("JAVA_25" in target.resolve("src/main/resources/demo.mixins.json").readText())
+            assertTrue("9.9.4" in target.resolve("gradle/wrapper/gradle-wrapper.properties").readText())
+            assertEquals(original.keys, snapshot(target).keys)
         }
     }
 
@@ -251,7 +470,7 @@ class Fabric262MigrationTest {
 
         // Property-driven loom version interpolation must remain intact
         val build = proj.resolve("build.gradle").readText()
-        assertTrue(build.contains("version '\${loom_version}'"))
+        assertTrue(build.contains("version \"\${loom_version}\""))
 
         val fmj = proj.resolve("src/main/resources/fabric.mod.json").readText()
         assertTrue(fmj.contains(""""minecraft": "26.2.x""""))
@@ -748,6 +967,29 @@ class Fabric262MigrationTest {
         assertTrue(outOk.contains("import net.minecraft.server.notifications.NotificationManager;"))
         assertTrue(outOk.contains("ManagementServer mpAppendedArg0, NotificationManager mpAppendedArg1, CallbackInfo ci"))
 
+        val collision = tempDir.resolve("inject-collisions")
+        val path = "com/synth/demo/mixin/ServerMixin.java"
+        writeProject(collision, javaFiles = mapOf(path to """
+            package com.synth.demo.mixin;
+            import net.minecraft.server.dedicated.DedicatedServer;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+            @Mixin(DedicatedServer.class)
+            class ServerMixin {
+                @Inject(method = "<init>", at = @At("TAIL"))
+                private void onInit(Thread t, String name, CallbackInfo ci) {
+                    int mpAppendedArg0 = 7;
+                    java.util.function.IntUnaryOperator op = mpAppendedArg1 -> mpAppendedArg1 + mpAppendedArg0;
+                    if ((Object) name instanceof String mpAppendedArg2) System.out.println(mpAppendedArg2);
+                }
+            }
+        """.trimIndent()))
+        assertEquals(0, Fabric262ApiPass(ctx).apply(collision).errorCount)
+        val handler = collision.resolve("src/main/java/$path").readText()
+        assertTrue("ManagementServer mpAppendedArg3, NotificationManager mpAppendedArg4, CallbackInfo ci" in handler)
+
         val projBad = tempDir.resolve("inject-incompat")
         writeProject(
             projBad,
@@ -1230,6 +1472,111 @@ class Fabric262MigrationTest {
         assertEquals(0, Fabric262GradleAndResourcePass(ctx).apply(projOpen).errorCount)
         val fmjOpen = projOpen.resolve("src/main/resources/fabric.mod.json").readText()
         assertTrue(fmjOpen.contains(""""minecraft":">=26.1.2"""") || fmjOpen.contains(""""minecraft": ">=26.1.2""""))
+    }
+
+    @Test
+    fun `explicit subtype overloads and overrides retain project dispatch`() {
+        val root = tempDir.resolve("dispatch")
+        writeProject(root, javaFiles = mapOf("Calls.java" to """
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.phys.Vec3;
+            import net.minecraft.client.renderer.GameRenderer;
+            class Renderer extends GameRenderer {
+                int getNightVisionScale(String text, int i) { return i; }
+                int check() { return this.getNightVisionScale("debug", 1); }
+            }
+            class Local extends BlockPos {
+                @Override public Vec3 getCenter() { return null; }
+                Object use() { return this.getCenter(); }
+            }
+            class Child extends Local {}
+            class Calls {
+                Object local(Child child) { return child.getCenter(); }
+                Object direct(BlockPos pos) { return pos.getCenter(); }
+                Object camera(GameRenderer renderer) { return renderer.getMainCamera(); }
+            }
+        """.trimIndent()))
+        assertEquals(0, migrate(root).totalErrors)
+        val output = root.resolve("src/main/java/Calls.java").readText()
+        assertTrue("""this.getNightVisionScale("debug", 1)""" in output)
+        assertTrue("this.getCenter()" in output && "child.getCenter()" in output)
+        assertTrue("Vec3.atCenterOf(pos)" in output && "renderer.mainCamera()" in output)
+    }
+
+    @Test
+    fun `refuses shared or opaque property consumers independent of order`() {
+        val loader = """implementation "net.fabricmc:fabric-loader:${'$'}{shared}""""
+        for ((index, other) in listOf(
+            """implementation "other:library:${'$'}{shared}"""",
+            """implementation "net.fabricmc.fabric-api:fabric-api:${'$'}{shared}"""",
+            """implementation "other:library:${'$'}{project.property("shared")}"""",
+            """implementation "other:library:${'$'}{project.property(key)}""""
+        ).withIndex()) for (reverse in listOf(false, true)) {
+            val case = tempDir.resolve("consumer-$index-$reverse")
+            val root = case.resolve("input")
+            writeProject(root)
+            val props = root.resolve("gradle.properties")
+            props.writeText(props.readText() + "shared=0.19.5\n")
+            val build = root.resolve("build.gradle")
+            val calls = if (reverse) "$other\n$loader" else "$loader\n$other"
+            build.writeText(build.readText() + "dependencies {\n$calls\n}\n")
+            val result = refused(case, root, null, false)
+            assertTrue(result.passResults.flatMap { it.refusals }.any {
+                it.ruleId == Fabric262GradleAndResourcePass.RULE_GRADLE_PROPERTIES
+            })
+        }
+    }
+
+    @Test
+    fun `two consumers of one proven version key migrate together`() {
+        val root = tempDir.resolve("one-owner")
+        writeProject(root)
+        val props = root.resolve("gradle.properties")
+        props.writeText(props.readText().replace("minecraft_version", "shared"))
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText().replace("minecraft_version", "shared") +
+            "dependencies { minecraft \"com.mojang:minecraft:\${shared}\" }\n")
+        val result = migrate(root)
+        assertEquals(0, result.totalErrors, result.toString())
+        assertTrue("shared=26.2\n" in props.readText())
+    }
+
+    @Test
+    fun `only the active dependency statement changes even for identical fixture literals`() {
+        val root = tempDir.resolve("fixture-literal")
+        writeProject(root, kotlinDsl = true)
+        val build = root.resolve("build.gradle.kts")
+        val fixture = """
+            // minecraft("com.mojang:minecraft:26.1.2")
+            tasks.register("example") { println("com.mojang:minecraft:26.1.2") }
+        """.trimIndent()
+        build.writeText(build.readText() + fixture)
+        assertEquals(0, migrate(root).totalErrors)
+        assertTrue("""minecraft("com.mojang:minecraft:26.2")""" in build.readText())
+        assertTrue(build.readText().endsWith(fixture))
+    }
+
+    @Test
+    fun `range alternatives remain disjunctive and empty or incompatible sources veto publication`() {
+        val root = tempDir.resolve("alternatives")
+        writeProject(root)
+        val file = root.resolve("src/main/resources/fabric.mod.json")
+        file.writeText(file.readText().replace("\"~26.1.2\"", """["26.0.1",">=26.1.2 <26.1.9"]"""))
+        assertEquals(0, migrate(root).totalErrors)
+        val deps = Json.parseToJsonElement(file.readText()).jsonObject.getValue("depends").jsonObject
+        assertEquals("""["26.0.1",">=26.2 <26.3"]""", deps.getValue("minecraft").toString())
+        val split = tempDir.resolve("split-or")
+        val splitInput = split.resolve("input")
+        writeProject(splitInput)
+        val metadata = splitInput.resolve("src/main/resources/fabric.mod.json")
+        metadata.writeText(metadata.readText().replace("\"~26.1.2\"", """[">=26.1.2","<26.2"]"""))
+        refused(split, splitInput, null, false)
+        for ((i, range) in listOf(">26.1.9 <=26.1.1", ">26.1.2 <26.2", ">=26.1.2 <26.1.2", "nonsense").withIndex()) {
+            val case = tempDir.resolve("bad-range-$i")
+            val input = case.resolve("input")
+            writeProject(input, mcRange = range, javaFiles = mapOf("Good.java" to convertible))
+            refused(case, input, null, false)
+        }
     }
 
     @Test

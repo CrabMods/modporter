@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import zipfile
@@ -166,6 +167,100 @@ def _find_built_jars(project_dir: Path) -> list[Path]:
     ]
 
 
+def _class_name(data: bytes) -> str:
+    """Read this_class rather than trusting the archive entry name."""
+    if data[:4] != b"\xca\xfe\xba\xbe":
+        raise ValueError("Entrypoint is not a class file")
+    count = struct.unpack_from(">H", data, 8)[0]
+    pool: dict[int, bytes | int] = {}
+    offset, index = 10, 1
+    widths = {3: 4, 4: 4, 5: 8, 6: 8, 8: 2, 9: 4, 10: 4, 11: 4, 12: 4,
+              15: 3, 16: 2, 17: 4, 18: 4, 19: 2, 20: 2}
+    while index < count:
+        tag = data[offset]
+        offset += 1
+        if tag == 1:
+            length = struct.unpack_from(">H", data, offset)[0]
+            offset += 2
+            pool[index] = data[offset:offset + length]
+            offset += length
+        elif tag == 7:
+            pool[index] = struct.unpack_from(">H", data, offset)[0]
+            offset += 2
+        else:
+            offset += widths[tag]
+        index += 2 if tag in (5, 6) else 1
+    this_class = struct.unpack_from(">H", data, offset + 2)[0]
+    name_index = pool[this_class]
+    if not isinstance(name_index, int) or len(data) < offset + 14:
+        raise ValueError("Invalid entrypoint class")
+    name = pool[name_index]
+    if not isinstance(name, bytes):
+        raise ValueError("Invalid entrypoint name")
+    return name.decode("utf-8")
+
+
+def _payload_identity(source: Path, ported: Path) -> tuple[str, dict, set[str]]:
+    def descriptor(root: Path) -> dict:
+        return json.loads((root / "src/main/resources/fabric.mod.json").read_text(encoding="utf-8"))
+
+    original, target = descriptor(source), descriptor(ported)
+    props = {}
+    prop_file = source / "gradle.properties"
+    if prop_file.is_file():
+        for line in prop_file.read_text(encoding="utf-8").splitlines():
+            key, sep, value = line.partition("=")
+            if sep and not key.strip().startswith(("#", "!")):
+                props[key.strip()] = value.strip()
+    if not original.get("id") or original.get("schemaVersion") != 1 or not original.get("entrypoints"):
+        raise ValueError("Missing source Fabric loader identity")
+    for key in ("schemaVersion", "id", "version", "entrypoints", "environment"):
+        if original.get(key) != target.get(key):
+            raise ValueError(f"Changed Fabric identity field {key}")
+    version = original["version"]
+    if version in ("${version}", "${mod_version}"):
+        version = props["mod_version"]
+    if not isinstance(version, str) or not version or "$" in version:
+        raise ValueError("Unresolved archive version")
+    target["version"] = version
+    classes = set()
+    for entries in original["entrypoints"].values():
+        if not isinstance(entries, list):
+            raise ValueError("Invalid Fabric entrypoints")
+        for entry in entries:
+            value = entry if isinstance(entry, str) else entry["value"]
+            name = value.split("::", 1)[0]
+            if not name or "/" in name or "${" in name or ".." in name:
+                raise ValueError("Opaque entrypoint")
+            classes.add(name.replace(".", "/"))
+    if not classes or not target.get("depends", {}).get("minecraft"):
+        raise ValueError("Missing expected class or Minecraft dependency")
+    base = props.get("archives_base_name", original["id"])
+    return f"{base}-{version}.jar", target, classes
+
+
+def _verify_payload(jars: list[Path], identity: tuple[str, dict, set[str]]) -> None:
+    expected_name, expected, classes = identity
+    if len(jars) != 1 or jars[0].name != expected_name:
+        raise ValueError("Expected exactly one matching mod archive")
+    with zipfile.ZipFile(jars[0]) as archive:
+        names = archive.namelist()
+        stale = {"mods.toml", "neoforge.mods.toml", "mcmod.info", "quilt.mod.json"}
+        if (names.count("fabric.mod.json") != 1 or len(set(names)) != len(names)
+                or any(n.replace("\\", "/").lower().split("/")[-1] in stale
+                       or (n.lower().endswith("fabric.mod.json") and n != "fabric.mod.json") for n in names)):
+            raise ValueError("Missing, stale or duplicate loader descriptor")
+        actual = json.loads(archive.read("fabric.mod.json"))
+        if actual != expected:
+            raise ValueError("Packaged Fabric descriptor differs from the ported project")
+        for name in classes:
+            path = name + ".class"
+            if path not in names or _class_name(archive.read(path)) != name:
+                raise ValueError("Missing or mismatched Fabric entrypoint class")
+        if archive.testzip() is not None:
+            raise ValueError("Corrupt mod archive")
+
+
 def _gradle_env(base_env: dict[str, str], jdk_home: Path, gradle_home: Path) -> dict[str, str]:
     env = base_env.copy()
     env["JAVA_HOME"] = str(jdk_home)
@@ -253,7 +348,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     report_text = report_path.read_text(encoding="utf-8")
     if not all(f"**Total {m}**: 0" in report_text for m in ("errors", "skipped")):
-        raise RuntimeError(f"Port report recorded errors in {report_path}")
+        raise RuntimeError("Port report recorded errors")
+    identity = _payload_identity(input_dir, ported_dir)
+    if not args.source and identity[1]["depends"]["minecraft"] != "~26.2":
+        raise ValueError("Wrong target Minecraft dependency")
 
     subprocess.run(
         [
@@ -271,11 +369,7 @@ def main(argv: list[str] | None = None) -> int:
         check=True,
     )
     built_jars = _find_built_jars(ported_dir)
-    if not built_jars:
-        raise RuntimeError("No built JAR produced")
-    for b in built_jars:
-        if not zipfile.is_zipfile(b):
-            raise RuntimeError(f"Invalid JAR: {b}")
+    _verify_payload(built_jars, identity)
 
     args.result.parent.mkdir(parents=True, exist_ok=True)
     args.result.write_text(
@@ -284,6 +378,8 @@ def main(argv: list[str] | None = None) -> int:
                 "passed": True,
                 "sdkLock": _sha256(sdk_lock),
                 "producer": producer_sha,
+                "targetSha256": _sha256(built_jars[0]),
+                "reportSha256": _sha256(report_path),
                 "report": report_path.relative_to(work).as_posix(),
                 "project": ported_dir.relative_to(work).as_posix(),
                 "built": [p.relative_to(work).as_posix() for p in built_jars],

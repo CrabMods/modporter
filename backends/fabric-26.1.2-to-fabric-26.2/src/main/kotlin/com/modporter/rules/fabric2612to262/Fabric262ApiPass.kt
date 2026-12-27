@@ -25,6 +25,7 @@ import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.ThisExpr
@@ -36,14 +37,14 @@ import com.github.javaparser.ast.type.Type
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.StagedPass
+import com.modporter.core.pipeline.StagedProject
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ReportNote
 import com.modporter.core.pipeline.RuleExecution
 import com.modporter.routes.MigrationContext
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
-import kotlin.io.path.writeText
 
 /**
  * Pure JavaParser AST + JLS symbol-ownership pass applying verified unobfuscated
@@ -54,7 +55,7 @@ import kotlin.io.path.writeText
  */
 internal class Fabric262ApiPass(
     private val sdk: Fabric262SdkContext,
-) : Pass {
+) : StagedPass {
     override val name = "Fabric 26.1.2 -> 26.2 API"
     override val order = 20
 
@@ -153,16 +154,13 @@ internal class Fabric262ApiPass(
             context.target.platform == "fabric@26.2" &&
             isApplicable(projectDir)
 
-    override fun analyze(projectDir: Path): PassResult = execute(projectDir, write = false)
-
-    override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
-
-    private fun execute(projectDir: Path, write: Boolean): PassResult {
-        val root = projectDir.toAbsolutePath().normalize()
+    override fun stage(project: StagedProject): PassResult {
+        val root = project.root
         val info = Fabric262ProjectLayout.inspect(root)
         val changes = mutableListOf<Change>()
         val exec = RuleExecution()
 
+        val javaFiles = info.allJavaFiles // Validate every source path before constructing a solver.
         val sourceSolver = sdk.createSourceSolver(info)
         val targetSolver = sdk.createTargetSolver(info)
         val parserCfg = ParserConfiguration()
@@ -177,7 +175,7 @@ internal class Fabric262ApiPass(
 
         val parsed = linkedMapOf<Path, CompilationUnit>()
         var parseErrors = 0
-        for (file in info.allJavaFiles) {
+        for (file in javaFiles) {
             val result = parser.parse(file)
             if (!result.isSuccessful || result.result.isEmpty) {
                 parseErrors++
@@ -333,16 +331,14 @@ internal class Fabric262ApiPass(
 
             if (fileModified) {
                 pruneUnusedExplicitImports(cu, potentiallyOrphanedImports)
-                if (write) {
-                    file.writeText(cu.toString(), UTF_8)
-                }
+                project.replace(file, cu.toString())
             }
         }
 
         val notes = listOf(
             ReportNote(
                 "Fabric262ApiPass",
-                "Analyzed ${parsed.size}/${info.allJavaFiles.size} Java files for Fabric 26.1.2 -> 26.2 API rules (changes=${changes.size}, write=$write)."
+                "Analyzed ${parsed.size}/${javaFiles.size} Java files for Fabric 26.1.2 -> 26.2 API rules."
             )
         )
         return exec.recordIn(
@@ -877,7 +873,8 @@ internal class Fabric262ApiPass(
                         val ext = extensions.single()
                         val addedRawJvmTypes = ext.rawParamJvmTypes.subList(expectedDstParamFqns.size, ext.rawParamJvmTypes.size)
                         val before = md.declarationAsString
-                        val existingNames = md.parameters.map { it.nameAsString }.toMutableSet()
+                        // Also reserve nested locals, catch/lambda parameters, patterns and field uses.
+                        val existingNames = md.findAll(SimpleName::class.java).mapTo(mutableSetOf()) { it.identifier }
                         var argNum = 0
                         val inserted = mutableListOf<Parameter>()
                         for (rawJvm in addedRawJvmTypes) {
@@ -1550,22 +1547,10 @@ internal class Fabric262ApiPass(
             }
 
             val candidates = renamesByNameArity[mc.nameAsString to mc.arguments.size] ?: continue
-            val receiverFqn: String?
-            var shadowedInEnclosing = false
-            if (scopeExpr != null) {
-                receiverFqn = resolver.resolveExprType(scopeExpr)?.replace('$', '.')
-            } else {
-                val encl = resolver.findEnclosingTypeAndFqn(mc)
-                receiverFqn = encl?.second?.replace('$', '.')
-                if (encl != null) {
-                    shadowedInEnclosing = encl.first.members.filterIsInstance<MethodDeclaration>()
-                        .any { it.nameAsString == mc.nameAsString && it.parameters.size == mc.arguments.size }
-                }
-            }
-            if (receiverFqn == null || shadowedInEnclosing) continue
-
-            val matched = candidates.firstOrNull { (ownerFqn, _) ->
-                receiverFqn == ownerFqn || resolver.isSubtypeOrEqual(receiverFqn, setOf(ownerFqn))
+            val receiverFqn = (if (scopeExpr != null) resolver.resolveExprType(scopeExpr)
+                else resolver.findEnclosingTypeAndFqn(mc)?.second)?.replace('$', '.') ?: continue
+            val matched = candidates.singleOrNull { (owner, _) ->
+                resolver.isSubtypeOrEqual(receiverFqn, setOf(owner)) && resolver.ownsCall(mc, receiverFqn, owner)
             } ?: continue
             val (matchedOwner, newName) = matched
             val oldName = mc.nameAsString
@@ -1844,19 +1829,11 @@ internal class Fabric262ApiPass(
                 else -> continue
             }
             val scopeExpr = mc.scope.orElse(null)
-            val argExpr: Expression
-            if (scopeExpr != null) {
-                val receiverFqn = resolver.resolveExprType(scopeExpr)?.replace('$', '.') ?: continue
-                if (!resolver.isSubtypeOrEqual(receiverFqn, setOf("net.minecraft.core.BlockPos"))) continue
-                argExpr = scopeExpr.clone()
-            } else {
-                val encl = resolver.findEnclosingTypeAndFqn(mc) ?: continue
-                val shadowedLocally = encl.first.members.filterIsInstance<MethodDeclaration>()
-                    .any { it.nameAsString == mc.nameAsString && it.parameters.isEmpty() }
-                if (shadowedLocally) continue
-                if (!resolver.isSubtypeOrEqual(encl.second.replace('$', '.'), setOf("net.minecraft.core.BlockPos"))) continue
-                argExpr = ThisExpr()
-            }
+            val receiver = (if (scopeExpr != null) resolver.resolveExprType(scopeExpr)
+                else resolver.findEnclosingTypeAndFqn(mc)?.second)?.replace('$', '.') ?: continue
+            val owner = "net.minecraft.core.BlockPos"
+            if (!resolver.isSubtypeOrEqual(receiver, setOf(owner)) || !resolver.ownsCall(mc, receiver, owner)) continue
+            val argExpr: Expression = scopeExpr?.clone() ?: ThisExpr()
             val line = mc.begin.map { it.line }.orElse(1)
             val before = mc.toString()
             val match = exec.match(RULE_BLOCKPOS_CENTER, file, line)

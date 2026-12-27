@@ -8,6 +8,21 @@ import kotlinx.serialization.json.Json
 import java.nio.file.Path
 import kotlin.io.path.writeText
 
+/** Redact before JSON escaping. Paths may be from a different OS than the reporter. */
+internal object ReportPaths {
+    private val absolute = Regex(
+        """(?i)(?:file:/+|(?<!\w)[a-z]:[\\/]|\\\\|(?<![\w./\\])(?:(?<!:)//|/(?![/\s*]))|(?<![\w.\\])\\(?=\w))[^\r\n"'<>\x60|]*"""
+    )
+
+    fun clean(text: String): String = absolute.replace(text, "[host-path]")
+
+    fun display(path: Path): String {
+        val value = path.toString().replace('\\', '/')
+        return if (path.isAbsolute || value.startsWith('/') || value.startsWith("../") ||
+            Regex("^[A-Za-z]:").containsMatchIn(value)) "[project-file]" else clean(value)
+    }
+}
+
 /**
  * Generates detailed migration reports in Markdown format.
  */
@@ -19,12 +34,13 @@ class ReportGenerator {
             route = result.migrationContext?.route?.id,
             requiredWorldGates = result.migrationContext?.route?.requiredWorldGates.orEmpty(),
             dryRun = result.dryRun,
+            applied = if (result.refusedWithoutPublication) 0 else null,
             passes = result.passResults.map { pass ->
-                RulePassReport(pass.passName, "ran", pass.ruleOutcomes(), pass.errors,
-                    pass.skipped, pass.refusals.map { RuleDecisionReport(it.ruleId, it.file.toString(), it.line, it.reason) },
-                    pass.fallbacks.map { RuleDecisionReport(it.ruleId, it.file.toString(), it.line, it.reason) })
+                RulePassReport(ReportPaths.clean(pass.passName), "ran", pass.ruleOutcomes(), pass.errors.map(ReportPaths::clean),
+                    pass.skipped.map(ReportPaths::clean), pass.refusals.map { RuleDecisionReport(it.ruleId, ReportPaths.display(it.file), it.line, ReportPaths.clean(it.reason)) },
+                    pass.fallbacks.map { RuleDecisionReport(it.ruleId, ReportPaths.display(it.file), it.line, ReportPaths.clean(it.reason)) })
             } + result.unrunPasses.map { pass ->
-                RulePassReport(pass.passName, pass.reason.name, pass.registeredRuleIds.sorted().map {
+                RulePassReport(ReportPaths.clean(pass.passName), pass.reason.name, pass.registeredRuleIds.sorted().map {
                     RuleOutcome(it, registered = true, changes = 0, hiddenChanges = 0, accepted = 0, refused = 0)
                 })
             }
@@ -34,10 +50,11 @@ class ReportGenerator {
 
     fun generate(result: PipelineResult, outputPath: Path) {
         val lowChangeCount = result.passResults.sumOf { it.lowConfidence }
+        val refused = result.refusedWithoutPublication
         val report = buildString {
             appendLine("# ${result.pipelineName} Migration Report")
             appendLine()
-            appendLine("**Mode**: ${if (result.dryRun) "DRY RUN (no changes applied)" else "APPLIED"}")
+            appendLine("**Mode**: ${if (result.dryRun) "DRY RUN (no changes applied)" else if (refused) "REFUSED (0 applied)" else "APPLIED"}")
             appendLine("**Total changes**: ${result.totalChanges}")
             appendLine("**Total skipped**: ${result.totalSkipped}")
             appendLine("**Total errors**: ${result.totalErrors}")
@@ -96,7 +113,7 @@ class ReportGenerator {
                 appendLine(if (result.dryRun) "## Selected Fallbacks" else "## Applied Fallbacks")
                 appendLine()
                 for (fallback in fallbacks) {
-                    appendLine("- **${fallback.file}:${fallback.line}** `${fallback.ruleId}` — ${fallback.reason}")
+                    appendLine("- **${ReportPaths.display(fallback.file)}:${fallback.line}** `${fallback.ruleId}` — ${fallback.reason}")
                 }
                 appendLine()
             }
@@ -119,7 +136,7 @@ class ReportGenerator {
                 if (mediumChanges.isNotEmpty()) {
                     appendLine("#### ${passResult.passName}")
                     for (change in mediumChanges) {
-                        appendLine("- **${change.file}:${change.line}** - ${change.description}")
+                        appendLine("- **${ReportPaths.display(change.file)}:${change.line}** - ${change.description}")
                         appendLine("  - Before: `${change.before}`")
                         appendLine("  - After: `${change.after}`")
                     }
@@ -134,7 +151,7 @@ class ReportGenerator {
                 if (lowChanges.isNotEmpty()) {
                     appendLine("#### ${passResult.passName}")
                     for (change in lowChanges) {
-                        appendLine("- **${change.file}:${change.line}** - ${change.description}")
+                        appendLine("- **${ReportPaths.display(change.file)}:${change.line}** - ${change.description}")
                         appendLine("  - Before: `${change.before}`")
                         appendLine("  - After: `${change.after}`")
                     }
@@ -171,7 +188,7 @@ class ReportGenerator {
                             appendLine("- $error")
                         }
                         for (refusal in passResult.refusals) {
-                            appendLine("- $refusal")
+                            appendLine("- ${ReportPaths.display(refusal.file)}:${refusal.line} [${refusal.ruleId}] ${refusal.reason}")
                         }
                         appendLine()
                     }
@@ -199,16 +216,19 @@ class ReportGenerator {
             }
         }
 
-        outputPath.writeText(report)
+        outputPath.writeText(ReportPaths.clean(report))
     }
 }
 
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable
 private data class RuleReport(
     val schemaVersion: Int,
     val route: String?,
     val requiredWorldGates: List<String>,
     val dryRun: Boolean,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val applied: Int? = null,
     val passes: List<RulePassReport>
 )
 

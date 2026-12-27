@@ -23,7 +23,7 @@
       "requiresSdkPair": true,
       "from": "fabric@26.1.2",
       "to": "fabric@26.2",
-      "previewOnProjectCopy": true,
+      "previewOnProjectCopy": false,
       "validationPatterns": [
         "com.mojang.blaze3d",
         "net.minecraft.client.renderer",

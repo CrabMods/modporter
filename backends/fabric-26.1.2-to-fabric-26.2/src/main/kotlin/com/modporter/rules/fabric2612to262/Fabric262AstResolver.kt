@@ -255,6 +255,39 @@ internal class Fabric262AstResolver(
         return null
     }
 
+    /** A subtype relationship alone says nothing about overload selection or virtual dispatch. */
+    fun ownsCall(call: MethodCallExpr, receiver: String, owner: String): Boolean {
+        val scope = call.scope.orElse(null)
+        if (scope is ObjectCreationExpr && scope.anonymousClassBody.isPresent) return false
+        if (scope == null || scope is ThisExpr) {
+            val enclosing = findEnclosingTypeOrAnon(call)
+            if (enclosing is ObjectCreationExpr || (scope is ThisExpr && scope.typeName.isPresent)) return false
+            if (enclosing is TypeDeclaration<*> && enclosing.members.filterIsInstance<MethodDeclaration>().any { it.nameAsString == call.nameAsString }) return false
+        }
+        if (owner in allTypes) return false
+        if (sourceSolver != null) {
+            val declaration = try {
+                call.resolve().declaringType().qualifiedName
+            } catch (_: RuntimeException) {
+                throw IllegalArgumentException("Cannot prove source method declaration for ${call.nameAsString}")
+            }
+            return declaration.replace('$', '.') == owner
+        }
+        // SDK-free fixtures may only use a unique project superclass chain and the reviewed hierarchy.
+        var current = receiver
+        val visited = mutableSetOf<String>()
+        while (current in allTypes) {
+            require(visited.add(current)) { "Cyclic method ownership" }
+            val type = allTypes.getValue(current)
+            if (type.members.filterIsInstance<MethodDeclaration>().any { it.nameAsString == call.nameAsString }) return false
+            require(type is ClassOrInterfaceDeclaration && type.implementedTypes.isEmpty()) { "Ambiguous method owner" }
+            val parent = requireNotNull(type.extendedTypes.singleOrNull()) { "Unknown method owner" }
+            current = requireNotNull(if (type.findCompilationUnit().orElse(null) == cu) resolveTypeFqn(parent)
+                else resolveAcrossProject(type, parent.nameWithScope)) { "Unresolved project parent" }
+        }
+        return current == owner || hierarchyParents[current]?.contains(owner) == true
+    }
+
     fun isSubtypeOrEqual(fqn: String, allowedOwners: Set<String>): Boolean {
         val clean = stripGenerics(fqn).replace('$', '.')
         if (clean in allowedOwners) return true
