@@ -144,8 +144,9 @@ internal object Forge1182BackportJavaLayout {
         return if (prefix.isEmpty()) raw else raw.map { "$prefix$it" }
     }
 
-    fun readUtf8(file: Path): String {
-        val bytes = Files.readAllBytes(file)
+    fun readUtf8(file: Path): String = decodeSource(Files.readAllBytes(file))
+
+    fun decodeSource(bytes: ByteArray): String {
         decodeStrict(bytes, StandardCharsets.UTF_8)?.let { return it.trimStart('\uFEFF') }
         for (csName in listOf("GB18030", "windows-1252")) {
             val cs = runCatching { Charset.forName(csName) }.getOrNull() ?: continue

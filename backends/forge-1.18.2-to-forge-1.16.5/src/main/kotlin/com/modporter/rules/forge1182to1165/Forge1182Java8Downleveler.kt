@@ -357,7 +357,16 @@ internal object Forge1182Java8Downleveler {
         changes: MutableList<Change>,
         errors: MutableList<String>,
     ) {
+        // Reserve declarations and uses (including inherited fields and names in retained branches).
+        val reserved = cu.findAll(com.github.javaparser.ast.expr.SimpleName::class.java)
+            .mapTo(mutableSetOf()) { it.identifier }
         var tempCounter = 0
+        fun freshName(prefix: String): String {
+            while (true) {
+                val candidate = prefix + tempCounter++
+                if (reserved.add(candidate)) return candidate
+            }
+        }
         val refusedNodes = java.util.IdentityHashMap<InstanceOfExpr, Boolean>()
         // Re-scan dynamically so chained patterns inside a single `&&` condition are downleveled cleanly in order
         while (true) {
@@ -398,7 +407,7 @@ internal object Forge1182Java8Downleveler {
                 }
                 val enclosingBlock = parent.parentNode.orElse(null) as? BlockStmt
                 if (enclosingBlock != null) {
-                    val tmpName = "__mpInst${tempCounter++}"
+                    val tmpName = freshName("__mpInst")
                     val idx = enclosingBlock.statements.indexOf(parent)
                     val tmpDecl = ExpressionStmt(
                         VariableDeclarationExpr(
@@ -434,7 +443,7 @@ internal object Forge1182Java8Downleveler {
                         }
                         val enclosingBlock = grand.parentNode.orElse(null) as? BlockStmt
                         if (enclosingBlock != null) {
-                            val tmpName = "__mpInst${tempCounter++}"
+                            val tmpName = freshName("__mpInst")
                             val idx = enclosingBlock.statements.indexOf(grand)
                             val tmpDecl = ExpressionStmt(
                                 VariableDeclarationExpr(
@@ -456,13 +465,13 @@ internal object Forge1182Java8Downleveler {
                         val elseStmt = elseOpt.get()
                         val enclosingBlock = grand.parentNode.orElse(null) as? BlockStmt
                         if (!stmtUsesName(elseStmt, varName) && enclosingBlock != null) {
-                            val matchedFlag = "__mpMatched${tempCounter++}"
+                            val matchedFlag = freshName("__mpMatched")
                             val idx = enclosingBlock.statements.indexOf(grand)
                             var insertPos = idx
                             val recv: Expression = if (isSideEffectFreeAccess(expr)) {
                                 expr.clone()
                             } else {
-                                val tmpName = "__mpInst${tempCounter++}"
+                                val tmpName = freshName("__mpInst")
                                 enclosingBlock.statements.add(
                                     insertPos++,
                                     ExpressionStmt(
@@ -509,7 +518,7 @@ internal object Forge1182Java8Downleveler {
                         val body = wrapThenWithDecl(grand.thenStmt, castDecl)
                         BlockStmt(NodeList(IfStmt(plainCheck, body, null)))
                     } else {
-                        val tmpName = "__mpInst${tempCounter++}"
+                        val tmpName = freshName("__mpInst")
                         val tmpDecl = ExpressionStmt(
                             VariableDeclarationExpr(
                                 NodeList(Modifier.finalModifier()),
@@ -554,7 +563,7 @@ internal object Forge1182Java8Downleveler {
                                 }
                                 BlockStmt(NodeList(IfStmt(plainCheck, body, null)))
                             } else {
-                                val tmpName = "__mpInst${tempCounter++}"
+                                val tmpName = freshName("__mpInst")
                                 val tmpDecl = ExpressionStmt(
                                     VariableDeclarationExpr(
                                         NodeList(Modifier.finalModifier()),
@@ -587,7 +596,7 @@ internal object Forge1182Java8Downleveler {
                             val recv: Expression? = if (isSideEffectFreeAccess(expr)) {
                                 expr.clone()
                             } else if (enclosingBlock != null) {
-                                val tmpName = "__mpInst${tempCounter++}"
+                                val tmpName = freshName("__mpInst")
                                 val idx = enclosingBlock.statements.indexOf(chainIf)
                                 enclosingBlock.statements.add(
                                     idx,
@@ -634,7 +643,7 @@ internal object Forge1182Java8Downleveler {
                         changes += Change(rel, line, "Downlevel Java 16 negated pattern-matching guard '!($pattern)' to Java 8 cast", "instanceof $pattern", "instanceof ${targetType.asString()}", Confidence.HIGH, RULE_PATTERN_INSTANCEOF)
                         continue
                     } else {
-                        val tmpName = "__mpInst${tempCounter++}"
+                        val tmpName = freshName("__mpInst")
                         val tmpDecl = ExpressionStmt(
                             VariableDeclarationExpr(
                                 NodeList(Modifier.finalModifier()),
@@ -663,7 +672,7 @@ internal object Forge1182Java8Downleveler {
                         val recv: Expression = if (isSideEffectFreeAccess(expr)) {
                             expr.clone()
                         } else {
-                            val tmpName = "__mpInst${tempCounter++}"
+                            val tmpName = freshName("__mpInst")
                             enclosingBlock.statements.add(
                                 insertPos++,
                                 ExpressionStmt(
@@ -713,7 +722,7 @@ internal object Forge1182Java8Downleveler {
                         changes += Change(rel, line, "Downlevel Java 16 'return $pattern && ...' to Java 8 guard + cast", "return ... instanceof $pattern && ...", "if (!(expr instanceof ${targetType.asString()})) return false; ...", Confidence.HIGH, RULE_PATTERN_INSTANCEOF)
                         continue
                     } else {
-                        val tmpName = "__mpInst${tempCounter++}"
+                        val tmpName = freshName("__mpInst")
                         val tmpDecl = ExpressionStmt(
                             VariableDeclarationExpr(
                                 NodeList(Modifier.finalModifier()),
@@ -744,7 +753,7 @@ internal object Forge1182Java8Downleveler {
                     val recv: Expression = if (isSideEffectFreeAccess(expr)) {
                         expr.clone()
                     } else {
-                        val tmpName = "__mpInst${tempCounter++}"
+                        val tmpName = freshName("__mpInst")
                         enclosingBlock.statements.add(
                             idx,
                             ExpressionStmt(

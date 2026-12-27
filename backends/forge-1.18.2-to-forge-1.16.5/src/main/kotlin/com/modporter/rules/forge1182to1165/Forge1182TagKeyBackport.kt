@@ -17,9 +17,16 @@ import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.ThisExpr
+import com.github.javaparser.ast.expr.VariableDeclarationExpr
+import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.CatchClause
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ForEachStmt
+import com.github.javaparser.ast.stmt.ForStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.Type
 import com.github.javaparser.ast.type.WildcardType
+import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration
 import com.github.javaparser.resolution.types.ResolvedReferenceType
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -107,11 +114,19 @@ internal object Forge1182TagKeyBackport {
         "net.minecraftforge.common.Tags\$Items" to TagKind.ITEM,
     )
 
+    internal data class TagMethod(val owner: String, val name: String, val arity: Int, val descriptor: String?)
+
+    // Java overload selection depends on the parameter descriptor, never the generic return type.
+    private fun parameterDescriptor(method: ResolvedMethodDeclaration): String =
+        (0 until method.numberOfParams).joinToString("", "(", ")") { i ->
+            method.getParam(i).type.erasure().toDescriptor()
+        }
+
     internal data class ProjectTagIndex(
         val fieldKinds: Map<Pair<String, String>, TagKind>,
-        val methodKinds: Map<Triple<String, String, Int>, TagKind>,
+        val methodKinds: Map<TagMethod, TagKind>,
         val collectionFieldKinds: Map<Pair<String, String>, TagKind> = emptyMap(),
-        val collectionMethodKinds: Map<Triple<String, String, Int>, TagKind> = emptyMap(),
+        val collectionMethodKinds: Map<TagMethod, TagKind> = emptyMap(),
     ) {
         companion object {
             val EMPTY = ProjectTagIndex(emptyMap(), emptyMap(), emptyMap(), emptyMap())
@@ -130,9 +145,9 @@ internal object Forge1182TagKeyBackport {
         resolveTypeFqnInCu: (CompilationUnit, ClassOrInterfaceType?) -> String?,
     ): ProjectTagIndex {
         val fieldKinds = LinkedHashMap<Pair<String, String>, TagKind>()
-        val methodKinds = LinkedHashMap<Triple<String, String, Int>, TagKind>()
+        val methodKinds = LinkedHashMap<TagMethod, TagKind>()
         val collectionFieldKinds = LinkedHashMap<Pair<String, String>, TagKind>()
-        val collectionMethodKinds = LinkedHashMap<Triple<String, String, Int>, TagKind>()
+        val collectionMethodKinds = LinkedHashMap<TagMethod, TagKind>()
 
         for ((_, _, cu) in parsedFiles) {
             val resolveCit: (ClassOrInterfaceType?) -> String? = { cit -> resolveTypeFqnInCu(cu, cit) }
@@ -148,11 +163,13 @@ internal object Forge1182TagKeyBackport {
                     }
                 }
                 for (md in td.methods) {
-                    extractSupportedTagKeyKind(md.type, resolveCit)?.let {
-                        methodKinds[Triple(ownerFqn, md.nameAsString, md.parameters.size)] = it
-                    } ?: extractCollectionTagKeyKind(md.type, resolveCit)?.let {
-                        collectionMethodKinds[Triple(ownerFqn, md.nameAsString, md.parameters.size)] = it
-                    }
+                    val kind = extractSupportedTagKeyKind(md.type, resolveCit)
+                    val collectionKind = extractCollectionTagKeyKind(md.type, resolveCit)
+                    if (kind == null && collectionKind == null) continue
+                    val key = TagMethod(ownerFqn.replace('$', '.'), md.nameAsString, md.parameters.size,
+                        runCatching { parameterDescriptor(md.resolve()) }.getOrNull())
+                    if (kind != null) methodKinds[key] = kind
+                    if (collectionKind != null) collectionMethodKinds[key] = collectionKind
                 }
             }
         }
@@ -231,14 +248,14 @@ internal object Forge1182TagKeyBackport {
         }
 
         // Snapshot local/param TagKey & Collection<TagKey<T>> bindings BEFORE mutating TagKey<T> -> ITag.INamedTag<T>
-        val varTagKinds = LinkedHashMap<VariableDeclarator, TagKind>()
-        val varColTagKinds = LinkedHashMap<VariableDeclarator, TagKind>()
+        val varTagKinds = java.util.IdentityHashMap<VariableDeclarator, TagKind>()
+        val varColTagKinds = java.util.IdentityHashMap<VariableDeclarator, TagKind>()
         for (v in cu.findAll(VariableDeclarator::class.java)) {
             extractSupportedTagKeyKind(v.type, resolveTypeFqn)?.let { varTagKinds[v] = it }
                 ?: extractCollectionTagKeyKind(v.type, resolveTypeFqn)?.let { varColTagKinds[v] = it }
         }
-        val paramTagKinds = LinkedHashMap<Parameter, TagKind>()
-        val paramColTagKinds = LinkedHashMap<Parameter, TagKind>()
+        val paramTagKinds = java.util.IdentityHashMap<Parameter, TagKind>()
+        val paramColTagKinds = java.util.IdentityHashMap<Parameter, TagKind>()
         for (p in cu.findAll(Parameter::class.java)) {
             extractSupportedTagKeyKind(p.type, resolveTypeFqn)?.let { paramTagKinds[p] = it }
                 ?: extractCollectionTagKeyKind(p.type, resolveTypeFqn)?.let { paramColTagKinds[p] = it }
@@ -270,31 +287,67 @@ internal object Forge1182TagKeyBackport {
             return false
         }
 
+        // Never search the entire callable. Only declarations on the path to this use are visible.
+        fun visibleBinding(use: NameExpr): Node? {
+            val name = use.nameAsString
+            var child: Node = use
+            while (true) {
+                val node = child.parentNode.orElse(null) ?: return null
+                when (node) {
+                    is BlockStmt -> for (stmt in node.statements.takeWhile { it !== child }.asReversed()) {
+                        val decl = (stmt as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: continue
+                        decl.variables.firstOrNull { it.nameAsString == name }?.let { return it }
+                    }
+                    is VariableDeclarationExpr -> node.variables.takeWhile { it !== child }
+                        .firstOrNull { it.nameAsString == name }?.let { return it }
+                    is ForEachStmt -> if (node.body === child) {
+                        node.variable.variables.firstOrNull { it.nameAsString == name }?.let { return it }
+                    }
+                    is ForStmt -> node.initialization.takeWhile { it !== child }.filterIsInstance<VariableDeclarationExpr>()
+                        .flatMap { it.variables }.firstOrNull { it.nameAsString == name }?.let { return it }
+                    is CatchClause -> if (node.parameter.nameAsString == name) return node.parameter
+                    is LambdaExpr -> node.parameters.firstOrNull { it.nameAsString == name }?.let { return it }
+                    is MethodDeclaration -> node.parameters.firstOrNull { it.nameAsString == name }?.let { return it }
+                    is ConstructorDeclaration -> node.parameters.firstOrNull { it.nameAsString == name }?.let { return it }
+                    is TypeDeclaration<*> -> node.fields.flatMap { it.variables }.firstOrNull { it.nameAsString == name }?.let { return it }
+                }
+                child = node
+            }
+        }
+
+        fun projectMethodKind(call: MethodCallExpr, kinds: Map<TagMethod, TagKind>): TagKind? {
+            val candidates = kinds.keys.filter { it.name == call.nameAsString && it.arity == call.arguments.size }
+            if (candidates.isEmpty()) return null
+            val selected = runCatching { call.resolve() }.getOrNull()
+            val owner = selected?.let { runCatching { it.declaringType().qualifiedName }.getOrNull() }
+                ?: call.scope.orElse(null)?.let { resolveOwner(it) }
+                ?: call.findAncestor(TypeDeclaration::class.java).map { typeFqn(cu, it) }.orElse(null)
+            val owners = owner?.let { ancestorsOf(it) + it }.orEmpty().map { it.replace('$', '.') }
+            val relevant = candidates.filter { it.owner in owners }
+            if (relevant.isEmpty()) return null
+            val descriptor = selected?.let { runCatching { parameterDescriptor(it) }.getOrNull() }
+            if (descriptor == null || relevant.any { it.descriptor == null }) {
+                val line = call.begin.map { it.line }.orElse(1)
+                errors += "$rel:$line: [NON_LOSSLESS_FEATURE] unresolved TagKey overload for '${call.nameAsString}' " +
+                    "(selected=$descriptor, declared=${relevant.map { it.descriptor }})"
+                return null
+            }
+            return kinds[TagMethod(selected.declaringType().qualifiedName.replace('$', '.'), call.nameAsString,
+                call.arguments.size, descriptor)]
+        }
+
         fun resolveCollectionTagKind(expr: Expression): TagKind? {
             val inner = unwrapEnclosed(expr)
             when (inner) {
                 is NameExpr -> {
                     val name = inner.nameAsString
-                    var cur: Node? = inner.parentNode.orElse(null)
-                    while (cur != null) {
-                        val node = cur
-                        when (node) {
-                            is MethodDeclaration -> {
-                                node.parameters.firstOrNull { it.nameAsString == name }?.let { return paramColTagKinds[it] }
-                                node.findAll(VariableDeclarator::class.java).firstOrNull { it.nameAsString == name }?.let { return varColTagKinds[it] }
-                            }
-                            is ConstructorDeclaration -> {
-                                node.parameters.firstOrNull { it.nameAsString == name }?.let { return paramColTagKinds[it] }
-                                node.findAll(VariableDeclarator::class.java).firstOrNull { it.nameAsString == name }?.let { return varColTagKinds[it] }
-                            }
-                            is TypeDeclaration<*> -> {
-                                val ownerFqn = typeFqn(cu, node)
-                                for (anc in ancestorsOf(ownerFqn)) {
-                                    projectTagIndex.collectionFieldKinds[anc to name]?.let { return it }
-                                }
-                            }
-                        }
-                        cur = node.parentNode.orElse(null)
+                    when (val binding = visibleBinding(inner)) {
+                        is VariableDeclarator -> return varColTagKinds[binding]
+                        is Parameter -> return paramColTagKinds[binding]
+                    }
+                    val owner = inner.findAncestor(TypeDeclaration::class.java).orElse(null) ?: return null
+                    for (anc in ancestorsOf(typeFqn(cu, owner))) {
+                        projectTagIndex.collectionFieldKinds[anc to name]?.let { return it }
                     }
                 }
                 is FieldAccessExpr -> {
@@ -309,13 +362,7 @@ internal object Forge1182TagKeyBackport {
                         }
                     }
                 }
-                is MethodCallExpr -> {
-                    val scope = inner.scope.orElse(null)
-                    val scopeOwner = scope?.let { resolveOwner(it) }
-                    if (scopeOwner != null) {
-                        projectTagIndex.collectionMethodKinds[Triple(scopeOwner, inner.nameAsString, inner.arguments.size)]?.let { return it }
-                    }
-                }
+                is MethodCallExpr -> return projectMethodKind(inner, projectTagIndex.collectionMethodKinds)
             }
             return null
         }
@@ -342,38 +389,18 @@ internal object Forge1182TagKeyBackport {
             when (inner) {
                 is NameExpr -> {
                     val name = inner.nameAsString
-                    var cur: Node? = inner.parentNode.orElse(null)
-                    while (cur != null) {
-                        val node = cur ?: break
-                        when (node) {
-                            is LambdaExpr -> {
-                                val pIdx = node.parameters.indexOfFirst { it.nameAsString == name }
-                                if (pIdx >= 0) {
-                                    val param = node.parameters[pIdx]
-                                    return paramTagKinds[param] ?: if (param.type.isUnknownType) inferStreamLambdaTagKind(node, pIdx) else null
-                                }
-                            }
-                            is MethodDeclaration -> {
-                                node.parameters.firstOrNull { it.nameAsString == name }?.let { return paramTagKinds[it] }
-                                node.findAll(VariableDeclarator::class.java).firstOrNull { it.nameAsString == name }?.let {
-                                    return varTagKinds[it]
-                                }
-                            }
-                            is ConstructorDeclaration -> {
-                                node.parameters.firstOrNull { it.nameAsString == name }?.let { return paramTagKinds[it] }
-                                node.findAll(VariableDeclarator::class.java).firstOrNull { it.nameAsString == name }?.let {
-                                    return varTagKinds[it]
-                                }
-                            }
-                            is TypeDeclaration<*> -> {
-                                val ownerFqn = typeFqn(cu, node)
-                                for (anc in ancestorsOf(ownerFqn)) {
-                                    projectTagIndex.fieldKinds[anc to name]?.let { return it }
-                                }
-                                if (node.fields.any { fd -> fd.variables.any { it.nameAsString == name } }) return null
-                            }
+                    when (val binding = visibleBinding(inner)) {
+                        is VariableDeclarator -> return varTagKinds[binding]
+                        is Parameter -> {
+                            val lambda = binding.parentNode.orElse(null) as? LambdaExpr
+                            return paramTagKinds[binding] ?: if (lambda != null && binding.type.isUnknownType) {
+                                inferStreamLambdaTagKind(lambda, lambda.parameters.indexOfFirst { it === binding })
+                            } else null
                         }
-                        cur = node.parentNode.orElse(null)
+                    }
+                    val owner = inner.findAncestor(TypeDeclaration::class.java).orElse(null) ?: return null
+                    for (anc in ancestorsOf(typeFqn(cu, owner))) {
+                        projectTagIndex.fieldKinds[anc to name]?.let { return it }
                     }
                     staticImportTagFields[name]?.let { return it.second }
                 }
@@ -419,13 +446,8 @@ internal object Forge1182TagKeyBackport {
                                 extractForgeRegistryTagKind(regExpr, resolveOwner, sourceIndex)?.let { return it }
                             }
                         }
-                        projectTagIndex.methodKinds[Triple(scopeOwner, mName, arity)]?.let { return it }
-                    } else {
-                        val enclOwner = inner.findAncestor(TypeDeclaration::class.java).map { typeFqn(cu, it) }.orElse(null)
-                        if (enclOwner != null) {
-                            projectTagIndex.methodKinds[Triple(enclOwner, mName, arity)]?.let { return it }
-                        }
                     }
+                    return projectMethodKind(inner, projectTagIndex.methodKinds)
                 }
             }
             val resolved = runCatching { inner.calculateResolvedType() }.getOrNull() as? ResolvedReferenceType

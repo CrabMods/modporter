@@ -37,6 +37,7 @@ import com.github.javaparser.ast.type.PrimitiveType
 import com.github.javaparser.resolution.types.ResolvedReferenceType
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.RuleRefusal
 import javassist.bytecode.AccessFlag
 import java.nio.file.Path
 
@@ -284,8 +285,8 @@ internal object Forge1182SemanticRewriters {
         rewriteBlockEntityRenderers(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, ancestorsOf, typeFqn, resolveOwner, resolveTypeFqn, neededImports, changes, errors)
         rewriteExtensionPointsAndImc(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, resolveOwner, neededImports, changes, errors)
         rewriteRegistryUnfreezeAndKeys(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, resolveOwner, changes)
-        rewriteBlockFallOn(cu, rel, sourceIndex, targetIndex, ancestorsOf, typeFqn, resolveOwner, resolveTypeFqn, changes, errors)
-        rewriteScreenRenderComponentTooltip(cu, rel, sourceIndex, targetIndex, ancestorsOf, resolveOwner, changes, errors)
+        rewriteBlockFallOn(cu, rel, sourceIndex, targetIndex, ancestorsOf, directSuperOf, typeFqn, resolveOwner, resolveTypeFqn, changes, errors)
+        rewriteScreenRenderComponentTooltip(cu, rel, sourceIndex, targetIndex, ancestorsOf, typeFqn, resolveOwner, changes, errors)
         rewriteBlockEntityMembers(cu, rel, simpleToOldFqn, targetIndex, mappings, ancestorsOf, directSuperOf, typeFqn, trailingPosStateBlockEntities, neededImports, changes, errors)
         rewriteJava8StdlibCalls(cu, rel, simpleToOldFqn, neededImports, changes)
 
@@ -1522,17 +1523,32 @@ internal object Forge1182SemanticRewriters {
                 if ("net.minecraft.client.renderer.blockentity.BlockEntityRenderer" !in ancestorsOf(fqn)) continue
                 val clsLine = cls.begin.map { it.line }.orElse(1)
 
-                // Move direct `implements BlockEntityRenderer<T>` -> `extends BlockEntityRenderer<T>` (renamed to TileEntityRenderer<T> in type pass)
                 val implBer = cls.implementedTypes.firstOrNull { resolveTypeFqn(it) == "net.minecraft.client.renderer.blockentity.BlockEntityRenderer" }
-                if (implBer != null) {
-                    if (cls.extendedTypes.isNonEmpty) {
-                        errors += "$rel:$clsLine: [NON_LOSSLESS_FEATURE] class '${cls.nameAsString}' both extends '${cls.extendedTypes[0]}' and implements BlockEntityRenderer; 1.16.5 TileEntityRenderer is an abstract class"
-                        continue
-                    }
-                    cls.implementedTypes.remove(implBer)
-                    cls.extendedTypes.add(implBer)
-                    changes += Change(rel, clsLine, "Convert implements BlockEntityRenderer<T> to extends TileEntityRenderer<T> for 1.16.5", "implements BlockEntityRenderer", "extends TileEntityRenderer", Confidence.HIGH, RULE_BLOCK_ENTITY_RENDERER)
+                    ?: continue
+                if (cls.extendedTypes.isNonEmpty) {
+                    errors += "$rel:$clsLine: [NON_LOSSLESS_FEATURE] class '${cls.nameAsString}' both extends '${cls.extendedTypes[0]}' and implements BlockEntityRenderer; 1.16.5 TileEntityRenderer is an abstract class"
+                    continue
                 }
+                val dispatcherCtor = targetIndex.declaredMethods("net.minecraft.client.renderer.tileentity.TileEntityRenderer").any {
+                    it.name == "<init>" && it.isVisible &&
+                        it.desc == "(Lnet/minecraft/client/renderer/tileentity/TileEntityRendererDispatcher;)V"
+                }
+                // An implicit default constructor and a this(...) chain have no proven dispatcher path.
+                if (!dispatcherCtor || cls.constructors.isEmpty() || cls.constructors.any { ctor ->
+                        val param = ctor.parameters.singleOrNull()
+                        val first = ctor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt
+                        param == null || param.isVarArgs ||
+                            resolveTypeFqn(param.type as? ClassOrInterfaceType) !=
+                            "net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider\$Context" ||
+                            (first != null && (first.isThis || first.expression.isPresent || first.arguments.isNotEmpty() ||
+                                first.typeArguments.isPresent))
+                    }
+                ) {
+                    errors += "$rel:$clsLine: [NON_LOSSLESS_FEATURE] BlockEntityRenderer requires a proven dispatcher constructor on every path"
+                    continue
+                }
+                val constructorEdits = mutableListOf<() -> Unit>()
+                val beforeErrors = errors.size
 
                 // Refuse 1.17+ BlockEntityRenderer overrides absent from 1.16.5 TileEntityRenderer
                 for (md in cls.methods) {
@@ -1546,12 +1562,8 @@ internal object Forge1182SemanticRewriters {
 
                 // Rewrite constructors taking BlockEntityRendererProvider.Context when all usages are provably lossless
                 for (ctor in cls.constructors) {
-                    if (ctor.parameters.size != 1) continue
-                    val p = ctor.parameters[0]
+                    val p = ctor.parameters.single()
                     val pTypeStr = p.typeAsString
-                    val isProviderCtx = resolveTypeFqn(p.type as? ClassOrInterfaceType) ==
-                        "net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider\$Context"
-                    if (!isProviderCtx) continue
                     val line = ctor.begin.map { it.line }.orElse(clsLine)
                     val pName = p.nameAsString
                     val nameRefs = ctor.body.findAll(NameExpr::class.java).filter { it.nameAsString == pName }
@@ -1586,17 +1598,24 @@ internal object Forge1182SemanticRewriters {
                         errors += "$rel:$line: [NON_LOSSLESS_FEATURE] BlockEntityRendererProvider.Context parameter '$pName' uses unsupported 1.17+ API (such as bakeLayer/getModelSet) with no lossless 1.16.5 TileEntityRendererDispatcher equivalent"
                         continue
                     }
-                    for ((mc, buildExpr) in plannedRewrites) {
-                        mc.replace(buildExpr())
+                    constructorEdits += {
+                        for ((mc, buildExpr) in plannedRewrites) mc.replace(buildExpr())
+                        p.setType(ClassOrInterfaceType(null, "TileEntityRendererDispatcher"))
+                        neededImports += "net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher"
+                        val first = ctor.body.statements.firstOrNull()
+                        if (first is ExplicitConstructorInvocationStmt) {
+                            first.addArgument(NameExpr(pName))
+                        } else {
+                            ctor.body.statements.add(0, ExplicitConstructorInvocationStmt(false, null, NodeList.nodeList(NameExpr(pName))))
+                        }
+                        changes += Change(rel, line, "Backport BlockEntityRendererProvider.Context constructor to 1.16.5 TileEntityRenderer(TileEntityRendererDispatcher)", pTypeStr, "TileEntityRendererDispatcher", Confidence.HIGH, RULE_BLOCK_ENTITY_RENDERER)
                     }
-                    p.setType(ClassOrInterfaceType(null, "TileEntityRendererDispatcher"))
-                    neededImports += "net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher"
-                    val firstStmt = ctor.body.statements.firstOrNull()
-                    if (firstStmt !is ExplicitConstructorInvocationStmt) {
-                        ctor.body.statements.add(0, ExplicitConstructorInvocationStmt(false, null, NodeList.nodeList(NameExpr(pName))))
-                    }
-                    changes += Change(rel, line, "Backport BlockEntityRendererProvider.Context constructor to 1.16.5 TileEntityRenderer(TileEntityRendererDispatcher)", pTypeStr, "TileEntityRendererDispatcher", Confidence.HIGH, RULE_BLOCK_ENTITY_RENDERER)
                 }
+                if (errors.size != beforeErrors) continue
+                cls.implementedTypes.remove(implBer)
+                cls.extendedTypes.add(implBer)
+                changes += Change(rel, clsLine, "Convert implements BlockEntityRenderer<T> to extends TileEntityRenderer<T> for 1.16.5", "implements BlockEntityRenderer", "extends TileEntityRenderer", Confidence.HIGH, RULE_BLOCK_ENTITY_RENDERER)
+                constructorEdits.forEach { it() }
             }
         }
     }
@@ -2194,6 +2213,7 @@ internal object Forge1182SemanticRewriters {
         resolveOwner: (Expression) -> String?,
         neededImports: MutableSet<String>,
         errors: MutableList<String>,
+        refusals: MutableList<RuleRefusal>,
     ): List<PostResolveExprEdit> {
         val edits = mutableListOf<PostResolveExprEdit>()
         val hasRotYaw = targetIndex.findField("net.minecraft.entity.Entity", "rotationYaw") != null
@@ -2235,7 +2255,14 @@ internal object Forge1182SemanticRewriters {
             // Forge 40 exposes a record where Forge 36 had immutable public fields.
             // Only a value read survives this change of expression category.
             val descriptor = checkResultComponents[name]
-            if (descriptor != null && scope != null && resolveOwner(scope) == CHECK_RESULT) {
+            if (descriptor != null && scope != null) {
+                val selected = runCatching { mc.resolve().declaringType().qualifiedName }.getOrNull()
+                val owner = selected?.let { sourceIndex.resolveBinaryName(it) ?: it }
+                if (owner != null && owner != CHECK_RESULT) continue
+                if (resolveOwner(scope) != CHECK_RESULT) continue
+                fun refuse(reason: String) {
+                    refusals += RuleRefusal(RULE_CHECK_RESULT, rel, line, reason)
+                }
                 val method = sourceIndex.declaredMethods(CHECK_RESULT).singleOrNull { it.name == name }
                 val field = targetIndex.declaredFields(CHECK_RESULT).singleOrNull { it.name == name }
                 if (sourceIndex.classes[CHECK_RESULT]?.superName != "java.lang.Record" ||
@@ -2245,7 +2272,7 @@ internal object Forge1182SemanticRewriters {
                     field.desc != descriptor || method.signature?.removePrefix("()") != field.signature ||
                     targetIndex.findMethodsByName(CHECK_RESULT, name).isNotEmpty()
                 ) {
-                    errors += "$rel:$line: [MISSING_TARGET_SDK] cannot verify Forge CheckResult.$name() -> $name field"
+                    refuse("[MISSING_TARGET_SDK] cannot verify Forge CheckResult.$name() -> $name field")
                     continue
                 }
                 val valueRead = when (val parent = mc.parentNode.orElse(null)) {
@@ -2257,7 +2284,7 @@ internal object Forge1182SemanticRewriters {
                 if (!valueRead || arity != 0 || mc.typeArguments.isPresent ||
                     mc.comment.isPresent || mc.allContainedComments.isNotEmpty()
                 ) {
-                    errors += "$rel:$line: [NON_LOSSLESS_FEATURE] expected a simple value read of Forge CheckResult.$name()"
+                    refuse("[NON_LOSSLESS_FEATURE] expected a simple value read of Forge CheckResult.$name()")
                     continue
                 }
                 edits += PostResolveExprEdit(
@@ -2317,17 +2344,14 @@ internal object Forge1182SemanticRewriters {
         return edits
     }
 
-    /**
-     * Losslessly backports Minecraft 1.18.2 `Block#fallOn(Level, BlockState, BlockPos, Entity, float)`
-     * to Minecraft 1.16.5 `Block#onFallenUpon(World, BlockPos, Entity, float)` (dropping the extra
-     * `BlockState` parameter or recovering it via `world.getBlockState(pos)` when referenced).
-     */
+    /** Only the vanilla super dispatch can discard an unobserved, forwarded state parameter. */
     private fun rewriteBlockFallOn(
         cu: CompilationUnit,
         rel: Path,
         sourceIndex: Forge1182BackportSdkIndex,
         targetIndex: Forge1182BackportSdkIndex,
         ancestorsOf: (String) -> List<String>,
+        directSuperOf: (String) -> String?,
         typeFqn: (CompilationUnit, ClassOrInterfaceDeclaration) -> String,
         resolveOwner: (Expression) -> String?,
         resolveTypeFqn: (ClassOrInterfaceType?) -> String?,
@@ -2354,40 +2378,30 @@ internal object Forge1182SemanticRewriters {
                 ) continue
 
                 val line = md.begin.map { it.line }.orElse(1)
-                val worldName = md.parameters[0].nameAsString
-                val stateParam = md.parameters[1]
-                val stateName = stateParam.nameAsString
-                val stateType = stateParam.type.clone()
-                val posName = md.parameters[2].nameAsString
-
+                val stateName = md.parameters[1].nameAsString
                 val body = md.body.orElse(null)
-                var unsafeSuper = false
-                if (body != null) {
-                    for (call in body.findAll(MethodCallExpr::class.java).toList()) {
-                        if (call.nameAsString == "fallOn" && call.arguments.size == 5 && call.scope.orElse(null) is SuperExpr) {
-                            val stArg = call.arguments[1]
-                            if (!isSideEffectFreeRef(stArg)) {
-                                val callLine = call.begin.map { it.line }.orElse(line)
-                                errors += "$rel:$callLine: [EVALUATION_ORDER_UNSAFE] super.fallOn(...) BlockState argument '$stArg' may have side effects"
-                                unsafeSuper = true
-                                continue
-                            }
-                            call.setName("onFallenUpon")
-                            call.arguments.removeAt(1)
-                        }
-                    }
+                val superTarget = directSuperOf(fqn)?.let { parent ->
+                    sourceIndex.findMethod(parent, "fallOn",
+                        "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/block/state/BlockState;" +
+                            "Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;F)")
                 }
-                if (unsafeSuper) continue
-
-                val stateStillUsed = body?.findAll(NameExpr::class.java)?.any { it.nameAsString == stateName } == true
-                if (stateStillUsed && body != null) {
-                    val getStateCall = MethodCallExpr(NameExpr(worldName), "getBlockState", NodeList(NameExpr(posName)))
-                    val stateDecl = ExpressionStmt(
-                        com.github.javaparser.ast.expr.VariableDeclarationExpr(
-                            VariableDeclarator(stateType, stateName, getStateCall),
-                        ),
-                    )
-                    body.statements.add(0, stateDecl)
+                val forwarded = body?.findAll(MethodCallExpr::class.java).orEmpty().filter { call ->
+                    call.nameAsString == "fallOn" && call.arguments.size == 5 &&
+                        call.scope.orElse(null) is SuperExpr && superTarget?.owner == "net.minecraft.world.level.block.Block" &&
+                        superTarget.desc.endsWith(")V") && !superTarget.isStatic &&
+                        call.findAncestor(MethodDeclaration::class.java).orElse(null) === md &&
+                        (call.arguments[1] as? NameExpr)?.nameAsString == stateName
+                }
+                if (body == null || body.findAll(NameExpr::class.java).any { ref ->
+                        ref.nameAsString == stateName && forwarded.none { it.arguments[1] === ref }
+                    }
+                ) {
+                    errors += "$rel:$line: [NON_LOSSLESS_FEATURE] fallOn observes supplied BlockState; a fresh world lookup is not equivalent"
+                    continue
+                }
+                for (call in forwarded) {
+                    call.setName("onFallenUpon")
+                    call.arguments.removeAt(1)
                 }
 
                 md.parameters.removeAt(1)
@@ -2404,11 +2418,13 @@ internal object Forge1182SemanticRewriters {
             }
         }
 
-        // Also backport non-super 5-arg `block.fallOn(level, state, pos, entity, dist)` calls when state arg is side-effect-free
+        // Even a side-effect-free name can hold a pre-mutation snapshot.
         for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
             if (mc.nameAsString != "fallOn" || mc.arguments.size != 5) continue
-            val scope = mc.scope.orElse(null) ?: continue
-            val owner = resolveOwner(scope)?.let { sourceIndex.resolveBinaryName(it) ?: it } ?: continue
+            val scope = mc.scope.orElse(null)
+            val owner = if (scope != null) resolveOwner(scope)?.let { sourceIndex.resolveBinaryName(it) ?: it }
+            else mc.findAncestor(ClassOrInterfaceDeclaration::class.java).map { typeFqn(cu, it) }.orElse(null)
+            if (owner == null) continue
             val isBlock = owner == "net.minecraft.world.level.block.Block" ||
                 "net.minecraft.world.level.block.Block" in ancestorsOf(owner) ||
                 sourceIndex.isSubtype(owner, "net.minecraft.world.level.block.Block")
@@ -2419,17 +2435,7 @@ internal object Forge1182SemanticRewriters {
                 errors += "$rel:$line: [EVALUATION_ORDER_UNSAFE] Block#fallOn(...) BlockState argument '$stArg' may have side effects"
                 continue
             }
-            mc.setName("onFallenUpon")
-            mc.arguments.removeAt(1)
-            changes += Change(
-                rel,
-                line,
-                "Backport 5-arg Block#fallOn(...) call to 4-arg Block#onFallenUpon(...)",
-                "fallOn(level, state, pos, entity, dist)",
-                "onFallenUpon(level, pos, entity, dist)",
-                Confidence.HIGH,
-                RULE_COMMON_IDIOMS,
-            )
+            errors += "$rel:$line: [NON_LOSSLESS_FEATURE] explicit Block#fallOn cannot preserve supplied BlockState '$stArg' on 1.16.5"
         }
     }
 
@@ -2452,18 +2458,47 @@ internal object Forge1182SemanticRewriters {
         sourceIndex: Forge1182BackportSdkIndex,
         targetIndex: Forge1182BackportSdkIndex,
         ancestorsOf: (String) -> List<String>,
+        typeFqn: (CompilationUnit, ClassOrInterfaceDeclaration) -> String,
         resolveOwner: (Expression) -> String?,
         changes: MutableList<Change>,
         errors: MutableList<String>,
     ) {
         val hasTarget4Arg = targetIndex.findMethodByArity("net.minecraft.client.gui.screen.Screen", "func_243308_b", 4).isNotEmpty()
+
+        fun isMinecraftInstance(expr: Expression): Boolean {
+            val call = expr as? MethodCallExpr ?: return false
+            if (call.nameAsString != "getInstance" || call.arguments.isNotEmpty()) return false
+            return runCatching {
+                val method = call.resolve()
+                method.isStatic && method.declaringType().qualifiedName == "net.minecraft.client.Minecraft" &&
+                    method.returnType.asReferenceType().qualifiedName == "net.minecraft.client.Minecraft"
+            }.getOrDefault(false)
+        }
+
+        fun isSingletonLocal(name: NameExpr): Boolean {
+            val declaration = runCatching { name.resolve().toAst().orElse(null) }.getOrNull()
+            val variable = when (declaration) {
+                is VariableDeclarator -> declaration
+                is com.github.javaparser.ast.expr.VariableDeclarationExpr ->
+                    declaration.variables.singleOrNull { it.nameAsString == name.nameAsString }
+                else -> null
+            } ?: return false
+            val local = variable.parentNode.orElse(null) as? com.github.javaparser.ast.expr.VariableDeclarationExpr
+                ?: return false
+            val initializer = variable.initializer.orElse(null) ?: return false
+            val method = local.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+            val stable = local.isFinal || method.findAll(AssignExpr::class.java).none {
+                (it.target as? NameExpr)?.nameAsString == name.nameAsString
+            }
+            return stable && isMinecraftInstance(initializer)
+        }
         for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
             if (mc.nameAsString != "renderComponentTooltip" || mc.arguments.size != 5) continue
             val scope = mc.scope.orElse(null)
             val owner = if (scope != null) {
                 resolveOwner(scope)?.let { sourceIndex.resolveBinaryName(it) ?: it }
             } else {
-                null
+                mc.findAncestor(ClassOrInterfaceDeclaration::class.java).map { typeFqn(cu, it) }.orElse(null)
             }
             val isScreen = owner != null && (
                 owner == "net.minecraft.client.gui.screens.Screen" ||
@@ -2474,19 +2509,30 @@ internal object Forge1182SemanticRewriters {
 
             val fontArg = mc.arguments[4]
             val line = mc.begin.map { it.line }.orElse(1)
-            val fontOwner = resolveOwner(fontArg)?.let { sourceIndex.resolveBinaryName(it) ?: it }
-            if (fontOwner != "net.minecraft.client.gui.Font") continue
-
-            val isDefaultFont = when (fontArg) {
-                is NameExpr -> fontArg.nameAsString == "font"
-                is FieldAccessExpr -> fontArg.nameAsString == "font" && isSideEffectFreeRef(fontArg.scope) && run {
-                    val fScopeOwner = resolveOwner(fontArg.scope)?.let { sourceIndex.resolveBinaryName(it) ?: it }
-                    fScopeOwner == "net.minecraft.client.Minecraft" ||
-                        fScopeOwner == "net.minecraft.client.gui.screens.Screen" ||
-                        (fScopeOwner != null && sourceIndex.isSubtype(fScopeOwner, "net.minecraft.client.gui.screens.Screen"))
+            val field = runCatching {
+                when (fontArg) {
+                    is NameExpr -> fontArg.resolve()
+                    is FieldAccessExpr -> fontArg.resolve()
+                    else -> null
+                }?.asField()
+            }.getOrNull()
+            val fieldOwner = field?.let { runCatching { it.declaringType().qualifiedName }.getOrNull() }
+            val receiver = (fontArg as? FieldAccessExpr)?.scope
+            val isDefaultFont = field?.name == "font" && fieldOwner != null &&
+                sourceIndex.declaredFields(fieldOwner).any { it.name == "font" && !it.isStatic && it.desc == "Lnet/minecraft/client/gui/Font;" } &&
+                when (fieldOwner) {
+                    "net.minecraft.client.gui.screens.Screen" ->
+                        ((receiver == null || receiver is ThisExpr && !receiver.typeName.isPresent) &&
+                            (scope == null || scope is ThisExpr && !scope.typeName.isPresent)) ||
+                            (receiver is NameExpr && receiver == scope)
+                    "net.minecraft.client.Minecraft" ->
+                        receiver is NameExpr && scope is FieldAccessExpr &&
+                            (scope.scope == receiver || (isMinecraftInstance(scope.scope) && isSingletonLocal(receiver))) &&
+                            scope.nameAsString == "screen" && runCatching {
+                                scope.resolve().asField().declaringType().qualifiedName == fieldOwner
+                            }.getOrDefault(false)
+                    else -> false
                 }
-                else -> false
-            }
             if (!isDefaultFont) {
                 errors += "$rel:$line: [NON_LOSSLESS_FEATURE] 5-arg Screen#renderComponentTooltip with custom/non-default Font '$fontArg' has no single-eval drop-in on 1.16.5 Screen"
                 continue

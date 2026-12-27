@@ -8,7 +8,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -69,7 +68,7 @@ internal class Forge1182ToForge1165ResourcePass(
         for (root in Forge1182BackportJavaLayout.resourceRoots(project)) {
             val mcmeta = root.resolve("pack.mcmeta")
             if (Files.isRegularFile(mcmeta)) {
-                val before = Files.readString(mcmeta, UTF_8)
+                val before = sdkContext.readText(mcmeta)
                 val (after, refusal) = rewritePackMcmeta(before)
                 if (refusal != null) {
                     errors += "${project.relativize(mcmeta)}: $refusal"
@@ -100,7 +99,7 @@ internal class Forge1182ToForge1165ResourcePass(
                             )
                     }.sorted().forEach { atFile ->
                         val rel = project.relativize(atFile)
-                        val before = Files.readString(atFile, UTF_8)
+                        val before = sdkContext.readText(atFile)
                         val fileErrors = mutableListOf<String>()
                         val after = rewriteAccessTransformer(before, rel, sourceIndex, targetIndex, sdkContext.mappings, fileErrors)
                         errors += fileErrors
@@ -129,7 +128,8 @@ internal class Forge1182ToForge1165ResourcePass(
                         .sorted()
                         .forEach { jsonFile ->
                             val rel = project.relativize(jsonFile).toString().replace('\\', '/')
-                            val text = String(Files.readAllBytes(jsonFile), UTF_8)
+                            // This scan only searches ASCII identifiers. Never transcode a user's language file.
+                            val text = String(Files.readAllBytes(jsonFile), Charsets.UTF_8)
                             for (resId in Forge1182ToForge1165Mappings.UNSUPPORTED_117_118_RESOURCE_IDS) {
                                 if (Regex(""""${Regex.escape(resId)}"""").containsMatchIn(text)) {
                                     errors += "$rel: [NON_LOSSLESS_FEATURE] references 1.17/1.18-only vanilla ID '$resId' (no 1.16.5 equivalent)"
@@ -149,8 +149,8 @@ internal class Forge1182ToForge1165ResourcePass(
             }
         }
 
-        sdkContext.commitOrStage(pendingWrites, apply, errors.isNotEmpty())
-        return PassResult(name, changes, errors, registeredRuleIds = registeredRuleIds)
+        val published = sdkContext.commitOrStage(pendingWrites, changes, apply, errors.isNotEmpty())
+        return PassResult(name, published, errors, registeredRuleIds = registeredRuleIds)
     }
 
     internal fun rewritePackMcmeta(source: String): Pair<String, String?> {

@@ -49,8 +49,8 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ProjectScopedPass
+import com.modporter.core.pipeline.RuleRefusal
 import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.Files
 import java.nio.file.Path
 
 /**
@@ -172,12 +172,13 @@ internal class Forge1182ToForge1165TypedApiPass(
         val parser = JavaParser(parserConfig)
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
+        val refusals = mutableListOf<RuleRefusal>()
 
         // Phase 0: Parse all Java files to build whole-project hierarchy & zero-arg BlockEntity candidates
         val parsedFiles = mutableListOf<Triple<Path, Path, CompilationUnit>>()
         for (file in javaFiles) {
             val rel = project.relativize(file)
-            val original = Forge1182BackportJavaLayout.readUtf8(file)
+            val original = sdkContext.readSource(file)
             val parseResult = parser.parse(original)
             val cu = parseResult.result.orElse(null)
             if (cu == null) {
@@ -222,7 +223,7 @@ internal class Forge1182ToForge1165TypedApiPass(
         for ((file, rel, cu) in parsedFiles) {
             val fileChanges = mutableListOf<Change>()
             val fileErrors = mutableListOf<String>()
-            val fileUsedBridge = transformCompilationUnit(cu, rel, sourceIndex, targetIndex, hierarchy, fileChanges, fileErrors, bridgePackage, tickerPlan, tagIndex)
+            val fileUsedBridge = transformCompilationUnit(cu, rel, sourceIndex, targetIndex, hierarchy, fileChanges, fileErrors, refusals, bridgePackage, tickerPlan, tagIndex)
             if (fileUsedBridge) needsOverlayBridge = true
             errors += fileErrors
 
@@ -251,8 +252,8 @@ internal class Forge1182ToForge1165TypedApiPass(
             pendingWrites[bridgeFile] = Forge1182OverlayRegistryBackport.generateBridgeSource(bridgePackage)
         }
 
-        sdkContext.commitOrStage(pendingWrites, apply, errors.isNotEmpty())
-        return PassResult(name, changes, errors, registeredRuleIds = registeredRuleIds)
+        val published = sdkContext.commitOrStage(pendingWrites, changes, apply, errors.isNotEmpty() || refusals.isNotEmpty())
+        return PassResult(name, published, errors, refusals = refusals, registeredRuleIds = registeredRuleIds)
     }
 
     private fun buildProjectHierarchy(
@@ -344,6 +345,7 @@ internal class Forge1182ToForge1165TypedApiPass(
         hierarchy: ProjectHierarchy = ProjectHierarchy(emptyMap(), emptyMap(), emptyMap(), emptySet(), emptyMap()),
         changes: MutableList<Change>,
         errors: MutableList<String>,
+        refusals: MutableList<RuleRefusal>,
         bridgePackage: String = cu.packageDeclaration.map { it.nameAsString }.orElse("").ifEmpty { "modporter.overlay" },
         tickerPlan: Forge1182BlockEntityTickerBackport.ProjectTickerPlan = Forge1182BlockEntityTickerBackport.ProjectTickerPlan.EMPTY,
         tagIndex: Forge1182TagKeyBackport.ProjectTagIndex = Forge1182TagKeyBackport.ProjectTagIndex.EMPTY,
@@ -595,7 +597,8 @@ internal class Forge1182ToForge1165TypedApiPass(
                 sourceIndex.resolveBinaryName(owner1182) == Forge1182SemanticRewriters.CHECK_RESULT
             ) {
                 val line = mr.begin.map { it.line }.orElse(1)
-                errors += "$rel:$line: [NON_LOSSLESS_FEATURE] Forge CheckResult::$ident cannot reference a field"
+                refusals += RuleRefusal(Forge1182SemanticRewriters.RULE_CHECK_RESULT, rel, line,
+                    "[NON_LOSSLESS_FEATURE] Forge CheckResult::$ident cannot reference a field")
                 continue
             }
             val mappedMethod = mapMethodAnyArityAcrossHierarchy(owner1182, ident, hierarchy, sourceIndex, targetIndex)
@@ -615,6 +618,7 @@ internal class Forge1182ToForge1165TypedApiPass(
             resolveOwner = { expr -> resolveOwnerType(expr, simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, ::enclosingTypeAncestors) },
             neededImports = neededImports,
             errors = errors,
+            refusals = refusals,
         )
 
         // 4e. Plan paired-SDK Mixin verification & lossless remaps (@Mixin, @Accessor, @Shadow, @Inject, @Invoker, @At)
@@ -1157,10 +1161,32 @@ internal class Forge1182ToForge1165TypedApiPass(
         sourceIndex: Forge1182BackportSdkIndex,
     ): String? {
         if (cit == null) return null
-        val resolved = runCatching { cit.resolve().asReferenceType().qualifiedName }.getOrNull()
-        if (resolved != null) return sourceIndex.resolveBinaryName(resolved) ?: resolved
         val simple = cit.nameAsString
         val scope = cit.scope.map { it.toString() }.orElse(null)
+        if (scope == null) {
+            // A lexical type variable owns the name even when its bound cannot be resolved.
+            var cur: Node? = cit.parentNode.orElse(null)
+            while (cur != null) {
+                val typeParams = when (cur) {
+                    is MethodDeclaration -> cur.typeParameters
+                    is ConstructorDeclaration -> cur.typeParameters
+                    is ClassOrInterfaceDeclaration -> cur.typeParameters
+                    else -> null
+                }
+                val match = typeParams?.firstOrNull { it.nameAsString == simple }
+                if (match != null) {
+                    val bound = match.typeBound.firstOrNull()
+                    return if (bound != null && bound !== cit) {
+                        resolveTypeFqn(bound, impMap, wildcardPackages, pkg, sourceClassFqns, sourceIndex)
+                    } else {
+                        null
+                    }
+                }
+                cur = cur.parentNode.orElse(null)
+            }
+        }
+        val resolved = runCatching { cit.resolve().asReferenceType().qualifiedName }.getOrNull()
+        if (resolved != null) return sourceIndex.resolveBinaryName(resolved) ?: resolved
         if (scope != null) {
             val lead = scope.substringBefore('.')
             val base = impMap[lead] ?: resolveWildcardSimple(lead, wildcardPackages, sourceIndex, sdkContext.mappings)
@@ -1179,26 +1205,6 @@ internal class Forge1182ToForge1165TypedApiPass(
             return sourceIndex.resolveBinaryName(it) ?: it
         }
         if (pkg.isNotEmpty() && "$pkg.$simple" in sourceClassFqns) return "$pkg.$simple"
-        // Resolve generic type parameter upper bound (e.g. `<T extends AbstractContainerMenu> void foo(T container)`)
-        var cur: Node? = cit.parentNode.orElse(null)
-        while (cur != null) {
-            val typeParams = when (cur) {
-                is MethodDeclaration -> cur.typeParameters
-                is ConstructorDeclaration -> cur.typeParameters
-                is ClassOrInterfaceDeclaration -> cur.typeParameters
-                else -> null
-            }
-            val match = typeParams?.firstOrNull { it.nameAsString == simple }
-            if (match != null) {
-                val bound = match.typeBound.firstOrNull()
-                return if (bound != null && bound !== cit) {
-                    resolveTypeFqn(bound, impMap, wildcardPackages, pkg, sourceClassFqns, sourceIndex)
-                } else {
-                    null
-                }
-            }
-            cur = cur.parentNode.orElse(null)
-        }
         return null
     }
 
@@ -1220,6 +1226,14 @@ internal class Forge1182ToForge1165TypedApiPass(
             return enclFqn ?: ancs.firstOrNull()
         }
         val resolved = runCatching { expr.calculateResolvedType() }.getOrNull()
+        if (resolved?.isTypeVariable == true) {
+            val bound = runCatching {
+                resolved.asTypeVariable().asTypeParameter().bounds.firstOrNull()?.type?.asReferenceType()?.qualifiedName
+            }.getOrNull()
+            if (bound != null) return sourceIndex.resolveBinaryName(bound) ?: bound
+            val declaration = findDeclaredAstType(expr, expr) as? ClassOrInterfaceType ?: return null
+            return resolveTypeFqn(declaration, simpleToOldFqn, wildcardPackages, pkg, hierarchy.sourceClassFqns, sourceIndex)
+        }
         val resolvedQn = (resolved as? ResolvedReferenceType)?.qualifiedName
         if (resolvedQn != null && resolvedQn != "java.lang.Object" && resolvedQn != "java.lang.Comparable") {
             sourceIndex.resolveBinaryName(resolvedQn)?.let { return it }

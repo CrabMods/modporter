@@ -9,7 +9,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.jar.JarFile
@@ -77,7 +76,7 @@ internal class Forge1182ToForge1165GradleBuildPass(
         val forgeRoot = Forge1182BackportJavaLayout.forgeModuleRoot(project)
         val buildFile = forgeRoot.resolve("build.gradle")
         if (Files.isRegularFile(buildFile)) {
-            val before = Files.readString(buildFile, UTF_8)
+            val before = sdkContext.readText(buildFile)
             val after = rewriteBuildGradle(before)
             if (after != before) {
                 changes += Change(
@@ -95,7 +94,7 @@ internal class Forge1182ToForge1165GradleBuildPass(
 
         val settingsFile = project.resolve("settings.gradle")
         if (Files.isRegularFile(settingsFile)) {
-            val before = Files.readString(settingsFile, UTF_8)
+            val before = sdkContext.readText(settingsFile)
             val after = rewriteSettingsGradle(before)
             if (after != before) {
                 changes += Change(
@@ -118,7 +117,7 @@ internal class Forge1182ToForge1165GradleBuildPass(
                     stream.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".gradle") }
                         .sorted()
                         .forEach { helperScript ->
-                            val before = Files.readString(helperScript, UTF_8)
+                            val before = sdkContext.readText(helperScript)
                             val after = rewriteGradle8ArchiveProps(before)
                             if (after != before) {
                                 changes += Change(
@@ -138,7 +137,7 @@ internal class Forge1182ToForge1165GradleBuildPass(
             for (propsName in listOf("gradle.properties", "build.properties")) {
                 val propsFile = dir.resolve(propsName)
                 if (Files.isRegularFile(propsFile)) {
-                    val before = Files.readString(propsFile, UTF_8)
+                    val before = sdkContext.readText(propsFile)
                     val after = rewriteProperties(before)
                     if (after != before) {
                         changes += Change(
@@ -156,7 +155,7 @@ internal class Forge1182ToForge1165GradleBuildPass(
             }
             val wrapperFile = dir.resolve("gradle/wrapper/gradle-wrapper.properties")
             if (Files.isRegularFile(wrapperFile)) {
-                val before = Files.readString(wrapperFile, UTF_8)
+                val before = sdkContext.readText(wrapperFile)
                 val after = rewriteWrapperProperties(before)
                 if (after != before) {
                     changes += Change(
@@ -174,7 +173,7 @@ internal class Forge1182ToForge1165GradleBuildPass(
         }
 
         val roots = Forge1182BackportJavaLayout.resourceRoots(project)
-        val declared = if (Files.isRegularFile(buildFile)) declaredMixinConfigs(Files.readString(buildFile)) else emptyList()
+        val declared = if (Files.isRegularFile(buildFile)) declaredMixinConfigs(sdkContext.readText(buildFile)) else emptyList()
         for (resource in declared.distinct()) {
             val valid = resource.split('/').none { it.isEmpty() || it == "." || it == ".." }
             if (!valid || declared.count { it == resource } != 1 ||
@@ -190,7 +189,7 @@ internal class Forge1182ToForge1165GradleBuildPass(
         for (root in roots) {
             val modsToml = root.resolve("META-INF/mods.toml")
             if (Files.isRegularFile(modsToml)) {
-                val before = Files.readString(modsToml, UTF_8)
+                val before = sdkContext.readText(modsToml)
                 val after = rewriteModsToml(before)
                 if (after != before) {
                     changes += Change(
@@ -213,7 +212,7 @@ internal class Forge1182ToForge1165GradleBuildPass(
                             (it.fileName.toString().startsWith("mixins.") && it.fileName.toString().endsWith(".json"))
                         )
                 }.sorted().forEach { mixinFile ->
-                    val before = Files.readString(mixinFile, UTF_8)
+                    val before = sdkContext.readText(mixinFile)
                     val resource = root.relativize(mixinFile).joinToString("/")
                     val after = if (resource in declared) {
                         val rel = project.relativize(mixinFile)
@@ -242,8 +241,8 @@ internal class Forge1182ToForge1165GradleBuildPass(
             }
         }
 
-        sdkContext.commitOrStage(pendingWrites, apply, errors.isNotEmpty())
-        return PassResult(name, changes, errors, registeredRuleIds = registeredRuleIds)
+        val published = sdkContext.commitOrStage(pendingWrites, changes, apply, errors.isNotEmpty())
+        return PassResult(name, published, errors, registeredRuleIds = registeredRuleIds)
     }
 
     internal fun rewriteBuildGradle(source: String): String {

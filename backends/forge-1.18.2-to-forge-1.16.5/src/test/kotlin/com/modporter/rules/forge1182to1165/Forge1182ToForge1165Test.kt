@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.DataOutputStream
@@ -40,6 +41,8 @@ class Forge1182ToForge1165Test {
         signatures: Map<String, String> = emptyMap(),
         constants: Map<String, Int> = emptyMap(),
         finalFields: Set<String> = emptySet(),
+        fieldSignatures: Map<String, String> = emptyMap(),
+        staticMethods: Set<String> = emptySet(),
     ): ByteArray {
         val cf = ClassFile(isInterface, fqn, superFqn)
         cf.accessFlags = if (isInterface) {
@@ -53,6 +56,7 @@ class Forge1182ToForge1165Test {
         val cp = cf.constPool
         for ((name, desc) in fields) {
             val fi = FieldInfo(cp, name, desc)
+            fieldSignatures[name]?.let { fi.addAttribute(javassist.bytecode.SignatureAttribute(cp, it)) }
             fi.accessFlags = AccessFlag.PUBLIC
             if (name in finalFields) fi.accessFlags = fi.accessFlags or AccessFlag.FINAL
             constants[name]?.let { value ->
@@ -64,6 +68,7 @@ class Forge1182ToForge1165Test {
         for ((name, desc) in methods) {
             val mi = MethodInfo(cp, name, desc)
             mi.accessFlags = if (isInterface) AccessFlag.PUBLIC or AccessFlag.ABSTRACT else AccessFlag.PUBLIC
+            if (name in staticMethods) mi.accessFlags = mi.accessFlags or AccessFlag.STATIC
             if (name in varargMethods) mi.accessFlags = AccessFlag.PUBLIC or AccessFlag.STATIC or AccessFlag.VARARGS
             signatures[name]?.let { mi.addAttribute(javassist.bytecode.SignatureAttribute(cp, it)) }
             cf.addMethod(mi)
@@ -94,6 +99,7 @@ class Forge1182ToForge1165Test {
         statusDescriptor: String = "Lnet/minecraftforge/fml/VersionChecker\$Status;",
         mixinVersions: Pair<String, String>? = null,
         imcTargetElement: String = "net/minecraftforge/fml/InterModComms\$IMCMessage",
+        changesValue: String = "java/lang/String",
     ): SdkPair {
         val result = "net.minecraftforge.fml.VersionChecker\$CheckResult"
         val components = listOf(
@@ -114,7 +120,10 @@ class Forge1182ToForge1165Test {
             listOf(
                 "net.minecraftforge.fml.VersionChecker" to classBytes("net.minecraftforge.fml.VersionChecker"),
                 "net.minecraftforge.fml.VersionChecker\$Status" to classBytes("net.minecraftforge.fml.VersionChecker\$Status"),
-                result to classBytes(result, "java.lang.Record", methods = components.map { (name, desc) -> name to "()$desc" }),
+                result to classBytes(result, "java.lang.Record",
+                    methods = components.map { (name, desc) -> name to "()$desc" },
+                    signatures = mapOf("changes" to "()Ljava/util/Map<Ljava/lang/String;Ljava/lang/String;>;"),
+                ),
                 "net.minecraft.world.level.Level" to classBytes(
                     "net.minecraft.world.level.Level",
                     interfaces = listOf("net.minecraft.world.level.BlockGetter"),
@@ -420,6 +429,8 @@ class Forge1182ToForge1165Test {
                     superFqn = "net.minecraft.world.level.block.state.BlockBehaviour",
                     interfaces = listOf("net.minecraftforge.common.extensions.IForgeBlock"),
                     fields = listOf("UPDATE_ALL" to "I"),
+                    methods = listOf("fallOn" to ("(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/block/state/BlockState;" +
+                        "Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;F)V")),
                 ),
                 "net.minecraft.world.level.block.HorizontalDirectionalBlock" to classBytes(
                     "net.minecraft.world.level.block.HorizontalDirectionalBlock",
@@ -587,6 +598,7 @@ class Forge1182ToForge1165Test {
                         "font" to "Lnet/minecraft/client/gui/Font;",
                         "screen" to "Lnet/minecraft/client/gui/screens/Screen;",
                     ),
+                    staticMethods = setOf("getInstance"),
                     methods = listOf(
                         "getInstance" to "()Lnet/minecraft/client/Minecraft;",
                         "startAttack" to "()Z",
@@ -859,6 +871,7 @@ class Forge1182ToForge1165Test {
                     result,
                     fields = components.map { (name, desc) -> name to if (name == "status") statusDescriptor else desc },
                     finalFields = components.mapTo(mutableSetOf()) { it.first },
+                    fieldSignatures = mapOf("changes" to "Ljava/util/Map<Ljava/lang/String;L$changesValue;>;"),
                 ),
                 "net.minecraft.world.World" to classBytes(
                     "net.minecraft.world.World",
@@ -4199,6 +4212,7 @@ class Forge1182ToForge1165Test {
         val p2Passes = Forge1182ToForge1165RulePackProvider().create(migrationCtx, PipelineOptions(sdkPair = pair))
         val p2Results = p2Passes.map { it.apply(p2Proj) }
         assertTrue(p2Results.flatMap { it.errors }.any { "[NON_LOSSLESS_FEATURE]" in it && "amethyst_shard" in it }, p2Results.toString())
+        assertEquals(0, p2Results.sumOf { it.changeCount })
         assertZeroDiskDiff(p2Proj, p2Before)
 
         // Case 2: Pass 3 intra-pass multi-file refusal (Clean.java + Bad.java) must leave ALL files (including build.gradle, pack.mcmeta, Clean.java) untouched
@@ -4216,6 +4230,7 @@ class Forge1182ToForge1165Test {
         val p3Passes = Forge1182ToForge1165RulePackProvider().create(migrationCtx, PipelineOptions(sdkPair = pair))
         val p3Results = p3Passes.map { it.apply(p3Proj) }
         assertTrue(p3Results.flatMap { it.errors }.any { "[NON_LOSSLESS_FEATURE]" in it && "ModelLayerLocation" in it }, p3Results.toString())
+        assertEquals(0, p3Results.sumOf { it.changeCount })
         assertZeroDiskDiff(p3Proj, p3Before)
 
         // Case 3: Pass 4 validation refusal discards Pass 1 & Pass 2 staged writes with zero disk diff
@@ -4229,6 +4244,7 @@ class Forge1182ToForge1165Test {
         val p4r4 = Forge1182ToForge1165ValidationPass(p4Ctx).apply(p4Proj)
         assertTrue(p4r1.errors.isEmpty() && p4r2.errors.isEmpty(), "Expected Pass 1 & 2 clean")
         assertTrue(p4r4.errors.any { "unmigrated 1.18.2 Mojang import 'net.minecraft.core.BlockPos'" in it }, p4r4.errors.toString())
+        assertEquals(0, p4r1.changeCount + p4r2.changeCount + p4r4.changeCount)
         assertZeroDiskDiff(p4Proj, p4Before)
 
         // Case 4: Clean full 4-pass analyze() reads staged Java in Pass 4 with 0 errors & 0 disk diff; subsequent apply() flushes atomically
@@ -4241,6 +4257,8 @@ class Forge1182ToForge1165Test {
         assertZeroDiskDiff(okProj, okBefore)
 
         val applyResults = okPasses.map { it.apply(okProj) }
+        assertTrue(applyResults.last().changeCount > 0)
+        assertEquals(analyzeResults.sumOf { it.changeCount }, applyResults.sumOf { it.changeCount })
         assertTrue(applyResults.flatMap { it.errors }.isEmpty(), "Expected 0 apply errors: ${applyResults.flatMap { it.errors }}")
         assertTrue("1.16.5-36.2.42" in Files.readString(okProj.resolve("build.gradle")))
         assertTrue("\"pack_format\": 6" in Files.readString(okProj.resolve("src/main/resources/pack.mcmeta")))
@@ -4819,10 +4837,6 @@ class Forge1182ToForge1165Test {
                 public void fallOn(Level world, BlockState state, BlockPos pos, Entity entity, float fallDistance) {
                     super.fallOn(world, state, pos, entity, fallDistance * 0.5F);
                 }
-
-                public void delegate(Block other, Level world, BlockState state, BlockPos pos, Entity entity, float dist) {
-                    other.fallOn(world, state, pos, entity, dist);
-                }
             }
             """.trimIndent(),
         )
@@ -4832,8 +4846,24 @@ class Forge1182ToForge1165Test {
         val out = Files.readString(okFile)
         assertTrue("public void onFallenUpon(World world, BlockPos pos, Entity entity, float fallDistance)" in out, out)
         assertTrue("super.onFallenUpon(world, pos, entity, fallDistance * 0.5F);" in out, out)
-        assertTrue("other.onFallenUpon(world, pos, entity, dist);" in out, out)
         assertFalse("fallOn(" in out, out)
+        val inherited = """
+            package com.example.m11fall;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.level.block.HorizontalDirectionalBlock;
+            import net.minecraft.world.level.block.state.BlockState;
+            class SoftBlock extends HorizontalDirectionalBlock {
+                public void fallOn(Level w, BlockState state, BlockPos p, Entity e, float d) {
+                    super.fallOn(w, state, p, e, d);
+                }
+            }
+        """.trimIndent()
+        Files.writeString(okFile, inherited)
+        val inheritedResult = pass.apply(okProj)
+        assertEquals(0, inheritedResult.errorCount, inheritedResult.toString())
+        assertTrue("super.onFallenUpon(w, p, e, d);" in Files.readString(okFile))
 
         // Negative: side-effectful BlockState arg in 5-arg fallOn call must refuse
         val negProj = tempDir.resolve("m11-fallon-neg")
@@ -4916,6 +4946,8 @@ class Forge1182ToForge1165Test {
                 public static void draw(PoseStack poseStack, Component tip, int x, int y) {
                     Minecraft mc = Minecraft.getInstance();
                     mc.screen.renderComponentTooltip(poseStack, Collections.singletonList(tip), x, y, mc.font);
+                    final Minecraft singleton = Minecraft.getInstance();
+                    Minecraft.getInstance().screen.renderComponentTooltip(poseStack, Collections.singletonList(tip), x, y, singleton.font);
                 }
             }
             """.trimIndent(),
@@ -4925,6 +4957,7 @@ class Forge1182ToForge1165Test {
         assertTrue(okRes.errors.isEmpty(), "Unexpected errors: ${okRes.errors}")
         val out = Files.readString(okFile)
         assertTrue("mc.currentScreen.func_243308_b(poseStack, Collections.singletonList(tip), x, y);" in out, out)
+        assertTrue("Minecraft.getInstance().currentScreen.func_243308_b(" in out, out)
 
         // Negative: custom non-default Font must fail closed
         val negProj = tempDir.resolve("m11-tooltip-neg")
@@ -4948,8 +4981,15 @@ class Forge1182ToForge1165Test {
             }
             """.trimIndent(),
         )
-        val negRes = pass.analyze(negProj)
-        assertTrue(negRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "renderComponentTooltip" in it }, negRes.errors.toString())
+        val customFile = negDir.resolve("CustomFontTip.java")
+        val custom = Files.readString(customFile)
+        for (spelling in listOf("customFont", "font")) {
+            val input = custom.replace("customFont", spelling)
+            Files.writeString(customFile, input)
+            val negRes = pass.apply(negProj)
+            assertTrue(negRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "renderComponentTooltip" in it }, negRes.errors.toString())
+            assertEquals(input, Files.readString(customFile))
+        }
     }
 
     @Test
@@ -5586,10 +5626,234 @@ class Forge1182ToForge1165Test {
         """.trimIndent()
         Files.writeString(file, original)
         val sdk = makeSdkPair(statusDescriptor = "Ljava/lang/String;")
-        val result = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(sdk)).apply(tempDir)
-        assertTrue(result.errors.any { "MISSING_TARGET_SDK" in it && "status" in it }, result.errors.toString())
-        assertTrue(result.errors.any { "NON_LOSSLESS_FEATURE" in it && "url()" in it }, result.errors.toString())
-        assertTrue(result.errors.any { "NON_LOSSLESS_FEATURE" in it && "CheckResult::url" in it }, result.errors.toString())
+        val context = Forge1182BackportSdkContext(sdk, deferFlush = true)
+        val clean = file.resolveSibling("Clean.java")
+        val unchanged = "package demo; import net.minecraft.core.BlockPos; class Clean { BlockPos pos; }"
+        Files.writeString(clean, unchanged)
+        val result = Forge1182ToForge1165TypedApiPass(context).apply(tempDir)
+        val reasons = result.refusals.map { it.reason }
+        assertTrue(reasons.any { "MISSING_TARGET_SDK" in it && "status" in it }, reasons.toString())
+        assertTrue(reasons.any { "NON_LOSSLESS_FEATURE" in it && "url()" in it }, reasons.toString())
+        assertTrue(reasons.any { "NON_LOSSLESS_FEATURE" in it && "CheckResult::url" in it }, reasons.toString())
+        assertTrue(result.refusals.all { it.file == tempDir.relativize(file) && it.line > 0 })
+        val outcome = result.ruleOutcomes().single { it.ruleId == Forge1182SemanticRewriters.RULE_CHECK_RESULT }
+        assertTrue(outcome.registered)
+        assertEquals(3, outcome.refused)
+        assertEquals(0, result.changeCount)
+        assertTrue(context.hasPriorRefusal)
+        assertEquals(0, Forge1182ToForge1165ValidationPass(context).apply(tempDir).changeCount)
+        assertEquals(unchanged, Files.readString(clean))
         assertEquals(original, Files.readString(file))
+    }
+
+    private fun source(text: String): Path {
+        val file = Files.createDirectories(tempDir.resolve("src/main/java/demo")).resolve("Example.java")
+        return Files.writeString(file, "package demo;\n" + text.trimIndent())
+    }
+
+    private fun migrate(pair: SdkPair = makeSdkPair()) =
+        Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair)).apply(tempDir)
+
+    @Test
+    fun savedStateAfterWorldChangeCannotBecomeANewLookup() {
+        val file = source("""
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.state.BlockState;
+            class Example extends Block {
+                BlockState seen;
+                public void fallOn(Level w, BlockState state, BlockPos p, Entity e, float dist) { seen = state; }
+                void call(Block other, Level w, BlockPos p, Entity e, BlockState replacement) {
+                    BlockState saved = w.getBlockState(p);
+                    w.setBlockAndUpdate(p, replacement);
+                    other.fallOn(w, saved, p, e, 1.0F);
+                }
+            }
+        """)
+        val before = Files.readString(file)
+        val result = migrate()
+        assertTrue(result.errors.any { "fallOn" in it && "saved" in it }, result.toString())
+        assertEquals(before, Files.readString(file))
+        assertEquals(0, result.changeCount)
+    }
+
+    @Test
+    fun tagKeysInSiblingScopesDoNotCaptureForeignLocations() {
+        val file = source("""
+            import net.minecraft.tags.TagKey;
+            import net.minecraft.world.item.Item;
+            class Example {
+                void run() {
+                    { TagKey<Item> t = null; Object first = t.location(); }
+                    { Other t = new Other(); Object second = t.location(); }
+                }
+            }
+            class Other { String location() { return "foreign"; } }
+        """)
+        val result = migrate()
+        assertEquals(0, result.errorCount, result.toString())
+        val out = Files.readString(file)
+        assertTrue("first = t.getName();" in out && "second = t.location();" in out, out)
+    }
+
+    @Test
+    fun tagCallsUseSelectedDescriptorAndRefuseUnknownOverloads() {
+        val file = source("""
+            import net.minecraft.tags.TagKey;
+            import net.minecraft.world.item.Item;
+            class Example {
+                TagKey<Item> tag(int n) { return null; }
+                Other tag(String s) { return null; }
+                Object first() { return tag(1).location(); }
+                Object second() { return tag("text").location(); }
+            }
+            class Other { String location() { return "foreign"; } }
+        """)
+        val input = Files.readString(file)
+        val sdk = makeSdkPair()
+        val result = migrate(sdk)
+        assertEquals(0, result.errorCount, result.toString())
+        val out = Files.readString(file)
+        assertTrue("tag(1).getName()" in out && "tag(\"text\").location()" in out, out)
+        val ambiguous = input.replace("tag(1)", "tag(unknown())")
+        Files.writeString(file, ambiguous)
+        val blocked = migrate(sdk)
+        assertTrue(blocked.errors.any { "unresolved TagKey overload" in it }, blocked.toString())
+        assertEquals(ambiguous, Files.readString(file))
+    }
+
+    @Test
+    fun rendererObjectSuperIsReplacedAndEveryPathRequiresDispatcher() {
+        val sdk = makeSdkPair()
+        val file = source("""
+            import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
+            import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            abstract class Example implements BlockEntityRenderer<BlockEntity> {
+                Example(BlockEntityRendererProvider.Context ctx) { super(); }
+            }
+        """)
+        val input = Files.readString(file)
+        val result = migrate(sdk)
+        assertEquals(0, result.errorCount, result.toString())
+        val out = Files.readString(file)
+        assertTrue("super(ctx);" in out && "super();" !in out, out)
+        for (ctor in listOf("", "Example() {}", "Example() { this(null); } Example(BlockEntityRendererProvider.Context ctx) {}")) {
+            val bad = input.replace("Example(BlockEntityRendererProvider.Context ctx) { super(); }", ctor)
+            Files.writeString(file, bad)
+            val blocked = migrate(sdk)
+            assertTrue(blocked.errors.any { "dispatcher constructor" in it }, blocked.toString())
+            assertEquals(bad, Files.readString(file))
+        }
+    }
+
+    @Test
+    fun shortCircuitTemporariesAvoidLocalsAndReferencedFields() {
+        val sdk = makeSdkPair()
+        for (local in listOf(true, false)) {
+            val binding = "Object __mpInst0 = null;"
+            val file = source("""
+                class Example {
+                    ${if (local) "" else binding}
+                    Object fetch() { return null; }
+                    void run(boolean enabled) {
+                        ${if (local) binding else ""}
+                        if (enabled && fetch() instanceof String s && !s.isEmpty()) {
+                            System.out.println(__mpInst0);
+                        }
+                    }
+                }
+            """)
+            val result = migrate(sdk)
+            assertEquals(0, result.errorCount, result.toString())
+            val out = Files.readString(file)
+            assertTrue("final Object __mpInst1 = fetch();" in out && "println(__mpInst0);" in out, out)
+        }
+    }
+
+    @Test
+    fun typeVariableTakesPrecedenceOverImportedCheckResult() {
+        val file = source("""
+            import net.minecraftforge.fml.VersionChecker.CheckResult;
+            class Other { String url = "field"; String url() { return "method"; } }
+            class Example {
+                <CheckResult extends Other> String read(CheckResult x) { return x.url(); }
+                String real(CheckResult value) { return value.url(); }
+            }
+        """)
+        val result = migrate()
+        assertEquals(0, result.errorCount, result.toString())
+        val out = Files.readString(file)
+        assertTrue("return x.url();" in out && "return value.url;" in out, out)
+    }
+
+    @Test
+    fun changesRequiresMatchingMapTypeArgumentsEvenWhenErasureMatches() {
+        val file = source("""
+            import net.minecraftforge.fml.VersionChecker.CheckResult;
+            class Example { Object read(CheckResult x) { return x.changes(); } }
+        """)
+        val input = Files.readString(file)
+        val blocked = migrate(makeSdkPair(changesValue = "java/lang/Integer"))
+        assertEquals(1, blocked.refusals.count { it.ruleId == Forge1182SemanticRewriters.RULE_CHECK_RESULT })
+        assertEquals(input, Files.readString(file))
+        val result = migrate()
+        assertEquals(0, result.errorCount, result.toString())
+        assertTrue("return x.changes;" in Files.readString(file))
+    }
+
+    private fun publicationFault(failAt: String) {
+        val first = Files.writeString(tempDir.resolve("first"), "original")
+        val generated = tempDir.resolve("generated/second")
+        val deleted = Files.writeString(tempDir.resolve("obsolete"), "keep")
+        val last = Files.writeString(tempDir.resolve("last"), "last original")
+        fun identities() = listOf(first, deleted, last).map {
+            Files.readAttributes(it, java.nio.file.attribute.BasicFileAttributes::class.java).fileKey()
+        }
+        val before = identities()
+        val seen = mutableListOf<String>()
+        val context = Forge1182BackportSdkContext(makeSdkPair(), deferFlush = true) { path ->
+            seen += path.fileName.toString()
+            if (seen.last() == failAt) throw java.io.IOException("injected $failAt")
+        }
+        context.stageWrite(first, "modified")
+        context.stageWrite(generated, "created")
+        context.stageDelete(deleted)
+        context.stageDelete(last)
+        val ex = assertThrows(java.io.IOException::class.java) {
+            Forge1182ToForge1165ValidationPass(context).apply(tempDir)
+        }
+        assertEquals("injected $failAt", ex.message)
+        assertEquals(if (failAt == "second") 2 else 4, seen.size)
+        assertTrue(context.hasPriorRefusal && context.stagedPaths().isEmpty())
+        assertEquals("original", Files.readString(first))
+        assertEquals("keep", Files.readString(deleted))
+        assertEquals("last original", Files.readString(last))
+        assertEquals(before, identities())
+        assertEquals(setOf(first, deleted, last),
+            Files.list(tempDir).use { paths -> paths.filter { !it.fileName.toString().startsWith("sdk-") }.toList().toSet() })
+    }
+
+    @Test
+    fun publicationRestoresFirstWriteOnSecondWriteFault() = publicationFault("second")
+
+    @Test
+    fun publicationRestoresWritesAndDeletesOnFinalDeleteFault() = publicationFault("last")
+
+    @Test
+    fun publicationRechecksTheWholePlanBeforeTheFirstWrite() {
+        val first = Files.writeString(tempDir.resolve("first"), "first")
+        val last = Files.writeString(tempDir.resolve("last"), "last")
+        var touched = false
+        val context = Forge1182BackportSdkContext(deferFlush = true) { touched = true }
+        context.stageWrite(first, "updated")
+        context.stageDelete(last)
+        Files.writeString(last, "concurrent edit")
+        assertThrows(IllegalStateException::class.java) { context.flushStaged() }
+        assertFalse(touched)
+        assertEquals("first", Files.readString(first))
+        assertEquals("concurrent edit", Files.readString(last))
     }
 }

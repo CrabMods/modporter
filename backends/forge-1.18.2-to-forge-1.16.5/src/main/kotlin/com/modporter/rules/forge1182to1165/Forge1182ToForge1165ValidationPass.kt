@@ -57,6 +57,7 @@ internal class Forge1182ToForge1165ValidationPass(
             }
         }
         for (file in filesToCheck) {
+            if (sdkContext.isDeleted(file)) continue
             val text = SourceMask.mask(sdkContext.readStagedOrDisk(file))
             for (stale in STALE_1182_IMPORTS) {
                 val pat = Regex("""(?m)^\s*import\s+(?:static\s+)?${Regex.escape(stale)}(?:\.\w+)?\s*;""")
@@ -67,12 +68,10 @@ internal class Forge1182ToForge1165ValidationPass(
         }
         if (errors.isNotEmpty() || sdkContext.hasPriorRefusal) {
             sdkContext.recordRefusal()
-        } else if (apply) {
-            sdkContext.flushStaged()
-        } else {
-            sdkContext.discardStaged()
+            return PassResult(name, emptyList(), errors, registeredRuleIds = registeredRuleIds)
         }
-        val accepted = if (errors.isEmpty()) listOf(RULE_VALIDATION) else emptyList()
-        return PassResult(name, emptyList(), errors, acceptedMatches = accepted, registeredRuleIds = registeredRuleIds)
+        val published = sdkContext.flushStaged(apply)
+        return PassResult(name, published, acceptedMatches = listOf(RULE_VALIDATION),
+            registeredRuleIds = registeredRuleIds + published.map { it.ruleId })
     }
 }
