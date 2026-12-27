@@ -987,7 +987,11 @@ class Neo262To2612ScaffoldTest {
             val expected = listOf("fullyQualified", "imported", "explicit").map { name ->
                 source.lines().indexOfFirst { it.contains("void $name(") } + 1
             }
-            assertEquals(expected, failures.map { it.line }.sorted(), failures.toString())
+            val unproved = failures.filter { it.reason.contains("changed overload family") }
+            assertEquals(expected, (failures - unproved.toSet()).map { it.line }.sorted(), failures.toString())
+            val incompatible = listOf("differentReturn", "differentArray", "differentArity", "generic", "callCompileSections")
+            assertEquals(incompatible.map { name -> source.lines().indexOfFirst { it.contains(" $name(") } + 1 },
+                unproved.map { it.line }.sorted(), failures.toString())
             assertEquals(source, file.readText())
         }
     }
@@ -1787,7 +1791,7 @@ class Neo262To2612ScaffoldTest {
             import net.minecraft.world.entity.EntitySpawnRequest;
             import net.minecraft.world.entity.EntityType;
             public class SpawnNormal {
-                public Object spawn(Object nbt, Object level) {
+                public Object spawn(net.minecraft.world.level.storage.ValueInput nbt, net.minecraft.world.level.Level level) {
                     return EntityType.create(nbt, level, new EntitySpawnRequest(EntitySpawnReason.COMMAND, false));
                 }
             }
@@ -1806,7 +1810,7 @@ class Neo262To2612ScaffoldTest {
             import net.minecraft.world.entity.EntitySpawnRequest;
             import net.minecraft.world.entity.EntityType;
             public class SpawnIgnoreChecks {
-                public Object spawn(Object nbt, Object level) {
+                public Object spawn(net.minecraft.world.level.storage.ValueInput nbt, net.minecraft.world.level.Level level) {
                     return EntityType.create(nbt, level, new EntitySpawnRequest(EntitySpawnReason.COMMAND, true));
                 }
             }
@@ -2243,6 +2247,209 @@ class Neo262To2612ScaffoldTest {
         assertTrue(res.refusals.size >= 3, "Expected >=3 Vulkan backend refusals: ${res.refusals}")
         assertTrue(res.refusals.all { it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_VULKAN_BACKEND })
         assertEquals(before, f.readText())
+    }
+
+    @Test
+    fun spawnRequestRejectsShadowedImportAndObjectFactories(@TempDir dir: Path) {
+        val file = dir.resolve("src/main/java/example").createDirectories().resolve("Spawns.java")
+        val request = "new EntitySpawnRequest(EntitySpawnReason.COMMAND, false)"
+        val cases = listOf(
+            "loadEntityRecursive(tag, level, $request, e -> e)",
+            "factory.create(level, $request)",
+            "factory.create(input, level, $request)",
+            "EntityType.create(input, level, $request)",
+            "net.minecraft.world.entity.EntityType.create(tag, level, $request)",
+            "net.minecraft.world.entity.EntityType.create(input, unknown, $request)",
+        )
+        for (call in cases) {
+            val source = """
+                package example;
+                import static net.minecraft.world.entity.EntityType.loadEntityRecursive;
+                import net.minecraft.world.entity.EntityType;
+                import net.minecraft.world.entity.EntityProcessor;
+                import net.minecraft.world.entity.EntitySpawnRequest;
+                import net.minecraft.world.entity.EntitySpawnReason;
+                import net.minecraft.world.level.Level;
+                import net.minecraft.world.level.storage.ValueInput;
+                import net.minecraft.nbt.CompoundTag;
+                class Factory {
+                    Object create(Level level, Object request) { return request; }
+                    Object create(ValueInput input, Level level, Object request) { return request; }
+                }
+                class Spawns {
+                    Object loadEntityRecursive(CompoundTag tag, Level level, Object request, EntityProcessor processor) {
+                        return request;
+                    }
+                    Object run(CompoundTag tag, ValueInput input, Level level, Factory factory, Factory EntityType, Object unknown) {
+                        return $call;
+                    }
+                }
+            """.trimIndent() + "\n"
+            file.writeText(source)
+            val result = Neo262To2612ApiPass(context()).apply(dir)
+            assertTrue(result.refusals.any { it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_ENTITY_SPAWN_REQUEST }, call)
+            assertTrue(result.changes.none { it.ruleId == Neo262To2612ApiPass.RULE_ENTITY_SPAWN_REQUEST_UNWRAP }, call)
+            assertEquals(source, file.readText(), call)
+        }
+    }
+
+    @Test
+    fun spawnRequestRequiresPairedEntityTypeDescriptors(@TempDir dir: Path) {
+        val file = dir.resolve("src/main/java/example").createDirectories().resolve("Spawn.java")
+        val request = "new EntitySpawnRequest(EntitySpawnReason.COMMAND, false)"
+        file.writeText("""
+            package example;
+            import static net.minecraft.world.entity.EntityType.loadEntityRecursive;
+            import net.minecraft.world.entity.*;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.level.storage.ValueInput;
+            import net.minecraft.nbt.CompoundTag;
+            class Spawn {
+                void run(EntityType<?> type, Level level, ValueInput input, CompoundTag tag, EntityProcessor processor) {
+                    type.create(level, $request);
+                    EntityType.create(input, level, $request);
+                    loadEntityRecursive(tag, level, $request, e -> e);
+                    EntityType.loadEntityRecursive(input, level, $request, processor);
+                }
+            }
+        """.trimIndent())
+        val result = Neo262To2612ApiPass(context()).apply(dir)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        assertEquals(4, result.changes.count { it.ruleId == Neo262To2612ApiPass.RULE_ENTITY_SPAWN_REQUEST_UNWRAP })
+        assertFalse("EntitySpawnRequest" in file.readText())
+    }
+
+    @Test
+    fun collectionOwnersRespectParameterFieldAndLambdaShadows(@TempDir dir: Path) {
+        val file = dir.resolve("src/main/java/example").createDirectories().resolve("Collections.java")
+        val source = """
+            package example;
+            import net.minecraft.world.level.block.Blocks;
+            import net.minecraft.world.item.DyeColor;
+            import java.util.function.Function;
+            class Custom {
+                Custom BED = this;
+                Object pick(DyeColor c) { return c; }
+                Object asList() { return this; }
+            }
+            class WithField {
+                Custom Blocks;
+                Object[] read(DyeColor c) { return new Object[]{Blocks.BED.pick(c), Blocks.BED.asList()}; }
+            }
+            class Collections {
+                Object[] run(Custom Blocks, DyeColor c) { return new Object[]{Blocks.BED.pick(c), Blocks.BED.asList()}; }
+                Function<Custom, Object[]> lambda(DyeColor c) {
+                    return Blocks -> new Object[]{Blocks.BED.pick(c), Blocks.BED.asList()};
+                }
+                Object[] local(DyeColor c) {
+                    var Blocks = new Custom();
+                    return new Object[]{Blocks.BED.pick(c), Blocks.BED.asList()};
+                }
+                Object[] vanilla(DyeColor c) { return new Object[]{Blocks.BED.pick(c), Blocks.BED.asList()}; }
+            }
+        """.trimIndent() + "\n"
+        file.writeText(source)
+        val result = Neo262To2612ApiPass(context()).apply(dir)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val out = file.readText()
+        assertEquals(4, out.split("Blocks.BED.pick(c)").size - 1, out)
+        assertEquals(4, out.split("Blocks.BED.asList()").size - 1, out)
+        val vanilla = out.substringAfter("vanilla(DyeColor c)").replace(Regex("\\s+"), " ")
+        assertTrue("case WHITE -> Blocks.WHITE_BED" in vanilla, out)
+        assertTrue("java.util.List.of(Blocks.WHITE_BED" in vanilla, out)
+    }
+
+    @Test
+    fun accessorConstantDoesNotInferFromGetter(@TempDir dir: Path) {
+        val file = dir.resolve("src/main/java/example").createDirectories().resolve("Fields.java")
+        val source = """
+            package example;
+            import net.minecraft.client.renderer.LevelRenderer;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.gen.Accessor;
+            interface Keys { String FIELD = "modelManager"; }
+            @Mixin(LevelRenderer.class)
+            interface Fields {
+                @Accessor(Keys.FIELD) Object getOther();
+                @Accessor(value = Keys.FIELD) Object getAnother();
+                @Accessor Object getSubmitNodeStorage();
+                @Accessor("") Object getModelManager();
+            }
+        """.trimIndent() + "\n"
+        file.writeText(source)
+        val failures = Neo262To2612ApiPass(context()).apply(dir).refusals
+        assertEquals(3, failures.size, failures.toString())
+        assertTrue(failures.all { it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_MIXIN_MISSING_TARGET })
+        assertEquals(2, failures.count { it.reason.contains("non-literal @Accessor") && "Keys.FIELD" in it.reason })
+        assertEquals(1, failures.count { "target field 'modelManager'" in it.reason })
+        assertEquals(source, file.readText())
+    }
+
+    @Test
+    fun invokerChecksExplicitWildcardAndNestedDescriptors(@TempDir dir: Path) {
+        val file = dir.resolve("src/main/java/example").createDirectories().resolve("Invokers.java")
+        for ((camera, keyImport, key) in listOf(
+            Triple("CameraRenderState", "InputConstants.Key", "Key"),
+            Triple("*", "InputConstants", "InputConstants.Key"),
+            Triple("*", "InputConstants.*", "Key"),
+            Triple("*", "*", "com.mojang.blaze3d.platform.InputConstants.Key"),
+        )) {
+            val source = """
+                package example;
+                import net.minecraft.client.*;
+                import net.minecraft.client.renderer.LevelRenderer;
+                import net.minecraft.client.renderer.state.level.$camera;
+                import com.mojang.blaze3d.platform.$keyImport;
+                import org.spongepowered.asm.mixin.Mixin;
+                import org.spongepowered.asm.mixin.gen.Invoker;
+                @Mixin(LevelRenderer.class)
+                interface Invokers {
+                    @Invoker("compileSections") void compile(CameraRenderState state);
+                    @Invoker("compileSections") void unknown(Unknown state);
+                    @Invoker("compileSections") void valid(Camera camera);
+                }
+                @Mixin(KeyMapping.class)
+                interface Keys {
+                    @Invoker("matches") boolean matchesKey($key key);
+                }
+            """.trimIndent() + "\n"
+            file.writeText(source)
+            val failures = Neo262To2612ApiPass(context()).apply(dir).refusals
+            assertEquals(3, failures.size, failures.toString())
+            assertTrue(failures.all { it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_MIXIN_MISSING_TARGET })
+            assertTrue(failures.any { "target descriptor 'compileSections(Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V'" in it.reason })
+            assertTrue(failures.any { "target descriptor 'matches(Lcom/mojang/blaze3d/platform/InputConstants\$Key;)Z'" in it.reason })
+            assertTrue(failures.any { "unresolved signature" in it.reason && "compileSections" in it.reason })
+            assertEquals(source, file.readText())
+        }
+    }
+
+    @Test
+    fun enumOutlineRendererVetoPreservesWholeTree(@TempDir dir: Path) {
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+        val file = pkg.resolve("Outline.java")
+        val peer = pkg.resolve("Peer.java")
+        val source = """
+            package example;
+            import net.neoforged.neoforge.client.CustomBlockOutlineRenderer;
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import net.minecraft.client.renderer.SubmitNodeCollector;
+            import net.minecraft.client.renderer.state.level.BlockOutlineRenderState;
+            import net.minecraft.client.renderer.state.level.LevelRenderState;
+            enum Outline implements CustomBlockOutlineRenderer {
+                INSTANCE;
+                public boolean render(BlockOutlineRenderState outline, SubmitNodeCollector collector,
+                                      PoseStack pose, LevelRenderState level) { return false; }
+            }
+        """.trimIndent() + "\n"
+        val peerSource = "package example; import net.minecraft.world.entity.monster.cubemob.Slime; class Peer { Slime s; }\n"
+        file.writeText(source)
+        peer.writeText(peerSource)
+        val failures = Neo262To2612ApiPass(context()).apply(dir).refusals
+        assertEquals(Neo262To2612ApiPass.RULE_REFUSE_CUSTOM_BLOCK_OUTLINE_RENDERER, failures.single().ruleId)
+        assertEquals(file, failures.single().file)
+        assertEquals(source, file.readText())
+        assertEquals(peerSource, peer.readText())
     }
 
     @Test

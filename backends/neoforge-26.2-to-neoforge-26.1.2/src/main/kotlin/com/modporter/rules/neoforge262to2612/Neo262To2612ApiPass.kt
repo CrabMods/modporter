@@ -35,6 +35,7 @@ import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.TypePatternExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
+import com.github.javaparser.ast.nodeTypes.NodeWithImplements
 import com.github.javaparser.ast.nodeTypes.NodeWithTypeParameters
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.IfStmt
@@ -56,6 +57,7 @@ internal data class Neo262To2612MixinTargetEntry(
     val removedMethods: Map<String, String> = emptyMap(),
     val removedFields: Map<String, String> = emptyMap(),
     val removedMethodDescs: List<String> = emptyList(),
+    val targetOverloads: List<String> = emptyList(),
 )
 
 @Serializable
@@ -65,7 +67,14 @@ internal data class Neo262To2612MixinTargetIndex(
     val targetSha256: String,
     val targetClassCount: Int = 0,
     val targets: Map<String, Neo262To2612MixinTargetEntry> = emptyMap(),
-)
+) {
+    // Java source spells nested types with a dot. Keep the binary spelling in descriptors.
+    val sourceNames by lazy {
+        targets.mapKeys { (name, _) -> name.replace('$', '.') }.also {
+            require(it.size == targets.size) { "Ambiguous canonical Mixin target" }
+        }
+    }
+}
 
 @Serializable
 internal data class Neo262To2612TypeDelta(
@@ -371,7 +380,6 @@ class Neo262To2612ApiPass internal constructor(
         val hasGameRendererImport = hasTypeInScope("GameRenderer", "net.minecraft.client.renderer")
         val hasBlocksImport = hasTypeInScope("Blocks", "net.minecraft.world.level.block")
         val hasItemsImport = hasTypeInScope("Items", "net.minecraft.world.item")
-        val hasDyeColorImport = hasTypeInScope("DyeColor", "net.minecraft.world.item")
         val hasBlockItemTagsImport = hasTypeInScope("BlockItemTags", "net.minecraft.tags")
         val hasBlockTagsImport = hasTypeInScope("BlockTags", "net.minecraft.tags")
         val hasItemTagsImport = hasTypeInScope("ItemTags", "net.minecraft.tags")
@@ -381,9 +389,7 @@ class Neo262To2612ApiPass internal constructor(
         val hasSubmitNodeCollectorImport = hasTypeInScope("SubmitNodeCollector", "net.minecraft.client.renderer") ||
             hasTypeInScope("OrderedSubmitNodeCollector", "net.minecraft.client.renderer") ||
             hasTypeInScope("SubmitNodeStorage", "net.minecraft.client.renderer")
-        val hasEntityTypeLoadStaticImport = cu.imports.any {
-            it.isStatic && (it.nameAsString == "$ENTITY_TYPE_FQN.loadEntityRecursive" || (it.isAsterisk && it.nameAsString == ENTITY_TYPE_FQN))
-        }
+        val bindings = Neo262To2612JavaBindings(cu)
         val hasMobEffectImport = hasTypeInScope("MobEffect", "net.minecraft.world.effect")
         val hasInstantMobEffectImport = hasTypeInScope("InstantaneousMobEffect", "net.minecraft.world.effect") ||
             hasTypeInScope("InstantenousMobEffect", "net.minecraft.world.effect")
@@ -823,37 +829,34 @@ class Neo262To2612ApiPass internal constructor(
             if (call.parentNode.isEmpty) continue
             val name = call.nameAsString
             val scope = call.scope.orElse(null)
-            if (scope == null) {
-                if (name == "loadEntityRecursive" && call.arguments.size == 4 && hasEntityTypeLoadStaticImport) {
-                    val esrArg = call.getArgument(2)
-                    if (esrArg is ObjectCreationExpr && esrArg.arguments.size == 2) {
-                        val ctorType = esrArg.type.nameWithScope
-                        val isEsr = ctorType == ENTITY_SPAWN_REQUEST_FQN ||
-                            (ctorType == "EntitySpawnRequest" && hasEntitySpawnRequestImport && "EntitySpawnRequest" !in locallyDeclared)
-                        if (isEsr) {
-                            val ignoreArg = esrArg.getArgument(1)
-                            if (ignoreArg is BooleanLiteralExpr && !ignoreArg.value) {
-                                val before = esrArg.toString()
-                                val reasonExpr = esrArg.getArgument(0).clone()
-                                call.setArgument(2, reasonExpr)
-                                changed = true
-                                changes += Change(
-                                    file, call.begin.map { it.line }.orElse(1),
-                                    "Backport EntityType.loadEntityRecursive(..., new EntitySpawnRequest(reason, false), ...) to EntitySpawnReason for 26.1.2",
-                                    before, reasonExpr.toString(),
-                                    Confidence.HIGH, RULE_ENTITY_SPAWN_REQUEST_UNWRAP,
-                                )
-                            } else {
-                                refusals += RuleRefusal(
-                                    RULE_REFUSE_ENTITY_SPAWN_REQUEST,
-                                    file,
-                                    esrArg.begin.map { it.line }.orElse(1),
-                                    "[NON_LOSSLESS_FEATURE] EntitySpawnRequest with ignoreChecks=$ignoreArg has no 26.1.2 equivalent (26.1.2 EntityType.loadEntityRecursive always enforces spawn checks).",
-                                )
-                            }
-                        }
+            if (name == "create" || name == "loadEntityRecursive") {
+                val slot = bindings.spawnRequestSlot(
+                    call, ENTITY_TYPE_FQN, ENTITY_SPAWN_REQUEST_FQN, cachedMixinIndex.targets.getValue(ENTITY_TYPE_FQN),
+                )
+                // Leave unproved requests intact. The residual type check must see and veto them.
+                if (slot != null) {
+                    val request = call.getArgument(slot).asObjectCreationExpr()
+                    val ignore = request.getArgument(1)
+                    if (ignore is BooleanLiteralExpr && !ignore.value) {
+                        val reason = request.getArgument(0).clone()
+                        call.setArgument(slot, reason)
+                        changed = true
+                        changes += Change(
+                            file, call.begin.map { it.line }.orElse(1),
+                            "Backport EntityType.$name with spawn checks to EntitySpawnReason for 26.1.2",
+                            request.toString(), reason.toString(), Confidence.HIGH, RULE_ENTITY_SPAWN_REQUEST_UNWRAP,
+                        )
+                    } else {
+                        refusals += RuleRefusal(
+                            RULE_REFUSE_ENTITY_SPAWN_REQUEST, file, request.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] EntitySpawnRequest with ignoreChecks=$ignore has no 26.1.2 equivalent (EntityType.$name always enforces spawn checks).",
+                        )
                     }
-                } else if (name == "makeMockServerPlayer" && call.arguments.size == 1 &&
+                    continue
+                }
+            }
+            if (scope == null) {
+                if (name == "makeMockServerPlayer" && call.arguments.size == 1 &&
                     isGameTestHelperExpr(null, call, fieldTypes, hasGameTestHelperImport, locallyDeclared)
                 ) {
                     refusals += RuleRefusal(
@@ -957,9 +960,9 @@ class Neo262To2612ApiPass internal constructor(
                 val ownerStr = scope.scope.toString()
                 val collField = scope.nameAsString
                 val suffix = when {
-                    (ownerStr == "Blocks" && hasBlocksImport && "Blocks" !in locallyDeclared) || ownerStr == BLOCKS_FQN ->
+                    bindings.staticOwner(call, ownerStr, BLOCKS_FQN) ->
                         blocksColorSuffixByCollection[collField]
-                    (ownerStr == "Items" && hasItemsImport && "Items" !in locallyDeclared) || ownerStr == ITEMS_FQN ->
+                    bindings.staticOwner(call, ownerStr, ITEMS_FQN) ->
                         itemsColorSuffixByCollection[collField]
                     else -> null
                 }
@@ -984,15 +987,15 @@ class Neo262To2612ApiPass internal constructor(
                 val ownerStr = scope.scope.toString()
                 val collField = scope.nameAsString
                 val suffix = when {
-                    (ownerStr == "Blocks" && hasBlocksImport && "Blocks" !in locallyDeclared) || ownerStr == BLOCKS_FQN ->
+                    bindings.staticOwner(call, ownerStr, BLOCKS_FQN) ->
                         blocksColorSuffixByCollection[collField]
-                    (ownerStr == "Items" && hasItemsImport && "Items" !in locallyDeclared) || ownerStr == ITEMS_FQN ->
+                    bindings.staticOwner(call, ownerStr, ITEMS_FQN) ->
                         itemsColorSuffixByCollection[collField]
                     else -> null
                 }
                 if (suffix != null) {
                     val argExpr = call.getArgument(0)
-                    val colorConst = extractConstantDyeColor(argExpr, hasDyeColorImport, locallyDeclared)
+                    val colorConst = extractConstantDyeColor(argExpr, bindings)
                     if (colorConst != null) {
                         val replacement = "$ownerStr.${colorConst}_$suffix"
                         call.replace(parser.parseExpression<Expression>(replacement).result.get())
@@ -1029,9 +1032,9 @@ class Neo262To2612ApiPass internal constructor(
                     val ownerStr = innerScope.scope.toString()
                     val collField = innerScope.nameAsString
                     val copper = when {
-                        (ownerStr == "Blocks" && hasBlocksImport && "Blocks" !in locallyDeclared) || ownerStr == BLOCKS_FQN ->
+                        bindings.staticOwner(call, ownerStr, BLOCKS_FQN) ->
                             blocksCopperByCollection[collField]
-                        (ownerStr == "Items" && hasItemsImport && "Items" !in locallyDeclared) || ownerStr == ITEMS_FQN ->
+                        bindings.staticOwner(call, ownerStr, ITEMS_FQN) ->
                             itemsCopperByCollection[collField]
                         else -> null
                     }
@@ -1059,8 +1062,8 @@ class Neo262To2612ApiPass internal constructor(
             ) {
                 val ownerStr = scope.scope.toString()
                 val collField = scope.nameAsString
-                val isBlocksOwner = (ownerStr == "Blocks" && hasBlocksImport && "Blocks" !in locallyDeclared) || ownerStr == BLOCKS_FQN
-                val isItemsOwner = (ownerStr == "Items" && hasItemsImport && "Items" !in locallyDeclared) || ownerStr == ITEMS_FQN
+                val isBlocksOwner = bindings.staticOwner(call, ownerStr, BLOCKS_FQN)
+                val isItemsOwner = bindings.staticOwner(call, ownerStr, ITEMS_FQN)
                 val elemExprs: List<String>? = when {
                     isBlocksOwner && collField in blocksColorSuffixByCollection ->
                         colorCollectionElementExprs(ownerStr, blocksColorSuffixByCollection.getValue(collField))
@@ -1091,9 +1094,9 @@ class Neo262To2612ApiPass internal constructor(
             if (name in NON_LOSSLESS_COLLECTION_METHODS && scope is FieldAccessExpr) {
                 val ownerStr = scope.scope.toString()
                 val collField = scope.nameAsString
-                val isBlockColl = ((ownerStr == "Blocks" && hasBlocksImport && "Blocks" !in locallyDeclared) || ownerStr == BLOCKS_FQN) &&
+                val isBlockColl = (bindings.staticOwner(call, ownerStr, BLOCKS_FQN)) &&
                     (collField in blocksColorSuffixByCollection || collField in blocksCopperByCollection)
-                val isItemColl = ((ownerStr == "Items" && hasItemsImport && "Items" !in locallyDeclared) || ownerStr == ITEMS_FQN) &&
+                val isItemColl = (bindings.staticOwner(call, ownerStr, ITEMS_FQN)) &&
                     (collField in itemsColorSuffixByCollection || collField in itemsCopperByCollection)
                 if (isBlockColl || isItemColl) {
                     refusals += RuleRefusal(
@@ -1445,53 +1448,6 @@ class Neo262To2612ApiPass internal constructor(
                             Confidence.HIGH, RULE_GUI_ENTITY_JOML_COPY,
                         )
                         continue
-                    }
-                }
-            }
-
-            // 4.13d EntityType.create(..., new EntitySpawnRequest(reason, false)) -> EntityType.create(..., reason)
-            // and EntityType.loadEntityRecursive(tagOrInput, level, new EntitySpawnRequest(reason, false), processor)
-            //   -> EntityType.loadEntityRecursive(tagOrInput, level, reason, processor)
-            // Bytecode-verified in mc-26.2-client.jar vs mc-26.1.2-client.jar: only ignoreChecks == false is lossless.
-            val esrArgIdx = when {
-                name == "create" && (call.arguments.size == 2 || call.arguments.size == 3) -> call.arguments.size - 1
-                name == "loadEntityRecursive" && call.arguments.size == 4 &&
-                    (
-                        scopeStr == ENTITY_TYPE_FQN ||
-                            (scopeStr == "EntityType" && hasEntityTypeImport && "EntityType" !in locallyDeclared &&
-                                resolveScopedVarType("EntityType", call, fieldTypes) == null)
-                        ) -> 2
-                else -> -1
-            }
-            if (esrArgIdx >= 0) {
-                val esrArg = call.getArgument(esrArgIdx)
-                if (esrArg is ObjectCreationExpr && esrArg.arguments.size == 2) {
-                    val ctorType = esrArg.type.nameWithScope
-                    val isEsr = ctorType == ENTITY_SPAWN_REQUEST_FQN ||
-                        (ctorType == "EntitySpawnRequest" && hasEntitySpawnRequestImport && "EntitySpawnRequest" !in locallyDeclared)
-                    if (isEsr) {
-                        val ignoreArg = esrArg.getArgument(1)
-                        if (ignoreArg is BooleanLiteralExpr && !ignoreArg.value) {
-                            val before = esrArg.toString()
-                            val reasonExpr = esrArg.getArgument(0).clone()
-                            call.setArgument(esrArgIdx, reasonExpr)
-                            changed = true
-                            changes += Change(
-                                file, call.begin.map { it.line }.orElse(1),
-                                "Backport EntityType.$name(..., new EntitySpawnRequest(reason, false)) to EntitySpawnReason for 26.1.2",
-                                before, reasonExpr.toString(),
-                                Confidence.HIGH, RULE_ENTITY_SPAWN_REQUEST_UNWRAP,
-                            )
-                            continue
-                        } else {
-                            refusals += RuleRefusal(
-                                RULE_REFUSE_ENTITY_SPAWN_REQUEST,
-                                file,
-                                esrArg.begin.map { it.line }.orElse(1),
-                                "[NON_LOSSLESS_FEATURE] EntitySpawnRequest with ignoreChecks=$ignoreArg has no 26.1.2 equivalent (26.1.2 EntityType.$name always enforces spawn checks).",
-                            )
-                            continue
-                        }
                     }
                 }
             }
@@ -2113,24 +2069,14 @@ class Neo262To2612ApiPass internal constructor(
                 (raw == "CustomBlockOutlineRenderer" && hasCustomBlockOutlineRendererImport && "CustomBlockOutlineRenderer" !in locallyDeclared)
         }
         val cborReason = "[NON_LOSSLESS_FEATURE] NeoForge 26.2 CustomBlockOutlineRenderer#render uses 4-arg SubmitNodeCollector, whereas NeoForge 26.1.2 requires 5-arg MultiBufferSource.BufferSource + boolean translucent."
-        for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
-            if (cls.implementedTypes.any(::isCustomBlockOutlineRendererType) ||
-                (cls.isInterface && cls.extendedTypes.any(::isCustomBlockOutlineRendererType))
+        for (cls in cu.findAll(TypeDeclaration::class.java)) {
+            if ((cls is NodeWithImplements<*> && cls.implementedTypes.any(::isCustomBlockOutlineRendererType)) ||
+                (cls is ClassOrInterfaceDeclaration && cls.isInterface && cls.extendedTypes.any(::isCustomBlockOutlineRendererType))
             ) {
                 refusals += RuleRefusal(
                     RULE_REFUSE_CUSTOM_BLOCK_OUTLINE_RENDERER,
                     file,
                     cls.begin.map { it.line }.orElse(1),
-                    cborReason,
-                )
-            }
-        }
-        for (rec in cu.findAll(RecordDeclaration::class.java)) {
-            if (rec.implementedTypes.any(::isCustomBlockOutlineRendererType)) {
-                refusals += RuleRefusal(
-                    RULE_REFUSE_CUSTOM_BLOCK_OUTLINE_RENDERER,
-                    file,
-                    rec.begin.map { it.line }.orElse(1),
                     cborReason,
                 )
             }
@@ -2225,18 +2171,9 @@ class Neo262To2612ApiPass internal constructor(
         return false
     }
 
-    private fun extractConstantDyeColor(
-        arg: Expression,
-        hasDyeColorImport: Boolean,
-        locallyDeclared: Set<String>,
-    ): String? {
-        if (arg !is FieldAccessExpr) return null
-        val colorName = arg.nameAsString
-        if (colorName !in DYE_COLOR_CONSTANTS) return null
-        val owner = arg.scope.toString()
-        val isDyeColor = owner == DYE_COLOR_FQN ||
-            (owner == "DyeColor" && hasDyeColorImport && "DyeColor" !in locallyDeclared)
-        return if (isDyeColor) colorName else null
+    private fun extractConstantDyeColor(arg: Expression, bindings: Neo262To2612JavaBindings): String? {
+        if (arg !is FieldAccessExpr || arg.nameAsString !in DYE_COLOR_CONSTANTS) return null
+        return arg.nameAsString.takeIf { bindings.staticOwner(arg, arg.scope.toString(), DYE_COLOR_FQN) }
     }
 
     private fun resolveCopperFieldName(
@@ -3140,7 +3077,7 @@ class Neo262To2612ApiPass internal constructor(
         locallyDeclared: Set<String>,
         refusals: MutableList<RuleRefusal>,
     ) {
-        val mixinIndex = cachedMixinIndex ?: return
+        val mixinIndex = cachedMixinIndex
         val hasInvokerImport = sourceImports["Invoker"]?.let { it == INVOKER_FQN }
             ?: (INVOKER_FQN.substringBeforeLast('.') in scopePackages)
         for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
@@ -3170,7 +3107,7 @@ class Neo262To2612ApiPass internal constructor(
             val targetFqns = rawTargets
                 .map { fqn -> typeRenamesByFqn[fqn]?.to?.replace('$', '.') ?: fqn }
                 .distinct()
-            val targetEntries = targetFqns.mapNotNull { t -> mixinIndex.targets[t]?.let { t to it } }
+            val targetEntries = targetFqns.mapNotNull { t -> mixinIndex.sourceNames[t]?.let { t to it } }
             if (targetEntries.isEmpty()) continue
 
             for (method in cls.methods) {
@@ -3199,11 +3136,18 @@ class Neo262To2612ApiPass internal constructor(
                         (it.nameAsString == "Accessor" && hasAccessorImport && !hasLexicalType(method, "Accessor"))
                 }
                 if (accessorAnn != null) {
-                    val explicitField = extractSingleStringAnnotationValue(accessorAnn)
-                    val fieldCandidates = if (explicitField != null) {
-                        listOf(explicitField)
-                    } else {
-                        inferAccessorTargetNames(method.nameAsString)
+                    val value = annotationValue(accessorAnn)
+                    val fieldCandidates = when {
+                        value == null || (value is StringLiteralExpr && value.asString().isEmpty()) ->
+                            inferAccessorTargetNames(method.nameAsString)
+                        value is StringLiteralExpr -> listOf(value.asString().trim())
+                        else -> {
+                            refusals += RuleRefusal(
+                                RULE_REFUSE_MIXIN_MISSING_TARGET, file, accessorAnn.begin.map { it.line }.orElse(1),
+                                "[MISSING_TARGET_SDK] Cannot verify non-literal @Accessor target '$value' on $targetFqns against 26.1.2.",
+                            )
+                            emptyList()
+                        }
                     }
                     for (fName in fieldCandidates) {
                         for ((targetFqn, entry) in targetEntries) {
@@ -3228,11 +3172,7 @@ class Neo262To2612ApiPass internal constructor(
                         (ann.nameAsString == "Invoker" && hasInvokerImport && !hasLexicalType(method, "Invoker"))
                     if (!isInvoker && annSimple !in MIXIN_METHOD_INJECTORS) continue
                     val targetedSpecs = if (isInvoker) {
-                        val value = when (ann) {
-                            is SingleMemberAnnotationExpr -> ann.memberValue
-                            is NormalAnnotationExpr -> ann.pairs.firstOrNull { it.nameAsString == "value" }?.value
-                            else -> null
-                        }
+                        val value = annotationValue(ann)
                         // Only an omitted or empty value selects the call/invoke naming convention.
                         if (value != null && value !is StringLiteralExpr) {
                             refusals += RuleRefusal(
@@ -3247,7 +3187,7 @@ class Neo262To2612ApiPass internal constructor(
                             ?: inferInvokerTargetName(method.nameAsString) ?: continue
                         // Mixin takes the target name from @Invoker and the descriptor from the method.
                         parseMixinMethodSpecs(listOf(spec)).map { (name, _) ->
-                            name to invokerSignature(method, name, sourceImports)
+                            name to invokerSignature(method, name, sourceImports, scopePackages)
                         }
                     } else {
                         extractMixinMethodSpecs(ann)
@@ -3274,6 +3214,14 @@ class Neo262To2612ApiPass internal constructor(
                                     ann.begin.map { it.line }.orElse(1),
                                     "[MISSING_TARGET_SDK] @Mixin($targetFqn) @$annSimple target descriptor '$fullDesc' does not match any 26.1.2 method on $targetFqn.",
                                 )
+                            } else if (isInvoker && entry.removedMethodDescs.any { it.startsWith("$rawName(") } &&
+                                (fullDesc == null || remapDescriptor(fullDesc) !in entry.targetOverloads)
+                            ) {
+                                refusals += RuleRefusal(
+                                    RULE_REFUSE_MIXIN_MISSING_TARGET, file, ann.begin.map { it.line }.orElse(1),
+                                    "[MISSING_TARGET_SDK] Cannot verify @Invoker descriptor for changed overload family " +
+                                        "$targetFqn.$rawName on 26.1.2 (${fullDesc ?: "unresolved signature"}).",
+                                )
                             }
                         }
                     }
@@ -3285,7 +3233,7 @@ class Neo262To2612ApiPass internal constructor(
                             val m = MIXIN_AT_TARGET.matchEntire(targetSpec) ?: continue
                             val ownerRaw = m.groupValues[1].replace('/', '.').replace('$', '.')
                             val owner2612 = typeRenamesByFqn[ownerRaw]?.to?.replace('$', '.') ?: ownerRaw
-                            val entry = mixinIndex.targets[owner2612] ?: continue
+                            val entry = mixinIndex.sourceNames[owner2612] ?: continue
                             val memberName = m.groupValues[2]
                             val desc = m.groupValues[3]
                             if (desc.startsWith("(")) {
@@ -3359,7 +3307,7 @@ class Neo262To2612ApiPass internal constructor(
                 for (pkg in scopePackages) {
                     val cand = "$pkg.$raw"
                     if (cand in refusedByFqn || cand == HUD_FQN || cand == LEVEL_EXTRACTOR_FQN ||
-                        cand in typeRenamesByFqn || cand in mixinIndex.targets
+                        cand in typeRenamesByFqn || cand in mixinIndex.sourceNames
                     ) {
                         return cand
                     }
@@ -3406,10 +3354,33 @@ class Neo262To2612ApiPass internal constructor(
         return false
     }
 
+    private val descriptorClass = Regex("L([A-Za-z0-9_$/]+);")
+
+    // The diff stores binary JVM names. Only indexed spellings can establish a
+    // package/type boundary, in particular for Outer.Inner and nested imports.
+    private val descriptorTypes by lazy {
+        buildSet {
+            for ((owner, entry) in cachedMixinIndex.targets) {
+                add(owner)
+                if (entry.sourceClass.isNotEmpty()) add(entry.sourceClass)
+                for (sig in entry.removedMethodDescs + entry.targetOverloads) {
+                    descriptorClass.findAll(sig).forEach { add(it.groupValues[1].replace('/', '.')) }
+                }
+            }
+            addAll(catalog.types.map { it.from })
+        }.groupBy { it.replace('$', '.') }
+    }
+
+    private fun remapDescriptor(signature: String): String = descriptorClass.replace(signature) { match ->
+        val renamed = typeRenamesByFqn[match.groupValues[1].replace('/', '.').replace('$', '.')]
+        if (renamed == null) match.value else "L${renamed.to.replace('.', '/')};"
+    }
+
     private fun invokerSignature(
         method: MethodDeclaration,
         name: String,
         sourceImports: Map<String, String>,
+        scopePackages: Set<String>,
     ): String? {
         fun descriptor(type: Type): String? {
             if (type.isPrimitiveType || type.isVoidType) return type.toDescriptor()
@@ -3418,12 +3389,14 @@ class Neo262To2612ApiPass internal constructor(
             val raw = type.nameWithScope
             val head = raw.substringBefore('.')
             if (hasLexicalType(method, head)) return null
-            // No guessing from wildcard imports, unresolved simple names or an imported outer type.
-            val fqn = when {
-                '.' !in raw -> sourceImports[raw] ?: return null
-                head in sourceImports -> return null
-                else -> raw
+            val explicit = sourceImports[head]
+            val candidates = if (explicit != null) {
+                listOf(explicit + raw.removePrefix(head))
+            } else {
+                (scopePackages + "java.lang").map { "$it.$raw" } + raw
             }
+            val fqn = candidates.flatMap { descriptorTypes[it.replace('$', '.')].orEmpty() }
+                .distinct().singleOrNull() ?: return null
             return "L${fqn.replace('.', '/')};"
         }
 
@@ -3471,12 +3444,9 @@ class Neo262To2612ApiPass internal constructor(
         }
     }
 
-    private fun extractSingleStringAnnotationValue(ann: AnnotationExpr): String? = when (ann) {
-        is SingleMemberAnnotationExpr -> (ann.memberValue as? StringLiteralExpr)?.asString()?.trim()?.takeIf { it.isNotEmpty() }
-        is NormalAnnotationExpr -> ann.pairs
-            .firstOrNull { it.nameAsString == "value" }
-            ?.value
-            ?.let { (it as? StringLiteralExpr)?.asString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
+    private fun annotationValue(ann: AnnotationExpr): Expression? = when (ann) {
+        is SingleMemberAnnotationExpr -> ann.memberValue
+        is NormalAnnotationExpr -> ann.pairs.firstOrNull { it.nameAsString == "value" }?.value
         else -> null
     }
 
@@ -3566,11 +3536,12 @@ class Neo262To2612ApiPass internal constructor(
         const val RULE_REFUSE_MIXIN_MISSING_TARGET = "neoforge-26.2-to-neoforge-26.1.2.refuse.mixin-missing-target"
         const val RULE_PARSE_ERROR = "neoforge-26.2-to-neoforge-26.1.2.refuse.java25-parse-error"
 
-        private val cachedMixinIndex: Neo262To2612MixinTargetIndex? by lazy {
-            val stream = Neo262To2612ApiPass::class.java.getResourceAsStream("/rules/neoforge262to2612/mixin-target-diff.json.gz")
-                ?: return@lazy null
+        private val cachedMixinIndex: Neo262To2612MixinTargetIndex by lazy {
+            val stream = requireNotNull(Neo262To2612ApiPass::class.java.getResourceAsStream("/rules/neoforge262to2612/mixin-target-diff.json.gz"))
             val raw = GZIPInputStream(stream).bufferedReader().use { it.readText() }
-            Json { ignoreUnknownKeys = false }.decodeFromString<Neo262To2612MixinTargetIndex>(raw)
+            Json { ignoreUnknownKeys = false }.decodeFromString<Neo262To2612MixinTargetIndex>(raw).also {
+                require(it.schema == "modporter.nf262to2612.mixin-target-diff.v2")
+            }
         }
 
         internal fun loadCatalog(): Neo262To2612ApiCatalog =

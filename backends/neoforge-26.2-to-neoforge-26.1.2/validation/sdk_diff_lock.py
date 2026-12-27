@@ -188,10 +188,15 @@ def build_mixin_target_index(
             entry["removedFields"] = {fn: find_in_super(cls_dst, fn, False) for fn in rem_f}
         if rem_descs:
             entry["removedMethodDescs"] = rem_descs
+            # A surviving name alone cannot prove that a handler still binds.
+            changed_names = {sig.split("(", 1)[0] for sig in rem_descs}
+            entry["targetOverloads"] = sorted(
+                sig for sig in mdesc2 if sig.split("(", 1)[0] in changed_names
+            )
         targets[cls_dst] = entry
 
     return {
-        "schema": "modporter.nf262to2612.mixin-target-diff.v1",
+        "schema": "modporter.nf262to2612.mixin-target-diff.v2",
         "sourceSha256": src_sha,
         "targetSha256": dst_sha,
         "targetClassCount": len(targets),
