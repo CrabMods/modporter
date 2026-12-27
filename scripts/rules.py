@@ -237,12 +237,18 @@ def review(root, *, snapshots=False, route=None, emit=None, action="check"):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("check", "list", "index", "contracts", "candidates", "intake", "drift"))
+    parser.add_argument("action", choices=("check", "check-protocol", "list", "index", "contracts", "candidates", "intake", "drift"))
     parser.add_argument("--route", help="Exact route id")
     parser.add_argument("--find", help="Case-insensitive substring in the emitted record")
     parser.add_argument("--snapshots", action="store_true", help="Also inspect pinned local Git objects")
     parser.add_argument("--checkout", type=Path, help="Read a pending component without activating it")
     args = parser.parse_args()
+
+    if args.action == "check-protocol":
+        from check_protocol import main as check_protocol
+        if args.route or args.find or args.checkout or args.snapshots:
+            parser.error("check-protocol audits the entire current catalog and accepts no filters")
+        sys.exit(check_protocol(ROOT))
 
     def emit(row):
         line = json.dumps(row, sort_keys=True, ensure_ascii=False, separators=(",", ":"))

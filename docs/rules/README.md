@@ -1,5 +1,8 @@
 # Working on a ModPorter migration rule
 
+Follow [Unified pipeline protocol v1](PROTOCOL_V1.md) for runtime rule
+registration, refactor equivalence and the whole-catalog compliance gate.
+
 Start with the expression that changes. Find both version endpoints, its owning
 backend and the corresponding evidence before writing a new rule. For example,
 a native `CompoundTag.getStringOr(key, "")` call and a call with a computed
@@ -11,6 +14,7 @@ python -B scripts/rules.py index --route neoforge-1.21.1-to-neoforge-26.1.2 --fi
 python -B scripts/rules.py candidates --find ToolMaterial
 python -B scripts/rules.py contracts --find minecraft.nbt.compound.read-string
 python -B scripts/rules.py check
+python -B scripts/rules.py check-protocol
 ```
 
 The query commands print one JSON object per line in stable order. Use

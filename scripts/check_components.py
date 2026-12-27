@@ -76,6 +76,8 @@ def plan(changes, catalog, previous=None):
             if path.endswith(("/component.json", "/build.gradle.kts")):
                 package = True
                 scripts.add("test_components.py")
+        elif path in {"scripts/check_protocol.py", "docs/rules/protocol-baseline.json", "docs/rules/PROTOCOL_V1.md"}:
+            scripts.add("test_protocol_checker.py")
         elif path.startswith("docs/rules/") or path in {
                 "scripts/rules.py", "scripts/rule_inventory.py", "scripts/rule_contracts.py"}:
             scripts.add("test_rule_catalog.py")
@@ -188,6 +190,7 @@ def main():
         return
     # Keep management checks independent of Gradle, producer bytes and native case selection.
     subprocess.run([sys.executable, "-B", "scripts/rules.py", "check"], check=True)
+    subprocess.run([sys.executable, "-B", "scripts/rules.py", "check-protocol"], check=True)
     for pattern in selected["python"]:
         subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "scripts/tests", "-p", pattern], check=True)
     route = "neoforge-1.21.1-to-neoforge-26.1.2"
