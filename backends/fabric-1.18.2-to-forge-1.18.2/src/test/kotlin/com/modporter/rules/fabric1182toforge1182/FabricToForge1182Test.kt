@@ -1,0 +1,493 @@
+package com.modporter.rules.fabric1182toforge1182
+
+import com.modporter.core.pipeline.Pass
+import com.modporter.platforms.PlatformProfiles
+import com.modporter.registry.PipelineOptions
+import com.modporter.routes.MigrationContext
+import com.modporter.routes.MigrationRoutes
+import com.modporter.routes.RouteStatus
+import com.modporter.rules.RulePacks
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.Base64
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class FabricToForge1182Test {
+    @TempDir lateinit var temp: Path
+
+    private val route = requireNotNull(MigrationRoutes.get("fabric-1.18.2-to-forge-1.18.2"))
+    private val context = MigrationContext(route, PlatformProfiles.get(route.source), PlatformProfiles.get(route.target),
+        allowExperimental = true)
+    private val main = "src/main/java/org/example/Bootstrap.java"
+    private val client = "src/main/java/org/example/ClientHooks.java"
+    private val json = "src/main/resources/fabric.mod.json"
+    private val toml = "src/main/resources/META-INF/mods.toml"
+    private val pack = "src/main/resources/pack.mcmeta"
+    private val wrapper = "gradle/wrapper/gradle-wrapper.properties"
+
+    private fun pass(): Pass = RulePacks.create(route.rulePacks.single(), context, PipelineOptions()).single()
+
+    private fun project(): Path {
+        val fixture = Path.of(requireNotNull(javaClass.getResource("/loom/build.gradle")).toURI()).parent
+        val root = Files.createTempDirectory(temp, "project-")
+        Files.walk(fixture).use { files ->
+            files.filter { Files.isRegularFile(it) }.forEach { file ->
+                val path = root.resolve(fixture.relativize(file))
+                Files.createDirectories(path.parent)
+                Files.copy(file, path)
+            }
+        }
+        return root
+    }
+
+    private fun Path.read(relative: String) = Files.readString(resolve(relative))
+    private fun Path.put(relative: String, text: String) {
+        Files.createDirectories(resolve(relative).parent)
+        Files.writeString(resolve(relative), text)
+    }
+
+    private fun Path.change(relative: String, old: String, new: String) {
+        val text = read(relative)
+        assertTrue(old in text, "Missing test anchor $old in $relative")
+        put(relative, text.replace(old, new))
+    }
+
+    // Include empty directories, binary bytes and timestamps to catch partial writes,
+    // delete/recreate cycles, stale staging files and metadata-only side effects.
+    private fun tree(root: Path) = Files.walk(root).use { files ->
+        files.toList().associate { path ->
+            val bytes = if (Files.isDirectory(path)) "dir" else Base64.getEncoder().encodeToString(Files.readAllBytes(path))
+            root.relativize(path).toString() to (bytes to Files.getLastModifiedTime(path))
+        }
+    }
+
+    private fun refuse(root: Path, rule: String, migration: Pass = pass()) {
+        val before = tree(root)
+        for (dry in listOf(true, false)) {
+            val result = if (dry) migration.analyze(root) else migration.apply(root)
+            assertEquals(before, tree(root), "Mutation on $rule refusal")
+            assertEquals("f2f.1182.$rule", result.refusals.single().ruleId, result.refusals.toString())
+            assertTrue(result.changes.isEmpty() && result.acceptedMatches.isEmpty() && result.fallbacks.isEmpty())
+            assertTrue(result.skipped.isEmpty() && result.errors.isEmpty())
+        }
+    }
+
+    @Test fun registeredProviderPreviewsAndAppliesOneCompletePlan() {
+        assertEquals(RouteStatus.EXPERIMENTAL, route.status)
+        assertEquals("fabric@1.18.2", route.from)
+        assertEquals("forge@1.18.2", route.to)
+        val root = project()
+        val before = tree(root)
+        val migration = pass()
+        assertTrue(migration.migratesBuildRoot)
+        val preview = migration.analyze(root)
+        assertEquals(0, preview.errorCount, preview.refusals.toString())
+        assertEquals(before, tree(root))
+        val result = migration.apply(root)
+        assertEquals(preview, result)
+        assertTrue(result.fallbacks.isEmpty() && result.skipped.isEmpty())
+        assertEquals(migration.registeredRuleIds - setOf("f2f.1182.scope", "f2f.1182.layout"),
+            result.changes.map { it.ruleId }.toSet())
+        val build = root.read("build.gradle")
+        assertTrue("net.minecraftforge.gradle" in build && "net.minecraftforge:forge:" in build)
+        assertTrue("official" in build && "reobfJar" in build && "fabric" !in build)
+        assertTrue("maven.minecraftforge.net" in root.read("settings.gradle"))
+        val props = root.read("gradle.properties")
+        assertTrue("forge_version=40.3.0" in props && "mod_version=1.2.3" in props && "org.gradle.parallel=false" in props)
+        assertFalse("loader_version" in props || "fabric_version" in props)
+        assertTrue("gradle-8.8-bin.zip" in root.read(wrapper))
+        assertTrue("distributionSha256Sum=${context.target.gradleDistributionSha256}" in root.read(wrapper))
+        assertFalse(Files.exists(root.resolve(json)))
+        val descriptor = root.read(toml)
+        assertTrue("displayName=\"Route \\\"Fixture\\\"\"" in descriptor)
+        assertTrue("version=\"1.2.3\"" in descriptor && "license=\"MIT\"" in descriptor)
+        assertEquals(2, descriptor.lines().count { it == "mandatory=true" })
+        assertTrue("versionRange=\"[1.18.2]\"" in descriptor && "versionRange=\"[40.3.0,41)\"" in descriptor)
+        val mcmeta = Json.parseToJsonElement(root.read(pack)).jsonObject.getValue("pack").jsonObject
+        assertEquals("8", mcmeta.getValue("pack_format").jsonPrimitive.content)
+        assertEquals("8", mcmeta.getValue("forge:resource_pack_format").jsonPrimitive.content)
+        assertEquals("9", mcmeta.getValue("forge:data_pack_format").jsonPrimitive.content)
+        assertEquals("Route \"Fixture\"", mcmeta.getValue("description").jsonPrimitive.content)
+    }
+
+    @Test fun commonAndClientUseDistinctBusesSidesAndPayloadDirections() {
+        val root = project()
+        val result = pass().apply(root)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        val common = root.read(main)
+        val hooks = root.read(client)
+        for (text in listOf(common, hooks)) assertFalse("net.fabricmc" in text)
+        assertTrue("@net.minecraftforge.fml.common.Mod(\"route_fixture\")" in common)
+        assertTrue("public Bootstrap()" in common && "onInitialize();" in common)
+        assertTrue("RegistryEvent.Register<net.minecraft.world.item.Item>" in common && "mpItem.setRegistryName(mpKey)" in common && "new net.minecraft.world.item.Item(" in common)
+        assertTrue("MinecraftForge.EVENT_BUS.addListener" in common && "ServerStartedEvent" in common)
+        assertTrue("ServerTickEvent" in common && "Phase.END" in common && "mpEvent.getServer()" in common && "ServerLifecycleHooks.getCurrentServer()" in common)
+        assertTrue("CreativeModeTab(\"route_fixture.gadgets\")" in common && "makeIcon()" in common && ".tab(GROUP)" in common && "Items.STICK" in common)
+        assertTrue("getModEventBus().addGenericListener" in common && "net.minecraft.client." !in common)
+        assertTrue("Unpooled.buffer()" in common && "mpPlayer.connection.send(new net.minecraft.network.protocol.game.ClientboundCustomPayloadPacket(mpChannel, mpData))" in common)
+        assertTrue("Dist.CLIENT" in hooks && "EventBusSubscriber.Bus.MOD" in hooks && "FMLClientSetupEvent" in hooks)
+        assertTrue("ClientRegistry.registerKeyBinding(new net.minecraft.client.KeyMapping" in hooks)
+        assertTrue("ClientTickEvent" in hooks && "Phase.START" in hooks && "Minecraft.getInstance()" in hooks)
+        assertTrue("ItemTooltipEvent" in hooks && "getItemStack()" in hooks && "getFlags()" in hooks && "getToolTip()" in hooks)
+        assertTrue("ServerboundCustomPayloadPacket(mpChannel, mpData)" in hooks)
+        for (body in listOf("frames++", "ticks++", "Extra line", "getPort()")) {
+            assertEquals(1, Regex(Regex.escape(body)).findAll(common + hooks).count())
+        }
+    }
+
+    @Test fun unrelatedCodeIsByteIdenticalAndIdentityIsReadFromTheProject() {
+        val root = project()
+        val other = "src/main/java/org/example/Other.java"
+        val helper = """
+            package org.example;
+            // ServerTickEvents.END_SERVER_TICK.register(server -> fake());
+            class Other {
+                String minecraft = "net.fabricmc.api.ModInitializer";
+                static class ItemTooltipCallback { static void register() {} }
+                void call() { ItemTooltipCallback.register(); }
+            }
+        """.trimIndent()
+        root.put(other, helper)
+        for (file in listOf(json, main)) root.change(file, "route_fixture", "another_namespace")
+        val result = pass().apply(root)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertEquals(helper, root.read(other))
+        assertTrue("[[dependencies.another_namespace]]" in root.read(toml))
+        assertTrue("\"another_namespace\"" in root.read(main) && "\"another_namespace\"" in root.read(client))
+    }
+
+    @Test fun yarnSubsetConsumesOnlyProvenSymbols() {
+        val root = project()
+        root.change("build.gradle", "loom.officialMojangMappings()", "\"net.fabricmc:yarn:\${project.yarn_mappings}:v2\"")
+        root.put("gradle.properties", root.read("gradle.properties") + "\nyarn_mappings=1.18.2+build.4\n")
+        root.put(main, """
+            package org.example;
+            import net.fabricmc.api.ModInitializer;
+            import net.fabricmc.fabric.api.client.itemgroup.FabricItemGroupBuilder;
+            import net.minecraft.util.registry.Registry;
+            import net.minecraft.util.Identifier;
+            import net.minecraft.item.Item;
+            import net.minecraft.item.ItemGroup;
+            import net.minecraft.item.ItemStack;
+            import net.minecraft.item.Items;
+            public class Bootstrap implements ModInitializer {
+                static final ItemGroup TAB = FabricItemGroupBuilder.build(new Identifier("route_fixture", "parts"),
+                        () -> new ItemStack(Items.DIAMOND));
+                public void onInitialize() {
+                    Registry.register(Registry.ITEM, new Identifier("route_fixture", "token"), new Item(new Item.Settings().group(TAB)));
+                }
+            }
+        """.trimIndent())
+        root.put(client, """
+            package org.example;
+            import net.fabricmc.api.ClientModInitializer;
+            import net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback;
+            import net.minecraft.text.LiteralText;
+            public class ClientHooks implements ClientModInitializer {
+                public void onInitializeClient() {
+                    ItemTooltipCallback.EVENT.register((stack, flags, lines) -> lines.add(new LiteralText("Message")));
+                }
+            }
+        """.trimIndent())
+        val result = pass().apply(root)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertTrue("net.minecraft.world.item.Items.DIAMOND" in root.read(main))
+        assertTrue("net.minecraft.resources.ResourceLocation" in root.read(main))
+        assertTrue("net.minecraft.network.chat.TextComponent" in root.read(client))
+        assertFalse("yarn_mappings" in root.read("gradle.properties"))
+    }
+
+    @Test fun ambiguousBuildsAndConflictingWrapperProofRefuseBeforeWriting() {
+        for (extra in listOf("plugins { id 'java' }", "apply plugin: 'shadow'", "loom { splitEnvironmentSourceSets() }",
+            "dependencies { modImplementation libs.fabric }", "tasks.register('surprise')", "mappings 'net.fabricmc:yarn:1.18.2'")) {
+            val root = project()
+            root.put("build.gradle", root.read("build.gradle") + "\n$extra\n")
+            refuse(root, "gradle")
+        }
+        for (extra in listOf("settings.gradle.kts", "build.gradle.kts", "gradle/libs.versions.toml")) {
+            val root = project()
+            root.put(extra, "ambiguous")
+            refuse(root, "layout")
+        }
+        for ((path, old, new) in listOf(
+            Triple("build.gradle", "id 'fabric-loom'", "// id 'fabric-loom'"),
+            Triple("build.gradle", "JavaLanguageVersion.of(17)", "JavaLanguageVersion.of(21)"),
+            Triple("build.gradle", "JavaLanguageVersion.of(17)", "JavaLanguageVersion.of(version)"),
+            Triple("build.gradle", "id 'fabric-loom'", "id 'shadow'"),
+            Triple("build.gradle", "fabric-api:fabric-api:", "fabric-api:fabric-renderer-api-v1:"),
+            Triple("settings.gradle", "rootProject.name", "include 'child'\nrootProject.name"),
+        )) {
+            val root = project()
+            root.change(path, old, new)
+            refuse(root, "gradle")
+        }
+        val root = project()
+        root.change("gradle.properties", "mod_version=", "mod_version=2\nmod_version=")
+        refuse(root, "properties")
+        val bad = project()
+        bad.change(wrapper, "distributionSha256Sum=", "distributionSha256Sum=0")
+        refuse(bad, "wrapper")
+    }
+
+    @Test fun descriptorsCannotHideUnsupportedDeclarationsOrMissingProof() {
+        for (field in listOf(
+            "\"accessWidener\":\"test.aw\"", "\"jars\":[{\"file\":\"nested.jar\"}]",
+            "\"mixins\":[\"example.json\"]", "\"languageAdapters\":{}", "\"id\":\"duplicate\"",
+            "\"entrypoints\":{\"main\":[\"other.Main\"]}", "\"custom\":{\"loom:injected_interfaces\":{}}",
+        )) {
+            val root = project()
+            root.change(json, "\"schemaVersion\": 1", "$field, \"schemaVersion\": 1")
+            refuse(root, "metadata")
+        }
+        for ((old, new) in listOf(
+            "\"client\":" to "\"preLaunch\":", "\"org.example.Bootstrap\"" to """{"adapter":"kotlin","value":"org.example.Bootstrap"}""",
+            "\"org.example.Bootstrap\"" to "\"org.example.Bootstrap\",\"org.example.Second\"",
+            "org.example.ClientHooks" to "org.example.Missing", "\"fabric-api\":" to "\"fabric-rendering-v1\":",
+            "\"minecraft\": \"1.18.2\"" to "\"minecraft\": \">=1.18\"", "\"license\":" to "\"other\":",
+            "\"route_fixture\"" to "\"invalid-id\"", "\"environment\": \"*\"" to "\"environment\": \"client\"",
+        )) {
+            val root = project()
+            root.change(json, old, new)
+            refuse(root, "metadata")
+        }
+        for (path in listOf(pack, toml, "src/main/resources/hidden.accesswidener", "src/main/resources/nested.jar")) {
+            val root = project()
+            root.put(path, "original")
+            refuse(root, "layout")
+        }
+    }
+
+    @Test fun callbackRegistryAndPacketFailuresVetoAllEarlierPasses() {
+        val eager = project()
+        eager.change(main, "private int ticks;", """
+            private int ticks;
+            private static final Item EARLY = Registry.register(Registry.ITEM,
+                new ResourceLocation("route_fixture", "early"), new Item(new Item.Properties()));
+        """.trimIndent())
+        refuse(eager, "registry")
+        for ((file, replacement, rule) in listOf(
+            Triple(main, "SERVER_STARTED" to "SERVER_UNSUPPORTED", "lifecycle"),
+            Triple(main, "server -> System.out.println(server.getPort())" to "this::started", "lifecycle"),
+            Triple(main, "register(server -> ticks++)" to "register(phase, server -> ticks++)", "tick"),
+            Triple(main, "END_SERVER_TICK" to "END_WORLD_TICK", "tick"),
+            Triple(main, "Registry.ITEM" to "Registry.BLOCK", "registry"),
+            Triple(main, "\"route_fixture\", \"token\"" to "\"foreign_namespace\", \"token\"", "registry"),
+            Triple(main, "Items.STICK" to "Items.UNKNOWN", "item-group"),
+            Triple(main, ".tab(GROUP)" to ".tab(dynamicTab())", "item-group"),
+            Triple(main, "send(player, channel, data)" to "send(player, channel, unknown())", "networking"),
+            Triple(main, "PacketByteBufs.create()" to "PacketByteBufs.copy(data)", "networking"),
+            Triple(client, "ClientPlayNetworking.send" to "ClientPlayNetworking.registerGlobalReceiver", "networking"),
+            Triple(client, "71," to "readKey(),", "keybind"),
+            Triple(client, "START_CLIENT_TICK" to "END_WORLD_TICK", "tick"),
+            Triple(client, "(stack, context, lines)" to "(stack, lines)", "tooltip"),
+            Triple(client, "onInitializeClient()" to "onInitializeClient(int mode)", "client"),
+            Triple(main, "public void onInitialize()" to "public void wrongName()", "entrypoint"),
+        )) {
+            val root = project()
+            root.change(file, replacement.first, replacement.second)
+            refuse(root, rule)
+        }
+    }
+
+    @Test fun scopeGuardsCoverShadowingQualifiedOwnersMixinsAndLateFiles() {
+        for (member in listOf(
+            "Object ServerTickEvents;", "void helper(int Registry) {}", "void helper() { int net = 0; }",
+            "static class FabricItemGroupBuilder {}", "void helper() { Object mpEvent = null; }",
+            "void helper() { net.fabricmc.loader.api.FabricLoader.getInstance(); }",
+            "void helper() { ServerTickEvents.START_SERVER_TICK.register(s -> ticks++); }",
+            "void helper() { method_111(); }",
+        )) {
+            val root = project()
+            root.change(main, "private int ticks;", "private int ticks; $member")
+            refuse(root, "scope")
+        }
+        for (extra in listOf("import org.spongepowered.asm.mixin.Mixin;", "import net.minecraft.client.MinecraftClient;",
+            "import static net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.*;",
+            "import another.ServerTickEvents;", "import net.fabricmc.fabric.api.unknown.Unmapped;")) {
+            val root = project()
+            root.change(main, "package org.example;", "package org.example;\n$extra")
+            refuse(root, "scope")
+        }
+        val migration = pass()
+        val root = project()
+        assertEquals(0, migration.analyze(root).errorCount)
+        root.put("src/main/java/zz/Last.java", "package zz; @org.spongepowered.asm.mixin.Mixin(Object.class) class Last {}")
+        refuse(root, "scope", migration)
+        root.put("src/main/java/zz/Last.java", "package zz; class Last {")
+        refuse(root, "scope", migration)
+        val clean = project()
+        assertEquals(0, migration.apply(clean).errorCount)
+        assertTrue(Files.exists(clean.resolve(toml)))
+    }
+
+    @Test fun packetFactoriesAreCapturedExactlyOnceBeforeConnectionAccess() {
+        val root = project()
+        root.change(main, "private int ticks;", """
+            private int ticks;
+            private static int sequence;
+            private static ServerPlayer recipient() { sequence++; return null; }
+            private static ResourceLocation topic() { sequence++; return new ResourceLocation("x", "y"); }
+        """.trimIndent())
+        root.change(main, "send(player, channel, data)", "send(recipient(), topic(), payload())")
+        root.change(client, "send(channel, data)", "send(channel, PacketByteBufs.create())")
+        root.change(client, "package org.example;", """
+            package org.example;
+            import net.fabricmc.fabric.api.networking.v1.PacketByteBufs;
+        """.trimIndent())
+        val result = pass().apply(root)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        val body = root.read(main).substringAfter("public static void send(")
+        val steps = listOf("mpPlayer = recipient()", "mpChannel = topic()", "mpData = payload()", "mpPlayer.connection.send")
+        val offsets = steps.map { body.indexOf(it) }
+        assertTrue(offsets.all { it >= 0 } && offsets == offsets.sorted(), body)
+        for (call in listOf("recipient()", "topic()", "payload()"))
+            assertEquals(1, body.split(call).size - 1)
+        val send = root.read(client).substringAfter("public static void send(")
+        assertEquals(1, send.split("Unpooled.buffer()").size - 1)
+        assertTrue(send.indexOf("Unpooled.buffer()") < send.indexOf("getConnection()"))
+    }
+
+    @Test fun anotherMethodsParametersCannotProveAnArgumentOrReceiver() {
+        for (variant in listOf(
+            "void other(ServerPlayer player, ResourceLocation channel, Object data) { ServerPlayNetworking.send(player, channel, data); }",
+            "void other(ServerPlayer player, ResourceLocation channel, FriendlyByteBuf... data) { ServerPlayNetworking.send(player, channel, data); }",
+            "void other(ServerPlayer player, ResourceLocation channel) { FriendlyByteBuf data = payload(); ServerPlayNetworking.send(player, channel, data); }",
+            "void other(ServerPlayer player, ResourceLocation channel, FriendlyByteBuf data) { if (true) ServerPlayNetworking.send(player, channel, data); }",
+            "void other(ServerPlayer player, ResourceLocation channel, FriendlyByteBuf data) { ServerPlayNetworking.send(player, channel, this.payload()); }",
+        )) {
+            val root = project()
+            root.change(main, "private int ticks;", "private int ticks; $variant")
+            refuse(root, "networking")
+        }
+        val overloaded = project()
+        overloaded.change(main, "private int ticks;", "private int ticks; static FriendlyByteBuf payload(int x) { return null; }")
+        overloaded.change(main, "send(player, channel, data)", "send(player, channel, payload())")
+        refuse(overloaded, "networking")
+        for (name in listOf("mpPlayer", "mpChannel", "mpData", "mpItem", "mpKey", "mpClientSetup")) {
+            val root = project()
+            root.change(client, "private int frames;", "private int frames; void other(int $name) {}")
+            refuse(root, "scope")
+        }
+    }
+
+    @Test fun unrelatedFilenamesLiteralAndCommentTokensSurviveOrVetoThePlan() {
+        val root = project()
+        val helper = "src/main/java/org/example/FabricModInitializer.java"
+        val untouched = "package org.example; // ClientPlayNetworking.send(c, d);\nclass FabricModInitializer {}\n"
+        root.put(helper, untouched)
+        val note = """// ServerTickEvents.END_SERVER_TICK.register(server -> ticks++);"""
+        val literal = """String example = "PacketByteBufs.create()";"""
+        root.change(main, "private int ticks;", "$note\n    $literal\n    private int ticks;")
+        val before = root.read(main)
+        val result = pass().apply(root)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertEquals(untouched, root.read(helper))
+        for (fragment in listOf(note, literal)) {
+            assertTrue(fragment in before)
+            assertEquals(1, root.read(main).split(fragment).size - 1)
+        }
+        val split = project()
+        split.change(client, "KeyBindingHelper.registerKeyBinding", "KeyBindingHelper./* keep */registerKeyBinding")
+        refuse(split, "scope")
+        val qualified = project()
+        qualified.change(main, "private int ticks;", "private int ticks; void x() { net./* split */fabricmc.loader.api.FabricLoader.getInstance(); }")
+        refuse(qualified, "scope")
+    }
+
+    @Test fun eachCallbackIsLexicallyIsolatedAndPhasesAreExplicit() {
+        val root = project()
+        root.change(main, "server -> ticks++);", """server -> ticks++);
+            ServerTickEvents.START_SERVER_TICK.register(server -> { ticks += 2; });
+            ServerLifecycleEvents.SERVER_STOPPING.register(server -> ticks--);
+            ServerLifecycleEvents.SERVER_STARTING.register(server -> ticks++);
+            ServerLifecycleEvents.SERVER_STOPPED.register(server -> ticks--);""")
+        root.change(client, "START_CLIENT_TICK", "END_CLIENT_TICK")
+        val result = pass().apply(root)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        val common = root.read(main)
+        for (symbol in listOf("Phase.START", "Phase.END", "ServerStartingEvent", "ServerStoppingEvent", "ServerStoppedEvent"))
+            assertEquals(1, common.split(symbol).size - 1)
+        assertEquals(6, common.split("var server = ").size - 1)
+        assertTrue("Phase.END" in root.read(client))
+    }
+
+    @Test fun missingBuildAndDescriptorProofDoNotLeakPartiallyPlannedOutputs() {
+        for ((path, old, new) in listOf(
+            Triple("gradle.properties", "0.77.0+1.18.2", "0.77.0+1.19.2"),
+            Triple("build.gradle", "loom.officialMojangMappings()", "libs.yarn"),
+            Triple("build.gradle", "id 'fabric-loom'", "id 'java'\n    id 'fabric-loom'"),
+        )) {
+            val root = project()
+            root.change(path, old, new)
+            refuse(root, "gradle")
+        }
+        for ((old, new) in listOf(
+            "\"main\":" to "\"main\":[\"org.example.Bootstrap\"],\"main\":",
+            "\"fabric-api\": \"*\"" to "\"fabric-api\": \"*\", \"fabric-api\": \"*\"",
+            "\"fabric-api\": \"*\"" to "\"fabric-api\": \"0.77.0+1.19.2\"",
+            "\"java\": \">=17\"" to "\"java\": \">=21\"",
+            "org.example.ClientHooks" to "org.example.Bootstrap",
+        )) {
+            val root = project()
+            root.change(json, old, new)
+            refuse(root, "metadata")
+        }
+    }
+
+    @Test fun ownerSideAndDuplicateKeysRequireIndependentProof() {
+        for ((file, old, replacement, rule) in listOf(
+            listOf(main, "import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;", "", "tick"),
+            listOf(main, "import net.minecraft.core.Registry;", "", "registry"),
+            listOf(main, "import net.minecraft.world.item.Items;", "", "item-group"),
+            listOf(client, "import net.minecraft.client.KeyMapping;", "", "keybind"),
+            listOf(client, "import net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback;", "", "tooltip"),
+            listOf(client, "import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;", "", "networking"),
+            listOf(main, "ServerTickEvents.END_SERVER_TICK", "ServerTickEvents.END_CLIENT_TICK", "tick"),
+            listOf(client, "ItemTooltipCallback.EVENT", "ItemTooltipCallback.OTHER", "tooltip"),
+            listOf(main, "import net.fabricmc.api.ModInitializer;", "", "entrypoint"),
+        )) {
+            val root = project()
+            root.change(file, old, replacement)
+            refuse(root, rule)
+        }
+        for ((file, marker, rule) in listOf(
+            Triple(main, "Registry.register(", "registry"),
+            Triple(client, "KeyBindingHelper.registerKeyBinding(", "keybind"),
+        )) {
+            val root = project()
+            val registration = root.read(file).lines().single { marker in it }.trim()
+            root.change(file, registration, "$registration\n        $registration")
+            refuse(root, rule)
+        }
+    }
+
+    @Test fun loaderOnlyEntrypointsDoNotRequireOrInventAggregateApi() {
+        val root = project()
+        for (path in listOf("build.gradle", "gradle.properties")) {
+            root.put(path, root.read(path).lines().filterNot { "fabric_version" in it }.joinToString("\n"))
+        }
+        root.put(json, root.read(json).replace(Regex(""",\s*"fabric-api":\s*"\*""""), ""))
+        refuse(root, "scope")
+        root.put(main, """
+            package org.example;
+            import net.fabricmc.api.ModInitializer;
+            public class Bootstrap implements ModInitializer { public void onInitialize() {} }
+        """.trimIndent())
+        root.put(client, """
+            package org.example;
+            import net.fabricmc.api.ClientModInitializer;
+            public class ClientHooks implements ClientModInitializer { public void onInitializeClient() {} }
+        """.trimIndent())
+        val result = pass().apply(root)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertFalse("fabric" in root.read("build.gradle"))
+        assertFalse("fabric" in root.read(toml))
+    }
+}
