@@ -55,6 +55,7 @@ internal object Forge1182TagKeyBackport {
         val forgeRegistryField: String,
         val tagsHelperFqn: String,
         val tagsHelperSimple: String,
+        val makeWrapperMethod1165: String,
     ) {
         BLOCK(
             element1182Fqn = "net.minecraft.world.level.block.Block",
@@ -62,6 +63,7 @@ internal object Forge1182TagKeyBackport {
             forgeRegistryField = "BLOCKS",
             tagsHelperFqn = "net.minecraft.tags.BlockTags",
             tagsHelperSimple = "BlockTags",
+            makeWrapperMethod1165 = "makeWrapperTag",
         ),
         ITEM(
             element1182Fqn = "net.minecraft.world.item.Item",
@@ -69,6 +71,7 @@ internal object Forge1182TagKeyBackport {
             forgeRegistryField = "ITEMS",
             tagsHelperFqn = "net.minecraft.tags.ItemTags",
             tagsHelperSimple = "ItemTags",
+            makeWrapperMethod1165 = "makeWrapperTag",
         ),
         ENTITY_TYPE(
             element1182Fqn = "net.minecraft.world.entity.EntityType",
@@ -76,6 +79,7 @@ internal object Forge1182TagKeyBackport {
             forgeRegistryField = "ENTITIES",
             tagsHelperFqn = "net.minecraft.tags.EntityTypeTags",
             tagsHelperSimple = "EntityTypeTags",
+            makeWrapperMethod1165 = "getTagById",
         ),
         FLUID(
             element1182Fqn = "net.minecraft.world.level.material.Fluid",
@@ -83,6 +87,7 @@ internal object Forge1182TagKeyBackport {
             forgeRegistryField = "FLUIDS",
             tagsHelperFqn = "net.minecraft.tags.FluidTags",
             tagsHelperSimple = "FluidTags",
+            makeWrapperMethod1165 = "makeWrapperTag",
         ),
         ;
 
@@ -272,7 +277,7 @@ internal object Forge1182TagKeyBackport {
                     val name = inner.nameAsString
                     var cur: Node? = inner.parentNode.orElse(null)
                     while (cur != null) {
-                        val node = cur ?: break
+                        val node = cur
                         when (node) {
                             is MethodDeclaration -> {
                                 node.parameters.firstOrNull { it.nameAsString == name }?.let { return paramColTagKinds[it] }
@@ -398,7 +403,7 @@ internal object Forge1182TagKeyBackport {
                     val arity = inner.arguments.size
                     if (scopeBin != null) {
                         val helperKind = TagKind.BY_HELPER_FQN[scopeBin]
-                        if (helperKind != null && (mName == "create" || mName == "createOptional" || mName == "getTagById")) {
+                        if (helperKind != null && (mName == "create" || mName == "bind" || mName == "createOptional" || mName == "makeWrapperTag" || mName == "getTagById")) {
                             return helperKind
                         }
                         if (scopeBin == TAG_KEY_FQN && mName == "create" && arity == 2) {
@@ -596,6 +601,32 @@ internal object Forge1182TagKeyBackport {
                     errors += "$rel:$line: [NON_LOSSLESS_FEATURE] 1.18.2 TagKey.${mc.nameAsString}/${mc.arguments.size} has no lossless 1.16.5 equivalent"
                 }
                 continue
+            }
+
+            // BlockTags|ItemTags|EntityTypeTags|FluidTags.bind(String) -> makeWrapperTag(String) / getTagById(String)
+            if (mc.nameAsString == "bind" && mc.arguments.size == 1) {
+                val scopeOwner = resolveOwner(scope)?.let { sourceIndex.resolveBinaryName(it) ?: it }
+                val kind = scopeOwner?.let { TagKind.BY_HELPER_FQN[it] }
+                if (kind != null) {
+                    val targetMethod = kind.makeWrapperMethod1165
+                    val verified = targetIndex.findMethod(kind.tagsHelperFqn, targetMethod, "(Ljava/lang/String;)")
+                        ?.desc == "(Ljava/lang/String;)Lnet/minecraft/tags/ITag\$INamedTag;"
+                    if (!verified) {
+                        errors += "$rel:$line: [MISSING_TARGET_SDK] ${kind.tagsHelperFqn}#$targetMethod(String) missing in 1.16.5 target SDK"
+                        continue
+                    }
+                    mc.setName(targetMethod)
+                    changes += Change(
+                        rel,
+                        line,
+                        "Backport ${kind.tagsHelperSimple}.bind(String) to ${kind.tagsHelperSimple}.$targetMethod(String)",
+                        "${kind.tagsHelperSimple}.bind(...)",
+                        "${kind.tagsHelperSimple}.$targetMethod(...)",
+                        Confidence.HIGH,
+                        RULE_TAG_KEY,
+                    )
+                    continue
+                }
             }
 
             // BlockTags|ItemTags|EntityTypeTags|FluidTags.create(rl) -> *.createOptional(rl)

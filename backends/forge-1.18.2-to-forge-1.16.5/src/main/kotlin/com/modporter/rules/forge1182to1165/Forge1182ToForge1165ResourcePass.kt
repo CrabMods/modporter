@@ -37,6 +37,21 @@ internal class Forge1182ToForge1165ResourcePass(
         private val SRG_1182_METHOD_RE = Regex("""^m_\d+_$""")
         private val SRG_1165_FIELD_RE = Regex("""^field_\d+_[a-zA-Z0-9_]+$""")
         private val SRG_1165_METHOD_RE = Regex("""^func_\d+_[a-zA-Z0-9_]+$""")
+
+        /** Verified 1.18.2 *Tags string wrapper methods returning TagKey -> 1.16.5 SRG returning ITag$INamedTag. */
+        private val AT_TAG_WRAPPER_METHODS = mapOf(
+            ("net.minecraft.tags.BlockTags" to "m_203846_") to ("func_199894_a" to "makeWrapperTag"),
+            ("net.minecraft.tags.BlockTags" to "create") to ("func_199894_a" to "makeWrapperTag"),
+            ("net.minecraft.tags.BlockTags" to "bind") to ("func_199894_a" to "makeWrapperTag"),
+            ("net.minecraft.tags.ItemTags" to "m_203854_") to ("func_199901_a" to "makeWrapperTag"),
+            ("net.minecraft.tags.ItemTags" to "bind") to ("func_199901_a" to "makeWrapperTag"),
+            ("net.minecraft.tags.FluidTags" to "m_203850_") to ("func_206956_a" to "makeWrapperTag"),
+            ("net.minecraft.tags.FluidTags" to "create") to ("func_206956_a" to "makeWrapperTag"),
+            ("net.minecraft.tags.FluidTags" to "bind") to ("func_206956_a" to "makeWrapperTag"),
+            ("net.minecraft.tags.EntityTypeTags" to "m_203848_") to ("func_232896_a_" to "getTagById"),
+            ("net.minecraft.tags.EntityTypeTags" to "create") to ("func_232896_a_" to "getTagById"),
+            ("net.minecraft.tags.EntityTypeTags" to "bind") to ("func_232896_a_" to "getTagById"),
+        )
     }
 
     override fun analyze(projectDir: Path) = run(projectDir, false)
@@ -244,6 +259,19 @@ internal class Forge1182ToForge1165ResourcePass(
             if (paren >= 0) {
                 val mName = memberToken.substring(0, paren)
                 val desc1182 = memberToken.substring(paren)
+                if (desc1182 == "(Ljava/lang/String;)Lnet/minecraft/tags/TagKey;") {
+                    val tagTarget = AT_TAG_WRAPPER_METHODS[owner1182 to mName]
+                    if (tagTarget != null) {
+                        val (targetSrg, targetMcp) = tagTarget
+                        val targetDesc = "(Ljava/lang/String;)Lnet/minecraft/tags/ITag\$INamedTag;"
+                        val verified = targetIndex.findMethod(tgtOwner, targetMcp, "(Ljava/lang/String;)")?.desc == targetDesc ||
+                            targetIndex.findMethod(tgtOwner, targetSrg, "(Ljava/lang/String;)")?.desc == targetDesc
+                        if (verified) {
+                            outLines += "$modifier $tgtOwner $targetSrg$targetDesc$commentSuffix"
+                            continue
+                        }
+                    }
+                }
                 val (desc1165, descErr) = mappings.mapJvmMethodDescriptor(desc1182, targetIndex)
                 if (desc1165 == null) {
                     errors += "$rel:$lineNum: Access Transformer method '$owner1182 $memberToken': $descErr"

@@ -88,6 +88,7 @@ internal class Forge1182ToForge1165TypedApiPass(
         Forge1182SemanticRewriters.RULE_BLAZE3D,
         Forge1182SemanticRewriters.RULE_ENTITY_REMOVAL,
         Forge1182SemanticRewriters.RULE_ENTITY_RENDERER,
+        Forge1182SemanticRewriters.RULE_BLOCK_ENTITY_RENDERER,
         Forge1182SemanticRewriters.RULE_EXTENSION_POINT,
         Forge1182SemanticRewriters.RULE_IMC_MESSAGE,
         Forge1182SemanticRewriters.RULE_PLAYER_REACH,
@@ -141,7 +142,7 @@ internal class Forge1182ToForge1165TypedApiPass(
         val declaredFields: Map<String, Set<String>>,
         val declaredMethods: Map<String, Set<Pair<String, Int>>>,
         val sourceClassFqns: Set<String>,
-        val zeroArgBlockEntities: Set<String>,
+        val trailingPosStateBlockEntities: Map<String, Set<Int>>,
     )
 
     private fun run(project: Path, apply: Boolean): PassResult {
@@ -298,7 +299,7 @@ internal class Forge1182ToForge1165TypedApiPass(
         }
 
         fun ancestorsOf(fqn: String): List<String> = collectAncestors(fqn, directParents, sourceIndex)
-        val zeroArgBEs = Forge1182SemanticRewriters.findZeroArgBlockEntityCandidates(
+        val trailingPosStateBEs = Forge1182SemanticRewriters.findTrailingPosStateBlockEntities(
             units = units,
             ancestorsOf = ::ancestorsOf,
             directSuperOf = { fqn -> directParents[fqn]?.firstOrNull() },
@@ -307,7 +308,7 @@ internal class Forge1182ToForge1165TypedApiPass(
             typeFqn = { cu, cls -> typeFqn(cu, cls) },
         )
 
-        return ProjectHierarchy(directParents, declaredFields, declaredMethods, sourceClassFqns, zeroArgBEs)
+        return ProjectHierarchy(directParents, declaredFields, declaredMethods, sourceClassFqns, trailingPosStateBEs)
     }
 
     private fun collectAncestors(
@@ -322,7 +323,10 @@ internal class Forge1182ToForge1165TypedApiPass(
             val cur = queue.removeFirst()
             if (!seen.add(cur)) continue
             directParents[cur]?.forEach { queue += it }
-            sourceIndex.resolveBinaryName(cur)?.let { bin ->
+            val resolvedBin = sourceIndex.resolveBinaryName(cur)
+                ?: sdkContext.mappings.canonicalizeSourceEventOwner(cur, sourceIndex)
+            resolvedBin?.let { bin ->
+                if (bin != cur && bin !in seen) queue += bin
                 for (anc in sourceIndex.ancestors(bin)) {
                     if (anc != bin) queue += anc
                 }
@@ -336,7 +340,7 @@ internal class Forge1182ToForge1165TypedApiPass(
         rel: Path,
         sourceIndex: Forge1182BackportSdkIndex,
         targetIndex: Forge1182BackportSdkIndex,
-        hierarchy: ProjectHierarchy = ProjectHierarchy(emptyMap(), emptyMap(), emptyMap(), emptySet(), emptySet()),
+        hierarchy: ProjectHierarchy = ProjectHierarchy(emptyMap(), emptyMap(), emptyMap(), emptySet(), emptyMap()),
         changes: MutableList<Change>,
         errors: MutableList<String>,
         bridgePackage: String = cu.packageDeclaration.map { it.nameAsString }.orElse("").ifEmpty { "modporter.overlay" },
@@ -380,8 +384,9 @@ internal class Forge1182ToForge1165TypedApiPass(
             targetIndex = targetIndex,
             mappings = mappings,
             ancestorsOf = ::ancestorsOf,
+            directSuperOf = { fqn -> hierarchy.directParents[fqn]?.firstOrNull() },
             typeFqn = { unit, cls -> typeFqn(unit, cls) },
-            zeroArgBlockEntities = hierarchy.zeroArgBlockEntities,
+            trailingPosStateBlockEntities = hierarchy.trailingPosStateBlockEntities,
             resolveOwner = { expr -> resolveOwnerType(expr, simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, ::enclosingTypeAncestors) },
             resolveTypeFqn = { cit -> resolveTypeFqn(cit, simpleToOldFqn, wildcardPackages, pkg, hierarchy.sourceClassFqns, sourceIndex) },
             changes = changes,
@@ -431,6 +436,15 @@ internal class Forge1182ToForge1165TypedApiPass(
         for (fa in cu.findAll(FieldAccessExpr::class.java)) {
             val owner1182 = resolveOwnerType(fa.scope, simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, ::enclosingTypeAncestors) ?: continue
             val fieldName = fa.nameAsString
+            // Fail closed on 1.17/1.18-only ParticleTypes constants absent from 1.16.5 SDK
+            val ownerBin = sourceIndex.resolveBinaryName(owner1182) ?: owner1182
+            if (ownerBin == "net.minecraft.core.particles.ParticleTypes" &&
+                fieldName in Forge1182ToForge1165Mappings.UNSUPPORTED_117_118_PARTICLE_TYPES
+            ) {
+                val line = fa.begin.map { it.line }.orElse(1)
+                errors += "$rel:$line: [MISSING_TARGET_SDK] 1.17/1.18 ParticleTypes.$fieldName does not exist in Minecraft 1.16.5"
+                continue
+            }
             // Check if this is actually a renamed nested class qualifier (e.g. Player.BedSleepingProblem)
             val nestedCandidate = "$owner1182\$$fieldName"
             val mappedNested = mappings.mapClassName(nestedCandidate, targetIndex, dotInner = false)
@@ -459,7 +473,7 @@ internal class Forge1182ToForge1165TypedApiPass(
             if (enclFqn != null && isModFieldShadowed(enclFqn, name, hierarchy)) continue
             val mcAnc = ancs.firstOrNull { anc ->
                 val bin = sourceIndex.resolveBinaryName(anc) ?: return@firstOrNull false
-                sourceIndex.findField(bin, name) != null
+                sourceIndex.findField(bin, name) != null || mappings.hasForgeReverseFieldRename(bin, name)
             } ?: continue
             val mcBin = sourceIndex.resolveBinaryName(mcAnc) ?: continue
             val mappedField = mappings.mapField(mcBin, name, sourceIndex, targetIndex)
@@ -512,7 +526,30 @@ internal class Forge1182ToForge1165TypedApiPass(
                 continue
             }
 
-            val mappedMethod = mapMethodAcrossHierarchy(primaryOwner, methodName, arity, argHints, hierarchy, sourceIndex, targetIndex)
+            // Calling a static varargs method with zero or several trailing arguments
+            // changes the call-site arity, never the SDK descriptor. Require a unique
+            // declaration at both ends before using its declared arity for the lookup.
+            val method = sourceIndex.declaredMethods(primaryBin).singleOrNull { it.name == methodName }
+            val mappedMethod = if (method != null && method.isVarArgs && method.isPublic && method.isStatic &&
+                arity != method.arity && arity >= method.arity - 1 && scopeExpr is NameExpr &&
+                simpleToOldFqn[scopeExpr.nameAsString] == primaryBin &&
+                sourceIndex.findMethodsByName(primaryBin, methodName).size == 1
+            ) {
+                val target = mappings.mapClassName(primaryBin, targetIndex)
+                val candidate = mappings.mapMethodByArity(primaryBin, methodName, method.arity, sourceIndex, targetIndex)
+                val dst = if (candidate != null && target != null) {
+                    targetIndex.findMethodsByName(target, candidate).singleOrNull()
+                } else null
+                if (candidate != null && candidate != methodName &&
+                    (dst == null || !dst.isVarArgs || !dst.isPublic || !dst.isStatic || dst.desc != method.desc)
+                ) {
+                    errors += "$rel:$line: [AMBIGUOUS_TARGET] unverified varargs signature for $primaryBin#$methodName"
+                    continue
+                }
+                candidate
+            } else {
+                mapMethodAcrossHierarchy(primaryOwner, methodName, arity, argHints, hierarchy, sourceIndex, targetIndex)
+            }
             if (mappedMethod != null && mappedMethod != methodName) {
                 methodEdits += Triple(mc, mappedMethod, primaryOwner)
             }
@@ -851,6 +888,12 @@ internal class Forge1182ToForge1165TypedApiPass(
             if (imp.isStatic) {
                 val owner = fqn.substringBeforeLast('.', "")
                 val member = fqn.substringAfterLast('.')
+                if (owner == "net.minecraft.core.particles.ParticleTypes" &&
+                    member in Forge1182ToForge1165Mappings.UNSUPPORTED_117_118_PARTICLE_TYPES
+                ) {
+                    errors += "$rel:$line: [MISSING_TARGET_SDK] 1.17/1.18 ParticleTypes.$member does not exist in Minecraft 1.16.5"
+                    continue
+                }
                 val ownerUnsupported = mappings.unsupportedFeatureReason(owner)
                 if (ownerUnsupported != null) {
                     errors += "$rel:$line: [NON_LOSSLESS_FEATURE] unsupported 1.17/1.18 static import from '$owner': $ownerUnsupported"
@@ -944,6 +987,35 @@ internal class Forge1182ToForge1165TypedApiPass(
                 continue
             }
 
+            // Unqualified nested types inherited from an SDK superclass (e.g. Button.OnPress)
+            // are not imports. Qualify the destination to avoid collisions with local names.
+            if (scopeStr == null && simple !in simpleToOldFqn && simple !in sourceSimpleNames) {
+                val (enclosing, lineage) = enclosingTypeAncestors(cit)
+                val candidates = lineage.map { "$it\$$simple" }.filter { sourceIndex.has(it) }.distinct()
+                if (enclosing != null && candidates.isNotEmpty() &&
+                    lineage.none { "$it\$$simple" in hierarchy.sourceClassFqns } &&
+                    cu.findAll(com.github.javaparser.ast.type.TypeParameter::class.java).none { it.nameAsString == simple }
+                ) {
+                    val source = candidates.singleOrNull()
+                    val renamed = source?.let { mappings.mapClassName(it, dotInner = false) }
+                    if (source != null && renamed != null && renamed.substringAfterLast('$') != simple) {
+                        val dest = targetIndex.classes[renamed]
+                        if (sourceIndex.classes[source]?.isPublic != true || dest == null || !dest.isPublic ||
+                            dest.outer != null || sourceIndex.classes[source]?.outer != null ||
+                            mappings.mapClassName(source.substringBeforeLast('$'), targetIndex) != renamed.substringBeforeLast('$')
+                        ) {
+                            errors += "$rel:$line: [MISSING_TARGET_SDK] unverified inherited nested type $source -> $renamed"
+                            continue
+                        }
+                        val dotted = renamed.replace('$', '.')
+                        cit.setScope(com.github.javaparser.StaticJavaParser.parseClassOrInterfaceType(dotted.substringBeforeLast('.')))
+                        cit.setName(dotted.substringAfterLast('.'))
+                        changes += Change(rel, line, "Reverse-map inherited nested type $source", simple, dotted,
+                            Confidence.HIGH, RULE_CLASS_RENAME)
+                        continue
+                    }
+                }
+            }
             val fromWildcard = scopeStr == null && simple !in simpleToOldFqn
             val fullName = when {
                 scopeStr != null -> "$scopeStr.$simple"
@@ -1089,7 +1161,10 @@ internal class Forge1182ToForge1165TypedApiPass(
             } else {
                 "$scope\$$simple"
             }
-            return sourceIndex.resolveBinaryName(expanded) ?: sourceIndex.resolveBinaryName("$scope.$simple") ?: "$scope.$simple"
+            return sourceIndex.resolveBinaryName(expanded)
+                ?: sdkContext.mappings.canonicalizeSourceEventOwner(expanded, sourceIndex)
+                ?: sourceIndex.resolveBinaryName("$scope.$simple")
+                ?: "$scope.$simple"
         }
         impMap[simple]?.let { return sourceIndex.resolveBinaryName(it) ?: it }
         resolveWildcardSimple(simple, wildcardPackages, sourceIndex, sdkContext.mappings)?.let {
@@ -1208,10 +1283,25 @@ internal class Forge1182ToForge1165TypedApiPass(
                         }
                     }
                     val matches = sourceIndex.findMethodByArity(binOwner, expr.nameAsString, expr.arguments.size)
+                        .ifEmpty {
+                            sdkContext.mappings.canonicalSourceMethodForTarget(binOwner, expr.nameAsString, expr.arguments.size, sourceIndex)
+                                ?.let { canon -> sourceIndex.findMethodByArity(binOwner, canon, expr.arguments.size) }
+                                .orEmpty()
+                        }
                     val retTypes = matches.mapNotNull { descriptorObjectClass(it.returnType) }.distinct()
                     if (retTypes.size == 1) {
                         val rt = retTypes.single()
-                        return sourceIndex.resolveBinaryName(rt) ?: rt
+                        if (rt != "java.lang.Object") return sourceIndex.resolveBinaryName(rt) ?: rt
+                        // A type witness proves the return type only if the SDK declares that relationship.
+                        val witness = expr.typeArguments.orElse(null)?.singleOrNull() as? ClassOrInterfaceType
+                        val signature = matches.singleOrNull()?.signature
+                        if (witness != null && signature != null) {
+                            val generic = javassist.bytecode.SignatureAttribute.toMethodSignature(signature)
+                            val variable = generic.returnType as? javassist.bytecode.SignatureAttribute.TypeVariable
+                            if (variable != null && variable.name == generic.typeParameters.singleOrNull()?.name) {
+                                return resolveTypeFqn(witness, simpleToOldFqn, wildcardPackages, pkg, hierarchy.sourceClassFqns, sourceIndex)
+                            }
+                        }
                     }
                 }
             }
@@ -1451,6 +1541,7 @@ internal class Forge1182ToForge1165TypedApiPass(
         val mappings = sdkContext.mappings
         val subtypeCheck: (String, String) -> Boolean = { sub, sup -> sup in collectAncestors(sub, hierarchy.directParents, sourceIndex) }
         val directBin = sourceIndex.resolveBinaryName(owner1182)
+            ?: mappings.canonicalizeSourceEventOwner(owner1182, sourceIndex)
         if (directBin != null) {
             return mappings.mapMethodByArity(directBin, methodName, arity, sourceIndex, targetIndex, paramHints, subtypeCheck)
         }

@@ -33,7 +33,9 @@ internal class Forge1182BackportSdkIndex private constructor(
         val desc: String,
         val flags: Int,
         val signature: String? = null,
+        val intConstant: Int? = null,
     ) {
+        val isVarArgs get() = flags and AccessFlag.VARARGS != 0
         val params get() = desc.substring(0, desc.indexOf(')') + 1)
         val returnType get() = desc.substring(desc.indexOf(')') + 1)
         val arity: Int get() = descriptorArity(desc)
@@ -179,6 +181,9 @@ internal class Forge1182BackportSdkIndex private constructor(
                             name = field.name,
                             desc = field.descriptor,
                             flags = field.accessFlags,
+                            intConstant = field.constantValue.takeIf {
+                                it != 0 && (field.descriptor == "I" || field.descriptor == "B")
+                            }?.let { file.constPool.getIntegerInfo(it) },
                             signature = (field.getAttribute(SignatureAttribute.tag) as? SignatureAttribute)?.signature,
                         )
                     }

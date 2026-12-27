@@ -264,9 +264,59 @@ internal class Forge1182ToForge1165GradleBuildPass(
         text = rewriteGradle8ArchiveProps(text)
         text = text.replace(Regex("""addGameVersion\s+['"]Java 1[1-9]['"]"""), "addGameVersion 'Java 8'")
 
+        // Gradle 8 cannot have two reobfuscation tasks consume the same file.
+        // Only a declared, unclassified Shadow distribution owns the primary name.
+        // A convention leaves an explicitly configured ordinary archive untouched.
+        val appliesShadow = Regex("""(?m)^[ \t]*(?:apply\s+plugin\s*:\s*|id\s+)['"]com\.github\.johnrengelman\.shadow['"]""")
+        val shadowOutput = Regex("""(?m)^[ \t]*shadowJar\s*\{[^{}]*?^\s*archiveClassifier\s*=\s*(['"])\1[ \t]*\r?$[^{}]*?}""")
+        val shadowDistribution = Regex("""(?m)^[ \t]*artifacts\s*\{\s*archives\s+shadowJar\s*}""")
+        val shadowReobf = Regex("""(?m)^[ \t]*reobf\s*\{\s*shadowJar\s*\{\s*}\s*}""")
+        val regularReobf = Regex("""(?m)^[ \t]*jar\.finalizedBy\(\s*['"]reobfJar['"]\s*\)""")
+        if (appliesShadow.containsMatchIn(text) && shadowOutput.containsMatchIn(text) && shadowDistribution.containsMatchIn(text) &&
+            Regex("""(?m)^[ \t]*build\.dependsOn\s+shadowJar\s*$""").containsMatchIn(text) &&
+            shadowReobf.containsMatchIn(text) && regularReobf.containsMatchIn(text) &&
+            Regex("""\barchiveClassifier\b""").findAll(text).count() == 1 &&
+            !Regex("""\b(?:archiveFileName|archiveName|archiveAppendix|archiveBaseName|destinationDirectory|destinationDir)\b""").containsMatchIn(text)
+        ) {
+            text = text.trimEnd() + nl + nl + "tasks.named('jar', Jar).configure { archiveClassifier.convention('dev') }" + nl
+        }
+
         // ForgeGradle 6 SignJar package move (common.task.SignJar -> common.tasks.SignJar) & Gradle 8 archivePath removal
         text = text.replace("net.minecraftforge.gradle.common.task.SignJar", "net.minecraftforge.gradle.common.tasks.SignJar")
         text = text.replace(Regex("""\b([A-Za-z_]\w*)\.archivePath\b"""), "\$1.archiveFile.get().asFile")
+
+        // MixinGradle 0.7.38 on Gradle 8 requires an explicit Mixin annotationProcessor to emit refmaps
+        val hasMixinPlugin = Regex("""(?m)^\s*(?:id\s*\(?\s*['"]org\.spongepowered\.mixin['"]|apply\s+plugin\s*:\s*['"]org\.spongepowered\.mixin['"])""").containsMatchIn(text)
+        val hasMixinRefmap = Regex("""\bmixin\s*\{[\s\S]{0,400}?\badd\s+sourceSets\.""").containsMatchIn(text) ||
+            Regex("""\bext\.refMap\s*=""").containsMatchIn(text)
+        val hasMixinAp = Regex("""annotationProcessor[^\r\n]*org\.spongepowered:mixin:""").containsMatchIn(text)
+        if (hasMixinPlugin && hasMixinRefmap && !hasMixinAp) {
+            val mcDepLineRe = Regex("""(?m)^([ \t]*minecraft\s+['"]net\.minecraftforge:forge:[^'"]+['"][^\r\n]*)$""")
+            if (mcDepLineRe.containsMatchIn(text)) {
+                text = text.replaceFirst(
+                    mcDepLineRe,
+                    "\$1${nl}    annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'",
+                )
+            } else {
+                text = text.trimEnd() + nl + nl + "dependencies { annotationProcessor 'org.spongepowered:mixin:0.8.5:processor' }" + nl
+            }
+        }
+
+        // Forward ports can remove CurseGradle while retaining its top-level doLast hook.
+        // Register the action for existing and late tasks. A missing upload task remains unavailable.
+        val hasCurseGradlePlugin = Regex("""(?mi)^\s*(?:id\s*\(?\s*['"][^'"]*cursegradle[^'"]*['"]|apply\s+plugin\s*:\s*['"][^'"]*cursegradle[^'"]*['"])""").containsMatchIn(text)
+        val uploadHook = Regex("""(?m)^tasks\.getByName\(\s*(['"])curseforge\1\s*\)\.doLast[ \t]*\{""")
+        if (!hasCurseGradlePlugin && uploadHook.containsMatchIn(text) && "modporterCurseforgeDoLast" !in text) {
+            text = text.replace(uploadHook, "modporterCurseforgeDoLast {")
+            text = text.trimEnd() + nl + nl + listOf(
+                "def modporterCurseforgeDoLast(Closure action) {",
+                "    tasks.matching { it.name == 'curseforge' }.configureEach { task -> task.doLast(action) }",
+                "    gradle.projectsEvaluated {",
+                "        if (!tasks.names.contains('curseforge')) logger.lifecycle('CurseForge upload unavailable: no curseforge task registered')",
+                "    }",
+                "}",
+            ).joinToString(nl) + nl
+        }
 
         // Gradle 8 strict task validation: if a Copy task writes into resources/main via processResources finalizedBy,
         // declare explicit dependsOn for all Jar tasks so Gradle 8 does not reject implicit output consumption.

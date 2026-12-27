@@ -35,6 +35,9 @@ class Forge1182ToForge1165Test {
         interfaces: List<String> = emptyList(),
         fields: List<Pair<String, String>> = emptyList(),
         methods: List<Pair<String, String>> = emptyList(),
+        varargMethods: Set<String> = emptySet(),
+        signatures: Map<String, String> = emptyMap(),
+        constants: Map<String, Int> = emptyMap(),
     ): ByteArray {
         val cf = ClassFile(isInterface, fqn, superFqn)
         cf.accessFlags = if (isInterface) {
@@ -49,11 +52,17 @@ class Forge1182ToForge1165Test {
         for ((name, desc) in fields) {
             val fi = FieldInfo(cp, name, desc)
             fi.accessFlags = AccessFlag.PUBLIC
+            constants[name]?.let { value ->
+                fi.accessFlags = AccessFlag.PUBLIC or AccessFlag.STATIC or AccessFlag.FINAL
+                fi.addAttribute(javassist.bytecode.ConstantAttribute(cp, cp.addIntegerInfo(value)))
+            }
             cf.addField(fi)
         }
         for ((name, desc) in methods) {
             val mi = MethodInfo(cp, name, desc)
             mi.accessFlags = if (isInterface) AccessFlag.PUBLIC or AccessFlag.ABSTRACT else AccessFlag.PUBLIC
+            if (name in varargMethods) mi.accessFlags = AccessFlag.PUBLIC or AccessFlag.STATIC or AccessFlag.VARARGS
+            signatures[name]?.let { mi.addAttribute(javassist.bytecode.SignatureAttribute(cp, it)) }
             cf.addMethod(mi)
         }
         val baos = java.io.ByteArrayOutputStream()
@@ -200,6 +209,61 @@ class Forge1182ToForge1165Test {
                     methods = listOf("unfreezeData" to "()V"),
                 ),
                 "net.minecraft.client.renderer.entity.EntityRenderers" to classBytes("net.minecraft.client.renderer.entity.EntityRenderers"),
+                "net.minecraft.client.renderer.blockentity.BlockEntityRenderers" to classBytes("net.minecraft.client.renderer.blockentity.BlockEntityRenderers"),
+                "net.minecraft.client.renderer.blockentity.BlockEntityRenderer" to classBytes(
+                    "net.minecraft.client.renderer.blockentity.BlockEntityRenderer",
+                    isInterface = true,
+                    methods = listOf(
+                        "shouldRenderOffScreen" to "(Lnet/minecraft/world/level/block/entity/BlockEntity;)Z",
+                        "getViewDistance" to "()I",
+                    ),
+                ),
+                "net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher" to classBytes(
+                    "net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher",
+                    fields = listOf("font" to "Lnet/minecraft/client/gui/Font;"),
+                ),
+                "net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider" to classBytes(
+                    "net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider",
+                    isInterface = true,
+                ),
+                "net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider\$Context" to classBytes(
+                    "net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider\$Context",
+                    methods = listOf(
+                        "getBlockEntityRenderDispatcher" to "()Lnet/minecraft/client/renderer/blockentity/BlockEntityRenderDispatcher;",
+                        "getFont" to "()Lnet/minecraft/client/gui/Font;",
+                        "getBlockRenderDispatcher" to "()Ljava/lang/Object;",
+                        "bakeLayer" to "(Ljava/lang/Object;)Ljava/lang/Object;",
+                    ),
+                ),
+                "net.minecraft.client.renderer.entity.ItemRenderer" to classBytes(
+                    "net.minecraft.client.renderer.entity.ItemRenderer",
+                    methods = listOf(
+                        "getModel" to "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/LivingEntity;I)Lnet/minecraft/client/resources/model/BakedModel;",
+                    ),
+                ),
+                "net.minecraft.client.Camera" to classBytes(
+                    "net.minecraft.client.Camera",
+                    methods = listOf("getPosition" to "()Lnet/minecraft/world/phys/Vec3;"),
+                ),
+                "net.minecraft.world.entity.ai.control.LookControl" to classBytes(
+                    "net.minecraft.world.entity.ai.control.LookControl",
+                ),
+                "net.minecraft.server.MinecraftServer" to classBytes(
+                    "net.minecraft.server.MinecraftServer",
+                    fields = listOf("playerDataStorage" to "Ljava/lang/Object;"),
+                ),
+                "net.minecraft.client.gui.screens.inventory.EffectRenderingInventoryScreen" to classBytes(
+                    "net.minecraft.client.gui.screens.inventory.EffectRenderingInventoryScreen",
+                    superFqn = "net.minecraft.client.gui.screens.inventory.AbstractContainerScreen",
+                ),
+                "net.minecraft.core.particles.ParticleTypes" to classBytes(
+                    "net.minecraft.core.particles.ParticleTypes",
+                    fields = listOf(
+                        "FLAME" to "Ljava/lang/Object;",
+                        "GLOW_SQUID_INK" to "Ljava/lang/Object;",
+                        "ELECTRIC_SPARK" to "Ljava/lang/Object;",
+                    ),
+                ),
                 "net.minecraft.world.level.block.entity.BlockEntityType\$Builder" to classBytes(
                     "net.minecraft.world.level.block.entity.BlockEntityType\$Builder",
                     methods = listOf("of" to "(Ljava/lang/Object;[Lnet/minecraft/world/level/block/Block;)Lnet/minecraft/world/level/block/entity/BlockEntityType\$Builder;"),
@@ -392,11 +456,18 @@ class Forge1182ToForge1165Test {
                     interfaces = listOf("net.minecraftforge.client.extensions.IForgeBakedModel"),
                 ),
                 "net.minecraft.world.level.block.state.BlockBehaviour\$StatePredicate" to classBytes("net.minecraft.world.level.block.state.BlockBehaviour\$StatePredicate", isInterface = true),
-                "net.minecraft.nbt.CompoundTag" to classBytes("net.minecraft.nbt.CompoundTag"),
+                "net.minecraft.client.gui.components.Button\$OnPress" to classBytes("net.minecraft.client.gui.components.Button\$OnPress", isInterface = true),
+                "net.minecraft.client.resources.language.I18n" to classBytes(
+                    "net.minecraft.client.resources.language.I18n",
+                    methods = listOf("get" to "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;"),
+                    varargMethods = setOf("get"),
+                ),
+                "net.minecraft.nbt.CompoundTag" to classBytes("net.minecraft.nbt.CompoundTag", interfaces = listOf("net.minecraft.nbt.Tag")),
                 "net.minecraft.nbt.Tag" to classBytes(
                     "net.minecraft.nbt.Tag",
                     isInterface = true,
-                    fields = listOf("TAG_COMPOUND" to "B"),
+                    fields = listOf("TAG_COMPOUND" to "B", "TAG_FLOAT" to "B", "TAG_LONG" to "B"),
+                    constants = mapOf("TAG_COMPOUND" to 10, "TAG_FLOAT" to 5, "TAG_LONG" to 4),
                 ),
                 "net.minecraft.Util" to classBytes("net.minecraft.Util", fields = listOf("NIL_UUID" to "Ljava/util/UUID;")),
                 "net.minecraft.world.entity.Entity" to classBytes(
@@ -494,7 +565,23 @@ class Forge1182ToForge1165Test {
                     methods = listOf(
                         "getInstance" to "()Lnet/minecraft/client/Minecraft;",
                         "startAttack" to "()Z",
+                        "isWindowActive" to "()Z",
+                        "getItemRenderer" to "()Lnet/minecraft/client/renderer/entity/ItemRenderer;",
                     ),
+                ),
+                "net.minecraftforge.client.event.DrawSelectionEvent" to classBytes(
+                    "net.minecraftforge.client.event.DrawSelectionEvent",
+                    methods = listOf("getCamera" to "()Lnet/minecraft/client/Camera;"),
+                ),
+                "net.minecraftforge.client.event.DrawSelectionEvent\$HighlightBlock" to classBytes(
+                    "net.minecraftforge.client.event.DrawSelectionEvent\$HighlightBlock",
+                    superFqn = "net.minecraftforge.client.event.DrawSelectionEvent",
+                ),
+                "net.minecraftforge.common.util.LogicalSidedProvider" to classBytes(
+                    "net.minecraftforge.common.util.LogicalSidedProvider",
+                    signatures = mapOf("get" to "<T:Ljava/lang/Object;>(Ljava/lang/Object;)TT;"),
+                    fields = listOf("INSTANCE" to "Lnet/minecraftforge/common/util/LogicalSidedProvider;"),
+                    methods = listOf("get" to "(Ljava/lang/Object;)Ljava/lang/Object;"),
                 ),
                 "net.minecraft.world.phys.Vec3" to classBytes("net.minecraft.world.phys.Vec3", fields = listOf("ZERO" to "Lnet/minecraft/world/phys/Vec3;")),
                 "net.minecraft.world.phys.AABB" to classBytes("net.minecraft.world.phys.AABB"),
@@ -968,7 +1055,10 @@ class Forge1182ToForge1165Test {
                 ),
                 "net.minecraft.client.gui.recipebook.RecipeBookGui" to classBytes(
                     "net.minecraft.client.gui.recipebook.RecipeBookGui",
-                    methods = listOf("updateScreenPosition" to "(ZII)I"),
+                    methods = listOf(
+                        "updateScreenPosition" to "(ZII)I",
+                        "initSearchBar" to "(Z)V",
+                    ),
                 ),
                 "net.minecraft.command.Commands" to classBytes("net.minecraft.command.Commands"),
                 "net.minecraft.client.gui.screen.inventory.ContainerScreen" to classBytes(
@@ -1132,12 +1222,18 @@ class Forge1182ToForge1165Test {
                 "net.minecraft.tags.BlockTags" to classBytes(
                     "net.minecraft.tags.BlockTags",
                     fields = listOf("LOGS" to "Lnet/minecraft/tags/ITag\$INamedTag;"),
-                    methods = listOf("createOptional" to "(Lnet/minecraft/util/ResourceLocation;)Lnet/minecraft/tags/ITag\$INamedTag;"),
+                    methods = listOf(
+                        "createOptional" to "(Lnet/minecraft/util/ResourceLocation;)Lnet/minecraft/tags/ITag\$INamedTag;",
+                        "makeWrapperTag" to "(Ljava/lang/String;)Lnet/minecraft/tags/ITag\$INamedTag;",
+                    ),
                 ),
                 "net.minecraft.tags.ItemTags" to classBytes(
                     "net.minecraft.tags.ItemTags",
                     fields = listOf("PLANKS" to "Lnet/minecraft/tags/ITag\$INamedTag;"),
-                    methods = listOf("createOptional" to "(Lnet/minecraft/util/ResourceLocation;)Lnet/minecraft/tags/ITag\$INamedTag;"),
+                    methods = listOf(
+                        "createOptional" to "(Lnet/minecraft/util/ResourceLocation;)Lnet/minecraft/tags/ITag\$INamedTag;",
+                        "makeWrapperTag" to "(Ljava/lang/String;)Lnet/minecraft/tags/ITag\$INamedTag;",
+                    ),
                 ),
                 "net.minecraft.tags.EntityTypeTags" to classBytes(
                     "net.minecraft.tags.EntityTypeTags",
@@ -1148,7 +1244,10 @@ class Forge1182ToForge1165Test {
                 ),
                 "net.minecraft.tags.FluidTags" to classBytes(
                     "net.minecraft.tags.FluidTags",
-                    methods = listOf("createOptional" to "(Lnet/minecraft/util/ResourceLocation;)Lnet/minecraft/tags/ITag\$INamedTag;"),
+                    methods = listOf(
+                        "createOptional" to "(Lnet/minecraft/util/ResourceLocation;)Lnet/minecraft/tags/ITag\$INamedTag;",
+                        "makeWrapperTag" to "(Ljava/lang/String;)Lnet/minecraft/tags/ITag\$INamedTag;",
+                    ),
                 ),
                 "net.minecraft.entity.EntityType" to classBytes(
                     "net.minecraft.entity.EntityType",
@@ -1228,6 +1327,12 @@ class Forge1182ToForge1165Test {
                 ),
                 "net.minecraft.block.AbstractBlock\$IPositionPredicate" to classBytes("net.minecraft.block.AbstractBlock\$IPositionPredicate", isInterface = true),
                 "net.minecraft.world.IBlockReader" to classBytes("net.minecraft.world.IBlockReader", isInterface = true),
+                "net.minecraft.client.gui.widget.button.Button\$IPressable" to classBytes("net.minecraft.client.gui.widget.button.Button\$IPressable", isInterface = true),
+                "net.minecraft.client.resources.I18n" to classBytes(
+                    "net.minecraft.client.resources.I18n",
+                    methods = listOf("format" to "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;"),
+                    varargMethods = setOf("format"),
+                ),
                 "net.minecraft.nbt.CompoundNBT" to classBytes("net.minecraft.nbt.CompoundNBT"),
                 "net.minecraft.util.Util" to classBytes("net.minecraft.util.Util", fields = listOf("DUMMY_UUID" to "Ljava/util/UUID;")),
                 "net.minecraft.entity.Entity" to classBytes(
@@ -1286,7 +1391,62 @@ class Forge1182ToForge1165Test {
                 ),
                 "net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent" to classBytes("net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent"),
                 "net.minecraftforge.fml.client.registry.RenderingRegistry" to classBytes("net.minecraftforge.fml.client.registry.RenderingRegistry"),
-                "net.minecraftforge.fml.client.registry.ClientRegistry" to classBytes("net.minecraftforge.fml.client.registry.ClientRegistry"),
+                "net.minecraftforge.fml.client.registry.ClientRegistry" to classBytes(
+                    "net.minecraftforge.fml.client.registry.ClientRegistry",
+                    methods = listOf("bindTileEntityRenderer" to "(Lnet/minecraft/tileentity/TileEntityType;Ljava/util/function/Function;)V"),
+                ),
+                "net.minecraft.client.renderer.tileentity.TileEntityRenderer" to classBytes(
+                    "net.minecraft.client.renderer.tileentity.TileEntityRenderer",
+                    methods = listOf(
+                        "<init>" to "(Lnet/minecraft/client/renderer/tileentity/TileEntityRendererDispatcher;)V",
+                        "isGlobalRenderer" to "(Lnet/minecraft/tileentity/TileEntity;)Z",
+                    ),
+                ),
+                "net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher" to classBytes(
+                    "net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher",
+                    fields = listOf("fontRenderer" to "Lnet/minecraft/client/gui/FontRenderer;"),
+                ),
+                "net.minecraft.client.renderer.ItemRenderer" to classBytes(
+                    "net.minecraft.client.renderer.ItemRenderer",
+                    methods = listOf(
+                        "getItemModelWithOverrides" to "(Lnet/minecraft/item/ItemStack;Lnet/minecraft/world/World;Lnet/minecraft/entity/LivingEntity;)Lnet/minecraft/client/renderer/model/IBakedModel;",
+                    ),
+                ),
+                "net.minecraft.client.renderer.ActiveRenderInfo" to classBytes(
+                    "net.minecraft.client.renderer.ActiveRenderInfo",
+                    methods = listOf("getProjectedView" to "()Lnet/minecraft/util/math/vector/Vector3d;"),
+                ),
+                "net.minecraft.entity.ai.controller.LookController" to classBytes(
+                    "net.minecraft.entity.ai.controller.LookController",
+                    fields = listOf("isLooking" to "Z"),
+                    methods = listOf("getIsLooking" to "()Z"),
+                ),
+                "net.minecraft.server.MinecraftServer" to classBytes(
+                    "net.minecraft.server.MinecraftServer",
+                    fields = listOf("playerDataManager" to "Ljava/lang/Object;"),
+                ),
+                "net.minecraft.client.gui.DisplayEffectsScreen" to classBytes(
+                    "net.minecraft.client.gui.DisplayEffectsScreen",
+                    superFqn = "net.minecraft.client.gui.screen.inventory.ContainerScreen",
+                    fields = listOf("hasActivePotionEffects" to "Z"),
+                ),
+                "net.minecraft.particles.ParticleTypes" to classBytes(
+                    "net.minecraft.particles.ParticleTypes",
+                    fields = listOf("FLAME" to "Ljava/lang/Object;"),
+                ),
+                "net.minecraftforge.client.event.DrawHighlightEvent" to classBytes(
+                    "net.minecraftforge.client.event.DrawHighlightEvent",
+                    methods = listOf("getInfo" to "()Lnet/minecraft/client/renderer/ActiveRenderInfo;"),
+                ),
+                "net.minecraftforge.client.event.DrawHighlightEvent\$HighlightBlock" to classBytes(
+                    "net.minecraftforge.client.event.DrawHighlightEvent\$HighlightBlock",
+                    superFqn = "net.minecraftforge.client.event.DrawHighlightEvent",
+                ),
+                "net.minecraftforge.fml.LogicalSidedProvider" to classBytes(
+                    "net.minecraftforge.fml.LogicalSidedProvider",
+                    fields = listOf("INSTANCE" to "Lnet/minecraftforge/fml/LogicalSidedProvider;"),
+                    methods = listOf("get" to "(Ljava/lang/Object;)Ljava/lang/Object;"),
+                ),
                 "net.minecraft.entity.player.ServerPlayerEntity" to classBytes(
                     "net.minecraft.entity.player.ServerPlayerEntity",
                     superFqn = "net.minecraft.entity.player.PlayerEntity",
@@ -1334,6 +1494,7 @@ class Forge1182ToForge1165Test {
                     methods = listOf(
                         "getInstance" to "()Lnet/minecraft/client/Minecraft;",
                         "clickMouse" to "()V",
+                        "isGameFocused" to "()Z",
                     ),
                 ),
                 "net.minecraft.util.math.vector.Vector3d" to classBytes("net.minecraft.util.math.vector.Vector3d", fields = listOf("ZERO" to "Lnet/minecraft/util/math/vector/Vector3d;")),
@@ -1350,7 +1511,8 @@ class Forge1182ToForge1165Test {
                 ),
                 "net.minecraftforge.common.util.Constants\$NBT" to classBytes(
                     "net.minecraftforge.common.util.Constants\$NBT",
-                    fields = listOf("TAG_COMPOUND" to "I"),
+                    fields = listOf("TAG_COMPOUND" to "I", "TAG_FLOAT" to "I", "TAG_LONG" to "I"),
+                    constants = mapOf("TAG_COMPOUND" to 10, "TAG_FLOAT" to 5, "TAG_LONG" to 99),
                 ),
                 "net.minecraftforge.fml.RegistryObject" to classBytes("net.minecraftforge.fml.RegistryObject"),
             ),
@@ -1372,6 +1534,93 @@ class Forge1182ToForge1165Test {
         val plan = MigrationRoutes.planner.plan(PlatformCoordinate("forge", "1.18.2"), PlatformCoordinate("forge", "1.16.5"))
         val ctx = MigrationEngine.context(plan, allowExperimental = true)
         return requireNotNull(SdkPair.resolve(lockFile, ctx))
+    }
+
+    @Test
+    fun `inherited SDK types and byte constants plus empty and expanded varargs are mapped without changing unrelated users`() {
+        val src = Files.createDirectories(tempDir.resolve("src/main/java/demo"))
+        val input = src.resolve("Panel.java")
+        Files.writeString(input, """
+            package demo;
+            import net.minecraft.client.gui.components.Button;
+            import net.minecraft.client.resources.language.I18n;
+            import net.minecraft.nbt.CompoundTag;
+            class Panel extends Button {
+                OnPress handler;
+                byte kind = CompoundTag.TAG_FLOAT;
+                String empty = I18n.get("key");
+                String many = I18n.get("key", 1, 2);
+            }
+            class Other {
+                static final int TAG_FLOAT = 42;
+                static String get(String key) { return key; }
+                String demo = Other.get("key");
+                int unrelated = Other.TAG_FLOAT;
+            }
+        """.trimIndent())
+        val result = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(makeSdkPair())).apply(tempDir)
+        assertTrue(result.errors.isEmpty(), result.errors.toString())
+        val out = Files.readString(input)
+        assertTrue("Button.IPressable handler" in out, out)
+        assertTrue("(byte) net.minecraftforge.common.util.Constants.NBT.TAG_FLOAT" in out, out)
+        assertTrue("I18n.format(\"key\")" in out && "I18n.format(\"key\", 1, 2)" in out, out)
+        assertTrue("Other.get(\"key\")" in out && "Other.TAG_FLOAT" in out, out)
+    }
+
+    @Test
+    fun `unequal constants and effectful receivers reject atomically`() {
+        val src = Files.createDirectories(tempDir.resolve("src/main/java/demo"))
+        val file = src.resolve("Effect.java")
+        val original = """
+            package demo;
+            import net.minecraft.nbt.CompoundTag;
+            class Effect {
+                CompoundTag next() { return null; }
+                int unsafe = next().TAG_FLOAT;
+                int conflict = CompoundTag.TAG_LONG;
+            }
+        """.trimIndent()
+        Files.writeString(file, original)
+        val result = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(makeSdkPair())).apply(tempDir)
+        assertTrue(result.errors.any { "MISSING_TARGET_SDK" in it && "TAG_LONG" in it }, result.errors.toString())
+        assertTrue(result.errors.any { "EVALUATION_ORDER_UNSAFE" in it && "TAG_FLOAT" in it }, result.errors.toString())
+        assertEquals(original, Files.readString(file))
+    }
+
+    @Test
+    fun `only an explicitly published unclassified Shadow reobf gets a separate ordinary output`() {
+        val pass = Forge1182ToForge1165GradleBuildPass(Forge1182BackportSdkContext(makeSdkPair()))
+        val input = """
+            apply plugin: 'com.github.johnrengelman.shadow'
+            artifacts {
+                archives shadowJar
+            }
+            jar.finalizedBy('reobfJar')
+            shadowJar {
+                configurations = [project.configurations.shadow]
+                classifier ''
+            }
+            reobf {
+                shadowJar {}
+            }
+            build.dependsOn shadowJar
+            jar {
+                manifest { attributes('Example': 'same') }
+            }
+        """.trimIndent()
+        val marker = "tasks.named('jar', Jar).configure { archiveClassifier.convention('dev') }"
+        val result = pass.rewriteBuildGradle(input)
+        assertTrue(marker in result && "archiveClassifier = ''" in result, result)
+        assertEquals(result, pass.rewriteBuildGradle(result))
+        for (different in listOf(
+            input.replace("com.github.johnrengelman.shadow", "example.other"),
+            input.replace("classifier ''", "classifier 'all'"),
+            input.replace("archives shadowJar", "archives jar"),
+            input.replace("shadowJar {}", "customJar {}"),
+            input.replace("jar.finalizedBy('reobfJar')", ""),
+            input + "\njar { archiveClassifier = 'plain' }",
+            input + "\njar { archiveFileName = 'other.jar' }",
+        )) assertFalse(marker in pass.rewriteBuildGradle(different), different)
     }
 
     @Test
@@ -4653,5 +4902,483 @@ class Forge1182ToForge1165Test {
         )
         val negRes = pass.analyze(negProj)
         assertTrue(negRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "renderComponentTooltip" in it }, negRes.errors.toString())
+    }
+
+    @Test
+    fun `BlockEntityRenderer BlockEntityRenderers register and lossless BlockEntityRendererProvider Context backport cleanly and refuse bakeLayer or multi-inheritance`() {
+        val pair = makeSdkPair()
+        val okProj = tempDir.resolve("m12-ber-ok")
+        val okDir = okProj.resolve("src/main/java/com/example/m12ber")
+        Files.createDirectories(okDir)
+        val renFile = okDir.resolve("DemoBER.java")
+        Files.writeString(
+            renFile,
+            """
+            package com.example.m12ber;
+
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.client.gui.Font;
+            import net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher;
+            import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
+            import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider;
+            import net.minecraft.client.renderer.blockentity.BlockEntityRenderers;
+            import net.minecraft.client.resources.model.BakedModel;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.entity.BlockEntityType;
+
+            public class DemoBER implements BlockEntityRenderer<BlockEntity> {
+                private final BlockEntityRenderDispatcher dispatcher;
+                private final Font font;
+
+                public DemoBER(BlockEntityRendererProvider.Context ctx) {
+                    this.dispatcher = ctx.getBlockEntityRenderDispatcher();
+                    this.font = ctx.getFont();
+                }
+
+                public BakedModel getItemModel(ItemStack stack, Level level) {
+                    Font f = dispatcher.font;
+                    return Minecraft.getInstance().getItemRenderer().getModel(stack, level, null, 0);
+                }
+
+                @Override
+                public boolean shouldRenderOffScreen(BlockEntity be) {
+                    return true;
+                }
+
+                public static void register(BlockEntityType<BlockEntity> type) {
+                    BlockEntityRenderers.register(type, DemoBER::new);
+                }
+            }
+            """.trimIndent(),
+        )
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val okRes = pass.apply(okProj)
+        assertTrue(okRes.errors.isEmpty(), "Unexpected errors: ${okRes.errors}")
+        val out = Files.readString(renFile)
+        assertTrue("public class DemoBER extends TileEntityRenderer<TileEntity>" in out, out)
+        assertTrue("public DemoBER(TileEntityRendererDispatcher ctx)" in out, out)
+        assertTrue("super(ctx);" in out, out)
+        assertTrue("this.dispatcher = ctx;" in out, out)
+        assertTrue("this.font = ctx.fontRenderer;" in out, out)
+        assertTrue("FontRenderer f = dispatcher.fontRenderer;" in out, out)
+        assertTrue("getItemModelWithOverrides(stack, level, null)" in out, out)
+        assertTrue("public boolean isGlobalRenderer(TileEntity be)" in out, out)
+        assertTrue("ClientRegistry.bindTileEntityRenderer(type, DemoBER::new);" in out, out)
+        assertFalse("BlockEntityRendererProvider" in out, out)
+        assertFalse("BlockEntityRenderers" in out, out)
+
+        // Negative: bakeLayer, non-zero ItemRenderer seed, and 1.17+ getViewDistance must fail closed
+        val negProj = tempDir.resolve("m12-ber-neg")
+        val negDir = negProj.resolve("src/main/java/com/example/m12berneg")
+        Files.createDirectories(negDir)
+        Files.writeString(
+            negDir.resolve("BadBER.java"),
+            """
+            package com.example.m12berneg;
+
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
+            import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+
+            public class BadBER implements BlockEntityRenderer<BlockEntity> {
+                private final Object baked;
+
+                public BadBER(BlockEntityRendererProvider.Context ctx) {
+                    this.baked = ctx.bakeLayer(null);
+                }
+
+                @Override
+                public int getViewDistance() {
+                    return 64;
+                }
+
+                public Object nonZeroSeed(ItemStack stack, Level level) {
+                    return Minecraft.getInstance().getItemRenderer().getModel(stack, level, null, 42);
+                }
+            }
+            """.trimIndent(),
+        )
+        val negRes = pass.analyze(negProj)
+        assertTrue(negRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "bakeLayer" in it }, negRes.errors.toString())
+        assertTrue(negRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "getViewDistance" in it }, negRes.errors.toString())
+        assertTrue(negRes.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "non-zero/dynamic seed" in it }, negRes.errors.toString())
+    }
+
+    @Test
+    fun `Tags bind and Access Transformer TagKey wrapper methods backport losslessly to 1_16_5 makeWrapperTag and getTagById`() {
+        val pair = makeSdkPair()
+        val proj = tempDir.resolve("m12-tags-bind")
+        val dir = proj.resolve("src/main/java/com/example/m12tagbind")
+        val metaInf = proj.resolve("src/main/resources/META-INF")
+        Files.createDirectories(dir)
+        Files.createDirectories(metaInf)
+        val file = dir.resolve("TagBindDemo.java")
+        Files.writeString(
+            file,
+            """
+            package com.example.m12tagbind;
+
+            import net.minecraft.tags.BlockTags;
+            import net.minecraft.tags.EntityTypeTags;
+            import net.minecraft.tags.FluidTags;
+            import net.minecraft.tags.ItemTags;
+            import net.minecraft.tags.TagKey;
+            import net.minecraft.world.entity.EntityType;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.material.Fluid;
+
+            public class TagBindDemo {
+                public static final TagKey<Block> B = BlockTags.bind("demo:b");
+                public static final TagKey<Item> I = ItemTags.bind("demo:i");
+                public static final TagKey<EntityType<?>> E = EntityTypeTags.bind("demo:e");
+                public static final TagKey<Fluid> F = FluidTags.bind("demo:f");
+            }
+            """.trimIndent(),
+        )
+        val atFile = metaInf.resolve("accesstransformer.cfg")
+        Files.writeString(
+            atFile,
+            "public net.minecraft.tags.ItemTags m_203854_(Ljava/lang/String;)Lnet/minecraft/tags/TagKey; # bind\n",
+        )
+        val ctx = Forge1182BackportSdkContext(pair)
+        val resPass = Forge1182ToForge1165ResourcePass(ctx)
+        val resRes = resPass.apply(proj)
+        assertTrue(resRes.errors.isEmpty(), "Unexpected AT errors: ${resRes.errors}")
+        val atOut = Files.readString(atFile)
+        assertTrue("public net.minecraft.tags.ItemTags func_199901_a(Ljava/lang/String;)Lnet/minecraft/tags/ITag\$INamedTag;" in atOut, atOut)
+
+        val apiPass = Forge1182ToForge1165TypedApiPass(ctx)
+        val apiRes = apiPass.apply(proj)
+        assertTrue(apiRes.errors.isEmpty(), "Unexpected API errors: ${apiRes.errors}")
+        val out = Files.readString(file)
+        assertTrue("BlockTags.makeWrapperTag(\"demo:b\")" in out, out)
+        assertTrue("ItemTags.makeWrapperTag(\"demo:i\")" in out, out)
+        assertTrue("EntityTypeTags.getTagById(\"demo:e\")" in out, out)
+        assertTrue("FluidTags.makeWrapperTag(\"demo:f\")" in out, out)
+    }
+
+    @Test
+    fun `multi-level BlockEntity hierarchy trailing BlockPos BlockState constructors backport cleanly and refuse side-effectful args`() {
+        val pair = makeSdkPair()
+        val okProj = tempDir.resolve("m12-be-hier-ok")
+        val okDir = okProj.resolve("src/main/java/com/example/m12be")
+        Files.createDirectories(okDir)
+        val baseFile = okDir.resolve("BaseInvBE.java")
+        val childFile = okDir.resolve("HeaterBE.java")
+        val blkFile = okDir.resolve("HeaterBlock.java")
+        Files.writeString(
+            baseFile,
+            """
+            package com.example.m12be;
+
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.entity.BlockEntityType;
+            import net.minecraft.world.level.block.state.BlockState;
+
+            public abstract class BaseInvBE extends BlockEntity {
+                protected final int slots;
+                public BaseInvBE(BlockEntityType<?> type, int slots, BlockPos pos, BlockState state) {
+                    super(type, pos, state);
+                    this.slots = slots;
+                }
+            }
+            """.trimIndent(),
+        )
+        Files.writeString(
+            childFile,
+            """
+            package com.example.m12be;
+
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.block.state.BlockState;
+
+            public class HeaterBE extends BaseInvBE {
+                public HeaterBE(BlockPos pos, BlockState state) {
+                    super(null, 1, pos, state);
+                }
+            }
+            """.trimIndent(),
+        )
+        Files.writeString(
+            blkFile,
+            """
+            package com.example.m12be;
+
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.EntityBlock;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.state.BlockState;
+
+            public class HeaterBlock extends Block implements EntityBlock {
+                @Override
+                public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
+                    return new HeaterBE(pos, state);
+                }
+            }
+            """.trimIndent(),
+        )
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val okRes = pass.apply(okProj)
+        assertTrue(okRes.errors.isEmpty(), "Unexpected errors: ${okRes.errors}")
+        val baseOut = Files.readString(baseFile)
+        val childOut = Files.readString(childFile)
+        val blkOut = Files.readString(blkFile)
+        assertTrue("public BaseInvBE(TileEntityType<?> type, int slots)" in baseOut, baseOut)
+        assertTrue("super(type);" in baseOut, baseOut)
+        assertTrue("public HeaterBE()" in childOut, childOut)
+        assertTrue("super(null, 1);" in childOut, childOut)
+        assertTrue("public TileEntity createNewTileEntity(IBlockReader worldIn)" in blkOut, blkOut)
+        assertTrue("return new HeaterBE();" in blkOut, blkOut)
+
+        // Negative: side-effectful trailing pos/state args in `new HeaterBE(computePos(), state)` must refuse
+        val negProj = tempDir.resolve("m12-be-hier-neg")
+        val negDir = negProj.resolve("src/main/java/com/example/m12beneg")
+        Files.createDirectories(negDir)
+        Files.writeString(
+            negDir.resolve("SimpleBE.java"),
+            """
+            package com.example.m12beneg;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.block.entity.BlockEntity;
+            import net.minecraft.world.level.block.state.BlockState;
+            public class SimpleBE extends BlockEntity {
+                public SimpleBE(BlockPos pos, BlockState state) { super(null, pos, state); }
+                private static BlockPos computePos() { return null; }
+                public static SimpleBE make(BlockState s) { return new SimpleBE(computePos(), s); }
+            }
+            """.trimIndent(),
+        )
+        val original = Files.readString(negDir.resolve("SimpleBE.java"))
+        val negRes = pass.apply(negProj)
+        assertEquals(original, Files.readString(negDir.resolve("SimpleBE.java")))
+        assertTrue(negRes.errors.any { "[EVALUATION_ORDER_UNSAFE]" in it && "SimpleBE" in it }, negRes.errors.toString())
+    }
+
+    @Test
+    fun ambiguousBlockEntityConstructorsRefuseAtomically() {
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(makeSdkPair()))
+        val file = Files.createDirectories(tempDir.resolve("src/main/java/demo")).resolve("Demo.java")
+        for (ctor in listOf("Demo(int x, int y) { this(null, null); }", "Demo() { this(null, null); }")) {
+            val before = """
+                package demo;
+                import net.minecraft.core.BlockPos;
+                import net.minecraft.world.level.block.entity.BlockEntity;
+                import net.minecraft.world.level.block.state.BlockState;
+                class Demo extends BlockEntity {
+                    Demo(BlockPos pos, BlockState state) { super(null, pos, state); }
+                    $ctor
+                }
+            """.trimIndent()
+            Files.writeString(file, before)
+            val result = pass.apply(tempDir)
+            assertTrue(result.errors.any { "[AMBIGUOUS_TARGET]" in it && "Demo" in it }, result.errors.toString())
+            assertEquals(before, Files.readString(file))
+        }
+    }
+
+    @Test
+    fun `hybrid ScreenEvent InitGuiEvent Post getScreen, Camera getPosition, LookControl hasWanted, MinecraftServer playerDataStorage, and DisplayEffectsScreen doRenderEffects backport cleanly`() {
+        val pair = makeSdkPair()
+        val proj = tempDir.resolve("m12-misc-renames")
+        val dir = proj.resolve("src/main/java/com/example/m12misc")
+        Files.createDirectories(dir)
+        val file = dir.resolve("MiscRenames.java")
+        Files.writeString(
+            file,
+            """
+            package com.example.m12misc;
+
+            import net.minecraft.client.Camera;
+            import net.minecraft.client.gui.screens.inventory.EffectRenderingInventoryScreen;
+            import net.minecraft.server.MinecraftServer;
+            import net.minecraft.world.entity.ai.control.LookControl;
+            import net.minecraft.world.phys.Vec3;
+            import net.minecraftforge.client.event.ScreenEvent;
+
+            public class MiscRenames {
+                public static Object screenOf(ScreenEvent.InitGuiEvent.Post event) {
+                    return event.getScreen();
+                }
+
+                public static Vec3 camPos(Camera cam) {
+                    return cam.getPosition();
+                }
+
+                public static Object dataOf(MinecraftServer server) {
+                    return server.playerDataStorage;
+                }
+
+                public static class MyLook extends LookControl {
+                    public void copy(LookControl other) {
+                        hasWanted = other.isHasWanted();
+                    }
+                }
+
+                public abstract static class MyInv extends EffectRenderingInventoryScreen {
+                    public void toggle(boolean v) {
+                        doRenderEffects = v;
+                    }
+                }
+            }
+            """.trimIndent(),
+        )
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val res = pass.apply(proj)
+        assertTrue(res.errors.isEmpty(), "Unexpected errors: ${res.errors}")
+        val out = Files.readString(file)
+        assertTrue("event.getGui()" in out, out)
+        assertTrue("cam.getProjectedView()" in out, out)
+        assertTrue("server.playerDataManager" in out, out)
+        assertTrue("isLooking = other.getIsLooking();" in out, out)
+        assertTrue("hasActivePotionEffects = v;" in out, out)
+    }
+
+    @Test
+    fun `GradleBuildPass injects Mixin annotationProcessor when refmap configured and preserves deferred curseforge task hooks`() {
+        val pair = makeSdkPair()
+        val gradlePass = Forge1182ToForge1165GradleBuildPass(Forge1182BackportSdkContext(pair))
+        val input = """
+            apply plugin: 'net.minecraftforge.gradle'
+            apply plugin: 'org.spongepowered.mixin'
+            dependencies {
+                minecraft 'net.minecraftforge:forge:1.18.2-40.3.0'
+            }
+            mixin {
+                add sourceSets.main, "demo.refmap.json"
+            }
+            tasks.getByName("curseforge").doLast {
+                println 'done'
+            }
+        """.trimIndent()
+        val out = gradlePass.rewriteBuildGradle(input)
+        assertTrue("annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'" in out, out)
+        assertTrue("modporterCurseforgeDoLast {" in out && "task.doLast(action)" in out, out)
+        assertTrue("CurseForge upload unavailable" in out && "println 'done'" in out, out)
+        assertFalse("findByName" in out, out)
+        assertEquals(out, gradlePass.rewriteBuildGradle(out))
+        val required = input.replace(".doLast {", ".dependsOn otherTask //")
+        assertTrue("""tasks.getByName("curseforge").dependsOn otherTask""" in gradlePass.rewriteBuildGradle(required))
+
+        // Negative: do NOT duplicate existing annotationProcessor and do NOT rewrite when cursegradle plugin is present
+        val withPlugins = """
+            apply plugin: 'net.minecraftforge.gradle'
+            apply plugin: 'org.spongepowered.mixin'
+            apply plugin: 'com.matthewprenger.cursegradle'
+            dependencies {
+                minecraft 'net.minecraftforge:forge:1.18.2-40.3.0'
+                annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
+            }
+            mixin {
+                add sourceSets.main, "demo.refmap.json"
+            }
+            tasks.getByName("curseforge").doLast {
+                println 'done'
+            }
+        """.trimIndent()
+        val out2 = gradlePass.rewriteBuildGradle(withPlugins)
+        assertEquals(1, Regex("org\\.spongepowered:mixin:0\\.8\\.5:processor").findAll(out2).count(), out2)
+        assertTrue("""tasks.getByName("curseforge").doLast""" in out2, out2)
+    }
+
+    @Test
+    fun `1_17 ParticleTypes constants refuse fail-closed with MISSING_TARGET_SDK while 1_16_5 constants pass`() {
+        val pair = makeSdkPair()
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+
+        val okProj = tempDir.resolve("m12-pt-ok")
+        val okDir = okProj.resolve("src/main/java/com/example/m12ptok")
+        Files.createDirectories(okDir)
+        Files.writeString(
+            okDir.resolve("OkParticles.java"),
+            """
+            package com.example.m12ptok;
+            import net.minecraft.core.particles.ParticleTypes;
+            public class OkParticles {
+                public static Object ok() { return ParticleTypes.FLAME; }
+            }
+            """.trimIndent(),
+        )
+        val okRes = pass.analyze(okProj)
+        assertTrue(okRes.errors.isEmpty(), "Unexpected errors: ${okRes.errors}")
+
+        val negProj = tempDir.resolve("m12-pt-neg")
+        val negDir = negProj.resolve("src/main/java/com/example/m12ptneg")
+        Files.createDirectories(negDir)
+        Files.writeString(
+            negDir.resolve("BadParticles.java"),
+            """
+            package com.example.m12ptneg;
+            import net.minecraft.core.particles.ParticleTypes;
+            import static net.minecraft.core.particles.ParticleTypes.ELECTRIC_SPARK;
+            public class BadParticles {
+                public static Object bad() { return ParticleTypes.GLOW_SQUID_INK != null ? ELECTRIC_SPARK : null; }
+            }
+            """.trimIndent(),
+        )
+        val negRes = pass.analyze(negProj)
+        assertTrue(negRes.errors.any { "[MISSING_TARGET_SDK]" in it && "GLOW_SQUID_INK" in it }, negRes.errors.toString())
+        assertTrue(negRes.errors.any { "[MISSING_TARGET_SDK]" in it && "ELECTRIC_SPARK" in it }, negRes.errors.toString())
+    }
+
+    @Test
+    fun `explicit generic type witness, chained reverse method return type, RecipeBook initVisuals, and ext refMap Mixin AP backport cleanly`() {
+        val pair = makeSdkPair()
+        val gradlePass = Forge1182ToForge1165GradleBuildPass(Forge1182BackportSdkContext(pair))
+        val legacyRefmapBg = """
+            apply plugin: "net.minecraftforge.gradle"
+            apply plugin: "org.spongepowered.mixin"
+            sourceSets { main { ext.refMap = "refmap.demo.json" } }
+            dependencies {
+                minecraft([group: "net.minecraftforge", name: "forge", version: "1.18.2-40.3.0"])
+            }
+        """.trimIndent()
+        val bgOut = gradlePass.rewriteBuildGradle(legacyRefmapBg)
+        assertTrue("annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'" in bgOut, bgOut)
+
+        val proj = tempDir.resolve("m12-witness-chain")
+        val dir = proj.resolve("src/main/java/com/example/m12wc")
+        Files.createDirectories(dir)
+        val file = dir.resolve("WitnessAndChain.java")
+        Files.writeString(
+            file,
+            """
+            package com.example.m12wc;
+
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.client.gui.screens.recipebook.RecipeBookComponent;
+            import net.minecraft.server.MinecraftServer;
+            import net.minecraft.world.phys.Vec3;
+            import net.minecraftforge.client.event.DrawSelectionEvent;
+            import net.minecraftforge.common.util.LogicalSidedProvider;
+
+            public class WitnessAndChain {
+                public static Object check(DrawSelectionEvent.HighlightBlock ev, RecipeBookComponent rb) {
+                    rb.initVisuals(true);
+                    Vec3 pos = ev.getInfo().getPosition();
+                    boolean active = LogicalSidedProvider.INSTANCE.<Minecraft>get(null).isWindowActive();
+                    Object scr = LogicalSidedProvider.INSTANCE.<Minecraft>get(null).screen;
+                    Object pds = LogicalSidedProvider.INSTANCE.<MinecraftServer>get(null).playerDataStorage;
+                    return active && pos != null && scr != null ? pds : null;
+                }
+            }
+            """.trimIndent(),
+        )
+        val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
+        val res = pass.apply(proj)
+        assertTrue(res.errors.isEmpty(), "Unexpected errors: ${res.errors}")
+        val out = Files.readString(file)
+        assertTrue("rb.initSearchBar(true);" in out, out)
+        assertTrue("ev.getInfo().getProjectedView();" in out, out)
+        assertTrue("LogicalSidedProvider.INSTANCE.<Minecraft>get(null).isGameFocused()" in out, out)
+        assertTrue("LogicalSidedProvider.INSTANCE.<Minecraft>get(null).currentScreen" in out, out)
+        assertTrue("LogicalSidedProvider.INSTANCE.<MinecraftServer>get(null).playerDataManager" in out, out)
     }
 }

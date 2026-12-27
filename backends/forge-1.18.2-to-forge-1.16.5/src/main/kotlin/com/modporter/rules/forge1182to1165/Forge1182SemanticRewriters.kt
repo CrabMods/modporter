@@ -51,6 +51,7 @@ internal object Forge1182SemanticRewriters {
     const val RULE_BLAZE3D = "forge1182-1165.api.blaze3d-rendersystem"
     const val RULE_ENTITY_REMOVAL = "forge1182-1165.api.entity-removal"
     const val RULE_ENTITY_RENDERER = "forge1182-1165.api.entity-renderer-backport"
+    const val RULE_BLOCK_ENTITY_RENDERER = "forge1182-1165.api.block-entity-renderer-backport"
     const val RULE_EXTENSION_POINT = "forge1182-1165.api.extension-point"
     const val RULE_IMC_MESSAGE = "forge1182-1165.api.imc-message"
     const val RULE_PLAYER_REACH = "forge1182-1165.api.forge-player-reach"
@@ -116,6 +117,9 @@ internal object Forge1182SemanticRewriters {
         "net.minecraft.client.renderer.entity.EntityRenderers",
         "net.minecraft.client.renderer.entity.EntityRendererProvider",
         "net.minecraft.client.renderer.entity.EntityRendererProvider.Context",
+        "net.minecraft.client.renderer.blockentity.BlockEntityRenderers",
+        "net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider",
+        "net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider.Context",
         "net.minecraftforge.registries.GameData",
         "net.minecraft.core.MappedRegistry",
         "net.minecraft.world.entity.Entity.RemovalReason",
@@ -147,34 +151,35 @@ internal object Forge1182SemanticRewriters {
     )
 
     /**
-     * Phase 0 helper: identifies BlockEntity subclasses whose `(BlockPos, BlockState)` constructor
-     * only forwards `pos` and `state` to `super(type, pos, state)` or to a 2-arg `super(pos, state)`
-     * whose 1.16.5 target superclass has a verified 0-arg `<init>()V` constructor (e.g. `SignTileEntity`),
-     * so they can be losslessly rewritten to 0-arg 1.16.5 `TileEntity` constructors.
+     * Phase 0 helper: identifies BlockEntity subclasses whose constructors end with `(..., BlockPos, BlockState)`
+     * and only forward those trailing `pos` and `state` parameters verbatim to `super(...)` (or `this(...)`)
+     * without reading them in the constructor body — supporting both direct `BlockEntity` subclasses,
+     * 1.16.5 SDK 0-arg subclasses (e.g. `SignTileEntity`), and multi-level mod-defined `BlockEntity` hierarchies.
+     * Returns a map of `classFqn -> set of original constructor arities` eligible to drop trailing `(BlockPos, BlockState)`.
      */
-    fun findZeroArgBlockEntityCandidates(
+    fun findTrailingPosStateBlockEntities(
         units: List<CompilationUnit>,
         ancestorsOf: (String) -> List<String>,
         directSuperOf: (String) -> String?,
         mappings: Forge1182ToForge1165Mappings,
         targetIndex: Forge1182BackportSdkIndex,
         typeFqn: (CompilationUnit, ClassOrInterfaceDeclaration) -> String,
-    ): Set<String> {
-        val candidates = LinkedHashSet<String>()
+    ): Map<String, Set<Int>> {
+        val candidates = LinkedHashMap<String, MutableSet<Int>>()
         var changed = true
         while (changed) {
             changed = false
             for (cu in units) {
                 for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
                     val fqn = typeFqn(cu, cls)
-                    if (fqn in candidates) continue
                     if ("net.minecraft.world.level.block.entity.BlockEntity" !in ancestorsOf(fqn)) continue
                     val directSuper = directSuperOf(fqn)
                     for (ctor in cls.constructors) {
-                        if (isSimplePosStateBlockEntityCtor(ctor, directSuper, candidates, mappings, targetIndex)) {
-                            candidates += fqn
+                        val arity = ctor.parameters.size
+                        if (candidates[fqn]?.contains(arity) == true) continue
+                        if (isTrailingPosStateBlockEntityCtor(ctor, fqn, directSuper, candidates, mappings, targetIndex)) {
+                            candidates.getOrPut(fqn) { LinkedHashSet() } += arity
                             changed = true
-                            break
                         }
                     }
                 }
@@ -183,45 +188,52 @@ internal object Forge1182SemanticRewriters {
         return candidates
     }
 
-    internal fun isSimplePosStateBlockEntityCtor(
+    internal fun isTrailingPosStateBlockEntityCtor(
         ctor: ConstructorDeclaration,
+        selfFqn: String? = null,
         directSuper1182: String? = null,
-        knownZeroArgModSupers: Set<String> = emptySet(),
+        knownModCtors: Map<String, Set<Int>> = emptyMap(),
         mappings: Forge1182ToForge1165Mappings? = null,
         targetIndex: Forge1182BackportSdkIndex? = null,
     ): Boolean {
-        if (ctor.parameters.size != 2) return false
-        val p0Type = ctor.parameters[0].typeAsString.substringAfterLast('.')
-        val p1Type = ctor.parameters[1].typeAsString.substringAfterLast('.')
-        if (p0Type != "BlockPos" || p1Type != "BlockState") return false
-        val p0Name = ctor.parameters[0].nameAsString
-        val p1Name = ctor.parameters[1].nameAsString
+        val n = ctor.parameters.size
+        if (n < 2) return false
+        val pPosType = ctor.parameters[n - 2].typeAsString.substringAfterLast('.')
+        val pStateType = ctor.parameters[n - 1].typeAsString.substringAfterLast('.')
+        if (pPosType != "BlockPos" || pStateType != "BlockState") return false
+        val pPosName = ctor.parameters[n - 2].nameAsString
+        val pStateName = ctor.parameters[n - 1].nameAsString
         val stmts = ctor.body.statements
-        val firstSuper = stmts.firstOrNull() as? ExplicitConstructorInvocationStmt ?: return false
-        if (firstSuper.isThis) return false
-        val validSuper = when (firstSuper.arguments.size) {
-            3 -> firstSuper.arguments[1].toString() == p0Name && firstSuper.arguments[2].toString() == p1Name
-            2 -> {
-                if (firstSuper.arguments[0].toString() != p0Name || firstSuper.arguments[1].toString() != p1Name) {
-                    false
-                } else if (directSuper1182 == null) {
-                    false
-                } else if (directSuper1182 in knownZeroArgModSupers) {
-                    true
-                } else if (mappings != null && targetIndex != null) {
+        val firstCall = stmts.firstOrNull() as? ExplicitConstructorInvocationStmt ?: return false
+        val argCount = firstCall.arguments.size
+        if (argCount < 2) return false
+        if (firstCall.arguments[argCount - 2].toString() != pPosName ||
+            firstCall.arguments[argCount - 1].toString() != pStateName
+        ) {
+            return false
+        }
+        val validChain = if (firstCall.isThis) {
+            selfFqn != null && argCount in knownModCtors[selfFqn].orEmpty()
+        } else {
+            when {
+                directSuper1182 == "net.minecraft.world.level.block.entity.BlockEntity" && argCount == 3 -> true
+                directSuper1182 != null && argCount in knownModCtors[directSuper1182].orEmpty() -> true
+                directSuper1182 != null && argCount == 2 && mappings != null && targetIndex != null -> {
                     val targetSuper = mappings.mapClassName(directSuper1182, targetIndex)
                     targetSuper != null && targetIndex.declaredMethods(targetSuper).any { it.name == "<init>" && it.arity == 0 }
-                } else {
-                    false
                 }
+                else -> false
             }
-            else -> false
         }
-        if (!validSuper) return false
-        // Ensure pos and state are NOT referenced anywhere else in the constructor body
+        if (!validChain) return false
+        // Ensure pos and state are NOT referenced anywhere else in the super/this prefix args or constructor body
+        for (i in 0 until argCount - 2) {
+            val usedInArg = firstCall.arguments[i].findAll(NameExpr::class.java).map { it.nameAsString }.toSet()
+            if (pPosName in usedInArg || pStateName in usedInArg) return false
+        }
         for (i in 1 until stmts.size) {
             val usedNames = stmts[i].findAll(NameExpr::class.java).map { it.nameAsString }.toSet()
-            if (p0Name in usedNames || p1Name in usedNames) return false
+            if (pPosName in usedNames || pStateName in usedNames) return false
         }
         return true
     }
@@ -238,8 +250,9 @@ internal object Forge1182SemanticRewriters {
         targetIndex: Forge1182BackportSdkIndex,
         mappings: Forge1182ToForge1165Mappings,
         ancestorsOf: (String) -> List<String>,
+        directSuperOf: (String) -> String?,
         typeFqn: (CompilationUnit, ClassOrInterfaceDeclaration) -> String,
-        zeroArgBlockEntities: Set<String>,
+        trailingPosStateBlockEntities: Map<String, Set<Int>>,
         resolveOwner: (Expression) -> String?,
         resolveTypeFqn: (ClassOrInterfaceType?) -> String?,
         changes: MutableList<Change>,
@@ -252,17 +265,18 @@ internal object Forge1182SemanticRewriters {
         rewriteForgeLogMarkers(cu, rel, simpleToOldFqn, targetIndex, neededImports, changes)
         rewriteOverlayElements(cu, rel, simpleToOldFqn, targetIndex, resolveOwner, neededImports, changes, errors)
         rewriteSrgStringLiterals(cu, rel, sourceIndex, targetIndex, mappings, resolveTypeFqn, changes, errors)
-        rewriteBlockAndNbtConstants(cu, rel, simpleToOldFqn, targetIndex, resolveOwner, neededImports, changes)
+        rewriteBlockAndNbtConstants(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, resolveOwner, neededImports, changes, errors)
         rewriteCommonIdioms(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, ancestorsOf, resolveOwner, neededImports, changes, errors)
         rewriteContainerAndRecipeBookBackports(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, ancestorsOf, typeFqn, resolveOwner, resolveTypeFqn, neededImports, changes, errors)
         rewriteItemDurabilityBar(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, ancestorsOf, typeFqn, resolveOwner, changes, errors)
         rewriteBlockEntityTypeValid(cu, rel, sourceIndex, targetIndex, resolveOwner, changes)
         rewriteEntityRemovalAndRenderers(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, ancestorsOf, typeFqn, resolveOwner, neededImports, changes, errors)
+        rewriteBlockEntityRenderers(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, ancestorsOf, typeFqn, resolveOwner, resolveTypeFqn, neededImports, changes, errors)
         rewriteExtensionPointsAndImc(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, resolveOwner, neededImports, changes, errors)
         rewriteRegistryUnfreezeAndKeys(cu, rel, simpleToOldFqn, sourceIndex, targetIndex, resolveOwner, changes)
         rewriteBlockFallOn(cu, rel, sourceIndex, targetIndex, ancestorsOf, typeFqn, resolveOwner, resolveTypeFqn, changes, errors)
         rewriteScreenRenderComponentTooltip(cu, rel, sourceIndex, targetIndex, ancestorsOf, resolveOwner, changes, errors)
-        rewriteBlockEntityMembers(cu, rel, simpleToOldFqn, targetIndex, ancestorsOf, typeFqn, zeroArgBlockEntities, neededImports, changes, errors)
+        rewriteBlockEntityMembers(cu, rel, simpleToOldFqn, targetIndex, mappings, ancestorsOf, directSuperOf, typeFqn, trailingPosStateBlockEntities, neededImports, changes, errors)
         rewriteJava8StdlibCalls(cu, rel, simpleToOldFqn, neededImports, changes)
 
         return neededImports
@@ -998,10 +1012,12 @@ internal object Forge1182SemanticRewriters {
         cu: CompilationUnit,
         rel: Path,
         simpleToOldFqn: Map<String, String>,
+        sourceIndex: Forge1182BackportSdkIndex,
         targetIndex: Forge1182BackportSdkIndex,
         resolveOwner: (Expression) -> String?,
         neededImports: MutableSet<String>,
         changes: MutableList<Change>,
+        errors: MutableList<String>,
     ) {
         val hasConstantsBlockFlags = targetIndex.has("net.minecraftforge.common.util.Constants\$BlockFlags")
         val hasConstantsNbt = targetIndex.has("net.minecraftforge.common.util.Constants\$NBT")
@@ -1032,6 +1048,29 @@ internal object Forge1182SemanticRewriters {
                         continue
                     }
                 }
+            }
+
+            // A subtype may inherit Tag's byte constant. A field with the same name
+            // declared on the subtype, or a receiver with side effects, is not that access.
+            if (owner != null && owner != "net.minecraft.nbt.Tag" && fieldName in NBT_TAG_CONSTANTS &&
+                sourceIndex.isSubtype(owner, "net.minecraft.nbt.Tag")
+            ) {
+                val src = sourceIndex.findField(owner, fieldName)
+                if (src?.owner != "net.minecraft.nbt.Tag") continue
+                val dst = targetIndex.findField("net.minecraftforge.common.util.Constants\$NBT", fieldName)
+                if (scopeSimple == null || simpleToOldFqn[scopeSimple] != owner) {
+                    errors += "$rel:$line: [EVALUATION_ORDER_UNSAFE] cannot discard receiver of $owner.$fieldName"
+                } else if (!src.isStatic || !src.isPublic || src.desc != "B" || src.intConstant == null ||
+                    dst == null || !dst.isPublic || !dst.isStatic || dst.desc != "I" || dst.intConstant != src.intConstant
+                ) {
+                    errors += "$rel:$line: [MISSING_TARGET_SDK] unequal or missing NBT constant for $owner.$fieldName"
+                } else {
+                    val replacement = "(byte) net.minecraftforge.common.util.Constants.NBT.$fieldName"
+                    fa.replace(StaticJavaParser.parseExpression(replacement))
+                    changes += Change(rel, line, "Backport inherited NBT tag id", "$scopeSimple.$fieldName",
+                        replacement, Confidence.HIGH, RULE_CONSTANTS)
+                }
+                continue
             }
 
             if (hasConstantsNbt && fieldName in NBT_TAG_CONSTANTS) {
@@ -1410,6 +1449,148 @@ internal object Forge1182SemanticRewriters {
         }
     }
 
+    private fun rewriteBlockEntityRenderers(
+        cu: CompilationUnit,
+        rel: Path,
+        simpleToOldFqn: Map<String, String>,
+        sourceIndex: Forge1182BackportSdkIndex,
+        targetIndex: Forge1182BackportSdkIndex,
+        ancestorsOf: (String) -> List<String>,
+        typeFqn: (CompilationUnit, ClassOrInterfaceDeclaration) -> String,
+        resolveOwner: (Expression) -> String?,
+        resolveTypeFqn: (ClassOrInterfaceType?) -> String?,
+        neededImports: MutableSet<String>,
+        changes: MutableList<Change>,
+        errors: MutableList<String>,
+    ) {
+        val hasClientRegBind = targetIndex.findMethodByArity("net.minecraftforge.fml.client.registry.ClientRegistry", "bindTileEntityRenderer", 2).isNotEmpty()
+        val hasTerd = targetIndex.has("net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher")
+        val hasTerdFont = targetIndex.findField("net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher", "fontRenderer") != null
+        val hasMcBlockRen = targetIndex.findMethodByArity("net.minecraft.client.Minecraft", "getBlockRendererDispatcher", 0).isNotEmpty()
+        val hasItemModel3 = targetIndex.findMethodByArity("net.minecraft.client.renderer.ItemRenderer", "getItemModelWithOverrides", 3).isNotEmpty()
+
+        // 1. BlockEntityRenderers.register(type, provider) -> ClientRegistry.bindTileEntityRenderer(type, provider)
+        if (hasClientRegBind) {
+            for (mc in cu.findAll(MethodCallExpr::class.java)) {
+                if (mc.nameAsString != "register" || mc.arguments.size != 2) continue
+                val scopeStr = mc.scope.map { it.toString() }.orElse("")
+                val isBeRenderers = scopeStr == "net.minecraft.client.renderer.blockentity.BlockEntityRenderers" ||
+                    (scopeStr == "BlockEntityRenderers" && simpleToOldFqn["BlockEntityRenderers"] == "net.minecraft.client.renderer.blockentity.BlockEntityRenderers")
+                if (isBeRenderers) {
+                    val line = mc.begin.map { it.line }.orElse(1)
+                    mc.setScope(NameExpr("ClientRegistry"))
+                    mc.setName("bindTileEntityRenderer")
+                    neededImports += "net.minecraftforge.fml.client.registry.ClientRegistry"
+                    changes += Change(rel, line, "Backport BlockEntityRenderers.register(...) to ClientRegistry.bindTileEntityRenderer(...)", "BlockEntityRenderers.register", "ClientRegistry.bindTileEntityRenderer", Confidence.HIGH, RULE_BLOCK_ENTITY_RENDERER)
+                }
+            }
+        }
+
+        // 2. ItemRenderer#getModel(stack, level, entity, 0) -> ItemRenderer#getItemModelWithOverrides(stack, world, entity)
+        if (hasItemModel3) {
+            for (mc in cu.findAll(MethodCallExpr::class.java)) {
+                if (mc.nameAsString != "getModel" || mc.arguments.size != 4) continue
+                val scope = mc.scope.orElse(null) ?: continue
+                val owner = resolveOwner(scope)?.let { sourceIndex.resolveBinaryName(it) ?: it }
+                if (owner != "net.minecraft.client.renderer.entity.ItemRenderer") continue
+                val line = mc.begin.map { it.line }.orElse(1)
+                val seedArg = mc.arguments[3]
+                if (seedArg is IntegerLiteralExpr && seedArg.value == "0") {
+                    mc.arguments.removeAt(3)
+                    mc.setName("getItemModelWithOverrides")
+                    changes += Change(rel, line, "Backport ItemRenderer#getModel(stack, level, entity, 0) to 1.16.5 ItemRenderer#getItemModelWithOverrides(stack, world, entity)", "getModel(..., 0)", "getItemModelWithOverrides(...)", Confidence.HIGH, RULE_BLOCK_ENTITY_RENDERER)
+                } else {
+                    errors += "$rel:$line: [NON_LOSSLESS_FEATURE] ItemRenderer#getModel with non-zero/dynamic seed '$seedArg' has no lossless 1.16.5 getItemModelWithOverrides equivalent"
+                }
+            }
+        }
+
+        // 3. BlockEntityRenderer<T> (interface in 1.18.2) -> TileEntityRenderer<T> (abstract class in 1.16.5) + lossless BlockEntityRendererProvider.Context
+        if (hasTerd) {
+            for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                val fqn = typeFqn(cu, cls)
+                if ("net.minecraft.client.renderer.blockentity.BlockEntityRenderer" !in ancestorsOf(fqn)) continue
+                val clsLine = cls.begin.map { it.line }.orElse(1)
+
+                // Move direct `implements BlockEntityRenderer<T>` -> `extends BlockEntityRenderer<T>` (renamed to TileEntityRenderer<T> in type pass)
+                val implBer = cls.implementedTypes.firstOrNull { resolveTypeFqn(it) == "net.minecraft.client.renderer.blockentity.BlockEntityRenderer" }
+                if (implBer != null) {
+                    if (cls.extendedTypes.isNonEmpty) {
+                        errors += "$rel:$clsLine: [NON_LOSSLESS_FEATURE] class '${cls.nameAsString}' both extends '${cls.extendedTypes[0]}' and implements BlockEntityRenderer; 1.16.5 TileEntityRenderer is an abstract class"
+                        continue
+                    }
+                    cls.implementedTypes.remove(implBer)
+                    cls.extendedTypes.add(implBer)
+                    changes += Change(rel, clsLine, "Convert implements BlockEntityRenderer<T> to extends TileEntityRenderer<T> for 1.16.5", "implements BlockEntityRenderer", "extends TileEntityRenderer", Confidence.HIGH, RULE_BLOCK_ENTITY_RENDERER)
+                }
+
+                // Refuse 1.17+ BlockEntityRenderer overrides absent from 1.16.5 TileEntityRenderer
+                for (md in cls.methods) {
+                    val mLine = md.begin.map { it.line }.orElse(clsLine)
+                    if ((md.nameAsString == "getViewDistance" && md.parameters.isEmpty()) ||
+                        (md.nameAsString == "shouldRender" && md.parameters.size == 2)
+                    ) {
+                        errors += "$rel:$mLine: [NON_LOSSLESS_FEATURE] BlockEntityRenderer#${md.nameAsString}/${md.parameters.size} has no equivalent on 1.16.5 TileEntityRenderer"
+                    }
+                }
+
+                // Rewrite constructors taking BlockEntityRendererProvider.Context when all usages are provably lossless
+                for (ctor in cls.constructors) {
+                    if (ctor.parameters.size != 1) continue
+                    val p = ctor.parameters[0]
+                    val pTypeStr = p.typeAsString
+                    val isProviderCtx = resolveTypeFqn(p.type as? ClassOrInterfaceType) ==
+                        "net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider\$Context"
+                    if (!isProviderCtx) continue
+                    val line = ctor.begin.map { it.line }.orElse(clsLine)
+                    val pName = p.nameAsString
+                    val nameRefs = ctor.body.findAll(NameExpr::class.java).filter { it.nameAsString == pName }
+                    val plannedRewrites = mutableListOf<Pair<MethodCallExpr, () -> Expression>>()
+                    var hasUnsupported = false
+                    for (ref in nameRefs) {
+                        val parentCall = ref.parentNode.orElse(null) as? MethodCallExpr
+                        if (parentCall == null || parentCall.scope.orElse(null) !== ref || parentCall.arguments.isNotEmpty()) {
+                            hasUnsupported = true
+                            break
+                        }
+                        when (parentCall.nameAsString) {
+                            "getBlockEntityRenderDispatcher" -> plannedRewrites += parentCall to { NameExpr(pName) }
+                            "getFont" -> if (hasTerdFont) {
+                                plannedRewrites += parentCall to { FieldAccessExpr(NameExpr(pName), "fontRenderer") }
+                            } else {
+                                hasUnsupported = true
+                            }
+                            "getBlockRenderDispatcher" -> if (hasMcBlockRen) {
+                                neededImports += "net.minecraft.client.Minecraft"
+                                plannedRewrites += parentCall to {
+                                    MethodCallExpr(MethodCallExpr(NameExpr("Minecraft"), "getInstance"), "getBlockRendererDispatcher")
+                                }
+                            } else {
+                                hasUnsupported = true
+                            }
+                            else -> hasUnsupported = true
+                        }
+                        if (hasUnsupported) break
+                    }
+                    if (hasUnsupported) {
+                        errors += "$rel:$line: [NON_LOSSLESS_FEATURE] BlockEntityRendererProvider.Context parameter '$pName' uses unsupported 1.17+ API (such as bakeLayer/getModelSet) with no lossless 1.16.5 TileEntityRendererDispatcher equivalent"
+                        continue
+                    }
+                    for ((mc, buildExpr) in plannedRewrites) {
+                        mc.replace(buildExpr())
+                    }
+                    p.setType(ClassOrInterfaceType(null, "TileEntityRendererDispatcher"))
+                    neededImports += "net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher"
+                    val firstStmt = ctor.body.statements.firstOrNull()
+                    if (firstStmt !is ExplicitConstructorInvocationStmt) {
+                        ctor.body.statements.add(0, ExplicitConstructorInvocationStmt(false, null, NodeList.nodeList(NameExpr(pName))))
+                    }
+                    changes += Change(rel, line, "Backport BlockEntityRendererProvider.Context constructor to 1.16.5 TileEntityRenderer(TileEntityRendererDispatcher)", pTypeStr, "TileEntityRendererDispatcher", Confidence.HIGH, RULE_BLOCK_ENTITY_RENDERER)
+                }
+            }
+        }
+    }
+
     private fun rewriteExtensionPointsAndImc(
         cu: CompilationUnit,
         rel: Path,
@@ -1601,9 +1782,11 @@ internal object Forge1182SemanticRewriters {
         rel: Path,
         simpleToOldFqn: Map<String, String>,
         targetIndex: Forge1182BackportSdkIndex,
+        mappings: Forge1182ToForge1165Mappings,
         ancestorsOf: (String) -> List<String>,
+        directSuperOf: (String) -> String?,
         typeFqn: (CompilationUnit, ClassOrInterfaceDeclaration) -> String,
-        zeroArgBlockEntities: Set<String>,
+        trailingPosStateBlockEntities: Map<String, Set<Int>>,
         neededImports: MutableSet<String>,
         changes: MutableList<Change>,
         errors: MutableList<String>,
@@ -1611,23 +1794,31 @@ internal object Forge1182SemanticRewriters {
         val hasTileEntity = targetIndex.has("net.minecraft.tileentity.TileEntity")
         if (!hasTileEntity) return
 
-        // Rewrite `new MyBE(pos, state)` -> `new MyBE()` for BlockEntities converted to 0-arg constructors
-        if (zeroArgBlockEntities.isNotEmpty()) {
-            val simpleToZeroArg = zeroArgBlockEntities.associateBy { it.substringAfterLast('.').substringAfterLast('$') }
+        // Rewrite `new MyBE(..., pos, state)` -> `new MyBE(...)` for BlockEntities whose trailing (BlockPos, BlockState) ctor params were dropped
+        if (trailingPosStateBlockEntities.isNotEmpty()) {
+            val simpleToFqn = trailingPosStateBlockEntities.keys.associateBy { it.substringAfterLast('.').substringAfterLast('$') }
             for (oce in cu.findAll(ObjectCreationExpr::class.java)) {
-                if (oce.arguments.size != 2) continue
+                val nArgs = oce.arguments.size
+                if (nArgs < 2) continue
                 val simple = oce.type.nameAsString
                 val fqn = runCatching { oce.type.resolve().asReferenceType().qualifiedName }.getOrNull()
                     ?: simpleToOldFqn[simple]
-                    ?: simpleToZeroArg[simple]?.takeIf {
+                    ?: simpleToFqn[simple]?.takeIf {
                         val pkg = cu.packageDeclaration.map { p -> p.nameAsString }.orElse("")
                         it == "$pkg.$simple"
                     }
-                if (fqn != null && fqn in zeroArgBlockEntities) {
-                    val line = oce.begin.map { it.line }.orElse(1)
-                    oce.arguments.clear()
-                    changes += Change(rel, line, "Backport new $simple(pos, state) to 0-arg TileEntity constructor new $simple()", "new $simple(pos, state)", "new $simple()", Confidence.HIGH, RULE_BLOCK_ENTITY)
+                val eligibleArities = fqn?.let { trailingPosStateBlockEntities[it] } ?: continue
+                if (nArgs !in eligibleArities) continue
+                val line = oce.begin.map { it.line }.orElse(1)
+                val posArg = oce.arguments[nArgs - 2]
+                val stateArg = oce.arguments[nArgs - 1]
+                if (!isSideEffectFreeRef(posArg) || !isSideEffectFreeRef(stateArg)) {
+                    errors += "$rel:$line: [EVALUATION_ORDER_UNSAFE] new $simple(..., $posArg, $stateArg) has non-trivial trailing BlockPos/BlockState arguments; cannot safely drop for 1.16.5 TileEntity constructor"
+                    continue
                 }
+                oce.arguments.removeAt(nArgs - 1)
+                oce.arguments.removeAt(nArgs - 2)
+                changes += Change(rel, line, "Backport new $simple(..., pos, state) to 1.16.5 TileEntity constructor", "new $simple(..., pos, state)", "new $simple(...)", Confidence.HIGH, RULE_BLOCK_ENTITY)
             }
         }
 
@@ -1636,29 +1827,39 @@ internal object Forge1182SemanticRewriters {
             val ancs = ancestorsOf(fqn)
 
             if ("net.minecraft.world.level.block.entity.BlockEntity" in ancs) {
+                val directSuper = directSuperOf(fqn)
+                val eligibleArities = trailingPosStateBlockEntities[fqn].orEmpty()
+                // Call sites are indexed by arity. Reject ambiguous overloads and signature collisions.
+                val counts = cls.constructors.groupingBy { it.parameters.size }.eachCount()
+                if (eligibleArities.any { counts[it] != 1 || (it - 2 in counts && it - 2 !in eligibleArities) }) {
+                    errors += "$rel: [AMBIGUOUS_TARGET] conflicting BlockEntity constructors on $fqn"
+                    continue
+                }
                 for (ctor in cls.constructors) {
                     val firstStmt = ctor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt
-                    if (firstStmt != null && !firstStmt.isThis && firstStmt.arguments.size == 3) {
+                    val nParams = ctor.parameters.size
+                    if (firstStmt != null && nParams in eligibleArities &&
+                        isTrailingPosStateBlockEntityCtor(ctor, fqn, directSuper, trailingPosStateBlockEntities, mappings, targetIndex)
+                    ) {
                         val line = firstStmt.begin.map { it.line }.orElse(1)
-                        val canDropParams = fqn in zeroArgBlockEntities && isSimplePosStateBlockEntityCtor(ctor)
+                        val nSuperArgs = firstStmt.arguments.size
+                        firstStmt.arguments.removeAt(nSuperArgs - 1)
+                        firstStmt.arguments.removeAt(nSuperArgs - 2)
+                        ctor.parameters.removeAt(nParams - 1)
+                        ctor.parameters.removeAt(nParams - 2)
+                        changes += Change(rel, line, "Backport BlockEntity trailing (BlockPos, BlockState) constructor to 1.16.5 TileEntity", "super(..., pos, state)", "super(...)", Confidence.HIGH, RULE_BLOCK_ENTITY)
+                    } else if (firstStmt != null && !firstStmt.isThis && firstStmt.arguments.size == 3 &&
+                        directSuper == "net.minecraft.world.level.block.entity.BlockEntity"
+                    ) {
+                        val line = firstStmt.begin.map { it.line }.orElse(1)
+                        if (firstStmt.arguments.drop(1).any { !isSideEffectFreeRef(it) }) {
+                            errors += "$rel:$line: [EVALUATION_ORDER_UNSAFE] cannot discard computed BlockEntity super arguments"
+                            continue
+                        }
                         val typeArg = firstStmt.arguments[0].clone()
                         firstStmt.arguments.clear()
                         firstStmt.arguments.add(typeArg)
-                        if (canDropParams) {
-                            ctor.parameters.clear()
-                            changes += Change(rel, line, "Backport BlockEntity(BlockPos, BlockState) constructor and super(type, pos, state) to 1.16.5 TileEntity()", "super(type, pos, state)", "super(type)", Confidence.HIGH, RULE_BLOCK_ENTITY)
-                        } else {
-                            changes += Change(rel, line, "Backport super(type, pos, state) to 1.16.5 TileEntity super(type)", "super(type, pos, state)", "super(type)", Confidence.HIGH, RULE_BLOCK_ENTITY)
-                        }
-                    } else if (firstStmt != null && !firstStmt.isThis && firstStmt.arguments.size == 2 && fqn in zeroArgBlockEntities && ctor.parameters.size == 2) {
-                        val p0Name = ctor.parameters[0].nameAsString
-                        val p1Name = ctor.parameters[1].nameAsString
-                        if (firstStmt.arguments[0].toString() == p0Name && firstStmt.arguments[1].toString() == p1Name) {
-                            val line = firstStmt.begin.map { it.line }.orElse(1)
-                            firstStmt.arguments.clear()
-                            ctor.parameters.clear()
-                            changes += Change(rel, line, "Backport concrete BlockEntity(BlockPos, BlockState) constructor and super(pos, state) to 1.16.5 0-arg super()", "super(pos, state)", "super()", Confidence.HIGH, RULE_BLOCK_ENTITY)
-                        }
+                        changes += Change(rel, line, "Backport super(type, pos, state) to 1.16.5 TileEntity super(type)", "super(type, pos, state)", "super(type)", Confidence.HIGH, RULE_BLOCK_ENTITY)
                     }
                 }
 

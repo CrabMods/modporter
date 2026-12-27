@@ -58,6 +58,38 @@ internal class Forge1182ToForge1165Mappings private constructor(
     /** Check if a 1.18.2 field/method/class is a known 1.17/1.18-only feature without a lossless 1.16.5 equivalent. */
     fun unsupportedFeatureReason(fqnOrMember: String): String? = UNSUPPORTED_117_118_FEATURES[fqnOrMember]
 
+    /** True if (owner1182, mojName) has an explicit verified reverse field rename entry. */
+    fun hasForgeReverseFieldRename(owner1182: String, mojName: String): Boolean =
+        (owner1182 to mojName) in FORGE_REVERSE_FIELD_RENAMES
+
+    /** If [targetName] is the 1.16.5 target of a verified Forge reverse method rename on an ancestor of [owner1182], return the canonical 1.18.2 method name. */
+    fun canonicalSourceMethodForTarget(
+        owner1182: String,
+        targetName: String,
+        arity: Int,
+        sourceIndex: Forge1182BackportSdkIndex,
+    ): String? {
+        for (anc in sourceIndex.ancestors(owner1182)) {
+            for ((key, mappedTarget) in FORGE_REVERSE_METHOD_RENAMES) {
+                if (key.first == anc && key.third == arity && mappedTarget == targetName) {
+                    return key.second
+                }
+            }
+        }
+        return null
+    }
+
+    /** Canonicalize hybrid ScreenEvent$InitGuiEvent names (emitted by 1.16.5->1.18.2 forward ports) to 1.18.2 InitScreenEvent when present in sourceIndex. */
+    fun canonicalizeSourceEventOwner(owner: String, sourceIndex: Forge1182BackportSdkIndex): String? {
+        if (sourceIndex.resolveBinaryName(owner) != null) return null
+        val normalized = owner.replace('.', '$')
+        val prefix = "net\$minecraftforge\$client\$event\$ScreenEvent\$InitGuiEvent"
+        if (!normalized.startsWith(prefix)) return null
+        val suffix = normalized.substring(prefix.length)
+        val cand = "net.minecraftforge.client.event.ScreenEvent\$InitScreenEvent$suffix"
+        return sourceIndex.resolveBinaryName(cand)
+    }
+
     /** Map a 1.18.2 Mojang class FQN to its unique 1.16.5 MCP FQN if present and verified in targetIndex. */
     fun mapClassName(fqn: String, targetIndex: Forge1182BackportSdkIndex? = null, dotInner: Boolean = false): String? {
         if (fqn in excludedEntries) return null
@@ -675,6 +707,10 @@ internal class Forge1182ToForge1165Mappings private constructor(
             ("net.minecraft.client.Options" to "keyShift") to "keySneak",
             ("net.minecraft.world.level.block.Blocks" to "DIRT_PATH") to "GRASS_PATH",
             ("net.minecraft.world.level.levelgen.feature.StructureFeature" to "FORTRESS") to "NETHER_BRIDGE",
+            ("net.minecraft.server.MinecraftServer" to "playerDataStorage") to "playerDataManager",
+            ("net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher" to "font") to "fontRenderer",
+            ("net.minecraft.world.entity.ai.control.LookControl" to "hasWanted") to "isLooking",
+            ("net.minecraft.client.gui.screens.inventory.EffectRenderingInventoryScreen" to "doRenderEffects") to "hasActivePotionEffects",
         )
 
         /** Verified strictly 1-to-1 Forge/MC API method renames absent from Mojmap/MCP CSV reverse diffs (each validated in targetIndex). */
@@ -735,6 +771,11 @@ internal class Forge1182ToForge1165Mappings private constructor(
             Triple("net.minecraft.client.Minecraft", "setScreen", 1) to "displayGuiScreen",
             Triple("net.minecraft.client.Minecraft", "isLocalServer", 0) to "isSingleplayer",
             Triple("net.minecraft.client.Minecraft", "updateTitle", 0) to "updateWindowTitle",
+            Triple("net.minecraft.client.Camera", "getPosition", 0) to "getProjectedView",
+            Triple("net.minecraft.world.entity.ai.control.LookControl", "isHasWanted", 0) to "getIsLooking",
+            Triple("net.minecraft.client.renderer.entity.ItemRenderer", "getModel", 3) to "getItemModelWithOverrides",
+            Triple("net.minecraft.client.renderer.blockentity.BlockEntityRenderer", "shouldRenderOffScreen", 1) to "isGlobalRenderer",
+            Triple("net.minecraft.client.gui.screens.recipebook.RecipeBookComponent", "initVisuals", 1) to "initSearchBar",
             Triple("net.minecraft.client.gui.screens.Screen", "addRenderableWidget", 1) to "addButton",
             Triple("net.minecraft.client.gui.screens.Screen", "renderComponentTooltip", 4) to "func_243308_b",
             Triple("net.minecraft.client.gui.components.AbstractWidget", "isHoveredOrFocused", 0) to "isHovered",
@@ -802,6 +843,27 @@ internal class Forge1182ToForge1165Mappings private constructor(
             "net.minecraftforge.client.event.RegisterShadersEvent" to "1.17+ Forge RegisterShadersEvent does not exist in Forge 1.16.5",
             "net.minecraft.client.renderer.RenderStateShard${'$'}ShaderStateShard" to "1.17+ Blaze3D ShaderStateShard does not exist in Minecraft 1.16.5",
             "net.minecraft.world.level.material.FogType" to "1.17+ FogType enum (including powder snow fog) does not exist in Minecraft 1.16.5",
+        )
+
+        /** 1.17/1.18-only ParticleTypes constants verified absent from Minecraft 1.16.5 SDK. */
+        internal val UNSUPPORTED_117_118_PARTICLE_TYPES = setOf(
+            "BLOCK_MARKER",
+            "DRIPPING_DRIPSTONE_LAVA",
+            "DRIPPING_DRIPSTONE_WATER",
+            "DUST_COLOR_TRANSITION",
+            "ELECTRIC_SPARK",
+            "FALLING_DRIPSTONE_LAVA",
+            "FALLING_DRIPSTONE_WATER",
+            "FALLING_SPORE_BLOSSOM",
+            "GLOW",
+            "GLOW_SQUID_INK",
+            "SCRAPE",
+            "SMALL_FLAME",
+            "SNOWFLAKE",
+            "SPORE_BLOSSOM_AIR",
+            "VIBRATION",
+            "WAX_OFF",
+            "WAX_ON",
         )
 
         /** 1.17/1.18-only vanilla resource/block/item/entity IDs checked in data & asset JSON. */
