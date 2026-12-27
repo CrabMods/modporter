@@ -240,6 +240,74 @@ class FabricToNeo2612MigrationTest {
     }
 
     @Test
+    fun `Loom root path without metadata emits compile and runtime access declarations`() {
+        for (kts in listOf(false, true)) {
+            val root = tempDir.resolve("root-path-$kts")
+            writeFabric2612Project(root, kotlinDsl = kts, entrypointsJson = "{}", javaFiles = emptyMap())
+            val build = root.resolve(if (kts) "build.gradle.kts" else "build.gradle")
+            build.writeText(build.readText() + """
+                // accessWidenerPath = file("wrong.aw")
+                loom {
+                    accessWidenerPath.set(rootDir.toPath().resolve("src/main/resources/fields.aw").toFile())
+                }
+            """.trimIndent())
+            val resources = root.resolve("src/main/resources")
+            val aw = resources.resolve("fields.aw")
+            aw.writeText("accessWidener v2 official\naccessible field demo/Owner count I\naccessible method demo/Owner resize (I)V\n")
+            assertEquals(0, stagedPipeline().run(root).totalErrors)
+            val at = "META-INF/accesstransformer.cfg"
+            assertEquals(
+                listOf("public demo.Owner count", "public demo.Owner resize(I)V"),
+                resources.resolve(at).readText().lines().drop(1).filter { it.isNotBlank() },
+            )
+            assertFalse(aw.exists())
+            assertTrue("accessTransformers.from(file(" in build.readText() && "src/main/resources/$at" in build.readText())
+            assertTrue("""file = "$at"""" in resources.resolve("META-INF/neoforge.mods.toml").readText())
+        }
+    }
+
+    @Test
+    fun `unproven Loom bindings refuse atomically even with valid metadata`() {
+        val path = "src/main/resources/demo_mod.accesswidener"
+        val statement = """accessWidenerPath.set(rootDir.toPath().resolve("$path").toFile())"""
+        for ((i, body) in listOf(
+            statement.replace(path, "src/main/resources/missing.aw"),
+            statement.replace(path, "src/main/resources/other.aw"),
+            statement.replace(path, "src/main/../main/resources/demo_mod.accesswidener"),
+            statement.replace("\"$path\"", "computed()"),
+            "$statement\n$statement",
+            "if (enabled) {\n$statement\n}",
+            "def rootDir = custom\n$statement",
+            "$statement.orElse(other)",
+            "accessWidenerPath = file(\"$path\") + suffix",
+        ).withIndex()) {
+            val root = tempDir.resolve("bad-path-$i")
+            val aw = "accessWidener v2 official\naccessible class demo/Owner\n"
+            writeFabric2612Project(root, entrypointsJson = "{}", javaFiles = emptyMap(), accessWidenerContent = aw)
+            root.resolve("src/main/resources/other.aw").writeText(aw)
+            val build = root.resolve("build.gradle")
+            build.writeText(build.readText().replace("accessWidenerPath = file(\"$path\")", body))
+            val before = tree(root)
+            val result = stagedPipeline().run(root)
+            assertTrue(result.passResults.flatMap { it.refusals }.any { it.ruleId == FabricToNeo2612RuleIds.ACCESS_WIDENER }, body)
+            assertEquals(before, tree(root))
+        }
+    }
+
+    @Test
+    fun `commented and quoted paths do not activate an undeclared resource`() {
+        val root = tempDir.resolve("unrelated-path")
+        writeFabric2612Project(root, entrypointsJson = "{}", javaFiles = emptyMap())
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() + "// accessWidenerPath = file('unused.aw')\nprintln 'accessWidenerPath'\n")
+        val unused = root.resolve("src/main/resources/unused.aw")
+        unused.writeText("not declared")
+        assertEquals(0, stagedPipeline().run(root).totalErrors)
+        assertEquals("not declared", unused.readText())
+        assertFalse(root.resolve("src/main/resources/META-INF/accesstransformer.cfg").exists())
+    }
+
+    @Test
     fun `retire a loader string alias only inside the Fabric metadata expansion`() {
         for ((i, extra) in listOf("", "println loaderText", "println \"${'$'}loaderText\"", "// missing property").withIndex()) {
             val root = tempDir.resolve("alias-$i")

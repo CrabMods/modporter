@@ -65,7 +65,6 @@ internal object FabricToNeo2612ProjectLayout {
         val metadata: FabricModMetadata?,
         val fabricModJsonParseError: String?,
         val mixinDeclarations: List<MixinDeclaration>,
-        val accessWidenerFile: Path?,
         val properties: Map<String, String>,
     ) {
         val primaryJavaRoot: Path get() = javaRoots.firstOrNull() ?: root.resolve("src/main/java")
@@ -83,7 +82,6 @@ internal object FabricToNeo2612ProjectLayout {
     )
     private val QUOTED = Regex("""['"]([^'"]+)['"]""")
     private val SPLIT_ENV_RX = Regex("""\bsplitEnvironmentSourceSets\s*\(\s*\)""")
-    private val AW_PATH_RX = Regex("""accessWidenerPath\s*(?:=|\.set\s*\()\s*file\s*\(\s*['"]([^'"]+)['"]\s*\)""")
 
     fun parseProperties(projectDir: Path): Map<String, String> {
         val f = projectDir.resolve("gradle.properties")
@@ -278,15 +276,6 @@ internal object FabricToNeo2612ProjectLayout {
             }
         }
 
-        val awFromMetadata = metadata?.accessWidener?.let { awName ->
-            resRoots.map { confined(it, awName) }.firstOrNull { it.isRegularFile() }
-        }
-        val awFromBuild = buildText?.let { text ->
-            AW_PATH_RX.find(text)?.groupValues?.get(1)?.let { rel ->
-                confined(root, rel).takeIf { it.isRegularFile() }
-            }
-        }
-
         return ProjectInfo(
             root = root,
             buildFile = buildFile,
@@ -301,7 +290,6 @@ internal object FabricToNeo2612ProjectLayout {
             metadata = metadata,
             fabricModJsonParseError = parseError,
             mixinDeclarations = mixins,
-            accessWidenerFile = awFromMetadata ?: awFromBuild,
             properties = props,
         )
     }

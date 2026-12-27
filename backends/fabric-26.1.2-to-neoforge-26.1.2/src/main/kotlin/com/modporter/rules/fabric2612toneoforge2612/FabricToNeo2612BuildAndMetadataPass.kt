@@ -5,6 +5,7 @@ import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.RuleExecution
+import com.modporter.platforms.SourceMask
 import com.modporter.routes.MigrationContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -101,9 +102,18 @@ internal class FabricToNeo2612BuildAndMetadataPass(
 
         // 1. AccessWidener -> META-INF/accesstransformer.cfg (before build.gradle and neoforge.mods.toml)
         var convertedAtRelPath: String? = null
-        val awFile = info.accessWidenerFile
-        if (awFile != null && awFile.isRegularFile()) {
+        val awFile = try {
+            resolveAccessWidener(info, meta)
+        } catch (e: IllegalArgumentException) {
+            exec.match(FabricToNeo2612RuleIds.ACCESS_WIDENER, info.buildFile ?: fmj, 1).refuse(
+                RefusalCategory.NON_LOSSLESS_FEATURE,
+                "Cannot prove access widener binding: " + e.message,
+            )
+            return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        }
+        if (awFile != null) {
             convertedAtRelPath = migrateAccessWidener(awFile, info.primaryResourceRoot, write, changes, exec)
+                ?: return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
             state.convertedAccessTransformerRelPath = convertedAtRelPath
         }
 
@@ -313,6 +323,80 @@ internal class FabricToNeo2612BuildAndMetadataPass(
         }
 
         return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+    }
+
+    /** Resolve declarations before removing Loom. A resource on disk alone is not a declaration. */
+    private fun resolveAccessWidener(
+        info: FabricToNeo2612ProjectLayout.ProjectInfo,
+        meta: FabricToNeo2612ProjectLayout.FabricModMetadata,
+    ): Path? {
+        val build = info.buildGradleText.orEmpty()
+        val code = SourceMask.mask(build)
+        val references = Regex("""\baccessWidenerPath\b""").findAll(code).toList()
+        if ("accessWidener" !in meta.rawObject && references.isEmpty()) return null
+        require(info.primaryResourceRoot == info.root.resolve("src/main/resources") &&
+            info.resourceRoots.none { Files.exists(it.resolve("META-INF/accesstransformer.cfg")) } &&
+            !Regex("""\b(?:neoForge\s*\{|accessTransformers\b)""").containsMatchIn(code)
+        ) { "ambiguous target resources or existing access transformer configuration" }
+
+        fun validateRelative(relative: String) {
+            require(relative.split('/').all { it != "." && it != ".." && it.matches(Regex("""[A-Za-z0-9_.-]+""")) }) {
+                "expected a literal project-relative path without traversal"
+            }
+        }
+        fun checkedPath(base: Path, relative: String): Path {
+            val path = base.resolve(relative)
+            require(path.startsWith(info.root) && path.isRegularFile() && path.toRealPath() == path) {
+                "missing or indirect access widener '$relative'"
+            }
+            return path
+        }
+
+        val metadataPath = if ("accessWidener" in meta.rawObject) {
+            val name = meta.accessWidener
+            require(name != null && (meta.rawObject["accessWidener"] as? JsonPrimitive)?.isString == true) {
+                "expected a string in fabric.mod.json"
+            }
+            validateRelative(name)
+            val root = info.resourceRoots.singleOrNull { it.resolve(name).isRegularFile() }
+            require(root != null) { "missing or ambiguous metadata resource '$name'" }
+            checkedPath(root, name)
+        } else null
+        if (references.isEmpty()) return metadataPath
+        require(references.size == 1) { "multiple accessWidenerPath references" }
+        val offset = references.single().range.first
+        val prefix = code.substring(0, offset)
+        val blocks = ArrayDeque<Int>()
+        for ((index, ch) in prefix.withIndex()) {
+            if (ch == '{') blocks.addLast(index)
+            if (ch == '}') require(blocks.removeLastOrNull() != null) { "unbalanced build script" }
+        }
+        val opening = blocks.singleOrNull()
+        require(opening != null && prefix.substring(0, opening).substringAfterLast('\n').trim() == "loom" &&
+            prefix.substringAfterLast('\n').isBlank()
+        ) { "expected a direct declaration in a top-level loom block" }
+        val line = SourceMask.mask(build, literals = false).substring(offset).substringBefore('\n').trimEnd()
+        val literal = """(['"])([A-Za-z0-9_./-]+)\1"""
+        val file = """file\s*\(\s*$literal\s*\)"""
+        val rootFile = """rootDir\.toPath\(\)\.resolve\(\s*$literal\s*\)\.toFile\(\)"""
+        val direct = Regex("""accessWidenerPath\s*=\s*$file""").matchEntire(line)
+            ?: Regex("""accessWidenerPath\.set\(\s*$file\s*\)""").matchEntire(line)
+        val resolved = Regex("""accessWidenerPath\.set\(\s*$rootFile\s*\)""").matchEntire(line)
+        val binding = direct ?: resolved
+        require(binding != null) { "unsupported accessWidenerPath expression" }
+        if (resolved != null) {
+            require(prefix.substring(opening + 1).isBlank() &&
+                Regex("""\brootDir\b""").findAll(code).count() == 1 &&
+                code.substring(offset + line.length).trimStart().startsWith("}")
+            ) { "ambiguous rootDir or continued path expression" }
+        }
+        val relative = binding.groupValues[2]
+        validateRelative(relative)
+        val buildPath = checkedPath(info.root, relative)
+        require(buildPath.startsWith(info.primaryResourceRoot) && (metadataPath == null || metadataPath == buildPath)) {
+            "Loom must select the same main resource as fabric.mod.json"
+        }
+        return buildPath
     }
 
     private fun migrateAccessWidener(

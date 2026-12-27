@@ -45,3 +45,25 @@ Both retained entries keep their original expressions.
 
 An extra use, including string interpolation, or an unrecognized expansion
 blocks publication. This rule covers plain Groovy `def` declarations only.
+
+## Loom access wideners
+
+The access widener rule also handles a build-only declaration in a dedicated
+top-level Loom block, for example
+
+```groovy
+loom {
+    accessWidenerPath.set(rootDir.toPath().resolve("src/main/resources/fields.aw").toFile())
+}
+```
+
+The path must be a literal under the main resources directory. When
+`fabric.mod.json` also declares the widener, both declarations must select
+the same file. Missing files, traversal, computed paths, ambiguous bindings
+and an existing target transformer block publication. An undeclared file
+alone does not trigger migration.
+
+The existing access widener converter checks the declared members against
+the pinned target SDK. It writes `META-INF/accesstransformer.cfg` and wires
+it into both ModDevGradle and `neoforge.mods.toml`. No private member access
+is inferred from Java source.
