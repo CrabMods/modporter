@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -32,11 +33,70 @@ def snapshot(root):
     }
 
 
+# Expected edits for this fixture, including the separate Forge entry class.
+COUNTS = {"layout": 0, "scope": 0, "gradle": 2, "properties": 1, "wrapper": 1, "metadata": 2,
+          "pack": 1, "entrypoint": 2, "client": 1, "lifecycle": 1, "tick": 2, "registry": 1,
+          "networking": 3, "keybind": 1, "tooltip": 1, "item-group": 1}
+RULES = {f"f2f.1201.{name}": count for name, count in COUNTS.items()}
+WORLD_GATES = ["modporter.dimension-visits.v1", "modporter.world-content.v1"]
+SCOPE = "f2f.1201.scope"
+LATE = "src/main/java/zz/Last.java"
+
+
+def unique(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("Duplicate JSON key")
+        obj[key] = value
+    return obj
+
+
+def check_paths(text, work):
+    if (str(work) in text or work.as_posix() in text
+            or re.search(r"(?i)(?:[a-z]:[\\/]|\\\\[^\\]|/(?:home|var|tmp|Users|opt|private|mnt)/)", text)):
+        raise ValueError("Host path in migration report")
+
+
+def verify_report(path, *, refusal=False, dry=False):
+    raw = path.read_text(encoding="utf-8")
+    check_paths(raw, path.parent)
+    result = json.loads(raw, object_pairs_hook=unique)
+    if (type(result["schemaVersion"]) is not int or result["schemaVersion"] != 1 or result["route"] != ROUTE
+            or result["dryRun"] is not dry or result["requiredWorldGates"] != WORLD_GATES):
+        raise ValueError("Wrong rule report context")
+    entry, = result["passes"]
+    if (entry["pass"] != "Fabric 1.20.1 to Forge 1.20.1" or entry["status"] != "ran"
+            or any(entry[key] != [] for key in ("errors", "skipped", "fallbacks"))):
+        raise ValueError("Unexpected pass or blocking outcome")
+    if refusal:
+        decision, = entry["refusals"]
+        if (decision["ruleId"] != SCOPE or decision["file"] != LATE or not decision["reason"]
+                or type(decision["line"]) is not int or decision["line"] < 1):
+            raise ValueError("Expected exactly the late Java refusal")
+        check_paths(decision["reason"], path.parent)
+    elif entry["refusals"] != []:
+        raise ValueError("Unexpected refusal on the success fixture")
+    seen = set()
+    for rule in entry["rules"]:
+        name = rule["ruleId"]
+        if name in seen or name not in RULES or rule["registered"] is not True:
+            raise ValueError("Duplicate, unknown or unregistered rule")
+        seen.add(name)
+        count = 0 if refusal else RULES[name]
+        expected = dict(changes=count, accepted=count, refused=int(refusal and name == SCOPE),
+                        hiddenChanges=0, fallbacks=0)
+        if any(type(rule[key]) is not int or rule[key] != value for key, value in expected.items()):
+            raise ValueError(f"Unexpected outcome for {name}")
+    if seen != RULES.keys():
+        raise ValueError("Missing rule coverage")
+
+
 def check_refusal(command, source, work):
     # Sorted after both entrypoints, so build, metadata and Java edits are already planned.
     invalid = work / "refusal"
     shutil.copytree(source, invalid)
-    last = invalid / "src/main/java/zz/Last.java"
+    last = invalid / LATE
     last.parent.mkdir()
     last.write_text("package zz; class Last {", encoding="utf-8")
     before = snapshot(invalid)
@@ -48,15 +108,7 @@ def check_refusal(command, source, work):
                               *(["--dry-run"] if dry else [])], cwd=work, timeout=900)
         if run.returncode <= 0 or snapshot(invalid) != before:
             raise ValueError("Expected a nonzero refusal with no changes to the project")
-        result = json.loads(report.read_text(encoding="utf-8"))
-        entry, = result["passes"]
-        refusal, = entry["refusals"]
-        if (result["route"] != ROUTE or result["dryRun"] is not dry or entry["status"] != "ran"
-                or refusal["ruleId"] != "f2f.1201.scope" or Path(refusal["file"]).name != last.name
-                or entry["errors"] or entry["skipped"] or entry["fallbacks"]
-                or any(rule[key] for rule in entry["rules"]
-                       for key in ("changes", "hiddenChanges", "accepted", "fallbacks"))):
-            raise ValueError("Expected only the late Java scope refusal")
+        verify_report(report, refusal=True, dry=dry)
 
 
 def main():
@@ -73,16 +125,22 @@ def main():
     cli, target = jdk("21"), jdk("17")
     home = Path(os.environ["GRADLE_USER_HOME"]).resolve(strict=True)
     source, project, report = work / "source", work / "converted", work / "report.md"
-    if result.parent != work or any(path.exists() for path in (source, project, report, result)):
+    rules = work / "rules.json"
+    if result.parent != work or any(path.exists() for path in (source, project, report, rules, result)):
         raise ValueError("Expected a fresh component work directory and receipt")
     shutil.copytree(BACKEND / "src/test/resources/loom", source)
     wrapper = Path("gradle/wrapper/gradle-wrapper.jar")
     shutil.copyfile(BACKEND.parents[1] / wrapper, source / wrapper)
     command = [cli, "-jar", jar, "port", "--from", "fabric@1.20.1", "--to", "forge@1.20.1", "--experimental"]
     check_refusal(command, source, work)
-    subprocess.run([*command, "--src", source, "--out", project, "--report", report],
+    subprocess.run([*command, "--src", source, "--out", project, "--report", report, "--rule-report", rules],
                    check=True, cwd=work, timeout=900)
-    summary = report.read_text(encoding="utf-8").splitlines()
+    verify_report(rules)
+    markdown = report.read_text(encoding="utf-8")
+    check_paths(markdown, work)
+    summary = markdown.splitlines()
+    if f"**Total changes**: {sum(RULES.values())}" not in summary or "## Cleanup warning" in summary:
+        raise ValueError("Unexpected Markdown change count or cleanup failure")
     if any(f"**Total {field}**: 0" not in [s.removeprefix("- ").strip() for s in summary]
            for field in ("errors", "skipped")):
         raise ValueError("Expected zero migration errors and skipped cases")
@@ -94,7 +152,8 @@ def main():
     if len(artifacts) != 1 or digest(jar) != producer:
         raise ValueError("Missing or ambiguous target artifact, or producer changed")
     with zipfile.ZipFile(artifacts[0]) as built:
-        expected = {"org/example/Bootstrap.class", "org/example/ClientHooks.class", "META-INF/mods.toml", "pack.mcmeta"}
+        expected = {"org/example/Bootstrap.class", "org/example/BootstrapForgeEntry.class",
+                    "org/example/ClientHooks.class", "META-INF/mods.toml", "pack.mcmeta"}
         if not expected.issubset(built.namelist()) or "fabric.mod.json" in built.namelist() or built.testzip():
             raise ValueError("Incomplete or corrupt target mod")
         if json.loads(built.read("pack.mcmeta"))["pack"]["pack_format"] != 15:
@@ -104,7 +163,7 @@ def main():
                 raise ValueError(f"Residual Fabric reference in {name}")
     with result.open("x", encoding="utf-8") as stream:
         json.dump(dict(smoke=ROUTE, passed=True, producer=producer, report=report.name, project=project.name,
-                       atomicRefusal=["preview", "apply"], built=[artifacts[0].relative_to(work).as_posix()]),
+                       ruleReport=rules.name, atomicRefusal=["preview", "apply"], built=[artifacts[0].relative_to(work).as_posix()]),
                   stream, indent=2)
 
 

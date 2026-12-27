@@ -23,7 +23,10 @@ class FabricToForge1201RulePackProvider : RulePackProvider {
 
 // The engine applies each Pass immediately. All rules share one invocation-local
 // plan so even the last Java file can veto the build and metadata conversions.
-private class FabricToForgeProject(private val context: MigrationContext) : ProjectScopedPass {
+internal class FabricToForgeProject(
+    private val context: MigrationContext,
+    private val step: (CommitStep, Path) -> Unit = { _, _ -> },
+) : ProjectScopedPass {
     override val name = "Fabric 1.20.1 to Forge 1.20.1"
     override val order = 10
     override val migratesBuildRoot = true
@@ -40,8 +43,13 @@ private class FabricToForgeProject(private val context: MigrationContext) : Proj
 
     private fun execute(dir: Path, write: Boolean): PassResult {
         val plan = ProjectPlan(dir.toAbsolutePath().normalize())
+        fun cleanReason(reason: String): String {
+            val root = dir.toAbsolutePath().normalize()
+            return reason.replace(root.toString(), "<project>").replace(root.joinToString("/", prefix = "/"), "<project>")
+                .replace(Regex("""(?:[A-Za-z]:[\\/]|\\\\|/(?:home|tmp|var|Users|private|opt)/)\S+"""), "<path>")
+        }
         fun refused(reason: String, rule: String = plan.rule, line: Int = 1) = PassResult(
-            name, emptyList(), refusals = listOf(RuleRefusal("f2f.1201.$rule", plan.file, line, reason)),
+            name, emptyList(), refusals = listOf(RuleRefusal("f2f.1201.$rule", plan.reportFile, line, cleanReason(reason))),
             registeredRuleIds = registeredRuleIds,
         )
         try {
@@ -50,36 +58,44 @@ private class FabricToForgeProject(private val context: MigrationContext) : Proj
             val meta = FabricMetadata.plan(plan, build, context.target)
             val entries = listOfNotNull(meta.main, meta.client).associateBy { "src/main/java/" + it.replace('.', '/') + ".java" }
             require(plan.sources.containsAll(entries.keys)) { "Entrypoint source missing from src/main/java" }
+            val generated = meta.main + "ForgeEntry"
+            val adapter = "src/main/java/" + generated.replace('.', '/')
+            var forgeEntry: String? = null
             for (path in plan.sources) {
                 val source = plan.read(path, "scope")
-                val result = Entrypoints.convert(source, path, entries[path], meta.client, meta.id, build.yarn, build.api)
+                require(!path.equals("$adapter.java", ignoreCase = true) && !path.startsWith("$adapter/", ignoreCase = true)) {
+                    "Generated Forge entry path or package is occupied"
+                }
+                val result = Entrypoints.convert(source, path, entries[path], meta.client, meta.id, generated, build.yarn, build.api)
                 if (result.text() != source) {
                     plan.edit(path, result.text())
                     for (edit in result.edits()) {
                         plan.record(edit.rule(), edit.line(), edit.before(), edit.after())
                     }
                 }
+                result.forgeEntry()?.let { forgeEntry = it }
             }
+            plan.replace("$adapter.java", requireNotNull(forgeEntry), "entrypoint", meta.main, generated)
             plan.verify()
         } catch (e: Entrypoints.Refusal) {
             return refused(requireNotNull(e.message), e.rule, e.line)
         } catch (e: IllegalArgumentException) {
             return refused(e.message ?: "Invalid project input")
         } catch (e: IOException) {
-            return refused("Cannot inspect project: ${e.message}")
+            return refused("Cannot inspect project (${e.javaClass.simpleName})")
         } catch (e: UncheckedIOException) {
-            return refused("Cannot enumerate project: ${e.message}")
+            return refused("Cannot enumerate project (${e.javaClass.simpleName})")
         }
         check(plan.changes.all { it.ruleId in registeredRuleIds })
-        if (write) {
-            try {
-                plan.commit()
-            } catch (e: IOException) {
-                val failures = (listOf(e) + e.suppressed).map { "Commit I/O error: ${it.message}" }
-                return PassResult(name, emptyList(), errors = failures, registeredRuleIds = registeredRuleIds)
-            }
+        val notes = try {
+            if (write) plan.commit(step) else emptyList()
+        } catch (failure: Exception) {
+            val recovery = if (failure.suppressed.isEmpty()) "" else
+                " Recovery incomplete. Inspect retained files in .modporter-fabric-to-forge-1201."
+            val message = "Commit aborted (${failure.javaClass.simpleName}).$recovery"
+            return PassResult(name, emptyList(), errors = listOf(message), registeredRuleIds = registeredRuleIds)
         }
-        return PassResult(name, plan.changes, acceptedMatches = plan.changes.map { it.ruleId },
+        return PassResult(name, plan.changes, notes = notes, acceptedMatches = plan.changes.map { it.ruleId },
             registeredRuleIds = registeredRuleIds)
     }
 }

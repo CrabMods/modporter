@@ -1,6 +1,11 @@
 package com.modporter.rules.fabric1201toforge1201
 
 import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PipelineResult
+import com.modporter.report.ReportGenerator
+import java.io.IOException
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import kotlin.test.assertFailsWith
 import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineOptions
 import com.modporter.routes.MigrationContext
@@ -26,6 +31,7 @@ class FabricToForge1201Test {
     private val context = MigrationContext(route, PlatformProfiles.get(route.source), PlatformProfiles.get(route.target),
         allowExperimental = true)
     private val main = "src/main/java/org/example/Bootstrap.java"
+    private val adapter = "src/main/java/org/example/BootstrapForgeEntry.java"
     private val client = "src/main/java/org/example/ClientHooks.java"
     private val json = "src/main/resources/fabric.mod.json"
     private val toml = "src/main/resources/META-INF/mods.toml"
@@ -122,10 +128,11 @@ class FabricToForge1201Test {
         val common = root.read(main)
         val hooks = root.read(client)
         for (text in listOf(common, hooks)) assertFalse("net.fabricmc" in text)
-        assertTrue("@net.minecraftforge.fml.common.Mod(\"route_fixture\")" in common)
-        assertTrue("public Bootstrap(net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext mpContext)" in common)
-        assertTrue("this.mpModBus = mpContext.getModEventBus();" in common && "onInitialize();" in common)
-        assertFalse("FMLJavaModLoadingContext.get()" in common)
+        val forge = root.read(adapter)
+        assertTrue("@net.minecraftforge.fml.common.Mod(\"route_fixture\")" in forge)
+        assertTrue("public BootstrapForgeEntry(net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext mpContext)" in forge)
+        assertTrue("instance.mpModBus = mpContext.getModEventBus();" in forge && "instance.onInitialize();" in forge)
+        assertFalse("FMLJavaModLoadingContext.get()" in common + forge)
         assertTrue("ResourceLocation.fromNamespaceAndPath(\"route_fixture\", \"token\")" in common)
         assertTrue("RegisterEvent mpEvent" in common && "Registries.ITEM" in common && "new net.minecraft.world.item.Item(" in common)
         assertTrue("MinecraftForge.EVENT_BUS.addListener" in common && "ServerStartedEvent" in common)
@@ -154,7 +161,8 @@ class FabricToForge1201Test {
         val result = pass().apply(root)
         assertEquals(0, result.errorCount, result.refusals.toString())
         val common = root.read(main)
-        assertTrue("public Bootstrap()" in common && "private int mpModBus;" in common)
+        assertTrue("public BootstrapForgeEntry()" in root.read(adapter) && "private int mpModBus;" in common)
+        assertFalse("public Bootstrap(" in common || "FMLJavaModLoadingContext" in root.read(adapter))
         assertFalse("FMLJavaModLoadingContext" in common)
     }
 
@@ -338,5 +346,244 @@ class FabricToForge1201Test {
         val clean = project()
         assertEquals(0, migration.apply(clean).errorCount)
         assertTrue(Files.exists(clean.resolve(toml)))
+    }
+
+    @Test fun ordinaryConstructionNeverRunsTheForgeBridge() {
+        for (needsBus in listOf(true, false)) {
+            val root = project()
+            if (!needsBus) root.put(main, root.read(main).lines().filterNot {
+                "Registry.register(" in it || "ItemGroupEvents.modifyEntriesEvent(" in it
+            }.joinToString("\n"))
+            val helper = "package org.example; class Helper { Bootstrap make() { return new Bootstrap(); } }"
+            val other = "src/main/java/org/example/Helper.java"
+            root.put(other, helper)
+            val result = pass().apply(root)
+            assertEquals(0, result.errorCount, result.toString())
+            assertEquals(helper, root.read(other))
+            val common = root.read(main)
+            assertFalse("Bootstrap(" in common || "onInitialize();" in common || "@net.minecraftforge.fml.common.Mod" in common)
+            val forge = root.read(adapter)
+            assertEquals(1, Regex("""new Bootstrap\(\)""").findAll(forge).count())
+            assertEquals(1, Regex("""instance\.onInitialize\(\);""").findAll(forge).count())
+            assertEquals(needsBus, "getModEventBus()" in forge)
+        }
+    }
+
+    @Test fun adapterCollisionsIncludeSecondaryTypesAndPackagePrefixes() {
+        for ((path, source) in listOf(
+            adapter to "package org.example; class BootstrapForgeEntry {}",
+            "Odd.java" to "package org.example; class Odd {} class BootstrapForgeEntry {}",
+            "Other.java" to "package org.example.BootstrapForgeEntry.sub; class Other {}",
+            "org/example/BootstrapForgeEntry/A.java" to "package org.example.BootstrapForgeEntry; class A {}",
+            "org/example/BootstrapForgeEntry/sub/B.java" to "package elsewhere; class B {}",
+        )) {
+            val root = project()
+            root.put(if (path == adapter) path else "src/main/java/$path", source)
+            refuse(root, "scope")
+        }
+    }
+
+    @Test fun capturesEachKeyThenItemBeforeTheListenerAndNextCallback() {
+        val root = project()
+        val first = root.read(main).lines().single { "Registry.register(" in it }.trim()
+        root.change(main, first, first + "\n        " + first.replace("token", "second"))
+        assertEquals(0, pass().apply(root).errorCount)
+        val text = root.read(main)
+        val item = "new net.minecraft.world.item.Item("
+        val publish = "Registries.ITEM, mpKey, () -> mpItem"
+        var offset = 0
+        for (part in listOf("\"token\"", item, "RegisterEvent mpEvent", publish, "\"second\"", item,
+            "RegisterEvent mpEvent", publish, "ServerStartedEvent")) {
+            val next = text.indexOf(part, offset)
+            assertTrue(next >= offset, "Missing or reordered $part in $text")
+            offset = next + part.length
+        }
+        for (part in listOf("fromNamespaceAndPath(", item, publish)) assertEquals(2, text.split(part).size - 1)
+    }
+
+    @Test fun groovyScopesAndRenderedScriptsMustMatchTheWholeContract() {
+        for ((file, old, new) in listOf(
+            Triple("build.gradle", "dependencies {", "project(':other') { dependencies {"),
+            Triple("build.gradle", "plugins {", "plugins { x ->"),
+            Triple("build.gradle", "mappings loom.officialMojangMappings()", "other { mappings loom.officialMojangMappings() }"),
+            Triple("build.gradle", "expand(version: project.version)", "other.expand(version: project.version)"),
+            Triple("build.gradle", "filesMatching(", "filesMatching('other') {} \n filesMatching("),
+            Triple("settings.gradle", "repositories {", "nested.repositories {"),
+            Triple("settings.gradle", "gradlePluginPortal()", "'gradlePluginPortal()'"),
+            Triple("settings.gradle", "rootProject.name", "// rootProject.name"),
+        )) {
+            val root = project()
+            root.change(file, old, new)
+            if ("project(':other')" in new) root.put(file, root.read(file) + "\n}")
+            refuse(root, "gradle")
+        }
+        val root = project()
+        assertEquals(0, pass().apply(root).errorCount)
+        val forge = root.read("build.gradle")
+        LoomBuild.verifyForge(forge, context, true)
+        for (bad in listOf(forge + "tasks { }\n", forge.replace("dependencies {", "test.dependencies {"),
+            forge.replace("reobfJar", "other"), forge.replace("minecraft {", "minecraft { ->"))) {
+            assertFailsWith<IllegalArgumentException> { LoomBuild.verifyForge(bad, context, true) }
+        }
+    }
+
+    @Test fun unreviewedMappingAndApiVersionsDoNotActivateOwners() {
+        val api = project()
+        api.change("gradle.properties", "0.92.2+1.20.1", "0.999.99+1.20.1")
+        refuse(api, "gradle")
+        val yarn = project()
+        yarn.change("build.gradle", "loom.officialMojangMappings()", "\"net.fabricmc:yarn:\${project.yarn_mappings}:v2\"")
+        yarn.put("gradle.properties", yarn.read("gradle.properties") + "\nyarn_mappings=1.20.1+build.999999\n")
+        refuse(yarn, "gradle")
+    }
+
+    @Test fun targetPlatformIdsAreNeverRenderedAsMods() {
+        for (id in listOf("minecraft", "forge", "fabric", "fabricloader", "java", "fml", "javafml", "lowcodefml", "mclanguage")) {
+            val root = project()
+            root.change(json, "route_fixture", id)
+            refuse(root, "metadata")
+        }
+    }
+
+    private val recipe = "src/main/resources/data/example/recipes/test.json"
+
+    @Test fun resourcePredicatesAreCheckedAtEveryDepthWithoutScanningStrings() {
+        for (bad in listOf("""{"fabric:load_conditions":[]}""", """{"x":[{"conditions":null}]}""",
+            """{"forge:conditions":{}}""", """{"x":1,"x":2}""", """{"x": """, """{} {}""")) {
+            val root = project()
+            root.put(recipe, bad)
+            refuse(root, "layout")
+        }
+        val root = project()
+        val plain = """{"description":"conditions","nested":[true,1,null]}"""
+        root.put(recipe, plain)
+        assertEquals(0, pass().apply(root).errorCount)
+        assertEquals(plain, root.read(recipe))
+    }
+
+    @Test fun disjointRootsNeverReachRuleJsonOrMarkdown() {
+        val reports = Files.createDirectory(temp.resolve("report-root"))
+        for (mode in listOf("apply", "invalid", "missing", "commit")) {
+            val root = project()
+            if (mode == "invalid") root.put(main, "package example; class Bad {")
+            if (mode == "missing") Files.delete(root.resolve("settings.gradle"))
+            val migration = FabricToForgeProject(context) { stage, path ->
+                if (mode == "commit" && stage == CommitStep.STAGED) throw IOException("locked $path")
+            }
+            val result = migration.apply(root)
+            assertEquals(mode == "apply", result.errorCount == 0)
+            val paths = result.changes.map { it.file } + result.refusals.map { it.file }
+            assertTrue(paths.all { !it.isAbsolute && '\\' !in it.toString() })
+            if (mode == "invalid") assertEquals(main, paths.single().toString())
+            val pipeline = PipelineResult(listOf(result), false, migrationContext = context)
+            val generator = ReportGenerator()
+            val md = reports.resolve("$mode.md")
+            val structured = reports.resolve("$mode.json")
+            generator.generate(pipeline, md)
+            generator.generateRuleReport(pipeline, structured)
+            for (file in listOf(md, structured)) {
+                val text = Files.readString(file)
+                assertFalse(temp.toString() in text || root.fileName.toString() in text || "report-root" in text)
+                if (mode == "invalid") assertTrue(main in text)
+            }
+        }
+    }
+
+    @Test fun cleanupFailureReportsCommittedMigrationAndRetainsTheBackup() {
+        val root = project()
+        val old = root.read("build.gradle")
+        lateinit var retained: Path
+        val migration = FabricToForgeProject(context) { stage, path ->
+            if (stage == CommitStep.CLEANUP) {
+                retained = path
+                throw java.nio.file.AccessDeniedException(path.toString())
+            }
+        }
+        val preview = migration.analyze(root)
+        val result = migration.apply(root)
+        assertEquals(0, result.errorCount)
+        assertEquals(preview.changes, result.changes)
+        assertEquals(preview.acceptedMatches, result.acceptedMatches)
+        assertTrue(result.notes.single().section.contains("warning"))
+        assertFalse(temp.toString() in result.notes.single().text)
+        assertEquals(old, Files.readString(retained))
+        assertTrue(Files.exists(root.resolve(toml)) && Files.notExists(root.resolve(json)))
+    }
+
+    @Test fun byteDriftAndEqualByteSwapsAreCaughtOnClaimIncludingRetirement() {
+        for (relative in listOf(json, "build.gradle", main)) for (swap in listOf(false, true)) {
+            val root = project()
+            val original = root.read(relative)
+            val editor = if (swap) original else "edited during claim"
+            var changed = false
+            val result = FabricToForgeProject(context) { stage, path ->
+                if (stage == CommitStep.CLAIM && path == root.resolve(relative)) {
+                    changed = true
+                    if (swap) Files.move(Files.writeString(temp.resolve("save"), original), path, REPLACE_EXISTING)
+                    else Files.writeString(path, editor)
+                }
+            }.apply(root)
+            assertTrue(changed && result.errors.isNotEmpty() && result.changes.isEmpty())
+            assertEquals(editor, root.read(relative))
+            assertTrue(Files.exists(root.resolve(json)) && Files.notExists(root.resolve(toml)))
+            assertTrue(Files.notExists(root.resolve(adapter)) && Files.notExists(root.resolve(pack)))
+            if (relative != "build.gradle") assertTrue("fabric-loom" in root.read("build.gradle"))
+        }
+    }
+
+    @Test fun lateSourcesResourcesAndEditsVetoPublicationAndRetirement() {
+        for (stage in listOf(CommitStep.STAGED, CommitStep.RETIRE)) {
+            for ((relative, text) in listOf(
+                "src/main/java/org/example/Late.java" to "package org.example; class Late {}",
+                recipe to """{"fabric:load_conditions":[{}]}""",
+                "src/main/resources/late.aw" to "unsupported",
+                "src/main/resources/data/example/existing.json" to """{"nested":{"conditions":[]}}""",
+            )) {
+                val root = project()
+                root.put("src/main/resources/data/example/existing.json", "{}")
+                val before = root.read(main)
+                val result = FabricToForgeProject(context) { event, _ ->
+                    if (stage == event) root.put(relative, text)
+                }.apply(root)
+                assertTrue(result.errors.isNotEmpty() && result.changes.isEmpty())
+                assertEquals(text, root.read(relative))
+                assertEquals(before, root.read(main))
+                assertTrue("fabric-loom" in root.read("build.gradle"))
+                assertTrue(Files.exists(root.resolve(json)) && Files.notExists(root.resolve(toml)))
+                assertTrue(Files.notExists(root.resolve(adapter)))
+            }
+        }
+    }
+
+    @Test fun rollbackDoesNotDeleteOrOverwriteConcurrentSaves() {
+        for (relative in listOf("build.gradle", toml, json)) {
+            val root = project()
+            val result = FabricToForgeProject(context) { event, path ->
+                if (event == CommitStep.CLAIMED && path == root.resolve(json)) {
+                    val save = Files.writeString(temp.resolve("save"), "concurrent save")
+                    Files.move(save, root.resolve(relative), REPLACE_EXISTING)
+                }
+            }.apply(root)
+            assertTrue(result.errors.isNotEmpty() && result.changes.isEmpty())
+            assertEquals("concurrent save", root.read(relative))
+            if (relative != toml) {
+                val dir = root.resolve(".modporter-fabric-to-forge-1201")
+                assertTrue(Files.list(dir).use { files -> files.anyMatch { it.fileName.toString().endsWith(".bak") } })
+                assertTrue("Recovery incomplete" in result.errors.single())
+            }
+        }
+    }
+
+    @Test fun concurrentPublisherCannotEnterDuringStaging() {
+        val root = project()
+        var excluded = false
+        val result = FabricToForgeProject(context) { event, _ ->
+            if (event == CommitStep.STAGED) {
+                val second = pass().apply(root)
+                excluded = second.errors.isNotEmpty() && second.changes.isEmpty()
+            }
+        }.apply(root)
+        assertTrue(excluded)
+        assertEquals(0, result.errorCount)
     }
 }

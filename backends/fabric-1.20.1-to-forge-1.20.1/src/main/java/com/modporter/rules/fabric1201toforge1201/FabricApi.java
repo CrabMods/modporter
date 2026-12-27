@@ -238,9 +238,11 @@ final class FabricApi {
                 key.getArgument(1).isStringLiteralExpr(), key, rule, "Expected a literal key in the declared namespace");
         String path = key.getArgument(1).asStringLiteralExpr().getValue();
         require(path.matches("[a-z0-9_./-]+") && registeredItems.add(path), key, rule, "Invalid or duplicate item key");
-        replace(statement, rule, MOD_BUS + ".addListener((" + FORGE + "registries.RegisterEvent mpEvent) -> " +
-                "mpEvent.register(net.minecraft.core.registries.Registries.ITEM, " + LOCATION +
-                ".fromNamespaceAndPath(\"" + id + "\", \"" + path + "\"), () -> new " + ITEM + "(new " + ITEM + ".Properties())));");
+        // A separate block per registration keeps captures local even with several items.
+        replace(statement, rule, "{ final var mpKey = " + LOCATION + ".fromNamespaceAndPath(\"" + id +
+                "\", \"" + path + "\"); final var mpItem = new " + ITEM + "(new " + ITEM + ".Properties()); " +
+                MOD_BUS + ".addListener((" + FORGE + "registries.RegisterEvent mpEvent) -> " +
+                "mpEvent.register(net.minecraft.core.registries.Registries.ITEM, mpKey, () -> mpItem)); }");
     }
 
     private void group(Statement statement, MethodCallExpr call, MethodCallExpr factory) {

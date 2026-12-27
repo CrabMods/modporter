@@ -1,5 +1,9 @@
 package com.modporter.rules.fabric1201toforge1201
 
+import com.modporter.core.pipeline.GradleDslDialect
+import com.modporter.core.pipeline.GradleDslParser
+import com.modporter.core.pipeline.GradleDslStatement
+import com.modporter.core.pipeline.GradleDslTokenKind
 import com.modporter.routes.MigrationContext
 
 internal data class LoomBuild(
@@ -11,12 +15,60 @@ internal data class LoomBuild(
     companion object {
         private const val WRAPPER = "gradle/wrapper/gradle-wrapper.properties"
         private val identity = Regex("[A-Za-z0-9_][A-Za-z0-9_.+-]*")
-        private val rootName = Regex("""rootProject\s*\.\s*name\s*=\s*(['"])([A-Za-z0-9_.-]+)\1""")
-        private val pluginManagement = Regex(
-            """pluginManagement\s*\{\s*repositories\s*\{\s*maven\s*\{\s*""" +
-                """(?:name\s*=\s*(?:'Fabric'|"Fabric")\s+)?url\s*=\s*(['"])https://maven\.fabricmc\.net/?\1\s*}\s*""" +
-                """(?:mavenCentral\(\)\s*)?gradlePluginPortal\(\)\s*}\s*}"""
-        )
+        // Consume every statement in its parsed scope. No text outside that scope can supply proof.
+        private class Scope(private val statements: List<GradleDslStatement>) {
+            private var index = 0
+            private fun next(): GradleDslStatement =
+                requireNotNull(statements.getOrNull(index++)) { "Missing Gradle statement" }
+
+            fun starts(name: String) = statements.getOrNull(index)?.tokens?.firstOrNull()?.text == name
+
+            fun descriptorLiteral(): String {
+                val arg = statements.getOrNull(index)?.tokens?.getOrNull(2)?.text
+                require(arg == "'fabric.mod.json'" || arg == "\"fabric.mod.json\"") { "Unverified expansion target" }
+                return requireNotNull(arg)
+            }
+
+            fun leaf(): List<String> {
+                val statement = next()
+                require(statement.trailingBlock == null) { "Unexpected Gradle closure" }
+                return statement.tokens.map { it.text }
+            }
+
+            fun expect(vararg tokens: String) {
+                require(leaf() == tokens.toList()) { "Unproven Gradle statement for ${tokens.first()}" }
+            }
+
+            fun block(vararg header: String, check: Scope.() -> Unit) {
+                val statement = next()
+                val block = requireNotNull(statement.trailingBlock) { "Missing Gradle block" }
+                require(statement.tokens.map { it.text } == header.toList() && block.closureParameters.isEmpty()) {
+                    "Unproven Gradle block for ${header.first()}"
+                }
+                Scope(block.statements).apply(check).finish()
+            }
+
+            fun finish() = require(index == statements.size) { "Unexpected Gradle declaration" }
+        }
+
+        private fun script(text: String, check: Scope.() -> Unit) {
+            val doc = GradleDslParser.parse(text, GradleDslDialect.GROOVY)
+            require(doc.diagnostics.isEmpty() && doc.tokens.none {
+                it.isTrivia || it.kind in setOf(GradleDslTokenKind.SEMICOLON, GradleDslTokenKind.ARROW, GradleDslTokenKind.UNKNOWN)
+            }) { "Unverified Groovy syntax, comment or closure" }
+            Scope(doc.topLevelStatements).apply(check).finish()
+        }
+
+        private fun literal(token: String): String {
+            require(token.length >= 2 && token.first() in "'\"" && token.last() == token.first()) { "Expected literal" }
+            return token.drop(1).dropLast(1)
+        }
+
+        private fun Scope.identity(archive: Boolean) {
+            expect("version", "=", "project", ".", "mod_version")
+            expect("group", "=", "project", ".", "maven_group")
+            if (archive) block("base") { expect("archivesName", "=", "project", ".", "archives_base_name") }
+        }
 
         private fun properties(text: String): Map<String, String> {
             val result = linkedMapOf<String, String>()
@@ -33,17 +85,67 @@ internal data class LoomBuild(
         }
 
         private fun settings(text: String): String {
-            val remaining = text.trim().removePrefix(pluginManagement.matchAt(text.trim(), 0)?.value.orEmpty()).trim()
-            require(rootName.matches(remaining)) { "Unproven settings, repositories, catalog or multi-project build" }
-            return """
+            var name = ""
+            script(text) {
+                if (starts("pluginManagement")) block("pluginManagement") {
+                    block("repositories") {
+                        block("maven") {
+                            if (starts("name")) {
+                                val label = leaf()
+                                require(label.size == 3 && label.take(2) == listOf("name", "=") && literal(label.last()) == "Fabric")
+                            }
+                            val url = leaf()
+                            require(url.size == 3 && url.take(2) == listOf("url", "=") &&
+                                literal(url.last()).removeSuffix("/") == "https://maven.fabricmc.net") { "Unverified Maven repository" }
+                        }
+                        if (starts("mavenCentral")) expect("mavenCentral", "(", ")")
+                        expect("gradlePluginPortal", "(", ")")
+                    }
+                }
+                val root = leaf()
+                require(root.size == 5 && root.take(4) == listOf("rootProject", ".", "name", "=") &&
+                    literal(root.last()).matches(Regex("[A-Za-z0-9_.-]+"))) { "Unproven root project name" }
+                name = root.last()
+            }
+            val rendered = """
                 pluginManagement {
                     repositories {
                         gradlePluginPortal()
                         maven { url = 'https://maven.minecraftforge.net/' }
                     }
                 }
-                $remaining
+                rootProject.name = $name
             """.trimIndent() + "\n"
+            script(rendered) {
+                block("pluginManagement") {
+                    block("repositories") {
+                        expect("gradlePluginPortal", "(", ")")
+                        block("maven") { expect("url", "=", "'https://maven.minecraftforge.net/'") }
+                    }
+                }
+                expect("rootProject", ".", "name", "=", name)
+            }
+            return rendered
+        }
+
+        internal fun verifyForge(text: String, context: MigrationContext, archive: Boolean) {
+            val target = context.target
+            script(text) {
+                block("plugins") {
+                    expect("id", "'java'")
+                    expect("id", "'${target.buildPlugin}'", "version", "'${target.buildPluginVersion}'")
+                }
+                identity(archive)
+                expect("java", ".", "toolchain", ".", "languageVersion", "=", "JavaLanguageVersion", ".", "of",
+                    "(", target.javaRelease.toString(), ")")
+                block("minecraft") {
+                    expect("mappings", "channel", ":", "'official'", ",", "version", ":", "project", ".", "minecraft_version")
+                }
+                block("dependencies") {
+                    expect("minecraft", "\"net.minecraftforge:forge:\${project.minecraft_version}-\${project.forge_version}\"")
+                }
+                block("tasks", ".", "named", "(", "'jar'", ")") { expect("finalizedBy", "'reobfJar'") }
+            }
         }
 
         fun plan(plan: ProjectPlan, context: MigrationContext): LoomBuild {
@@ -65,45 +167,46 @@ internal data class LoomBuild(
                 "Explicit Minecraft 1.20.1, profile loader, mod_version and maven_group required"
             }
             val text = plan.read("build.gradle", "gradle")
-            val version = Regex.escape(requireNotNull(source.buildPluginVersion))
-            val plugin = Regex.escape(requireNotNull(source.buildPlugin))
-            // Consume the entire script, including both boundaries of each closure.
-            // A quoted example, a second block or any extra Groovy code cannot satisfy this grammar.
-            val loom = if ("loom_version" in props) {
-                require(props["loom_version"] == source.buildPluginVersion) { "Unverified Loom property" }
-                Regex.escape("\"${'$'}{loom_version}\"")
-            } else """(['"])$version\2"""
-            val header = Regex("""plugins\s*\{\s*id\s+(['"])$plugin\1\s+version\s+$loom\s*}\s*""")
-            val rest = text.trim().let { it.removePrefix(header.matchAt(it, 0)?.value
-                ?: throw IllegalArgumentException("Expected exactly one pinned Fabric Loom plugin")) }
-            val script = Regex(
-                """version\s*=\s*project\.mod_version\s+group\s*=\s*project\.maven_group\s+""" +
-                    """(base\s*\{\s*archivesName\s*=\s*project\.archives_base_name\s*}\s*)?""" +
-                    """dependencies\s*\{\s*([^{}]*(?:\$\{[a-zA-Z_.]+}[^{}]*)*)}\s*""" +
-                    """(processResources\s*\{\s*filesMatching\((?:'fabric\.mod\.json'|"fabric\.mod\.json")\)\s*\{\s*""" +
-                    """expand\s*(?:\(\s*version\s*:\s*project\.version\s*\)|\s+version\s*:\s*project\.version)\s*}\s*})?"""
-            ).matchEntire(rest) ?: throw IllegalArgumentException("Unsupported or ambiguous Loom build DSL")
-            val archive = script.groupValues[1].isNotEmpty()
-            require(archive == ("archives_base_name" in props)) { "Unproven archive name binding" }
-            val dependencies = script.groupValues[2].lines().map { it.trim() }.filter { it.isNotEmpty() }
+            val archive = "archives_base_name" in props
             val yarn = "yarn_mappings" in props
             val api = "fabric_version" in props
-            if (yarn) require(props.getValue("yarn_mappings").matches(Regex("""1\.20\.1\+build\.[0-9]+"""))) {
-                "Unsupported Yarn version"
-            }
-            if (api) require(props.getValue("fabric_version").matches(Regex("""0\.\d+\.\d+\+1\.20\.1"""))) {
-                "Expected Fabric API for 1.20.1"
-            }
-            fun coordinate(configuration: String, module: String, key: String, suffix: String = "") =
-                "$configuration \"$module:\${project.$key}$suffix\""
-            val expected = listOfNotNull(
-                coordinate("minecraft", "com.mojang:minecraft", "minecraft_version"),
-                if (yarn) coordinate("mappings", "net.fabricmc:yarn", "yarn_mappings", ":v2")
-                else "mappings loom.officialMojangMappings()",
-                coordinate("modImplementation", "net.fabricmc:fabric-loader", "loader_version"),
-                if (api) coordinate("modImplementation", "net.fabricmc.fabric-api:fabric-api", "fabric_version") else null,
+            if (yarn) require(props.getValue("yarn_mappings") == "1.20.1+build.10") { "Unreviewed Yarn mapping build" }
+            if (api) require(props.getValue("fabric_version") == "0.92.2+1.20.1") { "Unreviewed Fabric API version" }
+            val dependencies = mutableListOf(
+                listOf("minecraft", "\"com.mojang:minecraft:\${project.minecraft_version}\""),
+                if (yarn) listOf("mappings", "\"net.fabricmc:yarn:\${project.yarn_mappings}:v2\"")
+                else listOf("mappings", "loom", ".", "officialMojangMappings", "(", ")"),
+                listOf("modImplementation", "\"net.fabricmc:fabric-loader:\${project.loader_version}\""),
             )
-            require(dependencies.sorted() == expected.sorted()) { "Unproven dependencies, mappings or Fabric API module" }
+            if (api) dependencies.add(listOf("modImplementation",
+                "\"net.fabricmc.fabric-api:fabric-api:\${project.fabric_version}\""))
+            var expand = false
+            script(text) {
+                block("plugins") {
+                    val plugin = leaf()
+                    require(plugin.size == 4 && plugin[0] == "id" && literal(plugin[1]) == source.buildPlugin &&
+                        plugin[2] == "version" && (if ("loom_version" in props)
+                            props["loom_version"] == source.buildPluginVersion && plugin[3] == "\"\${loom_version}\""
+                        else literal(plugin[3]) == source.buildPluginVersion)) { "Expected pinned Fabric Loom plugin" }
+                }
+                identity(archive)
+                block("dependencies") {
+                    repeat(dependencies.size) {
+                        require(dependencies.remove(leaf())) { "Unproven dependency, mappings or Fabric API module" }
+                    }
+                }
+                if (starts("processResources")) block("processResources") {
+                    // Both single and double quoted descriptor literals are allowed.
+                    val arg = descriptorLiteral()
+                    block("filesMatching", "(", arg, ")") {
+                        val binding = listOf("version", ":", "project", ".", "version")
+                        require(leaf() in listOf(listOf("expand") + binding, listOf("expand", "(") + binding + ")")) {
+                            "Unsupported resource expansion"
+                        }
+                        expand = true
+                    }
+                }
+            }
             val archiveLine = if (archive) "base { archivesName = project.archives_base_name }" else ""
             val forge = """
                 plugins {
@@ -123,6 +226,7 @@ internal data class LoomBuild(
                 }
                 tasks.named('jar') { finalizedBy 'reobfJar' }
             """.trimIndent() + "\n"
+            verifyForge(forge, context, archive)
             plan.replace("build.gradle", forge, "gradle", "Fabric Loom", "ForgeGradle with official mappings")
             val targetProps = propsText.lines().filter { it.substringBefore('=').trim() !in loomKeys }
                 .joinToString("\n").trimEnd() + "\nforge_version=${requireNotNull(target.loaderVersion)}\n"
@@ -140,7 +244,7 @@ internal data class LoomBuild(
                 .joinToString("\n").trimEnd() + "\ndistributionUrl=https\\://services.gradle.org/distributions/" +
                 "gradle-${target.gradleVersion}-bin.zip\ndistributionSha256Sum=${requireNotNull(target.gradleDistributionSha256)}\n"
             plan.replace(WRAPPER, updated, "wrapper", url, "Gradle ${target.gradleVersion} with SHA-256")
-            return LoomBuild(props, yarn, api, script.groupValues[3].isNotEmpty())
+            return LoomBuild(props, yarn, api, expand)
         }
     }
 }

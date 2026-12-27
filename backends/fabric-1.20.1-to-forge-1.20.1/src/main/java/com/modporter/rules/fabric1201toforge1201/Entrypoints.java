@@ -24,7 +24,7 @@ import java.util.Set;
 /** A fresh parser and binding table per compilation unit. No ambient symbol solver or classpath. */
 final class Entrypoints {
     record Edit(String rule, int line, String before, String after) {}
-    record Result(String text, List<Edit> edits) {}
+    record Result(String text, List<Edit> edits, String forgeEntry) {}
 
     static final class Refusal extends IllegalArgumentException {
         final String rule;
@@ -45,7 +45,7 @@ final class Entrypoints {
         if (!proof) throw new Refusal(rule, line(node), reason);
     }
 
-    static Result convert(String source, String path, String entry, String clientEntry, String id,
+    static Result convert(String source, String path, String entry, String clientEntry, String id, String generated,
                           boolean yarn, boolean api) {
         var parser = new JavaParser(new ParserConfiguration()
                 .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17));
@@ -58,6 +58,12 @@ final class Entrypoints {
         for (var type : cu.getTypes()) {
             require(!Set.of("net", "io", "Override").contains(type.getNameAsString()),
                     type, "scope", "Project type shadows an emitted package or annotation");
+        }
+        require(!pkg.equals(generated) && !pkg.startsWith(generated + "."), cu, "scope",
+                "Generated Forge entry collides with a package");
+        for (var type : cu.getTypes()) {
+            require(!(pkg + "." + type.getNameAsString()).equals(generated), type, "scope",
+                    "Generated Forge entry collides with an existing type");
         }
         var imports = new HashMap<String, String>();
         for (var imp : cu.getImports()) {
@@ -92,7 +98,7 @@ final class Entrypoints {
                 require(!owner.startsWith("net.fabricmc.") && !owner.startsWith("net.minecraft."),
                         imp, "scope", "Platform code outside a declared entrypoint");
             }
-            return new Result(source, List.of());
+            return new Result(source, List.of(), null);
         }
 
         require(cu.getTypes().size() == 1 && cu.getType(0).isClassOrInterfaceDeclaration() &&
@@ -128,23 +134,29 @@ final class Entrypoints {
         String marker = client
                 ? "@" + mod + ".EventBusSubscriber(modid = \"" + id + "\", value = net.minecraftforge.api.distmarker.Dist.CLIENT, bus = " + mod + ".EventBusSubscriber.Bus.MOD)"
                 : "@" + mod + "(\"" + id + "\")";
-        clazz.getAnnotations().add(parser.parseAnnotation(marker).getResult().orElseThrow());
-        String bridge;
+        String forgeEntry = null;
         if (client) {
-            bridge = "@net.minecraftforge.eventbus.api.SubscribeEvent public static void mpClientSetup(" +
+            clazz.getAnnotations().add(parser.parseAnnotation(marker).getResult().orElseThrow());
+            String bridge = "@net.minecraftforge.eventbus.api.SubscribeEvent public static void mpClientSetup(" +
                     "net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent mpEvent) {" +
                     "mpEvent.enqueueWork(() -> new " + simple + "().onInitializeClient()); }";
-        } else if (edits.stream().anyMatch(e -> e.rule().equals("registry") || e.rule().equals("item-group"))) {
-            // Forge 47.4 supplies this mod's loading context to the constructor.
-            require(clazz.getFieldByName("mpModBus").isEmpty(), clazz, "scope", "Generated mod bus field collision");
-            clazz.getMembers().add(parser.parseBodyDeclaration(
-                    "private final net.minecraftforge.eventbus.api.IEventBus mpModBus;").getResult().orElseThrow());
-            bridge = "public " + simple + "(net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext mpContext) {" +
-                    "this.mpModBus = mpContext.getModEventBus(); onInitialize(); }";
+            clazz.getMembers().add(parser.parseBodyDeclaration(bridge).getResult().orElseThrow());
         } else {
-            bridge = "public " + simple + "() { onInitialize(); }";
+            // Keep the source class's implicit no-arg constructor inert. Only Forge constructs the adapter.
+            String adapter = simple + "ForgeEntry";
+            String parameter = "";
+            String inject = "";
+            if (edits.stream().anyMatch(e -> e.rule().equals("registry") || e.rule().equals("item-group"))) {
+                require(clazz.getFieldByName("mpModBus").isEmpty(), clazz, "scope", "Generated mod bus field collision");
+                clazz.getMembers().add(parser.parseBodyDeclaration(
+                        "net.minecraftforge.eventbus.api.IEventBus mpModBus;").getResult().orElseThrow());
+                parameter = "net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext mpContext";
+                inject = "instance.mpModBus = mpContext.getModEventBus();";
+            }
+            forgeEntry = parse(parser, "package " + pkg + "; " + marker + " public final class " + adapter +
+                    " { public " + adapter + "(" + parameter + ") { " + simple + " instance = new " + simple +
+                    "(); " + inject + " instance.onInitialize(); } }").toString();
         }
-        clazz.getMembers().add(parser.parseBodyDeclaration(bridge).getResult().orElseThrow());
         edits.add(new Edit(rule, line(clazz), initializer, marker));
         Set<String> retired = new HashSet<>();
         for (var imp : new ArrayList<>(cu.getImports())) {
@@ -168,7 +180,7 @@ final class Entrypoints {
         var checked = parse(parser, output);
         require(originalComments.equals(comments(checked)), clazz, "scope",
                 "Conversion would lose or duplicate a comment");
-        return new Result(output, edits);
+        return new Result(output, edits, forgeEntry);
     }
 
     private static boolean platformName(String value) {
@@ -183,7 +195,7 @@ final class Entrypoints {
 
     private static CompilationUnit parse(JavaParser parser, String source) {
         var parsed = parser.parse(source);
-        if (!parsed.isSuccessful()) throw new Refusal("scope", 1, "Invalid Java 17 compilation unit: " + parsed.getProblems());
+        if (!parsed.isSuccessful()) throw new Refusal("scope", 1, "Invalid Java 17 compilation unit");
         return parsed.getResult().orElseThrow();
     }
 
