@@ -23,12 +23,14 @@ internal class Forge1165To1122StagedWorkspace {
 
     private val pendingWrites = linkedMapOf<Path, String>()
     private val pendingDeletes = linkedSetOf<Path>()
+    private val shimSnapshots = linkedMapOf<Path, String>()
     private val pendingPruneDirs = linkedSetOf<Path>()
 
     fun reset() {
         anyErrors = false
         pendingWrites.clear()
         pendingDeletes.clear()
+        shimSnapshots.clear()
         pendingPruneDirs.clear()
     }
 
@@ -46,6 +48,11 @@ internal class Forge1165To1122StagedWorkspace {
         val norm = path.toAbsolutePath().normalize()
         pendingWrites.remove(norm)
         pendingDeletes.add(norm)
+    }
+
+    fun stageShimDelete(path: Path, verifiedSource: String) {
+        stageDelete(path)
+        shimSnapshots[path.toAbsolutePath().normalize()] = verifiedSource
     }
 
     fun stagePruneEmptyDir(dir: Path) {
@@ -68,6 +75,12 @@ internal class Forge1165To1122StagedWorkspace {
 
     fun commitIfClean() {
         if (anyErrors) return
+        // Recheck all approved Java deletions before the first disk mutation.
+        for ((path, expected) in shimSnapshots) {
+            require(path in pendingDeletes && matchesShimSnapshot(path, expected)) {
+                "Generated shim changed before commit: " + path.fileName
+            }
+        }
         for ((dst, content) in pendingWrites) {
             dst.parent?.let { Files.createDirectories(it) }
             Files.writeString(dst, content, UTF_8)

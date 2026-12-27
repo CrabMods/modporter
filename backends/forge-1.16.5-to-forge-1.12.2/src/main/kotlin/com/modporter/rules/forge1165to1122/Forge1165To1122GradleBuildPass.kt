@@ -94,7 +94,7 @@ internal class Forge1165To1122GradleBuildPass(
         val javaFiles = Files.walk(javaRoot).use { s ->
             s.filter { it.isRegularFile(NOFOLLOW_LINKS) && it.fileName.toString().endsWith(".java") }.toList()
         }
-        val shims = javaFiles.filter { isGeneratedForwardBridgeShim(it) }
+        val shims = javaFiles.filter { verifiedForwardShim(javaRoot, it) != null }
         if (shims.isEmpty()) return false
         val shimNames = shims.map { it.fileName.toString().removeSuffix(".java") }
         val nonShimSources = javaFiles.filter { it !in shims }.map { stripNativeRestorableShimRefs(it.readText(UTF_8)) }
