@@ -49,6 +49,14 @@ internal class FabricToNeo2612ValidationPass(
                 .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
         )
 
+        for ((path, expected) in state.expectedMixins) {
+            if (FabricToNeo2612ProjectLayout.readMixin(path) != expected) {
+                exec.match(FabricToNeo2612RuleIds.VALIDATE_PORTABLE_MIXINS, path, 1).refuse(
+                    RefusalCategory.NON_LOSSLESS_FEATURE, "Rewritten mixin configuration failed validation.",
+                )
+            }
+        }
+
         val parsed = linkedMapOf<Path, CompilationUnit>()
         for (file in info.allJavaFiles) {
             if (file.toAbsolutePath().normalize() in state.removedDatagenFiles) continue

@@ -57,6 +57,7 @@ class Pipeline(
             observedPhase == null || pass.migratesBuildRoot == (observedPhase == ObservedPhase.BUILD_ROOT)
         }.sortedBy { it.order }
         val results = mutableListOf<PassResult>()
+        val staged = mutableMapOf<Int, StagedProjectPass>()
         val unrunPasses = mutableListOf<UnrunPass>()
         var pipelineFailure: Throwable? = null
         try {
@@ -89,6 +90,7 @@ class Pipeline(
 
                 val filtered = summarizePass(pass, result)
 
+                if (!dryRun && pass is StagedProjectPass) staged[results.size] = pass
                 results.add(filtered)
                 logger.info {
                     "Pass '${pass.name}' complete: ${filtered.changeCount} changes " +
@@ -128,6 +130,10 @@ class Pipeline(
                 }
             }
 
+            for ((index, pass) in staged) {
+                val committed = pass.committedResult() ?: continue
+                results[index] = summarizePass(pass, committed)
+            }
             return PipelineResult(results, dryRun, pipelineName, migrationContext, unrunPasses)
         } catch (failure: Throwable) {
             pipelineFailure = failure

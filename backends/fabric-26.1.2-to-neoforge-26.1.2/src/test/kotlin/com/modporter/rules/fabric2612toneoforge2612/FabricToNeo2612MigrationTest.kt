@@ -2,6 +2,9 @@ package com.modporter.rules.fabric2612toneoforge2612
 
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.Pipeline
+import com.modporter.core.pipeline.PipelineResult
+import com.modporter.report.ReportGenerator
+import java.io.IOException
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
@@ -155,6 +158,286 @@ class FabricToNeo2612MigrationTest {
     private fun stagedPipeline() = Pipeline(
         FabricToNeo2612RulePackProvider().stagedPasses(FabricToNeo2612SdkContext()),
     )
+
+    private fun assertVeto(result: PipelineResult) {
+        assertTrue(result.totalErrors > 0)
+        assertEquals(0, result.totalChanges)
+        for (pass in result.passResults) {
+            assertTrue(pass.acceptedMatches.isEmpty())
+            assertTrue(pass.ruleOutcomes().all { it.changes == 0 && it.hiddenChanges == 0 && it.accepted == 0 })
+        }
+    }
+
+    private fun faultPipeline(inject: (Path, Boolean) -> Unit) = Pipeline(
+        FabricToNeo2612RulePackProvider().stagedPasses(FabricToNeo2612SdkContext(), inject),
+    )
+
+    private fun widenerProject(root: Path) {
+        writeFabric2612Project(root, entrypointsJson = "{}", javaFiles = emptyMap(),
+            accessWidenerContent = "accessWidener v2 official\naccessible class demo/Owner\n")
+    }
+
+    @Test
+    fun inactiveLoomWidenersRefuseInsideAndOutsideTheBlock() {
+        val assign = """accessWidenerPath = file("src/main/resources/a.aw")"""
+        for (kts in listOf(false, true)) {
+            for ((i, body) in listOf(
+                "loom {\nif (false)\n$assign\n}",
+                "if (false)\n// still conditional\nloom {\n$assign\n}",
+                "if (false)\nloom {\naccessWidenerPath.set(file(\"src/main/resources/a.aw\"))\n}",
+                "loom {\n$assign\nother()\n}", "loom {\nother()\n$assign\n}",
+                "loom {\n$assign\n$assign\n}", "configure {\nloom {\n$assign\n}\n}",
+                "loom {\n$assign\n.orElse(other)\n}", "loom {\n$assign\n}\nloom { other() }",
+                "loom {\n->\n$assign\n}",
+            ).withIndex()) {
+                val root = tempDir.resolve("inactive-$kts-$i")
+                writeFabric2612Project(root, kotlinDsl = kts, entrypointsJson = "{}", javaFiles = emptyMap())
+                val build = root.resolve(if (kts) "build.gradle.kts" else "build.gradle")
+                build.writeText(build.readText() + body)
+                root.resolve("src/main/resources/a.aw").writeText("accessWidener v2 official\naccessible class demo/Owner\n")
+                val before = tree(root)
+                val result = stagedPipeline().run(root)
+                assertVeto(result)
+                assertTrue(result.passResults.flatMap { it.refusals }.any { it.ruleId == FabricToNeo2612RuleIds.ACCESS_WIDENER }, body)
+                assertEquals(before, tree(root))
+            }
+        }
+    }
+
+    @Test
+    fun sharedParserPreservesScopedExamplesAndRejectsMalformedScripts() {
+        for (kts in listOf(false, true)) {
+            val root = tempDir.resolve("scopes-$kts")
+            writeFabric2612Project(root, kotlinDsl = kts, entrypointsJson = "{}", javaFiles = emptyMap())
+            val suffix = if (kts) ".kts" else ""
+            val build = root.resolve("build.gradle$suffix")
+            val examples = "tasks.register(\"example\") {\n    loom { keep() }\n}\n" +
+                "/*\nloom { keep() }\n*/\nprintln(\"id 'fabric-loom' version 'example'\")\n" +
+                "println(\"net.fabricmc:fabric-loader:keep\")\n"
+            build.writeText(build.readText() + examples)
+            val settings = root.resolve("settings.gradle$suffix")
+            for (file in listOf(settings, build)) {
+                val valid = file.readText()
+                file.writeText(valid + "\nrepositories { broken( ] }\n")
+                val before = tree(root)
+                val result = stagedPipeline().run(root)
+                assertVeto(result)
+                assertTrue(result.passResults.flatMap { it.refusals }.any { it.file == file.fileName })
+                assertEquals(before, tree(root))
+                file.writeText(valid)
+            }
+            val result = stagedPipeline().run(root)
+            assertEquals(0, result.totalErrors, result.passResults.toString())
+            assertTrue(examples in build.readText())
+            for (file in listOf(settings, build)) FabricToNeo2612Gradle.document(file, file.readText())
+        }
+    }
+
+    @Test
+    fun secondWriteFailureRestoresOriginalEntries() {
+        val root = tempDir.resolve("second-write")
+        widenerProject(root)
+        val before = tree(root)
+        val first = root.resolve("build.gradle")
+        val key = Files.getAttribute(first, "basic:fileKey")
+        var writes = 0
+        val result = faultPipeline { _, deleting ->
+            if (!deleting && ++writes == 2) {
+                assertTrue("net.neoforged.moddev" in first.readText())
+                throw IOException("fault in $root")
+            }
+        }.run(root)
+        assertEquals(2, writes)
+        assertVeto(result)
+        assertEquals(key, Files.getAttribute(first, "basic:fileKey"))
+        assertEquals(before, tree(root))
+    }
+
+    @Test
+    fun finalDeleteFailureReversesWritesDirectoriesAndEarlierDelete() {
+        val root = tempDir.resolve("final-delete")
+        widenerProject(root)
+        val before = tree(root)
+        var deletes = 0
+        val result = faultPipeline { path, deleting ->
+            if (deleting && ++deletes == 2) {
+                assertEquals("fabric.mod.json", path.fileName.toString())
+                assertFalse(root.resolve("src/main/resources/demo_mod.accesswidener").exists())
+                assertTrue(root.resolve("src/main/resources/META-INF/neoforge.mods.toml").exists())
+                throw IOException("delete fault")
+            }
+        }.run(root)
+        assertEquals(2, deletes)
+        assertVeto(result)
+        assertEquals(before, tree(root))
+    }
+
+    @Test
+    fun concurrentEditsReplacementsAndNewDestinationsSurvive() {
+        for (mode in listOf("bytes", "identity", "new", "inventory")) {
+            val root = tempDir.resolve(mode)
+            widenerProject(root)
+            val original = tree(root)
+            val descriptor = root.resolve("src/main/resources/fabric.mod.json")
+            val extra = root.resolve("added.txt")
+            val toml = root.resolve("src/main/resources/META-INF/neoforge.mods.toml")
+            var triggered = false
+            var key: Any? = null
+            val result = faultPipeline { path, deleting ->
+                if (!triggered && (mode == "new" && root.resolve(path) == toml ||
+                        mode != "new" && deleting && root.resolve(path) == descriptor)) {
+                    triggered = true
+                    when (mode) {
+                        "bytes" -> descriptor.writeText("edited during publication")
+                        "identity" -> {
+                            val replacement = tempDir.resolve("new-descriptor")
+                            Files.copy(descriptor, replacement, java.nio.file.StandardCopyOption.COPY_ATTRIBUTES)
+                            Files.move(replacement, descriptor, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                            key = Files.getAttribute(descriptor, "basic:fileKey")
+                        }
+                        "new" -> {
+                            Files.createDirectories(toml.parent)
+                            toml.writeText("external")
+                        }
+                        "inventory" -> extra.writeText("new input")
+                        else -> error("unexpected mode")
+                    }
+                }
+            }.run(root)
+            assertTrue(triggered, mode)
+            assertVeto(result)
+            when (mode) {
+                "identity" -> assertEquals(key, Files.getAttribute(descriptor, "basic:fileKey"))
+                "bytes" -> assertEquals("edited during publication", descriptor.readText())
+                "new" -> assertEquals("external", toml.readText())
+                "inventory" -> assertEquals("new input", extra.readText())
+            }
+            val actual = tree(root)
+            for ((path, bytes) in original) {
+                if (mode != "bytes" || root.resolve(path) != descriptor) assertEquals(bytes, actual[path], "$mode $path")
+            }
+        }
+    }
+
+    @Test
+    fun fullInventoryIsRecheckedBeforeTheFirstWrite() {
+        for (mode in listOf("add", "edit", "remove")) {
+            val root = tempDir.resolve("drift-$mode")
+            widenerProject(root)
+            val untouched = root.resolve("README.txt")
+            untouched.writeText("initial")
+            var writes = 0
+            val passes = FabricToNeo2612RulePackProvider().stagedPasses(FabricToNeo2612SdkContext()) { _, _ -> writes++ }
+            try {
+                for (pass in passes.dropLast(1)) {
+                    val pending = pass.apply(root)
+                    assertEquals(0, pending.errorCount)
+                    assertEquals(0, pending.changeCount)
+                }
+                when (mode) {
+                    "add" -> root.resolve("src/main/resources/added.json").writeText("{}")
+                    "edit" -> untouched.writeText("edited by another writer")
+                    "remove" -> Files.delete(untouched)
+                }
+                val external = tree(root)
+                val result = passes.last().apply(root)
+                assertTrue(result.errors.any { "Publication failed" in it })
+                assertEquals(0, writes)
+                assertEquals(external, tree(root))
+            } finally {
+                passes.filterIsInstance<com.modporter.core.pipeline.ProjectScopedPass>().forEach { it.finishProject(root) }
+            }
+        }
+    }
+
+    @Test
+    fun lateVetoClearsAllCountsAndPreservesRegisteredRules() {
+        val root = tempDir.resolve("counts")
+        eventProject(root, "Decision.HOOK.register(v -> true);")
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() + "\nloom { accessWidenerPath = file(\"missing.aw\") }")
+        val before = tree(root)
+        val passes = FabricToNeo2612RulePackProvider().stagedPasses(FabricToNeo2612SdkContext())
+        val result = Pipeline(passes, com.modporter.core.pipeline.Confidence.HIGH).run(root)
+        assertVeto(result)
+        assertEquals(4, result.passResults.size)
+        assertTrue(passes.all { it.registeredRuleIds.isNotEmpty() })
+        assertEquals(passes.map { it.registeredRuleIds }, result.passResults.map { it.registeredRuleIds })
+        assertTrue(result.passResults.flatMap { it.refusals }.any { it.ruleId == FabricToNeo2612RuleIds.ACCESS_WIDENER })
+        assertEquals(before, tree(root))
+    }
+
+    @Test
+    fun markdownAndRuleReportsArePortableAcrossDisjointRoots() {
+        for (mode in listOf("apply", "refusal", "exception", "analyze")) {
+            val reports = listOf("private-alpha", "private-beta").map { host ->
+                val root = tempDir.resolve("$host/$mode")
+                eventProject(root, if (mode == "refusal") "Decision.HOOK.addPhaseOrdering(a,b);" else "Decision.HOOK.register(v -> true);")
+                val props = root.resolve("gradle.properties")
+                props.writeText(props.readText() + "org.gradle.java.home=$root/private-sdk\n")
+                val result = when (mode) {
+                    "exception" -> faultPipeline { _, _ -> throw IOException("$root/private-io C:\\Users\\hidden\\files") }.run(root)
+                    "analyze" -> Pipeline(FabricToNeo2612RulePackProvider().stagedPasses(FabricToNeo2612SdkContext()), dryRun = true).run(root)
+                    else -> stagedPipeline().run(root)
+                }
+                val changes = result.passResults.flatMap { it.changes }
+                val refusals = result.passResults.flatMap { it.refusals }
+                if (mode == "apply" || mode == "analyze") assertTrue(changes.isNotEmpty())
+                if (mode == "apply") assertEquals(0, result.totalErrors)
+                if (mode == "refusal") assertTrue(refusals.any { it.file == Path.of("src/main/java/demo/Decision.java") })
+                if (mode == "exception") assertVeto(result)
+                assertTrue((changes.map { it.file } + refusals.map { it.file }).all { !it.isAbsolute && !it.startsWith("..") })
+                val md = tempDir.resolve("out.md")
+                val json = tempDir.resolve("rules.json")
+                ReportGenerator().generate(result, md)
+                ReportGenerator().generateRuleReport(result, json)
+                val text = md.readText() + json.readText()
+                if (mode == "refusal") assertTrue("src/main/java/demo/Decision.java" in md.readText() && "src/main/java/demo/Decision.java" in json.readText())
+                for (marker in listOf(host, tempDir.toString(), "private-io", "hidden\\", "modporter-fabric2612-", "modporter-preview-")) {
+                    assertFalse(marker in text || marker in result.toString(), marker)
+                }
+                text
+            }
+            assertEquals(reports.first(), reports.last(), mode)
+        }
+    }
+
+    @Test
+    fun missingAndMalformedMixinDeclarationsVetoPublication() {
+        val malformed = listOf(null, "{", "[]", "null", "{}", """{"package":"demo","mixins":[1]}""",
+            """{"package":"demo","client":"bad"}""", """{"package":"demo","required":"true"}""",
+            """{"package":"demo","compatibilityLevel":false}""", """{"package":"demo","injectors":[]}""")
+        val declarations = listOf("null", "{}", "[false]", """[{"config":[]} ]""", """["../x.json"]""")
+        val cases = malformed.map { """["demo.mixins.json"]""" to it } + declarations.map { it to null }
+        for ((i, case) in cases.withIndex()) {
+            val root = tempDir.resolve("mixin-$i")
+            widenerProject(root)
+            val fmj = root.resolve("src/main/resources/fabric.mod.json")
+            fmj.writeText(fmj.readText().replaceFirst("{", """{"mixins":${case.first},"""))
+            case.second?.let { root.resolve("src/main/resources/demo.mixins.json").writeText(it) }
+            val before = tree(root)
+            val result = stagedPipeline().run(root)
+            assertVeto(result)
+            assertTrue(result.passResults.flatMap { it.refusals }.any { it.ruleId == FabricToNeo2612RuleIds.METADATA_MIXIN_CONFIG })
+            assertEquals(before, tree(root))
+        }
+    }
+
+    @Test
+    fun finalValidationReopensRewrittenMixinAfterDescriptorRetirement() {
+        val root = tempDir.resolve("reopen")
+        writeFabric2612Project(root, entrypointsJson = "{}", javaFiles = emptyMap(),
+            mixinConfigs = mapOf("a.json" to """{"package":"demo","mixins":[],"refmap":"old"}"""))
+        val sdk = FabricToNeo2612SdkContext()
+        val config = root.resolve("src/main/resources/a.json")
+        assertEquals(0, FabricToNeo2612BuildAndMetadataPass(sdk).apply(root).errorCount)
+        assertTrue("JAVA_25" in config.readText() && "refmap" !in config.readText())
+        assertEquals(0, FabricToNeo2612ValidationPass(sdk).apply(root).errorCount)
+        config.writeText("""{"package":"other","mixins":[],"compatibilityLevel":"JAVA_25"}""")
+        assertTrue(FabricToNeo2612ValidationPass(sdk).apply(root).refusals.any {
+            it.ruleId == FabricToNeo2612RuleIds.VALIDATE_PORTABLE_MIXINS && it.file == config
+        })
+    }
 
     private fun eventProject(root: Path, use: String, literal: String = "Decision.class") {
         writeFabric2612Project(root, entrypointsJson = "{}", javaFiles = mapOf(
@@ -704,7 +987,7 @@ class FabricToNeo2612MigrationTest {
         val before = tree(root)
         val failure = pipeline.run(root)
         assertTrue(failure.passResults.last().refusals.any {
-            it.ruleId == FabricToNeo2612RuleIds.VALIDATE_NO_FABRIC_APIS && it.file.startsWith(root)
+            it.ruleId == FabricToNeo2612RuleIds.VALIDATE_NO_FABRIC_APIS && it.file == Path.of("src/main/java/$relative")
         })
         assertEquals(before, tree(root))
         val java = root.resolve("src/main/java/$relative")

@@ -49,6 +49,7 @@ internal class FabricToNeo2612SdkContext(val sdkPair: SdkPair? = null) {
         var needsClientModelLayerBridge: Boolean = false
         var needsClientBootstrap: Boolean = false
         var convertedAccessTransformerRelPath: String? = null
+        val expectedMixins = linkedMapOf<Path, kotlinx.serialization.json.JsonObject>()
         val removedDatagenFiles: MutableSet<Path> = linkedSetOf()
         val clientEventBridges: MutableSet<String> = linkedSetOf()
     }

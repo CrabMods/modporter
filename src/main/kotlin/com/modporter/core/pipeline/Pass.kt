@@ -1,6 +1,7 @@
 package com.modporter.core.pipeline
 
 import java.nio.file.Path
+import kotlin.io.path.invariantSeparatorsPathString
 
 /**
  * Confidence level for a transformation.
@@ -36,7 +37,7 @@ data class RuleRefusal(val ruleId: String, val file: Path, val line: Int, val re
         require(ruleId.isNotBlank() && reason.isNotBlank())
     }
 
-    override fun toString() = "$file:$line [$ruleId] $reason"
+    override fun toString() = "${file.invariantSeparatorsPathString}:$line [$ruleId] $reason"
 }
 
 /** The rule emitted an explicit default when the source did not establish an exact mapping. */

@@ -9,3 +9,9 @@ interface ProjectScopedPass : Pass {
     /** Called once even when the pipeline fails before this pass runs. */
     fun finishProject(projectDir: Path)
 }
+
+/** A transaction can publish several passes together. Until commit, apply returns diagnostics only.
+ * The pipeline resolves each committed result before confidence filtering and project cleanup. */
+interface StagedProjectPass : ProjectScopedPass {
+    fun committedResult(): PassResult?
+}

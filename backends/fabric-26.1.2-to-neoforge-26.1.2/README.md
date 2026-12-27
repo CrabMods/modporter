@@ -5,9 +5,24 @@ registered passes run on a private copy of the project during application.
 Validation sees the rewritten Java, generated helpers and removed datagen
 sources together. The backend publishes the changed files only after every
 pass runs in order on the same project without errors, refusals, skipped
-shapes or fallbacks. A refused conversion can still report proposed edits.
-The CLI's initial output copy remains unchanged. This guard covers rule
-refusals. It cannot roll back an I/O failure during publication.
+shapes or fallbacks. The report attributes changes and accepted matches to
+their original passes only after commit. Refusals keep the rule ID and a
+project-relative location. A blocked run reports zero applied changes.
+
+Publication checks the copied inventory, physical file identities and
+SHA-256 digests before making changes. It moves originals into a private
+sibling journal and links prepared files into vacant names. A failed write
+or retirement reverses completed operations in reverse order. If another
+writer prevents restoration, the journal retains the originals by relative
+path under `original/` for manual recovery. The project needs a writable
+parent on the same filesystem and support for hard links. Recovery covers
+exceptions within the process. A process crash or a concurrent reader can
+still observe a partial transaction.
+
+Declared mixin configurations must resolve uniquely under a resource root.
+Missing files, invalid JSON and malformed declaration or list shapes block
+conversion. Validation reopens each staged configuration and compares it
+with the reviewed JSON after `fabric.mod.json` retirement.
 
 ## Project-defined events
 
@@ -49,6 +64,8 @@ does not establish the artifact variant.
 
 ## Gradle plugin resolution and resource expansion
 
+The shared `GradleDslParser` parses the actual Groovy or Kotlin dialect.
+Edits use scoped statements and both rendered scripts are parsed again.
 Settings migration removes a standalone Loom `eachPlugin` mapping only
 when its plugin ID guard and module selection are recognized. Independent
 mappings stay intact. Mixed clauses require review.
@@ -80,7 +97,10 @@ loom {
 }
 ```
 
-The path must be a literal under the main resources directory. When
+The call must be unconditional and contain only the single resolved
+assignment. A condition on a preceding line, an extra statement or a
+second binding blocks conversion. The path must be a literal under the
+main resources directory. When
 `fabric.mod.json` also declares the widener, both declarations must select
 the same file. Missing files, traversal, computed paths, ambiguous bindings
 and an existing target transformer block publication. An undeclared file

@@ -4,6 +4,7 @@ import com.modporter.core.pipeline.Pass
 import com.modporter.registry.PipelineOptions
 import com.modporter.routes.MigrationContext
 import com.modporter.rules.RulePackProvider
+import java.nio.file.Path
 
 /**
  * Rule pack migrating unobfuscated Java 25 Fabric 26.1.2 mods
@@ -21,8 +22,11 @@ class FabricToNeo2612RulePackProvider : RulePackProvider {
         return stagedPasses(FabricToNeo2612SdkContext(options.sdkPair))
     }
 
-    internal fun stagedPasses(sdkContext: FabricToNeo2612SdkContext): List<Pass> {
-        val staging = FabricToNeo2612Staging(sdkContext)
+    internal fun stagedPasses(
+        sdkContext: FabricToNeo2612SdkContext,
+        beforeOperation: (Path, Boolean) -> Unit = { _, _ -> },
+    ): List<Pass> {
+        val staging = FabricToNeo2612Staging(sdkContext, beforeOperation)
         return listOf(
             FabricToNeo2612ApiPass(sdkContext),
             FabricToNeo2612EntrypointAndBridgePass(sdkContext),

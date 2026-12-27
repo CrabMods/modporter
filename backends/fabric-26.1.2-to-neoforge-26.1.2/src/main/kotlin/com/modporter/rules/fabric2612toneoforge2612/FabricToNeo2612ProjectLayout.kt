@@ -1,5 +1,7 @@
 package com.modporter.rules.fabric2612toneoforge2612
 
+import com.modporter.core.pipeline.GradleDslDialect
+import com.modporter.core.pipeline.GradleDslParser
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -25,7 +27,8 @@ internal object FabricToNeo2612ProjectLayout {
     data class MixinDeclaration(
         val configName: String,
         val environment: String,
-        val configPath: Path?,
+        val configPath: Path,
+        val config: JsonObject,
         val packageName: String?,
         val required: Boolean,
         val commonMixins: List<String>,
@@ -65,6 +68,7 @@ internal object FabricToNeo2612ProjectLayout {
         val metadata: FabricModMetadata?,
         val fabricModJsonParseError: String?,
         val mixinDeclarations: List<MixinDeclaration>,
+        val invalidMixin: Path?,
         val properties: Map<String, String>,
     ) {
         val primaryJavaRoot: Path get() = javaRoots.firstOrNull() ?: root.resolve("src/main/java")
@@ -76,12 +80,6 @@ internal object FabricToNeo2612ProjectLayout {
                 }
             }.distinct()
     }
-
-    private val SRC_DIR_PLUS_EQ = Regex(
-        """(?m)^\s*sourceSets\.main\.(java|resources)\.srcDirs\s*\+=\s*(?:\[\s*)?([^\]\r\n]+?)(?:\s*\])?\s*$"""
-    )
-    private val QUOTED = Regex("""['"]([^'"]+)['"]""")
-    private val SPLIT_ENV_RX = Regex("""\bsplitEnvironmentSourceSets\s*\(\s*\)""")
 
     fun parseProperties(projectDir: Path): Map<String, String> {
         val f = projectDir.resolve("gradle.properties")
@@ -166,7 +164,10 @@ internal object FabricToNeo2612ProjectLayout {
             .map { root.resolve(it) }
             .firstOrNull { it.isRegularFile() }
 
-        val hasSplitClient = (buildText != null && SPLIT_ENV_RX.containsMatchIn(buildText)) ||
+        val script = buildFile?.let { GradleDslParser.parse(checkNotNull(buildText), GradleDslDialect.fromFileName(it.fileName.toString())) }
+        val hasSplitClient = script?.blocks("loom")?.any { block ->
+            block.statements.any { it.words == listOf("splitEnvironmentSourceSets", "(", ")") }
+        } == true ||
             root.resolve("src/client/java").isDirectory()
         val hasGeneratedResources = root.resolve("src/main/generated").isDirectory()
 
@@ -179,13 +180,20 @@ internal object FabricToNeo2612ProjectLayout {
             if (root.resolve("src/client/java").isDirectory()) javaRels.add("src/client/java")
             if (root.resolve("src/client/resources").isDirectory()) resRels.add("src/client/resources")
         }
-        if (buildText != null) {
-            for (m in SRC_DIR_PLUS_EQ.findAll(buildText)) {
-                val target = if (m.groupValues[1] == "java") javaRels else resRels
-                for (lit in QUOTED.findAll(m.groupValues[2])) {
-                    val rel = lit.groupValues[1].trim()
-                    if (rel.isNotEmpty()) target.add(rel)
-                }
+        for (stmt in script?.topLevelStatements.orEmpty()) {
+            val target = when (stmt.headName) {
+                "sourceSets.main.java.srcDirs" -> javaRels
+                "sourceSets.main.resources.srcDirs" -> resRels
+                else -> continue
+            }
+            if (stmt.tokens.getOrNull(7)?.text != "+=") continue
+            val values = stmt.tokens.drop(8)
+            val items = if (values.firstOrNull()?.text == "[" && values.last().text == "]")
+                values.drop(1).dropLast(1) else values
+            require(items.size % 2 == 1)
+            for ((i, token) in items.withIndex()) {
+                if (i % 2 == 1) require(token.text == ",")
+                else target.add(requireNotNull(token.unquotedLiteralOrNull()))
             }
         }
         val javaRoots = javaRels.map { confined(root, it) }.filter { it.isDirectory() }.ifEmpty { listOf(root.resolve("src/main/java")) }
@@ -196,11 +204,12 @@ internal object FabricToNeo2612ProjectLayout {
         var metadata: FabricModMetadata? = null
         var parseError: String? = null
         val mixins = mutableListOf<MixinDeclaration>()
+        var invalidMixin: Path? = null
 
         if (fmj != null) {
             val parsed = runCatching { Json.parseToJsonElement(fmj.readText()).jsonObject }
             if (parsed.isFailure) {
-                parseError = parsed.exceptionOrNull()?.message ?: "Invalid fabric.mod.json"
+                parseError = "Invalid fabric.mod.json"
             } else {
                 val obj = parsed.getOrThrow()
                 val id = resolvePropertyTemplate(
@@ -248,29 +257,34 @@ internal object FabricToNeo2612ProjectLayout {
                     rawObject = obj,
                 )
 
-                val arr = obj["mixins"] as? JsonArray
-                if (arr != null) {
-                    for (el in arr) {
-                        val (cfgName, env) = when (el) {
-                            is JsonPrimitive -> el.content to "*"
-                            is JsonObject -> (el["config"]?.jsonPrimitive?.content ?: continue) to
-                                (el["environment"]?.jsonPrimitive?.content ?: "*")
-                            else -> continue
+                if ("mixins" in obj) {
+                    val declarations = obj["mixins"] as? JsonArray
+                    if (declarations == null) invalidMixin = fmj
+                    for (declaration in declarations.orEmpty()) {
+                        val entry = declaration as? JsonObject
+                        val cfgName = string(if (entry == null) declaration else entry["config"])
+                        val env = if (entry != null && "environment" in entry) string(entry["environment"]) else "*"
+                        if (cfgName == null || env == null || env !in setOf("*", "client", "server") ||
+                            cfgName.split('/').any { it.isBlank() || it == "." || it == ".." || '\\' in it || ':' in it } ||
+                            mixins.any { it.configName == cfgName }
+                        ) {
+                            invalidMixin = fmj
+                            break
                         }
-                        val cfgPath = resRoots.map { confined(it, cfgName) }.firstOrNull { it.isRegularFile() }
-                        val cfgObj = cfgPath?.let { p -> runCatching { Json.parseToJsonElement(p.readText()).jsonObject }.getOrNull() }
-                        mixins.add(
-                            MixinDeclaration(
-                                configName = cfgName,
-                                environment = env,
-                                configPath = cfgPath,
-                                packageName = cfgObj?.get("package")?.jsonPrimitive?.content,
-                                required = cfgObj?.get("required")?.jsonPrimitive?.booleanOrNull ?: true,
-                                commonMixins = (cfgObj?.get("mixins") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty(),
-                                clientMixins = (cfgObj?.get("client") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty(),
-                                serverMixins = (cfgObj?.get("server") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty(),
-                            )
-                        )
+                        val file = resRoots.map { it.resolve(cfgName) }.singleOrNull { it.isRegularFile() }
+                        if (file == null) {
+                            invalidMixin = fmj
+                            break
+                        }
+                        val config = readMixin(file)
+                        if (config == null) {
+                            invalidMixin = file
+                            break
+                        }
+                        fun names(key: String) = (config[key] as? JsonArray).orEmpty().map { it.jsonPrimitive.content }
+                        mixins.add(MixinDeclaration(cfgName, env, file, config, string(config["package"]),
+                            config["required"]?.jsonPrimitive?.booleanOrNull ?: true,
+                            names("mixins"), names("client"), names("server")))
                     }
                 }
             }
@@ -290,8 +304,32 @@ internal object FabricToNeo2612ProjectLayout {
             metadata = metadata,
             fabricModJsonParseError = parseError,
             mixinDeclarations = mixins,
+            invalidMixin = invalidMixin,
             properties = props,
         )
+    }
+
+    private fun string(value: JsonElement?) =
+        (value as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotBlank() }?.content
+
+    fun readMixin(file: Path): JsonObject? {
+        val obj = runCatching { Json.parseToJsonElement(file.readText()).jsonObject }.getOrNull() ?: return null
+        if (string(obj["package"]) == null) return null
+        for (key in listOf("refmap", "compatibilityLevel", "plugin", "minVersion", "target", "parent")) {
+            if (key in obj && string(obj[key]) == null) return null
+        }
+        for (key in listOf("required", "verbose", "setSourceFile")) {
+            if (key !in obj) continue
+            val flag = obj[key] as? JsonPrimitive ?: return null
+            if (flag.isString || flag.booleanOrNull == null) return null
+        }
+        for (key in listOf("mixins", "client", "server")) {
+            if (key !in obj) continue
+            val names = obj[key] as? JsonArray ?: return null
+            if (names.any { string(it) == null }) return null
+        }
+        if (listOf("injectors", "overwrites").any { it in obj && obj[it] !is JsonObject }) return null
+        return obj
     }
 
     fun isFabricProject(projectDir: Path): Boolean {
@@ -304,8 +342,7 @@ internal object FabricToNeo2612ProjectLayout {
     }
 
     fun resolvePropertyTemplate(raw: String, props: Map<String, String>): String {
-        val rx = Regex("""\$\{(?:project\.)?([A-Za-z0-9_.-]+)\}""")
-        return rx.replace(raw) { m ->
+        return FabricToNeo2612Properties.placeholder.replace(raw) { m ->
             val key = m.groupValues[1]
             props[key] ?: when (key) {
                 "version" -> props["mod_version"]

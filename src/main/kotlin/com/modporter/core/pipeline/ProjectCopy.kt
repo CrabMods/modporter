@@ -11,6 +11,13 @@ object ProjectCopy {
         val target = resolveDestination(destination)
         require(!target.startsWith(root)) { "Output must not be inside the source project" }
         require(!target.exists() || Files.list(target).use { it.findAny().isEmpty }) { "Output directory must be empty: $target" }
+        visitInputs(root, { target.resolve(it).createDirectories() }) { relative ->
+            Files.copy(root.resolve(relative), target.resolve(relative), StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+
+    /** Enumerate exactly the inputs that copy() would retain, without following links. */
+    fun visitInputs(root: Path, directory: (Path) -> Unit, input: (Path) -> Unit) {
         val generated = setOf(".git", ".gradle", "build", "out", "run", "run-client", "run-server", "runs")
         Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
             override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
@@ -18,13 +25,13 @@ object ProjectCopy {
                     dir.parent?.resolve("build.gradle.kts")?.isRegularFile() == true
                 if (dir != root && parentBuild && dir.name in generated) return FileVisitResult.SKIP_SUBTREE
                 if (dir == root.resolve(".modporter/tmp")) return FileVisitResult.SKIP_SUBTREE
-                target.resolve(root.relativize(dir)).createDirectories()
+                directory(root.relativize(dir))
                 return FileVisitResult.CONTINUE
             }
             override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
                 require(!attrs.isSymbolicLink) { "Linked project input needs an explicit source copy: $file" }
                 if (file.parent == root && file.name == ".git") return FileVisitResult.CONTINUE
-                Files.copy(file, target.resolve(root.relativize(file)), StandardCopyOption.REPLACE_EXISTING)
+                input(root.relativize(file))
                 return FileVisitResult.CONTINUE
             }
         })
