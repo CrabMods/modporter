@@ -53,13 +53,13 @@ internal class ForgeToFabricPass(
         fun refused(reason: String, line: Int = 1) = PassResult(name, emptyList(),
             refusals = listOf(RuleRefusal(rule, reportPath(file), line, reason)), registeredRuleIds = registeredRuleIds)
 
-        val inputs: Map<String, FileImage>
+        val inputs: ProjectInputs
         val writes = linkedMapOf<String, String?>()
         val changes = mutableListOf<Change>()
         val matches: List<String>
         try {
             inputs = inspect(root) { file = it }
-            val before = inputs.mapValues { it.value.text }
+            val before = inputs.files.mapValues { it.value.text }
             fun wholeFile(path: String, text: String?, owner: String) {
                 writes[path] = text
                 changes += Change(reportPath(path), 1, "Convert $path", before[path].orEmpty(), text.orEmpty(),
@@ -109,13 +109,19 @@ internal class ForgeToFabricPass(
                 else -> "Unsupported or changed project layout"
             })
         }
-        val notes = if (write) publish(root, inputs, writes, beforePublish) else emptyList()
+        val notes = try {
+            if (write) publish(root, inputs, writes, beforePublish) else emptyList()
+        } catch (conflict: ResourceConflict) {
+            file = conflict.relative
+            return refused("Resource inventory changed or conditions could not be verified during publication")
+        }
         return PassResult(name, changes, notes = notes, acceptedMatches = matches, registeredRuleIds = registeredRuleIds)
     }
 
-    private fun inspect(root: Path, inspecting: (String) -> Unit): Map<String, FileImage> {
+    private fun inspect(root: Path, inspecting: (String) -> Unit): ProjectInputs {
         require(root.toRealPath() == root && Files.isDirectory(root, NOFOLLOW_LINKS)) { "Indirect project root" }
         val read = linkedMapOf<String, FileImage>()
+        val resources = linkedMapOf<String, ResourceImage>()
         val required = setOf("settings.gradle", "build.gradle", "gradle.properties", TOML, WRAPPER)
         Files.walk(root).use { stream ->
             stream.sorted().forEach { path ->
@@ -145,11 +151,7 @@ internal class ForgeToFabricPass(
                             key.startsWith("src/main/resources/assets/") || key.startsWith("src/main/resources/data/")) {
                             "Unclassified source or resource $key"
                         }
-                        if (lower.endsWith(".json") || lower.endsWith(".mcmeta")) {
-                            val image = FileImage.read(path)
-                            ResourceConditions.verify(key, image.text)
-                            read[key] = image
-                        }
+                        resources[key] = ResourceImage.read(path, key)
                     }
                 }
             }
@@ -158,7 +160,7 @@ internal class ForgeToFabricPass(
         require(read.keys.containsAll(required)) { "Missing ${required - read.keys}" }
         require(read.keys.any { it.endsWith(".java") }) { "No Java sources" }
         require(Files.notExists(root.resolve(JSON), NOFOLLOW_LINKS)) { "Fabric descriptor already exists" }
-        return read
+        return ProjectInputs(read, resources)
     }
 }
 

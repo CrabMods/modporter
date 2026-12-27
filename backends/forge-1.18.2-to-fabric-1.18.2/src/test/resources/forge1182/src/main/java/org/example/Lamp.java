@@ -13,6 +13,7 @@ public final class Lamp {
     public static final String ID = "signal_lamp";
     private static final DeferredRegister<Item> ITEMS = DeferredRegister.create(ForgeRegistries.ITEMS, ID);
     public static final RegistryObject<Item> LAMP = ITEMS.register("lamp", () -> new Item(new Item.Properties()));
+    public static final RegistryObject<Item> SHADE = ITEMS.register("shade", () -> new Item(new Item.Properties()));
 
     public Lamp() {
         IEventBus bus = FMLJavaModLoadingContext.get().getModEventBus();

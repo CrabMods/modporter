@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import zipfile
@@ -15,10 +16,73 @@ BACKEND = Path(__file__).resolve().parents[1]
 # 27 removed imports plus the three retained Item/KeyMapping type references.
 EXPECTED = {
     "layout": (0, 0), "sdk": (0, 0), "gradle": (4, 0), "metadata": (2, 0),
-    "scope": (30, 0), "entrypoint": (12, 4), "registry": (3, 1),
+    "scope": (30, 0), "entrypoint": (12, 4), "registry": (4, 2),
     "lifecycle": (1, 1), "tick": (2, 2), "interaction": (2, 2), "command": (1, 1),
     "keybinding": (1, 1), "render": (1, 1), "tooltip": (1, 1),
 }
+
+# Schema v1 only gives totals in JSON. Match moved code to its original declaration
+# in the Markdown report, where the full before/after text is available.
+EDIT = re.compile(r"^- \*\*([^*\n]+):([1-9][0-9]*)\*\* - Convert ([a-z]+)\n"
+                  r"  - Before: `([^`]*)`\n  - After: `([^`]*)`$", re.MULTILINE)
+HANDLERS = {
+    ("Display", 16, "render"): "HudRenderCallback.EVENT.register(",
+    ("Display", 23, "tooltip"): "ItemTooltipCallback.EVENT.register(",
+    ("Display", 28, "tick"): "ClientTickEvents.START_CLIENT_TICK.register((_mpClient) -> { frames++; });",
+    ("Hooks", 17, "lifecycle"): "ServerLifecycleEvents.SERVER_STARTED.register(",
+    ("Hooks", 22, "tick"): "ServerTickEvents.END_SERVER_TICK.register((_mpServer) -> { ticks++; });",
+    ("Hooks", 27, "interaction"): "UseBlockCallback.EVENT.register(",
+    ("Hooks", 32, "interaction"): "UseItemCallback.EVENT.register(",
+    ("Hooks", 37, "command"): "CommandRegistrationCallback.EVENT.register(",
+    ("Keys", 14, "keybinding"): "KeyBindingHelper.registerKeyBinding(KEY);",
+}
+
+
+def verify_attribution(markdown):
+    text = markdown.read_text(encoding="utf-8")
+    total = sum(changes for changes, _ in EXPECTED.values())
+    if not {"**Mode**: APPLIED", f"- Route: `{ROUTE}`", f"**Total changes**: {total}"} <= set(text.splitlines()):
+        raise ValueError("Markdown does not describe the applied fixture")
+    edits = {}
+    for file, line, rule, before, after in EDIT.findall(text):
+        if rule == "scope":
+            continue
+        key = (file, int(line), rule)
+        if key in edits:
+            raise ValueError("Duplicate Java edit")
+        edits[key] = before, " ".join(after.split())
+
+    def take(owner, line, rule):
+        key = (f"src/main/java/org/example/{owner}.java", line, rule)
+        if key not in edits:
+            raise ValueError(f"Missing fixture edit at {owner}:{line} for {rule}")
+        return edits.pop(key)
+
+    for location, binding in HANDLERS.items():
+        before, after = take(*location)
+        if (not before.startswith("@SubscribeEvent") or binding not in after
+                or after.count("TickEvents.") != int(location[2] == "tick")):
+            raise ValueError("Missing or misplaced subscriber binding")
+    for line, name in ((15, "LAMP"), (16, "SHADE")):
+        before, after = take("Lamp", line, "registry")
+        if (f"RegistryObject<Item> {name} =" not in before or f"Supplier<net.minecraft.item.Item> {name} =" not in after
+                or f"_mpStored_{name} = net.minecraft.util.registry.Registry.register(" not in after
+                or f'", "{name.lower()}"), new net.minecraft.item.Item(' not in after
+                or after.count("Registry.register(") != 1):
+            raise ValueError("Registration is not owned by its source handle")
+    for line in (14, 18):
+        if take("Lamp", line, "registry")[1]:
+            raise ValueError("Unexpected code on registry or bus removal")
+    for owner, annotation, close in (("Display", 11, 32), ("Hooks", 11, 41), ("Keys", 10, 18), ("Lamp", 11, 26)):
+        client = "Client" if owner in ("Display", "Keys") else ""
+        binder = "" if owner == "Lamp" else "_mpBind(); } private static void _mpBind() { "
+        shell = f"@Override public void onInitialize{client}() {{ {binder}}}"
+        if (take(owner, annotation, "entrypoint")[1]
+                or take(owner, annotation + 1, "entrypoint")[1] != f"implements net.fabricmc.api.{client}ModInitializer"
+                or take(owner, close, "entrypoint")[1] != shell):
+            raise ValueError("Unexpected initializer shell or misattributed code")
+    if edits:
+        raise ValueError("Unexpected Java edits")
 
 
 def unique_fields(pairs):
@@ -28,7 +92,7 @@ def unique_fields(pairs):
     return fields
 
 
-def verify_report(path):
+def verify_report(path, markdown):
     report = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
     if (type(report.get("schemaVersion")) is not int or report["schemaVersion"] != 1
             or report.get("route") != ROUTE or report.get("dryRun") is not False
@@ -48,6 +112,7 @@ def verify_report(path):
             raise ValueError("Unexpected rule or unverified outcome")
     if expected:
         raise ValueError("Missing registered rule outcomes")
+    verify_attribution(markdown)
 
 
 def digest(path):
@@ -83,8 +148,8 @@ def main():
     subprocess.run([java, "-jar", producer, "port", "--src", src, "--out", out, "--experimental",
                     "--from", "forge@1.18.2", "--to", "fabric@1.18.2", "--offline",
                     "--sdk-lock", lock, "--report", report, "--rule-report", rules], env=env, cwd=work, check=True)
-    rules_hash = digest(rules)
-    verify_report(rules)
+    rules_hash, report_hash = digest(rules), digest(report)
+    verify_report(rules, report)
     if (out / "src/main/resources/META-INF/mods.toml").exists() or not report.stat().st_size:
         raise RuntimeError("Incomplete migration or empty report")
     subprocess.run([java, "-cp", out / wrapper, "org.gradle.wrapper.GradleWrapperMain",
@@ -99,8 +164,9 @@ def main():
                 or any(name.replace(".", "/") + ".class" not in archive.namelist()
                        for name in entries["main"] + entries["client"])):
             raise RuntimeError("Missing or conflicting packaged entrypoints")
-    if digest(producer) != producer_hash or digest(lock) != lock_hash or digest(rules) != rules_hash:
-        raise RuntimeError("Producer, SDK lock or rule report changed during smoke")
+    if (digest(producer) != producer_hash or digest(lock) != lock_hash
+            or digest(rules) != rules_hash or digest(report) != report_hash):
+        raise RuntimeError("Producer, SDK lock or migration reports changed during smoke")
     receipt = dict(passed=True, producer=producer_hash, sdkLock=lock_hash, project="ported",
                    report="report.md", ruleReport=rules.name, ruleReportSha256=rules_hash,
                    built=[jar.relative_to(work).as_posix()])

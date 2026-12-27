@@ -2,6 +2,7 @@ package com.modporter.rules.forge1182tofabric1182
 
 import com.modporter.core.pipeline.ReportNote
 import java.io.IOException
+import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -9,23 +10,77 @@ import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileTime
+import java.security.DigestInputStream
+import java.security.MessageDigest
+import java.util.HexFormat
+
+private fun <T> readStableFile(path: Path, read: (BasicFileAttributes) -> T): T {
+    fun attributes(): BasicFileAttributes {
+        require(path.toRealPath() == path)
+        return Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS).also {
+            require(it.isRegularFile && it.fileKey() != null) { "Missing regular file identity" }
+        }
+    }
+    val first = attributes()
+    val image = read(first)
+    val last = attributes()
+    require(first.fileKey() == last.fileKey() && first.creationTime() == last.creationTime() &&
+        first.size() == last.size() && first.lastModifiedTime() == last.lastModifiedTime())
+    return image
+}
 
 /** Bind reviewed UTF-8 bytes to a physical file. A same-content replacement is still a new input. */
 internal data class FileImage(val key: Any, val created: FileTime, val text: String) {
     companion object {
-        fun read(path: Path): FileImage {
-            fun attributes(): BasicFileAttributes {
-                require(path.toRealPath() == path)
-                return Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS).also {
-                    require(it.isRegularFile && it.fileKey() != null) { "Missing regular file identity" }
+        fun read(path: Path): FileImage = readStableFile(path) {
+            FileImage(it.fileKey(), it.creationTime(), Files.readString(path))
+        }
+    }
+}
+
+/** Include opaque assets without decoding or retaining their bytes in the migration plan. */
+internal data class ResourceImage(val key: Any, val created: FileTime, val sha256: String) {
+    companion object {
+        fun read(path: Path, relative: String): ResourceImage = readStableFile(path) { attributes ->
+            val digest = MessageDigest.getInstance("SHA-256")
+            if (relative.endsWith(".json", ignoreCase = true) || relative.endsWith(".mcmeta", ignoreCase = true)) {
+                val text = Files.readString(path)
+                ResourceConditions.verify(relative, text)
+                digest.update(text.toByteArray(Charsets.UTF_8))
+            } else {
+                DigestInputStream(Files.newInputStream(path, NOFOLLOW_LINKS), digest).use {
+                    it.transferTo(OutputStream.nullOutputStream())
                 }
             }
-            val first = attributes()
-            val text = Files.readString(path)
-            val last = attributes()
-            require(first.fileKey() == last.fileKey() && first.creationTime() == last.creationTime() &&
-                first.size() == last.size() && first.lastModifiedTime() == last.lastModifiedTime())
-            return FileImage(first.fileKey(), first.creationTime(), text)
+            ResourceImage(attributes.fileKey(), attributes.creationTime(), HexFormat.of().formatHex(digest.digest()))
+        }
+    }
+}
+
+internal class ResourceConflict(val relative: String, cause: Exception) : IOException("Resource conflict", cause)
+
+internal data class ProjectInputs(val files: Map<String, FileImage>, val resources: Map<String, ResourceImage>) {
+    fun verifyResources(root: Path) {
+        var relative = "src/main/resources"
+        try {
+            val remaining = resources.toMutableMap()
+            Files.walk(root.resolve(relative)).use { stream ->
+                stream.sorted().forEach { path ->
+                    relative = root.relativize(path).joinToString("/")
+                    check(!Files.isSymbolicLink(path) && path.toRealPath() == path)
+                    if (Files.isDirectory(path, NOFOLLOW_LINKS)) return@forEach
+                    // The two descriptors have their own identity checks in PublicationStep.
+                    if (relative == TOML || relative == JSON) return@forEach
+                    val current = ResourceImage.read(path, relative)
+                    check(remaining.remove(relative) == current)
+                }
+            }
+            if (remaining.isNotEmpty()) {
+                relative = remaining.keys.first()
+                error("Missing reviewed resource")
+            }
+        } catch (failure: Exception) {
+            throw ResourceConflict(relative, failure)
         }
     }
 }
@@ -102,8 +157,9 @@ private class PublicationStep(
 
 /** No replacement moves onto public names. An incomplete rollback keeps the recovery journal. */
 internal fun publish(
-    root: Path, inputs: Map<String, FileImage>, writes: Map<String, String?>, beforePublish: (String) -> Unit
+    root: Path, plan: ProjectInputs, writes: Map<String, String?>, beforePublish: (String) -> Unit
 ): List<ReportNote> {
+    val inputs = plan.files
     check(writes.keys.last() == TOML && writes[TOML] == null && JSON !in inputs && writes[JSON] != null)
     val dir = Files.createTempDirectory(root, ".modporter-")
     // Reserve the new descriptor first. Filesystems without hard links fail before any input moves.
@@ -117,12 +173,14 @@ internal fun publish(
         steps.forEach { it.stage(writes[it.key]) }
         for (step in steps) {
             beforePublish(step.key)
+            if (step.key == TOML) plan.verifyResources(root)
             step.install()
         }
         steps.forEach { it.verify() }
         for ((key, original) in inputs) {
             if (key !in writes) check(FileImage.read(root.resolve(key)) == original)
         }
+        plan.verifyResources(root)
     } catch (failure: Exception) {
         val error = IOException("Could not publish Forge to Fabric plan", failure)
         for (step in steps.asReversed()) {
@@ -139,6 +197,8 @@ internal fun publish(
                 error.addSuppressed(cleanup)
             }
         }
+        // Only a fully rolled-back resource veto can be reported as zero applied changes.
+        if (failure is ResourceConflict && error.suppressed.isEmpty()) throw failure
         throw error
     }
     // The complete plan is committed. A locked journal cannot turn it into an unapplied migration.

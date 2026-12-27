@@ -143,12 +143,11 @@ final class JavaMigration {
         String qualified = unit.typeName(type);
         boolean isMain = MOD.equals(unit.typeName(annotation));
         boolean isClient = false;
-        StringBuilder body = new StringBuilder();
         if (isMain) {
             unit.require(entry == null && args.keySet().equals(Set.of("value")) &&
                     id.equals(unit.constant(args.get("value"))), API, annotation, "Expected a unique matching @Mod id");
             entry = qualified;
-            body.append(new RegistryPass(unit, id, matches).convert());
+            new RegistryPass(unit, id, matches).convert();
         } else {
             unit.require(args.keySet().equals(Set.of("modid", "bus")) ||
                     args.keySet().equals(Set.of("modid", "bus", "value")), API, annotation,
@@ -163,7 +162,7 @@ final class JavaMigration {
                         API, annotation, "Unsupported distribution");
                 isClient = true;
             }
-            body.append(new SubscriberPass(unit, bus, isClient, this).convert());
+            new SubscriberPass(unit, bus, isClient, this).convert();
             (isClient ? client : main).add(qualified);
         }
         var header = Pattern.compile("\\s*public\\s+(?:final\\s+)?class\\s+" +
@@ -185,11 +184,7 @@ final class JavaMigration {
         unit.consume(annotation);
         unit.replace(annotation, "", API);
         String api = isClient ? "ClientModInitializer" : "ModInitializer";
-        unit.edit(header.end() - 1, header.end() - 1, " implements net.fabricmc.api." + api + " ", API);
-        int close = unit.end(type) - 1;
-        // Static subscriber code must not gain an instance receiver when moved to a lambda.
-        String init = isMain ? body.toString() : "        _mpBind();\n    }\n\n    private static void _mpBind() {\n" + body;
-        unit.edit(close, close, "\n    @Override public void " + method + "() {\n" + init + "    }\n", API);
+        unit.addEntrypoint(header.end() - 1, api, method, isMain);
         matches.add(API);
     }
 
@@ -216,8 +211,10 @@ final class JavaMigration {
         final Trees trees;
         final String path, text;
         final ClassTree type;
-        private record Edit(int start, int end, String value, String rule) {}
+        // value is the physical replacement. after reports the code owned by this source span.
+        private record Edit(int start, int end, String value, String rule, String after) {}
         private final List<Edit> edits = new ArrayList<>();
+        private final StringBuilder initializer = new StringBuilder();
         private final List<Tree> remainingForge = new ArrayList<>();
 
         Unit(CompilationUnitTree tree, Trees trees, String path, String text) {
@@ -285,6 +282,16 @@ final class JavaMigration {
         }
 
         void replace(Tree node, String value, String rule) {
+            replace(node, value, rule, value);
+        }
+
+        void moveToInitializer(Tree declaration, String retained, String code, String rule) {
+            String statement = "        " + code + "\n";
+            replace(declaration, retained, rule, retained.isEmpty() ? statement : retained + "\n" + statement);
+            initializer.append(statement);
+        }
+
+        private void replace(Tree node, String value, String rule, String after) {
             int from = start(node), to = end(node);
             require(from >= 0 && to > from, SCOPE, node, "Missing lexical range");
             String original = text.substring(from, to);
@@ -292,19 +299,31 @@ final class JavaMigration {
                     "A comment or ambiguous delimiter would move with this rewrite");
             // Inner symbol edits have already been consumed by render() for retained subtrees.
             edits.removeIf(e -> e.start >= from && e.end <= to);
-            edit(from, to, value, rule);
+            edit(new Edit(from, to, value, rule, after));
         }
 
-        void edit(int from, int to, String value, String rule) {
-            require(edits.stream().noneMatch(e -> from < e.end && to > e.start), SCOPE, type, "Overlapping edits");
-            edits.add(new Edit(from, to, value, rule));
+        void addEntrypoint(int offset, String api, String method, boolean isMain) {
+            String clause = " implements net.fabricmc.api." + api + " ";
+            edit(new Edit(offset, offset, clause, API, clause));
+            int close = end(type) - 1;
+            String prefix = "\n    @Override public void " + method + "() {\n";
+            // Keep subscriber lambdas in a static context without adding an instance receiver.
+            if (!isMain) prefix += "        _mpBind();\n    }\n\n    private static void _mpBind() {\n";
+            String suffix = "    }\n";
+            edit(new Edit(close, close, prefix + initializer + suffix, API, prefix + suffix));
+        }
+
+        private void edit(Edit next) {
+            require(edits.stream().noneMatch(e -> next.start < e.end && next.end > e.start),
+                    SCOPE, type, "Overlapping edits");
+            edits.add(next);
         }
 
         // Report the final lexical edits only. An enclosing rewrite consumes its nested substitutions.
         void recordEdits(List<SourceEdit> output) {
             edits.stream().sorted(Comparator.comparingInt(Edit::start)).forEach(e -> output.add(
                     new SourceEdit(path, (int) tree.getLineMap().getLineNumber(e.start), e.rule,
-                            text.substring(e.start, e.end), e.value)));
+                            text.substring(e.start, e.end), e.after)));
         }
 
         // Target attribution alone cannot distinguish an imported Forge name from a same-package

@@ -45,8 +45,8 @@ final class SubscriberPass {
         this.migration = migration;
     }
 
-    String convert() {
-        var output = new StringBuilder();
+    void convert() {
+        int handlers = 0;
         for (Tree member : unit.type.getMembers()) {
             if (!(member instanceof MethodTree method)) {
                 unit.require(!(member instanceof BlockTree) && (!(member instanceof VariableTree field) ||
@@ -77,12 +77,11 @@ final class SubscriberPass {
             unit.consume(annotations.get(0));
             unit.consume(parameter);
             var binding = handler(event, unit.symbol(parameter), method.getBody());
-            output.append("        ").append(binding.code()).append('\n');
-            unit.replace(method, "", binding.rule());
+            unit.moveToInitializer(method, "", binding.code(), binding.rule());
             migration.matches.add(binding.rule());
+            handlers++;
         }
-        unit.require(!output.isEmpty(), API, unit.type, "Subscriber has no supported methods");
-        return output.toString();
+        unit.require(handlers > 0, API, unit.type, "Subscriber has no supported methods");
     }
 
     private record Binding(String rule, String code) {}

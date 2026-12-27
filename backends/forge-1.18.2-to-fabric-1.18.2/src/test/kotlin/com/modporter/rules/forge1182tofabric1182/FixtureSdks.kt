@@ -142,7 +142,8 @@ internal object FixtureSdks {
         "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents" to
             callback("ServerLifecycleEvents", "SERVER_STARTED", "void started(Object server)"),
         "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents" to
-            callback("ServerTickEvents", "END_SERVER_TICK", "void tick(Object server)"),
+            callback("ServerTickEvents", "END_SERVER_TICK", "void tick(Object server)",
+                "public static final ServerTickEvents START_SERVER_TICK = new ServerTickEvents();"),
         "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents" to
             callback("ClientTickEvents", "START_CLIENT_TICK", "void tick(Object client)"),
         "net.fabricmc.fabric.api.event.player.UseBlockCallback" to callback("UseBlockCallback", "EVENT",

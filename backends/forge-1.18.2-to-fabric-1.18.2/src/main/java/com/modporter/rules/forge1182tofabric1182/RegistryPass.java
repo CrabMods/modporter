@@ -21,7 +21,6 @@ final class RegistryPass {
     private final String id;
     private final List<String> matches;
     private final Set<String> keys = new HashSet<>();
-    private final StringBuilder registrations = new StringBuilder();
     private Element registry;
     private String sourceType, targetType, kind;
 
@@ -31,7 +30,7 @@ final class RegistryPass {
         this.matches = matches;
     }
 
-    String convert() {
+    void convert() {
         MethodTree constructor = null;
         for (var member : unit.type.getMembers()) {
             if (member instanceof VariableTree field && field.getType() instanceof ParameterizedTypeTree generic) {
@@ -57,10 +56,10 @@ final class RegistryPass {
         }
         if (constructor == null) {
             require(registry == null, unit.type, "Missing registry bus binding");
-            return "";
+            return;
         }
         // Ordinary construction (including new expressions outside the loader) keeps its effects.
-        if (registry == null) return "";
+        if (registry == null) return;
         Element bus = null;
         boolean bound = false;
         for (var statement : constructor.getBody().getStatements()) {
@@ -81,13 +80,11 @@ final class RegistryPass {
                                 bus.equals(unit.symbol(call.getArguments().get(0)))),
                         statement, "Unproven or repeated registry bus registration");
                 bound = true;
-                matches.add(REGISTRY);
             }
         }
         require(bound, constructor, "Missing registry bus registration");
         unit.consume(constructor);
         unit.replace(constructor, "", REGISTRY);
-        return registrations.toString();
     }
 
     private boolean isModBus(ExpressionTree value) {
@@ -150,13 +147,14 @@ final class RegistryPass {
         String visibility = flags.contains(Modifier.PUBLIC) ? "public " : flags.contains(Modifier.PRIVATE) ? "private " : "";
         String slot = "_mpStored_" + field.getName();
         // The handle stays lazy. The constructor runs once, at the proven bus-binding site.
-        unit.replace(field, "private static " + targetType + " " + slot + ";\n    " + visibility +
+        String supplier = "private static " + targetType + " " + slot + ";\n    " + visibility +
                 "static final java.util.function.Supplier<" + targetType + "> " + field.getName() +
-                " = () -> java.util.Objects.requireNonNull(" + slot + ");", REGISTRY);
-        registrations.append("        ").append(slot).append(" = net.minecraft.util.registry.Registry.register(")
-                .append("net.minecraft.util.registry.Registry.").append(kind)
-                .append(", new net.minecraft.util.Identifier(\"").append(id).append("\", \"")
-                .append(value).append("\"), ").append(expression).append(");\n");
+                " = () -> java.util.Objects.requireNonNull(" + slot + ");";
+        String registration = slot + " = net.minecraft.util.registry.Registry.register(" +
+                "net.minecraft.util.registry.Registry." + kind + ", new net.minecraft.util.Identifier(\"" +
+                id + "\", \"" + value + "\"), " + expression + ");";
+        unit.moveToInitializer(field, supplier, registration, REGISTRY);
+        matches.add(REGISTRY);
     }
 
     private void require(boolean ok, Tree node, String reason) {

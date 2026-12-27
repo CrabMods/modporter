@@ -267,7 +267,7 @@ class ForgeToFabric1182Test {
         assertTrue("KeyBindingHelper.registerKeyBinding(new net.minecraft.client.option.KeyBinding($args))" in output)
         assertEquals(3, Regex("step\\+\\+").findAll(output).count())
         assertEquals(1, Regex("getStackInHand").findAll(Files.readString(path.resolve(hooks))).count())
-        assertEquals(1, Regex("new net.minecraft.item.Item\\(").findAll(Files.readString(path.resolve(lamp))).count())
+        assertEquals(2, Regex("new net.minecraft.item.Item\\(").findAll(Files.readString(path.resolve(lamp))).count())
     }
 
     @Test fun keepsSimilarFilenamesCommentsStringsAndSiblingLocalNames(@TempDir root: Path) {
@@ -452,7 +452,7 @@ class ForgeToFabric1182Test {
         val result = pass().apply(path)
         assertEquals(0, result.errorCount, result.refusals.toString())
         fun locations(rule: String) = result.changes.filter { it.ruleId == rule }.map { it.file.toString() to it.line }
-        assertEquals(listOf(lamp to 14, lamp to 15, lamp to 17), locations(JavaMigration.REGISTRY))
+        assertEquals(listOf(lamp to 14, lamp to 15, lamp to 16, lamp to 18), locations(JavaMigration.REGISTRY))
         assertEquals(listOf(display to 28, hooks to 22), locations(SubscriberPass.TICK))
         assertEquals(listOf(hooks to 27, hooks to 32), locations(SubscriberPass.INTERACTION))
         assertEquals(listOf(hooks to 17), locations(SubscriberPass.LIFECYCLE))
@@ -461,16 +461,58 @@ class ForgeToFabric1182Test {
         assertEquals(listOf(display to 23), locations(SubscriberPass.TOOLTIP))
         assertEquals(listOf(keys to 14), locations(SubscriberPass.KEY))
         assertTrue(result.changes.none { it.file.toString().endsWith(".java") && it.line == 1 })
-        assertTrue(result.changes.filter { it.ruleId == SubscriberPass.TICK }.all {
-            it.before.startsWith("@SubscribeEvent") && it.after.isEmpty()
+        val ticks = result.changes.filter { it.ruleId == SubscriberPass.TICK }
+        assertTrue(ticks.all { it.before.startsWith("@SubscribeEvent") })
+        assertTrue("ClientTickEvents.START_CLIENT_TICK.register((_mpClient) -> { frames++; });" in ticks[0].after)
+        assertTrue("ServerTickEvents.END_SERVER_TICK.register((_mpServer) -> { ticks++; });" in ticks[1].after)
+        for (change in result.changes.filter { it.before.startsWith("@SubscribeEvent") }) {
+            val output = Files.readString(path.resolve(change.file.toString()))
+            assertTrue(change.after.isNotBlank() && change.after in output.substringAfter("private static void _mpBind()"))
+        }
+        val registry = result.changes.filter { it.ruleId == JavaMigration.REGISTRY }
+        assertTrue(registry.first().after.isEmpty() && registry.last().after.isEmpty())
+        val registrations = listOf("LAMP", "SHADE").mapIndexed { index, name ->
+            val handle = registry[index + 1]
+            assertTrue("RegistryObject<Item> $name =" in handle.before)
+            assertTrue("Supplier<net.minecraft.item.Item> $name =" in handle.after)
+            val call = handle.after.lines().single { "Registry.register(" in it }
+            assertTrue("_mpStored_$name = " in call && "\", \"${name.lowercase()}\")" in call)
+            call
+        }
+        val output = Files.readString(path.resolve(lamp))
+        assertEquals(registrations, output.substringAfter("onInitialize()").lines().filter { "Registry.register(" in it })
+        assertTrue(result.changes.filter { it.ruleId == JavaMigration.API }.none {
+            "net.fabricmc.fabric.api." in it.after || "Registry.register(" in it.after || "_mpStored_" in it.after
         })
+        assertTrue(result.changes.filter { it.file.toString().endsWith(".java") }
+            .groupBy { it.file }.values.all { edits -> edits.zipWithNext().all { (a, b) -> a.line <= b.line } })
         val outcomes = result.ruleOutcomes().associateBy { it.ruleId }
         for (rule in listOf(SubscriberPass.INTERACTION, SubscriberPass.TICK)) {
             assertEquals(2, outcomes.getValue(rule).accepted)
             assertEquals(2, outcomes.getValue(rule).changes)
         }
         assertEquals(4, outcomes.getValue(JavaMigration.API).accepted)
-        assertEquals(1, outcomes.getValue(JavaMigration.REGISTRY).accepted)
+        assertEquals(2, outcomes.getValue(JavaMigration.REGISTRY).accepted)
+        assertEquals(4, outcomes.getValue(JavaMigration.REGISTRY).changes)
+    }
+
+    @Test fun sameFileTickPhasesKeepSeparateBodies(@TempDir root: Path) {
+        val path = project(root)
+        path.edit(hooks, "    private static int ticks;", """
+            private static int ticks;
+            @SubscribeEvent public static void early(TickEvent.ServerTickEvent e) {
+                if (e.phase == TickEvent.Phase.START) { ticks += 2; }
+            }
+        """.trimIndent())
+        val result = pass().apply(path)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        val ticks = result.changes.filter { it.ruleId == SubscriberPass.TICK }
+        assertEquals(3, result.acceptedMatches.count { it == SubscriberPass.TICK })
+        assertEquals(listOf(display to 28, hooks to 14, hooks to 25), ticks.map { it.file.toString() to it.line })
+        assertTrue("early(" in ticks[1].before && "START_SERVER_TICK.register((_mpServer) -> { ticks += 2; });" in ticks[1].after)
+        assertTrue("void tick(" in ticks[2].before && "END_SERVER_TICK.register((_mpServer) -> { ticks++; });" in ticks[2].after)
+        val output = Files.readString(path.resolve(hooks))
+        assertTrue(ticks[1].after in output && ticks[2].after in output.substringAfter(ticks[1].after))
     }
 
     private fun files(path: Path): Map<String, FileImage> = Files.walk(path).use { entries ->
@@ -515,6 +557,63 @@ class ForgeToFabric1182Test {
         }
     }
 
+    @Test fun lateResourceVetoRollsBackOnlyMigrationWrites(@TempDir root: Path) {
+        val recipe = "src/main/resources/data/example/recipes/late.json"
+        val conditional = """{"fabric:load_conditions":[{"condition":"fabric:all_mods_loaded","values":["optional"]}]}"""
+        for ((before, after) in listOf(null to conditional, null to "{}", "{}" to conditional,
+            "{}" to """{"group":"changed"}""", "{}" to null, "{}" to "{}")) {
+            val path = project(root)
+            val target = path.resolve(recipe)
+            if (before != null) {
+                Files.createDirectories(target.parent)
+                Files.writeString(target, before)
+            }
+            val original = files(path)
+            var edited: FileImage? = null
+            val migration = ForgeToFabricPass(context, sdk) { key ->
+                if (key == TOML) {
+                    assertTrue(Files.isRegularFile(path.resolve(JSON)))
+                    assertEquals(original.getValue(TOML), FileImage.read(path.resolve(TOML)))
+                    Files.createDirectories(target.parent)
+                    if (before == after) Files.move(target, root.resolve("previous.json"))
+                    if (after == null) Files.delete(target) else {
+                        Files.writeString(target, after)
+                        edited = FileImage.read(target)
+                    }
+                }
+            }
+            val result = migration.apply(path)
+            val veto = result.refusals.single()
+            assertEquals(LAYOUT, veto.ruleId)
+            assertEquals(recipe, veto.file.toString())
+            assertTrue(result.changes.isEmpty() && result.acceptedMatches.isEmpty() && result.fallbacks.isEmpty())
+            assertEquals(original.getValue(TOML), FileImage.read(path.resolve(TOML)))
+            assertFalse(Files.exists(path.resolve(JSON)))
+            val expected = if (after == null) original - recipe else original + (recipe to requireNotNull(edited))
+            assertEquals(expected, files(path))
+        }
+    }
+
+    @Test fun binaryAssetsAreComparedWithoutTextDecoding(@TempDir root: Path) {
+        val asset = "src/main/resources/assets/example/textures/late.png"
+        val bytes = byteArrayOf(-1, 0, 1)
+        val path = project(root)
+        val target = path.resolve(asset)
+        Files.createDirectories(target.parent)
+        Files.write(target, bytes)
+        val descriptor = FileImage.read(path.resolve(TOML))
+        val migration = ForgeToFabricPass(context, sdk) { key ->
+            if (key == TOML) Files.write(target, byteArrayOf(-1, 0, 2))
+        }
+        val result = migration.apply(path)
+        assertEquals(asset, result.refusals.single().file.toString())
+        assertTrue(result.changes.isEmpty() && result.acceptedMatches.isEmpty())
+        assertEquals(descriptor, FileImage.read(path.resolve(TOML)))
+        assertFalse(Files.exists(path.resolve(JSON)))
+        assertTrue(Files.readAllBytes(target).contentEquals(byteArrayOf(-1, 0, 2)))
+        assertEquals(0, pass().apply(path).errorCount)
+    }
+
     @Test fun protectsEditedSourceDuringPublication(@TempDir root: Path) {
         val path = project(root)
         val original = files(path)
@@ -557,18 +656,23 @@ class ForgeToFabric1182Test {
         val applied = pass().apply(project(root))
         assertEquals(0, applied.errorCount, applied.refusals.toString())
         val report = root.resolve("rules.json")
+        val markdown = root.resolve("report.md")
         fun checkReport(passResult: PassResult, dryRun: Boolean, valid: Boolean) {
-            ReportGenerator().generateRuleReport(PipelineResult(listOf(passResult), dryRun, migrationContext = context), report)
+            val pipeline = PipelineResult(listOf(passResult), dryRun, migrationContext = context)
+            ReportGenerator().apply {
+                generateRuleReport(pipeline, report)
+                generate(pipeline, markdown)
+            }
             val validator = ProcessBuilder("python", "-B", "-c", """
                 import sys
                 from pathlib import Path
                 from smoke_runner import verify_report
                 try:
-                    verify_report(Path(sys.argv[1]))
+                    verify_report(Path(sys.argv[1]), Path(sys.argv[2]))
                 except ValueError as error:
                     print(error)
                     sys.exit(3)
-            """.trimIndent(), report.toString()).directory(Path.of("backends", route.id, "validation").toFile())
+            """.trimIndent(), report.toString(), markdown.toString()).directory(Path.of("backends", route.id, "validation").toFile())
                 .redirectErrorStream(true).start()
             val output = validator.inputStream.bufferedReader().use { it.readText() }
             assertEquals(if (valid) 0 else 3, validator.waitFor(), output)
@@ -579,6 +683,14 @@ class ForgeToFabric1182Test {
         checkReport(applied.copy(hiddenRuleChanges = mapOf(SubscriberPass.TICK to 1)), dryRun = false, valid = false)
         checkReport(applied.copy(changes = applied.changes.filterNot { it.ruleId == SubscriberPass.TICK }),
             dryRun = false, valid = false)
+        checkReport(applied.copy(acceptedMatches = applied.acceptedMatches - JavaMigration.REGISTRY),
+            dryRun = false, valid = false)
+        checkReport(applied.copy(changes = applied.changes.map {
+            if (it.ruleId == SubscriberPass.TICK) it.copy(after = "") else it
+        }), dryRun = false, valid = false)
+        checkReport(applied.copy(changes = applied.changes.map {
+            if (it.ruleId == JavaMigration.REGISTRY) it.copy(file = Path.of(hooks)) else it
+        }), dryRun = false, valid = false)
     }
 
     @Test fun refusesLoaderConditionsBeforePublication(@TempDir root: Path) {
@@ -694,6 +806,7 @@ class ForgeToFabric1182Test {
             listOf(lamp, "return LAMP.get();", "Object alias = LAMP; return LAMP.get();", JavaMigration.REGISTRY),
             listOf(lamp, "ITEMS.register(bus);", "if (bus != null) ITEMS.register(bus);", JavaMigration.REGISTRY),
             listOf(lamp, "ITEMS.register(\"lamp\",", "ITEMS.register(ID,", JavaMigration.REGISTRY),
+            listOf(lamp, "ITEMS.register(\"shade\",", "ITEMS.register(\"lamp\",", JavaMigration.REGISTRY),
             listOf(hooks, "last = e.getServer();", "last = e.toString();", SubscriberPass.LIFECYCLE),
             listOf(hooks, "e.phase ==", "e.phase !=", SubscriberPass.TICK),
             listOf(hooks, "last = e.getPlayer();", "e.setCanceled(true);", SubscriberPass.INTERACTION),
