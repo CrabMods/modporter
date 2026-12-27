@@ -328,6 +328,35 @@ final class JavaMigration {
                     String name = node.getName().toString();
                     require(target || (!name.startsWith("_mp") && !name.equals("net") && !name.equals("java")),
                             SCOPE, node, "Generated name capture: " + name);
+                    // javac materializes the inferred Brigadier parameter type during attribution.
+                    // It has no source range to rewrite. Only an unused, implicit parameter of
+                    // Commands.literal(...).executes(...) may acquire the target dispatcher type.
+                    var parent = getCurrentPath().getParentPath();
+                    if (!target && parent.getLeaf() instanceof LambdaExpressionTree lambda &&
+                            lambda.getParameters().size() == 1 && lambda.getParameters().get(0) == node &&
+                            end(node.getType()) < 0 && symbol(node) instanceof VariableElement parameter &&
+                            parameter.asType().toString().equals(
+                                    "com.mojang.brigadier.context.CommandContext<net.minecraft.command.CommandSource>")) {
+                        require(parent.getParentPath().getLeaf() instanceof MethodInvocationTree call &&
+                                call.getArguments().size() == 1 && call.getArguments().get(0) == lambda &&
+                                call.getMethodSelect() instanceof MemberSelectTree select &&
+                                select.getIdentifier().contentEquals("executes") &&
+                                symbol(select) instanceof ExecutableElement executes &&
+                                executes.getEnclosingElement().toString().equals("com.mojang.brigadier.builder.ArgumentBuilder") &&
+                                select.getExpression() instanceof MethodInvocationTree literal &&
+                                symbol(literal) instanceof ExecutableElement factory &&
+                                factory.getSimpleName().contentEquals("literal") &&
+                                factory.getEnclosingElement().toString().equals("net.minecraft.command.Commands"),
+                                SCOPE, node, "Unproven implicit command parameter");
+                        new TreePathScanner<Void, Void>() {
+                            @Override public Void visitIdentifier(IdentifierTree use, Void unused) {
+                                require(!parameter.equals(trees.getElement(getCurrentPath())), SCOPE, use,
+                                        "Command context use requires an explicit mapping");
+                                return null;
+                            }
+                        }.scan(new TreePath(parent, lambda.getBody()), null);
+                        return null;
+                    }
                     return super.visitVariable(node, p);
                 }
                 @Override public Void visitMemberReference(MemberReferenceTree node, Void p) {

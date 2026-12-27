@@ -76,7 +76,19 @@ internal object FixtureSdks {
                 public static class Dispatcher { public void register(Object node) {} }
             }
         """,
-        "net.minecraft.command.Commands" to command("Commands"),
+        "net.minecraft.command.CommandSource" to "public class CommandSource {}",
+        "com.mojang.brigadier.context.CommandContext" to "public class CommandContext<S> {}",
+        "com.mojang.brigadier.builder.ArgumentBuilder" to """
+            public class ArgumentBuilder<S> {
+                public ArgumentBuilder<S> executes(
+                    java.util.function.ToIntFunction<com.mojang.brigadier.context.CommandContext<S>> run) { return null; }
+            }
+        """,
+        "net.minecraft.command.Commands" to """
+            public class Commands {
+                public static com.mojang.brigadier.builder.ArgumentBuilder<CommandSource> literal(String value) { return null; }
+            }
+        """,
         "net.minecraft.client.settings.KeyBinding" to """
             public class KeyBinding {
                 public KeyBinding(String a, int b, String c) {}
