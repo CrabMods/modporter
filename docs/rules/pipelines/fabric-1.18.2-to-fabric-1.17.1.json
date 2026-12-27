@@ -1,0 +1,15 @@
+{
+  "id": "fabric-1.18.2-to-fabric-1.17.1",
+  "packs": [
+    "fabric1182-fabric1171"
+  ],
+  "tables": {},
+  "directionSpecific": [
+    "Fabric1182ToFabric1171RulePackProvider.kt",
+    "BackportPlan.kt",
+    "GradleBuildPass.kt",
+    "ResourcePass.kt",
+    "YarnSdk.kt",
+    "TypedApiPass.kt"
+  ]
+}
