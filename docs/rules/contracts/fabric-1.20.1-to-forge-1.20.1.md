@@ -1,6 +1,6 @@
 # Fabric 1.20.1 to Forge 1.20.1
 
-**EXPERIMENTAL. Linux JVM compilation, JUnit, converted-mod build and runtime matrix are pending the next VM stage.** No Strict, release, reverse-route or client acceptance is claimed.
+**EXPERIMENTAL.** The backend compiled on Linux and passed all nine JUnit tests. The packaged CLI converted the fixture and ForgeGradle built its reobfuscated JAR. Five tagged Fabric projects reached the layout guard and were refused without changing their source trees. Native runtime, Strict and reverse-route verification remain open.
 
 The [component](../../../backends/fabric-1.20.1-to-forge-1.20.1/component.json) uses component API 1 (PROTOCOL_V1), pack `fabric1201-forge1201` revision 1. The existing settings loop includes `:backend-fabric-to-forge-1201` and the component generator writes `META-INF/services/com.modporter.rules.RulePackProvider`. The [pipeline inventory](../pipelines/fabric-1.20.1-to-forge-1.20.1.json) lists the directional implementations. Their eligibility depends on project-wide evidence, so no reversible name-pair contract is registered.
 
@@ -17,10 +17,10 @@ The [test project](../../../backends/fabric-1.20.1-to-forge-1.20.1/src/test/reso
 | Source proof | Forge output |
 | --- | --- |
 | Pinned project and descriptor | ForgeGradle `[6.0,6.2)`, official 1.20.1 mappings, Forge 47.4.0, checksummed Gradle 8.8, `META-INF/mods.toml` and pack format 15 |
-| Common initializer and optional separate client initializer | `@Mod` constructor and a physical-client-only mod-bus subscriber with enqueued client setup |
+| Common initializer and optional separate client initializer | `@Mod` constructor and a physical-client-only mod-bus subscriber with enqueued client setup. Common registrations on the mod bus receive it through Forge 47.4's injected loading context. An existing `mpModBus` field blocks injection. |
 | Inline server starting, started, stopping or stopped callback | Corresponding Forge server event and its server instance |
 | Explicit START or END server/client tick | Game-bus tick listener guarded by the corresponding phase |
-| Unconsumed default item registration with a unique literal key in the declared namespace | Mod-bus `RegisterEvent` and lazy item construction |
+| Unconsumed default item registration with a unique literal key in the declared namespace | Mod-bus `RegisterEvent`, `ResourceLocation.fromNamespaceAndPath` and lazy item construction |
 | Official names, empty buffer creation or direct send using typed method parameters | Fresh `FriendlyByteBuf` or direction-specific vanilla custom payload packet. Receivers, computed arguments and channel negotiation refuse. Peer interoperability remains unverified. |
 | Literal client key mapping, three-argument tooltip callback | `RegisterKeyMappingsEvent` on the client mod bus and `ItemTooltipEvent` on the game bus |
 | Single vanilla item append to a reviewed tab | `BuildCreativeModeTabContentsEvent` with a tab-key check |
@@ -31,4 +31,6 @@ Yarn coverage is restricted to the explicit registry, key, item, tab and literal
 
 One project-scoped engine pass builds an invocation-local plan. Preview and apply independently inspect every input before publication. A rule refusal returns a file, line, rule and reason, with no accepted changes, writes, removals or directory creation. Successful publication stages sibling files, retains backups during replacement and removes the Fabric descriptor last. I/O errors use rollback and surface restoration failures. There is no filesystem-wide crash-atomicity guarantee.
 
-The JUnit suite checks provider discovery, preview/apply parity, positive transformations and whole-tree identity on early and late refusals. The component smoke runner requires the producer hash, clean report and a built Forge JAR containing both classes and target descriptors. Run the JVM suite and smoke on Linux before using real-mod cases. Independently verify server boot, save/reopen, registration, payload behavior, client events, world gates and diagnostics under the [Strict procedure](../../BENCHMARKING.md).
+The JUnit suite checks provider discovery, preview/apply parity, positive transformations and whole-tree identity on early and late refusals. The [component smoke runner](../../../backends/fabric-1.20.1-to-forge-1.20.1/validation/smoke_runner.py) adds a malformed Java file after both entrypoints in traversal order. It requires the packaged CLI to report a single scope refusal in preview and in-place apply, with no accepted changes and identical file hashes, directory entries and modification times. The positive control requires an unchanged producer, a clean conversion report and a built Forge JAR containing both classes and target descriptors.
+
+Independently verify server boot, save/reopen, registration, payload behavior, client events, world gates and diagnostics under the [Strict procedure](../../BENCHMARKING.md).

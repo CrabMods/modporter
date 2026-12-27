@@ -22,7 +22,7 @@ final class FabricApi {
     private static final String API = "net.fabricmc.fabric.api.";
     private static final String FORGE = "net.minecraftforge.";
     private static final String GAME_BUS = FORGE + "common.MinecraftForge.EVENT_BUS";
-    private static final String MOD_BUS = FORGE + "fml.javafmlmod.FMLJavaModLoadingContext.get().getModEventBus()";
+    private static final String MOD_BUS = "this.mpModBus";
     private static final String ITEM = "net.minecraft.world.item.Item";
     private static final String KEY = "net.minecraft.client.KeyMapping";
     private static final String LOCATION = "net.minecraft.resources.ResourceLocation";
@@ -239,8 +239,8 @@ final class FabricApi {
         String path = key.getArgument(1).asStringLiteralExpr().getValue();
         require(path.matches("[a-z0-9_./-]+") && registeredItems.add(path), key, rule, "Invalid or duplicate item key");
         replace(statement, rule, MOD_BUS + ".addListener((" + FORGE + "registries.RegisterEvent mpEvent) -> " +
-                "mpEvent.register(net.minecraft.core.registries.Registries.ITEM, new " + LOCATION +
-                "(\"" + id + "\", \"" + path + "\"), () -> new " + ITEM + "(new " + ITEM + ".Properties())));");
+                "mpEvent.register(net.minecraft.core.registries.Registries.ITEM, " + LOCATION +
+                ".fromNamespaceAndPath(\"" + id + "\", \"" + path + "\"), () -> new " + ITEM + "(new " + ITEM + ".Properties())));");
     }
 
     private void group(Statement statement, MethodCallExpr call, MethodCallExpr factory) {

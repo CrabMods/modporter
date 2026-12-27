@@ -129,11 +129,21 @@ final class Entrypoints {
                 ? "@" + mod + ".EventBusSubscriber(modid = \"" + id + "\", value = net.minecraftforge.api.distmarker.Dist.CLIENT, bus = " + mod + ".EventBusSubscriber.Bus.MOD)"
                 : "@" + mod + "(\"" + id + "\")";
         clazz.getAnnotations().add(parser.parseAnnotation(marker).getResult().orElseThrow());
-        String bridge = client
-                ? "@net.minecraftforge.eventbus.api.SubscribeEvent public static void mpClientSetup(" +
-                  "net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent mpEvent) {" +
-                  "mpEvent.enqueueWork(() -> new " + simple + "().onInitializeClient()); }"
-                : "public " + simple + "() { onInitialize(); }";
+        String bridge;
+        if (client) {
+            bridge = "@net.minecraftforge.eventbus.api.SubscribeEvent public static void mpClientSetup(" +
+                    "net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent mpEvent) {" +
+                    "mpEvent.enqueueWork(() -> new " + simple + "().onInitializeClient()); }";
+        } else if (edits.stream().anyMatch(e -> e.rule().equals("registry") || e.rule().equals("item-group"))) {
+            // Forge 47.4 supplies this mod's loading context to the constructor.
+            require(clazz.getFieldByName("mpModBus").isEmpty(), clazz, "scope", "Generated mod bus field collision");
+            clazz.getMembers().add(parser.parseBodyDeclaration(
+                    "private final net.minecraftforge.eventbus.api.IEventBus mpModBus;").getResult().orElseThrow());
+            bridge = "public " + simple + "(net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext mpContext) {" +
+                    "this.mpModBus = mpContext.getModEventBus(); onInitialize(); }";
+        } else {
+            bridge = "public " + simple + "() { onInitialize(); }";
+        }
         clazz.getMembers().add(parser.parseBodyDeclaration(bridge).getResult().orElseThrow());
         edits.add(new Edit(rule, line(clazz), initializer, marker));
         Set<String> retired = new HashSet<>();

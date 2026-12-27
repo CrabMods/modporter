@@ -13,7 +13,7 @@
       ],
       "validationProfile": "forge-1.20.1-fabric-port",
       "status": "EXPERIMENTAL",
-      "note": "Use --experimental for single-project Loom builds. Linux JVM and native verification pending."
+      "note": "Use --experimental for single-project Loom builds. Native verification pending."
     }
   ],
   "packs": [

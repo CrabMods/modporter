@@ -123,12 +123,16 @@ class FabricToForge1201Test {
         val hooks = root.read(client)
         for (text in listOf(common, hooks)) assertFalse("net.fabricmc" in text)
         assertTrue("@net.minecraftforge.fml.common.Mod(\"route_fixture\")" in common)
-        assertTrue("public Bootstrap()" in common && "onInitialize();" in common)
+        assertTrue("public Bootstrap(net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext mpContext)" in common)
+        assertTrue("this.mpModBus = mpContext.getModEventBus();" in common && "onInitialize();" in common)
+        assertFalse("FMLJavaModLoadingContext.get()" in common)
+        assertTrue("ResourceLocation.fromNamespaceAndPath(\"route_fixture\", \"token\")" in common)
         assertTrue("RegisterEvent mpEvent" in common && "Registries.ITEM" in common && "new net.minecraft.world.item.Item(" in common)
         assertTrue("MinecraftForge.EVENT_BUS.addListener" in common && "ServerStartedEvent" in common)
         assertTrue("ServerTickEvent" in common && "Phase.END" in common && "mpEvent.getServer()" in common)
         assertTrue("BuildCreativeModeTabContentsEvent" in common && "getTabKey()" in common && "Items.STICK" in common)
-        assertTrue("getModEventBus().addListener" in common && "net.minecraft.client." !in common)
+        assertEquals(2, Regex(Regex.escape("this.mpModBus.addListener")).findAll(common).count())
+        assertFalse("net.minecraft.client." in common)
         assertTrue("Unpooled.buffer()" in common && "player.connection.send(new net.minecraft.network.protocol.game.ClientboundCustomPayloadPacket(channel, data))" in common)
         assertTrue("Dist.CLIENT" in hooks && "EventBusSubscriber.Bus.MOD" in hooks && "FMLClientSetupEvent" in hooks)
         assertTrue("RegisterKeyMappingsEvent" in hooks && "mpEvent.register(new net.minecraft.client.KeyMapping" in hooks)
@@ -138,6 +142,20 @@ class FabricToForge1201Test {
         for (body in listOf("frames++", "ticks++", "Extra line", "getPort()")) {
             assertEquals(1, Regex(Regex.escape(body)).findAll(common + hooks).count())
         }
+    }
+
+    @Test fun modBusInjectionRequiresARegistrationAndAnUnoccupiedField() {
+        val root = project()
+        root.change(main, "private int ticks;", "private int ticks; private int mpModBus;")
+        refuse(root, "scope")
+        root.put(main, root.read(main).lines().filterNot {
+            "Registry.register(" in it || "ItemGroupEvents.modifyEntriesEvent(" in it
+        }.joinToString("\n"))
+        val result = pass().apply(root)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        val common = root.read(main)
+        assertTrue("public Bootstrap()" in common && "private int mpModBus;" in common)
+        assertFalse("FMLJavaModLoadingContext" in common)
     }
 
     @Test fun unrelatedCodeIsByteIdenticalAndIdentityIsReadFromTheProject() {
