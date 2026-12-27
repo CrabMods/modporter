@@ -104,7 +104,7 @@ internal class Fabric2612GradleAndResourcePass(
 
     private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
-        val info = Fabric2612ProjectLayout.inspect(root, sdk)
+        val info = Fabric2612ProjectLayout.inspect(sdk.sourceModule(root), sdk)
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
         val accepted = mutableListOf<String>()
@@ -408,10 +408,12 @@ internal class Fabric2612GradleAndResourcePass(
             // Resolve the input before touching any consumer (including tasks.remapJar).
             val remap = migrateTopLevelRemapJarBlocks(orig)
             if (remap == null) {
-                sdk.commitStagedPass(root, emptyMap(), emptySet(), true, write)
+                sdk.commitStagedPass(root, localWrites, localExecs, true, write)
                 val refusal = RuleRefusal("fabric.h2.unobf-configs", buildFile, 1,
                     "[NON_LOSSLESS_FEATURE] Cannot prove the remapJar input artifact and task dependencies. Refusing to substitute a plain jar.")
-                return PassResult(name, emptyList(), refusals = listOf(refusal), registeredRuleIds = registeredRuleIds)
+                return PassResult(name, if (sdk.deferFlush) changes else emptyList(),
+                    refusals = refusals + refusal, acceptedMatches = if (sdk.deferFlush) accepted else emptyList(),
+                    registeredRuleIds = registeredRuleIds)
             }
             val producer = remap.producer
             var updated = remap.text

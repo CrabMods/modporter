@@ -148,6 +148,111 @@ class ReportGeneratorTest {
         assertTrue(!Regex("""manual\s+review|manual\s+migration|manual\s+intervention|hand[- ]edit|human\s+verification|human\s+review""", RegexOption.IGNORE_CASE).containsMatchIn(content))
     }
 
+    private fun render(result: PipelineResult): Pair<String, String> {
+        val markdown = tempDir.resolve("publication.md")
+        val rules = tempDir.resolve("publication.json")
+        ReportGenerator().generate(result, markdown)
+        ReportGenerator().generateRuleReport(result, rules)
+        return markdown.readText() to rules.readText()
+    }
+
+    private fun fallback(): PassResult {
+        val file = Path.of("src/Mod.java")
+        val execution = RuleExecution()
+        execution.match("callback", file, 3).acceptFallback("Default dispatch")
+        return execution.recordIn(PassResult("Earlier", listOf(
+            Change(file, 3, "Migrate callback", "a", "b", Confidence.MEDIUM, "callback")
+        )))
+    }
+
+    @Test
+    fun discardedBatchRetainsPlansAndAcceptedFallbacks() {
+        val batch = EditBatch()
+        val earlier = batch.track(fallback())
+        assertEquals(PublicationStatus.STAGED, earlier.publication)
+        val refusal = RuleRefusal("validate", Path.of("a"), 1, "blocked")
+        val last = batch.discard(PassResult("Later", emptyList(), refusals = listOf(refusal)))
+        val result = PipelineResult(listOf(earlier, last), false)
+        assertEquals(PublicationStatus.DISCARDED, earlier.publication)
+        assertTrue("Planned changes: 1" in result.summary())
+        assertTrue("Committed changes: 0" in result.summary())
+        val (md, raw) = render(result)
+        assertTrue("**Publication**: DISCARDED" in md && "**Mode**: APPLIED" !in md)
+        assertTrue("## Selected Fallbacks" in md && "## Applied Fallbacks" !in md)
+        val json = Json.parseToJsonElement(raw).jsonObject
+        assertEquals("DISCARDED", json.getValue("publication").jsonPrimitive.content)
+        assertEquals("1", json.getValue("plannedChanges").jsonPrimitive.content)
+        assertEquals("0", json.getValue("committedChanges").jsonPrimitive.content)
+        val passes = json.getValue("passes").jsonArray
+        assertTrue(passes.all { it.jsonObject.getValue("publication").jsonPrimitive.content == "DISCARDED" })
+        assertEquals(1, passes.last().jsonObject.getValue("refusals").jsonArray.size)
+        val rule = passes.first().jsonObject.getValue("rules").jsonArray.single().jsonObject
+        for (key in listOf("accepted", "fallbacks", "changes")) assertEquals("1", rule.getValue(key).jsonPrimitive.content)
+    }
+
+    @Test
+    fun committedBatchPreservesReportsAndPreviewNeverCommits() {
+        val batch = EditBatch()
+        val published = batch.commit(fallback()) {}
+        val result = PipelineResult(listOf(published), false)
+        val original = PipelineResult(listOf(fallback()), false)
+        assertEquals(1, result.committedChanges)
+        assertEquals(render(original), render(result))
+        assertEquals(original.summary(), result.summary())
+        val preview = result.previewFromCopy(Confidence.HIGH, tempDir, tempDir)
+        assertEquals(PublicationStatus.PREVIEW, preview.publication)
+        assertEquals(PublicationStatus.PREVIEW, preview.passResults.single().publication)
+        assertEquals(0, preview.committedChanges)
+        assertEquals(0, preview.totalChanges)
+        assertEquals(1, preview.passResults.single().hiddenRuleChanges["callback"])
+        assertEquals(PublicationStatus.COMMITTED, result.publication)
+        val unfiltered = result.previewFromCopy(Confidence.LOW, tempDir, tempDir)
+        assertEquals(1, unfiltered.plannedChanges)
+        assertEquals(0, unfiltered.committedChanges)
+        assertEquals(1, preview.plannedChanges)
+        assertTrue("**Committed changes**: 0" in render(unfiltered).first)
+    }
+
+    @Test
+    fun interruptedWriterReportsUnknownAndPreviewOverridesIt() {
+        val batch = EditBatch()
+        val early = batch.track(fallback())
+        val first = tempDir.resolve("first")
+        val last = batch.commit(PassResult("Writer", emptyList())) {
+            first.writeText("written")
+            throw java.io.IOException("interrupted")
+        }
+        val result = PipelineResult(listOf(early, last), false)
+        assertEquals("written", first.readText())
+        assertEquals(1, result.totalErrors)
+        assertEquals(PublicationStatus.PARTIAL_OR_UNKNOWN, early.publication)
+        assertTrue("Committed changes: unknown" in result.summary())
+        val (md, raw) = render(result)
+        assertTrue("PARTIAL_OR_UNKNOWN" in md && "Applied Fallbacks" !in md)
+        assertEquals("null", Json.parseToJsonElement(raw).jsonObject.getValue("committedChanges").toString())
+        val preview = result.previewFromCopy(Confidence.LOW, tempDir, tempDir)
+        val (previewMd, previewRaw) = render(preview)
+        assertTrue("DRY RUN" in previewMd && "PARTIAL_OR_UNKNOWN" !in previewMd)
+        val json = Json.parseToJsonElement(previewRaw).jsonObject
+        assertEquals("PREVIEW", json.getValue("publication").jsonPrimitive.content)
+        assertEquals("0", json.getValue("committedChanges").jsonPrimitive.content)
+    }
+
+    @Test
+    fun separateBatchesKeepIndependentFallbackOutcomes() {
+        val published = EditBatch().commit(fallback()) {}
+        val refused = EditBatch().discard(fallback().copy(errors = listOf("blocked")))
+        val result = PipelineResult(listOf(published, refused), false)
+        assertEquals(PublicationStatus.PARTIAL_OR_UNKNOWN, result.publication)
+        val (md, raw) = render(result)
+        assertTrue("## Applied Fallbacks" in md && "## Selected Fallbacks" in md)
+        val passes = Json.parseToJsonElement(raw).jsonObject.getValue("passes").jsonArray
+        assertEquals(listOf("1", "0"), passes.map { it.jsonObject.getValue("committedChanges").jsonPrimitive.content })
+        val legacy = sampleResult()
+        assertTrue("publication" !in Json.parseToJsonElement(render(legacy).second).jsonObject)
+        assertEquals(PublicationStatus.PARTIAL_OR_UNKNOWN, PipelineResult(listOf(fallback(), refused), false).publication)
+    }
+
     @Test
     fun `report contains errors section`() {
         val reportPath = tempDir.resolve("report.md")

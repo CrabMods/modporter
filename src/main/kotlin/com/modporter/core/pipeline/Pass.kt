@@ -42,6 +42,60 @@ data class RuleRefusal(val ruleId: String, val file: Path, val line: Int, val re
 /** The rule emitted an explicit default when the source did not establish an exact mapping. */
 data class RuleFallback(val ruleId: String, val file: Path, val line: Int, val reason: String)
 
+/** State of a group of edits that an individual backend publishes together. */
+enum class PublicationStatus {
+    STAGED, DISCARDED, COMMITTED, PREVIEW, PARTIAL_OR_UNKNOWN;
+
+    /** Counts edit records, not files. An interrupted write can change even its first file. */
+    fun committedChanges(planned: Int): Int? = when (this) {
+        COMMITTED -> planned
+        STAGED, DISCARDED, PREVIEW -> 0
+        PARTIAL_OR_UNKNOWN -> null
+    }
+}
+
+/** One per staged operation. Earlier results observe the outcome of the final writer. */
+class EditBatch {
+    internal var reportRoot: Path? = null
+    var status: PublicationStatus = PublicationStatus.STAGED
+        private set
+
+    fun track(result: PassResult): PassResult {
+        check(result.batch == null || result.batch === this)
+        return result.also { it.batch = this }
+    }
+
+    fun discard() {
+        check(status == PublicationStatus.STAGED || status == PublicationStatus.DISCARDED)
+        status = PublicationStatus.DISCARDED
+    }
+
+    fun discard(result: PassResult): PassResult {
+        discard()
+        return track(result)
+    }
+
+    fun commit(result: PassResult, write: () -> Unit): PassResult {
+        check(status == PublicationStatus.STAGED && result.errorCount == 0 && result.skipped.isEmpty())
+        status = PublicationStatus.PARTIAL_OR_UNKNOWN
+        try {
+            write()
+        } catch (e: Exception) {
+            if (e !is java.io.IOException && e !is SecurityException) throw e
+            return track(result.copy(errors = result.errors +
+                "Publishing edits failed. Files may be partially written. (${e.javaClass.simpleName})"))
+        }
+        status = PublicationStatus.COMMITTED
+        return track(result)
+    }
+
+    fun preview(): EditBatch {
+        check(status == PublicationStatus.STAGED)
+        status = PublicationStatus.PREVIEW
+        return this
+    }
+}
+
 /**
  * Result of running a pass on the entire project.
  */
@@ -58,6 +112,19 @@ data class PassResult(
     val hiddenRuleChanges: Map<String, Int> = emptyMap(),
     val fallbacks: List<RuleFallback> = emptyList()
 ) {
+    // Keep the constructor and copy ABI used by existing backend components.
+    internal var batch: EditBatch? = null
+    val publication: PublicationStatus? get() = batch?.status
+    val plannedChanges get() = changes.size + hiddenRuleChanges.values.sum()
+
+    /** Keep the publication decision and all rule observations across confidence filtering. */
+    internal fun filtered(confidence: Confidence, registered: Set<String> = emptySet()): PassResult {
+        val (visible, hidden) = changes.partition { it.confidence.ordinal <= confidence.ordinal }
+        val counts = hidden.groupingBy { it.ruleId }.eachCountTo(hiddenRuleChanges.toMutableMap())
+        return copy(changes = visible, registeredRuleIds = registeredRuleIds + registered,
+            hiddenRuleChanges = counts).also { it.batch = batch }
+    }
+
     val errorCount get() = errors.size + refusals.size
     val changeCount get() = changes.size
     val highConfidence get() = changes.count { it.confidence == Confidence.HIGH }
@@ -94,7 +161,7 @@ interface Pass {
 
     /**
      * Apply the transformations to the project.
-     * Returns the result with all changes made.
+     * A staged backend reports planned edits. Its batch determines which edits were committed.
      */
     fun apply(projectDir: Path): PassResult
 

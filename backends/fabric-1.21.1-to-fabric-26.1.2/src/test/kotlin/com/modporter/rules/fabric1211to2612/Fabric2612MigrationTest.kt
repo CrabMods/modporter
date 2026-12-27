@@ -1,5 +1,9 @@
 package com.modporter.rules.fabric1211to2612
 
+import com.modporter.core.pipeline.Pipeline
+import com.modporter.core.pipeline.PublicationStatus
+import com.modporter.registry.PipelineOptions
+import com.modporter.routes.MigrationContext
 import java.nio.file.Files
 import java.nio.file.Path
 import org.junit.jupiter.api.Test
@@ -660,6 +664,171 @@ class Fabric2612MigrationTest {
             assertTrue(out.contains("accept(this.minecraft)"), out)
             assertTrue(out.contains("accept(minecraft)"), out)
         }
+    }
+
+    private fun context(): MigrationContext {
+        val route = requireNotNull(com.modporter.routes.MigrationRoutes.get("fabric-1.21.1-to-fabric-26.1.2"))
+        return MigrationContext(route, com.modporter.platforms.PlatformProfiles.get(route.source),
+            com.modporter.platforms.PlatformProfiles.get(route.target), allowExperimental = true)
+    }
+
+    private fun emptySdkPair(): com.modporter.registry.SdkPair {
+        val lockDir = tempDir.resolve("commented-dep-lock").also { Files.createDirectories(it) }
+        fun writeNonEmptyJar(path: Path, entryName: String, content: String): Path {
+            java.util.jar.JarOutputStream(Files.newOutputStream(path)).use { jos ->
+                jos.putNextEntry(java.util.jar.JarEntry(entryName))
+                jos.write(content.toByteArray())
+                jos.closeEntry()
+            }
+            return path
+        }
+        val srcJar = writeNonEmptyJar(lockDir.resolve("source.jar"), "META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nRole: source\n")
+        val tgtJar = writeNonEmptyJar(lockDir.resolve("target.jar"), "META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nRole: target\n")
+        fun sha256Hex(p: Path): String {
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            return java.util.HexFormat.of().formatHex(md.digest(Files.readAllBytes(p)))
+        }
+        val lockFile = lockDir.resolve("sdk-lock.json")
+        lockFile.writeText(
+            """
+            {
+              "schema": "modporter.sdk-pair.v1",
+              "route": "fabric-1.21.1-to-fabric-26.1.2",
+              "source": {"path": "source.jar", "sha256": "${sha256Hex(srcJar)}"},
+              "target": {"path": "target.jar", "sha256": "${sha256Hex(tgtJar)}"},
+              "sourceClasspath": [],
+              "targetClasspath": []
+            }
+            """.trimIndent()
+        )
+        return requireNotNull(com.modporter.registry.SdkPair.resolve(lockFile, context()))
+    }
+
+    private fun stagedFixture(): Path {
+        val root = tempDir.resolve("staged")
+        writeProject(root, "mappings loom.officialMojangMappings()", mapOf("demo/Hud.java" to """
+            package demo;
+            import net.minecraft.client.gui.GuiGraphics;
+            class Hud {
+                void draw(GuiGraphics gui) { gui.setShaderColor(1.0F, 1.0F, 1.0F, 0.25F); }
+            }
+        """.trimIndent()))
+        root.resolve("gradlew").writeText("#!/bin/sh\n")
+        if ("posix" in root.fileSystem.supportedFileAttributeViews()) {
+            Files.setPosixFilePermissions(root.resolve("gradlew"), java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--"))
+        }
+        return root
+    }
+
+    @Test
+    fun `ambiguous first pass vetoes launcher and generated Java then same-root retry commits once`() {
+        val root = stagedFixture()
+        val build = root.resolve("build.gradle")
+        val original = build.readText()
+        build.writeText(original + "\nmappings 'net.fabricmc:yarn:1.21.1+build.3:v2'\n")
+        val before = projectContents(root)
+        val launcher = root.resolve("gradlew")
+        val executable = Files.isExecutable(launcher)
+        val pipeline = Pipeline(Fabric2612RulePackProvider().create(context(), PipelineOptions()))
+        val rejected = pipeline.run(root)
+        assertTrue(rejected.passResults.first().refusals.any { "Ambiguous mapping mode" in it.reason })
+        assertTrue(rejected.passResults.all { it.publication == PublicationStatus.DISCARDED })
+        assertEquals(0, rejected.committedChanges)
+        assertEquals(before, projectContents(root))
+        assertEquals(executable, Files.isExecutable(launcher))
+        build.writeText(original)
+        val ok = pipeline.run(root)
+        assertEquals(0, ok.totalErrors, ok.passResults.flatMap { it.refusals }.toString())
+        assertEquals(PublicationStatus.COMMITTED, ok.publication)
+        assertEquals(ok.plannedChanges, ok.committedChanges)
+        assertTrue(ok.passResults.flatMap { it.changes }.any { it.file.endsWith("GuiTintState.java") && Files.exists(it.file) })
+        if ("posix" in root.fileSystem.supportedFileAttributeViews()) assertTrue(Files.isExecutable(launcher))
+        assertEquals(PublicationStatus.DISCARDED, rejected.publication)
+    }
+
+    @Test
+    fun `missing SDK property keeps planned imports and generated Java visible through validation`() {
+        val root = stagedFixture()
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText().replace("dependencies {", "dependencies {\n    modImplementation project.modmenu_version"))
+        val props = root.resolve("gradle.properties")
+        props.writeText(props.readText() + "modmenu_version=11.0.3\n")
+        val before = projectContents(root)
+        val options = PipelineOptions(sdkPair = emptySdkPair())
+        val pipeline = Pipeline(Fabric2612RulePackProvider().create(context(), options))
+        val result = pipeline.run(root)
+        val refusals = result.passResults.flatMap { it.refusals }
+        assertTrue(refusals.any { it.file == props && it.line == 5 && "modmenu_version" in it.reason }, refusals.toString())
+        assertTrue(refusals.all { it.ruleId == "fabric.h2.gradle-properties" }, refusals.toString())
+        assertTrue(result.passResults.last().notes.any { "across 2 Java files" in it.text })
+        assertTrue(result.passResults[2].changes.any { it.file.endsWith("GuiTintState.java") })
+        assertTrue(result.plannedChanges > 0)
+        assertEquals(0, result.committedChanges)
+        assertEquals(before, projectContents(root))
+        val preview = com.modporter.routes.MigrationEngine.run(root, context(), options, dryRun = true)
+        assertEquals(refusals, preview.passResults.flatMap { it.refusals })
+        assertEquals(result.plannedChanges, preview.plannedChanges)
+        assertEquals(PublicationStatus.PREVIEW, preview.publication)
+        assertEquals(0, preview.committedChanges)
+        assertEquals(before, projectContents(root))
+    }
+
+    @Test
+    fun `blocked generated parent vetoes the whole plan before flushing and permits retry`() {
+        val root = stagedFixture()
+        val blocker = root.resolve("src/main/java/com/synth/demo/modporter_compat")
+        Files.createDirectories(blocker.parent)
+        blocker.writeText("owned input")
+        val before = projectContents(root)
+        val pipeline = Pipeline(Fabric2612RulePackProvider().create(context(), PipelineOptions()))
+        val result = pipeline.run(root)
+        assertEquals(PublicationStatus.DISCARDED, result.publication)
+        assertTrue(result.passResults.last().errors.any { "blocked or linked parent" in it }, result.toString())
+        assertEquals(before, projectContents(root))
+        Files.delete(blocker)
+        val retry = pipeline.run(root)
+        assertEquals(PublicationStatus.COMMITTED, retry.publication)
+        assertTrue(Files.isRegularFile(blocker.resolve("GuiTintState.java")))
+    }
+
+    @Test
+    fun `generated Java is validated on veto and discarded with mixin state and launcher mode`() {
+        val root = stagedFixture()
+        val sdk = Fabric2612SdkContext(deferFlush = true)
+        val before = projectContents(root)
+        val launcher = root.resolve("gradlew")
+        val executable = Files.isExecutable(launcher)
+        sdk.recordGeneratedJava(root, Fabric2612SdkContext.GeneratedJava("demo/Extra.java",
+            "package demo; import net.minecraft.client.gui.DrawContext; class Extra {}", "test", "test.generate"))
+        sdk.addCommonMixin(root, "Injected")
+        sdk.markRefusal(root)
+        Fabric2612GradleAndResourcePass(sdk).apply(root)
+        val result = Fabric2612ValidationPass(sdk).apply(root)
+        assertTrue(result.refusals.any { it.file.endsWith("Extra.java") && "DrawContext" in it.reason })
+        assertEquals(before, projectContents(root))
+        assertEquals(executable, Files.isExecutable(launcher))
+        assertTrue(sdk.generatedJava(root).isEmpty() && sdk.commonMixins(root).isEmpty())
+        assertFalse(sdk.hasPriorRefusal(root))
+        assertFalse(sdk.fileExists(root, root.resolve("src/main/java/demo/Extra.java")))
+    }
+
+    @Test
+    fun `incomplete or switched provider invocations discard earlier results and cannot publish`() {
+        val root = stagedFixture()
+        val before = projectContents(root)
+        val passes = Fabric2612RulePackProvider().create(context(), PipelineOptions())
+        val incomplete = Pipeline(passes.take(3)).run(root)
+        assertEquals(PublicationStatus.DISCARDED, incomplete.publication)
+        assertEquals(1, incomplete.totalErrors)
+        val first = passes.first().apply(root)
+        kotlin.test.assertFailsWith<IllegalStateException> { passes[1].analyze(root) }
+        assertEquals(PublicationStatus.DISCARDED, first.publication)
+        passes.first().apply(root)
+        kotlin.test.assertFailsWith<IllegalStateException> { passes[1].apply(tempDir) }
+        passes.first().apply(root)
+        kotlin.test.assertFailsWith<IllegalStateException> { passes.last().apply(root) }
+        assertEquals(before, projectContents(root))
+        assertEquals(PublicationStatus.COMMITTED, Pipeline(passes).run(root).publication)
     }
 
     private fun writeProject(root: Path, mappings: String, javaFiles: Map<String, String>) {
@@ -1972,41 +2141,7 @@ class Fabric2612MigrationTest {
         )
         val gp = proj.resolve("gradle.properties")
         gp.writeText(gp.readText() + "cloth_version=15.0.140\nmodmenu_version=11.0.3\n")
-        val lockDir = tempDir.resolve("commented-dep-lock").also { Files.createDirectories(it) }
-        fun writeNonEmptyJar(path: Path, entryName: String, content: String): Path {
-            java.util.jar.JarOutputStream(Files.newOutputStream(path)).use { jos ->
-                jos.putNextEntry(java.util.jar.JarEntry(entryName))
-                jos.write(content.toByteArray())
-                jos.closeEntry()
-            }
-            return path
-        }
-        val srcJar = writeNonEmptyJar(lockDir.resolve("source.jar"), "META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nRole: source\n")
-        val tgtJar = writeNonEmptyJar(lockDir.resolve("target.jar"), "META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nRole: target\n")
-        fun sha256Hex(p: Path): String {
-            val md = java.security.MessageDigest.getInstance("SHA-256")
-            return java.util.HexFormat.of().formatHex(md.digest(Files.readAllBytes(p)))
-        }
-        val lockFile = lockDir.resolve("sdk-lock.json")
-        lockFile.writeText(
-            """
-            {
-              "schema": "modporter.sdk-pair.v1",
-              "route": "fabric-1.21.1-to-fabric-26.1.2",
-              "source": {"path": "source.jar", "sha256": "${sha256Hex(srcJar)}"},
-              "target": {"path": "target.jar", "sha256": "${sha256Hex(tgtJar)}"},
-              "sourceClasspath": [],
-              "targetClasspath": []
-            }
-            """.trimIndent()
-        )
-        val route = com.modporter.routes.MigrationRoutes.get("fabric-1.21.1-to-fabric-26.1.2")!!
-        val migCtx = com.modporter.routes.MigrationContext(
-            route = route,
-            source = com.modporter.platforms.PlatformProfiles.get(route.source),
-            target = com.modporter.platforms.PlatformProfiles.get(route.target),
-        )
-        val res = Fabric2612GradleAndResourcePass(Fabric2612SdkContext(com.modporter.registry.SdkPair.resolve(lockFile, migCtx)!!)).apply(proj)
+        val res = Fabric2612GradleAndResourcePass(Fabric2612SdkContext(emptySdkPair())).apply(proj)
         assertFalse(res.refusals.any { it.reason.contains("cloth_version") }, res.refusals.toString())
         assertTrue(res.refusals.any { it.reason.contains("modmenu_version") }, res.refusals.toString())
     }

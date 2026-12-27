@@ -110,7 +110,7 @@ internal class Fabric2612ValidationPass(
             accepted.add("fabric.h2.validate-no-deleted-apis")
             listOf(ReportNote("Validation", "Verified zero obsolete 1.21.1 Yarn/Official imports, qualified refs, or removed Fabric API calls across ${info.allJavaFiles.size} Java files."))
         } else emptyList()
-        sdk.flushOrDiscardAtValidation(root, refusals.isNotEmpty(), write)
-        return PassResult(name, emptyList(), notes = notes, refusals = refusals, acceptedMatches = accepted, registeredRuleIds = registeredRuleIds)
+        val result = PassResult(name, emptyList(), notes = notes, refusals = refusals, acceptedMatches = accepted, registeredRuleIds = registeredRuleIds)
+        return sdk.flushOrDiscardAtValidation(root, result, write)
     }
 }

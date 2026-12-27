@@ -45,13 +45,7 @@ object MigrationEngine {
         try {
             val workingProject = scratch.resolve("project")
             ProjectCopy.copy(project, workingProject)
-            val result = pipeline.run(workingProject)
-            return result.copy(
-                dryRun = true,
-                passResults = result.passResults.map { pass ->
-                    pass.copy(changes = pass.changes.filter { it.confidence.ordinal <= confidence.ordinal })
-                }
-            )
+            return pipeline.run(workingProject).previewFromCopy(confidence, workingProject, project.toAbsolutePath().normalize())
         } finally {
             // The scratch directory belongs to this invocation. Walking it never follows links.
             Files.walk(scratch).use { paths ->

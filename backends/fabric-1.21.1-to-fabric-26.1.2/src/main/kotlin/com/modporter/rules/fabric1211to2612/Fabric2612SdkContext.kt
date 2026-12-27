@@ -5,6 +5,8 @@ import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSol
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
+import com.modporter.core.pipeline.EditBatch
+import com.modporter.core.pipeline.PassResult
 import com.modporter.registry.SdkPair
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -12,6 +14,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayInputStream
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.attribute.PosixFileAttributeView
+import java.nio.file.attribute.PosixFilePermission
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
 import java.util.jar.JarFile
@@ -23,7 +28,7 @@ import kotlin.io.path.writeText
 /**
  * Shared paired SDK context for a Fabric 1.21.1 (Yarn or Official) -> unobfuscated Fabric 26.1.2 run.
  * Provides JavaParser SymbolSolvers including in-memory nested Fabric API JiJ JARs (`META-INF/jars`),
- * and buffers cross-pass staged writes for atomic flush at ValidationPass.
+ * and buffers cross-pass staged writes for a single publication gate at ValidationPass.
  */
 internal class Fabric2612SdkContext(
     val sdkPair: SdkPair? = null,
@@ -276,8 +281,40 @@ internal class Fabric2612SdkContext(
     private val stagedExecutables = ConcurrentHashMap<Path, MutableSet<Path>>()
     private val priorRefusal = ConcurrentHashMap<Path, Boolean>()
 
+    // A provider invocation can have a distinct Gradle root and Java module.
+    // Standalone passes retain their original per-project keys.
+    private var module: Path? = null
+    private var buildRoot: Path? = null
+    private var publication: EditBatch? = null
+
+    fun begin(project: Path, batch: EditBatch) {
+        check(module == null)
+        module = project
+        buildRoot = project
+        publication = batch
+    }
+
+    fun bindBuildRoot(root: Path) {
+        check(requireNotNull(module).startsWith(root))
+        buildRoot = root
+    }
+
+    fun finish() {
+        module?.let(::resetProjectState)
+        module = null
+        buildRoot = null
+        publication = null
+    }
+
+    fun sourceModule(project: Path): Path = module ?: project
+
+    private fun key(project: Path): Path {
+        val path = project.toAbsolutePath().normalize()
+        return if (path == buildRoot) requireNotNull(module) else path
+    }
+
     fun resetProjectState(project: Path) {
-        val norm = project.toAbsolutePath().normalize()
+        val norm = key(project)
         generatedJava.remove(norm)
         addedCommonMixins.remove(norm)
         addedClientMixins.remove(norm)
@@ -288,26 +325,26 @@ internal class Fabric2612SdkContext(
     }
 
     fun markRefusal(project: Path) {
-        priorRefusal[project.toAbsolutePath().normalize()] = true
+        priorRefusal[key(project)] = true
     }
 
     fun hasPriorRefusal(project: Path): Boolean =
-        priorRefusal[project.toAbsolutePath().normalize()] == true
+        priorRefusal[key(project)] == true
 
     fun readText(project: Path, file: Path): String {
-        val normProj = project.toAbsolutePath().normalize()
+        val normProj = key(project)
         val normFile = file.toAbsolutePath().normalize()
         return stagedWrites[normProj]?.get(normFile) ?: normFile.readText()
     }
 
     fun fileExists(project: Path, file: Path): Boolean {
-        val normProj = project.toAbsolutePath().normalize()
+        val normProj = key(project)
         val normFile = file.toAbsolutePath().normalize()
         return (stagedWrites[normProj]?.containsKey(normFile) == true) || normFile.isRegularFile()
     }
 
     fun stagedJavaFiles(project: Path, javaRoots: List<Path>): List<Path> {
-        val normProj = project.toAbsolutePath().normalize()
+        val normProj = key(project)
         val normRoots = javaRoots.map { it.toAbsolutePath().normalize() }
         val staged = stagedWrites[normProj]?.keys.orEmpty().filter { p ->
             p.fileName.toString().endsWith(".java") && normRoots.any { p.startsWith(it) }
@@ -322,97 +359,117 @@ internal class Fabric2612SdkContext(
         passHasRefusals: Boolean,
         write: Boolean,
     ) {
-        val normProj = project.toAbsolutePath().normalize()
+        val root = key(project)
         if (passHasRefusals) {
-            priorRefusal[normProj] = true
-            if (write) {
-                stagedWrites.remove(normProj)
-                stagedExecutables.remove(normProj)
-            }
-            return
+            if (!deferFlush && write) return
+            markRefusal(root)
         }
-        val bucket = stagedWrites.computeIfAbsent(normProj) { linkedMapOf() }
-        for ((p, content) in localWrites) {
-            bucket[p.toAbsolutePath().normalize()] = content
-        }
-        if (write) {
-            val execBucket = stagedExecutables.computeIfAbsent(normProj) { linkedSetOf() }
-            for (ep in localExecs) execBucket.add(ep.toAbsolutePath().normalize())
-            if (!deferFlush) {
-                flushStagedInternal(normProj)
-                stagedWrites.remove(normProj)
-                stagedExecutables.remove(normProj)
+        // Refusal vetoes publication, not analysis. Later passes must see the
+        // complete plan, including valid changes from the refusing pass.
+        val writes = stagedWrites.computeIfAbsent(root) { linkedMapOf() }
+        for ((path, content) in localWrites) writes[path.toAbsolutePath().normalize()] = content
+        if (!write) return
+        val execs = stagedExecutables.computeIfAbsent(root) { linkedSetOf() }
+        for (path in localExecs) execs.add(path.toAbsolutePath().normalize())
+        if (!deferFlush) {
+            try {
+                preflight(root)?.let { throw java.io.IOException(it) }
+                flushStagedInternal(root)
+            } finally {
+                stagedWrites.remove(root)
+                stagedExecutables.remove(root)
             }
         }
     }
 
-    fun flushOrDiscardAtValidation(project: Path, validationHasRefusals: Boolean, write: Boolean) {
-        val normProj = project.toAbsolutePath().normalize()
-        if (validationHasRefusals) {
-            priorRefusal[normProj] = true
-        }
-        val refused = validationHasRefusals || (priorRefusal[normProj] == true)
-        if (write && !refused) {
-            flushStagedInternal(normProj)
-        }
-        stagedWrites.remove(normProj)
-        stagedExecutables.remove(normProj)
-        if (write) {
-            priorRefusal.remove(normProj)
+    fun flushOrDiscardAtValidation(project: Path, result: PassResult, write: Boolean): PassResult {
+        val root = key(project)
+        val batch = publication ?: EditBatch()
+        try {
+            val blocked = hasPriorRefusal(root) || result.errorCount != 0 || result.skipped.isNotEmpty()
+            val conflict = if (blocked) null else preflight(root)
+            val checked = if (conflict == null) result else result.copy(errors = result.errors + conflict)
+            return when {
+                !write -> batch.preview().track(checked)
+                blocked || conflict != null -> batch.discard(checked)
+                else -> batch.commit(checked) { flushStagedInternal(root) }
+            }
+        } finally {
+            resetProjectState(root)
         }
     }
 
-    private fun flushStagedInternal(normProj: Path) {
-        val writes = stagedWrites[normProj]
-        if (writes != null) {
-            for ((path, content) in writes) {
-                path.parent?.let { Files.createDirectories(it) }
-                path.writeText(content)
+    /** Check the entire plan before creating even the first parent directory. */
+    private fun preflight(root: Path): String? {
+        val base = buildRoot ?: root
+        val writes = stagedWrites[root].orEmpty()
+        val targets = writes.keys + stagedExecutables[root].orEmpty()
+        if (base.toRealPath() != base) return "Linked project root cannot be published."
+        for (path in targets) {
+            if (!path.startsWith(base) || path == base) return "Planned destination escapes the project."
+            fun blocked(reason: String) = "Cannot publish " + base.relativize(path) + ": " + reason
+            var parent = base
+            for (part in base.relativize(path.parent)) {
+                parent = parent.resolve(part)
+                if (parent in targets || (!Files.notExists(parent, NOFOLLOW_LINKS) &&
+                        !Files.isDirectory(parent, NOFOLLOW_LINKS))) return blocked("blocked or linked parent")
+                if (Files.isDirectory(parent, NOFOLLOW_LINKS) && !Files.isWritable(parent))
+                    return blocked("parent is not writable")
+            }
+            if (Files.notExists(path, NOFOLLOW_LINKS)) {
+                if (path !in writes) return blocked("missing executable")
+            } else if (!Files.isRegularFile(path, NOFOLLOW_LINKS) || !Files.isWritable(path)) {
+                return blocked("destination is linked, obstructed or not writable")
             }
         }
-        val execs = stagedExecutables[normProj]
-        if (execs != null) {
-            for (path in execs) {
-                if (!path.isRegularFile()) continue
-                runCatching {
-                    val perms = Files.getPosixFilePermissions(path).toMutableSet()
-                    if (perms.add(java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE)) {
-                        perms.add(java.nio.file.attribute.PosixFilePermission.GROUP_EXECUTE)
-                        perms.add(java.nio.file.attribute.PosixFilePermission.OTHERS_EXECUTE)
-                        Files.setPosixFilePermissions(path, perms)
-                    }
-                }.onFailure {
-                    runCatching { path.toFile().setExecutable(true, false) }
+        return null
+    }
+
+    private fun flushStagedInternal(root: Path) {
+        for ((path, content) in stagedWrites[root].orEmpty()) {
+            Files.createDirectories(path.parent)
+            path.writeText(content)
+        }
+        for (path in stagedExecutables[root].orEmpty()) {
+            val view = Files.getFileAttributeView(path, PosixFileAttributeView::class.java, NOFOLLOW_LINKS)
+            if (view != null) {
+                val perms = view.readAttributes().permissions().toMutableSet()
+                if (perms.add(PosixFilePermission.OWNER_EXECUTE)) {
+                    perms.add(PosixFilePermission.GROUP_EXECUTE)
+                    perms.add(PosixFilePermission.OTHERS_EXECUTE)
+                    Files.setPosixFilePermissions(path, perms)
                 }
+            } else if (!Files.isExecutable(path) && !path.toFile().setExecutable(true, false)) {
+                throw java.io.IOException("Cannot set launcher execute permission")
             }
         }
     }
 
     fun recordGeneratedJava(project: Path, item: GeneratedJava) {
-        generatedJava.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedMapOf() }[item.relPath] = item
+        generatedJava.computeIfAbsent(key(project)) { linkedMapOf() }[item.relPath] = item
     }
 
     fun generatedJava(project: Path): List<GeneratedJava> =
-        generatedJava[project.toAbsolutePath().normalize()]?.values?.toList().orEmpty()
+        generatedJava[key(project)]?.values?.toList().orEmpty()
 
     fun setGeneratedMixinPackage(project: Path, pkg: String) {
-        generatedMixinPackages[project.toAbsolutePath().normalize()] = pkg
+        generatedMixinPackages[key(project)] = pkg
     }
 
     fun generatedMixinPackage(project: Path): String? =
-        generatedMixinPackages[project.toAbsolutePath().normalize()]
+        generatedMixinPackages[key(project)]
 
     fun addCommonMixin(project: Path, simpleName: String) {
-        addedCommonMixins.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedSetOf() }.add(simpleName)
+        addedCommonMixins.computeIfAbsent(key(project)) { linkedSetOf() }.add(simpleName)
     }
 
     fun commonMixins(project: Path): Set<String> =
-        addedCommonMixins[project.toAbsolutePath().normalize()].orEmpty()
+        addedCommonMixins[key(project)].orEmpty()
 
     fun addClientMixin(project: Path, simpleName: String) {
-        addedClientMixins.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedSetOf() }.add(simpleName)
+        addedClientMixins.computeIfAbsent(key(project)) { linkedSetOf() }.add(simpleName)
     }
 
     fun clientMixins(project: Path): Set<String> =
-        addedClientMixins[project.toAbsolutePath().normalize()].orEmpty()
+        addedClientMixins[key(project)].orEmpty()
 }
