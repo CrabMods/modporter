@@ -1348,6 +1348,14 @@ public final class ModPorterServerHolder implements ModInitializer {
             // 6. @Mod classes -> ModInitializer / ClientModInitializer / DedicatedServerModInitializer
             val modClasses = cu.findAll(ClassOrInterfaceDeclaration::class.java)
                 .filter { td -> td.annotations.any { it.nameAsString == "Mod" } }
+            val commonOwner = modClasses.singleOrNull()?.takeIf { owner ->
+                owner.isPublic && owner.parentNode.orElse(null) is CompilationUnit &&
+                    matchesEventOwner(u, "Mod", "net.neoforged.fml.common.Mod") &&
+                    owner.annotations.singleOrNull { it.nameAsString == "Mod" }?.let { ann ->
+                        ann.isSingleMemberAnnotationExpr &&
+                            subscriberModId(owner, ann.asSingleMemberAnnotationExpr().memberValue) == defaultModId
+                    } == true
+            }
 
             for (td in modClasses) {
                 val modAnn = td.annotations.first { it.nameAsString == "Mod" }
@@ -1459,7 +1467,23 @@ public final class ModPorterServerHolder implements ModInitializer {
                 val needsStaticEntry = td.constructors.isNotEmpty() &&
                     td.constructors.none { it.isPublic && it.parameters.isEmpty() }
                 val staticEntry = "modPorterRegisterEvents"
-                convertSubscribedMethods(td, u, u, null, initStmts, refusals, accepted, configBridgeFqn, netBridgeFqn, activeUnits)
+                // A non-public member's implicit constructor is inaccessible to Fabric Loader.
+                // Keep the handlers on their original class and expose only a client method on the mod.
+                val bridgeName = "modPorterRegister${td.nameAsString}"
+                val bridgeOwner = if (!td.isPublic && td.parentNode.orElse(null) !is CompilationUnit && handlers.isNotEmpty()) {
+                    if (commonOwner == null || td.parentNode.orElse(null) !== commonOwner ||
+                        !canBridgeClientSubscriber(u, commonOwner, td, subAnn, handlers, bridgeName, defaultModId) ||
+                        td.nameAsString in configHandlersByClass
+                    ) {
+                        refusals.add(RuleRefusal("neo2fabric.api.refuse-unmapped-event", javaFile,
+                            td.begin.map { it.line }.orElse(1),
+                            "Cannot prove a unique enclosing client registration method for '$fqn'."))
+                        continue
+                    }
+                    commonOwner
+                } else null
+                val qualifier = if (bridgeOwner != null) "${td.nameAsString}." else null
+                convertSubscribedMethods(td, u, u, qualifier, initStmts, refusals, accepted, configBridgeFqn, netBridgeFqn, activeUnits)
 
                 // Also attach any ModConfigEvent listeners collected in Phase 0.5!
                 val cfgInfo = configHandlersByClass[td.nameAsString]
@@ -1502,8 +1526,14 @@ public final class ModPorterServerHolder implements ModInitializer {
                     subAnn.remove()
                     u.migratedNeoImports.add("net.neoforged.fml.common.EventBusSubscriber")
                     u.migratedNeoImports.add("net.neoforged.api.distmarker.Dist")
-                    val entry = if (needsStaticEntry) "$fqn::$staticEntry" else fqn
-                    val m = if (needsStaticEntry) {
+                    val entry = when {
+                        bridgeOwner != null -> "${enclosingClassJvmFqn(pkgName, bridgeOwner)}::$bridgeName"
+                        needsStaticEntry -> "$fqn::$staticEntry"
+                        else -> fqn
+                    }
+                    val m = if (bridgeOwner != null) {
+                        bridgeOwner.addMethod(bridgeName, Modifier.Keyword.PUBLIC, Modifier.Keyword.STATIC)
+                    } else if (needsStaticEntry) {
                         td.addMethod(staticEntry, Modifier.Keyword.PUBLIC, Modifier.Keyword.STATIC)
                     } else {
                         if (td.implementedTypes.none { it.nameAsString == iface }) {
@@ -1519,7 +1549,7 @@ public final class ModPorterServerHolder implements ModInitializer {
                     if (isClient) sdk.addClientEntrypoint(root, entry) else sdk.addMainEntrypoint(root, entry)
                     u.changed = true
                     val line = td.begin.map { it.line }.orElse(1)
-                    changes.add(Change(javaFile, line, "Convert @EventBusSubscriber '${td.nameAsString}' to Fabric $iface", "@EventBusSubscriber", if (needsStaticEntry) entry else iface, Confidence.HIGH, "neo2fabric.api.event-bridge"))
+                    changes.add(Change(javaFile, line, "Convert @EventBusSubscriber '${td.nameAsString}' to Fabric $iface", "@EventBusSubscriber", if (entry != fqn) entry else iface, Confidence.HIGH, "neo2fabric.api.event-bridge"))
                     accepted.add("neo2fabric.api.event-bridge")
                 }
                 // Empty @EventBusSubscriber after stripping GatherDataEvent: remove annotation cleanly
@@ -2662,6 +2692,56 @@ public final class ModPorterServerHolder implements ModInitializer {
             }
         }
         return false
+    }
+
+    private fun subscriberModId(owner: ClassOrInterfaceDeclaration, id: Expression): String? {
+        val literal = when (id) {
+            is StringLiteralExpr -> id
+            is FieldAccessExpr -> {
+                if (id.scope.toString() != owner.nameAsString) return null
+                owner.fields.filter { it.isStatic && it.isFinal }.flatMap { it.variables }
+                    .singleOrNull { it.nameAsString == id.nameAsString }?.initializer?.orElse(null) as? StringLiteralExpr
+            }
+            else -> null
+        }
+        return literal?.asString()
+    }
+
+    private fun canBridgeClientSubscriber(
+        unit: ParsedUnit,
+        owner: ClassOrInterfaceDeclaration,
+        td: ClassOrInterfaceDeclaration,
+        annotation: AnnotationExpr,
+        handlers: List<MethodDeclaration>,
+        bridge: String,
+        modId: String,
+    ): Boolean {
+        if (!td.isStatic || td.isInterface || td.isPrivate || td.isProtected || td.constructors.isNotEmpty() ||
+            td.extendedTypes.isNotEmpty() || td.implementedTypes.isNotEmpty() || owner.extendedTypes.isNotEmpty() ||
+            owner.methods.any { it.nameAsString == bridge } ||
+            owner.fields.any { f -> f.variables.any { it.nameAsString in setOf(bridge, td.nameAsString) } } ||
+            !matchesEventOwner(unit, "EventBusSubscriber", "net.neoforged.fml.common.EventBusSubscriber") ||
+            !matchesEventOwner(unit, "SubscribeEvent", "net.neoforged.bus.api.SubscribeEvent") ||
+            !matchesEventOwner(unit, "Dist", "net.neoforged.api.distmarker.Dist") ||
+            !annotation.isNormalAnnotationExpr
+        ) return false
+        val pairs = annotation.asNormalAnnotationExpr().pairs
+        val args = pairs.associate { it.nameAsString to it.value }
+        if (pairs.size != 3 || args["value"].toString() != "Dist.CLIENT" ||
+            args["bus"].toString() != "EventBusSubscriber.Bus.MOD") return false
+        if (subscriberModId(owner, args["modid"] ?: return false) != modId) return false
+        return handlers.all { method ->
+            val type = method.parameters.singleOrNull()?.typeAsString ?: return@all false
+            val eventOwner = when (type) {
+                "FMLClientSetupEvent" -> "net.neoforged.fml.event.lifecycle.FMLClientSetupEvent"
+                "RegisterMenuScreensEvent" -> "net.neoforged.neoforge.client.event.RegisterMenuScreensEvent"
+                else -> return@all false
+            }
+            method.isStatic && method.type.isVoidType && method.body.isPresent && method.thrownExceptions.isEmpty() &&
+                method.annotations.singleOrNull { it.nameAsString == "SubscribeEvent" }?.isMarkerAnnotationExpr == true &&
+                td.methods.count { it.nameAsString == method.nameAsString } == 1 &&
+                matchesEventOwner(unit, type, eventOwner)
+        }
     }
 
     private fun convertSubscribedMethods(

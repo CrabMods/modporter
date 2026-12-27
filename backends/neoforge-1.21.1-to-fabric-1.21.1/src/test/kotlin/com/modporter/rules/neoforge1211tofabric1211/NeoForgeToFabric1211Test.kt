@@ -1345,6 +1345,96 @@ class NeoForgeToFabric1211Test {
     }
 
     @Test
+    fun staticCreativeBuildersKeepTheirChainAndRespectLocalMethods() {
+        for (member in listOf("builder", "*")) {
+            val project = tempDir.resolve("static-tab-${member.length}")
+            val file = "com/example/demo/Tabs.java"
+            writeNeoForgeProject(project, mapOf(file to """
+                package com.example.demo;
+                import static net.minecraft.world.item.CreativeModeTab.$member;
+                public class Tabs {
+                    Object one = builder().title("first");
+                    Object two = builder().title("second");
+                    Object three = Other.builder();
+                }
+            """.trimIndent()))
+            val result = NeoForgeToFabricMappingsPass(testSdk(tabMappings())).apply(project)
+            assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+            val java = project.resolve("src/main/java").resolve(file).readText()
+            for (label in listOf("first", "second")) {
+                assertTrue(java.contains("net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroup.builder().displayName(\"$label\")"), java)
+            }
+            assertFalse(java.contains("import static net.minecraft.item.ItemGroup.builder;"), java)
+            assertTrue(java.contains("Other.builder()"), java)
+        }
+        val project = tempDir.resolve("local-builder")
+        val file = "com/example/demo/Tabs.java"
+        writeNeoForgeProject(project, mapOf(file to """
+            package com.example.demo;
+            import static net.minecraft.world.item.CreativeModeTab.*;
+            public class Tabs {
+                static Object builder() { return null; }
+                Object own = builder();
+            }
+        """.trimIndent()))
+        val result = NeoForgeToFabricMappingsPass(testSdk(tabMappings())).apply(project)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val java = project.resolve("src/main/java").resolve(file).readText()
+        assertTrue(java.contains("own = builder()"), java)
+        assertFalse(java.contains("FabricItemGroup"), java)
+    }
+
+    @Test
+    fun refusesAmbiguousStaticBuildersAndTabOrderWithoutWrites() {
+        for ((index, input) in listOf(
+            Triple("import static other.Factory.*;", "", "builder()"),
+            Triple("import static other.Factory.builder;", "", "builder()"),
+            Triple("", "extends Parent", "builder()"),
+            Triple("", "", "builder(row, 1)"),
+            Triple("", "", "builder().withTabsBefore(key)"),
+            Triple("", "", "CreativeModeTab.builder().title(\"x\").withTabsAfter(key)"),
+        ).withIndex()) {
+            val (imports, parent, call) = input
+            val project = tempDir.resolve("unsafe-tab-$index")
+            writeNeoForgeProject(project, mapOf("com/example/demo/Tabs.java" to """
+                package com.example.demo;
+                import net.minecraft.world.item.CreativeModeTab;
+                import static net.minecraft.world.item.CreativeModeTab.*;
+                $imports
+                public class Tabs $parent { Object tab = $call; }
+            """.trimIndent()))
+            val before = snapshotProjectTree(project)
+            val sdk = testSdk(tabMappings(), deferFlushToFinalPass = true)
+            assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(project).refusals.isEmpty())
+            val result = NeoForgeToFabricMappingsPass(sdk).apply(project)
+            val rule = if ("withTabs" in call) "neo2fabric.map.refuse-tab-order" else "neo2fabric.map.ambiguous"
+            assertTrue(result.refusals.any { it.ruleId == rule }, "$input: ${result.refusals}")
+            NeoForgeToFabricResourcePass(sdk).apply(project)
+            assertEquals(before, snapshotProjectTree(project))
+        }
+    }
+
+    private fun tabMappings() = NeoForgeToFabricSdkContext.MappingTable.fromTexts(
+        """
+        net.minecraft.world.item.CreativeModeTab -> cta:
+        net.minecraft.world.item.CreativeModeTab${'$'}Builder -> ctb:
+            net.minecraft.world.item.CreativeModeTab${'$'}Builder title(java.lang.String) -> a
+        """.trimIndent(),
+        """
+        tiny	2	0	official	intermediary
+        c	cta	net/minecraft/class_1761
+        c	ctb	net/minecraft/class_1761${'$'}class_7913
+        	m	(Ljava/lang/String;)Lctb;	a	method_1
+        """.trimIndent(),
+        """
+        tiny	2	0	intermediary	named
+        c	net/minecraft/class_1761	net/minecraft/item/ItemGroup
+        c	net/minecraft/class_1761${'$'}class_7913	net/minecraft/item/ItemGroup${'$'}Builder
+        	m	(Ljava/lang/String;)Lnet/minecraft/class_1761${'$'}class_7913;	method_1	displayName
+        """.trimIndent(),
+    )
+
+    @Test
     fun `maps overrides omitting Override annotation and inherited NameExpr fields plus CreativeModeTab builder`() {
         val table = NeoForgeToFabricSdkContext.MappingTable.fromTexts(
             """
@@ -4003,6 +4093,74 @@ class NeoForgeToFabric1211Test {
             assertEquals(before, snapshotProjectTree(project))
         }
     }
+
+    @Test
+    fun inaccessibleNestedClientSubscriberUsesOuterMethodWithoutWidening() {
+        val project = tempDir.resolve("nested-client")
+        val file = "com/example/demo/Demo.java"
+        writeNeoForgeProject(project, mapOf(file to nestedClientSource()))
+        val sdk = testSdk(deferFlushToFinalPass = true)
+        assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(project).refusals.isEmpty())
+        val api = NeoForgeToFabricApiPass(sdk).apply(project)
+        assertTrue(api.refusals.isEmpty(), api.refusals.toString())
+        assertTrue(NeoForgeToFabricResourcePass(sdk).apply(project).refusals.isEmpty())
+        val java = project.resolve("src/main/java").resolve(file).readText()
+        assertTrue(java.contains("static class Hooks {"), java)
+        assertFalse(java.contains("public static class Hooks"), java)
+        assertTrue(java.contains("public static void modPorterRegisterHooks()"), java)
+        assertTrue(java.contains("Hooks.setup();"), java)
+        assertTrue(java.contains("Hooks.screens();"), java)
+        assertTrue(java.contains("System.out.println(42);"), java)
+        val metadata = project.resolve("src/main/resources/fabric.mod.json").readText()
+        assertTrue(metadata.substringAfter("\"client\"").contains("\"com.example.demo.Demo::modPorterRegisterHooks\""), metadata)
+        assertFalse(metadata.contains("Demo\$Hooks"), metadata)
+    }
+
+    @Test
+    fun refusesUnprovenNestedClientBridgesAtomically() {
+        val original = nestedClientSource()
+        for ((index, source) in listOf(
+            original.replace("static class Hooks", "class Hooks"),
+            original.replace("static void setup", "void setup"),
+            original.replace("Dist.CLIENT", "Dist.DEDICATED_SERVER"),
+            original.replace("@Mod(Demo.ID)", "@Mod(\"other\")"),
+            original.replace("Demo.ID, bus", "\"other\", bus"),
+            original.replace("net.neoforged.fml.event.lifecycle", "other"),
+            original.replace("class Demo {", "class Demo { static int modPorterRegisterHooks;"),
+            original.replace("class Demo {", "class Demo { void modPorterRegisterHooks(int i) {}"),
+            original.replace("class Hooks {", "class Hooks { private Hooks() {}"),
+            original.replace("class Hooks {", "class Hooks { void setup() {}"),
+        ).withIndex()) {
+            val project = tempDir.resolve("bad-client-$index")
+            writeNeoForgeProject(project, mapOf("com/example/demo/Demo.java" to source))
+            val before = snapshotProjectTree(project)
+            val sdk = testSdk(deferFlushToFinalPass = true)
+            assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(project).refusals.isEmpty())
+            val refused = NeoForgeToFabricApiPass(sdk).apply(project).refusals
+            assertTrue(refused.any { it.ruleId == "neo2fabric.api.refuse-unmapped-event" }, "$source: $refused")
+            NeoForgeToFabricResourcePass(sdk).apply(project)
+            assertEquals(before, snapshotProjectTree(project))
+        }
+    }
+
+    private fun nestedClientSource() = """
+        package com.example.demo;
+        import net.neoforged.api.distmarker.Dist;
+        import net.neoforged.bus.api.SubscribeEvent;
+        import net.neoforged.fml.common.Mod;
+        import net.neoforged.fml.common.EventBusSubscriber;
+        import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
+        import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
+        @Mod(Demo.ID)
+        public class Demo {
+            public static final String ID = "demo_mod";
+            @EventBusSubscriber(modid = Demo.ID, bus = EventBusSubscriber.Bus.MOD, value = Dist.CLIENT)
+            static class Hooks {
+                @SubscribeEvent static void setup(FMLClientSetupEvent e) { System.out.println(42); }
+                @SubscribeEvent public static void screens(RegisterMenuScreensEvent e) {}
+            }
+        }
+    """.trimIndent()
 
     @Test
     fun staticSubscribersKeepTheirPrivateConstructorAndUseAMethodEntrypoint() {
