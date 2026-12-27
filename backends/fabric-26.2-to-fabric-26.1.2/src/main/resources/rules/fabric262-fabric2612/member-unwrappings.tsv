@@ -1,0 +1,36 @@
+# Verified 1-to-1 receiver delegate unwrappings for Fabric 26.2 -> Fabric 26.1.2
+# Format: rootOwnerFqn<TAB>delegatePath<TAB>old262Kind(method|field-any)<TAB>old262Member<TAB>arity<TAB>new2612Member<TAB>new2612Kind(method|field)
+net.minecraft.client.Minecraft	gui	method	setScreen	1	setScreen	method
+net.minecraft.client.Minecraft	gui	method	overlay	0	getOverlay	method
+net.minecraft.client.Minecraft	gui	method	setOverlay	1	setOverlay	method
+net.minecraft.client.Minecraft	gui	method	chatListener	0	getChatListener	method
+net.minecraft.client.Minecraft	gui	method	openChatScreen	1	openChatScreen	method
+net.minecraft.client.Minecraft	gui	method	toastManager	0	getToastManager	method
+net.minecraft.client.Minecraft	gui	method	splashManager	0	getSplashManager	method
+net.minecraft.client.Minecraft	gui.hud	method	getWaypointStyles	0	getWaypointStyles	method
+net.minecraft.client.Minecraft	gameRenderer	method	mainRenderTarget	0	getMainRenderTarget	method
+net.minecraft.client.Minecraft	gameRenderer	method	renderBuffers	0	renderBuffers	method
+net.minecraft.client.Minecraft	gui	method	screen	0	screen	field
+net.minecraft.client.gui.Gui	hud	method	clearCache	0	clearCache	method
+net.minecraft.client.gui.Gui	hud	method	clearTitles	0	clearTitles	method
+net.minecraft.client.gui.Gui	hud	method	extractDebugOverlay	1	extractDebugOverlay	method
+net.minecraft.client.gui.Gui	hud	method	extractDeferredSubtitles	0	extractDeferredSubtitles	method
+net.minecraft.client.gui.Gui	hud	method	extractRenderState	2	extractRenderState	method
+net.minecraft.client.gui.Gui	hud	method	extractSavingIndicator	2	extractSavingIndicator	method
+net.minecraft.client.gui.Gui	hud	method	getBossOverlay	0	getBossOverlay	method
+net.minecraft.client.gui.Gui	hud	method	getChat	0	getChat	method
+net.minecraft.client.gui.Gui	hud	method	getDebugOverlay	0	getDebugOverlay	method
+net.minecraft.client.gui.Gui	hud	method	getFont	0	getFont	method
+net.minecraft.client.gui.Gui	hud	method	getGuiTicks	0	getGuiTicks	method
+net.minecraft.client.gui.Gui	hud	method	getMobEffectSprite	1	getMobEffectSprite	method
+net.minecraft.client.gui.Gui	hud	method	getSpectatorGui	0	getSpectatorGui	method
+net.minecraft.client.gui.Gui	hud	method	getTabList	0	getTabList	method
+net.minecraft.client.gui.Gui	hud	method	onDisconnected	0	onDisconnected	method
+net.minecraft.client.gui.Gui	hud	method	resetTitleTimes	0	resetTitleTimes	method
+net.minecraft.client.gui.Gui	hud	method	setNowPlaying	1	setNowPlaying	method
+net.minecraft.client.gui.Gui	hud	method	setOverlayMessage	2	setOverlayMessage	method
+net.minecraft.client.gui.Gui	hud	method	setSubtitle	1	setSubtitle	method
+net.minecraft.client.gui.Gui	hud	method	setTimes	3	setTimes	method
+net.minecraft.client.gui.Gui	hud	method	setTitle	1	setTitle	method
+net.minecraft.client.gui.Gui	hud	method	tick	1	tick	method
+net.minecraft.client.gui.Gui	hud	field-any	vignetteBrightness	0	vignetteBrightness	field

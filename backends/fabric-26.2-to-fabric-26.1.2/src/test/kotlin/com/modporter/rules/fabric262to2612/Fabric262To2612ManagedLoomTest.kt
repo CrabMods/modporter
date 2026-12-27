@@ -1,0 +1,138 @@
+package com.modporter.rules.fabric262to2612
+
+import java.nio.file.Path
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+
+class Fabric262To2612ManagedLoomTest {
+    @TempDir lateinit var root: Path
+
+    private val id = "net.fabricmc.fabric-loom"
+    private val pass get() = Fabric262To2612GradleAndResourcePass(Fabric262To2612SdkContext())
+
+    @Test
+    fun `pin a root request with a managed version without editing shared settings or comments`() {
+        val file = root.resolve("build.gradle")
+        val settings = root.resolve("settings.gradle")
+        val before = """
+            // id '$id' version '9.0'
+            plugins {
+                id '$id' // supplied by settings
+                id 'maven-publish'
+            }
+        """.trimIndent()
+        val shared = """
+            pluginManagement {
+                apply from: 'shared.gradle'
+                repositories { mavenCentral() }
+                plugins {
+                    id "$id" version chosenVersion
+                }
+            }
+        """.trimIndent()
+        settings.writeText(shared)
+        file.writeText(before)
+        assertTrue(pass.analyze(root).refusals.isEmpty())
+        assertEquals(before, file.readText())
+        val result = pass.apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        assertEquals(before.replace(" // supplied", " version '1.17.21' // supplied"), file.readText())
+        assertEquals(shared, settings.readText())
+        assertTrue(pass.apply(root).changes.isEmpty())
+    }
+
+    @Test
+    fun `Kotlin DSL managed request retains the unrelated plugin`() {
+        root.resolve("settings.gradle.kts").writeText("""pluginManagement { plugins { id("$id") version "1.20.2" } }""")
+        val file = root.resolve("build.gradle.kts")
+        file.writeText("""plugins { id("$id"); id("another") }""")
+        assertTrue(pass.apply(root).refusals.isEmpty())
+        assertEquals("""plugins { id("$id") version "1.17.21"; id("another") }""", file.readText())
+    }
+
+    @Test
+    fun `Kotlin DSL managed request supports providers gradleProperty default`() {
+        val settings = root.resolve("settings.gradle.kts")
+        val file = root.resolve("build.gradle.kts")
+        for (expr in listOf("""providers.gradleProperty("loom_version")""", """providers.gradleProperty("loom_version").get()""")) {
+            settings.writeText("""pluginManagement { plugins { id("$id") version $expr } }""")
+            file.writeText("""plugins { id("$id"); `maven-publish` }""")
+            val res = pass.apply(root)
+            assertTrue(res.refusals.isEmpty(), "$expr -> ${res.refusals}")
+            assertEquals("""plugins { id("$id") version "1.17.21"; `maven-publish` }""", file.readText())
+        }
+    }
+
+    @Test
+    fun `missing competing or overridden defaults refuse atomically`() {
+        val file = root.resolve("build.gradle")
+        val props = root.resolve("gradle.properties")
+        val build = "plugins { id '$id' }"
+        val declared = "id '$id' version chosenVersion"
+        file.writeText(build)
+        props.writeText("minecraft_version=26.2\n")
+        for (body in listOf("/* plugins { $declared } */", "plugins { $declared; $declared }",
+                "plugins { $declared }; resolutionStrategy { }", "plugins { $declared() }",
+                "plugins { id 'unrelated' version '1.20.2' }")) {
+            root.resolve("settings.gradle").writeText("pluginManagement { $body }")
+            val result = pass.apply(root)
+            assertTrue(result.refusals.any { "pluginManagement" in it.reason }, body)
+            assertEquals(build, file.readText())
+            assertEquals("minecraft_version=26.2\n", props.readText())
+        }
+    }
+
+    @Test
+    fun `ignore examples and nested closures unrelated to the root plugins block`() {
+        val file = root.resolve("build.gradle")
+        val example = "plugins { id '$id' version '1.20.2' }"
+        val text = "/* $example */\ndef sample = \"$example\"\nsubprojects { $example }\n"
+        file.writeText(text)
+        val result = pass.apply(root)
+        assertTrue(result.refusals.isEmpty())
+        assertEquals(text, file.readText())
+    }
+
+    @Test
+    fun `only retarget a referenced game version label mirroring the source`() {
+        val file = root.resolve("build.gradle")
+        val properties = root.resolve("gradle.properties")
+        fun run(label: String, query: String, expected: String) {
+            file.writeText("plugins { id '$id' version '1.20.2' }\n$query\n")
+            properties.writeText("minecraft_version = 26.2\nminecraft_version_name = $label\n")
+            assertTrue(pass.apply(root).refusals.isEmpty())
+            assertEquals("minecraft_version = 26.1.2\nminecraft_version_name = $expected\n", properties.readText())
+        }
+        run("26.2", "def nameKey = 'minecraft_version_name'; project.hasProperty(nameKey)", "26.1.2")
+        run("26.2", "version = project.minecraft_version_name", "26.1.2")
+        run("26.2 Release", "version = project.minecraft_version_name", "26.2 Release")
+        run("26.2", "// version = project.minecraft_version_name", "26.2")
+        run("26.2", "version = project.property('other_name')", "26.2")
+    }
+
+    @Test
+    fun `shared GradleDslParser ignores commented remap or Java preview and handles Kotlin chained version`() {
+        val kts = root.resolve("build.gradle.kts")
+        val before = """
+            // Do not use net.fabricmc.fabric-loom-remap or --enable-preview here
+            /* options.release = 27; implementation("com.mojang:minecraft:26.2") */
+            plugins {
+                id("$id").version("1.20.2")
+            }
+            dependencies {
+                minecraft("com.mojang:minecraft:26.2")
+            }
+        """.trimIndent() + "\n"
+        kts.writeText(before)
+        val res = pass.apply(root)
+        assertTrue(res.refusals.isEmpty(), res.refusals.toString())
+        val after = kts.readText()
+        assertTrue(after.contains("""id("$id").version("1.17.21")"""), after)
+        assertTrue(after.contains("""minecraft("com.mojang:minecraft:26.1.2")"""), after)
+        assertTrue(after.contains("""/* options.release = 27; implementation("com.mojang:minecraft:26.2") */"""), after)
+    }
+}
