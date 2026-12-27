@@ -217,7 +217,7 @@ with the source revision and steps to reproduce them.
 
 ## Architecture & Building from Source
 
-Each [backend](backends) declares its pipelines in `component.json`. The [distribution manifest](docs/distribution.json) lists the pipelines in the published ZIP. The standalone JAR remains available for verification and existing integrations.
+Each [backend](backends) declares its pipelines in `component.json`. The [distribution manifest](docs/distribution.json) lists the pipelines in the published ZIP. The ZIP contains the launcher, SDK preparation tools and verified component set. Use the same archive for local runs and automation.
 
 - **Versioned route engine**: `inspect`, `routes`, `plan`, and `port` bind each
   run to explicit source/target platform profiles ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).

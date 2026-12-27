@@ -19,9 +19,8 @@ full build if the published tag is unavailable or unrelated. Choose
 `checks-only` to run the selected checks without requesting release packages.
 
 For changes limited to documentation, tests and the [eligible verification
-scripts](../scripts/ci_scope.py), CI can reuse the two archives from a previous successful run on
-the same host. It verifies both artifact digests, the JAR checksum, the
-component lock and the packaged implementation. Expired archives require
+scripts](../scripts/ci_scope.py), CI can reuse the component ZIP from a previous successful run on
+the same host. It verifies the artifact digest, ZIP checksum, component lock and extracted launchers. Expired archives require
 a new assembly. A digest mismatch stops the job. A version-only change
 rebuilds archives without selecting migration suites.
 
@@ -46,6 +45,14 @@ together. These checks supplement the independent cold release gate.
 
 ## Release scope and evidence reuse
 
+Use the SHA-256 of the original component ZIP as the producer identity.
+The release job checks the Ubuntu and Windows ZIPs, downloads the draft
+assets, extracts them in a fresh workspace and runs the shipped launcher.
+SDK preparation starts with an empty user cache. A second check must work
+offline with the generated cache. After publication the same checks use
+the public download URLs. The README and index update only after public
+verification succeeds. Preserve older observations under their original tags.
+
 Compare the candidate with the previous published tag. This policy applies to
 every migration route. Keep the canonical build, unit tests, archive checks
 and package checksums on both CI hosts. Select route-specific Strict suites
@@ -64,7 +71,7 @@ manifest and the cache rules below.
    original release and producer. Do not relabel it as a new test.
 2. For an affected route, resolve each pinned source, SDK lock, rule set and
    dependencies. Use a valid conversion cache entry or regenerate the mod with
-   the candidate Ubuntu JAR. Verify the output inventory and migration report.
+   the launcher from the extracted candidate ZIP. Verify the output inventory and migration report.
 3. Compare each built JAR with the tested one. `scripts/strict_artifacts.py`
    fingerprints member names and uncompressed bytes including services,
    resources and manifests. Only archive metadata such as timestamps,

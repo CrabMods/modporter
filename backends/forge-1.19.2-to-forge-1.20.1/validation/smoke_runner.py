@@ -237,39 +237,27 @@ def _find_built_jars(project_dir: Path) -> list[Path]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--jar", type=Path, required=True)
+    parser.add_argument("--distribution", type=Path, required=True)
     parser.add_argument("--route", required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--result", type=Path, required=True)
-    parser.add_argument("--sdk-lock", type=Path, default=None)
     parser.add_argument("--java-17", type=Path, default=None)
     parser.add_argument("--gradle-home", type=Path, default=None)
     parser.add_argument("--source", type=Path, default=None)
     args = parser.parse_args(argv)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+    import zip_consumer
+    archive = args.distribution.resolve(strict=True)
+    cli_root = archive.parent / "cli"
+    cli = str(zip_consumer.launcher(cli_root))
+    component = zip_consumer.backend(cli_root, args.route)
 
     if args.route != ROUTE_ID:
         raise RuntimeError(f"Unsupported route {args.route!r}; expected {ROUTE_ID!r}")
 
-    jar_path = args.jar.resolve(strict=True)
-    producer_sha = _sha256(jar_path)
+    producer_sha = _sha256(archive)
 
-    sdk_lock_raw = args.sdk_lock or (
-        Path(os.environ["MODPORTER_FORGE1201_SDK_LOCK"])
-        if os.environ.get("MODPORTER_FORGE1201_SDK_LOCK", "").strip()
-        else None
-    )
-    if sdk_lock_raw is None:
-        # The hosted release gate gives each runner a fresh workspace and toolchains.
-        sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
-        from prepare_forge1201_sdk import prepare_sdks
-        java = _resolve_java(args.java_17, "MODPORTER_JAVA_17_HOME", "MODPORTER_GATE_JAVA_17_HOME")
-        work_root = args.work.resolve()
-        spec = prepare_sdks(work_root, work_root / "dep-cache", Path(java).parent.parent)
-        sdk_lock_raw = Path(spec["sdkLock"])
-        # Reuse the named target SDK Gradle cache. Allow the fixture build to resolve
-        # any additional dependencies through the same public repositories.
-        os.environ["GRADLE_USER_HOME"] = str(work_root / "sdk" / "gradle-home-1201")
-    sdk_lock = sdk_lock_raw.resolve(strict=True)
+    sdk_lock = zip_consumer.prepared_lock(archive, args.route)
 
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
@@ -282,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
 
     _write_smoke_fixture(input_dir, repo_root)
 
-    cli_java = _resolve_java(
+    _resolve_java(
         None,
         "MODPORTER_JAVA_21_HOME",
         "MODPORTER_GATE_JAVA_21_HOME",
@@ -291,10 +279,7 @@ def main(argv: list[str] | None = None) -> int:
         "MODPORTER_GATE_JAVA_17_HOME",
     )
     port_cmd = [
-        cli_java,
-        "-jar",
-        str(jar_path),
-        "port",
+        cli, "port",
         "--src",
         str(input_dir),
         "--out",
@@ -304,9 +289,6 @@ def main(argv: list[str] | None = None) -> int:
         "--to",
         "forge@1.20.1",
         "--experimental",
-        "--offline",
-        "--sdk-lock",
-        str(sdk_lock),
         "--report",
         str(report_path),
     ]
@@ -325,7 +307,7 @@ def main(argv: list[str] | None = None) -> int:
                 "--repo",
                 str(repo_root),
                 "--jar",
-                str(jar_path),
+                str(component),
                 "--upstream",
                 str(input_dir),
                 "--converted",

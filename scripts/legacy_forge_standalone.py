@@ -209,18 +209,21 @@ def run_legacy(work, cache, jar, java8, java17, env, export_189_sdk_dir=None, *,
 
 
 def build_fixture(work, jar, source, target, target_home, metadata, env, java8, java17, port):
-    sdk = work / "sdk.json"
-    pin_sdk(sdk, source, target, [work / p for p in metadata["sourceClasspath"]], [])
+    import zip_consumer
+    sdk = zip_consumer.prepared_lock(jar, "forge-1.7.10-to-forge-1.8.9")
     extract(work / "fixture.zip", work / "upstream")
     original, = (work / "upstream").iterdir()
     check((original / "build.gradle").is_file(), "Empty source fixture")
     candidate = work / "converted"
     report = work / "rules.json"
     digest = sha256(jar)
-    invoke([java17, "-Duser.home=" + str(work), "-Djava.io.tmpdir=" + str(work), "-Dfile.encoding=UTF-8",
-            "-jar", jar, "port", "--offline", "--experimental", "--from", ROUTE[0], "--to", ROUTE[1],
-            "--sdk-lock", sdk, "--src", original, "--out", candidate, "--rule-report", report],
-           work, {**env, "JAVA_HOME": str(java17.parent.parent)}, work / "port.log")
+    invoke([zip_consumer.launcher(jar.parent / "cli"), "port", "--experimental",
+            "--from", ROUTE[0], "--to", ROUTE[1], "--src", original, "--out", candidate,
+            "--rule-report", report], work, {**os.environ, **env,
+            "MODPORTER_SDK_CACHE": os.environ["MODPORTER_SDK_CACHE"],
+            "MODPORTER_JAVA_8_HOME": str(java8.parent.parent),
+            "JAVA_HOME": str(java17.parent.parent)}, work / "port.log")
+    prepared = json.loads(sdk.read_bytes())
     results = json.loads(report.read_bytes())
     check(results["route"] == "forge-1.7.10-to-forge-1.8.9" and not results["dryRun"] and results["passes"]
           and all(p["status"] == "ran" and not p["errors"] and not p["skipped"] and not p["refusals"]
@@ -243,7 +246,7 @@ def build_fixture(work, jar, source, target, target_home, metadata, env, java8, 
     with zipfile.ZipFile(products[0]) as product:
         check(product.testzip() is None and any(n.endswith(".class") for n in product.namelist()), "Empty product")
     return {"from": ROUTE[0], "to": ROUTE[1], "producer": digest, "inputs": sha256(PIN_FILE),
-            "sdkLock": sha256(sdk), "sourceSDK": sha256(source), "targetSDK": sha256(target),
+            "sdkLock": sha256(sdk), "sourceSDK": prepared["source"]["sha256"], "targetSDK": prepared["target"]["sha256"],
             "fixtureSha256": sha256(work / "fixture.zip"), "reportSha256": sha256(report),
             "built": [{"name": p.name, "sha256": sha256(p)} for p in products]}
 

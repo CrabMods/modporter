@@ -1,0 +1,94 @@
+"""Regression tests for the release path, not a substitute for running the two real archives."""
+import hashlib
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import release_zip
+import zip_consumer
+import component_distribution
+
+
+class DownloadTests(unittest.TestCase):
+    def test_draft_and_public_path_both_execute_the_launcher(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        self.assertNotIn("all.jar", workflow)
+        self.assertNotIn("modporter-package-", workflow)
+        self.assertNotIn("SHA256SUMS", workflow)
+        self.assertIn("needs: [candidate, release, verify-public]", workflow)
+        self.assertIn("scripts/release_zip.py promote", workflow)
+        self.assertIn("scripts/release_zip.py public", workflow)
+        self.assertEqual(2, workflow.count("--distribution $zip --checksums"))
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertIn("zip-first-use-", ci)
+        self.assertNotIn("all.jar", ci)
+        self.assertNotIn("modporter-package-", ci)
+        for path in ROOT.glob("backends/*/validation/smoke_runner.py"):
+            runner = path.read_text()
+            self.assertIn('cli, "port"', runner, str(path))
+            self.assertNotIn('"-jar"', runner)
+            self.assertNotIn('"--sdk-lock"', runner)
+        for name in ["legacy_forge_standalone.py", "forge1122_standalone.py"]:
+            runner = (ROOT / "scripts" / name).read_text()
+            self.assertIn("zip_consumer.launcher", runner)
+            self.assertNotIn('"-jar"', runner)
+            self.assertNotIn('"--sdk-lock"', runner)
+
+    def test_download_rejects_wrong_digest_missing_sdk_and_extra_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            archive = root / "modporter-1.2.3-components.zip"
+            def write(files):
+                lock = dict(format=1, api=1, components={}, version="1.2.3",
+                            files={k:hashlib.sha256(v).hexdigest() for k,v in files.items()})
+                with zipfile.ZipFile(archive, "w") as z:
+                    for name, value in files.items():
+                        z.writestr(name, value)
+                    z.writestr("components.lock.json", json.dumps(lock))
+                digest = zip_consumer.digest(archive)
+                Path(str(archive)+".sha256").write_text(digest+"  "+archive.name)
+                return digest
+            files = {"core/modporter.jar":b"sample", "modporter":b"user", "modporter.cmd":b"user"}
+            def check(expected):
+                return release_zip.checked(root, archive.name, "1.2.3", expected)
+            with self.assertRaisesRegex(ValueError, "launcher"):
+                check(write(files))
+            files["sdk/scripts/zip_sdk.py"] = b"helper"
+            sha = write(files)
+            self.assertEqual(check(sha), sha)
+            with self.assertRaisesRegex(ValueError, "accepted"):
+                check("0"*64)
+            with self.assertRaisesRegex(ValueError, "Unsafe"):
+                check(write({**files, "../escape":b"x"}))
+            with self.assertRaisesRegex(ValueError, "Unsafe"):
+                check(write({**files, "core/modporter-1.2.3-all.jar":b"x"}))
+            sha = write(files)
+            (root / "other.asset").touch()
+            with self.assertRaisesRegex(ValueError, "exactly"):
+                check(sha)
+
+    def test_zip_sdk_helpers_import_outside_repo(self):
+        import components
+        import shutil
+        import subprocess
+        with tempfile.TemporaryDirectory(prefix="consumer ") as directory:
+            location = Path(directory) / "sdk"
+            for name in component_distribution.sdk_files(components.load(ROOT)):
+                item = location / name
+                item.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / name, item)
+            probe = """import importlib.util, pathlib, sys
+root = pathlib.Path('sdk').resolve()
+sys.path.insert(0, str(root/'scripts'))
+import zip_sdk, legacy_forge_standalone, forge1122_standalone
+import prepare_forge1165_sdk, prepare_forge1182_sdk, prepare_forge1192_sdk
+import prepare_forge1201_sdk, prepare_forge1192_backport_sdk
+for file in root.glob('backends/*/validation/*.py'):
+    zip_sdk.module(file)
+"""
+            subprocess.run([sys.executable,"-IB","-c",probe],cwd=directory,check=True)

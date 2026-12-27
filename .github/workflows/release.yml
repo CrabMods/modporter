@@ -8,15 +8,15 @@ on:
         type: string
         required: true
       verify-published:
-        description: Verify an existing public JAR without rebuilding or publishing
+        description: Verify an existing public ZIP without rebuilding or publishing
         type: boolean
         default: false
       accepted-ci-run:
-        description: Successful CI run that produced the JAR used for strict acceptance
+        description: Successful CI run that produced the component ZIP used for strict acceptance
         type: string
         required: false
-      accepted-producer-sha256:
-        description: SHA-256 of the CI JAR used for strict acceptance
+      accepted-zip-sha256:
+        description: SHA-256 of the CI ZIP used for strict acceptance
         type: string
         required: false
       managed-port-bundle-sha256:
@@ -55,11 +55,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ACCEPTED_RUN: ${{ inputs.accepted-ci-run }}
-          ACCEPTED_SHA256: ${{ inputs.accepted-producer-sha256 }}
+          ACCEPTED_SHA256: ${{ inputs.accepted-zip-sha256 }}
         run: |
           $ErrorActionPreference = "Stop"
           if ($env:ACCEPTED_RUN -notmatch '^[1-9][0-9]*$' -or $env:ACCEPTED_SHA256 -cnotmatch '^[a-f0-9]{64}$') {
-            throw "Publication requires the CI run and producer SHA-256 used in strict acceptance"
+            throw "Publication requires the CI run and ZIP SHA-256 used in strict acceptance"
           }
           $commit = (git rev-parse HEAD).Trim()
           if ($LASTEXITCODE -ne 0) { throw "Could not read the release tag commit" }
@@ -75,6 +75,41 @@ jobs:
           Write-Host "Release scope $scope"
           "scope=$scope" >> $env:GITHUB_OUTPUT
           "commit=$commit" >> $env:GITHUB_OUTPUT
+
+  stage:
+    name: Stage matching Windows and Ubuntu ZIPs in the release draft
+    needs: candidate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.candidate.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v8
+        with:
+          name: modporter-components-ubuntu
+          run-id: ${{ inputs.accepted-ci-run }}
+          github-token: ${{ github.token }}
+          path: ubuntu
+      - uses: actions/download-artifact@v8
+        with:
+          name: modporter-components-windows
+          run-id: ${{ inputs.accepted-ci-run }}
+          github-token: ${{ github.token }}
+          path: windows
+      - name: Verify and stage only the approved release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACCEPTED_SHA256: ${{ inputs.accepted-zip-sha256 }}
+          RELEASE_COMMIT: ${{ needs.candidate.outputs.commit }}
+          BUNDLE_SHA: ${{ inputs.managed-port-bundle-sha256 }}
+        run: python -B scripts/release_zip.py stage
 
   inputs:
     name: Prepare verified public archives
@@ -164,11 +199,11 @@ jobs:
           overwrite: true
 
   standalone:
-    name: Cold standalone verification (${{ matrix.id }})
-    needs: [candidate, inputs]
-    if: ${{ !cancelled() && needs.inputs.result == 'success' && (needs.candidate.result == 'success' || inputs.verify-published == true) }}
+    name: Cold ZIP verification (${{ matrix.id }})
+    needs: [candidate, inputs, stage]
+    if: ${{ !cancelled() && needs.inputs.result == 'success' && (needs.stage.result == 'success' || inputs.verify-published == true) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+    timeout-minutes: 210
     permissions:
       contents: read
       actions: read
@@ -184,7 +219,8 @@ jobs:
       - name: Check out verification code
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.candidate.outputs.commit || github.sha }}
+          ref: refs/tags/${{ inputs.release-tag }}
+          persist-credentials: false
 
       - name: Set up public Java toolchains
         uses: actions/setup-java@v6
@@ -207,32 +243,12 @@ jobs:
           path: ${{ runner.temp }}/legacy-inputs
           key: forge-raw-v1-${{ matrix.id }}-${{ hashFiles('scripts/legacy_forge_inputs.json') }}
 
-      - name: Download the candidate that will be published
-        if: inputs.verify-published != true
-        uses: actions/download-artifact@v8
-        with:
-          name: modporter-package-ubuntu
-          run-id: ${{ inputs.accepted-ci-run }}
-          github-token: ${{ github.token }}
-          path: dist
-
-      - name: Download the existing public release
-        if: inputs.verify-published == true
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          if ($env:MODPORTER_RELEASE_TAG -notmatch '^v(?<version>\d+\.\d+\.\d+)$') {
-            throw "Release tag must have the form vMAJOR.MINOR.PATCH"
-          }
-          $jarName = "modporter-$($Matches.version)-all.jar"
-          $downloadBase = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:MODPORTER_RELEASE_TAG"
-          New-Item -ItemType Directory -Path dist | Out-Null
-          $curl = Get-Command curl -CommandType Application -ErrorAction Stop | Select-Object -First 1
-          foreach ($name in @($jarName, "SHA256SUMS")) {
-            & $curl.Source --fail --silent --show-error --location --retry 2 --max-time 300 `
-              --output (Join-Path dist $name) "$downloadBase/$name"
-            if ($LASTEXITCODE -ne 0) { throw "Public download failed for $name" }
-          }
+      - name: Fetch exact release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACCEPTED_SHA256: ${{ inputs.accepted-zip-sha256 }}
+          BUNDLE_SHA: ${{ inputs.managed-port-bundle-sha256 }}
+        run: python -B scripts/release_zip.py ${{ inputs.verify-published && 'public' || 'draft' }}
 
       - name: Download the verified immutable inputs
         uses: actions/download-artifact@v8
@@ -249,22 +265,19 @@ jobs:
           pipeline: modporter-release
           output: ${{ runner.temp }}/modporter-dependencies.init.gradle
 
-      - name: Verify affected routes from the JAR alone
+      - name: Run the extracted launcher with a cold user profile
         shell: pwsh
         env:
-          VERIFY_PUBLISHED: ${{ inputs.verify-published }}
           MODPORTER_RELEASE_SCOPE: ${{ needs.candidate.outputs.scope }}
-          ACCEPTED_SHA256: ${{ inputs.accepted-producer-sha256 }}
+          ACCEPTED_SHA256: ${{ inputs.accepted-zip-sha256 }}
         run: |
           $ErrorActionPreference = "Stop"
-          $jars = @(Get-ChildItem "dist/modporter-*-all.jar" -File)
-          if ($jars.Count -ne 1) { throw "Expected one candidate JAR" }
-          if ($env:VERIFY_PUBLISHED -ne "true" -and
-              (Get-FileHash $jars[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:ACCEPTED_SHA256) {
-            throw "CI package differs from the producer used in strict acceptance"
+          $zip = "dist/modporter-$($env:MODPORTER_RELEASE_TAG.Substring(1))-components.zip"
+          if ($env:ACCEPTED_SHA256 -and (Get-FileHash $zip).Hash.ToLowerInvariant() -cne $env:ACCEPTED_SHA256) {
+            throw "The ZIP changed after the release download"
           }
           python -B scripts/standalone_release_gate.py `
-            --jar $jars[0].FullName --checksums dist/SHA256SUMS `
+            --distribution $zip --checksums "$zip.sha256" `
             --inputs-dir (Join-Path $env:RUNNER_TEMP "modporter-inputs") `
             --work-dir (Join-Path $env:RUNNER_TEMP "modporter-cold") `
             --receipt (Join-Path $env:RUNNER_TEMP "standalone-evidence/${{ matrix.id }}.json") `
@@ -305,27 +318,6 @@ jobs:
         with:
           ref: refs/tags/${{ inputs.release-tag || github.ref_name }}
 
-      - name: Download verified Ubuntu package
-        uses: actions/download-artifact@v8
-        with:
-          name: modporter-package-ubuntu
-          run-id: ${{ inputs.accepted-ci-run }}
-          github-token: ${{ github.token }}
-          path: dist
-
-      - name: Download matching Ubuntu components
-        uses: actions/download-artifact@v8
-        with:
-          name: modporter-components-ubuntu
-          run-id: ${{ inputs.accepted-ci-run }}
-          github-token: ${{ github.token }}
-          path: component-dist
-
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: "21"
-
       - name: Download independent verification receipts
         uses: actions/download-artifact@v8
         with:
@@ -337,76 +329,18 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Validate release inputs
-        id: release
-        shell: pwsh
+      - name: Bind both cold ZIP receipts to the exact draft
+        shell: bash
         env:
           MODPORTER_RELEASE_SCOPE: ${{ needs.candidate.outputs.scope }}
-          ACCEPTED_SHA256: ${{ inputs.accepted-producer-sha256 }}
+          ACCEPTED_SHA256: ${{ inputs.accepted-zip-sha256 }}
+          BUNDLE_SHA: ${{ inputs.managed-port-bundle-sha256 }}
         run: |
-          $ErrorActionPreference = "Stop"
-          if ($env:MODPORTER_RELEASE_TAG -notmatch '^v(?<version>\d+\.\d+\.\d+)$') {
-            throw "Release tag must have the form vMAJOR.MINOR.PATCH"
-          }
-          $version = $Matches.version
-          $notesPath = "docs/releases/$version.md"
-          $jarName = "modporter-$version-all.jar"
-          $jarPath = Join-Path "dist" $jarName
-          $checksumPath = Join-Path "dist" "SHA256SUMS"
-
-          if (-not (Test-Path $notesPath -PathType Leaf)) {
-            throw "Release notes are missing: $notesPath"
-          }
-          if (-not (Test-Path $jarPath -PathType Leaf)) {
-            throw "Versioned fat JAR is missing: $jarPath"
-          }
-          if (-not (Test-Path $checksumPath -PathType Leaf)) {
-            throw "Checksum file is missing: $checksumPath"
-          }
-
-          $files = @(Get-ChildItem "dist" -File)
-          $unexpected = @(
-            $files | Where-Object { $_.Name -notin @($jarName, "SHA256SUMS") }
-          )
-          if ($files.Count -ne 2 -or $unexpected.Count -ne 0) {
-            throw "Release artifact contains unexpected files"
-          }
-
-          $versionLine = Get-Content "build.gradle.kts" |
-            Where-Object { $_ -match '^\s*version\s*=\s*"([^"]+)"\s*$' } |
-            Select-Object -First 1
-          if (
-            -not $versionLine -or
-            $versionLine -notmatch '^\s*version\s*=\s*"([^"]+)"\s*$' -or
-            $Matches[1] -ne $version
-          ) {
-            throw "Tag version $version does not match build.gradle.kts"
-          }
-
-          $checksumLine = (Get-Content $checksumPath -Raw).Trim()
-          $actualHash = (Get-FileHash $jarPath -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actualHash -cne $env:ACCEPTED_SHA256) {
-            throw "Release candidate differs from the producer used in strict acceptance"
-          }
-          $expectedLine = "$actualHash  $jarName"
-          if ($checksumLine -cne $expectedLine) {
-            throw "SHA256SUMS does not match $jarName"
-          }
-
-          python -B scripts/release_scope.py --scope $env:MODPORTER_RELEASE_SCOPE --tag $env:MODPORTER_RELEASE_TAG --jar $jarPath --receipts standalone-receipts
-          if ($LASTEXITCODE -ne 0) { throw "Independent verification failed" }
-
-          $zipName = "modporter-$version-components.zip"
-          $zip = Join-Path "component-dist" $zipName
-          python -B scripts/component_distribution.py --out $zip --producer $jarPath --version $version
-          if ($LASTEXITCODE -ne 0) { throw "Component verification failed" }
-          $zipHash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$zipHash  $zipName" | Set-Content "$zip.sha256" -Encoding ascii
-          "zip_path=$zip" >> $env:GITHUB_OUTPUT
-          "version=$version" >> $env:GITHUB_OUTPUT
-          "notes_path=$notesPath" >> $env:GITHUB_OUTPUT
-          "jar_path=$jarPath" >> $env:GITHUB_OUTPUT
-          "checksum_path=$checksumPath" >> $env:GITHUB_OUTPUT
+          set -euo pipefail
+          python -B scripts/release_zip.py draft
+          zip="dist/modporter-${MODPORTER_RELEASE_TAG#v}-components.zip"
+          python -B scripts/release_scope.py --scope "$MODPORTER_RELEASE_SCOPE" --tag "$MODPORTER_RELEASE_TAG" \
+            --components-zip "$zip" --receipts standalone-receipts
 
       - name: Intake the verified port commits from the release draft
         if: inputs.managed-port-bundle-sha256 != ''
@@ -430,51 +364,115 @@ jobs:
           retention-days: 14
           overwrite: true
 
-      - name: Publish prerelease
+      - name: Publish verified draft without replacing the ZIP
+        env:
+          ACCEPTED_SHA256: ${{ inputs.accepted-zip-sha256 }}
+          BUNDLE_SHA: ${{ inputs.managed-port-bundle-sha256 }}
+        run: python -B scripts/release_zip.py promote
+
+  verify-public:
+    name: Public download and migration (${{ matrix.id }})
+    needs: [candidate, inputs, release]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 210
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - id: ubuntu
+            os: ubuntu-latest
+          - id: windows
+            os: windows-latest
+    steps:
+      - name: Check out verification code
+        uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ inputs.release-tag }}
+          persist-credentials: false
+
+      - name: Set up public Java toolchains
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: |
+            8
+            17
+            21
+            25
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Reuse pinned raw Forge inputs
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/legacy-inputs
+          key: forge-raw-v1-${{ matrix.id }}-${{ hashFiles('scripts/legacy_forge_inputs.json') }}
+
+      - name: Fetch public release files without credentials
+        env:
+          ACCEPTED_SHA256: ${{ inputs.accepted-zip-sha256 }}
+        run: python -B scripts/release_zip.py public
+
+      - name: Download the verified immutable inputs
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.inputs.outputs.artifact }}
+          run-id: ${{ needs.inputs.outputs.run-id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/modporter-inputs
+
+      - name: Prepare Maven sources for the isolated release build
+        uses: CrabMods/modporter-dependencies@3fcbb70b66a41482cbea13729066f19a61fad0a4
+        with:
+          mode: init
+          pipeline: modporter-release
+          output: ${{ runner.temp }}/modporter-dependencies.init.gradle
+
+      - name: Run the extracted launcher with a cold user profile
         shell: pwsh
         env:
-          RELEASE_JAR: ${{ steps.release.outputs.jar_path }}
-          RELEASE_ZIP: ${{ steps.release.outputs.zip_path }}
-          RELEASE_CHECKSUMS: ${{ steps.release.outputs.checksum_path }}
-          RELEASE_NOTES: ${{ steps.release.outputs.notes_path }}
-          BUNDLE_SHA: ${{ inputs.managed-port-bundle-sha256 }}
+          MODPORTER_RELEASE_SCOPE: ${{ needs.candidate.outputs.scope }}
+          ACCEPTED_SHA256: ${{ inputs.accepted-zip-sha256 }}
         run: |
           $ErrorActionPreference = "Stop"
-          $tag = $env:MODPORTER_RELEASE_TAG
-          $package = @($env:RELEASE_JAR, $env:RELEASE_CHECKSUMS, $env:RELEASE_ZIP, "$env:RELEASE_ZIP.sha256")
-          $expected = @($package | ForEach-Object { Split-Path -Leaf $_ })
-          $draftJson = gh release view $tag --json isDraft,assets 2>$null
-          if ($LASTEXITCODE -eq 0) {
-            $draft = $draftJson | ConvertFrom-Json
-            if (!$draft.isDraft) { throw 'Expected the verified release draft' }
-            gh release upload $tag @package --clobber
-            if ($LASTEXITCODE -ne 0) { throw 'Could not upload the verified release assets' }
-            if ('managed-port-commits.zip' -cin @($draft.assets.name)) {
-              gh release delete-asset $tag managed-port-commits.zip --yes
-              if ($LASTEXITCODE -ne 0) { throw 'Could not remove the draft staging asset' }
-            }
-            $assets = gh release view $tag --json assets --jq '.assets[].name'
-            if ($LASTEXITCODE -ne 0 -or (Compare-Object ($assets | Sort-Object) ($expected | Sort-Object))) {
-              throw 'Release draft asset inventory differs from the public package'
-            }
-            gh release edit $tag --verify-tag --draft=false --prerelease `
-              --title "ModPorter $tag Developer Preview" --notes-file $env:RELEASE_NOTES
-            if ($LASTEXITCODE -ne 0) { throw 'Could not publish the verified draft' }
-          } elseif ([string]::IsNullOrWhiteSpace($env:BUNDLE_SHA)) {
-            gh release create $tag @package `
-              --verify-tag --prerelease --title "ModPorter $tag Developer Preview" --notes-file $env:RELEASE_NOTES
-            if ($LASTEXITCODE -ne 0) { throw 'Could not create and publish the verified prerelease' }
-            $assets = gh release view $tag --json assets --jq '.assets[].name'
-            if ($LASTEXITCODE -ne 0 -or (Compare-Object ($assets | Sort-Object) ($expected | Sort-Object))) {
-              throw 'Published release asset inventory differs from the public package'
-            }
-          } else {
-            throw 'Expected an existing release draft when managed-port-bundle-sha256 is set'
+          $zip = "dist/modporter-$($env:MODPORTER_RELEASE_TAG.Substring(1))-components.zip"
+          if ($env:ACCEPTED_SHA256 -and (Get-FileHash $zip).Hash.ToLowerInvariant() -cne $env:ACCEPTED_SHA256) {
+            throw "The ZIP changed after the release download"
           }
+          python -B scripts/standalone_release_gate.py `
+            --distribution $zip --checksums "$zip.sha256" `
+            --inputs-dir (Join-Path $env:RUNNER_TEMP "modporter-inputs") `
+            --work-dir (Join-Path $env:RUNNER_TEMP "modporter-cold") `
+            --receipt (Join-Path $env:RUNNER_TEMP "standalone-evidence/${{ matrix.id }}.json") `
+            --java-8 $env:JAVA_HOME_8_X64 --legacy-cache (Join-Path $env:RUNNER_TEMP "legacy-inputs") `
+            --java-17 $env:JAVA_HOME_17_X64 --java-21 $env:JAVA_HOME_21_X64 --java-25 $env:JAVA_HOME_25_X64 `
+            --maven-init-script (Join-Path $env:RUNNER_TEMP "modporter-dependencies.init.gradle")
+
+      - name: Upload standalone verification receipt
+        uses: actions/upload-artifact@v7
+        with:
+          name: public-release-${{ matrix.id }}
+          path: ${{ runner.temp }}/standalone-evidence/${{ matrix.id }}.json
+          if-no-files-found: error
+
+      - name: Upload cold verification logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: public-logs-${{ matrix.id }}
+          path: ${{ runner.temp }}/modporter-cold/**/*.log
+          if-no-files-found: ignore
 
   sync-readme:
     name: Update README and docs for the published release
-    needs: [candidate, release]
+    needs: [candidate, release, verify-public]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -534,8 +532,8 @@ jobs:
 
   sync-ports:
     name: Update the six managed source branches
-    needs: [candidate, release]
-    if: ${{ !cancelled() && needs.release.result == 'success' && inputs.managed-port-bundle-sha256 != '' }}
+    needs: [candidate, release, verify-public]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.verify-public.result == 'success' && inputs.managed-port-bundle-sha256 != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -571,7 +569,7 @@ jobs:
           GH_TOKEN: ${{ steps.ports-app.outputs.token }}
           MODPORTER_RELEASE_READ_TOKEN: ${{ github.token }}
           RELEASE_COMMIT: ${{ needs.candidate.outputs.commit }}
-          PRODUCER_SHA: ${{ inputs.accepted-producer-sha256 }}
+          PRODUCER_SHA: ${{ inputs.accepted-zip-sha256 }}
           BUNDLE_SHA: ${{ inputs.managed-port-bundle-sha256 }}
         run: |
           gh auth setup-git

@@ -19,7 +19,6 @@ if _SCRIPTS_DIR not in sys.path:
 
 from prepare_forge1192_sdk import (  # noqa: E402
     _load_component_pins,
-    bootstrap_sdks,
     merge_java_tool_options,
     resolve_java,
     sha256_file,
@@ -183,21 +182,25 @@ def _find_built_jars(project_dir: Path) -> list[Path]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--jar", type=Path, required=True)
+    parser.add_argument("--distribution", type=Path, required=True)
     parser.add_argument("--route", required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--result", type=Path, required=True)
-    parser.add_argument("--sdk-lock", type=Path, default=None)
     parser.add_argument("--java-17", type=Path, default=None)
     parser.add_argument("--gradle-home", type=Path, default=None)
     parser.add_argument("--source", type=Path, default=None)
     args = parser.parse_args(argv)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+    import zip_consumer
+    archive = args.distribution.resolve(strict=True)
+    cli_root = archive.parent / "cli"
+    cli = str(zip_consumer.launcher(cli_root))
+    component = zip_consumer.backend(cli_root, args.route)
 
     if args.route != ROUTE_ID:
         raise RuntimeError(f"Unsupported route {args.route!r}; expected {ROUTE_ID!r}")
 
-    jar_path = args.jar.resolve(strict=True)
-    producer_sha = sha256_file(jar_path)
+    producer_sha = sha256_file(archive)
     repo_root = _REPO_ROOT
     pins = _load_component_pins(repo_root)
 
@@ -213,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
         required_major=17,
         repo_root=repo_root,
     )
-    cli_java = resolve_java(
+    resolve_java(
         None,
         "MODPORTER_JAVA_21_HOME",
         "MODPORTER_GATE_JAVA_21_HOME",
@@ -240,25 +243,8 @@ def main(argv: list[str] | None = None) -> int:
         effective_gradle_home = (work / "gradle-home").resolve()
         effective_gradle_home.mkdir(parents=True, exist_ok=True)
 
-    sdk_lock_raw = args.sdk_lock or (
-        Path(os.environ["MODPORTER_FORGE1192_SDK_LOCK"])
-        if os.environ.get("MODPORTER_FORGE1192_SDK_LOCK", "").strip()
-        else None
-    )
-    if sdk_lock_raw is not None:
-        sdk_lock = sdk_lock_raw.resolve(strict=True)
-        lock_data = verify_sdk_lock(sdk_lock)
-        sdk_mode = "explicit"
-    else:
-        sdk_lock = bootstrap_sdks(
-            work=work / "sdk-bootstrap",
-            output_lock=work / "sdk" / "sdk.json",
-            repository=repo_root,
-            java17=jdk17_java,
-            gradle_home=effective_gradle_home,
-        )
-        lock_data = verify_sdk_lock(sdk_lock)
-        sdk_mode = "bootstrapped"
+    sdk_lock = zip_consumer.prepared_lock(archive, args.route)
+    sdk_mode = "zip-first-use"
 
     input_dir = work / "input-smoke"
     ported_dir = work / "ported"
@@ -269,10 +255,7 @@ def main(argv: list[str] | None = None) -> int:
     _write_smoke_fixture(input_dir, repo_root)
 
     port_cmd = [
-        str(cli_java),
-        "-jar",
-        str(jar_path),
-        "port",
+        cli, "port",
         "--src",
         str(input_dir),
         "--out",
@@ -282,13 +265,11 @@ def main(argv: list[str] | None = None) -> int:
         "--to",
         "forge@1.19.2",
         "--experimental",
-        "--offline",
-        "--sdk-lock",
-        str(sdk_lock),
         "--report",
         str(report_path),
     ]
     subprocess.run(port_cmd, check=True)
+    lock_data = verify_sdk_lock(sdk_lock)
     report_text = report_path.read_text(encoding="utf-8")
     if not all(f"**Total {metric}**: 0" in report_text for metric in ("errors", "skipped")):
         raise RuntimeError(f"Port report recorded errors in {report_path}")
@@ -303,7 +284,7 @@ def main(argv: list[str] | None = None) -> int:
                 "--repo",
                 str(repo_root),
                 "--jar",
-                str(jar_path),
+                str(component),
                 "--upstream",
                 str(input_dir),
                 "--converted",
@@ -339,7 +320,7 @@ def main(argv: list[str] | None = None) -> int:
         "--max-workers=3",
         "--console=plain",
     ]
-    if gradle_home_raw is not None and sdk_lock_raw is not None:
+    if gradle_home_raw is not None:
         build_cmd.append("--offline")
     subprocess.run(build_cmd, cwd=str(ported_dir), env=gradle_env, check=True)
 
@@ -359,7 +340,7 @@ def main(argv: list[str] | None = None) -> int:
             if "com/example/smoke1182/SmokeMod.class" not in names:
                 raise RuntimeError(f"Built artifact is missing SmokeMod.class: {built}")
 
-    if sha256_file(jar_path) != producer_sha:
+    if sha256_file(archive) != producer_sha:
         raise RuntimeError("Producer JAR bytes changed during smoke run")
 
     result_payload = {

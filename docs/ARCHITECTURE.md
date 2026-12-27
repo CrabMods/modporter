@@ -44,7 +44,7 @@ The following JSON paths refer to generated resources inside the application.
 | `rules/packs.json` | Rule-pack revision, exact applicability, SDK lock requirement, mapping namespace |
 | `backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/` | Existing accepted mapping data, scoped to the Forge 1.20.1 -> NeoForge 1.21.1 route |
 | Local `--port-catalog` | Exact generated dependency artifacts, provenance and receipt hashes |
-| Local `--sdk-lock` | Pinned source and target Forge development SDK and library checksums for SDK-locked routes |
+| Local `--sdk-lock` | Optional override for projects with a custom development classpath. The ZIP launcher prepares base SDKs automatically |
 | Kotlin rule implementations | Semantic analysis, source rewriting and explicit refusal |
 
 Descriptors select semantic code. They do not turn structured migrations into
@@ -114,12 +114,11 @@ The current registered routes (synced from `routes/migrations.json` and `rules/p
 <!-- modporter:auto:arch-routes:end -->
 
 `plan` can show planned or experimental edges, without modifying a project.
-`port` and `analyze` require `--experimental` for experimental routes (and
-`--sdk-lock <sdk.json>` for routes whose rule pack declares `requiresSdkPair`);
-planned routes never execute. Graph search considers registered edges only and prefers executable
-paths. A path being present does not prove composition: the current executor
-accepts one registered enabled edge, and refuses multi-edge execution until
-an intermediate-artifact executor and separate composition gates are added.
+`port` and `analyze` require `--experimental` for experimental routes.
+For a route that declares `requiresSdkPair`, the ZIP launcher prepares and
+verifies the required SDK pair automatically. An explicit lock takes precedence.
+Planned routes never execute. A single `port` call converts exactly one edge.
+Use `compose` to pass the actual output of an adjacent step to the next one.
 
 `MigrationContext` binds the route to exact source/target profiles and detection
 evidence. Rule packs reject mismatched endpoints before creating passes. The
@@ -182,11 +181,12 @@ and its adjacent `.sha256` file. A pipeline on main can precede its first
 release. Only bundled routes get installation examples for the published ZIP.
 
 For a local component distribution run `./mod-build.ps1 gradle :componentZip`.
-It produces the existing all-in-one JAR and a ZIP under `build/distributions/`.
-Use `.\modporter.cmd routes` on Windows or `./modporter routes` on Unix after
-extracting the archive. Use Java 17 or newer. The lock records the producer
-hash, API level, component versions, route owners and per-file hashes. Only
-assemble the set verified together. The ZIP and JAR use the same catalogs.
+It produces the component ZIP under `build/distributions/`. Extract the entire archive
+and run `.\modporter.cmd routes` on Windows or `./modporter routes` on Unix.
+The ZIP checksum identifies the release. Its lock binds the API level, component
+versions, route owners and hashes of the launchers, libraries and SDK helpers.
+The launcher prepares missing SDKs in a separate user cache. It verifies each
+entry before reuse. Explicit locks remain available for custom classpaths.
 
 ## Frontend isolation and semantic source facts
 
@@ -194,8 +194,7 @@ The Forge backend's `api-surfaces.json` lists source files relative to its
 backend directory.
 
 Each Forge module uses JavaParser 3.26.4. The 26.1.2 backend relocates
-JavaParser 3.28.2, Javassist and Guava into private packages. The fat JAR
-merges service records. The 26.1.2 route checks the exact canonical helpers
+JavaParser 3.28.2, Javassist and Guava into private packages. Each backend JAR carries its own service record. The 26.1.2 route checks the exact canonical helpers
 from the shared templates before transporting generated source.
 
 The NeoForge classpath producer runs before build/source changes. It resolves

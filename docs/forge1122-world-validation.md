@@ -5,7 +5,23 @@ repository build and the normal 1.8.9 → 1.12.2 Analyze/Port pipeline first. A 
 or a listed world requirement does not run a game. Validate the real production jar, not a classpath
 directory. A control with an original 1.12.2 release proves only the harness.
 
-## Prepare the SDK lock
+## First run with the component ZIP
+
+Use the [current release](../README.md#quick-start) with Java 21, Python 3.11+, JDK 8 and curl.
+Extract it into `./modporter-cli`. Start online with a copy of your source project.
+On Windows use `.\modporter-cli\modporter.cmd` in PowerShell.
+
+~~~sh
+./modporter-cli/modporter port --src ./original --out ./converted --from forge@1.8.9 --to forge@1.12.2 --experimental --report ./report.md
+~~~
+
+The launcher prepares the development SDKs and verifies the cache. You can also
+run `./modporter-cli/modporter sdk --from forge@1.8.9 --to forge@1.12.2` before going offline.
+Keep the output outside the original project. Check the report before building.
+
+## Optional custom classpath
+
+Use these developer steps only for a custom SDK pair. The standard ZIP launcher handles the base SDKs automatically.
 
 Use a Java 8 ForgeGradle workspace for each side. Produce a named Forge
 1.8.9 SDK using Forge 11.15.1.2318 and stable mappings 22. For Forge 1.12.2,
@@ -20,9 +36,6 @@ python scripts/prepare_legacy_sdk.py --route forge-1.8.9-to-forge-1.12.2 \
   --source "$SDK/source/forgeBin.jar" --target "$SDK/target/forge-mapped.jar" \
   --source-classpath "$SDK/source-libs/library.jar" --target-classpath "$SDK/target-libs/library.jar" \
   --output "$SDK/sdk.json"
-./modporter-cli/modporter port --experimental --offline --sdk-lock "$SDK/sdk.json" \
-  --from forge@1.8.9 --to forge@1.12.2 --src "$ORIGINAL" --out "$OUTPUT" \
-  --rule-report "$REPORT"
 ~~~
 
 Supply each classpath flag once per required library in resolution order.

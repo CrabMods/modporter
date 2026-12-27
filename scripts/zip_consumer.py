@@ -97,3 +97,18 @@ def backend(root, route):
 
 def classpath(root):
     return os.pathsep.join(str(Path(root) / d / "*") for d in ("core", "lib", "components"))
+
+
+def prepared_lock(archive, route, *, prefetch=False):
+    """The Forge backport fixture compiles its source before porting, so it prefetches via the public CLI."""
+    import subprocess
+    root = archive.parent / "cli"
+    cache = Path(os.environ["MODPORTER_SDK_CACHE"]).resolve()
+    key = digest(root / "components.lock.json")[:16]
+    lock = cache / (route + "-" + key) / "sdk.json"
+    require(not lock.exists(), f"Expected a cold SDK cache for {route}")
+    if prefetch:
+        start, end = (x.replace("-", "@", 1) for x in route.split("-to-"))
+        subprocess.run([launcher(root), "sdk", "--from", start, "--to", end], check=True)
+        require(lock.is_file(), "Public SDK preparation did not produce the expected route cache")
+    return lock

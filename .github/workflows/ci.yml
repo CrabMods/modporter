@@ -193,3 +193,66 @@ jobs:
             build/reports/jacoco/**
           if-no-files-found: warn
           retention-days: 7
+
+  installed-zip:
+    name: First use from ZIP (${{ matrix.id }})
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && !inputs.checks-only
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - id: ubuntu
+            os: ubuntu-latest
+          - id: windows
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: |
+            8
+            17
+            25
+            21
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v8
+        with:
+          name: modporter-components-${{ matrix.id }}
+          path: dist
+      - name: Migrate and build via an extracted ZIP with no supplied SDK or lock
+        shell: pwsh
+        env:
+          MODPORTER_RELEASE_SCOPE: '{"smoke":[["forge@1.16.5","forge@1.18.2"],["fabric@1.21.1","neoforge@1.21.1"],["neoforge@26.2","neoforge@26.1.2"]]}'
+        run: |
+          $ErrorActionPreference = "Stop"
+          $files = @(Get-ChildItem "dist/modporter-*-components.zip" -File)
+          if ($files.Count -ne 1) { throw "Missing unique component ZIP" }
+          $zip = $files[0].FullName
+          python -B scripts/standalone_release_gate.py `
+            --distribution $zip --checksums "$zip.sha256" --public-central-mirror `
+            --work-dir (Join-Path $env:RUNNER_TEMP "zip-cold") `
+            --receipt (Join-Path $env:RUNNER_TEMP "zip-proof/${{ matrix.id }}.json") `
+            --java-8 $env:JAVA_HOME_8_X64 --java-17 $env:JAVA_HOME_17_X64 `
+            --java-21 $env:JAVA_HOME_21_X64 --java-25 $env:JAVA_HOME_25_X64
+      - name: Keep the ZIP verification receipt
+        uses: actions/upload-artifact@v7
+        with:
+          name: zip-first-use-${{ matrix.id }}
+          path: ${{ runner.temp }}/zip-proof/${{ matrix.id }}.json
+          if-no-files-found: error
+      - name: Keep failed fixture logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: zip-failure-${{ matrix.id }}
+          path: ${{ runner.temp }}/zip-cold/**/*.log
+          if-no-files-found: ignore

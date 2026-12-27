@@ -148,8 +148,6 @@ def run_forge1122(work: Path, source_sdk_dir: Path, inputs_dir: Path, jar: Path,
     if not (inputs_dir / BIGTREES_ARCHIVE).is_file():
         fetch_archive(inputs_dir, BIGTREES_ARCHIVE)
     verify_archive(inputs_dir, BIGTREES_ARCHIVE)
-    staged_source, = (sdk.parent / "source").glob("*.jar")
-    staged_target, = (sdk.parent / "target").glob("*.jar")
 
     fixture_zip = inputs_dir / BIGTREES_ARCHIVE
     _extract_zip(fixture_zip, work / "upstream")
@@ -159,11 +157,14 @@ def run_forge1122(work: Path, source_sdk_dir: Path, inputs_dir: Path, jar: Path,
     candidate = work / "converted"
     report = work / "rules.json"
     digest = sha256(jar)
-    _invoke([java17, f"-Duser.home={work}", f"-Djava.io.tmpdir={work}", "-Dfile.encoding=UTF-8",
-             "-jar", jar, "port", "--offline", "--experimental", "--from", ROUTE[0], "--to", ROUTE[1],
-             "--sdk-lock", sdk, "--src", original, "--out", candidate, "--rule-report", report],
-            work, {**clean_env, "JAVA_HOME": str(java17.parent.parent)}, work / "port.log")
-
+    import zip_consumer
+    sdk = zip_consumer.prepared_lock(jar, "forge-1.8.9-to-forge-1.12.2")
+    _invoke([zip_consumer.launcher(jar.parent / "cli"), "port", "--experimental",
+             "--from", ROUTE[0], "--to", ROUTE[1], "--src", original, "--out", candidate,
+             "--rule-report", report], work, {**env, **clean_env,
+             "MODPORTER_JAVA_8_HOME": str(java8.parent.parent),
+             "JAVA_HOME": str(java17.parent.parent)}, work / "port.log")
+    prepared = json.loads(sdk.read_bytes())
     results = json.loads(report.read_bytes())
     check(results["route"] == "forge-1.8.9-to-forge-1.12.2" and not results["dryRun"] and results["passes"]
           and all(p["status"] == "ran" and not p["errors"] and not p["skipped"] and not p["refusals"]
@@ -182,8 +183,8 @@ def run_forge1122(work: Path, source_sdk_dir: Path, inputs_dir: Path, jar: Path,
         "to": ROUTE[1],
         "producer": digest,
         "sdkLock": sha256(sdk),
-        "sourceSDK": sha256(staged_source),
-        "targetSDK": sha256(staged_target),
+        "sourceSDK": prepared["source"]["sha256"],
+        "targetSDK": prepared["target"]["sha256"],
         "fixtureSha256": sha256(fixture_zip),
         "reportSha256": sha256(report),
         "built": [{"name": p.name, "sha256": sha256(p)} for p in products],
