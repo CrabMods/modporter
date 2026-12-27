@@ -1,6 +1,6 @@
 # Forge 1.20.1 to Fabric 1.20.1
 
-**EXPERIMENTAL • PROTOCOL_V1 • Linux JVM compile, JUnit, packaged smoke and real-mod matrix pending.**
+**EXPERIMENTAL • PROTOCOL_V1**
 
 The [component](../../../backends/forge-1.20.1-to-fabric-1201/component.json)
 declares API 1 and pack revision 1. The root settings include its module from
@@ -50,8 +50,18 @@ on refusals, including a missing target callback. On Linux, run
 producer, then run the component smoke with a private
 `FORGE1201_FABRIC1201_SDK_LOCK` (or `--sdk-lock`), isolated
 `GRADLE_USER_HOME` and `MODPORTER_GATE_JAVA_17_HOME`. Prepare the exact
-wrappers through the pinned dependency bootstrap. The smoke requires a
-successful port, remapped jar, descriptor and packaged entrypoint classes.
+wrappers through the pinned dependency bootstrap. Pass `--dependencies` with
+the pinned `modporter_dependencies.py` and `--pipeline` with the Fabric
+dependency profile to prepare the generated wrapper in the same Gradle home.
+
+The smoke first adds a Forge-only type to a separate copy of the project.
+Preview and in-place apply must both report a Fabric attribution refusal
+at that file with zero edits, accepted matches or fallbacks. The runner
+checks the full directory inventory and file hashes after each invocation.
+The positive case requires an unchanged input, a successful port, a remapped
+jar, a Fabric descriptor and packaged common and client entrypoints.
+The receipt binds both controls to the producer and SDK lock hashes.
+
 Real-mod source and target builds, registry timing, event order and results,
 server restart, client behavior and Strict diagnostics still need independent
 matrix evidence. Catalog checks grant no runtime acceptance.

@@ -13,7 +13,7 @@
       ],
       "validationProfile": "fabric-1.20.1",
       "status": "EXPERIMENTAL",
-      "note": "PROTOCOL_V1. Requires --experimental, a full JDK and --sdk-lock for Mojang Forge and Yarn Fabric 1.20.1. Linux compile and matrix verification pending."
+      "note": "PROTOCOL_V1. Requires --experimental, a full JDK and --sdk-lock for Mojang Forge and Yarn Fabric 1.20.1. Only the documented single-module ForgeGradle subset is supported."
     }
   ],
   "packs": [
