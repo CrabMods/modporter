@@ -1,8 +1,7 @@
 # Forge 1.8.9 to 1.7.10 backport review
 
-**Experimental, component API 1 (PROTOCOL_V1).** Linux JVM compilation, JUnit,
-packaged smoke, native mod matrix and runtime verification are pending. The
-[route inventory](../pipelines/forge-1.8.9-to-forge-1.7.10.json) names the
+**Experimental, component API 1 (PROTOCOL_V1).**
+The [route inventory](../pipelines/forge-1.8.9-to-forge-1.7.10.json) names the
 direction-specific implementations. The [manifest](../../../backends/forge-1.8.9-to-forge-1.7.10/component.json)
 drives settings inclusion and generation of the RulePackProvider service file.
 
@@ -17,6 +16,15 @@ drives settings inclusion and generation of the RulePackProvider service file.
 | `Forge1710To189GradleBuild.kt` and the pins in `scripts/legacy_forge_inputs.json` | One literal Groovy build, Forge 2318, stable_22 and ForgeGradle 2.1 snapshot or the reviewed timestamp | Emit Forge 1614, timestamped ForgeGradle 1.2 and its bundled mappings. A supplied official 2.7 or 2.14 binary wrapper is pinned to 2.14. Refuse other plugins, scripts, ambiguous declarations and unknown checksums. |
 | Legacy resource layout | One literal mcmod.info array record when present, pack format 1 and existing flat block or item PNGs | Only mcversion changes in the record. Refuse duplicate keys, models and all blockstate descriptions, including single variants and multipart. Never guess an icon binding or discard a model. |
 
+The shared Gradle DSL parser supplies block ownership, statement spans and
+syntax diagnostics. The backend checks literal values, plugin order and
+declaration uniqueness before applying any edits. It rejects parameterized
+closures, interpolated strings and unreviewed statements.
+
+Ordinary files under a namespace's `sounds/` directory pass through.
+Namespace-level manifests such as `sounds.json` remain outside the reviewed
+resource layout and block the migration.
+
 Only the direction type relationship fits the catalog's guarded rename.
 The structural decisions above require the backend's own checks. Source
 and target class files must expose the reviewed member descriptors. A
@@ -30,9 +38,17 @@ creating even a temporary file. Successful publication replaces files
 individually with atomic moves and attempts rollback on I/O failure. This
 does not guarantee recovery from a process or machine crash during publication.
 
-The next Linux run should execute `:backend-forge-189-to-1710:test`, package
-both distributions and run the [component smoke](../../../backends/forge-1.8.9-to-forge-1.7.10/validation/smoke_runner.py)
-with the locked legacy inputs. Verify the native source, converted project
-and any previous-hop output separately. Check world writes and persistence,
+Run `:backend-forge-189-to-1710:test`, `:shadowJar` and `:componentZip`, then
+run the [component smoke](../../../backends/forge-1.8.9-to-forge-1.7.10/validation/smoke_runner.py)
+with the locked legacy inputs. The runner checks supplemental 1.7.10 library
+coordinates against Forge 1614's `dev.json` and verifies each JAR by SHA-256
+before the offline build. The smoke compiles the source fixture, checks
+the converted Java and builds the target binary. In a separate fixture a
+multipart blockstate must block both preview and in-place application. The
+CLI must report the offending asset and zero edits. The check compares
+paths, file digests and modification times after each invocation.
+
+Verify native sources, converted projects and any previous-hop outputs
+separately. Check world writes and persistence,
 direction offsets, texture registration and diagnostic deltas before claiming
 Strict acceptance. The smoke fixture alone cannot qualify a real-mod matrix.

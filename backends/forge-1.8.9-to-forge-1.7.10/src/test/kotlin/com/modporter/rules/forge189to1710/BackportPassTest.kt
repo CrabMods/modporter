@@ -143,6 +143,7 @@ class BackportPassTest {
         val pass = pass()
         val bad = listOf(
             "build.gradle" to (build189 + "\napply plugin: 'other'"),
+            "build.gradle" to (build189 + "\n/* unfinished"),
             "settings.gradle" to "include 'other'",
             "gradle/wrapper/gradle-wrapper.properties" to wrapper27.repeat(2),
             "src/main/java/Z.java" to java189("world.isAirBlock(new BlockPos(next(), y, z));"),
@@ -159,6 +160,7 @@ class BackportPassTest {
             put(root, entry.first, entry.second)
             val before = snapshot(root)
             val preview = pass.analyze(root)
+            assertEquals(before, snapshot(root), "Preview modified ${entry.first}")
             val result = pass.apply(root)
             assertEquals(preview, result)
             assertEquals(entry.first, result.refusals.single().file.joinToString("/"))

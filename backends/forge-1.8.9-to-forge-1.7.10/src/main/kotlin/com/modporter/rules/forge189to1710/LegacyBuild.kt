@@ -1,10 +1,12 @@
 package com.modporter.rules.forge189to1710
 
+import com.modporter.core.pipeline.GradleDslParser
+import com.modporter.core.pipeline.GradleDslTextEdit
+import com.modporter.core.pipeline.GradleDslTokenKind
 import com.modporter.platforms.LegacyForgeGradleEvidence
 
 /** A closed Groovy grammar. Only literal statements in their declared blocks are admitted. */
 internal object LegacyBuild {
-    private const val plugin = "net.minecraftforge.gradle.forge"
     private const val group = "net.minecraftforge.gradle:ForgeGradle:"
     private const val target = "1.7.10-10.13.4.1614-1.7.10"
     private const val fg12 = "1.2-20211118.175523-305"
@@ -15,36 +17,35 @@ internal object LegacyBuild {
     private val dependency = Regex("""classpath\s+(['"])([\w.:-]+)\1""")
     private val apply = Regex("""apply\s+plugin\s*:\s*(['"])net\.minecraftforge\.gradle\.forge\1""")
     private val forgeRepo = Regex("""url\s*=\s*(['"])https://maven\.minecraftforge\.net/?\1""")
-    private val token = Regex("""//[^\r\n]*|/\*[\s\S]*?\*/|'[^'\\$\r\n]*'|"[^"\\$\r\n]*"|[ \t]+|\r?\n|[{};]|[\w.:=()]+""")
 
     fun script(source: String): Rewrite {
-        val scope = mutableListOf<String>()
+        val document = GradleDslParser.parse(source).requireBalanced()
+        require(document.tokens.none { it.kind == GradleDslTokenKind.ARROW || it.hasInterpolation }) {
+            "Gradle closures with parameters and interpolated strings are unsupported"
+        }
         val seen = mutableSetOf<String>()
-        val edits = mutableListOf<Pair<IntRange, Edit>>()
-        var start = -1
-        var end = 0
+        val edits = mutableListOf<Edit>()
+        val replacements = mutableListOf<GradleDslTextEdit>()
         fun once(key: String) = require(seen.add(key)) { "Repeated Gradle declaration: $key" }
-        fun statement(open: Boolean) {
-            if (start < 0) {
-                require(!open) { "Anonymous Gradle block" }
-                return
-            }
-            val range = start until end
-            val text = source.substring(range)
-            start = -1
-            val parent = scope.lastOrNull().orEmpty()
+        for (statement in document.allStatements.sortedBy { it.startOffset }) {
+            val text = statement.rawText
+            val parent = statement.ownerChain.joinToString(".")
             fun key(child: String) = if (parent.isEmpty()) child else "$parent.$child"
             fun replace(after: String) {
-                edits += range to Edit(Rule.BUILD, 1 + source.take(range.first).count { it == '\n' }, text, after)
+                replacements += GradleDslTextEdit(statement.startOffset, statement.endOffset, after)
+                edits += Edit(Rule.BUILD, 1 + source.take(statement.startOffset).count { it == '\n' }, text, after)
             }
-            if (open) {
-                val block = key(text)
-                require(block in blocks) { "Unsupported Gradle block: $block" }
+            val closure = statement.trailingBlock
+            if (closure != null) {
+                val block = key(closure.name)
+                require('.' !in closure.name && closure.qualifiedHeader == closure.name && block in blocks) {
+                    "Unsupported Gradle block: ${closure.qualifiedHeader}"
+                }
                 if (block == "minecraft") require("plugin" in seen) { "Apply Forge before minecraft" }
                 once(block)
-                scope += block
-                return
+                continue
             }
+            require('\n' !in text && '\r' !in text) { "Expected one literal declaration per statement" }
             val setting = assignment.matchEntire(text)
             when {
                 parent == "buildscript.repositories" && text == "mavenCentral()" -> once(key("central"))
@@ -84,28 +85,6 @@ internal object LegacyBuild {
                 else -> error("Unsupported statement in ${parent.ifEmpty { "root" }}: $text")
             }
         }
-        var at = 0
-        while (at < source.length) {
-            val match = token.matchAt(source, at) ?: error("Unsupported Groovy syntax at offset $at")
-            val part = match.value
-            when {
-                part == "{" -> statement(true)
-                part == "}" -> {
-                    statement(false)
-                    require(scope.isNotEmpty()) { "Unmatched closing brace" }
-                    scope.removeAt(scope.lastIndex)
-                }
-                part == ";" || part.endsWith('\n') -> statement(false)
-                part.isBlank() || part.startsWith("//") || part.startsWith("/*") -> Unit
-                else -> {
-                    if (start < 0) start = at
-                    end = match.range.last + 1
-                }
-            }
-            at = match.range.last + 1
-        }
-        statement(false)
-        require(scope.isEmpty()) { "Unclosed Gradle block" }
         val required = setOf("buildscript.dependencies.classpath", "plugin", "minecraft.version", "minecraft.mappings")
         require(seen.containsAll(required)) { "Missing declarations: ${required - seen}" }
         require("buildscript.repositories.maven" !in seen || "buildscript.repositories.maven.url" in seen) {
@@ -117,10 +96,9 @@ internal object LegacyBuild {
             }
         }
         checkVersion(source, "1.8.9")
-        val output = StringBuilder(source)
-        for ((range, edit) in edits.asReversed()) output.replace(range.first, range.last + 1, edit.after)
-        checkVersion(output.toString(), "1.7.10")
-        return Rewrite(output.toString(), edits.map { it.second })
+        val output = GradleDslParser.applyEdits(source, replacements)
+        checkVersion(output, "1.7.10")
+        return Rewrite(output, edits)
     }
 
     fun settings(text: String): Rewrite {

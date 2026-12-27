@@ -24,6 +24,22 @@ internal const val info189 = """[{"modid":"test","version":"1.8.9","mcversion":"
 internal const val wrapper27 = "distributionUrl=https\\://services.gradle.org/distributions/gradle-2.7-bin.zip\n"
 
 class LegacyInputsTest {
+    @Test fun onlyDirectLiteralStatementsInReviewedBlocksAreEditable() {
+        val trivia = "/* } minecraft { mappings = 'other' } */"
+        val source = build189.replace("mappings =", "$trivia mappings =")
+        assertContains(LegacyBuild.script(source).text, trivia)
+        for (bad in listOf(
+            build189 + "\n/* unclosed",
+            build189.replace("minecraft {", "minecraft { ->"),
+            build189.replace("minecraft {", "minecraft { config ->"),
+            build189.replace("repositories {", "project.repositories {"),
+            build189.replace("mappings =", "mappings =\n"),
+            build189.replace("mappings =", "mappings /* keep */ ="),
+            build189.replace("'stable_22'", "\"${'$'}{mapping}\""),
+            build189.replace("buildscript {", "if (enabled) buildscript {")
+        )) assertFails(bad) { LegacyBuild.script(bad) }
+    }
+
     @Test fun buildUsesOnlyScopedDeclarations() {
         val comment = "// apply plugin: 'another' 1.8.9\n"
         val result = LegacyBuild.script(comment + build189.replace("\n", "\r\n"))
@@ -80,8 +96,10 @@ class LegacyInputsTest {
     }
 
     @Test fun resourcesAllowFlatTexturesAndRefuseAllModelSemantics() {
-        for (p in listOf("textures/blocks/a.png", "textures/items/b.png", "lang/en_US.lang", "sounds.json"))
+        for (p in listOf("textures/blocks/a.png", "textures/items/b.png", "lang/en_US.lang", "sounds/a.ogg"))
             LegacyResources.checkPath("assets/ns/$p")
+        // A namespace-level sound event manifest needs its own compatibility review.
+        assertFailsWith<IllegalArgumentException> { LegacyResources.checkPath("assets/ns/sounds.json") }
         val pack = """{"pack":{"pack_format":1,"description":"ok"}}"""
         assertEquals(pack, LegacyResources.pack(pack).text)
         assertFails { LegacyResources.pack(pack.replace(":1", ":2")) }

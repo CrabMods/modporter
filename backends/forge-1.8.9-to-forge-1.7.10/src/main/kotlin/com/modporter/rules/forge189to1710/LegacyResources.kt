@@ -15,7 +15,7 @@ internal object LegacyResources {
         }
         require(parts.first() != "data") { "Data packs are not a 1.7.10 resource format" }
         if (parts.first() != "assets") return
-        require(parts.size >= 4 && parts[1].isNotEmpty()) { "Malformed asset path" }
+        require(parts.size >= 4 && parts[1].isNotEmpty()) { "Expected an asset namespace and a resource directory" }
         if (parts[2] == "textures") {
             require(parts[3] !in setOf("block", "item")) { "Expected legacy blocks/ or items/ textures" }
             if (parts[3] in setOf("blocks", "items")) {
