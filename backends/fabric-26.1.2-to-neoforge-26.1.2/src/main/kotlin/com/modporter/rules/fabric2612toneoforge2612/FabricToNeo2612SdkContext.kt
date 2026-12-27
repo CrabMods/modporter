@@ -40,6 +40,7 @@ internal class FabricToNeo2612SdkContext(val sdkPair: SdkPair? = null) {
         var needsBiomeModifierBridge: Boolean = false
         var needsRegistryBridge: Boolean = false
         var needsArrayEvent: Boolean = false
+        var needsInteractionBridge: Boolean = false
         var needsNetworkBridge: Boolean = false
         var needsClientRuntimeBridge: Boolean = false
         var needsClientKeyMappingBridge: Boolean = false

@@ -25,6 +25,20 @@ class literals and the three-argument factory overload require review.
 Existing project files that conflict with the generated helper block the
 conversion. There is no automatic reverse mapping.
 
+A reference such as `Impl.HOOK` can name a field inherited from a callback
+interface. Indirect qualifiers require review unless the project declares a
+distinct field on that qualifier.
+
+## Interactions and biome spawns
+
+The generated interaction adapter accepts the original lambda or method
+reference for attack-block, use-block and use-item events. Java evaluates
+the receiver once and rejects a null receiver before listener installation.
+
+The biome modifier adds one entry per matching registration in order, using
+each registration's supplied mob category, weight and group sizes. Overlapping
+selectors and duplicate registrations retain their multiplicity.
+
 ## Required dependencies
 
 A direct Maven dependency whose artifact explicitly selects a Fabric variant
@@ -33,7 +47,16 @@ dependency before migration. The rule leaves the original coordinate in
 place and refuses the project. A loader name in the group or version alone
 does not establish the artifact variant.
 
-## Groovy resource expansion
+## Gradle plugin resolution and resource expansion
+
+Settings migration removes a standalone Loom `eachPlugin` mapping only
+when its plugin ID guard and module selection are recognized. Independent
+mappings stay intact. Mixed clauses require review.
+
+Resource cleanup only removes an input when its key and property match an
+entry in the same `processResources` block's `fabric.mod.json` expansion.
+An unrelated task or map that reads a retired property blocks publication.
+Comments, literal keys and independent values remain intact.
 
 When a build stores `project.loader_version.toString()` in a local variable,
 removing the Fabric property alone leaves a broken build. The ModDevGradle

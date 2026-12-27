@@ -174,6 +174,200 @@ class FabricToNeo2612MigrationTest {
         ))
     }
 
+    /** Compile the migrated callback and bridge together against observable test doubles. */
+    private fun runProbe(root: Path, doubles: Map<String, String>): Any? {
+        val src = root.resolve("src/main/java")
+        for ((name, body) in doubles) {
+            val file = src.resolve(name.replace('.', '/') + ".java")
+            Files.createDirectories(file.parent)
+            file.writeText("package ${name.substringBeforeLast('.')};\n$body")
+        }
+        val files = Files.walk(src).use { paths ->
+            paths.filter { it.toString().endsWith(".java") && it.fileName.toString() != "ModporterNeoForgeBootstrap.java" }
+                .map { it.toString() }.toList()
+        }
+        val classes = Files.createDirectories(root.resolve("classes"))
+        assertEquals(0, javax.tools.ToolProvider.getSystemJavaCompiler().run(
+            null, null, null, "-proc:none", "-d", classes.toString(), *files.toTypedArray(),
+        ))
+        return java.net.URLClassLoader(arrayOf(classes.toUri().toURL())).use {
+            it.loadClass("demo.Probe").getMethod("run").invoke(null)
+        }
+    }
+
+    @Test
+    fun boundInteractionsCaptureOnceAndRejectNullAtRegistration() {
+        val root = tempDir.resolve("bound")
+        writeFabric2612Project(root, entrypointsJson = "{}", javaFiles = mapOf(
+            "demo/Probe.java" to """
+                package demo;
+                import net.fabricmc.fabric.api.event.player.UseItemCallback;
+                import net.fabricmc.fabric.api.event.player.UseBlockCallback;
+                import net.fabricmc.fabric.api.event.player.AttackBlockCallback;
+                import net.minecraft.world.InteractionResult;
+                import net.neoforged.neoforge.common.NeoForge;
+                import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
+                public class Probe {
+                    static int selections;
+                    static StringBuilder calls = new StringBuilder();
+                    final int id = ++selections;
+                    static Probe selectHandler() { return new Probe(); }
+                    static Probe missing() { return null; }
+                    InteractionResult use(Object... args) {
+                        calls.append(id).append(args.length);
+                        return InteractionResult.PASS;
+                    }
+                    public static String run() {
+                        UseItemCallback.EVENT.register(selectHandler()::use);
+                        UseBlockCallback.EVENT.register(selectHandler()::use);
+                        AttackBlockCallback.EVENT.register(selectHandler()::use);
+                        if (selections != 3 || calls.length() != 0) throw new AssertionError();
+                        try {
+                            UseItemCallback.EVENT.register(missing()::use);
+                            throw new AssertionError("null receiver was not rejected immediately");
+                        } catch (NullPointerException expected) {}
+                        if (NeoForge.EVENT_BUS.listeners.size() != 3) throw new AssertionError();
+                        for (int i = 0; i < 2; i++) {
+                            NeoForge.EVENT_BUS.fire(0, new PlayerInteractEvent.RightClickItem());
+                            NeoForge.EVENT_BUS.fire(1, new PlayerInteractEvent.RightClickBlock());
+                            NeoForge.EVENT_BUS.fire(2, new PlayerInteractEvent.LeftClickBlock());
+                        }
+                        return selections + ":" + calls;
+                    }
+                }
+            """.trimIndent(),
+        ))
+        val result = stagedPipeline().run(root)
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.refusals }.toString())
+        val doubles = listOf("core.BlockPos", "core.Direction", "world.InteractionHand", "world.entity.player.Player",
+            "world.level.Level", "world.phys.BlockHitResult").associate {
+            "net.minecraft.$it" to "public class ${it.substringAfterLast('.')} {}"
+        } + mapOf(
+            "net.minecraft.world.InteractionResult" to "public enum InteractionResult { PASS }",
+            "net.neoforged.neoforge.common.NeoForge" to """
+                import java.util.*;
+                import java.util.function.Consumer;
+                public class NeoForge {
+                    public static final NeoForge EVENT_BUS = new NeoForge();
+                    public final List<Consumer<?>> listeners = new ArrayList<>();
+                    public <T> void addListener(Consumer<T> listener) { listeners.add(listener); }
+                    @SuppressWarnings("unchecked")
+                    public <T> void fire(int i, T event) { ((Consumer<T>) listeners.get(i)).accept(event); }
+                }
+            """,
+            "net.neoforged.neoforge.event.entity.player.PlayerInteractEvent" to """
+                public class PlayerInteractEvent {
+                    public net.minecraft.world.entity.player.Player getEntity() { return null; }
+                    public net.minecraft.world.level.Level getLevel() { return null; }
+                    public net.minecraft.world.InteractionHand getHand() { return null; }
+                    public void setCanceled(boolean canceled) {}
+                    public void setCancellationResult(net.minecraft.world.InteractionResult result) {}
+                    public static class RightClickItem extends PlayerInteractEvent {}
+                    public static class RightClickBlock extends PlayerInteractEvent {
+                        public net.minecraft.world.phys.BlockHitResult getHitVec() { return null; }
+                    }
+                    public static class LeftClickBlock extends PlayerInteractEvent {
+                        public net.minecraft.core.BlockPos getPos() { return null; }
+                        public net.minecraft.core.Direction getFace() { return null; }
+                    }
+                }
+            """,
+        )
+        assertEquals("3:132435132435", runProbe(root, doubles))
+    }
+
+    @Test
+    fun overlappingBiomeSpawnsKeepCategoriesAndDuplicates() {
+        val root = tempDir.resolve("overlap")
+        writeFabric2612Project(root, entrypointsJson = "{}", javaFiles = mapOf(
+            "demo/Probe.java" to """
+                package demo;
+                import net.fabricmc.fabric.api.biome.v1.BiomeModifications;
+                import net.fabricmc.fabric.api.biome.v1.BiomeSelectors;
+                import net.minecraft.world.entity.EntityType;
+                import net.minecraft.world.entity.MobCategory;
+                public class Probe {
+                    public static void register(EntityType<?> type) {
+                        BiomeModifications.addSpawn(BiomeSelectors.all(), MobCategory.MONSTER, type, 7, 1, 2);
+                        BiomeModifications.addSpawn(BiomeSelectors.foundInOverworld(), MobCategory.CREATURE, type, 7, 1, 2);
+                        BiomeModifications.addSpawn(BiomeSelectors.all(), MobCategory.MONSTER, type, 7, 1, 2);
+                    }
+                }
+            """.trimIndent(),
+        ))
+        assertEquals(0, stagedPipeline().run(root).totalErrors)
+        val probe = root.resolve("src/main/java/demo/Probe.java")
+        probe.writeText(probe.readText().substringBeforeLast("}") + """
+                public static String run() {
+                    register(new EntityType<>());
+                    var builder = new net.neoforged.neoforge.common.world.ModifiableBiomeInfo.BiomeInfo.Builder();
+                    var modifier = com.synth.demo.modporter_neoforge.ModporterNeoForgeRuntime.RuntimeBiomeModifier.INSTANCE;
+                    modifier.modify(new net.minecraft.core.Holder<>(),
+                        net.neoforged.neoforge.common.world.BiomeModifier.Phase.ADD, builder);
+                    return builder.entries.toString();
+                }
+            }
+        """)
+        val doubles = mapOf(
+            "com.mojang.serialization.MapCodec" to """
+                public class MapCodec<T> { public static <T> MapCodec<T> unit(T value) { return new MapCodec<>(); } }
+            """,
+            "net.minecraft.core.Holder" to "public class Holder<T> { public boolean is(Object tag) { return true; } }",
+            "net.minecraft.tags.BiomeTags" to "public class BiomeTags { public static final Object IS_OVERWORLD = new Object(); }",
+            "net.minecraft.resources.Identifier" to """
+                public class Identifier { public static Identifier fromNamespaceAndPath(String a, String b) { return null; } }
+            """,
+            "net.minecraft.world.entity.EntityType" to """
+                public class EntityType<T> {
+                    public static String getKey(EntityType<?> type) { return "same"; }
+                    public MobCategory getCategory() { return MobCategory.CREATURE; }
+                }
+            """,
+            "net.minecraft.world.entity.MobCategory" to "public enum MobCategory { MONSTER, CREATURE }",
+            "net.minecraft.world.level.biome.Biome" to "public class Biome {}",
+            "net.minecraft.world.level.biome.MobSpawnSettings" to """
+                public class MobSpawnSettings {
+                    public record SpawnerData(net.minecraft.world.entity.EntityType<?> type, int min, int max) {}
+                }
+            """,
+            "net.neoforged.neoforge.common.world.BiomeModifier" to """
+                public interface BiomeModifier {
+                    enum Phase { ADD }
+                    void modify(net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> biome, Phase phase,
+                        ModifiableBiomeInfo.BiomeInfo.Builder builder);
+                    com.mojang.serialization.MapCodec<? extends BiomeModifier> codec();
+                }
+            """,
+            "net.neoforged.neoforge.common.world.ModifiableBiomeInfo" to """
+                public class ModifiableBiomeInfo {
+                    public static class BiomeInfo {
+                        public static class Builder {
+                            public final java.util.List<String> entries = new java.util.ArrayList<>();
+                            public Builder getMobSpawnSettings() { return this; }
+                            public void addSpawn(net.minecraft.world.entity.MobCategory category, int weight,
+                                    net.minecraft.world.level.biome.MobSpawnSettings.SpawnerData data) {
+                                entries.add(category + ":" + weight + ":" + data.min() + "-" + data.max());
+                            }
+                        }
+                    }
+                }
+            """,
+            "net.neoforged.neoforge.registries.NeoForgeRegistries" to """
+                public class NeoForgeRegistries { public static class Keys {
+                    public static final Object BIOME_MODIFIER_SERIALIZERS = new Object();
+                } }
+            """,
+            "net.neoforged.neoforge.registries.RegisterEvent" to """
+                public class RegisterEvent {
+                    public Object getRegistryKey() { return null; }
+                    public void register(Object key, java.util.function.Consumer<RegisterEvent> action) {}
+                    public void register(Object id, Object codec) {}
+                }
+            """,
+        )
+        assertEquals("[MONSTER:7:1-2, CREATURE:7:1-2, MONSTER:7:1-2]", runProbe(root, doubles))
+    }
+
     @Test
     fun `array event preserves empty dispatch registration order old snapshots and cancellation`() {
         val root = tempDir.resolve("event")
@@ -222,6 +416,129 @@ class FabricToNeo2612MigrationTest {
             val before = tree(root)
             val result = stagedPipeline().run(root)
             assertTrue(result.passResults.first().refusals.any { it.ruleId == FabricToNeo2612RuleIds.API_ARRAY_EVENT })
+            assertEquals(before, tree(root))
+        }
+    }
+
+    @Test
+    fun inheritedEventFieldsRefusePhaseOrderingAtomically() {
+        for (qualifier in listOf("Impl", "Child", "Indirect")) {
+            val root = tempDir.resolve(qualifier)
+            eventProject(root, "$qualifier.HOOK.addPhaseOrdering(a, b);")
+            root.resolve("src/main/java/demo/Types.java").writeText("""
+                package demo;
+                class Impl implements Decision { public boolean allow(int x) { return true; } }
+                interface Child extends Decision {}
+                class Indirect extends Impl {}
+            """.trimIndent())
+            val before = tree(root)
+            val result = stagedPipeline().run(root)
+            assertTrue(result.passResults.first().refusals.any { it.ruleId == FabricToNeo2612RuleIds.API_ARRAY_EVENT })
+            assertEquals(before, tree(root))
+        }
+
+        val root = tempDir.resolve("distinct")
+        eventProject(root, "Other.HOOK.addPhaseOrdering(1, 2);")
+        root.resolve("src/main/java/demo/Other.java").writeText("""
+            package demo;
+            class Other { static final Other HOOK = new Other(); void addPhaseOrdering(int a, int b) {} }
+        """.trimIndent())
+        assertEquals(0, stagedPipeline().run(root).totalErrors)
+    }
+
+    @Test
+    fun settingsRetainIndependentPluginMappings() {
+        val independent = """
+            eachPlugin {
+                if (requested.id.id == 'private.tool') {
+                    useModule("private:tool:1.0")
+                }
+            }
+        """.trimIndent()
+        val loom = """
+            eachPlugin {
+                if (requested.id.id == 'net.fabricmc.fabric-loom') {
+                    useModule("net.fabricmc:fabric-loom:${'$'}{loom_version}")
+                }
+            }
+        """.trimIndent()
+        for ((i, mapping) in listOf("", loom, loom.dropLast(1) + independent.substringAfter("{")).withIndex()) {
+            val root = tempDir.resolve("plugins-$i")
+            writeFabric2612Project(root, entrypointsJson = "{}", javaFiles = emptyMap())
+            val settings = root.resolve("settings.gradle")
+            settings.writeText("pluginManagement {\n    repositories { gradlePluginPortal() }\n" +
+                "    plugins { id 'fabric-loom' version '1.17.21' }\n" +
+                "    resolutionStrategy {\n$mapping\n$independent\n    }\n}\n")
+            val before = tree(root)
+            val result = stagedPipeline().run(root)
+            if (i == 2) {
+                assertTrue(result.passResults.flatMap { it.refusals }.any { it.ruleId == FabricToNeo2612RuleIds.BUILD_SETTINGS_GRADLE })
+                assertEquals(before, tree(root))
+            } else {
+                assertEquals(0, result.totalErrors)
+                val actual = settings.readText()
+                assertTrue(independent in actual && "plugins { id 'fabric-loom' version '1.17.21' }" in actual)
+                assertTrue("maven.neoforged.net/releases" in actual)
+                assertFalse("loom_version" in actual)
+            }
+        }
+    }
+
+    @Test
+    fun resourceCleanupPreservesUnrelatedTasksCommentsAndMaps() {
+        val untouched = """
+            tasks.register("independent") {
+                inputs.property("loader_version", "independent")
+                filesMatching("fabric.mod.json") { println "keep" }
+            }
+            // inputs.property "loader_version", project.loader_version
+            // expand "version": project.version, "compat": project.loader_version
+            /* processResources {
+                inputs.property "loader_version", project.loader_version
+                filesMatching("fabric.mod.json") { expand "loader_version": project.loader_version }
+            } */
+            def labels = ["keep": 1, "loader_version": "independent"]
+        """.trimIndent().replace("\n", "\r\n")
+        val template = """
+            processResources {
+                inputs.property("loader_version", project.loader_version)
+                filesMatching("fabric.mod.json") {
+                    expand "version": project.version, "loader_version": project.loader_version
+                }
+            }
+        """.trimIndent().replace("\n", "\r\n")
+        val root = tempDir.resolve("preserve")
+        writeFabric2612Project(root, entrypointsJson = "{}", javaFiles = emptyMap())
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText().replace("\n", "\r\n") + untouched + "\r\n" + template)
+        val result = stagedPipeline().run(root)
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.refusals }.toString())
+        assertTrue(untouched in build.readText())
+        val migrated = build.readText().substringAfter(untouched)
+        assertTrue("filesMatching(\"META-INF/neoforge.mods.toml\")" in migrated)
+        assertFalse("loader_version" in migrated)
+    }
+
+    @Test
+    fun liveRetiredPropertiesOutsideTheTemplateRefuseAtomically() {
+        val extras = listOf(
+            """def aliases = ["first": 1, "compat": project.loader_version]""",
+            """tasks.register("other") { inputs.property("loader_version", project.loader_version) }""",
+            """def alias = providers.gradleProperty("fabric_version")""",
+            """println "${'$'}{project.loader_version}" """,
+            """processResources { filesMatching("else.json") { expand "compat": project.loader_version } }""",
+            """processResources { filesMatching("fabric.mod.json") { expand "compat": project.loader_version } }""",
+        )
+        for ((i, extra) in extras.withIndex()) {
+            val root = tempDir.resolve("live-$i")
+            writeFabric2612Project(root, entrypointsJson = "{}", javaFiles = emptyMap())
+            val build = root.resolve("build.gradle")
+            build.writeText(build.readText() + extra + "\n")
+            val before = tree(root)
+            val result = stagedPipeline().run(root)
+            assertTrue(result.passResults.flatMap { it.refusals }.any {
+                it.ruleId == FabricToNeo2612RuleIds.BUILD_GRADLE_SCRIPT && "still used" in it.reason
+            }, extra)
             assertEquals(before, tree(root))
         }
     }
@@ -997,12 +1314,14 @@ class FabricToNeo2612MigrationTest {
         assertTrue(modSrc.contains("ModporterNeoForgeRuntime.registerEntityAttributes("))
         assertTrue(modSrc.contains("ModporterNeoForgeRuntime.registerSpawnPlacement("))
         assertTrue(modSrc.contains("ModporterNeoForgeRuntime.addBiomeSpawn("))
-        assertTrue(modSrc.contains("PlayerInteractEvent.LeftClickBlock"))
-        assertTrue(modSrc.contains("PlayerInteractEvent.RightClickBlock"))
-        assertTrue(modSrc.contains("PlayerInteractEvent.RightClickItem"))
+        val interactions = proj.resolve("src/main/java/com/synth/rich/modporter_neoforge/ModporterInteractions.java").readText()
+        assertTrue(interactions.contains("PlayerInteractEvent.LeftClickBlock"))
+        assertTrue(interactions.contains("PlayerInteractEvent.RightClickBlock"))
+        assertTrue(interactions.contains("PlayerInteractEvent.RightClickItem"))
+        assertTrue(modSrc.contains("ModporterInteractions.useBlock(this::onUseBlock)"))
         assertTrue(modSrc.contains("modifyCreativeTab(CreativeModeTabs.INGREDIENTS, (out) -> out.accept(GEM))"))
         val runtimeBridge = proj.resolve("src/main/java/com/synth/rich/modporter_neoforge/ModporterNeoForgeRuntime.java").readText()
-        assertTrue(runtimeBridge.contains("type.getCategory()"))
+        assertTrue(runtimeBridge.contains("addSpawn(spec.category(), spec.weight(),"))
 
         val lootSrc = proj.resolve("src/main/java/com/synth/rich/RichLoot.java").readText()
         assertFalse(lootSrc.contains("net.fabricmc."))

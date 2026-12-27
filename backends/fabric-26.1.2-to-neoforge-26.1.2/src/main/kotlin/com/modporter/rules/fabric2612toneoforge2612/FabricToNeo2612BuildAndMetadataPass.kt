@@ -153,7 +153,7 @@ internal class FabricToNeo2612BuildAndMetadataPass(
         if (settingsFile != null && settingsFile.isRegularFile()) {
             val orig = settingsFile.readText()
             val isKts = settingsFile.fileName.toString().endsWith(".kts")
-            val updated = migrateSettingsGradle(orig, isKts)
+            val updated = migrateSettingsGradle(orig, isKts, settingsFile, exec)
             if (updated != orig) {
                 exec.match(FabricToNeo2612RuleIds.BUILD_SETTINGS_GRADLE, settingsFile, 1).accept()
                 changes.add(
@@ -573,14 +573,72 @@ internal class FabricToNeo2612BuildAndMetadataPass(
         return atRel
     }
 
-    private fun migrateSettingsGradle(orig: String, isKts: Boolean): String {
-        var result = orig
-        // Remove Fabric Loom-only resolutionStrategy blocks referencing loom_version/fabric-loom
-        if (result.contains("resolutionStrategy") && (result.contains("fabric-loom") || result.contains("loom_version"))) {
-            val withoutRes = removeBalancedBlock(result, "resolutionStrategy")
-            if (withoutRes != result) {
-                result = withoutRes
+    /** Only match direct statements. Offsets in both masks are offsets in the original script. */
+    private class Script(val text: String) {
+        val code = SourceMask.mask(text)
+        val uncommented = SourceMask.mask(text, literals = false)
+        private val parent = IntArray(text.length)
+        private val closing = mutableMapOf<Int, Int>()
+
+        init {
+            val stack = ArrayDeque<Int>()
+            for ((i, ch) in code.withIndex()) {
+                parent[i] = stack.lastOrNull() ?: -1
+                if (ch == '{') stack.addLast(i)
+                if (ch == '}') stack.removeLastOrNull()?.let { closing[it] = i }
             }
+        }
+
+        fun statements(pattern: Regex, inside: Int = -1) = pattern.findAll(text).filter {
+            val start = it.range.first
+            parent[start] == inside && code[start] == text[start] &&
+                code.substring(0, start).takeLastWhile { c -> c != '\n' && c != '{' && c != ';' }.isBlank()
+        }
+
+        fun blocks(header: Regex, inside: Int = -1) = statements(header, inside).mapNotNull { match ->
+            closing[match.range.last]?.let { end -> match.range to end }
+        }
+
+        fun liveProperty(): String? {
+            val direct = Regex("""\b(?:$REMOVED_PROP_ALT)\b""")
+            direct.find(code)?.let { return it.value }
+            // Quoted keys and constant values are not reads. Interpolation and
+            // lookups by name still depend on the property after migration.
+            val lookup = Regex("""\b(?:property|findProperty|hasProperty|gradleProperty|getByName|get)\s*\(\s*['"]($REMOVED_PROP_ALT)['"]\s*\)|\[\s*['"]($REMOVED_PROP_ALT)['"]\s*]""")
+            lookup.findAll(uncommented).firstOrNull { code[it.range.first] != ' ' }?.let {
+                return it.groupValues[1].ifEmpty { it.groupValues[2] }
+            }
+            val interpolation = Regex("""\$(?:\{[^}]*?\b|(?:project\.)?)($REMOVED_PROP_ALT)\b""")
+            return interpolation.find(uncommented)?.groupValues?.get(1)
+        }
+    }
+
+    private fun migrateSettingsGradle(orig: String, isKts: Boolean, file: Path, exec: RuleExecution): String {
+        val script = Script(orig)
+        val removals = mutableListOf<IntRange>()
+        for ((management, _) in script.blocks(PLUGIN_MANAGEMENT)) {
+            for ((strategy, _) in script.blocks(RESOLUTION_STRATEGY, management.last)) {
+                for ((plugin, end) in script.blocks(EACH_PLUGIN, strategy.last)) {
+                    val body = orig.substring(plugin.last + 1, end)
+                    if (LOOM_MAPPING.matches(body)) {
+                        removals.add(plugin.first..end)
+                    } else if (LOOM_ID.containsMatchIn(SourceMask.mask(body, literals = false))) {
+                        exec.match(FabricToNeo2612RuleIds.BUILD_SETTINGS_GRADLE, file, 1).refuse(
+                            RefusalCategory.AMBIGUOUS_TARGET, "Cannot isolate Loom in a mixed plugin resolution clause.",
+                        )
+                        return orig
+                    }
+                }
+            }
+        }
+        var result = orig
+        for (range in removals.asReversed()) result = result.removeRange(range)
+        val remaining = Script(result)
+        remaining.liveProperty()?.let { key ->
+            exec.match(FabricToNeo2612RuleIds.BUILD_SETTINGS_GRADLE, file, 1).refuse(
+                RefusalCategory.AMBIGUOUS_TARGET, "Settings still use retired Gradle property '$key'.",
+            )
+            return orig
         }
         if (result.contains("maven.neoforged.net")) return result
         val repoSnippet = if (isKts) {
@@ -594,10 +652,13 @@ internal class FabricToNeo2612BuildAndMetadataPass(
             url = 'https://maven.neoforged.net/releases'
         }"""
         }
-        val pmRepoRx = Regex("""(pluginManagement\s*\{[\s\S]*?repositories\s*\{)""")
-        val pmMatch = pmRepoRx.find(result)
-        if (pmMatch != null) {
-            return result.replaceRange(pmMatch.range, "${pmMatch.groupValues[1]}\n$repoSnippet")
+        val pm = remaining.blocks(PLUGIN_MANAGEMENT).firstOrNull()?.first
+        if (pm != null) {
+            val repositories = remaining.blocks(REPOSITORIES, pm.last).firstOrNull()?.first
+            val offset = (repositories ?: pm).last + 1
+            val insertion = if (repositories != null) "\n$repoSnippet" else
+                "\n    repositories {\n$repoSnippet\n        gradlePluginPortal()\n        mavenCentral()\n    }"
+            return result.replaceRange(offset, offset, insertion)
         }
         return """pluginManagement {
     repositories {
@@ -622,19 +683,21 @@ $result"""
         changes: MutableList<Change>,
         exec: RuleExecution,
     ): String {
-        var updated = if (isKts) orig else retireLoaderExpansion(file, orig, loaderVersion, exec, changes)
+        var updated = migrateResourceTemplates(file, orig, isKts, loaderVersion, exec, changes)
 
         // 1. Replace Fabric Loom plugin (with or without explicit version, e.g. when supplied by settings.gradle resolutionStrategy)
         //    with ModDevGradle 2.0.148 (horizontal whitespace only so trailing newline is preserved!)
         val loomPluginRx = Regex("""\bid[ \t]*\(?[ \t]*(['"])(?:net\.fabricmc\.fabric-loom(?:-remap)?|fabric-loom)\1[ \t]*\)?(?:[ \t]*version[ \t]*\(?[ \t]*(['"])[^'"\r\n]+\2[ \t]*\)?)?""")
-        if (loomPluginRx.containsMatchIn(updated)) {
-            val before = loomPluginRx.find(updated)!!.value
+        val pluginCode = SourceMask.mask(updated)
+        val loomPlugins = loomPluginRx.findAll(updated).filter { pluginCode.startsWith("id", it.range.first) }.toList()
+        if (loomPlugins.isNotEmpty()) {
+            val before = loomPlugins.first().value
             val rep = if (isKts) {
                 """id("$TARGET_MODDEV_PLUGIN") version "$TARGET_MODDEV_VERSION""""
             } else {
                 """id '$TARGET_MODDEV_PLUGIN' version '$TARGET_MODDEV_VERSION'"""
             }
-            updated = loomPluginRx.replace(updated, rep)
+            for (plugin in loomPlugins.asReversed()) updated = updated.replaceRange(plugin.range, rep)
             exec.match(FabricToNeo2612RuleIds.BUILD_GRADLE_SCRIPT, file, 1).accept()
             changes.add(Change(file, 1, "Switch plugin from Fabric Loom to ModDevGradle $TARGET_MODDEV_VERSION", before, rep, Confidence.HIGH, FabricToNeo2612RuleIds.BUILD_GRADLE_SCRIPT))
         }
@@ -653,18 +716,20 @@ $result"""
             changes.add(Change(file, 1, "Remove Fabric fabricApi { ... } block", "fabricApi { ... }", "(removed)", Confidence.HIGH, FabricToNeo2612RuleIds.BUILD_GRADLE_SCRIPT))
         }
 
-        // 3. Remove Fabric-only dependency lines, Fabric-only processResources property references, and check for unported Fabric mod dependencies
+        // 3. Inspect dependency declarations without rewriting commented examples or quoted text.
         val outLines = mutableListOf<String>()
         var removedDep = false
-        var cleanedFabricPropRefs = false
-        for ((idx, line) in updated.split(Regex("""\r?\n""")).withIndex()) {
-            val trimmed = line.trim()
-            if (isFabricCoreDepLine(trimmed)) {
-                removedDep = true
+        val newline = if ("\r\n" in updated) "\r\n" else "\n"
+        val masked = SourceMask.mask(updated).lines()
+        val uncommented = SourceMask.mask(updated, literals = false).lines()
+        for ((idx, line) in updated.lines().withIndex()) {
+            if (masked[idx].isBlank()) {
+                outLines.add(line)
                 continue
             }
-            if (FABRIC_INPUT_PROP_LINE_RX.matches(line)) {
-                cleanedFabricPropRefs = true
+            val trimmed = uncommented[idx].trim()
+            if (isFabricCoreDepLine(trimmed)) {
+                removedDep = true
                 continue
             }
             if (isUnportedFabricModDepLine(trimmed)) {
@@ -673,27 +738,17 @@ $result"""
                     "Required Fabric-only third-party dependency has no pinned NeoForge 26.1.2 target: $trimmed",
                 )
             }
-            // Rewrite legacy modImplementation/modApi/modCompileOnly/modRuntimeOnly if any lingered
-            var rewritten = line
-            rewritten = Regex("""\bmodImplementation\b""").replace(rewritten, "implementation")
-            rewritten = Regex("""\bmodApi\b""").replace(rewritten, "api")
-            rewritten = Regex("""\bmodCompileOnly\b""").replace(rewritten, "compileOnly")
-            rewritten = Regex("""\bmodRuntimeOnly\b""").replace(rewritten, "runtimeOnly")
-            rewritten = rewritten.replace("filesMatching(\"fabric.mod.json\")", "filesMatching(\"META-INF/neoforge.mods.toml\")")
-            rewritten = rewritten.replace("filesMatching('fabric.mod.json')", "filesMatching('META-INF/neoforge.mods.toml')")
-            rewritten = rewritten.replace("include(\"fabric.mod.json\")", "include(\"META-INF/neoforge.mods.toml\")")
-            rewritten = rewritten.replace("include('fabric.mod.json')", "include('META-INF/neoforge.mods.toml')")
-            outLines.add(rewritten)
+            val config = LEGACY_CONFIGURATION.find(masked[idx])
+            outLines.add(if (config == null) line else
+                line.replaceRange(config.range, config.value.removePrefix("mod").replaceFirstChar { it.lowercase() }))
         }
-        updated = outLines.joinToString("\n")
-        val afterExpandCleanup = stripRemovedFabricExpandEntries(updated)
-        if (afterExpandCleanup != updated) {
-            updated = afterExpandCleanup
-            cleanedFabricPropRefs = true
-        }
-        if (cleanedFabricPropRefs) {
-            exec.match(FabricToNeo2612RuleIds.BUILD_GRADLE_SCRIPT, file, 1).accept()
-            changes.add(Change(file, 1, "Remove references to retired Fabric Gradle properties from processResources", "project.loader_version / fabric_api_version", "(removed)", Confidence.HIGH, FabricToNeo2612RuleIds.BUILD_GRADLE_SCRIPT))
+        updated = outLines.joinToString(newline)
+        Script(updated).liveProperty()?.let { key ->
+            exec.match(FabricToNeo2612RuleIds.BUILD_GRADLE_SCRIPT, file, 1).refuse(
+                RefusalCategory.AMBIGUOUS_TARGET,
+                "Gradle property '$key' is still used outside a proven Fabric metadata expansion.",
+            )
+            return orig
         }
         if (removedDep) {
             exec.match(FabricToNeo2612RuleIds.BUILD_GRADLE_SCRIPT, file, 1).accept()
@@ -788,7 +843,7 @@ neoForge {
 java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
 """
             }
-            updated = updated.trimEnd() + "\n" + neoBlock.trimStart()
+            updated = updated + newline + neoBlock.trimStart().replace("\n", newline)
             exec.match(FabricToNeo2612RuleIds.BUILD_GRADLE_SCRIPT, file, 1).accept()
             changes.add(Change(file, 1, "Add ModDevGradle neoForge { version = '$TARGET_NEOFORGE_VERSION' } block", "(absent)", "neoForge { version = '$TARGET_NEOFORGE_VERSION' }", Confidence.HIGH, FabricToNeo2612RuleIds.BUILD_GRADLE_SCRIPT))
         }
@@ -796,41 +851,92 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
         return updated
     }
 
-    /** A local loader-version alias survives the direct property cleanup. Remove it
-     * only together with its sole use in the retired Fabric metadata template. */
-    private fun retireLoaderExpansion(
+    /** Retire inputs only when the same key and property feed this exact Fabric template. */
+    private fun migrateResourceTemplates(
         file: Path,
         text: String,
+        isKts: Boolean,
         loaderVersion: String?,
         exec: RuleExecution,
         changes: MutableList<Change>,
     ): String {
-        val declarations = LOADER_ALIAS.findAll(text).toList()
-        val declaration = declarations.firstOrNull() ?: return text
-        val alias = declaration.groupValues[1]
-        val line = text.take(declaration.range.first).count { it == '\n' } + 1
+        val script = Script(text)
+        val edits = mutableMapOf<IntRange, String>()
         val rule = FabricToNeo2612RuleIds.BUILD_GRADLE_SCRIPT
-        val slot = LOADER_EXPANSION.findAll(text).singleOrNull()
-        if (declarations.size != 1 || slot == null || slot.groupValues[2] != alias ||
-            loaderVersion.isNullOrBlank() ||
-            declaration.range.last >= slot.range.first ||
-            Regex("""\b${Regex.escape(alias)}\b""").findAll(text).count() != 2 ||
-            !RESOURCE_BLOCK.containsMatchIn(text.substring(declaration.range.last + 1, slot.range.first)) ||
-            text.contains("/*") || text.contains("'''") || text.contains("\"\"\"") || text.contains("$/")
-        ) {
-            exec.match(rule, file, line).refuse(
+        val declarations = if (isKts) emptyList() else script.statements(LOADER_ALIAS).toList()
+        val declaration = declarations.singleOrNull()
+        val alias = declaration?.groupValues?.get(1)
+        val aliasSyntaxSafe = !text.contains("/*") && !text.contains("'".repeat(3)) &&
+            !text.contains("\"\"\"") && !text.contains("$/")
+        for ((resource, _) in script.blocks(RESOURCE_BLOCK)) {
+            val templates = script.blocks(FABRIC_TEMPLATE, resource.last).toList()
+            if (templates.size > 1) {
+                exec.match(rule, file, 1).refuse(
+                    RefusalCategory.AMBIGUOUS_TARGET, "Multiple Fabric resource templates in one processResources block.",
+                )
+                return text
+            }
+            for (include in script.statements(FABRIC_INCLUDE, resource.last)) {
+                edits[include.range] = include.value.replace("fabric.mod.json", "META-INF/neoforge.mods.toml")
+            }
+            val (header, end) = templates.singleOrNull() ?: continue
+            edits[header] = text.substring(header).replace("fabric.mod.json", "META-INF/neoforge.mods.toml")
+            val body = text.substring(header.last + 1, end)
+            val expansion = (if (isKts) KOTLIN_EXPANSION else GROOVY_EXPANSION).matchEntire(body) ?: continue
+            val entries = expansion.groupValues[2].split(',')
+            val parsed = entries.mapNotNull { EXPANSION_ENTRY.matchEntire(it) }
+            if (parsed.size != entries.size) continue
+            val keys = parsed.map { it.groupValues[2] }
+            if (keys.distinct().size != keys.size) continue
+            val removed = mutableSetOf<String>()
+            val kept = mutableListOf<String>()
+            for ((i, entry) in parsed.withIndex()) {
+                val key = keys[i]
+                val value = entry.groupValues[3]
+                if (key in REMOVED_FABRIC_PROPS && isPropertyRead(value, key)) {
+                    removed.add(key)
+                } else if (key == "loader_version" && declaration != null && value == alias &&
+                    aliasSyntaxSafe && !loaderVersion.isNullOrBlank() && declaration.range.last < resource.first &&
+                    Regex("""\b${Regex.escape(value)}\b""").findAll(text).count() == 2 &&
+                    LOADER_EXPANSION.matches(body) && text.substring(resource.last + 1, header.first).none { it == '{' || it == '}' }
+                ) {
+                    edits[declaration.range] = ""
+                    removed.add(key)
+                } else {
+                    kept.add(entries[i])
+                }
+            }
+            if (removed.isEmpty()) continue
+            edits[header.last + 1 until end] = if (kept.isEmpty()) "" else
+                expansion.groupValues[1] + kept.joinToString(",") + expansion.groupValues[3]
+            for (input in script.statements(FABRIC_INPUT, resource.last)) {
+                val key = input.groupValues[2]
+                val args = input.value.substringAfter("inputs.property").trim()
+                if (args.count { it == '(' } == args.count { it == ')' } &&
+                    key in removed && isPropertyRead(input.groupValues[3], key)
+                ) edits[input.range] = ""
+            }
+        }
+        if (declarations.any { it.range !in edits }) {
+            exec.match(rule, file, 1).refuse(
                 RefusalCategory.AMBIGUOUS_TARGET,
-                "Cannot prove that '$alias' is used only by the Fabric loader_version metadata expansion.",
+                "Cannot prove that '${declarations.first().groupValues[1]}' is used only by the Fabric loader_version metadata expansion.",
             )
             return text
         }
-        exec.match(rule, file, line).accept()
-        changes.add(
-            Change(file, line, "Retire loader version alias used only by fabric.mod.json",
-                declaration.value.trim(), "(removed)", Confidence.HIGH, rule)
-        )
-        return text.replaceRange(slot.range, slot.groupValues[1]).removeRange(declaration.range)
+        if (edits.isEmpty()) return text
+        val updated = StringBuilder(text)
+        for ((range, replacement) in edits.entries.sortedByDescending { it.key.first }) {
+            updated.replace(range.first, range.last + 1, replacement)
+        }
+        exec.match(rule, file, 1).accept()
+        changes.add(Change(file, 1, "Migrate the Fabric resource template and retire its proven inputs",
+            "fabric.mod.json", "META-INF/neoforge.mods.toml", Confidence.HIGH, rule))
+        return updated.toString()
     }
+
+    private fun isPropertyRead(value: String, key: String): Boolean =
+        value == "project.$key" || PROPERTY_LOOKUP.matchEntire(value)?.groupValues?.get(2) == key
 
     private fun migrateFabricModJson(
         fmj: Path,
@@ -971,36 +1077,37 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
         )
 
         private val REMOVED_PROP_ALT = REMOVED_FABRIC_PROPS.joinToString("|") { Regex.escape(it) }
+        private val PLUGIN_MANAGEMENT = Regex("""\bpluginManagement\s*\{""")
+        private val REPOSITORIES = Regex("""\brepositories\s*\{""")
+        private val RESOLUTION_STRATEGY = Regex("""\bresolutionStrategy\s*\{""")
+        private val EACH_PLUGIN = Regex("""\beachPlugin\s*\{""")
+        private const val LOOM_PLUGIN = """(?:net\.fabricmc\.fabric-loom(?:-remap)?|fabric-loom)"""
+        private val LOOM_ID = Regex("""['"]$LOOM_PLUGIN['"]""")
+        private val LOOM_MAPPING = Regex(
+            """\s*if\s*\(\s*requested\.id\.id\s*==\s*(['"])$LOOM_PLUGIN\1\s*\)\s*\{\s*""" +
+                """useModule\s*\(\s*"net\.fabricmc:fabric-loom:(?:\${'$'}\{loom_version}|\${'$'}loom_version|[\w.+-]+)"\s*\)\s*;?\s*}\s*"""
+        )
+
         private val LOADER_ALIAS = Regex(
             """(?m)^def[ \t]+([A-Za-z_]\w*)[ \t]*=[ \t]*project\.loader_version\.toString\(\)[ \t]*\r?\n"""
         )
-        private val RESOURCE_BLOCK = Regex("""(?m)^processResources\s*\{[^{}]*\z""")
+        private val RESOURCE_BLOCK = Regex("""\b(?:tasks\.)?processResources\s*\{""")
+        private val FABRIC_INCLUDE = Regex("""(?m)\binclude\s*\(\s*(['"])fabric\.mod\.json\1\s*\)[ \t]*(?=\r?$)""")
+        private val FABRIC_TEMPLATE = Regex("""\bfilesMatching\s*\(\s*(['"])fabric\.mod\.json\1\s*\)\s*\{""")
         private val LOADER_EXPANSION = Regex(
-            """(?m)^([ \t]*filesMatching\("fabric\.mod\.json"\)\s*\{\s*expand\s+"version"\s*:\s*\w+""" +
-                """(?:,\s*"minecraft_version"\s*:\s*\w+)?),\s*"loader_version"\s*:\s*(\w+)[ \t]*(?=\r?\n\s*})"""
+            """\s*expand\s+"version"\s*:\s*\w+(?:,\s*"minecraft_version"\s*:\s*\w+)?,""" +
+                """\s*"loader_version"\s*:\s*\w+[ \t]*\r?\n\s*"""
         )
-        private val FABRIC_INPUT_PROP_LINE_RX = Regex(
-            """^\s*inputs\.property\s*\(?.*\b(?:$REMOVED_PROP_ALT)\b.*$"""
-        )
-        private val FABRIC_PROP_REF_PAT =
-            """(?:project\.(?:property|findProperty)\s*\(\s*['"](?:$REMOVED_PROP_ALT)['"]\s*\)|(?:project\.)?(?:$REMOVED_PROP_ALT)\b)"""
-        private val FABRIC_EXPAND_SOLO_RX = Regex(
-            """(?m)^[ \t]*expand[ \t]*\(?(?:mapOf\s*\()?[ \t]*['"][A-Za-z0-9_.-]+['"][ \t]*(?::|to)[ \t]*$FABRIC_PROP_REF_PAT[ \t]*\)?\)?[ \t]*\r?\n?"""
-        )
-        private val FABRIC_EXPAND_LEADING_ENTRY_RX = Regex(
-            """['"][A-Za-z0-9_.-]+['"][ \t]*(?::|to)[ \t]*$FABRIC_PROP_REF_PAT[ \t]*,\s*"""
-        )
-        private val FABRIC_EXPAND_TRAILING_ENTRY_RX = Regex(
-            """,\s*['"][A-Za-z0-9_.-]+['"][ \t]*(?::|to)[ \t]*$FABRIC_PROP_REF_PAT"""
+        private val GROOVY_EXPANSION = Regex("""(?s)(\s*expand[ \t]+)(.+?)(\s*)""")
+        private val KOTLIN_EXPANSION = Regex("""(?s)(\s*expand\s*\(\s*mapOf\s*\(\s*)(.+?)(\s*\)\s*\)\s*)""")
+        private const val PROPERTY_VALUE = """(?:project\.(?:property|findProperty)\s*\(\s*['"]\w+['"]\s*\)|(?:project\.)?\w+)"""
+        private val PROPERTY_LOOKUP = Regex("""project\.(?:property|findProperty)\s*\(\s*(['"])(\w+)\1\s*\)""")
+        private val EXPANSION_ENTRY = Regex("""\s*(['"])([\w.-]+)\1\s*(?::|to)\s*($PROPERTY_VALUE)\s*""")
+        private val FABRIC_INPUT = Regex(
+            """(?m)\binputs\.property[ \t]*(?:\([ \t]*)?(['"])($REMOVED_PROP_ALT)\1[ \t]*,[ \t]*($PROPERTY_VALUE)[ \t]*\)?[ \t]*(?=\r?$)"""
         )
 
-        private fun stripRemovedFabricExpandEntries(text: String): String {
-            var current = FABRIC_EXPAND_SOLO_RX.replace(text, "")
-            current = FABRIC_EXPAND_LEADING_ENTRY_RX.replace(current, "")
-            current = FABRIC_EXPAND_TRAILING_ENTRY_RX.replace(current, "")
-            return current
-        }
-
+        private val LEGACY_CONFIGURATION = Regex("""\bmod(?:Implementation|Api|CompileOnly|RuntimeOnly)\b""")
         private val DIRECT_COORDINATE = Regex("""^\w+\s*\(?\s*['"][^:'"\s]+:([^:'"\s]+):""")
         private val FABRIC_VARIANT = Regex("""-fabric(?:$|-(?:\d|mc\d|\$\{?(?:project\.)?(?:minecraft_version|mc_version)\b))""")
         private val FABRIC_ONLY_MOD_COORDS = listOf(

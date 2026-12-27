@@ -126,6 +126,14 @@ internal class FabricToNeo2612EntrypointAndBridgePass(
         }
 
         // 1. Optional bridge helper classes
+        if (state.needsInteractionBridge) {
+            emitFile(
+                FabricToNeo2612RuleIds.ENTRYPOINT_RUNTIME_BRIDGE,
+                "$bridgeDirRel/ModporterInteractions.java",
+                "Generate typed interaction adapters that bind callbacks at registration",
+                renderInteractions(bridgePkg),
+            )
+        }
         if (state.needsArrayEvent) {
             emitFile(
                 FabricToNeo2612RuleIds.ENTRYPOINT_RUNTIME_BRIDGE,
@@ -242,6 +250,63 @@ internal class FabricToNeo2612EntrypointAndBridgePass(
             "new $raw().$defaultMethod();"
         }
     }
+
+    private fun renderInteractions(pkg: String) = """
+        package $pkg;
+
+        import net.minecraft.core.BlockPos;
+        import net.minecraft.core.Direction;
+        import net.minecraft.world.InteractionHand;
+        import net.minecraft.world.InteractionResult;
+        import net.minecraft.world.entity.player.Player;
+        import net.minecraft.world.level.Level;
+        import net.minecraft.world.phys.BlockHitResult;
+        import net.neoforged.neoforge.common.NeoForge;
+        import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
+
+        public final class ModporterInteractions {
+            private ModporterInteractions() {}
+
+            @FunctionalInterface public interface AttackBlock {
+                InteractionResult interact(Player player, Level level, InteractionHand hand, BlockPos pos, Direction face);
+            }
+            @FunctionalInterface public interface UseBlock {
+                InteractionResult interact(Player player, Level level, InteractionHand hand, BlockHitResult hit);
+            }
+            @FunctionalInterface public interface UseItem {
+                InteractionResult interact(Player player, Level level, InteractionHand hand);
+            }
+
+            public static void attackBlock(AttackBlock callback) {
+                NeoForge.EVENT_BUS.addListener((PlayerInteractEvent.LeftClickBlock event) -> {
+                    InteractionResult result = callback.interact(event.getEntity(), event.getLevel(), event.getHand(),
+                        event.getPos(), event.getFace());
+                    if (result != InteractionResult.PASS) event.setCanceled(true);
+                });
+            }
+
+            public static void useBlock(UseBlock callback) {
+                NeoForge.EVENT_BUS.addListener((PlayerInteractEvent.RightClickBlock event) -> {
+                    InteractionResult result = callback.interact(event.getEntity(), event.getLevel(), event.getHand(),
+                        event.getHitVec());
+                    if (result != InteractionResult.PASS) {
+                        event.setCanceled(true);
+                        event.setCancellationResult(result);
+                    }
+                });
+            }
+
+            public static void useItem(UseItem callback) {
+                NeoForge.EVENT_BUS.addListener((PlayerInteractEvent.RightClickItem event) -> {
+                    InteractionResult result = callback.interact(event.getEntity(), event.getLevel(), event.getHand());
+                    if (result != InteractionResult.PASS) {
+                        event.setCanceled(true);
+                        event.setCancellationResult(result);
+                    }
+                });
+            }
+        }
+    """.trimIndent() + "\n"
 
     private fun renderArrayEvent(pkg: String) = """
         package $pkg;
@@ -636,14 +701,10 @@ public final class ModporterNeoForgeNetwork {
             sb.appendLine("        @Override")
             sb.appendLine("        public void modify(Holder<Biome> biome, Phase phase, ModifiableBiomeInfo.BiomeInfo.Builder builder) {")
             sb.appendLine("            if (phase != Phase.ADD) return;")
-            sb.appendLine("            java.util.Set<String> seen = new java.util.HashSet<>();")
             sb.appendLine("            for (BiomeSpawnSpec spec : BIOME_SPAWNS) {")
             sb.appendLine("                if (spec.selector().test(biome)) {")
             sb.appendLine("                    EntityType<?> type = spec.entityType().get();")
-            sb.appendLine("                    String dedupKey = EntityType.getKey(type) + \"@\" + spec.weight() + \":\" + spec.minGroupSize() + \"-\" + spec.maxGroupSize();")
-            sb.appendLine("                    if (seen.add(dedupKey)) {")
-            sb.appendLine("                        builder.getMobSpawnSettings().addSpawn(type.getCategory(), spec.weight(), new MobSpawnSettings.SpawnerData(type, spec.minGroupSize(), spec.maxGroupSize()));")
-            sb.appendLine("                    }")
+            sb.appendLine("                    builder.getMobSpawnSettings().addSpawn(spec.category(), spec.weight(), new MobSpawnSettings.SpawnerData(type, spec.minGroupSize(), spec.maxGroupSize()));")
             sb.appendLine("                }")
             sb.appendLine("            }")
             sb.appendLine("        }")
