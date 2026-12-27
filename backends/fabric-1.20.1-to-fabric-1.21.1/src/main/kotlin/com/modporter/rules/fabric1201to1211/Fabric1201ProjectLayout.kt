@@ -84,6 +84,29 @@ internal object Fabric1201ProjectLayout {
     )
     private val QUOTED_LITERAL = Regex("""['"]([^'"]+)['"]""")
 
+    // Fabric compares whitespace-separated predicates conjunctively. Only retarget a
+    // bounded release interval if it includes the source and excludes the target.
+    private val boundedMinecraft = Regex(
+        """(>=?)1\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?\s+(<=?)1\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?"""
+    )
+
+    fun is120LockedMinecraftRange(raw: String): Boolean {
+        val range = raw.trim()
+        if (range in setOf("1.20.1", "=1.20.1", "~1.20", "~1.20.1", "1.20.x", "1.20")) return true
+        val parts = boundedMinecraft.matchEntire(range)?.groupValues ?: return false
+        fun compareToEndpoint(minor: Int, index: Int): Int? {
+            val boundMinor = parts[index].toIntOrNull() ?: return null
+            val boundPatch = parts[index + 1].ifEmpty { "0" }.toIntOrNull() ?: return null
+            return if (minor != boundMinor) minor.compareTo(boundMinor) else 1.compareTo(boundPatch)
+        }
+        val lower = compareToEndpoint(20, 2) ?: return false
+        val upper = compareToEndpoint(20, 5) ?: return false
+        val target = compareToEndpoint(21, 5) ?: return false
+        return (lower > 0 || lower == 0 && parts[1] == ">=") &&
+            (upper < 0 || upper == 0 && parts[4] == "<=") &&
+            (target > 0 || target == 0 && parts[4] == "<")
+    }
+
     fun parseProperties(projectDir: Path): Map<String, String> {
         val propsFile = projectDir.resolve("gradle.properties")
         if (!propsFile.isRegularFile()) return emptyMap()

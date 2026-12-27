@@ -97,6 +97,81 @@ class Fabric1201MigrationTest {
     }
 
     @Test
+    fun `upgrades only the proven Groovy JavaCompile binding and refuses other consumers atomically`() {
+        val template = """
+            def targetJavaVersion = 17
+            tasks.withType(JavaCompile).configureEach {
+                if (targetJavaVersion >= 10 || JavaVersion.current().isJava10Compatible()) {
+                    it.options.release.set(targetJavaVersion)
+                }
+            }
+            java {
+                def javaVersion = JavaVersion.toVersion(targetJavaVersion)
+                if (JavaVersion.current() < javaVersion) {
+                    toolchain.languageVersion = JavaLanguageVersion.of(targetJavaVersion)
+                }
+            }
+        """.trimIndent()
+        val pass = Fabric1201GradleBuildPass(Fabric1201SdkContext())
+        val good = tempDir.resolve("template")
+        writeSyntheticProject(good, emptyMap(), template)
+        val build = good.resolve("build.gradle")
+        assertEquals(0, pass.apply(good).errorCount)
+        assertTrue(build.readText().contains("def targetJavaVersion = 21"))
+        assertTrue(build.readText().contains("it.options.release.set(targetJavaVersion)"))
+
+        for ((index, extra) in listOf(
+            "println targetJavaVersion", "def targetJavaVersion = 17", "targetJavaVersion = 8",
+            "def label = \"version-${'$'}targetJavaVersion\"",
+        ).withIndex()) {
+            val bad = tempDir.resolve("ambiguous-$index")
+            writeSyntheticProject(bad, emptyMap(), "$template\n$extra")
+            val inputs = listOf("build.gradle", "gradle.properties", "gradle/wrapper/gradle-wrapper.properties")
+                .associateWith { bad.resolve(it).readText() }
+            val result = pass.apply(bad)
+            assertTrue(result.refusals.any { it.ruleId == "fabric.h1.java-release" })
+            inputs.forEach { (name, before) -> assertEquals(before, bad.resolve(name).readText()) }
+        }
+    }
+
+    @Test
+    fun `retargets bounded Minecraft predicates in literal and expanded Fabric dependencies`() {
+        val proj = tempDir.resolve("bounded")
+        writeSyntheticProject(proj, emptyMap())
+        val metadata = proj.resolve("resources/fabric.mod.json")
+        metadata.writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"minecraft":[">=1.19.3 <=1.20.4","1.19.4"]}}"""
+        )
+        val sub = proj.resolve("src/main/resources/fabric.mod.json")
+        Files.createDirectories(sub.parent)
+        sub.writeText(
+            """{"schemaVersion":1,"id":"sample","version":"1.0.0","depends":{"minecraft":"${'$'}{mc_range}"}}"""
+        )
+        val props = proj.resolve("gradle.properties")
+        props.writeText(props.readText() + "mc_range=>1.19 <1.21\nother=>1.19 <1.21\n")
+        val ctx = Fabric1201SdkContext(null, deferWritesToFinalPass = true)
+        assertEquals(0, Fabric1201GradleBuildPass(ctx).apply(proj).errorCount)
+        assertEquals(0, Fabric1201TypedApiPass(ctx).apply(proj).errorCount)
+        assertEquals(0, Fabric1201ResourceAndValidationPass(ctx).apply(proj).errorCount)
+        assertTrue(props.readText().contains("mc_range=~1.21.1\nother=>1.19 <1.21"))
+        assertTrue(metadata.readText().contains("\"minecraft\": \"~1.21.1\""))
+    }
+
+    @Test
+    fun `bounded predicate proof checks both endpoints and never guesses dynamic versions`() {
+        for (range in listOf(">=1.20.1 <=1.20.1", ">1.20 <1.20.2", ">=1.19.4 <1.21.1")) {
+            assertTrue(Fabric1201ProjectLayout.is120LockedMinecraftRange(range), range)
+        }
+        for (range in listOf(
+            ">1.20.1 <1.21", ">=1.20.2 <1.21", ">=1.19 <1.20.1", ">=1.19 <=1.21.1",
+            ">=1.19 <1.21.2", ">=1.19", ">=1.19.0 <1.21-rc.1", ">=1.19 <1.20.x",
+            ">=1.19 <1.20.99999999999", ">=1.19 <1.20.5 || 1.21.1", "${'$'}{range}",
+        )) {
+            assertFalse(Fabric1201ProjectLayout.is120LockedMinecraftRange(range), range)
+        }
+    }
+
+    @Test
     fun `migrates custom srcDirs, Identifier, FoodComponent saturation inverse, TooltipType TAIL, DebugHud, JEI dual overload, and Mixin descriptors`() {
         val proj = tempDir.resolve("match-proj")
         writeSyntheticProject(

@@ -192,12 +192,6 @@ internal class Fabric1201GradleBuildPass(
             collectPlaceholders("minecraft", fmjMcRangeProps)
             collectPlaceholders("java", fmjJavaRangeProps)
         }
-        fun is120LockedMcRange(raw: String): Boolean {
-            val v = raw.trim()
-            return v == "1.20.1" || v == "=1.20.1" || v == "~1.20" || v == "~1.20.1" || v == "1.20.x" || v == "1.20" ||
-                Regex("""^>=1\.20(?:\.\d+)?\s+<1\.21(?:\.0)?$""").matches(v) ||
-                Regex("""^>=1\.20(?:\.\d+)?\s+<=1\.20(?:\.\d+)?$""").matches(v)
-        }
         fun isBelowJava21Range(raw: String): Boolean {
             val m = Regex("""^(?:>=|=)?(\d+)$""").matchEntire(raw.trim()) ?: return false
             return (m.groupValues[1].toIntOrNull() ?: return false) in 8..20
@@ -234,7 +228,7 @@ internal class Fabric1201GradleBuildPass(
                             ty
                         }
                     }
-                    key in fmjMcRangeProps && is120LockedMcRange(oldVal) -> "~1.21.1"
+                    key in fmjMcRangeProps && Fabric1201ProjectLayout.is120LockedMinecraftRange(oldVal) -> "~1.21.1"
                     key in fmjJavaRangeProps && isBelowJava21Range(oldVal) -> ">=$TARGET_JAVA"
                     else -> {
                         val modId = DEP_MOD_BY_PROP[key]
@@ -441,6 +435,49 @@ internal class Fabric1201GradleBuildPass(
                     updated = lines.joinToString(nl)
                 }
             }
+            // Fabric's Groovy template shares one local between JavaCompile and the
+            // toolchain. Do not change a shared binding with another consumer.
+            val targetLines = updated.lines()
+            val targetVariable = Regex("""\btargetJavaVersion\b""")
+            val uses = targetLines.withIndex().filter { targetVariable.containsMatchIn(it.value) }
+            val release = Regex("""(?:it\.)?options\.release(?:\s*=\s*targetJavaVersion|\.set\(targetJavaVersion\))""")
+            val declaration = Regex("""def\s+targetJavaVersion\s*=\s*17""")
+            fun code(line: String) = line.substringBefore("//").trim().removeSuffix(";").trimEnd()
+            if (uses.any { release.matches(code(it.value)) } && uses.any { declaration.matches(code(it.value)) }) {
+                val binding = uses.singleOrNull { declaration.matches(code(it.value)) }
+                val guard = "if (targetJavaVersion >= 10 || JavaVersion.current().isJava10Compatible()) {"
+                val consumers = setOf(
+                    guard,
+                    "def javaVersion = JavaVersion.toVersion(targetJavaVersion)",
+                    "toolchain.languageVersion = JavaLanguageVersion.of(targetJavaVersion)",
+                )
+                val compileBlock = Regex("""tasks\.withType\(JavaCompile\)(?:\.configureEach)?\s*\{""")
+                val encoding = Regex("""(?:it\.)?options\.encoding\s*=\s*(['"])UTF-8\1""")
+                val releaseLine = uses.singleOrNull { release.matches(code(it.value)) }
+                val safe = if (binding == null || releaseLine == null || binding.index >= releaseLine.index) false else {
+                    val body = targetLines.subList(binding.index + 1, releaseLine.index)
+                        .map(::code).filter(String::isNotEmpty)
+                    compileBlock.matches(body.firstOrNull().orEmpty()) &&
+                        body.drop(1).all { encoding.matches(it) || it == guard } &&
+                        uses.all { it == binding || it == releaseLine || it.index > binding.index && code(it.value) in consumers } &&
+                        !updated.contains("/*") && !updated.contains("\"\"\"") && !updated.contains("'".repeat(3))
+                }
+                if (!safe) {
+                    refusals.add(RuleRefusal("fabric.h1.java-release", buildFile, uses.first().index + 1,
+                        "Cannot prove a unique Java 17 template binding and exclusive JavaCompile/toolchain uses of targetJavaVersion."))
+                } else {
+                    val line = requireNotNull(binding).index
+                    val lines = targetLines.toMutableList()
+                    val before = lines[line]
+                    val after = before.replaceFirst("17", TARGET_JAVA.toString())
+                    lines[line] = after
+                    updated = lines.joinToString(nl)
+                    changes.add(Change(buildFile, line + 1, "Upgrade shared JavaCompile release and toolchain",
+                        before.trim(), after.trim(), Confidence.HIGH, "fabric.h1.java-release"))
+                    accepted.add("fabric.h1.java-release")
+                }
+            }
+
             val javaUpdates = listOf(
                 Regex("""options\.release\s*=\s*17\b""") to { _: MatchResult -> "options.release = $TARGET_JAVA" },
                 Regex("""options\.release\.set\s*\(\s*17\s*\)""") to { _: MatchResult -> "options.release.set($TARGET_JAVA)" },

@@ -97,19 +97,6 @@ internal class Fabric1201ResourceAndValidationPass(
         "functions" to "function",
     )
 
-    private fun is120LockedMinecraftRange(raw: String): Boolean {
-        val v = raw.trim()
-        if (v.startsWith("\${") || v == "*") return false
-        return v == "1.20.1" ||
-            v == "=1.20.1" ||
-            v == "~1.20" ||
-            v == "~1.20.1" ||
-            v == "1.20.x" ||
-            v == "1.20" ||
-            Regex("""^>=1\.20(?:\.\d+)?\s+<1\.21(?:\.0)?$""").matches(v) ||
-            Regex("""^>=1\.20(?:\.\d+)?\s+<=1\.20(?:\.\d+)?$""").matches(v)
-    }
-
     private fun isBelowJava21Constraint(raw: String): Boolean {
         val v = raw.trim()
         val m = Regex("""^(?:>=|=)?(\d+)$""").matchEntire(v) ?: return false
@@ -279,18 +266,20 @@ internal class Fabric1201ResourceAndValidationPass(
                 val mcDep = depsMap["minecraft"]
                 when (mcDep) {
                     is JsonPrimitive -> {
-                        if (mcDep.isString && is120LockedMinecraftRange(mcDep.content)) {
+                        if (mcDep.isString && Fabric1201ProjectLayout.is120LockedMinecraftRange(mcDep.content)) {
                             depsMap["minecraft"] = JsonPrimitive("~1.21.1")
                             depsChanged = true
                         }
                     }
                     is JsonArray -> {
                         val elems = mcDep.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
-                        val accepts121 = elems.any { s ->
-                            val t = s.trim()
-                            t == "*" || t.contains("1.21") || t.startsWith(">=") || (t.startsWith(">") && !t.contains("<"))
-                        }
-                        if (elems.isNotEmpty() && elems.size == mcDep.size && elems.any { is120LockedMinecraftRange(it) } && !accepts121) {
+                        val locked = elems.filter(Fabric1201ProjectLayout::is120LockedMinecraftRange)
+                        // Collapse an OR only when every other branch is a known older release.
+                        // Preserve placeholders, open ranges and any unknown alternatives verbatim.
+                        val oldRelease = Regex("""1\.(?:[0-9]|1[0-9]|20)(?:\.\d+)?""")
+                        if (elems.size == mcDep.size && locked.isNotEmpty() &&
+                            elems.all { it in locked || oldRelease.matches(it.trim()) }
+                        ) {
                             depsMap["minecraft"] = JsonPrimitive("~1.21.1")
                             depsChanged = true
                         }
@@ -310,7 +299,7 @@ internal class Fabric1201ResourceAndValidationPass(
             val recMap = (obj["recommends"] as? JsonObject)?.toMutableMap()
             if (recMap != null) {
                 val recMc = recMap["minecraft"] as? JsonPrimitive
-                if (recMc != null && recMc.isString && is120LockedMinecraftRange(recMc.content)) {
+                if (recMc != null && recMc.isString && Fabric1201ProjectLayout.is120LockedMinecraftRange(recMc.content)) {
                     recMap["minecraft"] = JsonPrimitive("~1.21.1")
                     obj["recommends"] = JsonObject(recMap)
                     changed = true
