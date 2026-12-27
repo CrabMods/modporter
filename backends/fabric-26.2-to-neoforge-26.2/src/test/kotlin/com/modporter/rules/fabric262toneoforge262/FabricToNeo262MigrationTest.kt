@@ -2,6 +2,8 @@ package com.modporter.rules.fabric262toneoforge262
 
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.Pipeline
+import com.modporter.report.ReportGenerator
+import com.modporter.rules.fabric262toneoforge262.FabricToNeo262Publication.Step
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
@@ -248,6 +250,13 @@ class FabricToNeo262MigrationTest {
             val pair = requireNotNull(com.modporter.registry.SdkPair.resolve(lock, context))
             val passes = provider.create(context, com.modporter.registry.PipelineOptions(sdkPair = pair))
             assertEquals(listOf(10, 20, 30, 40), passes.map { it.order })
+            val ids = passes.flatMap { it.registeredRuleIds }
+            val declared = FabricToNeo262RuleIds::class.java.declaredFields
+                .filter { it.type == String::class.java }.map { it.get(null) as String }
+            assertEquals(34, declared.size)
+            assertEquals(declared.sorted(), ids.sorted())
+            assertEquals(34, ids.distinct().size)
+            assertTrue(passes.all { it.registeredRuleIds.isNotEmpty() })
             val members = FabricToNeo262SdkContext(pair).accessOwner(owner)
             if (extra.isEmpty()) assertTrue(("sampleField" to "I") in requireNotNull(members).fields)
             else assertEquals(null, members)
@@ -295,6 +304,354 @@ class FabricToNeo262MigrationTest {
         val concurrent = tree(root)
         assertTrue(passes.last().apply(root).errorCount > 0)
         assertEquals(concurrent, tree(root))
+
+        passes.take(3).forEach { assertEquals(0, it.apply(root).errorCount) }
+        root.resolve("src/main/java/demo/NewUser.java").writeText("package demo; class NewUser {}")
+        val added = tree(root)
+        assertTrue(passes.last().apply(root).errorCount > 0)
+        assertEquals(added, tree(root))
+    }
+
+    @Test
+    fun publicationRestoresTheWholeTreeInReverseAtEachBoundary() {
+        for (fault in listOf(Step.PREPARED, Step.WRITE, Step.DELETE)) {
+            val root = tempDir.resolve("rollback-$fault")
+            eventProject(root, "Decision.HOOK.invoker().allow(2);")
+            val before = tree(root)
+            val installed = mutableListOf<Path>()
+            val restored = mutableListOf<Path>()
+            val passes = FabricToNeo262RulePackProvider().stagedPasses(FabricToNeo262SdkContext(),
+                checkpoint = { step, relative ->
+                    if (step == Step.WRITE || step == Step.DELETE) installed.add(relative)
+                    if (step == Step.RESTORE) restored.add(relative)
+                    if (step == fault && (step != Step.WRITE || installed.size == 2)) {
+                        throw java.io.IOException("private canary $root")
+                    }
+                })
+            val failed = Pipeline(passes).run(root)
+            assertTrue(failed.passResults.last().errors.single().startsWith("Publication failed"))
+            assertEquals(0, failed.totalChanges)
+            assertTrue(failed.passResults.all { it.acceptedMatches.isEmpty() })
+            assertEquals(installed.reversed(), restored)
+            if (fault == Step.WRITE) assertEquals(2, installed.size)
+            if (fault == Step.DELETE) {
+                assertEquals("fabric.mod.json", installed.last().fileName.toString())
+                assertTrue(installed.any { it !in before })
+            }
+            assertEquals(before, tree(root))
+        }
+    }
+
+    @Test
+    fun failedRestorationKeepsVerifiedBackupAndContinuesOtherRestores() {
+        val root = tempDir.resolve("recovery")
+        eventProject(root, "Decision.HOOK.invoker().allow(2);")
+        val original = root.resolve("build.gradle").readText()
+        val metadata = root.resolve("src/main/resources/fabric.mod.json").readText()
+        val passes = FabricToNeo262RulePackProvider().stagedPasses(FabricToNeo262SdkContext(),
+            checkpoint = { step, _ ->
+                if (step == Step.DELETE) {
+                    root.resolve("build.gradle").writeText("concurrent change")
+                    throw java.io.IOException("sensitive private failure")
+                }
+            })
+        val result = Pipeline(passes).run(root)
+        val error = result.passResults.last().errors.single()
+        assertTrue("Publication failed" in error && "Rollback failed" in error)
+        assertFalse("sensitive" in error || root.toString() in error)
+        assertEquals(0, result.totalChanges)
+        assertEquals(metadata, root.resolve("src/main/resources/fabric.mod.json").readText())
+        assertEquals("concurrent change", root.resolve("build.gradle").readText())
+        val recovery = Files.list(root).use { files -> files.filter { it.toString().endsWith(".recovery") }.toList().single() }
+        assertEquals(original, recovery.readText())
+        assertTrue(recovery.fileName.toString() in error)
+    }
+
+    @Test
+    fun cleanupFailureDoesNotUndoOrMisreportACommit() {
+        val root = tempDir.resolve("cleanup")
+        eventProject(root, "Decision.HOOK.invoker().allow(2);")
+        val passes = FabricToNeo262RulePackProvider().stagedPasses(FabricToNeo262SdkContext(),
+            checkpoint = { step, path ->
+                if (step == Step.CLEANUP && path.toString().endsWith(".recovery")) throw java.io.IOException()
+            })
+        val result = Pipeline(passes).run(root)
+        assertEquals(0, result.totalErrors)
+        assertTrue(result.totalChanges > 0 && result.passResults.last().notes.any { it.section == "Cleanup" })
+        assertTrue(root.resolve("src/main/resources/META-INF/neoforge.mods.toml").exists())
+        assertFalse(root.resolve("src/main/resources/fabric.mod.json").exists())
+    }
+
+    @Test
+    fun reportsAreIndependentOfHostRootsAndDoNotEchoSecrets() {
+        for (failure in listOf("none", "refusal", "exception")) {
+            val reports = listOf("private-root-a", "different-root-b").map { name ->
+                val root = tempDir.resolve(name).resolve(failure)
+                eventProject(root, "Decision.HOOK.invoker().allow(2);")
+                val properties = root.resolve("gradle.properties")
+                properties.writeText(properties.readText() + "org.gradle.java.home=$root\npassword=SECRET_CANARY\n")
+                if (failure == "refusal") {
+                    val source = root.resolve("src/main/java/demo/Caller.java")
+                    source.writeText(source.readText().replace("package demo;", "package demo; import net.fabricmc.hidden.Unknown;"))
+                    val meta = root.resolve("src/main/resources/fabric.mod.json")
+                    meta.writeText(meta.readText().replace("\"fabric-api\": \"*\"", "\"fabric-api\": \"/tmp/$name/SECRET_CANARY\""))
+                }
+                val passes = FabricToNeo262RulePackProvider().stagedPasses(FabricToNeo262SdkContext(),
+                    checkpoint = { step, _ ->
+                        if (failure == "exception" && step == Step.WRITE) throw java.io.IOException("$root SECRET_CANARY")
+                    })
+                val result = Pipeline(passes).run(root)
+                if (failure == "none") {
+                    assertTrue(result.totalChanges > 0)
+                    assertTrue(result.passResults.flatMap { it.changes }.all {
+                        !it.file.isAbsolute && '\\' !in it.file.toString() && !it.file.startsWith("..")
+                    })
+                } else {
+                    assertTrue(result.totalErrors > 0)
+                    assertEquals(0, result.totalChanges)
+                }
+                val json = root.resolveSibling("$failure.json")
+                val md = root.resolveSibling("$failure.md")
+                ReportGenerator().generateRuleReport(result, json)
+                ReportGenerator().generate(result, md)
+                val both = json.readText() + md.readText()
+                if (failure == "refusal") {
+                    for (report in listOf(json, md)) assertTrue("src/main/java/demo/Caller.java" in report.readText())
+                }
+                assertFalse(name in both || "SECRET_CANARY" in both || "modporter-fabric262-" in both)
+                both
+            }
+            assertEquals(reports.first(), reports.last())
+        }
+    }
+
+    @Test
+    fun intrusiveRegistrationRejectsValueCapturesEffectsAndUnprovedOrder() {
+        val factory = "new Item(new Item.Properties().setId(ResourceKey.create(Registries.ITEM, id)))"
+        for ((i, body) in listOf(
+            "Item item = make(); Registry.register(BuiltInRegistries.ITEM, id, item); item = other();",
+            "final Item item = make(); Registry.register(BuiltInRegistries.ITEM, id, item);",
+            "Registry.register(BuiltInRegistries.ITEM, id, makeWithSideEffect());",
+            "Registry.register(BuiltInRegistries.ITEM, id, new Item(makeProperties()));",
+            "Registry.register(BuiltInRegistries.ITEM, id, $factory); makeWithSideEffect();",
+            "Registry.register(BuiltInRegistries.ITEM, id, $factory {});",
+        ).withIndex()) {
+            val root = tempDir.resolve("unsafe-registration-$i")
+            writeFabric262Project(root, entrypointsJson = """{"main":["demo.Probe"]}""", javaFiles = mapOf(
+                "demo/Probe.java" to """
+                    package demo;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.minecraft.core.Registry;
+                    import net.minecraft.core.registries.BuiltInRegistries;
+                    import net.minecraft.core.registries.Registries;
+                    import net.minecraft.resources.Identifier;
+                    import net.minecraft.resources.ResourceKey;
+                    import net.minecraft.world.item.Item;
+                    public class Probe implements ModInitializer {
+                        static final Identifier id = Identifier.fromNamespaceAndPath("probe", "item");
+                        static int count;
+                        Item make() { return null; }
+                        Item other() { return null; }
+                        Item makeWithSideEffect() { count++; return make(); }
+                        Item.Properties makeProperties() { count++; return new Item.Properties(); }
+                        public void onInitialize() { $body }
+                    }
+                """.trimIndent(),
+            ))
+            val before = tree(root)
+            val result = stagedPipeline().run(root)
+            assertTrue(result.passResults.flatMap { it.refusals }.any {
+                it.ruleId == FabricToNeo262RuleIds.API_REGISTRY && it.reason.startsWith("[EVALUATION_ORDER_UNSAFE]")
+            }, body)
+            assertEquals(0, result.totalChanges)
+            assertEquals(before, tree(root))
+        }
+    }
+
+    @Test
+    fun intrusiveStaticHelpersAndIndirectEagerReadsRequireProof() {
+        val factory = "new Item(new Item.Properties().setId(ResourceKey.create(Registries.ITEM, id)))"
+        for ((i, member) in listOf(
+            "static final Item KEY = Registry.register(BuiltInRegistries.ITEM, id, make());",
+            """static final Item KEY = helper(id);
+               private static Item helper(Identifier id) {
+                   make();
+                   return Registry.register(BuiltInRegistries.ITEM, id, $factory);
+               }""",
+            """static final Item KEY = helper(make());
+               private static Item helper(Item item) {
+                   return Registry.register(BuiltInRegistries.ITEM, id, item);
+               }""",
+            """static final Item KEY = Registry.register(BuiltInRegistries.ITEM, id, $factory);
+               static Item read() { return KEY; }
+               static final Item observed = read();""",
+        ).withIndex()) {
+            val root = tempDir.resolve("unsafe-static-$i")
+            writeFabric262Project(root, entrypointsJson = """{"main":["demo.Probe"]}""", javaFiles = mapOf(
+                "demo/Probe.java" to """
+                    package demo;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.minecraft.core.Registry;
+                    import net.minecraft.core.registries.BuiltInRegistries;
+                    import net.minecraft.core.registries.Registries;
+                    import net.minecraft.world.item.Item;
+                    import net.minecraft.resources.Identifier;
+                    import net.minecraft.resources.ResourceKey;
+                    public class Probe implements ModInitializer {
+                        static final Identifier id = Identifier.fromNamespaceAndPath("probe", "item");
+                        static Item make() { return null; }
+                        $member
+                        public void onInitialize() {}
+                    }
+                """.trimIndent(),
+            ))
+            val before = tree(root)
+            val result = stagedPipeline().run(root)
+            assertTrue(result.passResults.flatMap { it.refusals }.any {
+                it.ruleId == FabricToNeo262RuleIds.API_REGISTRY && it.reason.startsWith("[EVALUATION_ORDER_UNSAFE]")
+            }, member)
+            assertEquals(0, result.totalChanges)
+            assertEquals(before, tree(root))
+        }
+    }
+
+    @Test
+    fun onlyTheReviewedItemConstructorRunsAtTheRegistrationEvent() {
+        val root = tempDir.resolve("factory")
+        writeFabric262Project(root, entrypointsJson = """{"main":["demo.Probe"]}""", javaFiles = mapOf(
+            "demo/Probe.java" to """
+                package demo;
+                import net.fabricmc.api.ModInitializer;
+                import net.minecraft.core.Registry;
+                import net.minecraft.core.registries.BuiltInRegistries;
+                import net.minecraft.core.registries.Registries;
+                import net.minecraft.resources.Identifier;
+                import net.minecraft.resources.ResourceKey;
+                import net.minecraft.world.item.Item;
+                public class Probe implements ModInitializer {
+                    static final Identifier id = new Identifier();
+                    static final Item TOKEN = Registry.register(BuiltInRegistries.ITEM, id,
+                        new Item(new Item.Properties().setId(ResourceKey.create(Registries.ITEM, id))));
+                    public void onInitialize() {}
+                }
+            """.trimIndent(),
+        ))
+        val result = stagedPipeline().run(root)
+        assertEquals(0, result.totalErrors, result.passResults.toString())
+        val probe = root.resolve("src/main/java/demo/Probe.java")
+        assertTrue("Item::new" in probe.readText())
+        probe.writeText(probe.readText().trimEnd().dropLast(1) + """
+            public static String run() {
+                String before = Item.log;
+                demo.modporter_neoforge.ModporterNeoForgeRegistry.onRegister(
+                    new net.neoforged.neoforge.registries.RegisterEvent());
+                return before + "/" + Item.log + "/" + (TOKEN != null);
+            }
+        }
+        """.trimIndent())
+        val output = runProbe(root, mapOf(
+            "net.minecraft.resources.Identifier" to """
+                public class Identifier { public static Identifier parse(String id) { return new Identifier(); } }
+            """,
+            "net.minecraft.resources.ResourceKey" to """
+                public class ResourceKey<T> {
+                    public Identifier identifier() { return new Identifier(); }
+                    public static <T> ResourceKey<T> create(ResourceKey<? extends net.minecraft.core.Registry<T>> key,
+                                                           Identifier id) { return new ResourceKey<>(); }
+                }
+            """,
+            "net.minecraft.core.Registry" to """
+                import net.minecraft.resources.ResourceKey;
+                public class Registry<T> {
+                    private final ResourceKey<Registry<T>> key = new ResourceKey<>();
+                    public ResourceKey<? extends Registry<T>> key() { return key; }
+                }
+            """,
+            "net.minecraft.core.registries.BuiltInRegistries" to """
+                import net.minecraft.core.Registry;
+                public class BuiltInRegistries {
+                    public static final Registry<net.minecraft.world.item.Item> ITEM = new Registry<>();
+                }
+            """,
+            "net.minecraft.core.registries.Registries" to """
+                import net.minecraft.core.Registry;
+                import net.minecraft.resources.ResourceKey;
+                public class Registries {
+                    public static final ResourceKey<? extends Registry<net.minecraft.world.item.Item>> ITEM = BuiltInRegistries.ITEM.key();
+                }
+            """,
+            "net.minecraft.world.item.Item" to """
+                public class Item {
+                    public static String log = "";
+                    public Item(Properties p) { log += "I"; }
+                    public static class Properties {
+                        public Properties setId(net.minecraft.resources.ResourceKey<Item> id) { log += "P"; return this; }
+                    }
+                }
+            """,
+            "net.neoforged.neoforge.registries.RegisterEvent" to """
+                import net.minecraft.core.Registry;
+                import net.minecraft.resources.*;
+                public class RegisterEvent {
+                    public interface RegisterHelper<T> { void register(Identifier id, T value); }
+                    public ResourceKey<? extends Registry<?>> getRegistryKey() {
+                        return net.minecraft.core.registries.Registries.ITEM;
+                    }
+                    public <T> void register(ResourceKey<? extends Registry<T>> key,
+                                             java.util.function.Consumer<RegisterHelper<T>> callback) {
+                        callback.accept((id, value) -> net.minecraft.world.item.Item.log += "R");
+                    }
+                }
+            """,
+        ))
+        assertEquals("P/PIR/true", output)
+    }
+
+    @Test
+    fun datagenCompanionsMarkersServicesAndTransitiveUsersVetoDeletion() {
+        for (mode in listOf("marker", "unused-companion", "service", "service-type", "transitive", "nested")) {
+            val root = tempDir.resolve("datagen-$mode")
+            val companion = if (mode == "marker" || mode == "unused-companion") "@interface RuntimeHelper {}" else ""
+            val nested = if (mode == "nested") "public static class Shared {}" else ""
+            val annotation = if (mode == "marker") "@RuntimeHelper" else ""
+            val provider = if (mode == "transitive") "Provider data;" else ""
+            val files = mutableMapOf(
+                "demo/Generator.java" to """
+                    package demo;
+                    import net.fabricmc.fabric.api.datagen.v1.DataGeneratorEntrypoint;
+                    import net.fabricmc.fabric.api.datagen.v1.FabricDataGenerator;
+                    public class Generator implements DataGeneratorEntrypoint {
+                        $nested
+                        public void onInitializeDataGenerator(FabricDataGenerator g) {}
+                    }
+                    $companion
+                """.trimIndent(),
+                "demo/Runtime.java" to "package demo; $annotation class Runtime { $provider }",
+            )
+            if (mode == "transitive") files["demo/Provider.java"] = """
+                package demo;
+                import net.fabricmc.fabric.api.datagen.v1.DataGeneratorEntrypoint;
+                import net.fabricmc.fabric.api.datagen.v1.FabricDataGenerator;
+                class Provider implements DataGeneratorEntrypoint {
+                    Generator generator;
+                    public void onInitializeDataGenerator(FabricDataGenerator g) {}
+                }
+            """.trimIndent()
+            val generators = if (mode == "transitive") """"demo.Provider", "demo.Generator"""" else """"demo.Generator""""
+            writeFabric262Project(root, entrypointsJson = """{"fabric-datagen":[$generators]}""", javaFiles = files)
+            if (mode.startsWith("service")) {
+                val dir = Files.createDirectories(root.resolve("src/main/resources/META-INF/services"))
+                if (mode == "service") dir.resolve("demo.Service").writeText("demo.Generator # registration")
+                else dir.resolve("demo.Generator").writeText("demo.Runtime")
+            }
+            val before = tree(root)
+            val result = stagedPipeline().run(root)
+            assertTrue(result.passResults.flatMap { it.refusals }.any {
+                it.ruleId == FabricToNeo262RuleIds.BUILD_DATAGEN_CLEANUP
+            }, mode)
+            assertEquals(0, result.totalChanges)
+            assertEquals(before, tree(root))
+        }
     }
 
     @Test
@@ -417,6 +774,26 @@ class FabricToNeo262MigrationTest {
         assertTrue(independent in build.readText())
         assertTrue("""inputs.property("author", project.property("author"))""" in build.readText())
         assertFalse("loader_version" in build.readText().substringAfter("tasks.processResources"))
+    }
+
+    @Test
+    fun sharedDslRejectsComputedReadsAndUnscopedDependenciesInBothDialects() {
+        for (kts in listOf(false, true)) for (variant in 0..2) {
+            val root = tempDir.resolve("scopes-$kts-$variant")
+            writeFabric262Project(root, kotlinDsl = kts, entrypointsJson = "{}", javaFiles = emptyMap())
+            val build = root.resolve(if (kts) "build.gradle.kts" else "build.gradle")
+            val text = build.readText()
+            build.writeText(when (variant) {
+                0 -> text + "\nversion = project.property(\"loader_\" + \"version\")\n"
+                1 -> text.replace("dependencies {", "dependencies {\n    if (false)")
+                else -> text + "\nprocessResources { filesMatching(\"fabric.mod.json\") { expand(dynamic()) } }\n"
+            })
+            val before = tree(root)
+            val result = stagedPipeline().run(root)
+            assertTrue(result.passResults.flatMap { it.refusals }.any { it.ruleId == FabricToNeo262RuleIds.BUILD_GRADLE_SCRIPT })
+            assertEquals(0, result.totalChanges)
+            assertEquals(before, tree(root))
+        }
     }
 
     @Test
@@ -647,7 +1024,7 @@ class FabricToNeo262MigrationTest {
         eventProject(root, "Decision.HOOK.register(v -> true); Decision.HOOK.invoker().allow(1);")
         val result = stagedPipeline().run(root)
         assertEquals(0, result.totalErrors)
-        assertTrue(result.passResults.first().changes.any { it.ruleId == FabricToNeo262RuleIds.API_ARRAY_EVENT })
+        assertTrue(result.passResults.last().changes.any { it.ruleId == FabricToNeo262RuleIds.API_ARRAY_EVENT })
         val src = root.resolve("src/main/java")
         val probe = src.resolve("demo/Probe.java")
         probe.writeText("""
@@ -977,13 +1354,17 @@ class FabricToNeo262MigrationTest {
         val before = tree(root)
         val failure = pipeline.run(root)
         assertTrue(failure.passResults.last().refusals.any {
-            it.ruleId == FabricToNeo262RuleIds.VALIDATE_NO_FABRIC_APIS && it.file.startsWith(root)
+            it.ruleId == FabricToNeo262RuleIds.VALIDATE_NO_FABRIC_APIS && it.file.toString() == "src/main/java/$relative"
         })
+        assertEquals(0, failure.totalChanges)
+        assertTrue(failure.passResults.all { it.acceptedMatches.isEmpty() && it.hiddenRuleChanges.isEmpty() })
         assertEquals(before, tree(root))
         val java = root.resolve("src/main/java/$relative")
         java.writeText(source.replace(api, ""))
         val result = pipeline.run(root)
         assertEquals(0, result.totalErrors)
+        assertTrue(result.totalChanges > 0)
+        assertTrue(result.passResults.dropLast(1).all { it.changes.isEmpty() })
         assertFalse(java.readText().contains("ModInitializer"))
         assertFalse(root.resolve("src/main/resources/fabric.mod.json").exists())
         assertTrue(root.resolve("src/main/resources/META-INF/neoforge.mods.toml").exists())
@@ -1041,7 +1422,9 @@ class FabricToNeo262MigrationTest {
 
                     public class DemoMod implements ModInitializer {
                         public static final Identifier RELOAD_ID = Identifier.fromNamespaceAndPath("demo_mod", "data");
-                        public static final Item TOKEN = Registry.register(BuiltInRegistries.ITEM, RELOAD_ID, null);
+                        public static final Item TOKEN = Registry.register(BuiltInRegistries.ITEM, RELOAD_ID,
+                            new Item(new Item.Properties().setId(net.minecraft.resources.ResourceKey.create(
+                                net.minecraft.core.registries.Registries.ITEM, RELOAD_ID))));
                         public static final Object SOUND = Registry.register(BuiltInRegistries.SOUND_EVENT, RELOAD_ID, null);
 
                         @Override
@@ -1464,13 +1847,12 @@ class FabricToNeo262MigrationTest {
                     import net.minecraft.world.level.levelgen.Heightmap;
                     import net.minecraft.world.phys.BlockHitResult;
                     public class RichMod implements ModInitializer {
-                        public static final Item GEM = registerItem("gem", null);
-                        public static final EntityType<?> BIRD = registerEntity("bird", null);
-                        private static <T extends Item> T registerItem(String name, T item) {
-                            return Registry.register(BuiltInRegistries.ITEM, Identifier.fromNamespaceAndPath("richmod", name), item);
-                        }
-                        private static <T> EntityType<T> registerEntity(String name, EntityType<T> type) {
-                            return Registry.register(BuiltInRegistries.ENTITY_TYPE, Identifier.fromNamespaceAndPath("richmod", name), type);
+                        public static final Item GEM = registerItem(Identifier.fromNamespaceAndPath("richmod", "gem"));
+                        public static final EntityType<?> BIRD = null;
+                        private static Item registerItem(Identifier id) {
+                            return Registry.register(BuiltInRegistries.ITEM, id,
+                                new Item(new Item.Properties().setId(net.minecraft.resources.ResourceKey.create(
+                                    net.minecraft.core.registries.Registries.ITEM, id))));
                         }
                         private InteractionResult onUseBlock(Player p, Level l, InteractionHand h, BlockHitResult hit) {
                             return InteractionResult.PASS;
@@ -1582,8 +1964,8 @@ class FabricToNeo262MigrationTest {
 
         val modSrc = proj.resolve("src/main/java/com/synth/rich/RichMod.java").readText()
         assertFalse(modSrc.contains("net.fabricmc."))
-        assertTrue(modSrc.contains("ModporterNeoForgeRegistry.registerAction("))
-        assertTrue(modSrc.contains("Consumer<? super T>"))
+        assertTrue(modSrc.contains("ModporterNeoForgeRegistry.registerDeferred("))
+        assertTrue(modSrc.contains("Consumer<? super Item>"))
         assertTrue(modSrc.contains("LootTableLoadEvent"))
         assertTrue(modSrc.contains("ModporterNeoForgeRuntime.registerEntityAttributes("))
         assertTrue(modSrc.contains("ModporterNeoForgeRuntime.registerSpawnPlacement("))

@@ -2,6 +2,9 @@ package com.modporter.rules.fabric262toneoforge262
 
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.GradleDslBlock
+import com.modporter.core.pipeline.GradleDslStatement
+import com.modporter.core.pipeline.GradleDslToken
 import com.modporter.core.pipeline.GradleDslDialect
 import com.modporter.core.pipeline.GradleDslParser
 import com.modporter.core.pipeline.GradleDslTextEdit
@@ -9,7 +12,6 @@ import com.modporter.core.pipeline.GradleDslTokenKind
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.RuleExecution
-import com.modporter.platforms.SourceMask
 import com.modporter.routes.MigrationContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -46,6 +48,24 @@ internal class FabricToNeo262BuildAndMetadataPass(
 
     private val prettyJson = Json { prettyPrint = true }
 
+    private class BuildEdits {
+        private val writes = linkedMapOf<Path, String>()
+        private val retired = linkedSetOf<Path>()
+
+        fun put(path: Path, text: String, retire: Path? = null) {
+            require(path !in retired && writes.putIfAbsent(path, text) == null) { "Conflicting build output" }
+            if (retire != null) require(retire !in writes && retired.add(retire)) { "Conflicting build input" }
+        }
+
+        fun applyToPrivateTree() {
+            for ((path, text) in writes) {
+                Files.createDirectories(path.parent)
+                path.writeText(text)
+            }
+            retired.forEach { Files.delete(it) }
+        }
+    }
+
     override fun isApplicable(projectDir: Path): Boolean = FabricToNeo262ProjectLayout.isFabricProject(projectDir)
 
     override fun isApplicable(projectDir: Path, context: MigrationContext): Boolean =
@@ -62,6 +82,7 @@ internal class FabricToNeo262BuildAndMetadataPass(
         val state = sdk.state(root)
         val changes = mutableListOf<Change>()
         val exec = RuleExecution()
+        val edits = BuildEdits()
 
         val fmj = info.fabricModJson
         val meta = info.metadata
@@ -120,7 +141,7 @@ internal class FabricToNeo262BuildAndMetadataPass(
             val doc = GradleDslParser.parse(script.readText(), GradleDslDialect.fromFileName(script.fileName.toString()))
             if (!doc.isBalanced) {
                 val id = if (script == build) FabricToNeo262RuleIds.BUILD_GRADLE_SCRIPT else FabricToNeo262RuleIds.BUILD_SETTINGS_GRADLE
-                exec.match(id, script, 1).refuse(RefusalCategory.AMBIGUOUS_TARGET, "Unbalanced Gradle script: " + doc.diagnostics)
+                exec.match(id, script, 1).refuse(RefusalCategory.AMBIGUOUS_TARGET, "Unbalanced Gradle script.")
                 return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
             }
         }
@@ -129,15 +150,15 @@ internal class FabricToNeo262BuildAndMetadataPass(
         var convertedAtRelPath: String? = null
         val awFile = try {
             resolveAccessWidener(info, meta)
-        } catch (e: IllegalArgumentException) {
+        } catch (_: IllegalArgumentException) {
             exec.match(FabricToNeo262RuleIds.ACCESS_WIDENER, info.buildFile ?: fmj, 1).refuse(
                 RefusalCategory.NON_LOSSLESS_FEATURE,
-                "Cannot prove access widener binding: " + e.message,
+                "Cannot prove access widener binding.",
             )
             return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
         }
         if (awFile != null) {
-            convertedAtRelPath = migrateAccessWidener(awFile, info.primaryResourceRoot, write, changes, exec)
+            convertedAtRelPath = migrateAccessWidener(awFile, info.primaryResourceRoot, edits, changes, exec)
                 ?: return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
             state.convertedAccessTransformerRelPath = convertedAtRelPath
         }
@@ -147,10 +168,10 @@ internal class FabricToNeo262BuildAndMetadataPass(
         if (wrapperProps.isRegularFile()) {
             val orig = wrapperProps.readText()
             val nl = if (orig.contains("\r\n")) "\r\n" else "\n"
-            var updated = Regex("""(?m)^(distributionUrl\s*=\s*).*$""").replace(orig) { m ->
+            var updated = FabricToNeo262Values.distributionUrl.replace(orig) { m ->
                 "${m.groupValues[1]}https\\://services.gradle.org/distributions/gradle-$TARGET_GRADLE_VERSION-bin.zip"
             }
-            val shaRx = Regex("""(?m)^distributionSha256Sum\s*=.*$""")
+            val shaRx = FabricToNeo262Values.distributionHash
             updated = if (shaRx.containsMatchIn(updated)) {
                 shaRx.replace(updated, "distributionSha256Sum=$TARGET_GRADLE_SHA256")
             } else {
@@ -169,7 +190,7 @@ internal class FabricToNeo262BuildAndMetadataPass(
                         FabricToNeo262RuleIds.BUILD_GRADLE_WRAPPER,
                     )
                 )
-                if (write) wrapperProps.writeText(updated)
+                edits.put(wrapperProps, updated)
             }
         }
 
@@ -179,6 +200,11 @@ internal class FabricToNeo262BuildAndMetadataPass(
             val orig = if (settingsFile.isRegularFile()) settingsFile.readText() else ""
             val isKts = settingsFile.fileName.toString().endsWith(".kts")
             val updated = migrateSettingsGradle(orig, isKts, settingsFile, exec)
+            if (!Script(updated, isKts).document.isBalanced) {
+                exec.match(FabricToNeo262RuleIds.BUILD_SETTINGS_GRADLE, settingsFile, 1)
+                    .refuse(RefusalCategory.AMBIGUOUS_TARGET, "Invalid rewritten settings script.")
+                return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+            }
             if (updated != orig) {
                 exec.match(FabricToNeo262RuleIds.BUILD_SETTINGS_GRADLE, settingsFile, 1).accept()
                 changes.add(
@@ -192,7 +218,7 @@ internal class FabricToNeo262BuildAndMetadataPass(
                         FabricToNeo262RuleIds.BUILD_SETTINGS_GRADLE,
                     )
                 )
-                if (write) settingsFile.writeText(updated)
+                edits.put(settingsFile, updated)
             }
         }
 
@@ -204,8 +230,8 @@ internal class FabricToNeo262BuildAndMetadataPass(
             val outLines = mutableListOf<String>()
             var changed = false
             var hasNeoVersion = false
-            for ((idx, line) in orig.split(Regex("""\r?\n""")).withIndex()) {
-                val m = Regex("""^(\s*)([A-Za-z0-9_.-]+)(\s*=\s*)(.+?)\s*$""").matchEntire(line)
+            for ((idx, line) in orig.lines().withIndex()) {
+                val m = FabricToNeo262Values.propertyLine.matchEntire(line)
                 if (m == null) {
                     outLines.add(line)
                     continue
@@ -269,7 +295,7 @@ internal class FabricToNeo262BuildAndMetadataPass(
                 )
                 changed = true
             }
-            if (changed && write) propsFile.writeText(outLines.joinToString(nl).trimEnd() + nl)
+            if (changed) edits.put(propsFile, outLines.joinToString(nl).trimEnd() + nl)
         }
 
         // 5. build.gradle / build.gradle.kts -> ModDevGradle 2.0.151 + NeoForge 26.2.0.95
@@ -288,11 +314,11 @@ internal class FabricToNeo262BuildAndMetadataPass(
                 changes = changes,
                 exec = exec,
             )
-            if (updated != orig && write) buildFile.writeText(updated)
+            if (updated != orig) edits.put(buildFile, updated)
         }
 
         // 6. fabric.mod.json -> META-INF/neoforge.mods.toml
-        migrateFabricModJson(fmj, meta, info, convertedAtRelPath, write, changes, exec)
+        migrateFabricModJson(fmj, meta, info, convertedAtRelPath, edits, changes, exec)
 
         // 7. *.mixins.json -> compatibilityLevel JAVA_25 & strip legacy refmap
         for (decl in info.mixinDeclarations) {
@@ -322,11 +348,14 @@ internal class FabricToNeo262BuildAndMetadataPass(
                         FabricToNeo262RuleIds.METADATA_MIXIN_CONFIG,
                     )
                 )
-                if (write) cfgPath.writeText(rendered)
+                edits.put(cfgPath, rendered)
             }
         }
 
-        return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        val result = exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        if (result.errorCount != 0) return result.copy(changes = emptyList(), acceptedMatches = emptyList())
+        if (write) edits.applyToPrivateTree()
+        return result
     }
 
     /** Resolve declarations before removing Loom. A resource on disk alone is not a declaration. */
@@ -336,16 +365,15 @@ internal class FabricToNeo262BuildAndMetadataPass(
     ): Path? {
         val build = info.buildGradleText.orEmpty()
         val script = Script(build, info.isKotlinDsl)
-        val code = script.code
-        val references = Regex("""\baccessWidenerPath\b""").findAll(code).toList()
+        val references = script.tokens.filter { it.text == "accessWidenerPath" }
         if ("accessWidener" !in meta.rawObject && references.isEmpty()) return null
         require(info.primaryResourceRoot == info.root.resolve("src/main/resources") &&
             info.resourceRoots.none { Files.exists(it.resolve("META-INF/accesstransformer.cfg")) } &&
-            !Regex("""\b(?:neoForge\s*\{|accessTransformers\b)""").containsMatchIn(code)
+            script.tokens.none { it.text in setOf("neoForge", "accessTransformers") }
         ) { "ambiguous target resources or existing access transformer configuration" }
 
         fun validateRelative(relative: String) {
-            require(relative.split('/').all { it != "." && it != ".." && it.matches(Regex("""[A-Za-z0-9_.-]+""")) }) {
+            require(relative.split('/').all { it != "." && it != ".." && it.matches(FabricToNeo262Values.pathSegment) }) {
                 "expected a literal project-relative path without traversal"
             }
         }
@@ -369,36 +397,17 @@ internal class FabricToNeo262BuildAndMetadataPass(
         } else null
         if (references.isEmpty()) return metadataPath
         require(references.size == 1) { "multiple accessWidenerPath references" }
-        val offset = references.single().range.first
-        val prefix = code.substring(0, offset)
-        val blocks = ArrayDeque<Int>()
-        for ((index, ch) in prefix.withIndex()) {
-            if (ch == '{') blocks.addLast(index)
-            if (ch == '}') require(blocks.removeLastOrNull() != null) { "unbalanced build script" }
+        val loom = requireNotNull(script.document.topLevelBlocks.singleOrNull { it.qualifiedHeader == "loom" })
+        val binding = requireNotNull(loom.statements.singleOrNull { it.startOffset == references.single().startOffset })
+        require(loom.closureParameters.isEmpty() && binding.trailingBlock == null &&
+            !script.hasComment(binding.startOffset, binding.endOffset))
+        when (binding.tokens.shape()) {
+            "accessWidenerPath=file(#)", "accessWidenerPath.set(file(#))" -> Unit
+            "accessWidenerPath.set(rootDir.toPath().resolve(#).toFile())" ->
+                require(loom.statements.size == 1 && script.uses("rootDir") == 1)
+            else -> throw IllegalArgumentException("Unsupported access widener expression")
         }
-        val opening = blocks.singleOrNull()
-        require(opening != null && prefix.substring(0, opening).substringAfterLast('\n').trim() == "loom" &&
-            prefix.substringAfterLast('\n').isBlank()
-        ) { "expected a direct declaration in a top-level loom block" }
-        val line = script.uncommented.substring(offset).substringBefore('\n').trimEnd()
-        val literal = """(['"])([A-Za-z0-9_./-]+)\1"""
-        val file = """file\s*\(\s*$literal\s*\)"""
-        val rootFile = """rootDir\.toPath\(\)\.resolve\(\s*$literal\s*\)\.toFile\(\)"""
-        val direct = Regex("""accessWidenerPath\s*=\s*$file""").matchEntire(line)
-            ?: Regex("""accessWidenerPath\.set\(\s*$file\s*\)""").matchEntire(line)
-        val resolved = Regex("""accessWidenerPath\.set\(\s*$rootFile\s*\)""").matchEntire(line)
-        val binding = direct ?: resolved
-        require(binding != null) { "unsupported accessWidenerPath expression" }
-        require(script.document.topLevelBlocks.singleOrNull { it.qualifiedHeader == "loom" }
-            ?.statements?.singleOrNull { it.startOffset == offset }?.rawText == line
-        ) { "expected one complete accessWidenerPath statement" }
-        if (resolved != null) {
-            require(prefix.substring(opening + 1).isBlank() &&
-                Regex("""\brootDir\b""").findAll(code).count() == 1 &&
-                code.substring(offset + line.length).trimStart().startsWith("}")
-            ) { "ambiguous rootDir or continued path expression" }
-        }
-        val relative = binding.groupValues[2]
+        val relative = requireNotNull(binding.tokens.singleOrNull { it.kind == GradleDslTokenKind.STRING }?.let(script::literal))
         validateRelative(relative)
         val buildPath = checkedPath(info.root, relative)
         require(buildPath.startsWith(info.primaryResourceRoot) && (metadataPath == null || metadataPath == buildPath)) {
@@ -410,7 +419,7 @@ internal class FabricToNeo262BuildAndMetadataPass(
     private fun migrateAccessWidener(
         awFile: Path,
         primaryResRoot: Path,
-        write: Boolean,
+        edits: BuildEdits,
         changes: MutableList<Change>,
         exec: RuleExecution,
     ): String? {
@@ -427,7 +436,7 @@ internal class FabricToNeo262BuildAndMetadataPass(
             return null
         }
         val (headerIdx, headerRaw) = nonEmpty.first()
-        val headerParts = headerRaw.substringBefore('#').trim().split(Regex("\\s+"))
+        val headerParts = headerRaw.substringBefore('#').trim().split(FabricToNeo262Values.whitespace)
         if (headerParts.size != 3 || headerParts[0] != "accessWidener" ||
             headerParts[1] !in setOf("v1", "v2") || headerParts[2] !in setOf("official", "named")
         ) {
@@ -451,7 +460,7 @@ internal class FabricToNeo262BuildAndMetadataPass(
         for ((idx, rawLine) in nonEmpty.drop(1)) {
             val lineNo = idx + 1
             val clean = rawLine.substringBefore('#').trim()
-            val parts = clean.split(Regex("\\s+"))
+            val parts = clean.split(FabricToNeo262Values.whitespace)
             val access = parts.getOrNull(0).orEmpty()
             val kind = parts.getOrNull(1).orEmpty()
 
@@ -579,98 +588,132 @@ internal class FabricToNeo262BuildAndMetadataPass(
                 FabricToNeo262RuleIds.ACCESS_WIDENER,
             )
         )
-        if (write) {
-            Files.createDirectories(atPath.parent)
-            atPath.writeText(content)
-            Files.deleteIfExists(awFile)
-        }
+        edits.put(atPath, content, retire = awFile)
         return atRel
     }
 
-    /** Only match direct statements. Offsets in both masks are offsets in the original script. */
     private class Script(val text: String, isKts: Boolean) {
-        val document = GradleDslParser.parse(text, if (isKts) GradleDslDialect.KOTLIN else GradleDslDialect.GROOVY)
-        private fun mask(strings: Boolean): String {
-            val out = StringBuilder(text)
-            for (token in document.tokens) {
-                if (token.isTrivia || (strings && token.kind == GradleDslTokenKind.STRING)) {
-                    for (i in token.startOffset until token.endOffset) if (text[i] != '\r' && text[i] != '\n') out[i] = ' '
-                }
-            }
-            return out.toString()
+        val dialect = if (isKts) GradleDslDialect.KOTLIN else GradleDslDialect.GROOVY
+        val document = GradleDslParser.parse(text, dialect)
+        val tokens = document.tokens.filterNot { it.isTrivia || it.kind == GradleDslTokenKind.NEWLINE }
+        fun hasComment(from: Int, to: Int) = document.tokens.any { it.isTrivia && it.startOffset in from until to }
+        fun literal(token: GradleDslToken): String? {
+            if (dialect == GradleDslDialect.KOTLIN && token.text.startsWith("'")) return null
+            return token.unquotedLiteralOrNull(dialect)
         }
-        val code = mask(true)
-        val uncommented = mask(false)
-        private val owners = document.allBlocks.associateBy { it.openBraceOffset }
 
-        fun statements(pattern: Regex, inside: Int = -1): Sequence<MatchResult> {
-            val direct = owners[inside]?.statements ?: document.topLevelStatements
-            val byOffset = direct.associateBy { it.startOffset }
-            return pattern.findAll(text).filter { match ->
-                val statement = byOffset[match.range.first]
-                statement != null && statement.trailingBlock == null &&
-                    match.value.trimEnd() == statement.rawText
+        fun uses(name: String): Int = tokens.sumOf { token ->
+            (if (token.text == name) 1 else 0) + token.interpolations.count { span ->
+                interpolation(span.slice(text)).any { it.text == name }
             }
         }
 
-        fun blocks(header: Regex, inside: Int = -1): Sequence<Pair<IntRange, Int>> {
-            val direct = owners[inside]?.childBlocks ?: document.topLevelBlocks
-            return direct.asSequence().filter {
-                it.closureParameters.isEmpty() && header.matches(text.substring(it.startOffset, it.openBraceOffset + 1))
-            }.map { (it.startOffset..it.openBraceOffset) to it.closeBraceOffset }
+        private fun interpolation(value: String): List<GradleDslToken> {
+            val expression = value.drop(1).removeSurrounding("{", "}")
+            return GradleDslParser.parse(expression, dialect).requireBalanced().tokens.filterNot { it.isTrivia }
         }
 
         fun liveProperty(): String? {
-            val direct = Regex("""\b(?:$REMOVED_PROP_ALT)\b""")
-            direct.find(code)?.let { return it.value }
-            // Quoted keys and constant values are not reads. Interpolation and
-            // lookups by name still depend on the property after migration.
-            val lookup = Regex("""\b(?:property|findProperty|hasProperty|gradleProperty|getByName|get)\s*\(\s*['"]($REMOVED_PROP_ALT)['"]\s*\)|\[\s*['"]($REMOVED_PROP_ALT)['"]\s*]""")
-            lookup.findAll(uncommented).firstOrNull { code[it.range.first] != ' ' }?.let {
-                return it.groupValues[1].ifEmpty { it.groupValues[2] }
+            fun check(code: List<GradleDslToken>): String? {
+                for ((i, token) in code.withIndex()) {
+                    if (token.text in REMOVED_FABRIC_PROPS) return token.text
+                    val lookup = token.text in setOf("property", "findProperty", "hasProperty", "gradleProperty", "getByName", "get")
+                    if (lookup && code.getOrNull(i + 1)?.text == "(" && code.getOrNull(i - 2)?.text != "inputs" &&
+                        !(token.text == "get" && code.getOrNull(i + 2)?.text == ")")) {
+                        val key = code.getOrNull(i + 2)?.let(::literal)
+                        if (key == null || code.getOrNull(i + 3)?.text != ")") return "unresolved property lookup"
+                        if (key in REMOVED_FABRIC_PROPS) return key
+                    }
+                    if (token.text == "[" && code.getOrNull(i - 1)?.text in setOf("project", "properties", "ext")) {
+                        val key = code.getOrNull(i + 1)?.let(::literal)
+                        if (key == null || code.getOrNull(i + 2)?.text != "]") return "unresolved property lookup"
+                        if (key in REMOVED_FABRIC_PROPS) return key
+                    }
+                }
+                return null
             }
-            val interpolation = Regex("""\$(?:\{[^}]*?\b|(?:project\.)?)($REMOVED_PROP_ALT)\b""")
-            return interpolation.find(uncommented)?.groupValues?.get(1)
+            check(tokens)?.let { return it }
+            for (token in tokens) for (span in token.interpolations) {
+                val nested = interpolation(span.slice(text))
+                if (nested.any { it.hasInterpolation }) return "nested property interpolation"
+                check(nested)?.let { return it }
+            }
+            return null
+        }
+
+        fun loomDeclaration(statement: GradleDslStatement): Boolean {
+            if (statement.trailingBlock != null || hasComment(statement.startOffset, statement.endOffset)) return false
+            val parts = statement.tokens
+            if (parts.firstOrNull()?.text != "id") return false
+            val parens = parts.getOrNull(1)?.text == "("
+            if (!parens && dialect == GradleDslDialect.KOTLIN) return false
+            val plugin = if (parens) 2 else 1
+            if (parts.getOrNull(plugin)?.let(::literal) !in LOOM_PLUGINS ||
+                (parens && parts.getOrNull(3)?.text != ")")) return false
+            val rest = parts.drop(if (parens) 4 else 2)
+            if (rest.isEmpty()) return true
+            if (rest.first().text != "version") return false
+            val version = when {
+                rest.size == 2 -> rest[1]
+                rest.size == 4 && rest[1].text == "(" && rest.last().text == ")" -> rest[2]
+                else -> return false
+            }
+            return literal(version)?.matches(FabricToNeo262Values.pluginVersion) == true ||
+                version.text in setOf("\"\$loom_version\"", "\"\${loom_version}\"")
+        }
+
+        fun loomMapping(block: GradleDslBlock): Boolean {
+            val guard = block.statements.singleOrNull() ?: return false
+            val inner = guard.trailingBlock ?: return false
+            val use = inner.statements.singleOrNull() ?: return false
+            if (block.closureParameters.isNotEmpty() || inner.closureParameters.isNotEmpty() ||
+                hasComment(block.startOffset, block.endOffset) || use.trailingBlock != null ||
+                guard.tokens.filter { it.kind == GradleDslTokenKind.STRING }.singleOrNull()?.let(::literal) !in LOOM_PLUGINS ||
+                guard.tokens.shape() != "if(requested.id.id==#)" || use.tokens.shape() != "useModule(#)") return false
+            val value = use.tokens[2]
+            val coordinate = literal(value)
+            if (coordinate != null) return coordinate.startsWith("net.fabricmc:fabric-loom:") &&
+                coordinate.substringAfterLast(':').matches(FabricToNeo262Values.pluginVersion) &&
+                coordinate.count { it == ':' } == 2
+            return value.text in setOf("\"net.fabricmc:fabric-loom:\$loom_version\"",
+                "\"net.fabricmc:fabric-loom:\${loom_version}\"")
         }
     }
 
     private fun migrateSettingsGradle(orig: String, isKts: Boolean, file: Path, exec: RuleExecution): String {
         val script = Script(orig, isKts)
-        if (script.document.topLevelBlocks.count { it.qualifiedHeader == "pluginManagement" } > 1) {
-            exec.match(FabricToNeo262RuleIds.BUILD_SETTINGS_GRADLE, file, 1).refuse(
-                RefusalCategory.AMBIGUOUS_TARGET, "Multiple pluginManagement blocks.",
-            )
+        fun reject(reason: String): String {
+            exec.match(FabricToNeo262RuleIds.BUILD_SETTINGS_GRADLE, file, 1)
+                .refuse(RefusalCategory.AMBIGUOUS_TARGET, reason)
             return orig
         }
-        val removals = mutableListOf<IntRange>()
-        for ((management, _) in script.blocks(PLUGIN_MANAGEMENT)) {
-            for ((strategy, _) in script.blocks(RESOLUTION_STRATEGY, management.last)) {
-                for ((plugin, end) in script.blocks(EACH_PLUGIN, strategy.last)) {
-                    val body = orig.substring(plugin.last + 1, end)
-                    if (LOOM_MAPPING.matches(body)) {
-                        removals.add(plugin.first..end)
-                    } else if (LOOM_ID.containsMatchIn(SourceMask.mask(body, literals = false))) {
-                        exec.match(FabricToNeo262RuleIds.BUILD_SETTINGS_GRADLE, file, 1).refuse(
-                            RefusalCategory.AMBIGUOUS_TARGET, "Cannot isolate Loom in a mixed plugin resolution clause.",
-                        )
-                        return orig
-                    }
+        val management = script.document.topLevelBlocks.filter { it.qualifiedHeader == "pluginManagement" }
+        if (management.size > 1 || management.any { it.closureParameters.isNotEmpty() }) {
+            return reject("Ambiguous pluginManagement block.")
+        }
+        val removals = mutableListOf<GradleDslTextEdit>()
+        for (strategy in management.singleOrNull()?.childBlocks.orEmpty().filter { it.qualifiedHeader == "resolutionStrategy" }) {
+            for (plugin in strategy.childBlocks.filter { it.qualifiedHeader == "eachPlugin" }) {
+                if (script.loomMapping(plugin) && strategy.closureParameters.isEmpty()) {
+                    removals.add(GradleDslTextEdit(plugin.startOffset, plugin.endOffset, ""))
+                } else if (script.tokens.any { it.startOffset in plugin.startOffset until plugin.endOffset &&
+                        (script.literal(it) in LOOM_PLUGINS || "net.fabricmc:fabric-loom:" in it.text) }) {
+                    return reject("Cannot isolate Loom in a mixed plugin resolution clause.")
                 }
             }
         }
-        var result = orig
-        for (range in removals.asReversed()) result = result.removeRange(range)
+        val result = GradleDslParser.applyEdits(orig, removals)
         val remaining = Script(result, isKts)
-        remaining.liveProperty()?.let { key ->
-            exec.match(FabricToNeo262RuleIds.BUILD_SETTINGS_GRADLE, file, 1).refuse(
-                RefusalCategory.AMBIGUOUS_TARGET, "Settings still use retired Gradle property '$key'.",
-            )
-            return orig
-        }
-        if (remaining.document.blocks("pluginManagement", "repositories").any { repos ->
-                repos.childBlocks.any { it.qualifiedHeader == "maven" && it.statements.any { statement ->
-                    statement.assignmentTarget == "url" && "https://maven.neoforged.net/releases" in statement.rawText
-                } }
+        remaining.liveProperty()?.let { return reject("Settings still use retired Gradle property '$it'.") }
+        val pm = remaining.document.topLevelBlocks.singleOrNull { it.qualifiedHeader == "pluginManagement" }
+        val repos = pm?.childBlocks.orEmpty().filter { it.qualifiedHeader == "repositories" }
+        if (repos.size > 1 || repos.any { it.closureParameters.isNotEmpty() }) return reject("Ambiguous plugin repositories.")
+        if (repos.singleOrNull()?.childBlocks.orEmpty().any { block ->
+                block.qualifiedHeader == "maven" && block.statements.any { statement ->
+                    statement.tokens.shape() in setOf("url=#", "url=uri(#)") && statement.tokens.any {
+                        remaining.literal(it) == "https://maven.neoforged.net/releases"
+                    }
+                }
             }) return result
         val repoSnippet = if (isKts) {
             """        maven {
@@ -683,10 +726,9 @@ internal class FabricToNeo262BuildAndMetadataPass(
             url = 'https://maven.neoforged.net/releases'
         }"""
         }
-        val pm = remaining.blocks(PLUGIN_MANAGEMENT).firstOrNull()?.first
         if (pm != null) {
-            val repositories = remaining.blocks(REPOSITORIES, pm.last).firstOrNull()?.first
-            val offset = (repositories ?: pm).last + 1
+            val repositories = repos.singleOrNull()
+            val offset = (repositories ?: pm).bodyStartOffset
             val insertion = if (repositories != null) "\n$repoSnippet" else
                 "\n    repositories {\n$repoSnippet\n        gradlePluginPortal()\n        mavenCentral()\n    }"
             return result.replaceRange(offset, offset, insertion)
@@ -724,12 +766,17 @@ $result"""
             return orig
         }
         val edits = mutableListOf<GradleDslTextEdit>()
+        val controls = setOf("if", "else", "for", "while", "when", "switch")
+        if (doc.topLevelStatements.any { it.trailingBlock == null && it.tokens.firstOrNull()?.text in controls }) {
+            return reject("Cannot prove unconditional loader configuration.")
+        }
         val plugins = doc.topLevelBlocks.singleOrNull { it.qualifiedHeader == "plugins" }
             ?: return reject("Expected one top-level plugins block.")
-        val loom = plugins.statements.singleOrNull { LOOM_DECLARATION.matches(it.rawText) }
+        val loom = plugins.statements.singleOrNull(script::loomDeclaration)
             ?: return reject("Expected one directly applied Fabric Loom plugin with a proven version expression.")
-        if (plugins.statements.any { it != loom && (LOOM_ID.containsMatchIn(it.rawText) || TARGET_MODDEV_PLUGIN in it.rawText) } ||
-            Regex("""\bneoForge\s*[.{]""").containsMatchIn(script.code)) {
+        if (plugins.closureParameters.isNotEmpty() || plugins.statements.any { statement ->
+                statement != loom && statement.tokens.any { script.literal(it) in LOOM_PLUGINS + TARGET_MODDEV_PLUGIN }
+            } || script.tokens.any { it.text == "neoForge" }) {
             return reject("Conflicting loader plugin or existing NeoForge configuration.")
         }
         val replacement = if (isKts) """id("$TARGET_MODDEV_PLUGIN") version "$TARGET_MODDEV_VERSION"""" else
@@ -745,10 +792,15 @@ $result"""
                 "loom", "fabricApi" -> {
                     val supported = if (block.qualifiedHeader == "loom") {
                         block.statements.all { statement ->
-                            SPLIT_CLIENT.matches(statement.rawText) ||
-                                (convertedAtRelPath != null && statement.headName in setOf("accessWidenerPath", "accessWidenerPath.set"))
+                            statement.trailingBlock == null && (statement.tokens.shape() == "splitEnvironmentSourceSets()" ||
+                                (convertedAtRelPath != null && statement.headName in setOf("accessWidenerPath", "accessWidenerPath.set")))
                         }
-                    } else DATAGEN.matches(block.bodyText)
+                    } else {
+                        val config = block.statements.singleOrNull()?.trailingBlock
+                        config != null && config.qualifiedHeader == "configureDataGeneration" && config.closureParameters.isEmpty() &&
+                            config.statements.singleOrNull()?.let { it.trailingBlock == null &&
+                                it.tokens.shape() in setOf("client=true", "client=false") } == true
+                    }
                     if (!supported || block.closureParameters.isNotEmpty() ||
                         doc.tokens.any { it.isTrivia && it.startOffset in block.startOffset until block.endOffset }) {
                         return reject("Cannot retire unsupported or annotated " + block.qualifiedHeader + " configuration.")
@@ -759,23 +811,43 @@ $result"""
                         block.rawText, "(removed)", Confidence.HIGH, rule))
                 }
                 "dependencies" -> for (statement in block.statements) {
-                    val raw = statement.rawText
-                    val core = CORE_DEPENDENCY.matchEntire(raw)
-                    if (core != null) {
-                        val (configuration, _, coordinate, version) = core.destructured
-                        if ((configuration == "minecraft") != (coordinate == "com.mojang:minecraft") ||
-                            !provenVersion(coordinate, version, properties) || raw.count { it == '(' } != raw.count { it == ')' }) {
-                            return reject("Unsupported loader dependency binding: $raw")
+                    if (statement.tokens.firstOrNull()?.text in controls && statement.trailingBlock == null) {
+                        return reject("Cannot prove unconditional loader dependencies.")
+                    }
+                    val configuration = statement.headName.orEmpty()
+                    val shape = statement.tokens.shape()
+                    val direct = statement.trailingBlock == null && (shape == "$configuration(#)" ||
+                        (!isKts && shape == "$configuration#"))
+                    val token = statement.tokens.singleOrNull { it.kind == GradleDslTokenKind.STRING }
+                    val literal = when {
+                        !direct || token == null -> null
+                        token.hasInterpolation && token.text.startsWith('"') && !token.text.startsWith("\"\"\"") ->
+                            token.text.drop(1).dropLast(1)
+                        else -> script.literal(token)
+                    }
+                    val coordinate = literal?.substringBeforeLast(':')
+                    if (literal != null && coordinate != null && coordinate in CORE) {
+                        if (block.closureParameters.isNotEmpty() || script.hasComment(statement.startOffset, statement.endOffset) ||
+                            configuration !in setOf("minecraft", "implementation", "api", "modImplementation", "modApi") ||
+                            (configuration == "minecraft") != (coordinate == "com.mojang:minecraft") ||
+                            ('$' in literal && token?.hasInterpolation != true) ||
+                            !provenVersion(coordinate, literal.substringAfterLast(':'), properties)) {
+                            return reject("Unsupported loader dependency binding.")
                         }
                         edits.add(GradleDslTextEdit(statement.startOffset, statement.endOffset, ""))
                         removedDep = true
-                    } else if (isUnportedFabricModDepLine(raw)) {
+                    } else if (literal != null && configuration in DEPENDENCY_CONFIGS &&
+                        FabricToNeo262Values.fabricVariant.containsMatchIn(literal.substringAfter(':').substringBefore(':'))) {
+                        val artifact = literal.substringAfter(':').substringBefore(':').substringBefore('$')
                         exec.match(rule, file, 1).refuse(RefusalCategory.MISSING_TARGET_SDK,
-                            "Required Fabric-only third-party dependency has no pinned NeoForge 26.2 target: $raw")
-                    } else if (statement.headName == "minecraft" || statement.headName == "mappings" ||
-                        LEGACY_CONFIGURATION.containsMatchIn(raw) || CORE_COORDINATE.containsMatchIn(raw) ||
-                        "fabricApi.module(" in raw) {
-                        return reject("Unproven Loom dependency statement: $raw")
+                            "Required Fabric-only artifact '$artifact' has no pinned NeoForge 26.2 target.")
+                    } else if (configuration in setOf("minecraft", "mappings", "modImplementation", "modApi",
+                            "modCompileOnly", "modRuntimeOnly") || statement.tokens.any { t ->
+                            t.text == "fabricApi" || CORE.any { "$it:" in t.text } ||
+                                (configuration in DEPENDENCY_CONFIGS && t.kind == GradleDslTokenKind.STRING &&
+                                    FabricToNeo262Values.fabricVariant.containsMatchIn(t.text.substringAfter(':').substringBefore(':')))
+                        }) {
+                        return reject("Unproven Loom dependency statement.")
                     }
                 }
             }
@@ -886,10 +958,14 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
             changes.add(Change(file, 1, "Add ModDevGradle neoForge { version = '$TARGET_NEOFORGE_VERSION' } block", "(absent)", "neoForge { version = '$TARGET_NEOFORGE_VERSION' }", Confidence.HIGH, FabricToNeo262RuleIds.BUILD_GRADLE_SCRIPT))
         }
 
+        val rewritten = Script(updated, isKts).document
+        if (!rewritten.isBalanced || rewritten.topLevelBlocks.count { it.qualifiedHeader == "neoForge" } != 1) {
+            return reject("Invalid rewritten ModDevGradle script.")
+        }
         return updated
     }
 
-    /** Retire inputs only when the same key and property feed this exact Fabric template. */
+    /** Only retire exact bindings in a single, directly owned resource expansion. */
     private fun migrateResourceTemplates(
         file: Path,
         text: String,
@@ -899,94 +975,124 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
         changes: MutableList<Change>,
     ): String {
         val script = Script(text, isKts)
-        val edits = mutableMapOf<IntRange, String>()
+        val edits = mutableListOf<GradleDslTextEdit>()
         val rule = FabricToNeo262RuleIds.BUILD_GRADLE_SCRIPT
-        val declarations = if (isKts) emptyList() else script.statements(LOADER_ALIAS).toList()
+        fun reject(detail: String): String {
+            exec.match(rule, file, 1).refuse(RefusalCategory.AMBIGUOUS_TARGET, detail)
+            return text
+        }
+        val declarations = script.document.topLevelStatements.filter { statement ->
+            !isKts && statement.trailingBlock == null && statement.tokens.map { it.text }.let { parts ->
+                parts.size == 10 && parts[0] == "def" && parts.drop(2) ==
+                    listOf("=", "project", ".", "loader_version", ".", "toString", "(", ")")
+            }
+        }
         val declaration = declarations.singleOrNull()
-        val alias = declaration?.groupValues?.get(1)
-        val aliasSyntaxSafe = !text.contains("/*") && !text.contains("'".repeat(3)) &&
-            !text.contains("\"\"\"") && !text.contains("$/")
-        for ((resource, _) in script.blocks(RESOURCE_BLOCK)) {
-            val templates = script.blocks(FABRIC_TEMPLATE, resource.last).toList()
-            if (templates.size > 1) {
-                exec.match(rule, file, 1).refuse(
-                    RefusalCategory.AMBIGUOUS_TARGET, "Multiple Fabric resource templates in one processResources block.",
-                )
-                return text
+        val alias = declaration?.tokens?.get(1)?.text
+        fun property(tokens: List<GradleDslToken>, key: String): Boolean =
+            tokens.map { it.text } == listOf("project", ".", key) ||
+                (tokens.shape() in setOf("project.property(#)", "project.findProperty(#)") &&
+                    script.literal(tokens[4]) == key)
+
+        fun templatePath(statement: GradleDslStatement, call: String): GradleDslToken? {
+            if (statement.tokens.shape() != "$call(#)") return null
+            return statement.tokens[2].takeIf { script.literal(it) == "fabric.mod.json" }
+        }
+        fun replacePath(token: GradleDslToken) {
+            val quote = token.text.first()
+            edits.add(GradleDslTextEdit(token.startOffset, token.endOffset, "${quote}META-INF/neoforge.mods.toml$quote"))
+        }
+        for (resource in script.document.topLevelBlocks.filter {
+            it.qualifiedHeader in setOf("tasks.processResources", "processResources")
+        }) {
+            if (resource.closureParameters.isNotEmpty()) return reject("Ambiguous resource task owner.")
+            for (statement in resource.statements.filter { it.trailingBlock == null }) {
+                templatePath(statement, "include")?.let(::replacePath)
             }
-            for (include in script.statements(FABRIC_INCLUDE, resource.last)) {
-                edits[include.range] = include.value.replace("fabric.mod.json", "META-INF/neoforge.mods.toml")
+            val templates = resource.statements.filter { templatePath(it, "filesMatching") != null }
+            if (templates.size > 1) return reject("Multiple Fabric templates in one resource task.")
+            val template = templates.singleOrNull() ?: continue
+            val block = template.trailingBlock ?: return reject("Missing Fabric resource closure.")
+            replacePath(template.tokens[2])
+            val expand = block.statements.singleOrNull()
+            if (expand == null || expand.trailingBlock != null || block.closureParameters.isNotEmpty() ||
+                script.hasComment(block.bodyStartOffset, block.bodyEndOffset)) return reject("Unproven Fabric expansion.")
+            val tokens = expand.tokens
+            val entries = if (isKts) {
+                if (tokens.take(4).map { it.text } != listOf("expand", "(", "mapOf", "(") ||
+                    tokens.takeLast(2).map { it.text } != listOf(")", ")")) return reject("Unsupported Kotlin expansion.")
+                tokens.drop(4).dropLast(2)
+            } else {
+                if (tokens.firstOrNull()?.text != "expand") return reject("Unsupported Groovy expansion.")
+                tokens.drop(1)
             }
-            val (header, end) = templates.singleOrNull() ?: continue
-            edits[header] = text.substring(header).replace("fabric.mod.json", "META-INF/neoforge.mods.toml")
-            val body = text.substring(header.last + 1, end)
-            val expansion = (if (isKts) KOTLIN_EXPANSION else GROOVY_EXPANSION).matchEntire(body) ?: continue
-            val entries = expansion.groupValues[2].split(',')
-            val parsed = entries.mapNotNull { EXPANSION_ENTRY.matchEntire(it) }
-            if (parsed.size != entries.size) continue
-            val keys = parsed.map { it.groupValues[2] }
-            if (keys.distinct().size != keys.size) continue
+            val chunks = mutableListOf<List<GradleDslToken>>()
+            var start = 0
+            for (i in entries.indices) if (entries[i].kind == GradleDslTokenKind.COMMA) {
+                chunks.add(entries.subList(start, i))
+                start = i + 1
+            }
+            chunks.add(entries.drop(start))
+            val keys = linkedSetOf<String>()
             val removed = mutableSetOf<String>()
-            val kept = mutableListOf<String>()
-            for ((i, entry) in parsed.withIndex()) {
-                val key = keys[i]
-                val value = entry.groupValues[3]
-                if (key in REMOVED_FABRIC_PROPS && isPropertyRead(value, key)) {
+            val keep = mutableListOf<String>()
+            for (chunk in chunks) {
+                val key = chunk.firstOrNull()?.let(script::literal)
+                if (key == null || chunk.size < 3 || chunk[1].text != (if (isKts) "to" else ":") ||
+                    !keys.add(key)) return reject("Unresolved or repeated resource key.")
+                val value = chunk.drop(2)
+                if (key in REMOVED_FABRIC_PROPS && property(value, key)) {
                     removed.add(key)
-                } else if (key == "loader_version" && declaration != null && value == alias &&
-                    aliasSyntaxSafe && !loaderVersion.isNullOrBlank() && declaration.range.last < resource.first &&
-                    Regex("""\b${Regex.escape(value)}\b""").findAll(text).count() == 2 &&
-                    LOADER_EXPANSION.matches(body) && text.substring(resource.last + 1, header.first).none { it == '{' || it == '}' }
+                } else if (key == "loader_version" && alias != null && declaration != null &&
+                    value.singleOrNull()?.text == alias && !loaderVersion.isNullOrBlank() &&
+                    declaration.endOffset < resource.startOffset && script.uses(alias) == 2 &&
+                    !script.hasComment(declaration.startOffset, declaration.endOffset) &&
+                    keys.toList() in listOf(listOf("version", key), listOf("version", "minecraft_version", key)) &&
+                    chunk === chunks.last() && chunks.dropLast(1).all { it.size == 3 && it.last().kind == GradleDslTokenKind.IDENTIFIER }
                 ) {
-                    edits[declaration.range] = ""
+                    edits.add(GradleDslTextEdit(declaration.startOffset, declaration.endOffset, ""))
                     removed.add(key)
                 } else {
-                    kept.add(entries[i])
+                    keep.add(text.substring(chunk.first().startOffset, chunk.last().endOffset))
                 }
             }
             if (removed.isEmpty()) continue
-            val inputs = script.statements(FABRIC_INPUT, resource.last).toList()
-            if (inputs.filter { it.groupValues[2] in removed }.groupBy { it.groupValues[2] }.any { it.value.size > 1 }) {
-                exec.match(rule, file, 1).refuse(RefusalCategory.AMBIGUOUS_TARGET, "Duplicate resource input binding.")
-                return text
-            }
-            edits[header.last + 1 until end] = if (kept.isEmpty()) "" else
-                expansion.groupValues[1] + kept.joinToString(",") + expansion.groupValues[3]
-            for (input in inputs) {
-                val key = input.groupValues[2]
-                val args = input.value.substringAfter("inputs.property").trim()
-                if (args.count { it == '(' } == args.count { it == ')' } &&
-                    key in removed && isPropertyRead(input.groupValues[3], key)
-                ) edits[input.range] = ""
+            val prefix = text.substring(expand.startOffset, entries.first().startOffset)
+            val suffix = text.substring(entries.last().endOffset, expand.endOffset)
+            edits.add(GradleDslTextEdit(expand.startOffset, expand.endOffset,
+                if (keep.isEmpty()) "" else prefix + keep.joinToString(", ") + suffix))
+            val inputs = mutableSetOf<String>()
+            for (input in resource.statements.filter { it.headName == "inputs.property" && it.trailingBlock == null }) {
+                val args = input.tokens.drop(3)
+                val values = if (args.firstOrNull()?.text == "(" && args.lastOrNull()?.text == ")")
+                    args.drop(1).dropLast(1) else args
+                val key = values.firstOrNull()?.let(script::literal) ?: continue
+                if (key !in removed) continue
+                if (!inputs.add(key)) return reject("Duplicate resource input binding.")
+                if (values.getOrNull(1)?.text == "," && property(values.drop(2), key) &&
+                    !script.hasComment(input.startOffset, input.endOffset)) {
+                    edits.add(GradleDslTextEdit(input.startOffset, input.endOffset, ""))
+                }
             }
         }
-        if (declarations.any { it.range !in edits }) {
-            exec.match(rule, file, 1).refuse(
-                RefusalCategory.AMBIGUOUS_TARGET,
-                "Cannot prove that '${declarations.first().groupValues[1]}' is used only by the Fabric loader_version metadata expansion.",
-            )
-            return text
+        if (declarations.any { statement -> edits.none { it.startOffset == statement.startOffset } }) {
+            return reject("Cannot prove exclusive loader_version expansion for '${declarations.first().tokens[1].text}'.")
         }
         if (edits.isEmpty()) return text
-        val updated = StringBuilder(text)
-        for ((range, replacement) in edits.entries.sortedByDescending { it.key.first }) {
-            updated.replace(range.first, range.last + 1, replacement)
-        }
+        val updated = GradleDslParser.applyEdits(text, edits)
+        if (!Script(updated, isKts).document.isBalanced) return reject("Malformed rewritten resource template.")
         exec.match(rule, file, 1).accept()
         changes.add(Change(file, 1, "Migrate the Fabric resource template and retire its proven inputs",
             "fabric.mod.json", "META-INF/neoforge.mods.toml", Confidence.HIGH, rule))
-        return updated.toString()
+        return updated
     }
-
-    private fun isPropertyRead(value: String, key: String): Boolean =
-        value == "project.$key" || PROPERTY_LOOKUP.matchEntire(value)?.groupValues?.get(2) == key
 
     private fun migrateFabricModJson(
         fmj: Path,
         meta: FabricToNeo262ProjectLayout.FabricModMetadata,
         info: FabricToNeo262ProjectLayout.ProjectInfo,
         convertedAtRelPath: String?,
-        write: Boolean,
+        edits: BuildEdits,
         changes: MutableList<Change>,
         exec: RuleExecution,
     ) {
@@ -1085,11 +1191,7 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
                 FabricToNeo262RuleIds.METADATA_MODS_TOML,
             )
         )
-        if (write) {
-            Files.createDirectories(tomlPath.parent)
-            tomlPath.writeText(sb.toString())
-            Files.deleteIfExists(fmj)
-        }
+        edits.put(tomlPath, sb.toString(), retire = fmj)
     }
 
     private fun provenVersion(coordinate: String, version: String, properties: Map<String, String>): Boolean {
@@ -1103,19 +1205,9 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
         val resolved = if (key == null) version else properties[key] ?: return false
         return when (coordinate) {
             "com.mojang:minecraft" -> resolved == TARGET_MC_VERSION
-            "net.fabricmc:fabric-loader" -> resolved.matches(Regex("""\d+\.\d+\.\d+"""))
-            else -> resolved.matches(Regex("""[\w.-]+\+26\.2"""))
+            "net.fabricmc:fabric-loader" -> resolved.matches(FabricToNeo262Values.loaderVersion)
+            else -> resolved.matches(FabricToNeo262Values.apiVersion)
         }
-    }
-
-    private fun isUnportedFabricModDepLine(trimmed: String): Boolean {
-        if (trimmed.startsWith("//") || trimmed.startsWith("compileOnly") || trimmed.startsWith("modCompileOnly")) return false
-        val isDepConfig = Regex("""^(?:implementation|api|modImplementation|modApi|include|runtimeOnly|modRuntimeOnly)\b""").containsMatchIn(trimmed)
-        if (!isDepConfig) return false
-        // Only inspect the artifact segment of a direct Maven declaration. A group,
-        // version or trailing comment containing the loader name proves nothing.
-        val artifact = DIRECT_COORDINATE.find(trimmed)?.groupValues?.get(1) ?: return false
-        return FABRIC_VARIANT.containsMatchIn(artifact)
     }
 
     companion object {
@@ -1127,8 +1219,8 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
         const val TARGET_MODDEV_VERSION = "2.0.151"
         const val TARGET_JAVA = 25
 
-        private val INTERNAL_NAME = Regex("""[a-zA-Z_$][\w$]*(?:/[a-zA-Z_$][\w$]*)*""")
-        private val MEMBER_NAME = Regex("""[a-zA-Z_$][\w$]*|<init>""")
+        private val INTERNAL_NAME = FabricToNeo262Values.internalName
+        private val MEMBER_NAME = FabricToNeo262Values.memberName
         private val REMOVED_FABRIC_PROPS = setOf(
             "yarn_mappings",
             "loom_version",
@@ -1137,50 +1229,13 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
             "fabric_api_version",
         )
 
-        private val REMOVED_PROP_ALT = REMOVED_FABRIC_PROPS.joinToString("|") { Regex.escape(it) }
-        private val PLUGIN_MANAGEMENT = Regex("""\bpluginManagement\s*\{""")
-        private val REPOSITORIES = Regex("""\brepositories\s*\{""")
-        private val RESOLUTION_STRATEGY = Regex("""\bresolutionStrategy\s*\{""")
-        private val EACH_PLUGIN = Regex("""\beachPlugin\s*\{""")
-        private const val LOOM_PLUGIN = """(?:net\.fabricmc\.fabric-loom(?:-remap)?|fabric-loom)"""
-        private val LOOM_ID = Regex("""['"]$LOOM_PLUGIN['"]""")
-        private val LOOM_MAPPING = Regex(
-            """\s*if\s*\(\s*requested\.id\.id\s*==\s*(['"])$LOOM_PLUGIN\1\s*\)\s*\{\s*""" +
-                """useModule\s*\(\s*"net\.fabricmc:fabric-loom:(?:\${'$'}\{loom_version}|\${'$'}loom_version|[\w.+-]+)"\s*\)\s*;?\s*}\s*"""
-        )
-
-        private val LOADER_ALIAS = Regex(
-            """(?m)^def[ \t]+([A-Za-z_]\w*)[ \t]*=[ \t]*project\.loader_version\.toString\(\)[ \t]*\r?\n"""
-        )
-        private val RESOURCE_BLOCK = Regex("""\b(?:tasks\.)?processResources\s*\{""")
-        private val FABRIC_INCLUDE = Regex("""(?m)\binclude\s*\(\s*(['"])fabric\.mod\.json\1\s*\)[ \t]*(?=\r?$)""")
-        private val FABRIC_TEMPLATE = Regex("""\bfilesMatching\s*\(\s*(['"])fabric\.mod\.json\1\s*\)\s*\{""")
-        private val LOADER_EXPANSION = Regex(
-            """\s*expand\s+"version"\s*:\s*\w+(?:,\s*"minecraft_version"\s*:\s*\w+)?,""" +
-                """\s*"loader_version"\s*:\s*\w+[ \t]*\r?\n\s*"""
-        )
-        private val GROOVY_EXPANSION = Regex("""(?s)(\s*expand[ \t]+)(.+?)(\s*)""")
-        private val KOTLIN_EXPANSION = Regex("""(?s)(\s*expand\s*\(\s*mapOf\s*\(\s*)(.+?)(\s*\)\s*\)\s*)""")
-        private const val PROPERTY_VALUE = """(?:project\.(?:property|findProperty)\s*\(\s*['"]\w+['"]\s*\)|(?:project\.)?\w+)"""
-        private val PROPERTY_LOOKUP = Regex("""project\.(?:property|findProperty)\s*\(\s*(['"])(\w+)\1\s*\)""")
-        private val EXPANSION_ENTRY = Regex("""\s*(['"])([\w.-]+)\1\s*(?::|to)\s*($PROPERTY_VALUE)\s*""")
-        private val FABRIC_INPUT = Regex(
-            """(?m)\binputs\.property[ \t]*(?:\([ \t]*)?(['"])($REMOVED_PROP_ALT)\1[ \t]*,[ \t]*($PROPERTY_VALUE)[ \t]*\)?[ \t]*(?=\r?$)"""
-        )
-
-        private val LEGACY_CONFIGURATION = Regex("""\bmod(?:Implementation|Api|CompileOnly|RuntimeOnly)\b""")
-        private val DIRECT_COORDINATE = Regex("""^\w+\s*\(?\s*['"][^:'"\s]+:([^:'"\s]+):""")
-        private val FABRIC_VARIANT = Regex("""-fabric(?:$|-(?:\d|mc\d|\$\{?(?:project\.)?(?:minecraft_version|mc_version)\b))""")
-        private val LOOM_DECLARATION = Regex(
-            """id\s*(?:\(\s*(['"])$LOOM_PLUGIN\1\s*\)|\s+(['"])$LOOM_PLUGIN\2)""" +
-                """(?:\s+version\s*(?:\(\s*)?(['"])(?:[\w.+-]+|\${'$'}\{?loom_version\}?)\3\s*\)?)?"""
-        )
-        private val SPLIT_CLIENT = Regex("""splitEnvironmentSourceSets\s*\(\s*\)""")
-        private val DATAGEN = Regex("""\s*configureDataGeneration\s*\{\s*client\s*=\s*(?:true|false)\s*}\s*""")
-        private const val CORE = """(?:com\.mojang:minecraft|net\.fabricmc:fabric-loader|net\.fabricmc\.fabric-api:fabric-api)"""
-        private val CORE_COORDINATE = Regex("""$CORE:""")
-        private val CORE_DEPENDENCY = Regex(
-            """(minecraft|implementation|api|modImplementation|modApi)\s*\(?\s*(['"])($CORE):([^'"\s]+)\2\s*\)?"""
-        )
+        private val LOOM_PLUGINS = setOf("net.fabricmc.fabric-loom", "net.fabricmc.fabric-loom-remap", "fabric-loom")
+        private val CORE = setOf("com.mojang:minecraft", "net.fabricmc:fabric-loader", "net.fabricmc.fabric-api:fabric-api")
+        private val DEPENDENCY_CONFIGS = setOf("implementation", "api", "modImplementation", "modApi", "include",
+            "runtimeOnly", "modRuntimeOnly")
     }
+}
+
+private fun List<GradleDslToken>.shape(): String = joinToString("") {
+    if (it.kind == GradleDslTokenKind.STRING) "#" else it.text
 }

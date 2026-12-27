@@ -56,7 +56,7 @@ internal class FabricToNeo262ValidationPass(
             if (!res.isSuccessful || res.result.isEmpty) {
                 exec.match(FabricToNeo262RuleIds.VALIDATE_NO_FABRIC_APIS, file, 1).refuse(
                     RefusalCategory.NON_LOSSLESS_FEATURE,
-                    "Failed to parse migrated Java AST: ${res.problems.joinToString("; ") { it.message }}",
+                    "Failed to parse migrated Java source.",
                 )
                 continue
             }

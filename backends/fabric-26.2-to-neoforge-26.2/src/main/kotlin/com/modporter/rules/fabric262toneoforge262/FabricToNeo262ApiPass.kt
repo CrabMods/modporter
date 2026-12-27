@@ -7,11 +7,11 @@ import com.github.javaparser.ast.Modifier
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
-import com.github.javaparser.ast.body.ConstructorDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.InitializerDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.BinaryExpr
@@ -21,7 +21,9 @@ import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
+import com.github.javaparser.ast.expr.Name
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
@@ -132,9 +134,8 @@ internal class FabricToNeo262ApiPass(
         for (file in info.allJavaFiles) {
             val res = parser.parse(file)
             if (!res.isSuccessful || res.result.isEmpty) {
-                val msg = res.problems.joinToString("; ") { it.message }
                 exec.match(FabricToNeo262RuleIds.ENTRYPOINT_INTERFACE, file, 1)
-                    .refuse(RefusalCategory.NON_LOSSLESS_FEATURE, "Failed to parse Java AST: $msg")
+                    .refuse(RefusalCategory.NON_LOSSLESS_FEATURE, "Failed to parse Java source.")
                 continue
             }
             parsed[file] = res.result.get()
@@ -185,6 +186,7 @@ internal class FabricToNeo262ApiPass(
         // (runtime data/assets are preserved in src/main/generated or src/main/resources).
         cleanupUnreachableDatagenFiles(
             parsed = parsed,
+            sourceSolver = sourceSolver,
             info = info,
             state = state,
             write = write,
@@ -216,10 +218,11 @@ internal class FabricToNeo262ApiPass(
             }
         }
 
-        // Step 0b: Defer generic static helper methods that wrap Registry.register(BuiltInRegistries.<INTRUSIVE>, ...)
-        // when all call sites are static field initializers with no eager pre-RegisterEvent reads.
+        // Only a declared main initializer is known to load before the registration event.
+        val mainOwners = meta.entrypoints["main"].orEmpty().map { it.value }.toSet()
         deferStaticIntrusiveRegistrationHelpers(
             parsed = parsed,
+            mainOwners = mainOwners,
             allTypes = allTypes,
             sourceSolver = sourceSolver,
             bridgePkg = bridgePkg,
@@ -824,8 +827,18 @@ internal class FabricToNeo262ApiPass(
                                 // Intrusive-holder registries (ITEM, BLOCK, FLUID, ENTITY_TYPE, GAME_EVENT) are frozen on
                                 // NeoForge 26.2 during mod construction, so value construction MUST be deferred into RegisterEvent.
                                 val parent = call.parentNode.orElse(null)
+                                val factory = itemFactory(call, resolver, allTypes, file, exec)
+                                val field = (parent as? VariableDeclarator)?.nameAsString
+                                if (factory == null || (parent is ExpressionStmt && !isFinalInitializerStatement(parent, meta))) {
+                                    exec.match(FabricToNeo262RuleIds.API_REGISTRY, file, line).refuse(
+                                        RefusalCategory.EVALUATION_ORDER_UNSAFE,
+                                        "Cannot prove a capture-free deferred constructor and registration order for " +
+                                            "${field ?: "statement"} in BuiltInRegistries.$builtInField.",
+                                    )
+                                    continue
+                                }
                                 if (parent is ExpressionStmt) {
-                                    val after = "$bridgePkg.ModporterNeoForgeRegistry.registerDeferred($firstArg, $idArg, () -> $valArg, null)"
+                                    val after = "$bridgePkg.ModporterNeoForgeRegistry.registerDeferred($firstArg, $idArg, $factory, null)"
                                     call.replace(parseExpr(after))
                                     state.needsRegistryBridge = true
                                     recordEdit(
@@ -842,10 +855,12 @@ internal class FabricToNeo262ApiPass(
                                 val fieldDecl = varDecl?.parentNode?.orElse(null) as? FieldDeclaration
                                 val enclosing = fieldDecl?.parentNode?.orElse(null) as? ClassOrInterfaceDeclaration
                                 if (varDecl != null && fieldDecl != null && enclosing != null &&
-                                    fieldDecl.isStatic && fieldDecl.variables.size == 1 && !enclosing.isInterface
+                                    fieldDecl.isStatic && fieldDecl.isFinal && fieldDecl.variables.size == 1 &&
+                                    enclosing.isTopLevelType && !enclosing.isInterface && resolver.typeDeclFqn(enclosing) in mainOwners &&
+                                    resolver.resolveTypeFqn(varDecl.type) == ITEM && varDecl.nameAsString != "_mpRegVal"
                                 ) {
                                     val fieldName = varDecl.nameAsString
-                                    if (hasEagerReadOfField(enclosing, fieldName, fieldDecl, resolver)) {
+                                    if (hasUnprovenRead(parsed, cu, fieldName, resolver)) {
                                         exec.match(FabricToNeo262RuleIds.API_REGISTRY, file, line).refuse(
                                             RefusalCategory.EVALUATION_ORDER_UNSAFE,
                                             "Static field '$fieldName' initialized by Registry.register(BuiltInRegistries.$builtInField, ...) is read eagerly during mod construction before NeoForge RegisterEvent unfreezes the registry.",
@@ -854,7 +869,7 @@ internal class FabricToNeo262ApiPass(
                                     }
                                     fieldDecl.modifiers.removeIf { it.keyword == Modifier.Keyword.FINAL }
                                     val paramDecl = if (varDecl.type.isVarType) "_mpRegVal" else "${varDecl.type} _mpRegVal"
-                                    val deferredStmt = "$bridgePkg.ModporterNeoForgeRegistry.registerDeferred($firstArg, $idArg, () -> $valArg, ($paramDecl) -> $fieldName = _mpRegVal);"
+                                    val deferredStmt = "$bridgePkg.ModporterNeoForgeRegistry.registerDeferred($firstArg, $idArg, $factory, ($paramDecl) -> $fieldName = _mpRegVal);"
                                     varDecl.removeInitializer()
                                     val initBlock = BlockStmt(NodeList(parseStmt(deferredStmt)))
                                     val staticInit = InitializerDeclaration(true, initBlock)
@@ -1638,6 +1653,7 @@ internal class FabricToNeo262ApiPass(
 
     private fun cleanupUnreachableDatagenFiles(
         parsed: MutableMap<Path, CompilationUnit>,
+        sourceSolver: com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver?,
         info: FabricToNeo262ProjectLayout.ProjectInfo,
         state: FabricToNeo262SdkContext.ProjectState,
         write: Boolean,
@@ -1657,74 +1673,107 @@ internal class FabricToNeo262ApiPass(
             }
         }.toSet()
 
-        fun declaredFqns(cu: CompilationUnit): List<Pair<String, String>> {
-            val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
-            return cu.types.map { td ->
-                val fqn = if (pkg.isBlank()) td.nameAsString else "$pkg.${td.nameAsString}"
-                fqn to td.nameAsString
-            }
+        // Prove ownership of the entire deletion set before touching even the private tree.
+        val types = FabricToNeo262AstResolver.collectProjectTypes(parsed)
+        val candidates = linkedMapOf<String, Path>()
+        val resolvers = parsed.mapValues { (_, cu) ->
+            FabricToNeo262AstResolver(cu, types, sourceSolver != null, KNOWN_FABRIC_TYPES, sourceSolver)
         }
-
-        fun isDatagenCu(cu: CompilationUnit): Boolean {
-            val decls = declaredFqns(cu)
-            if (decls.any { (fqn, _) -> fqn in datagenEps }) return true
-            val hasDatagenImport = cu.imports.any {
-                val n = it.nameAsString
-                n.startsWith("net.fabricmc.fabric.api.datagen.v1") || n.startsWith("net.fabricmc.fabric.api.client.datagen.v1")
-            }
-            if (!hasDatagenImport) return false
-            val explicitDatagenSimple = cu.imports
-                .filter { !it.isAsterisk && (it.nameAsString.startsWith("net.fabricmc.fabric.api.datagen.v1.") || it.nameAsString.startsWith("net.fabricmc.fabric.api.client.datagen.v1.")) }
-                .map { it.nameAsString.substringAfterLast('.') }
-                .toSet()
-            return cu.types.filterIsInstance<ClassOrInterfaceDeclaration>().any { cls ->
-                val parents = cls.extendedTypes + cls.implementedTypes
-                parents.any { p ->
-                    val name = p.nameWithScope
-                    name.startsWith("net.fabricmc.fabric.api.datagen.v1.") ||
-                        name.startsWith("net.fabricmc.fabric.api.client.datagen.v1.") ||
-                        p.nameAsString in explicitDatagenSimple ||
-                        p.scope.map { it.nameAsString in explicitDatagenSimple }.orElse(false)
+        fun refuse(file: Path, detail: String) {
+            exec.match(FabricToNeo262RuleIds.BUILD_DATAGEN_CLEANUP, file, 1)
+                .refuse(RefusalCategory.NON_LOSSLESS_FEATURE, detail)
+        }
+        for ((file, cu) in parsed) {
+            val resolver = resolvers.getValue(file)
+            for (type in cu.types) {
+                val owner = resolver.typeDeclFqn(type)
+                val cls = type as? ClassOrInterfaceDeclaration
+                val parents = if (cls == null) emptyList() else cls.extendedTypes + cls.implementedTypes
+                val datagenParents = parents.mapNotNull { resolver.resolveTypeFqn(it) }.filter {
+                    it.startsWith("net.fabricmc.fabric.api.datagen.v1.") ||
+                        it.startsWith("net.fabricmc.fabric.api.client.datagen.v1.")
                 }
+                if (owner !in datagenEps && datagenParents.isEmpty()) continue
+                if (cls == null || cls.isInterface || datagenParents.isEmpty() || datagenParents.size != parents.size ||
+                    (owner in datagenEps && "net.fabricmc.fabric.api.datagen.v1.DataGeneratorEntrypoint" !in datagenParents) ||
+                    cu.findAll(TypeDeclaration::class.java).size != 1 ||
+                    owner in runtimeEps || owner in mixinFqns || file.fileName.toString() != "${type.nameAsString}.java") {
+                    return refuse(file, "Cannot prove exclusive datagen ownership of the source and every declaration.")
+                }
+                candidates[owner] = file
             }
         }
-
-        val candidates = linkedMapOf<Path, List<Pair<String, String>>>()
-        for ((f, cu) in parsed) {
-            val decls = declaredFqns(cu)
-            if (decls.any { (fqn, _) -> fqn in runtimeEps || fqn in mixinFqns }) continue
-            if (isDatagenCu(cu)) {
-                candidates[f] = decls
-            }
+        val descriptor = requireNotNull(info.fabricModJson)
+        if (!candidates.keys.containsAll(datagenEps) ||
+            info.metadata?.entrypoints?.get("fabric-datagen").orEmpty().any { it.adapter != "default" }) {
+            return refuse(descriptor, "Unresolved datagen entrypoint or adapter.")
         }
         if (candidates.isEmpty()) return
+        if (parsed.size != info.allJavaFiles.size || info.mixinDeclarations.any { it.configPath == null }) {
+            return refuse(descriptor, "Incomplete Java or mixin inventory for datagen cleanup.")
+        }
 
-        // Verify zero non-candidate runtime files reference any type declared in a candidate datagen file.
-        val referenced = mutableSetOf<Path>()
-        for ((rf, rcu) in parsed) {
-            if (rf in candidates) continue
-            val rPkg = rcu.packageDeclaration.map { it.nameAsString }.orElse("")
-            val explicitImports = rcu.imports.filter { !it.isAsterisk }.map { it.nameAsString }.toSet()
-            val wildcardPkgs = rcu.imports.filter { it.isAsterisk }.map { it.nameAsString }.toSet()
-            val usedSimpleNames = buildSet {
-                rcu.findAll(ClassOrInterfaceType::class.java).forEach { add(it.nameAsString) }
-                rcu.findAll(NameExpr::class.java).forEach { add(it.nameAsString) }
+        // Only resolved, executable type uses may establish that a provider belongs
+        // to an entrypoint. Any possible incoming runtime edge vetoes the whole set,
+        // so a retained provider can never lose one of its transitive dependencies.
+        val edges = mutableMapOf<Path, MutableSet<Path>>()
+        for ((file, cu) in parsed) {
+            val resolver = resolvers.getValue(file)
+            val resolved = buildSet<String> {
+                cu.findAll(ClassOrInterfaceType::class.java).forEach { resolver.resolveTypeFqn(it)?.let(::add) }
+                cu.findAll(NameExpr::class.java).forEach { resolver.resolveStaticTypeExpr(it)?.let(::add) }
+                cu.findAll(AnnotationExpr::class.java).forEach { resolveAnnotationFqn(it, resolver)?.let(::add) }
             }
-            for ((df, decls) in candidates) {
-                for ((fqn, simple) in decls) {
-                    val dPkg = fqn.substringBeforeLast('.', "")
-                    if (fqn in explicitImports ||
-                        (simple in usedSimpleNames && (dPkg == rPkg || dPkg in wildcardPkgs)) ||
-                        rcu.toString().contains(fqn)
-                    ) {
-                        referenced.add(df)
-                    }
+            // Name includes marker annotations, import qualifiers and module services.
+            val names = cu.findAll(Name::class.java).map { it.identifier }.toSet() +
+                cu.findAll(SimpleName::class.java).map { it.identifier }
+            val rendered = cu.toString()
+            for ((owner, target) in candidates) {
+                if (target == file) continue
+                val simple = owner.substringAfterLast('.')
+                if (owner in resolved) edges.getOrPut(file) { mutableSetOf() }.add(target)
+                if (file !in candidates.values && (owner in resolved || simple in names ||
+                        owner in rendered || owner.replace('.', '/') in rendered)) {
+                    return refuse(target, "Runtime or unresolved Java reference to datagen declaration $owner.")
+                }
+            }
+        }
+        val reachable = datagenEps.mapTo(mutableSetOf()) { candidates.getValue(it) }
+        val pending = ArrayDeque(reachable)
+        while (pending.isNotEmpty()) {
+            for (target in edges[pending.removeFirst()].orEmpty()) {
+                if (reachable.add(target)) pending.addLast(target)
+            }
+        }
+        for ((_, file) in candidates) if (file !in reachable) {
+            return refuse(file, "Datagen provider is not exclusively reachable from a declared generator.")
+        }
+        val files = Files.walk(info.root).use { paths -> paths.filter { Files.isRegularFile(it) }.toList() }
+        for (file in files) {
+            if (file == descriptor || file in parsed) continue
+            val relative = info.root.relativize(file).joinToString("/")
+            if (relative.endsWith(".java") || relative.endsWith(".kt") || relative.endsWith(".scala") ||
+                relative.endsWith(".groovy")) {
+                return refuse(file, "Unattributed project source prevents datagen deletion.")
+            }
+            val service = "META-INF/services/" in relative
+            if (!service && info.resourceRoots.none { file.startsWith(it) }) continue
+            if (!service && file.fileName.toString().substringAfterLast('.') !in
+                setOf("json", "toml", "cfg", "properties", "txt", "xml", "accesswidener")) continue
+            val text = try {
+                Files.readString(file)
+            } catch (_: java.io.IOException) {
+                return refuse(file, "Cannot read a runtime resource for datagen ownership.")
+            }
+            for ((owner, target) in candidates) {
+                if (file.fileName.toString() == owner || owner in text || owner.replace('.', '/') in text ||
+                    owner.substringAfterLast('.') in text) {
+                    return refuse(target, "Runtime resource or service references datagen declaration $owner.")
                 }
             }
         }
 
-        for ((df, _) in candidates) {
-            if (df in referenced) continue
+        for (df in candidates.values) {
             exec.match(FabricToNeo262RuleIds.BUILD_DATAGEN_CLEANUP, df, 1).accept()
             changes.add(
                 Change(
@@ -1745,8 +1794,65 @@ internal class FabricToNeo262ApiPass(
         }
     }
 
+    private fun isFinalInitializerStatement(
+        statement: ExpressionStmt, meta: FabricToNeo262ProjectLayout.FabricModMetadata,
+    ): Boolean {
+        val body = statement.parentNode.orElse(null) as? BlockStmt ?: return false
+        val method = body.parentNode.orElse(null) as? MethodDeclaration ?: return false
+        val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+        return body.statements.lastOrNull() === statement && method.nameAsString == "onInitialize" &&
+            method.parameters.isEmpty() && !method.isStatic &&
+            meta.entrypoints["main"].orEmpty().any { it.value == owner.fullyQualifiedName.orElse(null) }
+    }
+
+    /** The reviewed Item factory has no user callback, argument alias, or delayed expression.
+     * Properties and the registry key are built in the original order, before enqueueing. */
+    private fun itemFactory(
+        call: MethodCallExpr,
+        resolver: FabricToNeo262AstResolver,
+        allTypes: Map<String, com.github.javaparser.ast.body.TypeDeclaration<*>>,
+        file: Path,
+        exec: RuleExecution,
+    ): String? {
+        if (builtInRegistryFieldName(call.getArgument(0), resolver) != "ITEM") return null
+        val id = call.getArgument(1) as? NameExpr ?: return null
+        if (resolver.findDeclaredVariableType(id, id.nameAsString) != IDENTIFIER) return null
+        val item = call.getArgument(2) as? ObjectCreationExpr ?: return null
+        if (item.anonymousClassBody.isPresent || item.scope.isPresent || item.typeArguments.isPresent ||
+            item.type.typeArguments.isPresent || resolver.resolveTypeFqn(item.type) != ITEM) return null
+        val setId = item.arguments.singleOrNull() as? MethodCallExpr ?: return null
+        val props = setId.scope.orElse(null) as? ObjectCreationExpr ?: return null
+        if (setId.nameAsString != "setId" || setId.typeArguments.isPresent ||
+            props.scope.isPresent || props.anonymousClassBody.isPresent || props.arguments.isNotEmpty() ||
+            resolver.resolveTypeFqn(props.type) != "$ITEM.Properties") return null
+        val create = setId.arguments.singleOrNull() as? MethodCallExpr ?: return null
+        if (create.nameAsString != "create" || create.arguments.size != 2 || create.typeArguments.isPresent ||
+            create.scope.orElse(null)?.let(resolver::resolveStaticTypeExpr) != "net.minecraft.resources.ResourceKey" ||
+            (create.getArgument(1) as? NameExpr)?.nameAsString != id.nameAsString) return null
+        val key = create.getArgument(0) as? FieldAccessExpr ?: return null
+        if (key.nameAsString != "ITEM" || resolver.resolveStaticTypeExpr(key.scope) != "net.minecraft.core.registries.Registries" ||
+            allTypes.keys.any { it.startsWith("net.minecraft.") }) return null
+        if (sdk.hasTargetSdk()) {
+            val members = sdk.accessOwner("net/minecraft/world/item/Item") ?: return null
+            if (("<init>" to "(Lnet/minecraft/world/item/Item\$Properties;)V") !in members.methods) return null
+            val resolved = try {
+                call.resolve().declaringType().qualifiedName == "net.minecraft.core.Registry" &&
+                    item.resolve().declaringType().qualifiedName == ITEM &&
+                    setId.resolve().declaringType().qualifiedName == "$ITEM.Properties" &&
+                    create.resolve().declaringType().qualifiedName == "net.minecraft.resources.ResourceKey"
+            } catch (_: RuntimeException) {
+                exec.match(FabricToNeo262RuleIds.API_REGISTRY, file, call.begin.map { it.line }.orElse(1))
+                    .refuse(RefusalCategory.AMBIGUOUS_TARGET, "Cannot resolve the intrusive factory against the source SDK.")
+                return null
+            }
+            if (!resolved) return null
+        }
+        return "$setId, ${item.type}::new"
+    }
+
     private fun deferStaticIntrusiveRegistrationHelpers(
         parsed: Map<Path, CompilationUnit>,
+        mainOwners: Set<String>,
         allTypes: Map<String, com.github.javaparser.ast.body.TypeDeclaration<*>>,
         sourceSolver: com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver?,
         bridgePkg: String,
@@ -1794,6 +1900,13 @@ internal class FabricToNeo262ApiPass(
                     if (helperResolver.resolveStaticTypeExpr(regScope)?.replace('$', '.') != "net.minecraft.core.Registry") continue
                     val builtInField = builtInRegistryFieldName(retExpr.getArgument(0), helperResolver) ?: continue
                     if (builtInField !in INTRUSIVE_BUILT_IN_REGISTRIES) continue
+                    // A helper may only forward one Identifier to the same reviewed
+                    // constructor. Never wrap arbitrary statements or parameter reads.
+                    val factory = itemFactory(retExpr, helperResolver, allTypes, helperFile, exec)
+                    if (factory == null || ownerFqn !in mainOwners || !m.isPrivate || m.isSynchronized || m.typeParameters.isNotEmpty() ||
+                        m.parameters.size != 1 || m.parameters.single().nameAsString != retExpr.getArgument(1).toString() ||
+                        m.parameters.single().nameAsString == "_mpAssigner" || body.statements.size != 1 ||
+                        helperResolver.resolveTypeFqn(m.type) != ITEM) continue
                     val otherRegCalls = body.findAll(MethodCallExpr::class.java).count {
                         it !== retExpr && it.nameAsString == "register" &&
                             it.scope.map { s -> helperResolver.resolveStaticTypeExpr(s)?.replace('$', '.') == "net.minecraft.core.Registry" }.orElse(false)
@@ -1817,12 +1930,18 @@ internal class FabricToNeo262ApiPass(
                             } else {
                                 cResolver.resolveStaticTypeExpr(mc.scope.get())?.replace('$', '.') == ownerFqn
                             }
-                            if (!matchesOwner) continue
+                            if (!matchesOwner) {
+                                // A private helper may also be called from a nestmate.
+                                if (cf == helperFile) unsafeCallSite = true
+                                continue
+                            }
                             val vd = mc.parentNode.orElse(null) as? VariableDeclarator
                             val fd = vd?.parentNode?.orElse(null) as? FieldDeclaration
                             val host = fd?.parentNode?.orElse(null) as? ClassOrInterfaceDeclaration
-                            if (vd == null || fd == null || host == null || !fd.isStatic || fd.variables.size != 1 || host.isInterface ||
-                                hasEagerReadOfField(host, vd.nameAsString, fd, cResolver)
+                            if (vd == null || fd == null || host == null || host !== ownerCls || !fd.isStatic || !fd.isFinal ||
+                                fd.variables.size != 1 || host.isInterface || vd.nameAsString == "_mpRegVal" ||
+                                cResolver.resolveTypeFqn(vd.type) != ITEM ||
+                                hasUnprovenRead(parsed, ccu, vd.nameAsString, cResolver)
                             ) {
                                 unsafeCallSite = true
                                 break
@@ -1838,16 +1957,8 @@ internal class FabricToNeo262ApiPass(
                     val origRetType = m.type.clone()
                     val firstArg = retExpr.getArgument(0).clone()
                     val idArg = retExpr.getArgument(1).clone()
-                    val valArg = retExpr.getArgument(2).clone()
-
-                    val bodyStmts = body.statements.dropLast(1).map { it.toString() } + listOf(
-                        "var _mpRegId = $idArg;",
-                        "$origRetType _mpRegVal = $valArg;",
-                        "_mpHelper.register(_mpRegId, _mpRegVal);",
-                        "if (_mpAssigner != null) { _mpAssigner.accept(_mpRegVal); }",
-                    )
                     val wrappedStmt = parseStmt(
-                        "$bridgePkg.ModporterNeoForgeRegistry.registerAction($firstArg, _mpHelper -> {\n${bodyStmts.joinToString("\n")}\n});"
+                        "$bridgePkg.ModporterNeoForgeRegistry.registerDeferred($firstArg, $idArg, $factory, _mpAssigner);"
                     )
                     m.setType(VoidType())
                     m.addParameter(Parameter(parseType("java.util.function.Consumer<? super $origRetType>"), "_mpAssigner"))
@@ -1861,7 +1972,7 @@ internal class FabricToNeo262ApiPass(
                             line,
                             "Defer static intrusive-holder registration helper '${ownerCls.nameAsString}.${m.nameAsString}' (BuiltInRegistries.$builtInField) into RegisterEvent action",
                             retExpr.toString(),
-                            "ModporterNeoForgeRegistry.registerAction(BuiltInRegistries.$builtInField, ...)",
+                            "ModporterNeoForgeRegistry.registerDeferred(BuiltInRegistries.$builtInField, ...)",
                             Confidence.HIGH,
                             FabricToNeo262RuleIds.API_REGISTRY,
                         )
@@ -2033,70 +2144,26 @@ internal class FabricToNeo262ApiPass(
         return null
     }
 
-    private fun hasEagerReadOfField(
-        enclosing: ClassOrInterfaceDeclaration,
-        fieldName: String,
-        originField: FieldDeclaration,
+    /** A method, anonymous class or lambda can execute synchronously. Allow a read
+     * only inside the specific event callback whose adapter we also own. */
+    private fun hasUnprovenRead(
+        parsed: Map<Path, CompilationUnit>,
+        origin: CompilationUnit,
+        field: String,
         resolver: FabricToNeo262AstResolver,
     ): Boolean {
-        fun isInsideDeferredClosure(node: Node, stopAt: Node): Boolean {
-            var cur = node.parentNode.orElse(null)
-            while (cur != null && cur !== stopAt) {
-                if (cur is LambdaExpr) return true
-                if (cur is ObjectCreationExpr && cur.anonymousClassBody.isPresent) return true
-                if (cur is MethodCallExpr) {
-                    val sc = cur.scope.orElse(null)
-                    val owner = sc?.let { resolver.resolveStaticTypeExpr(it)?.replace('$', '.') }
-                    if (owner in DEFERRED_REGISTRATION_OWNERS) return true
-                }
-                cur = cur.parentNode.orElse(null)
-            }
-            return false
-        }
-
-        fun containsEagerNameRef(root: Node): Boolean {
-            for (ne in root.findAll(NameExpr::class.java)) {
-                if (ne.nameAsString == fieldName && !isInsideDeferredClosure(ne, root)) {
-                    return true
-                }
-            }
-            for (fa in root.findAll(FieldAccessExpr::class.java)) {
-                if (fa.nameAsString == fieldName && !isInsideDeferredClosure(fa, root)) {
-                    val sc = fa.scope
-                    if (sc is NameExpr && sc.nameAsString == enclosing.nameAsString) return true
-                }
-            }
-            return false
-        }
-
-        for (member in enclosing.members) {
-            if (member === originField) continue
-            when (member) {
-                is FieldDeclaration -> {
-                    for (v in member.variables) {
-                        val init = v.initializer.orElse(null) ?: continue
-                        // Another static field that will itself be deferred into RegisterEvent evaluates its value lazily.
-                        val isAlsoDeferredIntrusive = member.isStatic &&
-                            init is MethodCallExpr &&
-                            init.nameAsString == "register" &&
-                            init.arguments.size == 3 &&
-                            init.scope.map { resolver.resolveStaticTypeExpr(it)?.replace('$', '.') == "net.minecraft.core.Registry" }.orElse(false) &&
-                            (builtInRegistryFieldName(init.getArgument(0), resolver) in INTRUSIVE_BUILT_IN_REGISTRIES)
-                        if (!isAlsoDeferredIntrusive && containsEagerNameRef(init)) return true
-                    }
-                }
-                is InitializerDeclaration -> {
-                    if (containsEagerNameRef(member.body)) return true
-                }
-                is ConstructorDeclaration -> {
-                    if (containsEagerNameRef(member.body)) return true
-                }
-                is MethodDeclaration -> {
-                    if (member.nameAsString in setOf("onInitialize", "onInitializeClient", "onInitializeServer")) {
-                        val body = member.body.orElse(null) ?: continue
-                        if (containsEagerNameRef(body)) return true
-                    }
-                }
+        for (unit in parsed.values) {
+            val uses: List<Expression> = unit.findAll(NameExpr::class.java).filter { it.nameAsString == field } +
+                unit.findAll(FieldAccessExpr::class.java).filter { it.nameAsString == field }
+            for (use in uses) {
+                if (unit !== origin) return true
+                val callback = use.findAncestor(LambdaExpr::class.java).orElse(null) ?: return true
+                val register = callback.parentNode.orElse(null) as? MethodCallExpr ?: return true
+                val event = register.scope.orElse(null) as? MethodCallExpr ?: return true
+                val owner = event.scope.orElse(null)?.let(resolver::resolveStaticTypeExpr) ?: return true
+                if (register.nameAsString != "register" || register.arguments.singleOrNull() !== callback ||
+                    event.arguments.size != 1 || callback.parameters.size != 1 ||
+                    (owner to event.nameAsString) !in CREATIVE_EVENTS) return true
             }
         }
         return false
@@ -2117,6 +2184,8 @@ internal class FabricToNeo262ApiPass(
     }
 
     companion object {
+        private const val ITEM = "net.minecraft.world.item.Item"
+        private const val IDENTIFIER = "net.minecraft.resources.Identifier"
         private const val EVENT = "net.fabricmc.fabric.api.event.Event"
         private const val EVENT_FACTORY = "net.fabricmc.fabric.api.event.EventFactory"
         private val INTRUSIVE_BUILT_IN_REGISTRIES = setOf(
@@ -2127,13 +2196,9 @@ internal class FabricToNeo262ApiPass(
             "GAME_EVENT",
         )
 
-        private val DEFERRED_REGISTRATION_OWNERS = setOf(
-            "net.fabricmc.fabric.api.object.builder.v1.entity.FabricDefaultAttributeRegistry",
-            "net.minecraft.world.entity.SpawnPlacements",
-            "net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry",
-            "net.fabricmc.fabric.api.biome.v1.BiomeModifications",
-            "net.fabricmc.fabric.api.creativetab.v1.CreativeModeTabEvents",
-            "net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents",
+        private val CREATIVE_EVENTS = setOf(
+            "net.fabricmc.fabric.api.creativetab.v1.CreativeModeTabEvents" to "modifyOutputEvent",
+            "net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents" to "modifyEntriesEvent",
         )
 
         private val ENTRYPOINT_INTERFACES = mapOf(

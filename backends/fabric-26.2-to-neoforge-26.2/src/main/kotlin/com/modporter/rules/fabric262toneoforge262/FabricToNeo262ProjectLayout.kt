@@ -1,5 +1,7 @@
 package com.modporter.rules.fabric262toneoforge262
 
+import com.modporter.core.pipeline.GradleDslDialect
+import com.modporter.core.pipeline.GradleDslParser
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -77,12 +79,6 @@ internal object FabricToNeo262ProjectLayout {
             }.distinct()
     }
 
-    private val SRC_DIR_PLUS_EQ = Regex(
-        """(?m)^\s*sourceSets\.main\.(java|resources)\.srcDirs\s*\+=\s*(?:\[\s*)?([^\]\r\n]+?)(?:\s*\])?\s*$"""
-    )
-    private val QUOTED = Regex("""['"]([^'"]+)['"]""")
-    private val SPLIT_ENV_RX = Regex("""\bsplitEnvironmentSourceSets\s*\(\s*\)""")
-
     fun parseProperties(projectDir: Path): Map<String, String> {
         val f = projectDir.resolve("gradle.properties")
         if (!f.isRegularFile()) return emptyMap()
@@ -114,7 +110,7 @@ internal object FabricToNeo262ProjectLayout {
     private fun checkedMetadata(text: String): JsonObject {
         val obj = Json.parseToJsonElement(text).jsonObject
         val keys = ArrayDeque<MutableSet<String>>()
-        for (token in JSON_TOKENS.findAll(text)) {
+        for (token in FabricToNeo262Values.jsonTokens.findAll(text)) {
             when (token.value) {
                 "{" -> keys.addLast(mutableSetOf())
                 "}" -> keys.removeLast()
@@ -153,14 +149,12 @@ internal object FabricToNeo262ProjectLayout {
             for (mixin in mixins) {
                 val config = if (mixin is JsonObject) mixin["config"] else mixin
                 require(string(config) && config!!.jsonPrimitive.content.split('/').all {
-                    it.matches(Regex("""[\w.-]+""")) && it !in setOf(".", "..")
+                    it.matches(FabricToNeo262Values.pathSegment) && it !in setOf(".", "..")
                 }) { "Invalid mixin path" }
             }
         }
         return obj
     }
-
-    private val JSON_TOKENS = Regex("""[{}]|"(?:\\.|[^"\\])*"(?:\s*:)?""")
 
     private fun parseEntrypoints(el: JsonElement?): Map<String, List<EntrypointSpec>> {
         val obj = el as? JsonObject ?: return emptyMap()
@@ -219,8 +213,14 @@ internal object FabricToNeo262ProjectLayout {
             .map { root.resolve(it) }
             .firstOrNull { it.isRegularFile() }
 
-        val hasSplitClient = (buildText != null && SPLIT_ENV_RX.containsMatchIn(com.modporter.platforms.SourceMask.mask(buildText))) ||
-            root.resolve("src/client/java").isDirectory()
+        val document = buildText?.let {
+            GradleDslParser.parse(it, if (isKotlinDsl) GradleDslDialect.KOTLIN else GradleDslDialect.GROOVY)
+        }
+        val hasSplitClient = document?.topLevelBlocks.orEmpty().any { block ->
+            block.qualifiedHeader == "loom" && block.statements.any { statement ->
+                statement.tokens.map { it.text } == listOf("splitEnvironmentSourceSets", "(", ")")
+            }
+        } || root.resolve("src/client/java").isDirectory()
         val hasGeneratedResources = root.resolve("src/main/generated").isDirectory()
 
         val javaRels = linkedSetOf("src/main/java")
@@ -232,12 +232,28 @@ internal object FabricToNeo262ProjectLayout {
             if (root.resolve("src/client/java").isDirectory()) javaRels.add("src/client/java")
             if (root.resolve("src/client/resources").isDirectory()) resRels.add("src/client/resources")
         }
-        if (buildText != null) {
-            for (m in SRC_DIR_PLUS_EQ.findAll(buildText)) {
-                val target = if (m.groupValues[1] == "java") javaRels else resRels
-                for (lit in QUOTED.findAll(m.groupValues[2])) {
-                    val rel = lit.groupValues[1].trim()
-                    if (rel.isNotEmpty()) target.add(rel)
+        if (document != null) {
+            for (statement in document.topLevelStatements) {
+                val tokens = statement.tokens
+                val header = tokens.take(8).joinToString("") { it.text }
+                val target = when (header) {
+                    "sourceSets.main.java.srcDirs+=" -> javaRels
+                    "sourceSets.main.resources.srcDirs+=" -> resRels
+                    else -> continue
+                }
+                val rhs = tokens.drop(8)
+                val values = if (rhs.firstOrNull()?.text == "[" && rhs.lastOrNull()?.text == "]")
+                    rhs.drop(1).dropLast(1) else rhs
+                require(values.size % 2 == 1 && statement.trailingBlock == null)
+                for ((index, token) in values.withIndex()) {
+                    if (index % 2 == 1) require(token.text == ",")
+                    else {
+                        val relative = requireNotNull(token.unquotedLiteralOrNull(document.dialect))
+                        require(relative.split('/').all {
+                            it.matches(FabricToNeo262Values.pathSegment) && it != "." && it != ".."
+                        })
+                        target.add(relative)
+                    }
                 }
             }
         }
@@ -253,7 +269,7 @@ internal object FabricToNeo262ProjectLayout {
         if (fmj != null) {
             val parsed = runCatching { checkedMetadata(fmj.readText()) }
             if (parsed.isFailure) {
-                parseError = parsed.exceptionOrNull()?.message ?: "Invalid fabric.mod.json"
+                parseError = "Invalid or unsupported fabric.mod.json."
             } else {
                 val obj = parsed.getOrThrow()
                 val id = resolvePropertyTemplate(
@@ -354,8 +370,7 @@ internal object FabricToNeo262ProjectLayout {
     }
 
     fun resolvePropertyTemplate(raw: String, props: Map<String, String>): String {
-        val rx = Regex("""\$\{(?:project\.)?([A-Za-z0-9_.-]+)\}""")
-        return rx.replace(raw) { m ->
+        return FabricToNeo262Values.propertyTemplate.replace(raw) { m ->
             val key = m.groupValues[1]
             props[key] ?: when (key) {
                 "version" -> props["mod_version"]

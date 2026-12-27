@@ -465,6 +465,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import net.minecraft.core.Registry;
 import net.minecraft.resources.Identifier;
@@ -511,11 +512,19 @@ public final class ModporterNeoForgeRegistry {
         PENDING.computeIfAbsent(key, k -> new ArrayList<>()).add(raw -> action.accept((Registrar<V>) raw));
     }
 
-    public static synchronized <V, T extends V> void registerDeferred(
+    // Evaluate all source arguments in the caller. Only the reviewed constructor
+    // runs in RegisterEvent, with immutable bridge parameters as its captures.
+    public static synchronized <V, A, T extends V> void registerDeferred(
+        Registry<V> registry, Identifier id, A argument, Function<A, T> constructor, Consumer<? super T> assigner
+    ) {
+        registerDeferred(registry, id, () -> constructor.apply(argument), assigner);
+    }
+
+    private static synchronized <V, T extends V> void registerDeferred(
         Registry<V> registry,
         Identifier id,
         Supplier<T> factory,
-        Consumer<T> assigner
+        Consumer<? super T> assigner
     ) {
         registerAction(registry, helper -> {
             T value = factory.get();
@@ -526,24 +535,6 @@ public final class ModporterNeoForgeRegistry {
         });
     }
 
-    public static synchronized <V, T extends V> void registerDeferred(
-        Registry<V> registry,
-        String id,
-        Supplier<T> factory,
-        Consumer<T> assigner
-    ) {
-        registerDeferred(registry, Identifier.parse(id), factory, assigner);
-    }
-
-    public static synchronized <V, T extends V> void registerDeferred(
-        Registry<V> registry,
-        ResourceKey<V> key,
-        Supplier<T> factory,
-        Consumer<T> assigner
-    ) {
-        registerDeferred(registry, key.identifier(), factory, assigner);
-    }
-
     @SuppressWarnings({"unchecked", "rawtypes"})
     public static synchronized void onRegister(RegisterEvent event) {
         ResourceKey<? extends Registry<?>> key = event.getRegistryKey();
@@ -552,7 +543,7 @@ public final class ModporterNeoForgeRegistry {
         if (actions == null || actions.isEmpty()) {
             return;
         }
-        event.register((ResourceKey) key, helper -> {
+        event.register((ResourceKey<? extends Registry<Object>>) (ResourceKey<?>) key, helper -> {
             Registrar<Object> registrar = helper::register;
             for (Consumer<Registrar<Object>> action : actions) {
                 action.accept(registrar);

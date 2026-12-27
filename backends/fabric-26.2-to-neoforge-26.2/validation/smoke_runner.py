@@ -4,14 +4,137 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import zipfile
 
 ROUTE_ID = "fabric-26.2-to-neoforge-26.2"
+PREFIX = "fabric262-neo262."
+PASSES = (
+    "Loader & Fabric API", "Entrypoints & Runtime Bridges",
+    "Build, Metadata & AccessWidener", "Strict Validation",
+)
+OWNERS = (
+    {"entrypoint.strip-initializer-interface", "entrypoint.environment-annotation", "loader.fabric-loader",
+     "loader.env-type", "build.datagen-cleanup"} | {
+        "api." + name for name in (
+            "server-lifecycle-events", "array-backed-event", "tick-events", "world-entity-events",
+            "connection-events", "command-registration", "creative-tabs", "item-tooltip", "key-mappings",
+            "resource-reload", "screen-events", "interaction-events", "networking", "registry-register",
+            "loot-tables", "entities", "biome-modifications",
+        )
+    },
+    {"entrypoint.generate-mod-bootstrap", "entrypoint.generate-client-bootstrap", "entrypoint.generate-runtime-bridge"},
+    {"build.gradle-wrapper", "build.settings-gradle", "build.moddev-gradle", "build.gradle-properties",
+     "metadata.neoforge-mods-toml", "metadata.mixin-config", "accesswidener.to-access-transformer"},
+    {"validate.no-residual-fabric-apis", "validate.portable-mixins"},
+)
+FIXTURE_MINIMUM = {
+    "entrypoint.strip-initializer-interface": 2, "loader.fabric-loader": 3, "api.registry-register": 1,
+    "api.creative-tabs": 1, "api.server-lifecycle-events": 1, "api.tick-events": 2,
+    "api.command-registration": 1, "api.item-tooltip": 1, "entrypoint.generate-client-bootstrap": 1,
+    "entrypoint.generate-runtime-bridge": 2, "build.gradle-wrapper": 1, "build.settings-gradle": 1,
+    "build.gradle-properties": 3,
+}
+UNSAFE = re.compile(r"(?i)\b[a-z]:[\\/]|\\\\|(?<![\w.-])(?:/|~/|\.\.[\\/])|"
+                    r"%(?:userprofile|appdata|localappdata|homepath)%|\$\{?(?:env:)?(?:home|userprofile)\b|"
+                    r"(?:password|secret|credential|token|api[_-]?key)['\"]?\s*[:=]")
+
+
+def _require(ok: bool, message: str) -> None:
+    if not ok:
+        raise ValueError(message)
+
+
+def _safe(value: object) -> None:
+    if isinstance(value, str):
+        _require(not UNSAFE.search(value), "Unsafe report or receipt")
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            _safe(key)
+            _safe(item)
+    elif isinstance(value, list):
+        for item in value:
+            _safe(item)
+
+
+def _unique(pairs: list[tuple]) -> dict:
+    result = dict(pairs)
+    _require(len(result) == len(pairs), "Duplicate ledger key")
+    return result
+
+
+def _check_reports(markdown: str, ledger: bytes, fixture: bool) -> None:
+    report = json.loads(ledger, object_pairs_hook=_unique)
+    _safe(report)
+    _safe(markdown)
+    _require(type(report["schemaVersion"]) is int and report["schemaVersion"] == 1
+             and report["route"] == ROUTE_ID and report["dryRun"] is False, "Wrong route, schema or preview")
+    passes = report["passes"]
+    _require(isinstance(passes, list) and len(passes) == len(PASSES), "Incomplete pass sequence")
+    activity = {}
+    total = 0
+    for index, (stage, name, owners) in enumerate(zip(passes, PASSES, OWNERS)):
+        _require(stage["pass"] == "Fabric 26.2 -> NeoForge 26.2 " + name and stage["status"] == "ran",
+                 "Unexpected pass or status")
+        _require(all(stage[k] == [] for k in ("errors", "skipped", "refusals", "fallbacks")), "Blocking diagnosis")
+        seen = set()
+        for row in stage["rules"]:
+            key = row["ruleId"].removeprefix(PREFIX)
+            _require(row["ruleId"] == PREFIX + key and key not in seen and row["registered"] is True,
+                     "Unknown, duplicate or unregistered rule")
+            seen.add(key)
+            for field in ("changes", "accepted", "hiddenChanges", "refused", "fallbacks"):
+                _require(type(row[field]) is int and row[field] >= 0, "Invalid rule count")
+            _require(row["hiddenChanges"] == row["refused"] == row["fallbacks"] == 0, "Non-clean rule ledger")
+            if row["accepted"] or row["changes"]:
+                _require(index == 3 and key in set.union(*OWNERS), "Activity outside the commit gate")
+                activity[key] = (row["changes"], row["accepted"])
+                total += row["changes"]
+        _require(seen == (owners | set(activity) if index == 3 else owners), "Wrong registered rules")
+    required = {"build.moddev-gradle": 1, "metadata.neoforge-mods-toml": 1, "entrypoint.generate-mod-bootstrap": 1}
+    if fixture:
+        required.update(FIXTURE_MINIMUM)
+    for key, minimum in required.items():
+        _require(min(activity.get(key, (0, 0))) >= minimum, "Missing expected activity for " + key)
+    _require(activity.get("validate.no-residual-fabric-apis") == (0, 1), "Missing final validation")
+    for key, expected in (("Mode", "APPLIED"), ("Total errors", "0"), ("Total skipped", "0"),
+                          ("Total changes", str(total))):
+        prefix = f"**{key}**: "
+        _require([line for line in markdown.splitlines() if line.startswith(prefix)] == [prefix + expected],
+                 "Inconsistent Markdown totals or mode")
+
+
+def _verify_inputs(jar: Path, lock: Path, expected: tuple[str, str]) -> None:
+    _require((_sha256(jar), _sha256(lock)) == expected, "Producer or SDK lock changed during smoke")
+
+
+def _inspect_artifact(project: Path, fixture: bool) -> tuple[Path, str]:
+    jars = _find_built_jars(project)
+    _require(len(jars) == 1, "Expected exactly one production JAR")
+    jar = jars[0]
+    _require(jar.resolve(strict=True) == jar and re.fullmatch(r"[\w.+-]+\.jar", jar.name) is not None,
+             "Indirect or unsafe production JAR")
+    data = jar.read_bytes()
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        names = set(archive.namelist())
+        _require(archive.testzip() is None and len(names) == len(archive.namelist()), "Corrupt or duplicate JAR entry")
+        _require("fabric.mod.json" not in names and "META-INF/neoforge.mods.toml" in names
+                 and sum(n.endswith("/modporter_neoforge/ModporterNeoForgeBootstrap.class") for n in names) == 1,
+                 "Incorrect loader metadata or bootstrap")
+        if fixture:
+            root = "com/example/smokefabric262/"
+            required = {"SmokeFabric262Mod", "SmokeFabric262Client", "ShadowedOwnerControl"} | {
+                "modporter_neoforge/ModporterNeoForge" + part
+                for part in ("Bootstrap", "ClientBootstrap", "Registry", "Runtime")
+            }
+            _require(all(root + entry + ".class" in names for entry in required), "Missing fixture classes")
+    return jar, hashlib.sha256(data).hexdigest()
 
 
 def _sha256(path: Path) -> str:
@@ -252,9 +375,9 @@ def _verify_shadowed_control(path: Path) -> None:
         'return FabricLoader.getInstance().isModLoaded("user");',
     ):
         if needle not in text:
-            raise RuntimeError(f"ShadowedOwnerControl corrupted; missing {needle!r}:\n{text}")
+            raise RuntimeError("ShadowedOwnerControl lost a required control")
     if "ModList" in text:
-        raise RuntimeError(f"ShadowedOwnerControl erroneously rewrote shadowed FabricLoader to ModList:\n{text}")
+        raise RuntimeError("ShadowedOwnerControl rewrote a project-owned loader")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -273,7 +396,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.route != ROUTE_ID:
         raise RuntimeError(f"Unsupported route {args.route!r}; expected {ROUTE_ID!r}")
     jar_path = args.jar.resolve(strict=True)
-    producer_sha = _sha256(jar_path)
 
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
@@ -302,13 +424,14 @@ def main(argv: list[str] | None = None) -> int:
     if sdk_lock_raw is None:
         raise ValueError("A verified 26.2 --sdk-lock or MODPORTER_FABRIC2NEO262_SDK_LOCK is required")
     sdk_lock = sdk_lock_raw.resolve(strict=True)
+    identity = _sha256(jar_path), _sha256(sdk_lock)
 
     input_dir = args.source.resolve(strict=True) if args.source else work / "input-smoke"
     ported_dir = work / "ported"
     report_path = work / "report.md"
     rule_report_path = work / "rule-report.json"
-    if ported_dir.exists():
-        raise FileExistsError(ported_dir)
+    _require(not any(os.path.lexists(p) for p in (ported_dir, report_path, rule_report_path, args.result)),
+             "Smoke requires fresh output paths")
 
     if not args.source:
         _write_smoke_fixture(input_dir, repo_root)
@@ -330,6 +453,7 @@ def main(argv: list[str] | None = None) -> int:
             check=True,
         )
 
+    _verify_inputs(jar_path, sdk_lock, identity)
     subprocess.run(
         [
             _java_exe(cli_java_home), "-jar", str(jar_path), "port",
@@ -341,9 +465,9 @@ def main(argv: list[str] | None = None) -> int:
         ],
         check=True,
     )
-    report_text = report_path.read_text(encoding="utf-8")
-    if not all(f"**Total {m}**: 0" in report_text for m in ("errors", "skipped")):
-        raise RuntimeError(f"Port report recorded errors in {report_path}")
+    _verify_inputs(jar_path, sdk_lock, identity)
+    reports = report_path.read_bytes(), rule_report_path.read_bytes()
+    _check_reports(reports[0].decode("utf-8"), reports[1], not args.source)
 
     if not args.source:
         _verify_shadowed_control(
@@ -367,47 +491,21 @@ def main(argv: list[str] | None = None) -> int:
         env=tgt_env,
         check=True,
     )
-    built_jars = _find_built_jars(ported_dir)
-    if not built_jars:
-        raise RuntimeError("No built JAR produced")
-    for b in built_jars:
-        if not zipfile.is_zipfile(b):
-            raise RuntimeError(f"Invalid JAR: {b}")
-    if not args.source:
-        with zipfile.ZipFile(built_jars[0]) as zf:
-            names = set(zf.namelist())
-            for req in (
-                "META-INF/neoforge.mods.toml",
-                "com/example/smokefabric262/SmokeFabric262Mod.class",
-                "com/example/smokefabric262/SmokeFabric262Client.class",
-                "com/example/smokefabric262/ShadowedOwnerControl.class",
-                "com/example/smokefabric262/modporter_neoforge/ModporterNeoForgeBootstrap.class",
-                "com/example/smokefabric262/modporter_neoforge/ModporterNeoForgeClientBootstrap.class",
-                "com/example/smokefabric262/modporter_neoforge/ModporterNeoForgeRegistry.class",
-                "com/example/smokefabric262/modporter_neoforge/ModporterNeoForgeRuntime.class",
-            ):
-                if req not in names:
-                    raise RuntimeError(f"Built JAR {built_jars[0]} missing expected entry {req}")
-            if "fabric.mod.json" in names:
-                raise RuntimeError("Built NeoForge JAR still contains retired fabric.mod.json")
-
+    artifact, digest = _inspect_artifact(ported_dir, not args.source)
+    receipt = {
+        "passed": True, "route": ROUTE_ID, "sdkLock": identity[1], "producer": identity[0],
+        "report": report_path.relative_to(work).as_posix(),
+        "ruleReport": rule_report_path.relative_to(work).as_posix(),
+        "project": ported_dir.relative_to(work).as_posix(),
+        "built": [artifact.relative_to(work).as_posix()], "artifactSha256": digest,
+    }
+    _safe(receipt)
+    _require(reports == (report_path.read_bytes(), rule_report_path.read_bytes())
+             and _sha256(artifact) == digest, "Inspected evidence changed")
+    _verify_inputs(jar_path, sdk_lock, identity)
     args.result.parent.mkdir(parents=True, exist_ok=True)
-    args.result.write_text(
-        json.dumps(
-            {
-                "passed": True,
-                "sdkLock": _sha256(sdk_lock),
-                "producer": producer_sha,
-                "report": report_path.relative_to(work).as_posix(),
-                "ruleReport": rule_report_path.relative_to(work).as_posix(),
-                "project": ported_dir.relative_to(work).as_posix(),
-                "built": [p.relative_to(work).as_posix() for p in built_jars],
-            },
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
+    with args.result.open("x", encoding="utf-8") as output:
+        output.write(json.dumps(receipt, indent=2) + "\n")
     return 0
 
 

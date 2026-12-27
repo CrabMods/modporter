@@ -26,9 +26,23 @@ registered passes run on a private copy of the project during preview and applic
 Validation sees the rewritten Java, generated helpers and removed datagen
 sources together. Only application can publish the changed files, after every
 pass runs in order on the same project without errors, refusals, skipped
-shapes or fallbacks. A refused conversion can still report proposed edits.
-The CLI's initial output copy remains unchanged. This guard covers rule
-refusals. It cannot roll back an I/O failure during publication.
+shapes or fallbacks. The planning passes register their rules and report
+diagnostics immediately. The final pass emits the batch of edits and accepted
+matches under the original rule IDs only after successful validation and,
+in apply mode, publication. A veto discards the batch. Reports use portable
+relative paths and omit source excerpts.
+
+Publication prepares checked sibling files and recovery copies before
+installation. It requires atomic replacement and same-directory hard links.
+On an I/O failure the journal restores prior operations in reverse order
+and removes newly created directories. A concurrent edit that prevents
+restoration leaves a diagnostic and the corresponding recovery material.
+Cleanup warnings after a commit are separate. This journal covers failures
+within the running process. It does not provide crash recovery.
+
+The smoke gate checks all four ledger stages, fixture activity, the producer
+and SDK lock digests, and one inspected production archive. Run its offline
+controls with `python -B -m unittest discover -s backends/fabric-26.2-to-neoforge-26.2/validation`.
 
 ## Project-defined events
 

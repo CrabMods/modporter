@@ -7,6 +7,8 @@
   "directionSpecific": [
     "FabricToNeo262Contracts.kt",
     "FabricToNeo262Staging.kt",
+    "FabricToNeo262Publication.kt",
+    "FabricToNeo262Values.kt",
     "FabricToNeo262ProjectLayout.kt",
     "FabricToNeo262SdkContext.kt",
     "FabricToNeo262AstResolver.kt",

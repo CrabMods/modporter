@@ -26,9 +26,10 @@ class FabricToNeo262RulePackProvider : RulePackProvider {
 
     internal fun stagedPasses(
         sdkContext: FabricToNeo262SdkContext,
+        checkpoint: (FabricToNeo262Publication.Step, java.nio.file.Path) -> Unit = { _, _ -> },
         accessOwner: (String) -> FabricToNeo262SdkContext.ClassMembers? = sdkContext::accessOwner,
     ): List<Pass> {
-        val staging = FabricToNeo262Staging(sdkContext)
+        val staging = FabricToNeo262Staging(sdkContext, checkpoint)
         return listOf(
             FabricToNeo262ApiPass(sdkContext),
             FabricToNeo262EntrypointAndBridgePass(sdkContext),
