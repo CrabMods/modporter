@@ -37,6 +37,7 @@ internal object FabricToNeo2612RuleIds {
 
     // Fabric API -> NeoForge 26.1.2 event & subsystem migrations
     const val API_SERVER_LIFECYCLE = "fabric2612-neo2612.api.server-lifecycle-events"
+    const val API_ARRAY_EVENT = "fabric2612-neo2612.api.array-backed-event"
     const val API_TICK_EVENTS = "fabric2612-neo2612.api.tick-events"
     const val API_WORLD_ENTITY_EVENTS = "fabric2612-neo2612.api.world-entity-events"
     const val API_CONNECTION_EVENTS = "fabric2612-neo2612.api.connection-events"

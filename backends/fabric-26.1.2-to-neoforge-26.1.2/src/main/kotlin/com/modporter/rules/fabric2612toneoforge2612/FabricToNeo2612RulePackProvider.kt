@@ -18,12 +18,16 @@ class FabricToNeo2612RulePackProvider : RulePackProvider {
         require(context.source.platform == "fabric@26.1.2" && context.target.platform == "neoforge@26.1.2") {
             "Rule pack $id only supports fabric@26.1.2 -> neoforge@26.1.2, got ${context.source.platform} -> ${context.target.platform}"
         }
-        val sdkContext = FabricToNeo2612SdkContext(options.sdkPair)
+        return stagedPasses(FabricToNeo2612SdkContext(options.sdkPair))
+    }
+
+    internal fun stagedPasses(sdkContext: FabricToNeo2612SdkContext): List<Pass> {
+        val staging = FabricToNeo2612Staging(sdkContext)
         return listOf(
             FabricToNeo2612ApiPass(sdkContext),
             FabricToNeo2612EntrypointAndBridgePass(sdkContext),
             FabricToNeo2612BuildAndMetadataPass(sdkContext),
             FabricToNeo2612ValidationPass(sdkContext),
-        )
+        ).map { staging.wrap(it) }
     }
 }

@@ -822,9 +822,13 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
 
     private fun isUnportedFabricModDepLine(trimmed: String): Boolean {
         if (trimmed.startsWith("//") || trimmed.startsWith("compileOnly") || trimmed.startsWith("modCompileOnly")) return false
-        val isDepConfig = Regex("""^(?:implementation|api|modImplementation|modApi|include)\b""").containsMatchIn(trimmed)
+        val isDepConfig = Regex("""^(?:implementation|api|modImplementation|modApi|include|runtimeOnly|modRuntimeOnly)\b""").containsMatchIn(trimmed)
         if (!isDepConfig) return false
-        return FABRIC_ONLY_MOD_COORDS.any { trimmed.contains(it) }
+        if (FABRIC_ONLY_MOD_COORDS.any { trimmed.contains(it) }) return true
+        // Only inspect the artifact segment of a direct Maven declaration. A group,
+        // version or trailing comment containing the loader name proves nothing.
+        val artifact = DIRECT_COORDINATE.find(trimmed)?.groupValues?.get(1) ?: return false
+        return FABRIC_VARIANT.containsMatchIn(artifact)
     }
 
     companion object {
@@ -867,6 +871,8 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
             return current
         }
 
+        private val DIRECT_COORDINATE = Regex("""^\w+\s*\(?\s*['"][^:'"\s]+:([^:'"\s]+):""")
+        private val FABRIC_VARIANT = Regex("""-fabric(?:$|-(?:\d|mc\d|\$\{?(?:project\.)?(?:minecraft_version|mc_version)\b))""")
         private val FABRIC_ONLY_MOD_COORDS = listOf(
             "com.terraformersmc:modmenu:",
             "me.shedaniel.cloth:cloth-config-fabric:",

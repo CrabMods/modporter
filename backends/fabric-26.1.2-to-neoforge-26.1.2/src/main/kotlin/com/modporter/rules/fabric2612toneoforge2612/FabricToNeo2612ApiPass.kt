@@ -15,6 +15,7 @@ import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.BinaryExpr
+import com.github.javaparser.ast.expr.ClassExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.LambdaExpr
@@ -62,6 +63,7 @@ internal class FabricToNeo2612ApiPass(
         FabricToNeo2612RuleIds.LOADER_FABRIC_LOADER,
         FabricToNeo2612RuleIds.LOADER_ENV_TYPE,
         FabricToNeo2612RuleIds.API_SERVER_LIFECYCLE,
+        FabricToNeo2612RuleIds.API_ARRAY_EVENT,
         FabricToNeo2612RuleIds.API_TICK_EVENTS,
         FabricToNeo2612RuleIds.API_WORLD_ENTITY_EVENTS,
         FabricToNeo2612RuleIds.API_CONNECTION_EVENTS,
@@ -278,6 +280,47 @@ internal class FabricToNeo2612ApiPass(
                 if (!call.findCompilationUnit().isPresent) continue
                 val line = call.begin.map { it.line }.orElse(1)
                 val scope = call.scope.orElse(null)
+
+                if (scope != null && call.nameAsString == "createArrayBacked" &&
+                    resolver.resolveStaticTypeExpr(scope) == EVENT_FACTORY
+                ) {
+                    val variable = call.parentNode.orElse(null) as? VariableDeclarator
+                    val field = variable?.parentNode?.orElse(null) as? FieldDeclaration
+                    val owner = field?.parentNode?.orElse(null) as? ClassOrInterfaceDeclaration
+                    val type = variable?.type as? ClassOrInterfaceType
+                    val parameter = type?.typeArguments?.orElse(null)?.singleOrNull()
+                    val literal = call.arguments.firstOrNull() as? ClassExpr
+                    val factory = call.arguments.getOrNull(1) as? LambdaExpr
+                    val callback = owner?.let { resolver.typeDeclFqn(it) }
+                    if (variable == null || field == null || owner == null || !owner.isInterface ||
+                        !owner.isTopLevelType || owner.extendedTypes.isNotEmpty() || owner.typeParameters.isNotEmpty() ||
+                        field.variables.size != 1 || type == null || resolver.resolveTypeFqn(type) != EVENT ||
+                        parameter == null || resolver.resolveTypeFqn(parameter) != callback ||
+                        literal == null || resolver.resolveTypeFqn(literal.type) != callback ||
+                        call.arguments.size != 2 || call.typeArguments.isPresent || factory == null ||
+                        factory.parameters.size != 1 || factory.expressionBody.orElse(null) !is LambdaExpr ||
+                        EVENT_FACTORY in allTypes || EVENT in allTypes ||
+                        !usesOnlyDefaultPhase(parsed.values, allTypes, resolver.typeDeclFqn(owner), variable.nameAsString)
+                    ) {
+                        exec.match(FabricToNeo2612RuleIds.API_ARRAY_EVENT, file, line).refuse(
+                            RefusalCategory.NON_LOSSLESS_FEATURE,
+                            "Expected Event<Self> on a standalone callback interface, a matching class literal, " +
+                                "a listener-array lambda and only direct default-phase register/invoker uses.",
+                        )
+                        continue
+                    }
+                    val before = variable.toString()
+                    val bridge = "$bridgePkg.ModporterArrayEvent"
+                    type.replace(parseType("$bridge<$parameter>"))
+                    val creation = ObjectCreationExpr().setType(parseType("$bridge<$parameter>"))
+                    call.arguments.forEach { creation.addArgument(it.clone()) }
+                    call.replace(creation)
+                    state.needsArrayEvent = true
+                    removableFabricImports.addAll(listOf(EVENT, EVENT_FACTORY))
+                    recordEdit(FabricToNeo2612RuleIds.API_ARRAY_EVENT, line,
+                        "Keep the callback's own ordered dispatch and cancellation logic", before, variable.toString())
+                    continue
+                }
 
                 // 4a. FabricLoader.getInstance().<method>(...)
                 if (scope is MethodCallExpr && isFabricLoaderGetInstance(scope, resolver)) {
@@ -907,6 +950,30 @@ internal class FabricToNeo2612ApiPass(
 
         val base = PassResult(name, changes, registeredRuleIds = registeredRuleIds)
         return exec.recordIn(base)
+    }
+
+    private fun usesOnlyDefaultPhase(
+        units: Collection<CompilationUnit>,
+        types: Map<String, com.github.javaparser.ast.body.TypeDeclaration<*>>,
+        owner: String,
+        field: String,
+    ): Boolean {
+        for (unit in units) {
+            val resolver = FabricToNeo2612AstResolver(unit, types, false)
+            if (unit.imports.any { it.isStatic && it.nameAsString in setOf(owner, "$owner.$field") }) return false
+            if (unit.findAll(NameExpr::class.java).any { it.nameAsString == field }) return false
+            for (access in unit.findAll(FieldAccessExpr::class.java)) {
+                if (access.nameAsString != field) continue
+                val target = resolver.resolveStaticTypeExpr(access.scope) ?: return false
+                if (target != owner) continue
+                val method = access.parentNode.orElse(null) as? MethodCallExpr ?: return false
+                if (method.scope.orElse(null) !== access) return false
+                if (method.nameAsString == "register" && method.arguments.size == 1) continue
+                if (method.nameAsString == "invoker" && method.arguments.isEmpty()) continue
+                return false
+            }
+        }
+        return true
     }
 
     private fun migrateStaticEventRegister(
@@ -1978,6 +2045,8 @@ internal class FabricToNeo2612ApiPass(
     }
 
     companion object {
+        private const val EVENT = "net.fabricmc.fabric.api.event.Event"
+        private const val EVENT_FACTORY = "net.fabricmc.fabric.api.event.EventFactory"
         private val INTRUSIVE_BUILT_IN_REGISTRIES = setOf(
             "ITEM",
             "BLOCK",
@@ -2002,6 +2071,7 @@ internal class FabricToNeo2612ApiPass(
         )
 
         private val KNOWN_FABRIC_TYPES = setOf(
+            EVENT, EVENT_FACTORY,
             "net.fabricmc.api.ModInitializer",
             "net.fabricmc.api.ClientModInitializer",
             "net.fabricmc.api.DedicatedServerModInitializer",

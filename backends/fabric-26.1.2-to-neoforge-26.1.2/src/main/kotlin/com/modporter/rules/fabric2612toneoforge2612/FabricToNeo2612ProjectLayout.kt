@@ -148,6 +148,13 @@ internal object FabricToNeo2612ProjectLayout {
 
     fun inspect(projectDir: Path): ProjectInfo {
         val root = projectDir.toAbsolutePath().normalize()
+        fun confined(base: Path, relative: String): Path {
+            val path = base.resolve(relative).normalize()
+            require(!Path.of(relative).isAbsolute && path.startsWith(root)) {
+                "Fabric input path must stay inside the project: $relative"
+            }
+            return path
+        }
         val buildGroovy = root.resolve("build.gradle")
         val buildKts = root.resolve("build.gradle.kts")
         val buildFile = when {
@@ -183,8 +190,8 @@ internal object FabricToNeo2612ProjectLayout {
                 }
             }
         }
-        val javaRoots = javaRels.map { root.resolve(it) }.filter { it.isDirectory() }.ifEmpty { listOf(root.resolve("src/main/java")) }
-        val resRoots = resRels.map { root.resolve(it) }.filter { it.isDirectory() }.ifEmpty { listOf(root.resolve("src/main/resources")) }
+        val javaRoots = javaRels.map { confined(root, it) }.filter { it.isDirectory() }.ifEmpty { listOf(root.resolve("src/main/java")) }
+        val resRoots = resRels.map { confined(root, it) }.filter { it.isDirectory() }.ifEmpty { listOf(root.resolve("src/main/resources")) }
 
         val props = parseProperties(root)
         val fmj = resRoots.map { it.resolve("fabric.mod.json") }.firstOrNull { it.isRegularFile() }
@@ -252,7 +259,7 @@ internal object FabricToNeo2612ProjectLayout {
                                 (el["environment"]?.jsonPrimitive?.content ?: "*")
                             else -> continue
                         }
-                        val cfgPath = resRoots.map { it.resolve(cfgName) }.firstOrNull { it.isRegularFile() }
+                        val cfgPath = resRoots.map { confined(it, cfgName) }.firstOrNull { it.isRegularFile() }
                         val cfgObj = cfgPath?.let { p -> runCatching { Json.parseToJsonElement(p.readText()).jsonObject }.getOrNull() }
                         mixins.add(
                             MixinDeclaration(
@@ -272,11 +279,11 @@ internal object FabricToNeo2612ProjectLayout {
         }
 
         val awFromMetadata = metadata?.accessWidener?.let { awName ->
-            resRoots.map { it.resolve(awName) }.firstOrNull { it.isRegularFile() }
+            resRoots.map { confined(it, awName) }.firstOrNull { it.isRegularFile() }
         }
         val awFromBuild = buildText?.let { text ->
             AW_PATH_RX.find(text)?.groupValues?.get(1)?.let { rel ->
-                root.resolve(rel).takeIf { it.isRegularFile() }
+                confined(root, rel).takeIf { it.isRegularFile() }
             }
         }
 

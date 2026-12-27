@@ -92,6 +92,12 @@ internal class FabricToNeo2612EntrypointAndBridgePass(
         }
 
         val basePkg = state.basePackage.ifBlank { FabricToNeo2612ApiPass.deriveBasePackage(info, modId) }
+        if (!javax.lang.model.SourceVersion.isName(basePkg)) {
+            exec.match(FabricToNeo2612RuleIds.ENTRYPOINT_BOOTSTRAP, fmj, 1).refuse(
+                RefusalCategory.NON_LOSSLESS_FEATURE, "Invalid Java package for generated support files: '$basePkg'.",
+            )
+            return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        }
         state.basePackage = basePkg
         val bridgePkg = "$basePkg.modporter_neoforge"
         val bridgeDirRel = bridgePkg.replace('.', '/')
@@ -120,6 +126,14 @@ internal class FabricToNeo2612EntrypointAndBridgePass(
         }
 
         // 1. Optional bridge helper classes
+        if (state.needsArrayEvent) {
+            emitFile(
+                FabricToNeo2612RuleIds.ENTRYPOINT_RUNTIME_BRIDGE,
+                "$bridgeDirRel/ModporterArrayEvent.java",
+                "Generate ordered, default-phase listener snapshots for project-defined callbacks",
+                renderArrayEvent(bridgePkg),
+            )
+        }
         if (state.needsRegistryBridge) {
             emitFile(
                 FabricToNeo2612RuleIds.ENTRYPOINT_RUNTIME_BRIDGE,
@@ -228,6 +242,39 @@ internal class FabricToNeo2612EntrypointAndBridgePass(
             "new $raw().$defaultMethod();"
         }
     }
+
+    private fun renderArrayEvent(pkg: String) = """
+        package $pkg;
+
+        import java.util.Arrays;
+        import java.util.Objects;
+        import java.util.function.Function;
+
+        public final class ModporterArrayEvent<T> {
+            private final Function<T[], T> factory;
+            private T[] listeners;
+            private volatile T invoker;
+
+            @SuppressWarnings("unchecked")
+            public ModporterArrayEvent(Class<T> type, Function<T[], T> factory) {
+                this.factory = factory;
+                listeners = (T[]) java.lang.reflect.Array.newInstance(type, 0);
+                invoker = factory.apply(listeners);
+            }
+
+            public synchronized void register(T listener) {
+                Objects.requireNonNull(listener);
+                T[] next = Arrays.copyOf(listeners, listeners.length + 1);
+                next[listeners.length] = listener;
+                listeners = next;
+                invoker = factory.apply(next);
+            }
+
+            public T invoker() {
+                return invoker;
+            }
+        }
+    """.trimIndent() + "\n"
 
     private fun renderModBootstrap(
         pkg: String,

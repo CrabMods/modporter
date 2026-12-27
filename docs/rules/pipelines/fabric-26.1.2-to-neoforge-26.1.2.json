@@ -6,6 +6,7 @@
   "tables": {},
   "directionSpecific": [
     "FabricToNeo2612Contracts.kt",
+    "FabricToNeo2612Staging.kt",
     "FabricToNeo2612ProjectLayout.kt",
     "FabricToNeo2612SdkContext.kt",
     "FabricToNeo2612AstResolver.kt",

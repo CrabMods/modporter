@@ -39,6 +39,7 @@ internal class FabricToNeo2612SdkContext(val sdkPair: SdkPair? = null) {
         var needsSpawnPlacementsBridge: Boolean = false
         var needsBiomeModifierBridge: Boolean = false
         var needsRegistryBridge: Boolean = false
+        var needsArrayEvent: Boolean = false
         var needsNetworkBridge: Boolean = false
         var needsClientRuntimeBridge: Boolean = false
         var needsClientKeyMappingBridge: Boolean = false
@@ -58,6 +59,10 @@ internal class FabricToNeo2612SdkContext(val sdkPair: SdkPair? = null) {
 
     fun state(projectDir: Path): ProjectState =
         states.computeIfAbsent(projectDir.toAbsolutePath().normalize()) { ProjectState() }
+
+    fun forget(projectDir: Path) {
+        states.remove(projectDir.toAbsolutePath().normalize())
+    }
 
     private val targetJars: List<Path> by lazy {
         val pair = sdkPair ?: return@lazy emptyList()
@@ -168,16 +173,16 @@ internal class FabricToNeo2612SdkContext(val sdkPair: SdkPair? = null) {
             return entries.toList()
         }
 
-        private fun findClassBytesInJars(jars: List<Path>, classEntries: List<String>): ByteArray? {
+        internal fun findClassBytesInJars(jars: List<Path>, classEntries: List<String>): ByteArray? {
             val wanted = classEntries.toSet()
             for (jar in jars) {
                 if (!jar.isRegularFile()) continue
                 val found = runCatching {
-                    JarFile(jar.toFile()).use { jf ->
+                    JarFile(jar.toFile()).use archive@ { jf ->
                         for (w in classEntries) {
                             val e = jf.getJarEntry(w)
                             if (e != null && !e.isDirectory) {
-                                return@use jf.getInputStream(e).use { it.readBytes() }
+                                return@archive jf.getInputStream(e).use { it.readBytes() }
                             }
                         }
                         val entries = jf.entries()
@@ -191,7 +196,7 @@ internal class FabricToNeo2612SdkContext(val sdkPair: SdkPair? = null) {
                                     var sub = zis.nextEntry
                                     while (sub != null) {
                                         if (!sub.isDirectory && sub.name in wanted) {
-                                            return@use zis.readBytes()
+                                            return@archive zis.readBytes()
                                         }
                                         sub = zis.nextEntry
                                     }

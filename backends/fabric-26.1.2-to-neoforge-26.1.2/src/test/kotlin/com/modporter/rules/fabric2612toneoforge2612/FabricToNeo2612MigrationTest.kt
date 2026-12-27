@@ -1,6 +1,7 @@
 package com.modporter.rules.fabric2612toneoforge2612
 
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.Pipeline
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
@@ -149,6 +150,160 @@ class FabricToNeo2612MigrationTest {
             FabricToNeo2612ValidationPass(sdk),
         )
         return passes.map { if (write) it.apply(projectDir) else it.analyze(projectDir) }
+    }
+
+    private fun stagedPipeline() = Pipeline(
+        FabricToNeo2612RulePackProvider().stagedPasses(FabricToNeo2612SdkContext()),
+    )
+
+    private fun eventProject(root: Path, use: String, literal: String = "Decision.class") {
+        writeFabric2612Project(root, entrypointsJson = "{}", javaFiles = mapOf(
+            "demo/Decision.java" to """
+                package demo;
+                import net.fabricmc.fabric.api.event.Event;
+                import net.fabricmc.fabric.api.event.EventFactory;
+                public interface Decision {
+                    Event<Decision> HOOK = EventFactory.createArrayBacked($literal, listeners -> value -> {
+                        for (Decision listener : listeners) if (!listener.allow(value)) return false;
+                        return true;
+                    });
+                    boolean allow(int value);
+                }
+            """.trimIndent(),
+            "demo/Caller.java" to "package demo; class Caller { void call() { $use } }",
+        ))
+    }
+
+    @Test
+    fun `array event preserves empty dispatch registration order old snapshots and cancellation`() {
+        val root = tempDir.resolve("event")
+        eventProject(root, "Decision.HOOK.register(v -> true); Decision.HOOK.invoker().allow(1);")
+        val result = stagedPipeline().run(root)
+        assertEquals(0, result.totalErrors)
+        assertTrue(result.passResults.first().changes.any { it.ruleId == FabricToNeo2612RuleIds.API_ARRAY_EVENT })
+        val src = root.resolve("src/main/java")
+        val probe = src.resolve("demo/Probe.java")
+        probe.writeText("""
+            package demo;
+            public class Probe {
+                public static String run() {
+                    var log = new StringBuilder();
+                    var hook = Decision.HOOK;
+                    if (!hook.invoker().allow(0)) throw new AssertionError();
+                    hook.register(v -> { log.append(v); return true; });
+                    var snapshot = hook.invoker();
+                    hook.register(v -> { log.append('x'); return false; });
+                    hook.register(v -> { log.append('y'); return true; });
+                    if (!snapshot.allow(1) || hook.invoker().allow(2)) throw new AssertionError();
+                    return log.toString();
+                }
+            }
+        """.trimIndent())
+        val classes = Files.createDirectories(root.resolve("classes"))
+        val files = Files.walk(src).use { paths ->
+            paths.filter { it.fileName.toString() in setOf("Decision.java", "Caller.java", "Probe.java", "ModporterArrayEvent.java") }
+                .map { it.toString() }.toList()
+        }
+        assertEquals(4, files.size)
+        assertEquals(0, javax.tools.ToolProvider.getSystemJavaCompiler().run(
+            null, null, null, "-proc:none", "-d", classes.toString(), *files.toTypedArray(),
+        ))
+        java.net.URLClassLoader(arrayOf(classes.toUri().toURL())).use { loader ->
+            assertEquals("12x", loader.loadClass("demo.Probe").getMethod("run").invoke(null))
+        }
+    }
+
+    @Test
+    fun `array events reject phase ordering aliases phased registration and mismatched callback types`() {
+        for ((idx, use) in listOf("Decision.HOOK.addPhaseOrdering(a,b);", "var escaped = Decision.HOOK;",
+            "Decision.HOOK.register(phase, listener);", "Decision.HOOK.invoker();").withIndex()) {
+            val root = tempDir.resolve("bad-event-$idx")
+            eventProject(root, use, if (idx == 3) "Other.class" else "Decision.class")
+            val before = tree(root)
+            val result = stagedPipeline().run(root)
+            assertTrue(result.passResults.first().refusals.any { it.ruleId == FabricToNeo2612RuleIds.API_ARRAY_EVENT })
+            assertEquals(before, tree(root))
+        }
+    }
+
+    @Test
+    fun `unrelated event factory remains untouched`() {
+        val root = tempDir.resolve("unrelated")
+        val body = "package demo; class EventFactory { Object x = EventFactory.createArrayBacked(); static Object createArrayBacked() { return null; } }"
+        writeFabric2612Project(root, entrypointsJson = "{}", javaFiles = mapOf("demo/EventFactory.java" to body))
+        assertEquals(0, stagedPipeline().run(root).totalErrors)
+        assertEquals(body, root.resolve("src/main/java/demo/EventFactory.java").readText())
+    }
+
+    private fun tree(root: Path) = Files.walk(root).use { paths ->
+        paths.toList().associate { root.relativize(it) to if (Files.isDirectory(it)) null else Files.readAllBytes(it).toList() }
+    }
+
+    @Test
+    fun `required Fabric artifact variants block publication without matching unrelated coordinates`() {
+        for ((index, dep) in listOf(
+            "implementation \"demo:widgets-fabric-${'$'}{minecraft_version}:2\"",
+            "runtimeOnly(\"demo:widgets-fabric:3\")",
+            "implementation 'demo-fabric:widgets:2-fabric' // demo:widgets-fabric:3",
+        ).withIndex()) {
+            val root = tempDir.resolve("deps-$index")
+            writeFabric2612Project(root, entrypointsJson = "{}", extraBuildDeps = dep, javaFiles = emptyMap())
+            val before = tree(root)
+            val result = stagedPipeline().run(root)
+            if (index < 2) {
+                assertTrue(result.passResults.flatMap { it.refusals }.any { "widgets-fabric" in it.reason })
+                assertEquals(before, tree(root))
+            } else {
+                assertEquals(0, result.totalErrors)
+                assertTrue(dep in root.resolve("build.gradle").readText())
+            }
+        }
+    }
+
+    @Test
+    fun `late refusal leaves the entire tree unchanged and a corrected retry publishes once`() {
+        val root = tempDir.resolve("retry")
+        val api = "import net.fabricmc.fabric.api.unknown.Unsupported;"
+        val source = """
+            package com.synth.demo;
+            import net.fabricmc.api.ModInitializer;
+            $api
+            public class DemoMod implements ModInitializer {
+                @Override public void onInitialize() {}
+            }
+        """.trimIndent()
+        val relative = "com/synth/demo/DemoMod.java"
+        writeFabric2612Project(root, entrypointsJson = """{"main":["com.synth.demo.DemoMod"]}""",
+            javaFiles = mapOf(relative to source))
+        Files.createDirectories(root.resolve("build"))
+        root.resolve("build/unrelated").writeText("keep")
+        val pipeline = stagedPipeline()
+        val before = tree(root)
+        val failure = pipeline.run(root)
+        assertTrue(failure.passResults.last().refusals.any {
+            it.ruleId == FabricToNeo2612RuleIds.VALIDATE_NO_FABRIC_APIS && it.file.startsWith(root)
+        })
+        assertEquals(before, tree(root))
+        val java = root.resolve("src/main/java/$relative")
+        java.writeText(source.replace(api, ""))
+        val result = pipeline.run(root)
+        assertEquals(0, result.totalErrors)
+        assertFalse(java.readText().contains("ModInitializer"))
+        assertFalse(root.resolve("src/main/resources/fabric.mod.json").exists())
+        assertTrue(root.resolve("src/main/resources/META-INF/neoforge.mods.toml").exists())
+        assertEquals("keep", root.resolve("build/unrelated").readText())
+    }
+
+    @Test
+    fun `a build refusal discards earlier edits and generated files`() {
+        val root = tempDir.resolve("dependency")
+        writeFabric2612Project(root, dependsJson = """{"missing_dependency":"*"}""", javaFiles = mapOf(
+            "com/synth/demo/DemoMod.java" to "package com.synth.demo; public class DemoMod {}",
+        ))
+        val before = tree(root)
+        val result = stagedPipeline().run(root)
+        assertTrue(result.passResults.flatMap { it.refusals }.any { "missing_dependency" in it.reason })
+        assertEquals(before, tree(root))
     }
 
     @Test
@@ -890,6 +1045,30 @@ class FabricToNeo2612MigrationTest {
         assertEquals(origBuildMissingLicense, missingLicense.resolve("build.gradle").readText(), "build.gradle must remain untouched on missing license")
         assertTrue(missingLicense.resolve("src/main/resources/fabric.mod.json").exists())
         assertFalse(missingLicense.resolve("src/main/resources/META-INF/neoforge.mods.toml").exists())
+    }
+
+    @Test
+    fun `nested SDK lookup returns the requested entry only from supported jar locations`() {
+        fun archive(name: String, bytes: ByteArray): ByteArray {
+            val output = java.io.ByteArrayOutputStream()
+            java.util.zip.ZipOutputStream(output).use { zip ->
+                zip.putNextEntry(java.util.zip.ZipEntry(name))
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+            return output.toByteArray()
+        }
+        val entry = "demo/Example.class"
+        val payload = byteArrayOf(1, 2, 3)
+        val nested = archive(entry, payload)
+        for (folder in listOf("META-INF/jars", "META-INF/jarjar", "docs")) {
+            val jar = tempDir.resolve("sdk.jar")
+            Files.write(jar, archive("$folder/lib.jar", nested))
+            val actual = FabricToNeo2612SdkContext.findClassBytesInJars(listOf(jar), listOf(entry))
+            if (folder == "docs") assertEquals(null, actual)
+            else assertTrue(payload.contentEquals(actual))
+            assertEquals(null, FabricToNeo2612SdkContext.findClassBytesInJars(listOf(jar), listOf("demo/Other.class")))
+        }
     }
 
     @Test
