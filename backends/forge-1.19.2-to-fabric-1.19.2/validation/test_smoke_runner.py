@@ -32,6 +32,32 @@ class SmokeEvidenceTest(unittest.TestCase):
     def test_exact_fixture(self):
         self.check()
 
+    def test_duplicate_tick_counts_in_either_order(self):
+        self.check()
+        report = self.rules.read_text(encoding="utf-8")
+        tick = next(row for row in self.step["rules"] if row["ruleId"].endswith(".tick"))
+        row = json.dumps(tick)
+        self.assertEqual(report.count(row), 1)
+        for key, wrong in (("changes", 0), ("hiddenChanges", 9)):
+            valid = f'"{key}": {tick[key]}'
+            invalid = f'"{key}": {wrong}'
+            for pair in ((invalid, valid), (valid, invalid)):
+                with self.subTest(pair=pair):
+                    duplicate = row.replace(valid, ", ".join(pair), 1)
+                    self.rules.write_text(report.replace(row, duplicate), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, f"Duplicate JSON field: {key}"):
+                        check_rules(self.rules, self.markdown)
+
+    def test_duplicate_report_and_decoded_pass_fields(self):
+        self.check()
+        report = self.rules.read_text(encoding="utf-8")
+        for key, field in (("dryRun", '"dryRun": true'), ("status", r'"\u0073tatus": "skipped"')):
+            with self.subTest(key=key):
+                duplicate = report.replace(f'"{key}":', f'{field}, "{key}":', 1)
+                self.rules.write_text(duplicate, encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, f"Duplicate JSON field: {key}"):
+                    check_rules(self.rules, self.markdown)
+
     def test_positive_matches_without_edits(self):
         tick = next(row for row in self.step["rules"] if row["ruleId"].endswith(".tick"))
         self.assertEqual(tick["accepted"], 2)

@@ -21,8 +21,11 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.io.TempDir
 import java.io.IOException
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.Base64
@@ -695,6 +698,154 @@ class ForgeToFabric1192Test {
         files.forEach { (file, text) -> assertEquals(text, Files.readString(file)) }
     }
 
+    private fun assertPublicationVeto(result: PassResult, key: String) {
+        val refusal = result.refusals.single()
+        assertEquals(LAYOUT, refusal.ruleId)
+        assertEquals(key, refusal.file.toString())
+        assertEquals(1, result.errorCount)
+        assertTrue(result.changes.isEmpty() && result.acceptedMatches.isEmpty() && result.fallbacks.isEmpty())
+        assertTrue(result.ruleOutcomes().all { it.changes == 0 && it.hiddenChanges == 0 })
+    }
+
+    // Directory mtimes can change on recovery. All other names, identities and bytes must survive.
+    private fun unaffected(path: Path, edited: String) = snapshot(path)
+        .filterKeys { it != Path.of(edited) }.mapValues { (_, details) -> details.first to details.third }
+
+    private fun lateRecipe(root: Path, existing: Boolean) {
+        val path = project(root)
+        val key = "src/main/resources/data/example/recipes/late.json"
+        val recipe = path.resolve(key)
+        Files.createDirectories(recipe.parent)
+        if (existing) Files.writeString(recipe, """{"type":"minecraft:crafting_shapeless"}""")
+        val conditional = """{"fabric:load_conditions":[{"condition":"fabric:all_mods_loaded","values":["optional"]}]}"""
+        val before = unaffected(path, key)
+        val descriptor = snapshot(path).getValue(Path.of(TOML))
+        var editorIdentity: Any? = null
+        val worker = ForgeToFabricPass(context, sdk) { file ->
+            if (file.fileName.toString() == "mods.toml") {
+                assertTrue(editorIdentity == null)
+                assertFalse(Files.exists(path.resolve(TOML)))
+                assertTrue(Files.exists(path.resolve(JSON)))
+                if (existing) Files.writeString(recipe, conditional, StandardOpenOption.TRUNCATE_EXISTING)
+                else Files.writeString(recipe, conditional, StandardOpenOption.CREATE_NEW)
+                editorIdentity = Files.readAttributes(recipe, BasicFileAttributes::class.java).fileKey()
+            }
+            Files.delete(file)
+        }
+        assertPublicationVeto(worker.apply(path), key)
+        assertEquals(requireNotNull(editorIdentity), Files.readAttributes(recipe, BasicFileAttributes::class.java).fileKey())
+        assertEquals(conditional, Files.readString(recipe))
+        assertEquals(descriptor, snapshot(path).getValue(Path.of(TOML)))
+        assertFalse(Files.exists(path.resolve(JSON)))
+        assertEquals(before, unaffected(path, key))
+    }
+
+    @Test fun recipeAddedInsideRetirementVetoesPublication(@TempDir root: Path) = lateRecipe(root, existing = false)
+
+    @Test fun recipeEditedInPlaceInsideRetirementVetoesPublication(@TempDir root: Path) = lateRecipe(root, existing = true)
+
+    @Test fun sameByteEditorSwapsCannotPassAsReviewedFiles(@TempDir root: Path) {
+        val asset = "src/main/resources/assets/example/textures/opaque.png"
+        for (key in listOf(TOML, lamp, asset)) {
+            val path = project(root)
+            val file = path.resolve(key)
+            if (key == asset) {
+                Files.createDirectories(file.parent)
+                Files.write(file, byteArrayOf(-1, 0, 7))
+            }
+            val before = unaffected(path, key)
+            val replacement = Files.copy(file, root.resolve("editor-save"))
+            val editor = Files.readAttributes(replacement, BasicFileAttributes::class.java)
+            assertTrue(editor.fileKey() != Files.readAttributes(file, BasicFileAttributes::class.java).fileKey())
+            val original = Files.readAllBytes(file)
+            fun swap() {
+                Files.move(replacement, file, ATOMIC_MOVE, REPLACE_EXISTING)
+            }
+            val worker = ForgeToFabricPass(context, sdk, beforeMove = { live ->
+                if (live == file) swap()
+            }) { privateFile ->
+                if (key == asset && privateFile.fileName.toString() == "mods.toml") swap()
+                Files.delete(privateFile)
+            }
+            assertPublicationVeto(worker.apply(path), key)
+            assertEquals(editor.fileKey(), Files.readAttributes(file, BasicFileAttributes::class.java).fileKey())
+            assertTrue(original.contentEquals(Files.readAllBytes(file)))
+            assertEquals(before, unaffected(path, key))
+        }
+    }
+
+    @Test fun inPlaceWriteToClaimedTomlIsRecovered(@TempDir root: Path) {
+        val path = project(root)
+        val before = unaffected(path, TOML)
+        val original = snapshot(path).getValue(Path.of(TOML))
+        val worker = ForgeToFabricPass(context, sdk) { file ->
+            if (file.fileName.toString() == "mods.toml") Files.writeString(file, "editor save")
+            Files.delete(file)
+        }
+        assertPublicationVeto(worker.apply(path), TOML)
+        assertEquals("editor save", Files.readString(path.resolve(TOML)))
+        assertEquals(original.first, snapshot(path).getValue(Path.of(TOML)).first)
+        assertEquals(before, unaffected(path, TOML))
+    }
+
+    @Test fun occupiedNameBlocksInstallAndRecoveryWithoutClobberingEitherFile(@TempDir root: Path) {
+        occupiedName(root, "settings.gradle")
+    }
+
+    @Test fun recreatedLiveTomlSurvivesRetirementAndRecovery(@TempDir root: Path) {
+        occupiedName(root, TOML)
+    }
+
+    private fun occupiedName(root: Path, name: String) {
+        val path = project(root)
+        val original = snapshot(path)
+        val key = Path.of(name)
+        val target = path.resolve(key)
+        fun save() {
+            Files.writeString(target, "editor save", StandardOpenOption.CREATE_NEW)
+        }
+        val worker = ForgeToFabricPass(context, sdk, beforeLink = { file ->
+            if (file == target) save()
+        }) { file ->
+            if (name == TOML && file.fileName.toString() == "mods.toml") save()
+            Files.delete(file)
+        }
+        val error = assertFailsWith<IOException> { worker.apply(path) }
+        if (name == TOML) assertTrue(error.cause is PublicationConflict)
+        else assertTrue(error.cause is FileAlreadyExistsException)
+        assertEquals("editor save", Files.readString(target))
+        val after = snapshot(path)
+        val retained = after.entries.single { it.value == original.getValue(key) }.key
+        assertEquals(2, retained.nameCount)
+        assertTrue(retained.getName(0).toString().startsWith(".modporter-"))
+        val recovery = requireNotNull(error.suppressed.single().message)
+        assertTrue(retained.joinToString("/") in recovery && path.toString() !in recovery)
+        assertFalse(Files.exists(path.resolve(JSON)))
+        original.filter { (file, details) -> file != key && details.third != null }.forEach { (file, details) ->
+            assertEquals(details, after.getValue(file))
+        }
+    }
+
+    @Test fun rollbackRestoresForeignDescriptorSwappedAtWithdrawal(@TempDir root: Path) {
+        val path = project(root)
+        val before = unaffected(path, JSON)
+        val target = path.resolve(JSON)
+        val editor = Files.writeString(root.resolve("editor-json"), "editor save")
+        val identity = Files.readAttributes(editor, BasicFileAttributes::class.java).fileKey()
+        val worker = ForgeToFabricPass(context, sdk, beforeMove = { file ->
+            if (file == target) Files.move(editor, file, ATOMIC_MOVE, REPLACE_EXISTING)
+        }) { file ->
+            if (file.fileName.toString() == "mods.toml") throw IOException("retirement failed")
+            Files.delete(file)
+        }
+        val error = assertFailsWith<IOException> { worker.apply(path) }
+        assertEquals("retirement failed", error.cause?.message)
+        assertTrue(error.suppressed.isEmpty())
+        assertEquals(identity, Files.readAttributes(target, BasicFileAttributes::class.java).fileKey())
+        assertEquals("editor save", Files.readString(target))
+        assertEquals(before, unaffected(path, JSON))
+    }
+
     @Test fun expandedRuleIdsAreDisjointFrom1201() {
         val names = listOf("layout", "sdk", "gradle", "metadata", "scope", "entrypoint", "registry",
             "lifecycle", "tick", "interaction", "command", "keybinding", "render", "tooltip")
@@ -710,7 +861,7 @@ class ForgeToFabric1192Test {
         val expected = pass().apply(control)
         lateinit var leftover: Path
         val worker = ForgeToFabricPass(context, sdk) { file ->
-            if (file == path.resolve(TOML)) Files.delete(file)
+            if (!file.fileName.toString().endsWith(".json")) Files.delete(file)
             else {
                 leftover = file
                 throw IOException("locked staging link $file")
@@ -724,7 +875,8 @@ class ForgeToFabric1192Test {
         assertFalse(Files.exists(path.resolve(TOML)))
         assertTrue(Files.isSameFile(path.resolve(JSON), leftover))
         assertEquals(snapshot(control).mapValues { it.value.third },
-            snapshot(path).filterKeys { it != path.relativize(leftover) }.mapValues { it.value.third })
+            snapshot(path).filterKeys { !it.startsWith(path.relativize(leftover.parent)) }.mapValues { it.value.third })
+        assertEquals(listOf(leftover), Files.list(leftover.parent).use { it.toList() })
         assertTrue("onInitialize()" in Files.readString(path.resolve(lamp)))
         val note = result.notes.single()
         assertEquals("Publication cleanup", note.section)
@@ -735,7 +887,11 @@ class ForgeToFabric1192Test {
         val path = project(root)
         val before = snapshot(path)
         val worker = ForgeToFabricPass(context, sdk) { file ->
-            throw IOException(if (file == path.resolve(TOML)) "retirement failed" else "cleanup failed")
+            when {
+                file.fileName.toString() == "mods.toml" -> throw IOException("retirement failed")
+                file.fileName.toString().endsWith(".json") -> throw IOException("cleanup failed")
+                else -> Files.delete(file)
+            }
         }
         val failure = assertFailsWith<IOException> { worker.apply(path) }
         assertEquals("retirement failed", failure.cause?.message)

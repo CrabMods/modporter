@@ -20,12 +20,22 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-EXPECTED = json.loads((BACKEND / "src/test/resources/forge1192-outcomes.json").read_bytes())
+def unique_fields(pairs):
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError(f"Duplicate JSON field: {key}")
+        fields[key] = value
+    return fields
+
+
+EXPECTED = json.loads((BACKEND / "src/test/resources/forge1192-outcomes.json").read_bytes(),
+                      object_pairs_hook=unique_fields)
 EDIT = re.compile(r"^- \*\*([^*\r\n]+):([1-9][0-9]*)\*\* - Convert \[([a-z0-9.-]+)]$", re.MULTILINE)
 
 
 def check_rules(path, markdown):
-    report = json.loads(path.read_bytes())
+    report = json.loads(path.read_bytes(), object_pairs_hook=unique_fields)
     if report["route"] != ROUTE or report["schemaVersion"] != 1 or report["dryRun"] is not False:
         raise ValueError("Expected an applied 1.19.2 cross-loader report")
     step, = report["passes"]
@@ -96,7 +106,7 @@ def main():
     jar, = [f for f in (out / "build/libs").glob("*.jar")
             if not f.name.endswith(("-sources.jar", "-dev.jar", "-javadoc.jar"))]
     with zipfile.ZipFile(jar) as archive:
-        descriptor = json.loads(archive.read("fabric.mod.json"))
+        descriptor = json.loads(archive.read("fabric.mod.json"), object_pairs_hook=unique_fields)
         source = tomllib.loads((src / "src/main/resources/META-INF/mods.toml").read_text(encoding="utf-8"))
         mod, = source["mods"]
         if (descriptor["id"] != mod["modId"] or descriptor["version"] != mod["version"]

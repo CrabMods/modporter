@@ -4,7 +4,6 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
-import com.modporter.core.pipeline.ReportNote
 import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.registry.PipelineOptions
 import com.modporter.registry.SdkPair
@@ -14,8 +13,6 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 
 class ForgeToFabric1192RulePackProvider : RulePackProvider {
     override val id = "forge1192-fabric1192"
@@ -39,6 +36,8 @@ internal const val SDK = "forge1192-fabric1192.sdk"
 internal class ForgeToFabricPass(
     private val context: MigrationContext,
     private val sdk: SdkPair?,
+    private val beforeMove: (Path) -> Unit = {},
+    private val beforeLink: (Path) -> Unit = {},
     private val unlink: (Path) -> Unit = { Files.delete(it) }
 ) : Pass {
     override val name = "Forge 1.19.2 to Fabric 1.19.2 (PROTOCOL_V1)"
@@ -56,15 +55,16 @@ internal class ForgeToFabricPass(
         fun refused(reason: String, line: Int = 1) = PassResult(name, emptyList(),
             refusals = listOf(RuleRefusal(rule, reportPath(file), line, reason)), registeredRuleIds = registeredRuleIds)
 
-        val before: Map<String, String>
-        val writes = linkedMapOf<String, String?>()
+        val reviewed: ProjectInputs
+        val writes = linkedMapOf<String, String>()
         val changes = mutableListOf<Change>()
         val matches: List<String>
         fun record(path: String, line: Int, owner: String, from: String, to: String) {
             changes += Change(reportPath(path), line, "Convert [$owner]", from, to, Confidence.MEDIUM, owner)
         }
         try {
-            before = inspect(root) { file = it }
+            reviewed = inspect(root) { file = it }
+            val before = reviewed.text
             rule = GRADLE
             file = "build.gradle"
             val build = ForgeGradlePass.plan(before, context) { file = it }
@@ -92,14 +92,13 @@ internal class ForgeToFabricPass(
             file = JSON
             val descriptor = ForgeMetadataPass.render(metadata, result.main(), result.client())
             writes[JSON] = descriptor
-            writes[TOML] = null
             record(JSON, 1, METADATA, "", descriptor)
             record(TOML, 1, METADATA, before.getValue(TOML), "")
             rule = LAYOUT
             file = "."
             val current = inspect(root) { file = it }
             file = "."
-            require(current == before) { "Project changed while planning migration" }
+            require(current.images == reviewed.images) { "Project changed while planning migration" }
         } catch (e: JavaMigration.Refusal) {
             rule = e.rule
             file = e.path
@@ -115,8 +114,14 @@ internal class ForgeToFabricPass(
             val safe = reason?.takeIf { it.isNotBlank() && it.none { ch -> ch in "/\\\r\n" } }
             return refused(safe ?: "Cannot verify project input")
         }
-        // Publication failures propagate after rollback. Cleanup after commit is a separate diagnostic.
-        val notes = if (write) publish(root, before, writes) else emptyList()
+        // Only a fully recovered conflict can be reported as a zero-change refusal.
+        val notes = try {
+            if (write) ProjectPublication(root, reviewed.images, beforeMove, beforeLink, unlink).publish(writes)
+            else emptyList()
+        } catch (conflict: PublicationConflict) {
+            file = conflict.key
+            return refused("Project changed during publication")
+        }
         return PassResult(name, changes, notes = notes, acceptedMatches = matches, registeredRuleIds = registeredRuleIds)
     }
 
@@ -131,9 +136,12 @@ internal class ForgeToFabricPass(
         return if (relative.fileSystem.separator == "/") relative else SlashPath(relative)
     }
 
-    private fun inspect(root: Path, checking: (String) -> Unit): Map<String, String> {
+    private data class ProjectInputs(val text: Map<String, String>, val images: Map<String, FileImage>)
+
+    private fun inspect(root: Path, checking: (String) -> Unit): ProjectInputs {
         require(root.toRealPath() == root && Files.isDirectory(root, NOFOLLOW_LINKS)) { "Indirect project root" }
         val read = mutableMapOf<String, String>()
+        val images = mutableMapOf<String, FileImage>()
         val required = setOf("settings.gradle", "build.gradle", "gradle.properties", TOML, WRAPPER)
         val sourcePath = Regex("""src/main/java/(?:[A-Za-z_$][A-Za-z0-9_$]*/)+[A-Za-z_$][A-Za-z0-9_$]*\.java""")
         Files.walk(root).use { stream ->
@@ -142,6 +150,8 @@ internal class ForgeToFabricPass(
                 if (key.substringBefore('/') in setOf(".git", ".gradle", "build", "out", "run")) return@forEach
                 checking(key.ifEmpty { "." })
                 require(!Files.isSymbolicLink(path) && path.toRealPath() == path) { "Indirect path" }
+                // Include directories, pack.mcmeta and opaque assets, even when no rewrite reads them.
+                if (isResource(key)) images[key] = FileImage.read(path)
                 if (Files.isDirectory(path, NOFOLLOW_LINKS)) return@forEach
                 require(Files.isRegularFile(path, NOFOLLOW_LINKS)) { "Unexpected file" }
                 val lower = key.lowercase()
@@ -150,7 +160,7 @@ internal class ForgeToFabricPass(
                     "Unproven source path"
                 }
                 when {
-                    key in required || java -> read[key] = Files.readString(path)
+                    key in required || java -> read[key] = images.getOrPut(key) { FileImage.read(path) }.text()
                     key == "gradle/wrapper/gradle-wrapper.jar" -> Unit
                     lower.contains("mixin") || lower.contains("accesstransformer") ||
                         lower.contains("coremod") || lower.endsWith(".accesswidener") ||
@@ -165,9 +175,7 @@ internal class ForgeToFabricPass(
                         error("Unsupported module, build logic or loader resource")
                     (key.startsWith("src/main/resources/data/") || key.startsWith("src/main/resources/assets/")) &&
                         lower.endsWith(".json") -> {
-                        val text = Files.readString(path)
-                        ResourceConditions.verify(key, text)
-                        read[key] = text
+                        ResourceConditions.verify(key, images.getValue(key).text())
                     }
                     key.startsWith("src/") -> require(key == "src/main/resources/pack.mcmeta" ||
                         key.startsWith("src/main/resources/assets/") || key.startsWith("src/main/resources/data/")) {
@@ -185,78 +193,6 @@ internal class ForgeToFabricPass(
         }
         require(read.keys.any { it.endsWith(".java") }) { "No Java sources" }
         require(Files.notExists(root.resolve(JSON), NOFOLLOW_LINKS)) { "Fabric descriptor already exists" }
-        return read
-    }
-
-    /**
-     * Publish only a fully admitted project. Stage all new bytes beside their destinations first.
-     * Link the new descriptor without clobbering an intervening writer. Retire the parsed TOML last.
-     * An I/O error propagates after reverse-order restoration, never as a successful partial port.
-     */
-    private fun publish(root: Path, before: Map<String, String>, edits: Map<String, String?>): List<ReportNote> {
-        val staged = linkedMapOf<String, Path>()
-        val pending = linkedSetOf<Path>()
-        val notes = mutableListOf<ReportNote>()
-        var publicationError: IOException? = null
-        val applied = mutableListOf<String>()
-        fun stage(key: String, text: String): Path {
-            val temp = Files.createTempFile(root.resolve(key).parent, ".modporter-", ".tmp")
-            pending.add(temp)
-            return Files.writeString(temp, text)
-        }
-        fun unchanged(key: String): Boolean {
-            val file = root.resolve(key)
-            return Files.isRegularFile(file, NOFOLLOW_LINKS) && file.toRealPath() == file &&
-                Files.readString(file) == before.getValue(key)
-        }
-        try {
-            for ((key, text) in edits) {
-                if (text != null) staged[key] = stage(key, text)
-            }
-            for ((key, temp) in staged) {
-                val file = root.resolve(key)
-                if (key == JSON) {
-                    Files.createLink(file, temp)
-                } else {
-                    check(unchanged(key)) { "Input changed during publication: $key" }
-                    Files.move(temp, file, ATOMIC_MOVE, REPLACE_EXISTING)
-                    pending.remove(temp)
-                }
-                applied.add(key)
-            }
-            check(unchanged(TOML)) { "Descriptor changed during publication" }
-            unlink(root.resolve(TOML)) // Commit point. No fallible publication operations follow.
-        } catch (failure: Exception) {
-            applied.asReversed().forEach { key ->
-                try {
-                    val file = root.resolve(key)
-                    check(Files.readString(file) == edits.getValue(key)) { "Concurrent change during rollback: $key" }
-                    if (key == JSON) {
-                        check(Files.isSameFile(file, staged.getValue(key)))
-                        Files.delete(file)
-                    } else {
-                        val restore = stage(key, before.getValue(key))
-                        Files.move(restore, file, ATOMIC_MOVE, REPLACE_EXISTING)
-                        pending.remove(restore)
-                    }
-                } catch (rollback: Exception) {
-                    failure.addSuppressed(rollback)
-                }
-            }
-            publicationError = IOException("Could not publish Forge to Fabric plan", failure)
-            throw publicationError
-        } finally {
-            for (temp in pending) {
-                try {
-                    unlink(temp)
-                } catch (cleanup: Exception) {
-                    val error = publicationError
-                    if (error != null) error.addSuppressed(cleanup)
-                    else notes += ReportNote("Publication cleanup",
-                        "Migration committed. Could not remove staging link " + root.relativize(temp).joinToString("/"))
-                }
-            }
-        }
-        return notes
+        return ProjectInputs(read, images)
     }
 }
