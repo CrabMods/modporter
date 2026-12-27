@@ -1257,6 +1257,9 @@ internal class Fabric262To2612AstResolver(
             "net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider.EntityTypeTagsProvider" to setOf("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider"),
             "net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider.FluidTagsProvider" to setOf("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider"),
             "net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider.BlockEntityTypeTagsProvider" to setOf("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider"),
+            "net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider" to setOf("net.minecraft.data.tags.TagsProvider"),
+            "net.minecraft.data.tags.BlockItemTagAppender" to setOf("net.minecraft.data.tags.TagAppender"),
+            "net.minecraft.data.tags.TagAppender" to setOf("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagAppender"),
         )
 
         val OFFICIAL_FIELD_TYPES: Map<Pair<String, String>, String> = mapOf(
@@ -1288,6 +1291,15 @@ internal class Fabric262To2612AstResolver(
             ("net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking.Context" to "client") to "net.minecraft.client.Minecraft",
             ("net.minecraft.world.phys.shapes.CollisionContext" to "empty") to "net.minecraft.world.phys.shapes.CollisionContext",
             ("net.minecraft.world.phys.shapes.CollisionContext" to "emptyWithFluidCollisions") to "net.minecraft.world.phys.shapes.CollisionContext",
+            ("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider" to "builder") to "net.minecraft.data.tags.TagAppender",
+            ("net.minecraft.data.tags.TagsProvider" to "tag") to "net.minecraft.data.tags.TagAppender",
+            ("net.minecraft.data.tags.TagAppender" to "add") to "net.minecraft.data.tags.TagAppender",
+            ("net.minecraft.data.tags.TagAppender" to "addAll") to "net.minecraft.data.tags.TagAppender",
+            ("net.minecraft.data.tags.TagAppender" to "addTag") to "net.minecraft.data.tags.TagAppender",
+            ("net.minecraft.data.tags.TagAppender" to "addOptional") to "net.minecraft.data.tags.TagAppender",
+            ("net.minecraft.data.tags.TagAppender" to "addOptionalTag") to "net.minecraft.data.tags.TagAppender",
+            ("net.minecraft.data.tags.TagAppender" to "setReplace") to "net.minecraft.data.tags.TagAppender",
+            ("net.minecraft.data.tags.TagAppender" to "forceAddTag") to "net.minecraft.data.tags.TagAppender",
             ("net.minecraft.world.phys.shapes.CollisionContext" to "of") to "net.minecraft.world.phys.shapes.CollisionContext",
             ("net.minecraft.world.phys.shapes.CollisionContext" to "positionContext") to "net.minecraft.world.phys.shapes.CollisionContext",
             ("net.minecraft.world.phys.shapes.CollisionContext" to "placementContext") to "net.minecraft.world.phys.shapes.CollisionContext",

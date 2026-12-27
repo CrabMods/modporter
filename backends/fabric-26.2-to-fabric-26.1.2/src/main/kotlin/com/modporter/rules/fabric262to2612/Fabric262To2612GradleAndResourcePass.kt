@@ -76,6 +76,19 @@ internal class Fabric262To2612GradleAndResourcePass(
 
         private val REMAP_LOOM_RX = Regex("""net\.fabricmc\.fabric-loom-remap""")
 
+        // Keep strings/comments opaque when establishing Gradle closure ownership.
+        private val PLUGIN_TOKEN = Regex(
+            """//[^\r\n]*|/\*[\s\S]*?\*/|"{3}[\s\S]*?"{3}|'{3}[\s\S]*?'{3}""" +
+                """|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_$][\w$]*|\S"""
+        )
+        private val LOOM_REQUEST = Regex(
+            """id[ \t]*(?:\([ \t]*["']net\.fabricmc\.fabric-loom["'][ \t]*\)|["']net\.fabricmc\.fabric-loom["'])"""
+        )
+        private val END_REQUEST = Regex("""[ \t]*(?://[^\r\n]*)?(?=[\r\n;}]|$)""")
+        private val MANAGED_VERSION = Regex(
+            """[ \t]+version[ \t]+(?:providers\.gradleProperty\([ \t]*(?:"[^"\r\n]+"|'[^'\r\n]+')[ \t]*\)(?:\.get\(\))?|[A-Za-z_][\w.]*|"[^"\r\n]+"|'[^'\r\n]+')"""
+        )
+
         private val DEP_MOD_BY_PROP = mapOf(
             "fabric_version" to "fabric-api",
             "fabric_api_version" to "fabric-api",
@@ -264,6 +277,10 @@ internal class Fabric262To2612GradleAndResourcePass(
                     "minecraft_version" -> if (oldVal == SOURCE_MC_VERSION || oldVal.startsWith("26.2.")) {
                         TARGET_MC_VERSION
                     } else null
+                    "minecraft_version_name" -> if (oldVal == SOURCE_MC_VERSION &&
+                        info.properties["minecraft_version"] == oldVal && usesVersionName(origBuildText)) {
+                        TARGET_MC_VERSION
+                    } else null
                     "loom_version", "fabric_loom_version" -> if (oldVal != TARGET_LOOM_VERSION) TARGET_LOOM_VERSION else null
                     in dynamicMcRangeProps -> migrateMinecraftRange(oldVal)
                     in dynamicLoaderRangeProps -> migrateFabricLoaderRange(oldVal, propsFile, lineNo, RULE_GRADLE_PROPERTIES, exec)
@@ -316,8 +333,29 @@ internal class Fabric262To2612GradleAndResourcePass(
             } else {
                 Regex("""id\s*\(?\s*(['"])net\.fabricmc\.fabric-loom\1\s*\)?\s+version\s+(['"])([^'"]+)\2""")
             }
-            val loomHit = loomRx.find(updated)
-            if (loomHit != null) {
+            val requests = loomRequests(updated, listOf("plugins"))
+            val request = requests.ids.singleOrNull()
+            val loomHit = request?.let { loomRx.matchAt(updated, it.range.first) }
+            if (requests.ids.size > 1) {
+                exec.match(RULE_LOOM_PLUGIN, buildFile, 1).refuse(
+                    "[NON_LOSSLESS_FEATURE] Conflicting root Loom plugin requests."
+                )
+            } else if (request != null && END_REQUEST.matchesAt(updated, request.range.last + 1)) {
+                // A project-level explicit version overrides a pluginManagement default.
+                // Keep the settings script, helper expressions and other subprojects intact.
+                val lineNo = lineNumberAt(updated, request.range.first)
+                val match = exec.match(RULE_LOOM_PLUGIN, buildFile, lineNo)
+                if (!hasManagedLoomDefault(root)) {
+                    match.refuse("[NON_LOSSLESS_FEATURE] Unversioned Loom requires one unambiguous pluginManagement default.")
+                } else {
+                    val rep = if (info.isKotlinDsl) "id(\"$TARGET_LOOM_PLUGIN\") version \"$TARGET_LOOM_VERSION\"" else
+                        "id '$TARGET_LOOM_PLUGIN' version '$TARGET_LOOM_VERSION'"
+                    updated = updated.replaceRange(request.range, rep)
+                    changes.add(Change(buildFile, lineNo, "Pin settings-managed Loom to $TARGET_LOOM_VERSION",
+                        request.value, rep, Confidence.HIGH, RULE_LOOM_PLUGIN))
+                    match.accept()
+                }
+            } else if (loomHit != null) {
                 val verGroup = if (info.isKotlinDsl) loomHit.groupValues[1] else loomHit.groupValues[3]
                 if (!verGroup.contains("$")) {
                     val before = loomHit.value
@@ -665,6 +703,59 @@ internal class Fabric262To2612GradleAndResourcePass(
             }
         }
         return result
+    }
+
+    // A display override can be a custom release label. Only follow a literal key
+    // actually read as a project property when it mirrors the source game version.
+    private fun usesVersionName(script: String): Boolean {
+        val tokens = PLUGIN_TOKEN.findAll(script).map { it.value }
+            .filterNot { it.startsWith("//") || it.startsWith("/*") }.toList()
+        val keys = mutableSetOf("'minecraft_version_name'", "\"minecraft_version_name\"")
+        for (i in tokens.indices) {
+            val token = tokens[i]
+            if (token == "minecraft_version_name" && tokens.getOrNull(i - 1) == "." &&
+                tokens.getOrNull(i - 2) == "project") return true
+            if (token !in keys) continue
+            if (tokens.getOrNull(i - 1) == "(" && tokens.getOrNull(i - 2) in setOf("property", "findProperty", "hasProperty") &&
+                tokens.getOrNull(i - 3) == "." && tokens.getOrNull(i - 4) == "project") return true
+            if (tokens.getOrNull(i - 1) == "=" && tokens.getOrNull(i - 3) in setOf("String", "def", "val") &&
+                tokens[i - 2].matches(Regex("""[A-Za-z_]\w*"""))) keys.add(tokens[i - 2])
+        }
+        return false
+    }
+
+    private data class LoomRequests(val ids: List<MatchResult>, val overrides: Boolean)
+
+    private fun loomRequests(script: String, owner: List<String>): LoomRequests {
+        val ids = mutableListOf<MatchResult>()
+        val scope = mutableListOf<String>()
+        var previous = ""
+        var overrides = false
+        for (token in PLUGIN_TOKEN.findAll(script)) {
+            val word = token.value
+            if (word.startsWith("//") || word.startsWith("/*")) continue
+            when (word) {
+                "{" -> scope.add(previous)
+                "}" -> if (scope.isNotEmpty()) scope.removeAt(scope.lastIndex)
+                "resolutionStrategy", "includeBuild" -> if ("pluginManagement" in scope) overrides = true
+                "id" -> if (scope == owner && previous != ".") {
+                    LOOM_REQUEST.matchAt(script, token.range.first)?.let { ids.add(it) }
+                }
+            }
+            previous = word
+        }
+        return LoomRequests(ids, overrides)
+    }
+
+    private fun hasManagedLoomDefault(root: Path): Boolean {
+        val settings = listOf("settings.gradle", "settings.gradle.kts").map { root.resolve(it) }
+            .singleOrNull { Files.isRegularFile(it, java.nio.file.LinkOption.NOFOLLOW_LINKS) } ?: return false
+        val script = settings.readText()
+        val defaults = loomRequests(script, listOf("pluginManagement", "plugins"))
+        if (defaults.overrides) return false
+        val request = defaults.ids.singleOrNull() ?: return false
+        val version = MANAGED_VERSION.matchAt(script, request.range.last + 1) ?: return false
+        return END_REQUEST.matchesAt(script, version.range.last + 1)
     }
 
     private fun checkThirdParty262Dependencies(

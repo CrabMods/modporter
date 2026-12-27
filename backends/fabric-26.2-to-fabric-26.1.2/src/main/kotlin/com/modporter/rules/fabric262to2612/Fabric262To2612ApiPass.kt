@@ -122,6 +122,7 @@ internal class Fabric262To2612ApiPass(
             "net.minecraft.world.level.block.SpeleothemBlock" to "SpeleothemBlock was introduced in Minecraft 26.2 and does not exist in 26.1.2.",
             "net.minecraft.world.level.block.ColorCollection" to "ColorCollection runtime wrapper does not exist in Minecraft 26.1.2.",
             "net.minecraft.world.level.block.WeatheringCopperCollection" to "WeatheringCopperCollection runtime wrapper does not exist in Minecraft 26.1.2.",
+            "net.minecraft.data.tags.BlockItemTagAppender" to "BlockItemTagAppender was added in Minecraft 26.2 and does not exist in 26.1.2.",
         )
 
         private val UNSUPPORTED_FABRIC_TYPES = mapOf(
@@ -279,6 +280,7 @@ internal class Fabric262To2612ApiPass(
             add("net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessor")
             add("net.minecraft.data.tags.TagsProvider")
             add("net.minecraft.data.tags.TagAppender")
+            add("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagAppender")
             add("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider")
             add("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider.BlockTagsProvider")
             add("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider.ItemTagsProvider")
@@ -435,6 +437,189 @@ internal class Fabric262To2612ApiPass(
         return result
     }
 
+    // Both APIs spell this method "builder", and the erased descriptor on the base
+    // provider is identical. Only the generic signatures establish a ResourceKey appender.
+    private fun tagBuilderProblem(
+        call: MethodCallExpr,
+        receiver: String,
+        resolver: Fabric262To2612AstResolver,
+        direct: Boolean,
+    ): String? {
+        val base = "net/fabricmc/fabric/api/datagen/v1/provider/FabricTagsProvider"
+        val tag = "Lnet/minecraft/tags/TagKey"
+        val app = "Lnet/minecraft/data/tags/TagAppender"
+        val key = "Lnet/minecraft/resources/ResourceKey"
+        val erased = "($tag;)$app;"
+        val generic = "($tag<TT;>;)"
+        val targetProblem = "[MISSING_TARGET_SDK] FabricTagsProvider.builder(TagKey) needs the protected " +
+            "26.1.2 key-based TagAppender<ResourceKey<T>, T> signature."
+        val sourceProblem = "[MISSING_SOURCE_SDK] Unproven 26.2 FabricTagsProvider.builder(TagKey) signature."
+        fun proves(
+            members: Fabric262To2612SdkContext.ClassMembers?,
+            name: String,
+            descriptor: String,
+            signature: String,
+        ): Boolean {
+            val flags = members?.methodAccess?.get(name + descriptor) ?: return false
+            return flags and 0x0005 != 0 && flags and 0x004a == 0 &&
+                members.methodSignatures[name + descriptor] == signature &&
+                members.methodDescriptors[name]?.count { it == descriptor } == 1
+        }
+        val target = sdk.declaredMembersInTarget(base)
+        if (!proves(target, "builder", erased, "$generic$app<$key<TT;>;TT;>;") ||
+            target?.methodDescriptors?.get("builder")?.size != 1) return targetProblem
+        // The tag(TagKey) rewrite already proves its source owner independently.
+        if (!direct) return null
+        if (!proves(sdk.declaredMembersInSource(base), "builder", erased, "$generic$app<TT;>;"))
+            return sourceProblem
+        val type = when {
+            resolver.isSubtypeOrEqual(receiver, setOf(base.replace('/', '.') + ".BlockTagsProvider")) ->
+                "BlockTagsProvider" to "Lnet/minecraft/world/level/block/Block;"
+            resolver.isSubtypeOrEqual(receiver, setOf(base.replace('/', '.') + ".ItemTagsProvider")) ->
+                "ItemTagsProvider" to "Lnet/minecraft/world/item/Item;"
+            else -> return "[NON_LOSSLESS_FEATURE] Unproven FabricTagsProvider.builder receiver."
+        }
+        val child = base + "$" + type.first
+        val specialized = "Lnet/minecraft/data/tags/BlockItemTagAppender"
+        val src = sdk.declaredMembersInSource(child)
+        if (src?.superInternalName != base || !proves(
+                src,
+                "builder",
+                "($tag;)$specialized;",
+                "($tag<" + type.second + ">;)$specialized<" + type.second + ">;",
+            )
+        ) return sourceProblem
+        val intrinsic = base + "\$FabricIntrinsicHolderTagsProvider"
+        val dst = sdk.declaredMembersInTarget(child)
+        val middle = sdk.declaredMembersInTarget(intrinsic)
+        if (dst?.superInternalName != intrinsic || middle?.superInternalName != base ||
+            "builder" in dst.methods || "builder" in middle.methods) return targetProblem
+
+        // No expression escapes, aliases, assignments, or calls that rely on the 26.2-specific
+        // BlockItemTagAppender. Only key-based fluent calls with an equivalent API are safe.
+        val unsafe = "[NON_LOSSLESS_FEATURE] Unsupported or escaping FabricTagsProvider.builder chain."
+        if (call.typeArguments.isPresent || call.arguments[0] is NullLiteralExpr) return unsafe
+        var current = call
+        while (true) {
+            val parent = current.parentNode.orElse(null)
+            if (parent is ExpressionStmt && parent.parentNode.orElse(null) is com.github.javaparser.ast.stmt.BlockStmt)
+                return if (current === call) unsafe else null
+            if (parent !is MethodCallExpr || parent.scope.orElse(null) !== current ||
+                parent.typeArguments.isPresent || parent.arguments.size != 1) return unsafe
+            val argument = parent.arguments[0]
+            if (argument is NullLiteralExpr) return unsafe
+            val owner: String
+            val srcDesc: String
+            val dstDesc: String
+            val srcSig: String
+            val dstSig: String
+            when (parent.nameAsString) {
+                "add", "addOptional" -> {
+                    if (resolver.resolveExprType(argument)?.substringBefore('<') != "net.minecraft.resources.ResourceKey")
+                        return unsafe
+                    owner = app.drop(1)
+                    srcDesc = "($key;)$app;"
+                    dstDesc = "(Ljava/lang/Object;)$app;"
+                    srcSig = "($key<TT;>;)"
+                    dstSig = "(TE;)"
+                }
+                "addAll" -> {
+                    val container = resolveKeyContainerKind(argument, resolver) ?: return unsafe
+                    val jvmContainer = if (container == "Stream") "Ljava/util/stream/Stream" else "Ljava/util/Collection"
+                    owner = app.drop(1)
+                    srcDesc = "($jvmContainer;)$app;"
+                    dstDesc = "($jvmContainer;)$app;"
+                    srcSig = "($jvmContainer<$key<TT;>;>;)"
+                    dstSig = "($jvmContainer<TE;>;)"
+                }
+                "addTag", "addOptionalTag" -> {
+                    owner = app.drop(1)
+                    srcDesc = "($tag;)$app;"
+                    dstDesc = "($tag;)$app;"
+                    srcSig = generic
+                    dstSig = generic
+                }
+                "forceAddTag" -> {
+                    owner = "net/fabricmc/fabric/api/datagen/v1/provider/FabricTagAppender"
+                    srcDesc = "($tag;)$app;"
+                    dstDesc = "($tag;)$app;"
+                    srcSig = generic
+                    dstSig = generic
+                }
+                else -> return unsafe
+            }
+            if (!proves(sdk.declaredMembersInSource(owner), parent.nameAsString, srcDesc, "$srcSig$app<TT;>;"))
+                return sourceProblem
+            if (!proves(sdk.declaredMembersInTarget(owner), parent.nameAsString, dstDesc, "$dstSig$app<TE;TT;>;"))
+                return targetProblem
+            current = parent
+        }
+    }
+
+    private fun classifyKeyContainerType(
+        type: com.github.javaparser.ast.type.Type,
+        resolver: Fabric262To2612AstResolver,
+    ): String? {
+        val cit = type as? ClassOrInterfaceType ?: return null
+        val kind = when (resolver.resolveTypeFqn(cit)?.replace('$', '.')) {
+            "java.util.Collection", "java.util.List", "java.util.Set" -> "Collection"
+            "java.util.stream.Stream" -> "Stream"
+            else -> return null
+        }
+        val args = cit.typeArguments.orElse(null) ?: return null
+        if (args.size != 1) return null
+        val elem = args[0] as? ClassOrInterfaceType ?: return null
+        if (resolver.resolveTypeFqn(elem)?.replace('$', '.') != "net.minecraft.resources.ResourceKey") return null
+        return kind
+    }
+
+    private fun resolveKeyContainerKind(
+        expr: Expression,
+        resolver: Fabric262To2612AstResolver,
+    ): String? {
+        when (expr) {
+            is MethodCallExpr -> {
+                val scope = expr.scope.orElse(null)
+                if (scope != null && scope !is ThisExpr) return null
+                val encl = resolver.findEnclosingTypeAndFqn(expr)?.first ?: return null
+                val matches = encl.members.filterIsInstance<MethodDeclaration>().filter { md ->
+                    md.nameAsString == expr.nameAsString && (
+                        md.parameters.size == expr.arguments.size ||
+                            (md.parameters.isNotEmpty() && md.parameters.last().isVarArgs &&
+                                expr.arguments.size >= md.parameters.size - 1)
+                        )
+                }
+                if (matches.size != 1) return null
+                return classifyKeyContainerType(matches[0].type, resolver)
+            }
+            is NameExpr -> {
+                val targetName = expr.nameAsString
+                var cur: Node? = expr
+                while (cur != null) {
+                    if (cur is com.github.javaparser.ast.stmt.BlockStmt) {
+                        val hit = cur.statements.asReversed()
+                            .filterIsInstance<ExpressionStmt>()
+                            .mapNotNull { it.expression as? com.github.javaparser.ast.expr.VariableDeclarationExpr }
+                            .flatMap { it.variables }
+                            .firstOrNull { it.nameAsString == targetName }
+                        if (hit != null) return classifyKeyContainerType(hit.type, resolver)
+                    } else if (cur is MethodDeclaration) {
+                        val param = cur.parameters.firstOrNull { it.nameAsString == targetName }
+                        if (param != null) return classifyKeyContainerType(param.type, resolver)
+                    } else if (cur is TypeDeclaration<*>) {
+                        val field = cur.members.filterIsInstance<FieldDeclaration>()
+                            .flatMap { it.variables }
+                            .firstOrNull { it.nameAsString == targetName }
+                        if (field != null) return classifyKeyContainerType(field.type, resolver)
+                    }
+                    cur = cur.parentNode.orElse(null)
+                }
+                return null
+            }
+            else -> return null
+        }
+    }
+
     private fun checkPreRewriteRefusals(
         file: Path,
         cu: CompilationUnit,
@@ -488,11 +673,15 @@ internal class Fabric262To2612ApiPass(
             UNSUPPORTED_FABRIC_TYPES[fqn]?.let { msg ->
                 refuseOnce(RULE_UNSUPPORTED_LOADER_REFUSAL, line, "[UNSUPPORTED_LOADER_API] $msg ($fqn)")
             }
-            if (fqn == "net.minecraft.data.tags.TagAppender" && t.typeArguments.map { it.size == 1 }.orElse(false)) {
+            if ((fqn == "net.minecraft.data.tags.TagAppender" ||
+                    fqn == "net.fabricmc.fabric.api.datagen.v1.provider.FabricTagAppender") &&
+                t.typeArguments.map { it.size == 1 }.orElse(false)
+            ) {
+                val simple = fqn.substringAfterLast('.')
                 refuseOnce(
                     RULE_TAGS_PROVIDER_TAG_TO_BUILDER,
                     line,
-                    "[NON_LOSSLESS_FEATURE] Minecraft 26.2 TagAppender<T> (1 type parameter) is incompatible with 26.1.2 TagAppender<E, T> (2 type parameters)."
+                    "[NON_LOSSLESS_FEATURE] Minecraft 26.2 $simple<T> (1 type parameter) is incompatible with 26.1.2 $simple<E, T> (2 type parameters)."
                 )
             }
         }
@@ -564,17 +753,32 @@ internal class Fabric262To2612ApiPass(
                 if (!shadowedLocally && receiverFqn != null &&
                     resolver.isSubtypeOrEqual(receiverFqn, setOf("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider"))
                 ) {
-                    refuseOnce(
-                        RULE_UNSUPPORTED_LOADER_REFUSAL,
-                        line,
-                        "[UNSUPPORTED_LOADER_API] FabricTagsProvider.builder(TagKey) returns a 26.2 key-based TagAppender and cannot be losslessly backported to 26.1.2 valueLookupBuilder."
-                    )
+                    val next = mc.parentNode.orElse(null) as? MethodCallExpr
+                    val problem = if (next?.nameAsString == "getBuilder" && next.scope.orElse(null) === mc) {
+                        "[UNSUPPORTED_LOADER_API] FabricTagAppender.getBuilder() does not exist in 26.1.2."
+                    } else tagBuilderProblem(mc, receiverFqn, resolver, direct = true)
+                    if (problem != null) refuseOnce(RULE_UNSUPPORTED_LOADER_REFUSAL, line, problem)
                     continue
                 }
             }
 
             val scopeFqn = mc.scope.map { resolver.resolveExprType(it)?.replace('$', '.') }.orElse(null) ?: continue
             when {
+                mName == "getBuilder" && arity == 0 &&
+                    resolver.isSubtypeOrEqual(
+                        scopeFqn,
+                        setOf(
+                            "net.minecraft.data.tags.TagAppender",
+                            "net.fabricmc.fabric.api.datagen.v1.provider.FabricTagAppender",
+                            "net.minecraft.data.tags.BlockItemTagAppender",
+                        )
+                    ) -> {
+                    refuseOnce(
+                        RULE_UNSUPPORTED_LOADER_REFUSAL,
+                        line,
+                        "[UNSUPPORTED_LOADER_API] FabricTagAppender.getBuilder() was added in Fabric API 26.2 and does not exist in 26.1.2."
+                    )
+                }
                 scopeFqn == "com.mojang.blaze3d.pipeline.RenderPipeline.Builder" &&
                     mName in setOf("withVertexBinding", "withPrimitiveTopology", "withBindGroupLayout") -> {
                     refuseOnce(
@@ -2001,14 +2205,10 @@ internal class Fabric262To2612ApiPass(
                 )
                 continue
             }
-            if (sdk.targetClassIndex.isNotEmpty()) {
-                val ftagsMembers = sdk.declaredMembersInTarget("net/fabricmc/fabric/api/datagen/v1/provider/FabricTagsProvider")
-                if (ftagsMembers == null || "builder" !in ftagsMembers.methods) {
-                    exec.match(RULE_TAGS_PROVIDER_TAG_TO_BUILDER, file, line).refuse(
-                        "[MISSING_TARGET_SDK] Target 26.1.2 SDK does not provide FabricTagsProvider.builder(TagKey) required to backport TagsProvider.tag(TagKey)."
-                    )
-                    continue
-                }
+            val problem = tagBuilderProblem(mc, receiverFqn, resolver, direct = false)
+            if (problem != null) {
+                exec.match(RULE_TAGS_PROVIDER_TAG_TO_BUILDER, file, line).refuse(problem)
+                continue
             }
 
             val before = mc.toString()

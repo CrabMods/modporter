@@ -94,6 +94,10 @@ class Fabric262To2612MigrationTest {
         methodInvokes: Map<String, List<Triple<String, String, String>>> = emptyMap(),
         interfaces: List<String> = emptyList(),
         varargsMethods: Set<String> = emptySet(),
+        parentName: String = "java/lang/Object",
+        methodSignature: String? = null,
+        methodSignatures: Map<String, String> = emptyMap(),
+        methodAccess: Int = 1,
     ): ByteArray {
         val baos = ByteArrayOutputStream()
         val dos = DataOutputStream(baos)
@@ -127,7 +131,9 @@ class Fabric262To2612MigrationTest {
         }
 
         val thisClassIdx = addClass(internalName)
-        val superClassIdx = addClass("java/lang/Object")
+        val superClassIdx = addClass(parentName)
+        val hasAnySig = methodSignature != null || methodSignatures.isNotEmpty()
+        val signatureName = if (hasAnySig) addUtf8("Signature") else -1
         val ifaceClassIdxs = interfaces.map { addClass(it) }
         val intDescIdx = addUtf8("I")
         val defaultMethodDescIdx = addUtf8("()V")
@@ -138,8 +144,9 @@ class Fabric262To2612MigrationTest {
             val mNameIdx = addUtf8(m)
             val mDescIdx = methodDescs[m]?.let { addUtf8(it) } ?: defaultMethodDescIdx
             val invokeCpIdxs = methodInvokes[m]?.map { (owner, name, desc) -> addMethodRef(owner, name, desc) }
-            val access = if (m in varargsMethods) 0x0081 else 0x0001
-            Triple(mNameIdx to access, mDescIdx, invokeCpIdxs)
+            val sigIdx = (methodSignatures[m] ?: methodSignature)?.let { addUtf8(it) } ?: -1
+            val access = if (m in varargsMethods) 0x0081 else methodAccess
+            listOf(mNameIdx, access, mDescIdx, invokeCpIdxs, sigIdx)
         }
 
         dos.writeInt(0xCAFEBABE.toInt())
@@ -177,9 +184,15 @@ class Fabric262To2612MigrationTest {
         }
 
         dos.writeShort(methods.size)
-        for ((nameAndAccess, mDescIdx, invokeCpIdxs) in methodMeta) {
-            dos.writeShort(nameAndAccess.second)
-            dos.writeShort(nameAndAccess.first)
+        for (meta in methodMeta) {
+            val mNameIdx = meta[0] as Int
+            val access = meta[1] as Int
+            val mDescIdx = meta[2] as Int
+            @Suppress("UNCHECKED_CAST")
+            val invokeCpIdxs = meta[3] as List<Int>?
+            val sigIdx = meta[4] as Int
+            dos.writeShort(access)
+            dos.writeShort(mNameIdx)
             dos.writeShort(mDescIdx)
             if (invokeCpIdxs != null) {
                 val codeBytes = ByteArrayOutputStream()
@@ -199,6 +212,11 @@ class Fabric262To2612MigrationTest {
                 dos.write(code)
                 dos.writeShort(0) // exceptions
                 dos.writeShort(0) // sub-attrs
+            } else if (sigIdx >= 0) {
+                dos.writeShort(1)
+                dos.writeShort(signatureName)
+                dos.writeInt(2)
+                dos.writeShort(sigIdx)
             } else {
                 dos.writeShort(0)
             }
@@ -225,6 +243,145 @@ class Fabric262To2612MigrationTest {
             jos.closeEntry()
         }
         return jarPath
+    }
+
+    private fun builderFixture(
+        name: String,
+        target: Boolean,
+        descriptor: String = "(Lnet/minecraft/tags/TagKey;)Lnet/minecraft/data/tags/TagAppender;",
+        badGeneric: Boolean = false,
+        access: Int = 4,
+    ): Path {
+        val provider = "net/fabricmc/fabric/api/datagen/v1/provider/FabricTagsProvider"
+        val block = provider + "\$BlockTagsProvider"
+        val mid = provider + "\$FabricIntrinsicHolderTagsProvider"
+        val tag = "Lnet/minecraft/tags/TagKey"
+        val app = "net/minecraft/data/tags/TagAppender"
+        val key = "Lnet/minecraft/resources/ResourceKey"
+        val b = "Lnet/minecraft/world/level/block/Block;"
+        val special = "Lnet/minecraft/data/tags/BlockItemTagAppender"
+        val generic = if (target && !badGeneric) "$key<TT;>;TT;" else "TT;"
+        val tables = mutableMapOf(
+            provider to minimalClassBytes(
+                provider, emptyList(), listOf("builder"),
+                mapOf("builder" to descriptor),
+                methodSignature = "($tag<TT;>;)L$app<$generic>;",
+                methodAccess = access,
+            ),
+            app to minimalClassBytes(
+                app, emptyList(), listOf("addOptionalTag", "addAll"),
+                mapOf(
+                    "addOptionalTag" to "($tag;)L$app;",
+                    "addAll" to "(Ljava/util/Collection;)L$app;",
+                ),
+                methodSignatures = mapOf(
+                    "addOptionalTag" to "($tag<TT;>;)L$app<" + (if (target) "TE;TT;" else "TT;") + ">;",
+                    "addAll" to "(Ljava/util/Collection<" + (if (target) "TE;" else "$key<TT;>;") + ">;)L$app<" + (if (target) "TE;TT;" else "TT;") + ">;",
+                ),
+            ),
+        )
+        if (target) {
+            tables[block] = minimalClassBytes(block, emptyList(), emptyList(), parentName = mid)
+            tables[mid] = minimalClassBytes(mid, emptyList(), emptyList(), parentName = provider)
+        } else {
+            tables[block] = minimalClassBytes(
+                block, emptyList(), listOf("builder"),
+                mapOf("builder" to "($tag;)$special;"),
+                parentName = provider,
+                methodSignature = "($tag<$b>;)$special<$b>;",
+                methodAccess = 4,
+            )
+        }
+        return tempDir.resolve("$name.jar").also { writeSyntheticJar(it, tables) }
+    }
+
+    @Test
+    fun pairedBuilderRejectsAbsentWrongErasedAndWrongGenericContractsAndEscapes() {
+        val validSource = builderFixture("good-source", false)
+        val validTarget = builderFixture("good-target", true)
+        val call = "builder(BlockTags.MINEABLE_WITH_PICKAXE).addOptionalTag(BlockTags.LEAVES);"
+        fun checkCase(name: String, source: Path?, target: Path?, expected: String, body: String = call) {
+            val dir = tempDir.resolve("case-$name")
+            val file = "com/synth/demo/Provider.java"
+            writeProject(
+                dir,
+                javaFiles = mapOf(
+                    file to """
+                        package com.synth.demo;
+                        import net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider;
+                        import net.minecraft.tags.BlockTags;
+                        class Provider extends FabricTagsProvider.BlockTagsProvider {
+                            void work() { $body }
+                        }
+                    """.trimIndent(),
+                ),
+            )
+            val input = dir.resolve("src/main/java/$file")
+            val before = input.readText()
+            val result = Fabric262To2612ApiPass(
+                Fabric262To2612SdkContext(sourceJarOverride = source, targetJarOverride = target)
+            ).apply(dir)
+            assertTrue(
+                result.refusals.any {
+                    it.ruleId == Fabric262To2612ApiPass.RULE_UNSUPPORTED_LOADER_REFUSAL &&
+                        it.reason.contains(expected)
+                },
+                "$name " + result.refusals,
+            )
+            assertEquals(before, input.readText())
+        }
+        checkCase("empty", null, null, "[MISSING_TARGET_SDK]")
+        checkCase("no-source", null, validTarget, "[MISSING_SOURCE_SDK]")
+        checkCase("arity", validSource, builderFixture("arity", true, "()V"), "[MISSING_TARGET_SDK]")
+        checkCase(
+            "parameter", validSource,
+            builderFixture("parameter", true, "(Ljava/lang/Object;)Lnet/minecraft/data/tags/TagAppender;"),
+            "[MISSING_TARGET_SDK]",
+        )
+        checkCase(
+            "return", validSource,
+            builderFixture("return", true, "(Lnet/minecraft/tags/TagKey;)Ljava/lang/Object;"),
+            "[MISSING_TARGET_SDK]",
+        )
+        checkCase("generic", validSource, builderFixture("generic", true, badGeneric = true), "[MISSING_TARGET_SDK]")
+        checkCase("static", validSource, builderFixture("static", true, access = 9), "[MISSING_TARGET_SDK]")
+        checkCase("private", validSource, builderFixture("private", true, access = 2), "[MISSING_TARGET_SDK]")
+        checkCase("wrong-source", builderFixture("wrong-source", false, "()V"), validTarget, "[MISSING_SOURCE_SDK]")
+        checkCase("escape", validSource, validTarget, "[NON_LOSSLESS_FEATURE]", "var x = $call")
+        checkCase(
+            "unsupported", validSource, validTarget, "[NON_LOSSLESS_FEATURE]",
+            "builder(BlockTags.LEAVES).add(unknown());",
+        )
+        checkCase(
+            "addAll-non-key-list", validSource, validTarget, "[NON_LOSSLESS_FEATURE]",
+            "java.util.List<net.minecraft.world.level.block.Block> bs = null; builder(BlockTags.LEAVES).addAll(bs);",
+        )
+
+        // Positive: builder(TagKey).addAll(keys(...)) with List<ResourceKey<Block>> passes paired-SDK verification
+        val dirAddAllOk = tempDir.resolve("case-addAll-key-list-ok")
+        writeProject(
+            dirAddAllOk,
+            javaFiles = mapOf(
+                "com/synth/demo/AddAllProvider.java" to """
+                    package com.synth.demo;
+                    import java.util.List;
+                    import net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider;
+                    import net.minecraft.resources.ResourceKey;
+                    import net.minecraft.tags.BlockTags;
+                    import net.minecraft.world.level.block.Block;
+                    class AddAllProvider extends FabricTagsProvider.BlockTagsProvider {
+                        private static List<ResourceKey<Block>> keys(Block... bs) { return List.of(); }
+                        void work(Block a, Block b) {
+                            builder(BlockTags.MINEABLE_WITH_PICKAXE).addAll(keys(a, b));
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val addAllOkRes = Fabric262To2612ApiPass(
+            Fabric262To2612SdkContext(sourceJarOverride = validSource, targetJarOverride = validTarget)
+        ).apply(dirAddAllOk)
+        assertTrue(addAllOkRes.refusals.isEmpty(), "${addAllOkRes.refusals}")
     }
 
     private fun targetSdkWithLoaderAndFapi(): Fabric262To2612SdkContext {
@@ -809,7 +966,7 @@ class Fabric262To2612MigrationTest {
     }
 
     @Test
-    fun `refuses 26_2-only APIs, EntityTypes SULFUR_CUBE, non-lossless BlendFactor, ignoreChecks true, impure toggle, and FabricTagsProvider builder explicitly`() {
+    fun `refuses 26_2-only APIs, EntityTypes SULFUR_CUBE, non-lossless BlendFactor, ignoreChecks true, impure toggle, and FabricTagAppender getBuilder explicitly`() {
         val dir = tempDir.resolve("refusal-suite")
         writeProject(
             dir,
@@ -821,9 +978,11 @@ class Fabric262To2612MigrationTest {
                     import com.mojang.blaze3d.platform.BlendFactor;
                     import com.mojang.blaze3d.textures.GpuFormat;
                     import net.fabricmc.fabric.api.advancement.v1.AdvancementEvents;
+                    import net.fabricmc.fabric.api.datagen.v1.provider.FabricTagAppender;
                     import net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider;
                     import net.minecraft.client.Minecraft;
                     import net.minecraft.client.gui.Gui;
+                    import net.minecraft.data.tags.BlockItemTagAppender;
                     import net.minecraft.tags.BlockItemTags;
                     import net.minecraft.tags.TagKey;
                     import net.minecraft.world.entity.EntitySpawnReason;
@@ -848,10 +1007,12 @@ class Fabric262To2612MigrationTest {
                         }
                         public void bad8() { Minecraft.getInstance().gui.hud.toggle(); }
                         public Object bad9(Gui detached) { return detached.screen(); }
-                        public void bad10(FabricTagsProvider.BlockTagsProvider p, TagKey<Block> k) { p.builder(k); }
+                        public Object bad10(FabricTagsProvider.BlockTagsProvider p, TagKey<Block> k) { return p.builder(k).getBuilder(); }
                         public Object bad11() { return GpuFormat.class; }
                         public Object bad12() { return AdvancementEvents.class; }
                         public Object bad13() { return BlockItemTags.CONCRETE_POWDERS.item(); }
+                        public Object bad14(FabricTagAppender<Block> a) { return a; }
+                        public Object bad15(BlockItemTagAppender<Block> b) { return b; }
                     }
                 """.trimIndent() + "\n"
             ),
@@ -867,10 +1028,12 @@ class Fabric262To2612MigrationTest {
         assertTrue(res.refusals.any { it.reason.contains("ignoreChecks") && it.reason.contains("[NON_LOSSLESS_FEATURE]") }, "${res.refusals}")
         assertTrue(res.refusals.any { it.reason.contains("[EVALUATION_ORDER_UNSAFE]") && it.reason.contains("toggle") }, "${res.refusals}")
         assertTrue(res.refusals.any { it.reason.contains("Detached Gui.screen") && it.reason.contains("[NON_LOSSLESS_FEATURE]") }, "${res.refusals}")
-        assertTrue(res.refusals.any { it.reason.contains("[UNSUPPORTED_LOADER_API]") && it.reason.contains("FabricTagsProvider.builder") }, "${res.refusals}")
+        assertTrue(res.refusals.any { it.reason.contains("[UNSUPPORTED_LOADER_API]") && it.reason.contains("FabricTagAppender.getBuilder()") }, "${res.refusals}")
         assertTrue(res.refusals.any { it.reason.contains("GpuFormat") && it.reason.contains("[NON_LOSSLESS_FEATURE]") }, "${res.refusals}")
         assertTrue(res.refusals.any { it.reason.contains("AdvancementEvents") && it.reason.contains("[UNSUPPORTED_LOADER_API]") }, "${res.refusals}")
         assertTrue(res.refusals.any { it.reason.contains("CONCRETE_POWDERS") && it.reason.contains("[MISSING_TARGET_SDK]") }, "${res.refusals}")
+        assertTrue(res.refusals.any { it.reason.contains("FabricTagAppender<T>") && it.reason.contains("[NON_LOSSLESS_FEATURE]") }, "${res.refusals}")
+        assertTrue(res.refusals.any { it.reason.contains("BlockItemTagAppender") && it.reason.contains("[NON_LOSSLESS_FEATURE]") }, "${res.refusals}")
     }
 
     @Test
@@ -1363,17 +1526,8 @@ class Fabric262To2612MigrationTest {
         assertTrue(dirTilde.resolve("src/main/resources/fabric.mod.json").readText().contains("\"~26.1.2\""))
 
         // Positive: FabricTagsProvider.ItemTagsProvider.tag(TagKey) -> builder(TagKey) when target SDK has FabricTagsProvider.builder
-        val fapiWithTags = tempDir.resolve("fapi-tags-ok.jar")
-        writeSyntheticJar(
-            fapiWithTags,
-            mapOf(
-                "net/fabricmc/fabric/api/datagen/v1/provider/FabricTagsProvider" to minimalClassBytes(
-                    "net/fabricmc/fabric/api/datagen/v1/provider/FabricTagsProvider",
-                    fields = emptyList(),
-                    methods = listOf("builder"),
-                ),
-            ),
-        )
+        val fapiWithTags = builderFixture("fapi-tags-ok", true)
+        val fapiSource = builderFixture("fapi-source", false)
         val dirTagOk = tempDir.resolve("tags-provider-ok")
         writeProject(
             dirTagOk,
@@ -1447,6 +1601,39 @@ class Fabric262To2612MigrationTest {
                     it.reason.contains("[MISSING_TARGET_SDK]")
             },
             "${noSdkRes.refusals}"
+        )
+
+        // Positive: direct FabricTagsProvider.BlockTagsProvider.builder(TagKey).addOptionalTag(...) passes when paired SDK proves builder
+        val dirBuilderOk = tempDir.resolve("tags-builder-direct-ok")
+        writeProject(
+            dirBuilderOk,
+            javaFiles = mapOf(
+                "com/synth/demo/MyBlockTags.java" to """
+                    package com.synth.demo;
+                    import net.fabricmc.fabric.api.datagen.v1.provider.FabricTagsProvider;
+                    import net.minecraft.tags.BlockTags;
+                    public class MyBlockTags extends FabricTagsProvider.BlockTagsProvider {
+                        protected void addTags(Object p) {
+                            builder(BlockTags.MINEABLE_WITH_PICKAXE).addOptionalTag(BlockTags.LEAVES);
+                        }
+                    }
+                """.trimIndent() + "\n",
+            ),
+        )
+        val builderOkRes = Fabric262To2612ApiPass(
+            Fabric262To2612SdkContext(sourceJarOverride = fapiSource, targetJarOverride = fapiWithTags)
+        ).apply(dirBuilderOk)
+        assertTrue(builderOkRes.refusals.isEmpty(), "${builderOkRes.refusals}")
+
+        // Negative: direct FabricTagsProvider.builder(TagKey) fails closed when target SDK lacks builder
+        val builderNoSdkRes = Fabric262To2612ApiPass(Fabric262To2612SdkContext(targetJarOverride = fapiNoBuilder)).apply(dirBuilderOk)
+        assertTrue(
+            builderNoSdkRes.refusals.any {
+                it.ruleId == Fabric262To2612ApiPass.RULE_UNSUPPORTED_LOADER_REFUSAL &&
+                    it.reason.contains("[MISSING_TARGET_SDK]") &&
+                    it.reason.contains("FabricTagsProvider.builder")
+            },
+            "${builderNoSdkRes.refusals}"
         )
     }
 

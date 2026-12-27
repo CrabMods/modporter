@@ -46,6 +46,8 @@ internal class Fabric262To2612SdkContext(
         val interfaceInternalNames: List<String> = emptyList(),
         val methodInvokes: Map<String, Set<String>> = emptyMap(),
         val methodFields: Map<String, Set<String>> = emptyMap(),
+        val methodSignatures: Map<String, String> = emptyMap(),
+        val methodAccess: Map<String, Int> = emptyMap(),
     )
     data class ParsedMethodDescriptor(
         val raw: String,
@@ -689,6 +691,8 @@ internal class Fabric262To2612SdkContext(
             val varargsMethodKeys = linkedSetOf<String>()
             val methodInvokes = linkedMapOf<String, Set<String>>()
             val methodFields = linkedMapOf<String, Set<String>>()
+            val methodSignatures = linkedMapOf<String, String>()
+            val methodAccess = linkedMapOf<String, Int>()
             val methodCount = dis.readUnsignedShort()
             repeat(methodCount) {
                 val mAccess = dis.readUnsignedShort()
@@ -701,7 +705,11 @@ internal class Fabric262To2612SdkContext(
                 repeat(attrCount) {
                     val attrNameIdx = dis.readUnsignedShort()
                     val attrLen = dis.readInt()
-                    if (utf8.getOrNull(attrNameIdx) == "Code" && attrLen >= 12) {
+                    if (utf8.getOrNull(attrNameIdx) == "Signature" && attrLen == 2) {
+                        val signature = utf8.getOrNull(dis.readUnsignedShort()) ?: return null
+                        if (mName != null && mDesc != null &&
+                            methodSignatures.put(mName + mDesc, signature) != null) return null
+                    } else if (utf8.getOrNull(attrNameIdx) == "Code" && attrLen >= 12) {
                         val attrBytes = ByteArray(attrLen)
                         dis.readFully(attrBytes)
                         decodedCode = extractCodeReferences(attrBytes, ::resolveCpMember)
@@ -714,6 +722,7 @@ internal class Fabric262To2612SdkContext(
                     if (mDesc != null) {
                         methodDescriptors.getOrPut(mName) { mutableListOf() }.add(mDesc)
                         val key = "$mName$mDesc"
+                        methodAccess[key] = mAccess
                         if ((mAccess and 0x0080) != 0) {
                             varargsMethodKeys.add(key)
                         }
@@ -733,6 +742,8 @@ internal class Fabric262To2612SdkContext(
                 interfaceInternalNames = interfaceInternals,
                 methodInvokes = methodInvokes,
                 methodFields = methodFields,
+                methodSignatures = methodSignatures,
+                methodAccess = methodAccess,
             )
         }.getOrNull()
     }
