@@ -25,6 +25,7 @@ import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.NullLiteralExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.UnaryExpr
@@ -37,6 +38,7 @@ import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.Type
 import com.github.javaparser.ast.type.VarType
+import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
@@ -153,6 +155,13 @@ internal class FabricToNeoForge1211ApiPass(
     )
 
     companion object {
+        private const val BLOCK = "net.minecraft.world.level.block.Block"
+
+        private fun freshLocal(cu: CompilationUnit, stem: String): String {
+            val used = cu.findAll(SimpleName::class.java).mapTo(hashSetOf()) { it.identifier }
+            return generateSequence(stem) { it + "_" }.first { it !in used }
+        }
+
         private val java21Parser = JavaParser(
             ParserConfiguration()
                 .setCharacterEncoding(UTF_8)
@@ -289,6 +298,8 @@ internal class FabricToNeoForge1211ApiPass(
         val serverEpSet = info.metadata?.serverEntrypoints?.toSet().orEmpty()
         val modMenuEpSet = info.metadata?.otherEntrypoints?.get("modmenu")?.toSet().orEmpty()
 
+        // The mapping pass has already translated Minecraft names to the target namespace.
+        val targetResolver by lazy { sdk.createTargetSolver(info)?.let { JavaSymbolSolver(it) } }
         val parsedFiles = linkedMapOf<Path, CompilationUnit>()
         val javaFiles = info.allJavaFiles
         var completeParse = true
@@ -575,7 +586,7 @@ internal class FabricToNeoForge1211ApiPass(
                         val varName = vd.nameAsString
                         val followingStmts = stmts.subList(idx + 1, stmts.size)
                         val uses = followingStmts.flatMap { s -> s.findAll(NameExpr::class.java) }
-                            .filter { ne -> ne.nameAsString == varName }
+                            .filter { ne -> ne.nameAsString == varName && ne.lexicalBinding() === vd }
                         val callsToRewrite = mutableListOf<MethodCallExpr>()
                         val nullChecksToRewrite = mutableListOf<Pair<BinaryExpr, Boolean>>()
                         var allSafe = true
@@ -1585,23 +1596,34 @@ internal class FabricToNeoForge1211ApiPass(
                     val arg = call.arguments[0]
                     val line = call.begin.map { it.line }.orElse(1)
                     if (scope.nameAsString == "ALLOW_SLEEPING") {
-                        val replaced = replaceEventRegistration(
-                            call = call,
-                            arg = arg,
-                            lambdaHandler = { lam ->
-                                if (lam.parameters.size == 2) {
-                                    val p0 = lam.parameters[0].nameAsString
-                                    val p1 = lam.parameters[1].nameAsString
-                                    "NeoForge.EVENT_BUS.addListener((CanPlayerSleepEvent _f2nEv) -> { if (_f2nEv.getProblem() == null) { var _f2nProb = ((java.util.function.Supplier<net.minecraft.world.entity.player.Player.BedSleepingProblem>) () -> { net.minecraft.world.entity.player.Player $p0 = _f2nEv.getEntity(); var $p1 = _f2nEv.getPos(); ${wrapLambdaBodyAsReturnBlock(lam)} }).get(); if (_f2nProb != null) { _f2nEv.setProblem(_f2nProb); } } })"
-                                } else null
-                            },
-                            methodRefHandler = { mr ->
-                                "NeoForge.EVENT_BUS.addListener((CanPlayerSleepEvent _f2nEv) -> { if (_f2nEv.getProblem() == null) { var _f2nProb = ${mr.scope}.${mr.identifier}(_f2nEv.getEntity(), _f2nEv.getPos()); if (_f2nProb != null) { _f2nEv.setProblem(_f2nProb); } } })"
-                            },
-                            callbackObjHandler = { cbVar ->
-                                "NeoForge.EVENT_BUS.addListener((CanPlayerSleepEvent _f2nEv) -> { if (_f2nEv.getProblem() == null) { var _f2nProb = $cbVar.allowSleep(_f2nEv.getEntity(), _f2nEv.getPos()); if (_f2nProb != null) { _f2nEv.setProblem(_f2nProb); } } })"
+                        val callback = unwrapEnclosed(arg)
+                        val stmt = call.parentNode.orElse(null) as? ExpressionStmt
+                        if (stmt == null || (callback is LambdaExpr && callback.parameters.size != 2)) {
+                            exec.match("f2n.1211.api.refusal-entity-sleep-events", javaFile, line)
+                                .refuse("EVALUATION_ORDER_UNSAFE: ALLOW_SLEEPING needs a standalone registration and a two-argument callback.")
+                            continue
+                        }
+                        val cb = freshLocal(cu, "_f2nSleep")
+                        val event = freshLocal(cu, "_f2nEv")
+                        val problem = freshLocal(cu, "_f2nProb")
+                        // Target-type the reference here for eager null checks and selection of
+                        // the Player overload even if the event supplies a ServerPlayer.
+                        val functional = callback is MethodReferenceExpr || callback is LambdaExpr
+                        val type = if (functional) {
+                            "java.util.function.BiFunction<net.minecraft.world.entity.player.Player, net.minecraft.core.BlockPos, net.minecraft.world.entity.player.Player.BedSleepingProblem>"
+                        } else "var"
+                        val invoke = if (functional) "apply" else "allowSleep"
+                        val replaced = stmt.replace(parseBlk("""
+                            {
+                                final $type $cb = $arg;
+                                NeoForge.EVENT_BUS.addListener((CanPlayerSleepEvent $event) -> {
+                                    if ($event.getProblem() == null) {
+                                        var $problem = $cb.$invoke($event.getEntity(), $event.getPos());
+                                        if ($problem != null) $event.setProblem($problem);
+                                    }
+                                });
                             }
-                        )
+                        """.trimIndent()))
                         if (replaced) {
                             cu.addImport("net.neoforged.neoforge.common.NeoForge")
                             cu.addImport("net.neoforged.neoforge.event.entity.player.CanPlayerSleepEvent")
@@ -2832,24 +2854,31 @@ internal class FabricToNeoForge1211ApiPass(
                     if (!isSbr) continue
                     val line = call.begin.map { it.line }.orElse(1)
                     if (call.nameAsString == "register" && call.arguments.size == 2) {
-                        val inExpr = call.arguments[0].toString()
-                        val outExpr = call.arguments[1].toString()
-                        val listenerCode = """
-                            NeoForge.EVENT_BUS.addListener((BlockEvent.BlockToolModificationEvent _f2nEv) -> {
-                                if (_f2nEv.getItemAbility() == net.neoforged.neoforge.common.ItemAbilities.AXE_STRIP) {
-                                    net.minecraft.world.level.block.Block _f2nIn = ($inExpr);
-                                    net.minecraft.world.level.block.Block _f2nOut = ($outExpr);
-                                    if (_f2nEv.getState().is(_f2nIn)) {
-                                        net.minecraft.world.level.block.state.BlockState _f2nRes = _f2nOut.defaultBlockState();
-                                        if (_f2nEv.getState().hasProperty(net.minecraft.world.level.block.RotatedPillarBlock.AXIS) && _f2nRes.hasProperty(net.minecraft.world.level.block.RotatedPillarBlock.AXIS)) {
-                                            _f2nRes = _f2nRes.setValue(net.minecraft.world.level.block.RotatedPillarBlock.AXIS, _f2nEv.getState().getValue(net.minecraft.world.level.block.RotatedPillarBlock.AXIS));
+                        val stmt = call.parentNode.orElse(null) as? ExpressionStmt
+                        if (stmt == null) {
+                            exec.match("f2n.1211.api.refusal-strippable-block-registry", javaFile, line)
+                                .refuse("EVALUATION_ORDER_UNSAFE: StrippableBlockRegistry.register requires a standalone registration.")
+                            continue
+                        }
+                        val input = freshLocal(cu, "_f2nIn")
+                        val output = freshLocal(cu, "_f2nOut")
+                        val event = freshLocal(cu, "_f2nEv")
+                        val result = freshLocal(cu, "_f2nRes")
+                        stmt.replace(parseBlk("""
+                            {
+                                final net.minecraft.world.level.block.Block $input = ${call.arguments[0]};
+                                final net.minecraft.world.level.block.Block $output = ${call.arguments[1]};
+                                NeoForge.EVENT_BUS.addListener((BlockEvent.BlockToolModificationEvent $event) -> {
+                                    if ($event.getItemAbility() == net.neoforged.neoforge.common.ItemAbilities.AXE_STRIP && $event.getState().is($input)) {
+                                        net.minecraft.world.level.block.state.BlockState $result = $output.defaultBlockState();
+                                        if ($event.getState().hasProperty(net.minecraft.world.level.block.RotatedPillarBlock.AXIS) && $result.hasProperty(net.minecraft.world.level.block.RotatedPillarBlock.AXIS)) {
+                                            $result = $result.setValue(net.minecraft.world.level.block.RotatedPillarBlock.AXIS, $event.getState().getValue(net.minecraft.world.level.block.RotatedPillarBlock.AXIS));
                                         }
-                                        _f2nEv.setFinalState(_f2nRes);
+                                        $event.setFinalState($result);
                                     }
-                                }
-                            })
-                        """.trimIndent()
-                        call.replace(parseExpr(listenerCode))
+                                });
+                            }
+                        """.trimIndent()))
                         cu.addImport("net.neoforged.neoforge.common.NeoForge")
                         cu.addImport("net.neoforged.neoforge.event.level.BlockEvent")
                         changes.add(Change(javaFile, line, "Convert StrippableBlockRegistry.register to NeoForge BlockEvent.BlockToolModificationEvent (AXE_STRIP)", "StrippableBlockRegistry.register(...)", "BlockEvent.BlockToolModificationEvent", Confidence.HIGH, "f2n.1211.api.strippable-block-registry"))
@@ -2870,13 +2899,6 @@ internal class FabricToNeoForge1211ApiPass(
                             (imp.isAsterisk && imp.nameAsString == "net.fabricmc.fabric.api.registry")
                         )
                 }
-                val tagTypedNames = cu.findAll(VariableDeclarator::class.java)
-                    .filter { it.typeAsString.contains("TagKey") }
-                    .map { it.nameAsString }
-                    .toSet() + cu.findAll(com.github.javaparser.ast.body.Parameter::class.java)
-                    .filter { it.typeAsString.contains("TagKey") }
-                    .map { it.nameAsString }
-                    .toSet()
                 for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
                     val inner = call.scope.orElse(null) as? MethodCallExpr ?: continue
                     val innerOwner = inner.scope.map { it.toString() }.orElse("")
@@ -2894,13 +2916,6 @@ internal class FabricToNeoForge1211ApiPass(
                         val blkStr = blkArg.toString()
                         val burnArg = call.arguments[1]
                         val spreadArg = call.arguments[2]
-                        val looksLikeTag = blkStr.contains("BlockTags.") || blkStr.contains("TagKey.") ||
-                            (blkArg is NameExpr && blkArg.nameAsString in tagTypedNames)
-                        if (looksLikeTag) {
-                            exec.match("f2n.1211.api.refusal-flammable-block-registry", javaFile, line)
-                                .refuse("NON_LOSSLESS_FEATURE: Tag-based FlammableBlockRegistry.add(TagKey<Block>, ...) cannot update dynamically across /reload via FireBlock.setFlammable.")
-                            continue
-                        }
                         val negBurn = (burnArg as? com.github.javaparser.ast.expr.UnaryExpr)?.operator == com.github.javaparser.ast.expr.UnaryExpr.Operator.MINUS
                         val negSpread = (spreadArg as? com.github.javaparser.ast.expr.UnaryExpr)?.operator == com.github.javaparser.ast.expr.UnaryExpr.Operator.MINUS
                         if (negBurn || negSpread) {
@@ -2908,12 +2923,27 @@ internal class FabricToNeoForge1211ApiPass(
                                 .refuse("NON_LOSSLESS_FEATURE: FlammableBlockRegistry.add(...) with negative burn/spread chance is invalid.")
                             continue
                         }
+                        // Only the first formal distinguishes add(Block,int,int) from
+                        // add(TagKey<Block>,int,int). Require positive assignability proof.
+                        val blockOverload = runCatching {
+                            val resolver = targetResolver ?: return@runCatching false
+                            resolver.inject(cu)
+                            val type = blkArg.calculateResolvedType()
+                            type.isReferenceType && type.asReferenceType().let { ref ->
+                                ref.qualifiedName == BLOCK || ref.getAllAncestors().any { it.qualifiedName == BLOCK }
+                            }
+                        }.getOrDefault(false)
+                        if (!blockOverload) {
+                            exec.match("f2n.1211.api.refusal-flammable-block-registry", javaFile, line)
+                                .refuse("NON_LOSSLESS_FEATURE: Cannot prove FlammableBlockRegistry.add(Block, int, int). TagKey<Block> rules require dynamic reload support.")
+                            continue
+                        }
                         if (primaryMainFqn == null) {
                             exec.match("f2n.1211.api.refusal-flammable-block-registry", javaFile, line)
                                 .refuse("NON_LOSSLESS_FEATURE: FlammableBlockRegistry.getDefaultInstance().add(...) requires a primary @Mod entrypoint to host FMLCommonSetupEvent.")
                             continue
                         }
-                        call.replace(parseExpr("$primaryMainFqn.f2nRegisterFlammable(() -> $blkStr, $burnArg, $spreadArg)"))
+                        call.replace(parseExpr("$primaryMainFqn.f2nRegisterFlammable($blkStr, $burnArg, $spreadArg)"))
                         needsModBusFlammableQueue = true
                         changes.add(Change(javaFile, line, "Convert FlammableBlockRegistry.getDefaultInstance().add to FMLCommonSetupEvent FireBlock.setFlammable", "FlammableBlockRegistry.getDefaultInstance().add(...)", "f2nRegisterFlammable(...)", Confidence.HIGH, "f2n.1211.api.flammable-block-registry"))
                         exec.match("f2n.1211.api.flammable-block-registry", javaFile, line).accept()
@@ -4518,10 +4548,10 @@ internal class FabricToNeoForge1211ApiPass(
                 cls.addMember(
                     parseDecl(
                         """
-                        public static void f2nRegisterFlammable(java.util.function.Supplier<net.minecraft.world.level.block.Block> blockSupplier, int burnChance, int spreadChance) {
+                        public static void f2nRegisterFlammable(net.minecraft.world.level.block.Block block, int burnChance, int spreadChance) {
                             if (burnChance < 0 || spreadChance < 0) throw new IllegalArgumentException("Flammable burn/spread chances must be non-negative: " + burnChance + ", " + spreadChance);
                             if (F2N_FLAMMABLES == null) F2N_FLAMMABLES = new java.util.ArrayList<>();
-                            F2N_FLAMMABLES.add(() -> ((net.minecraft.world.level.block.FireBlock) net.minecraft.world.level.block.Blocks.FIRE).setFlammable(blockSupplier.get(), burnChance, spreadChance));
+                            F2N_FLAMMABLES.add(() -> ((net.minecraft.world.level.block.FireBlock) net.minecraft.world.level.block.Blocks.FIRE).setFlammable(block, burnChance, spreadChance));
                         }
                         """.trimIndent()
                     )

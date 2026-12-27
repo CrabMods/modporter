@@ -9,8 +9,10 @@ import com.github.javaparser.ast.body.CallableDeclaration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.ArrayInitializerExpr
 import com.github.javaparser.ast.expr.CastExpr
@@ -2372,35 +2374,18 @@ internal class FabricToNeoForge1211MappingPass(
                     classFields[scFqn to expr.nameAsString]
                 }
                 is NameExpr -> {
-                    val vName = expr.nameAsString
-                    var cur: Node? = expr.parentNode.orElse(null)
-                    while (cur != null) {
-                        if (cur is com.github.javaparser.ast.stmt.BlockStmt) {
-                            for (st in cur.statements) {
-                                if (st.begin.isPresent && expr.begin.isPresent && st.begin.get().isAfter(expr.begin.get())) break
-                                val exprStmt = st as? com.github.javaparser.ast.stmt.ExpressionStmt ?: continue
-                                val vde = exprStmt.expression as? com.github.javaparser.ast.expr.VariableDeclarationExpr ?: continue
-                                for (vd in vde.variables) {
-                                    if (vd.nameAsString == vName) {
-                                        val vt = vd.type
-                                        if (vt is ClassOrInterfaceType) return resolveTypeFqn(buildTypeChain(vt))
-                                        if (vt is VarType) {
-                                            return vd.initializer.orElse(null)?.let { resolveExprFqn(it, depth + 1) }
-                                        }
-                                    }
-                                }
-                            }
-                        } else if (cur is CallableDeclaration<*>) {
-                            cur.parameters.firstOrNull { it.nameAsString == vName }?.let { p ->
-                                (p.type as? ClassOrInterfaceType)?.let { return resolveTypeFqn(buildTypeChain(it)) }
-                            }
-                        } else if (cur is TypeDeclaration<*>) {
-                            val ownerFqn = if (pkg.isEmpty()) cur.nameAsString else "$pkg.${cur.nameAsString}"
-                            classFields[ownerFqn to vName]?.let { return it }
-                        }
-                        cur = cur.parentNode.orElse(null)
+                    val binding = expr.lexicalBinding()
+                    val type = when (binding) {
+                        is Parameter -> if (binding.isVarArgs) return null else binding.type
+                        is VariableDeclarator -> binding.type
+                        else -> return null
                     }
-                    null
+                    when {
+                        type is ClassOrInterfaceType -> resolveTypeFqn(buildTypeChain(type))
+                        type is VarType && binding is VariableDeclarator ->
+                            binding.initializer.orElse(null)?.let { resolveExprFqn(it, depth + 1) }
+                        else -> null
+                    }
                 }
                 else -> null
             }

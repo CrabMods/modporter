@@ -10,6 +10,7 @@
     "FabricToNeoForge1211GradlePass.kt",
     "FabricToNeoForge1211MappingPass.kt",
     "Fabric1211BoundFieldCall.kt",
+    "Fabric1211LexicalBinding.kt",
     "FabricToNeoForge1211ApiPass.kt",
     "Fabric1211ArrayEvent.kt"
   ]

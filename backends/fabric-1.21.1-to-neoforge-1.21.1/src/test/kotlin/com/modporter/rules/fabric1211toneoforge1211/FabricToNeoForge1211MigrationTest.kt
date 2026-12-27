@@ -3197,6 +3197,309 @@ class FabricToNeoForge1211MigrationTest {
         assertTrue(cmdJava.contains("ctx.getSource().sendFailure(null)"), cmdJava)
     }
 
+    private val blockStub = "net/minecraft/world/level/block/Block.java" to """
+        package net.minecraft.world.level.block;
+        import net.minecraft.world.level.block.state.BlockState;
+        public class Block {
+            public BlockState defaultBlockState() { return new BlockState(this); }
+        }
+    """.trimIndent()
+
+    // Execute the actual rewritten source. Each probe gets independent listeners and static state.
+    private fun runProbe(root: Path, className: String, stubs: Map<String, String>) {
+        val src = root.resolve("src/main/java")
+        for ((name, code) in stubs) {
+            val file = src.resolve(name.replace('.', '/') + ".java")
+            Files.createDirectories(file.parent)
+            file.writeText("package ${name.substringBeforeLast('.')};\n$code")
+        }
+        val files = Files.walk(src).use { paths -> paths.filter { it.toString().endsWith(".java") }.toList() }
+        assertEquals(0, javax.tools.ToolProvider.getSystemJavaCompiler().run(null, null, null,
+            "-proc:none", "-d", root.toString(), *files.map { it.toString() }.toTypedArray()))
+        java.net.URLClassLoader(arrayOf(root.toUri().toURL()), null).use { loader ->
+            assertEquals(true, loader.loadClass(className).getMethod("check").invoke(null))
+        }
+    }
+
+    private val eventBusStubs = mapOf(
+        "net.neoforged.fml.common.Mod" to "public @interface Mod { String value(); }",
+        "net.neoforged.neoforge.common.NeoForge" to """
+            public class NeoForge {
+                public static final net.neoforged.bus.api.IEventBus EVENT_BUS = new net.neoforged.bus.api.IEventBus();
+            }
+        """,
+        "net.neoforged.bus.api.IEventBus" to """
+            public class IEventBus {
+                private java.util.function.Consumer<Object> listener;
+                public <T> void addListener(java.util.function.Consumer<T> callback) {
+                    if (listener != null) throw new AssertionError("duplicate registration");
+                    listener = event -> callback.accept((T) event);
+                }
+                public void post(Object event) { listener.accept(event); }
+            }
+        """,
+    )
+
+    @Test
+    fun blockArgumentsAreCapturedInSourceOrder() {
+        val root = tempDir.resolve("block-arguments")
+        writeFabricProject(root, javaFiles = mapOf(blockStub,
+            "com/example/demo/DemoMod.java" to """
+                package com.example.demo;
+                import net.fabricmc.api.ModInitializer;
+                import net.fabricmc.fabric.api.registry.StrippableBlockRegistry;
+                import net.fabricmc.fabric.api.registry.FlammableBlockRegistry;
+                import net.minecraft.world.level.block.*;
+                import net.neoforged.neoforge.event.level.BlockEvent.BlockToolModificationEvent;
+                public class DemoMod implements ModInitializer {
+                    static Block log = new Block(), stripped = new Block(), fuel = new Block();
+                    static String trace = "";
+                    Block nextLog() { trace += "L"; return log; }
+                    Block nextStripped() { trace += "S"; return stripped; }
+                    Block nextBlock() { trace += "F"; return fuel; }
+                    int burn() { trace += "B"; return 5; }
+                    int spread() { trace += "P"; return 20; }
+                    public void onInitialize() {
+                        int _f2nIn = 0;
+                        StrippableBlockRegistry.register(nextLog(), nextStripped());
+                        FlammableBlockRegistry.getDefaultInstance().add(nextBlock(), burn(), spread());
+                    }
+                    public static boolean check() {
+                        var bus = new net.neoforged.bus.api.IEventBus();
+                        new DemoMod(bus);
+                        if (!trace.equals("LSFBP") || Blocks.FIRE.block != null) return false;
+                        Block before = log, after = stripped, flammable = fuel;
+                        log = stripped = fuel = new Block();
+                        var miss = new BlockToolModificationEvent(log);
+                        var hit = new BlockToolModificationEvent(before);
+                        net.neoforged.neoforge.common.NeoForge.EVENT_BUS.post(miss);
+                        net.neoforged.neoforge.common.NeoForge.EVENT_BUS.post(hit);
+                        bus.post(new net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent());
+                        return trace.equals("LSFBP") && miss.result == null && hit.result.is(after)
+                            && Blocks.FIRE.block == flammable && Blocks.FIRE.burn == 5 && Blocks.FIRE.spread == 20;
+                    }
+                }
+            """.trimIndent(),
+        ))
+        val result = FabricToNeoForge1211ApiPass(FabricToNeoForge1211SdkContext(createSyntheticSdkLock(tempDir))).apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        runProbe(root, "com.example.demo.DemoMod", eventBusStubs + mapOf(
+            "net.neoforged.neoforge.common.ItemAbilities" to "public class ItemAbilities { public static final Object AXE_STRIP = new Object(); }",
+            "net.minecraft.world.level.block.RotatedPillarBlock" to "public class RotatedPillarBlock { public static final Object AXIS = new Object(); }",
+            "net.minecraft.world.level.block.Blocks" to "public class Blocks { public static final FireBlock FIRE = new FireBlock(); }",
+            "net.minecraft.world.level.block.FireBlock" to """
+                public class FireBlock extends Block {
+                    public Block block;
+                    public int burn, spread;
+                    public void setFlammable(Block b, int x, int y) {
+                        if (block != null) throw new AssertionError();
+                        block = b; burn = x; spread = y;
+                    }
+                }
+            """,
+            "net.minecraft.world.level.block.state.BlockState" to """
+                import net.minecraft.world.level.block.Block;
+                public class BlockState {
+                    final Block block;
+                    public BlockState(Block b) { block = b; }
+                    public boolean is(Block b) { return block == b; }
+                    public boolean hasProperty(Object key) { return false; }
+                    public Object getValue(Object key) { throw new AssertionError(); }
+                    public BlockState setValue(Object key, Object value) { throw new AssertionError(); }
+                }
+            """,
+            "net.neoforged.neoforge.event.level.BlockEvent" to """
+                import net.minecraft.world.level.block.state.BlockState;
+                public class BlockEvent {
+                    public static class BlockToolModificationEvent {
+                        public BlockState state, result;
+                        public BlockToolModificationEvent(net.minecraft.world.level.block.Block b) { state = b.defaultBlockState(); }
+                        public Object getItemAbility() { return net.neoforged.neoforge.common.ItemAbilities.AXE_STRIP; }
+                        public BlockState getState() { return state; }
+                        public void setFinalState(BlockState value) { result = value; }
+                    }
+                }
+            """,
+            "net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent" to "public class FMLCommonSetupEvent { public void enqueueWork(Runnable work) { work.run(); } }",
+        ))
+    }
+
+    @Test
+    fun sleepReferenceBindsReceiverAndOverloadAtRegistration() {
+        val root = tempDir.resolve("sleep-receiver")
+        writeFabricProject(root, javaFiles = mapOf("example/Sleep.java" to """
+            package example;
+            import net.fabricmc.fabric.api.entity.event.v1.EntitySleepEvents;
+            import net.minecraft.world.entity.player.Player;
+            import net.minecraft.world.entity.player.Player.BedSleepingProblem;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.server.level.ServerPlayer;
+            public class Sleep {
+                static int factories, calls;
+                static Sleep first = new Sleep();
+                static Sleep currentHandler() { return ++factories == 1 ? first : new Sleep(); }
+                BedSleepingProblem check(Player player, BlockPos pos) {
+                    if (this != first) throw new AssertionError();
+                    calls++;
+                    return BedSleepingProblem.DENIED;
+                }
+                BedSleepingProblem check(ServerPlayer player, BlockPos pos) { throw new AssertionError(); }
+                public static boolean check() {
+                    Sleep missing = null;
+                    try {
+                        EntitySleepEvents.ALLOW_SLEEPING.register(missing::check);
+                        return false;
+                    } catch (NullPointerException expected) {}
+                    EntitySleepEvents.ALLOW_SLEEPING.register(currentHandler()::check);
+                    if (factories != 1 || calls != 0) return false;
+                    for (int i = 0; i < 2; i++) {
+                        var event = new net.neoforged.neoforge.event.entity.player.CanPlayerSleepEvent();
+                        net.neoforged.neoforge.common.NeoForge.EVENT_BUS.post(event);
+                        if (event.getProblem() != BedSleepingProblem.DENIED) return false;
+                    }
+                    return calls == 2 && factories == 1;
+                }
+            }
+        """.trimIndent()))
+        val result = FabricToNeoForge1211ApiPass(FabricToNeoForge1211SdkContext()).apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        runProbe(root, "example.Sleep", eventBusStubs + mapOf(
+            "net.minecraft.world.entity.player.Player" to "public class Player { public enum BedSleepingProblem { DENIED } }",
+            "net.minecraft.core.BlockPos" to "public class BlockPos {}",
+            "net.minecraft.server.level.ServerPlayer" to "public class ServerPlayer extends net.minecraft.world.entity.player.Player {}",
+            "net.neoforged.neoforge.event.entity.player.CanPlayerSleepEvent" to """
+                import net.minecraft.world.entity.player.Player.BedSleepingProblem;
+                import net.minecraft.server.level.ServerPlayer;
+                public class CanPlayerSleepEvent {
+                    private BedSleepingProblem problem;
+                    public BedSleepingProblem getProblem() { return problem; }
+                    public void setProblem(BedSleepingProblem value) { problem = value; }
+                    public ServerPlayer getEntity() { return new ServerPlayer(); }
+                    public net.minecraft.core.BlockPos getPos() { return new net.minecraft.core.BlockPos(); }
+                }
+            """,
+        ))
+    }
+
+    @Test
+    fun lambdaAndLoopBindingsHideContainerField() {
+        val root = tempDir.resolve("hidden-container")
+        writeFabricProject(root, mappingsLine = "mappings loom.officialMojangMappings()", javaFiles = mapOf(
+            "example/Boxes.java" to """
+                package example;
+                import net.minecraft.world.SimpleContainer;
+                public class Boxes {
+                    static SimpleContainer box = new SimpleContainer();
+                    static class OtherBox {
+                        int items = 3;
+                        int getItems() { return 50; }
+                    }
+                    static int total;
+                    static void use(int n) { total += n; }
+                    public static boolean check() {
+                        var others = java.util.List.of(new OtherBox());
+                        others.forEach(box -> use(box.items));
+                        for (OtherBox box : others) use(box.items);
+                        for (var box : others) use(box.items);
+                        java.util.List.of(box).forEach((SimpleContainer box) -> use(box.items));
+                        use(box.items);
+                        return total == 23;
+                    }
+                }
+            """.trimIndent(),
+        ))
+        val result = FabricToNeoForge1211MappingPass(FabricToNeoForge1211SdkContext()).apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        assertEquals(2, result.changes.count { it.ruleId == "f2n.1211.mapping.neoforge-private-field-getter" })
+        runProbe(root, "example.Boxes", mapOf(
+            "net.minecraft.world.SimpleContainer" to "public class SimpleContainer { private int items = 7; public int getItems() { return items; } }",
+        ))
+    }
+
+    @Test
+    fun loaderAliasExcludesNestedParameterReadsAndNullChecks() {
+        val root = tempDir.resolve("hidden-loader")
+        writeFabricProject(root, javaFiles = mapOf("example/Paths.java" to """
+            package example;
+            import net.fabricmc.loader.api.FabricLoader;
+            public class Paths {
+                static class Other { String getGameDir() { return "inner"; } }
+                public static boolean check() {
+                    var loader = FabricLoader.getInstance();
+                    String outer = loader.getGameDir().toString();
+                    class Local {
+                        String read(Other loader) {
+                            if (loader == null) return "missing";
+                            return loader.getGameDir();
+                        }
+                        String captured() { return loader.getGameDir().toString(); }
+                    }
+                    var local = new Local();
+                    return "outer".equals(outer) && "outer".equals(local.captured())
+                        && "inner".equals(local.read(new Other())) && "missing".equals(local.read(null));
+                }
+            }
+        """.trimIndent()))
+        val result = FabricToNeoForge1211ApiPass(FabricToNeoForge1211SdkContext()).apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        assertEquals(2, result.changes.count { it.ruleId == "f2n.1211.api.fabric-loader-game-dir" })
+        runProbe(root, "example.Paths", mapOf(
+            "net.neoforged.fml.loading.FMLPaths" to "public enum FMLPaths { GAMEDIR; public String get() { return \"outer\"; } }",
+        ))
+    }
+
+    @Test
+    fun flammabilityRejectsTagFactoriesInferredTagsAndUnknownValues() {
+        val sdk = FabricToNeoForge1211SdkContext(createSyntheticSdkLock(tempDir))
+        for ((index, arg) in listOf("customTag()", "inferred", "missing()", "null", "choose(1)").withIndex()) {
+            val root = tempDir.resolve("tag-$index")
+            val code = """
+                package com.example.demo;
+                import net.fabricmc.api.ModInitializer;
+                import net.fabricmc.fabric.api.registry.FlammableBlockRegistry;
+                import net.minecraft.tags.TagKey;
+                import net.minecraft.world.level.block.Block;
+                public class DemoMod implements ModInitializer {
+                    TagKey<Block> customTag() { return new TagKey<>(); }
+                    Block choose(String s) { return new Block(); }
+                    TagKey<Block> choose(int n) { return customTag(); }
+                    public void onInitialize() {
+                        var inferred = customTag();
+                        FlammableBlockRegistry.getDefaultInstance().add($arg, 5, 20);
+                    }
+                }
+            """.trimIndent()
+            val file = "com/example/demo/DemoMod.java"
+            writeFabricProject(root, javaFiles = mapOf(blockStub, file to code,
+                "net/minecraft/tags/TagKey.java" to "package net.minecraft.tags; public class TagKey<T> {}"))
+            val result = FabricToNeoForge1211ApiPass(sdk).apply(root)
+            assertTrue(result.refusals.any { it.ruleId == "f2n.1211.api.refusal-flammable-block-registry" }, arg)
+            assertEquals(code, root.resolve("src/main/java/$file").readText(), arg)
+        }
+    }
+
+    @Test
+    fun unsupportedRegistrationContextsRefuseAtomically() {
+        val root = tempDir.resolve("registration-expressions")
+        val code = """
+            package example;
+            import net.fabricmc.fabric.api.entity.event.v1.EntitySleepEvents;
+            import net.fabricmc.fabric.api.registry.StrippableBlockRegistry;
+            class Example {
+                void register() {
+                    for (;; StrippableBlockRegistry.register(nextLog(), nextStripped())) break;
+                    for (;; EntitySleepEvents.ALLOW_SLEEPING.register(currentHandler()::check)) break;
+                }
+            }
+        """.trimIndent()
+        writeFabricProject(root, javaFiles = mapOf("example/Example.java" to code))
+        val result = FabricToNeoForge1211ApiPass(FabricToNeoForge1211SdkContext()).apply(root)
+        for (id in listOf("strippable-block-registry", "entity-sleep-events")) {
+            assertTrue(result.refusals.any { it.ruleId == "f2n.1211.api.refusal-$id" }, result.refusals.toString())
+        }
+        assertEquals(code, root.resolve("src/main/java/example/Example.java").readText())
+    }
+
     @Test
     fun `migrates ServerMessageEvents EntitySleepEvents StrippableBlockRegistry FlammableBlockRegistry and strictly refuses CompostingChanceRegistry and non-lossless forms`() {
         val sdkPair = createSyntheticSdkLock(tempDir)
@@ -3207,6 +3510,7 @@ class FabricToNeoForge1211MigrationTest {
         writeFabricProject(
             okProj,
             javaFiles = mapOf(
+                blockStub,
                 "com/example/demo/DemoMod.java" to """
                     package com.example.demo;
                     import net.fabricmc.api.ModInitializer;
@@ -3220,8 +3524,9 @@ class FabricToNeoForge1211MigrationTest {
                             ServerMessageEvents.ALLOW_CHAT_MESSAGE.register((msg, sender, params) -> !msg.signedContent().isEmpty() && sender != null);
                             ServerMessageEvents.CHAT_MESSAGE.register((msg, sender, params) -> { msg.decoratedContent().toString(); sender.toString(); });
                             EntitySleepEvents.ALLOW_SLEEPING.register((player, pos) -> null);
-                            StrippableBlockRegistry.register(null, null);
-                            FlammableBlockRegistry.getDefaultInstance().add(null, 5, 20);
+                            var log = new net.minecraft.world.level.block.Block();
+                            StrippableBlockRegistry.register(log, new net.minecraft.world.level.block.Block());
+                            FlammableBlockRegistry.getDefaultInstance().add(log, 5, 20);
                         }
                     }
                 """.trimIndent(),
