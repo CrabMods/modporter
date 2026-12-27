@@ -1,6 +1,6 @@
 # Fabric 1.20.1 to Forge 1.20.1
 
-**EXPERIMENTAL.** The backend compiled on Linux and passed all nine JUnit tests. The packaged CLI converted the fixture and ForgeGradle built its reobfuscated JAR. Five tagged Fabric projects reached the layout guard and were refused without changing their source trees. Native runtime, Strict and reverse-route verification remain open.
+**EXPERIMENTAL.** The packaged CLI converted the fixture and ForgeGradle built its reobfuscated JAR. Five tagged Fabric projects reached the layout guard and were refused without changing their source trees. Native runtime, Strict and reverse-route verification remain open.
 
 The [component](../../../backends/fabric-1.20.1-to-forge-1.20.1/component.json) uses component API 1 (PROTOCOL_V1), pack `fabric1201-forge1201` revision 1. The existing settings loop includes `:backend-fabric-to-forge-1201` and the component generator writes `META-INF/services/com.modporter.rules.RulePackProvider`. The [pipeline inventory](../pipelines/fabric-1.20.1-to-forge-1.20.1.json) lists the directional implementations. Their eligibility depends on project-wide evidence, so no reversible name-pair contract is registered.
 
@@ -11,6 +11,21 @@ The [test project](../../../backends/fabric-1.20.1-to-forge-1.20.1/src/test/reso
 * Use one root, Java 17, `src/main/java` and `src/main/resources`. The profile binds Loom 1.8.13, Loader 0.16.10 and Gradle 8.10.2. The entire script must match the plugin, project version/group, optional archive name, dependency block and optional version expansion. Accept official Mojang mappings or the enumerated Yarn subset. Reject unknown plugins or statements, catalogs, Kotlin DSL, additional source sets, conflicting properties, mismatched coordinates and unverified wrapper URLs or checksums.
 * Require schema 1, a Forge-compatible id unchanged from the source, version backed by `mod_version`, name, license, exact game dependency, supported loader dependency and one main class. A separate client class is optional. Only the aggregate Fabric API dependency can accompany the reviewed API calls. Reject duplicate fields, unknown dependency modules, adapters, additional entrypoints, incompatible environments, Mixins, access wideners, nested jars, unsupported metadata or existing output descriptors.
 * Resolve entrypoints from exact paths, packages, class declarations, imported interfaces and method signatures. Require direct registrations and explicit owners. Reject ambiguous imports, shadowing fields, parameters or locals, generated-name collisions, nested types, unresolved platform references, unconsumed Fabric symbols, unsupported Yarn types or members and callback phases. A helper with no platform references is left byte-identical. JavaParser reparses each transformed unit and compares its comments.
+
+### Resource expansion in Groovy
+
+An empty root `repositories {}` block may appear between the project identity and dependencies. Any repository declaration still requires separate review. The following task declares the same version as its input and its only expansion value.
+
+```groovy
+processResources {
+    inputs.property "version", project.version
+    filesMatching("fabric.mod.json") {
+        expand "version": project.version
+    }
+}
+```
+
+The input declaration is optional. The map key may be bare, single-quoted or double-quoted, with or without parentheses around the argument list. The target descriptor contains the verified version directly, so it needs no expansion task. A different owner, a second input, another target or an extra map entry vetoes the plan. The task cannot establish the plugin, loader, mapping or wrapper pins.
 
 ## Directional rules
 

@@ -23,6 +23,29 @@ internal data class LoomBuild(
 
             fun starts(name: String) = statements.getOrNull(index)?.tokens?.firstOrNull()?.text == name
 
+            fun versionExpansion() {
+                if (starts("inputs")) {
+                    val property = leaf()
+                    require(property.size == 8 && property.take(3) == listOf("inputs", ".", "property") &&
+                        literal(property[3]) == "version" && property.drop(4) == listOf(",", "project", ".", "version")) {
+                        "Unverified processResources input"
+                    }
+                }
+                val arg = descriptorLiteral()
+                block("filesMatching", "(", arg, ")") {
+                    val tokens = leaf()
+                    val binding = if (tokens.getOrNull(1) == "(") {
+                        require(tokens.last() == ")") { "Incomplete resource expansion" }
+                        tokens.drop(2).dropLast(1)
+                    } else tokens.drop(1)
+                    require(tokens.firstOrNull() == "expand" && binding.size == 5 &&
+                        binding.first() in setOf("version", "'version'", "\"version\"") &&
+                        binding.drop(1) == listOf(":", "project", ".", "version")) {
+                        "Unsupported resource expansion"
+                    }
+                }
+            }
+
             fun descriptorLiteral(): String {
                 val arg = statements.getOrNull(index)?.tokens?.getOrNull(2)?.text
                 require(arg == "'fabric.mod.json'" || arg == "\"fabric.mod.json\"") { "Unverified expansion target" }
@@ -190,21 +213,15 @@ internal data class LoomBuild(
                         else literal(plugin[3]) == source.buildPluginVersion)) { "Expected pinned Fabric Loom plugin" }
                 }
                 identity(archive)
+                if (starts("repositories")) block("repositories") { /* No additional repositories. */ }
                 block("dependencies") {
                     repeat(dependencies.size) {
                         require(dependencies.remove(leaf())) { "Unproven dependency, mappings or Fabric API module" }
                     }
                 }
                 if (starts("processResources")) block("processResources") {
-                    // Both single and double quoted descriptor literals are allowed.
-                    val arg = descriptorLiteral()
-                    block("filesMatching", "(", arg, ")") {
-                        val binding = listOf("version", ":", "project", ".", "version")
-                        require(leaf() in listOf(listOf("expand") + binding, listOf("expand", "(") + binding + ")")) {
-                            "Unsupported resource expansion"
-                        }
-                        expand = true
-                    }
+                    versionExpansion()
+                    expand = true
                 }
             }
             val archiveLine = if (archive) "base { archivesName = project.archives_base_name }" else ""

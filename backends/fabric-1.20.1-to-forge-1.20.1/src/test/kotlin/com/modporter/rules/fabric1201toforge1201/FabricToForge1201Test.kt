@@ -427,6 +427,52 @@ class FabricToForge1201Test {
         }
     }
 
+    @Test fun versionTaskInputAndQuotedMapKeyRequireTheSameProjectVersion() {
+        for (quote in listOf("\"", "'")) {
+            val root = project()
+            root.change("build.gradle", "processResources {",
+                "processResources {\n    inputs.property ${quote}version$quote, project.version")
+            root.change("build.gradle", "expand(version: project.version)", "expand ${quote}version$quote: project.version")
+            val before = tree(root)
+            val preview = pass().analyze(root)
+            assertEquals(before, tree(root))
+            assertEquals(0, preview.errorCount, preview.refusals.toString())
+            assertEquals(preview, pass().apply(root))
+            assertTrue("version=\"1.2.3\"" in root.read(toml))
+            assertFalse("processResources" in root.read("build.gradle"))
+        }
+    }
+
+    @Test fun foreignInputsAndExtraExpansionBindingsVetoTheWholeProject() {
+        val input = "inputs.property \"version\", project.version"
+        for (bad in listOf(input.replace("\"version\"", "\"other\""), input.replace("project.", "rootProject."),
+            "$input\n    $input", "$input { doLast {} }", "other.$input")) {
+            val root = project()
+            root.change("build.gradle", "processResources {", "processResources {\n    $bad")
+            refuse(root, "gradle")
+        }
+        for (bad in listOf("expand 'other': project.version", "expand 'version': rootProject.version",
+            "expand 'version': project.version, extra: project.group", "expand(\"version\": project.version).other()")) {
+            val root = project()
+            root.change("build.gradle", "expand(version: project.version)", bad)
+            refuse(root, "gradle")
+        }
+    }
+
+    @Test fun onlyAnEmptyRootRepositoryBlockIsInert() {
+        val root = project()
+        root.change("build.gradle", "dependencies {", "repositories { }\ndependencies {")
+        val result = pass().apply(root)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertTrue("net.minecraftforge:forge:" in root.read("build.gradle"))
+        for (block in listOf("repositories { mavenLocal() }", "repositories { mavenCentral() }",
+            "other.repositories {}", "repositories {}\nrepositories {}", "repositories { x -> }")) {
+            val bad = project()
+            bad.change("build.gradle", "dependencies {", "$block\ndependencies {")
+            refuse(bad, "gradle")
+        }
+    }
+
     @Test fun unreviewedMappingAndApiVersionsDoNotActivateOwners() {
         val api = project()
         api.change("gradle.properties", "0.92.2+1.20.1", "0.999.99+1.20.1")
