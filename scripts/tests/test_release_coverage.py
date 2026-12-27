@@ -83,3 +83,13 @@ class CoverageTest(unittest.TestCase):
             invalid["cases"][0][key] = False
             with self.assertRaises(ValueError):
                 list(rc.report_rows(report, invalid, "v0.5.19"))
+
+    def test_public_list_has_one_row_per_mod_without_management_totals(self):
+        table = rc.project_table(self.actual, self.ctx.routes, self.ctx.catalog)
+        self.assertEqual(len([s for s in table.splitlines() if s.startswith("| ")]) - 2,
+                         self.actual["projectCount"])
+        self.assertIn("| AppleSkin |", table)
+        self.assertIn("fabric@1.21.1 → neoforge@1.21.1", table)
+        self.assertNotIn("this release", table)
+        self.assertNotIn("strictProjectCount",table)
+        self.assertNotIn("Strict or GameTest",rc.release_summary(self.actual))

@@ -657,7 +657,7 @@ def render_header_links(ctx: SyncContext) -> str:
         f"**[Component ZIP]({DEFAULT_REPO_URL}/releases/download/{ctx.tag}/{ctx.archive})** ·",
         f"**[Download {ctx.tag}]({DEFAULT_REPO_URL}/releases/tag/{ctx.tag})** ·",
         f"**[Interactive Showcase]({DEFAULT_SHOWCASE_URL})** ·",
-        (f"**[Tested projects ({total_mods})](#tested-mods)** ·" if ctx.coverage is not None else
+        ("**[Tested mods](#tested-mods)** ·" if ctx.coverage is not None else
          f"**[Tested Mods ({total_mods})](docs/tested-mods.json)** ·"),
         "**[Architecture](docs/ARCHITECTURE.md)** ·",
         f"**[Report Issue]({DEFAULT_REPO_URL}/issues)**",
@@ -680,7 +680,7 @@ def bundled_routes(ctx: SyncContext) -> list[dict]:
 def render_routes_section(ctx: SyncContext) -> str:
     lines = [release_coverage.release_summary(ctx.coverage), ""] if ctx.coverage is not None else []
     lines += [
-        "| Route | Status | Target Stack | CLI Flags | Published project checks |",
+        "| Route | Status | Target Stack | CLI Flags | Test reports |",
         "| --- | --- | --- | --- | --- |",
     ]
     for route in display_routes(ctx):

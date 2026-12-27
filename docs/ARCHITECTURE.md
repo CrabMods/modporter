@@ -315,25 +315,23 @@ checks remain the canonical build gate. The frozen 0.4.0 strict record remains
 historical evidence for its exact tool bytes; architecture tests do not refresh it.
 
 <!-- modporter:auto:arch-validation:start -->
-**15 bundled routes** · **98 distinct projects** with published checks · **4 projects** recorded for v0.5.19.
+[Search tested mods by name](https://crabmods.com/tools/modporter/mods)
 
-Across releases, 56 projects have a Strict or GameTest record. The remaining 42 have scoped checks only. Counts include tested libraries and prepared inputs. Each project counts once overall and once on each route where it was checked. A recorded check covers the linked scenario and does not guarantee complete gameplay or compatibility with another build.
-
-- forge@1.7.10 → forge@1.8.9 · 7 total · 0 this release · [v0.5.5 (7)](strict-0.5.5.json)
-- forge@1.8.9 → forge@1.12.2 · 13 total · 0 this release · [v0.5.8 (13)](strict-0.5.8.json), [v0.5.7 (13)](strict-0.5.7.json)
-- forge@1.12.2 → forge@1.16.5 · 13 total · 0 this release · [v0.5.9 (13)](verification-0.5.9-forge1165.json)
-- forge@1.16.5 → forge@1.18.2 · 10 total · 0 this release · [v0.5.8 (10)](strict-0.5.8-forge1182.json)
-- forge@1.18.2 → forge@1.19.2 · 13 total · 0 this release · [v0.5.11 (13)](strict-0.5.11-forge1192.json)
-- forge@1.19.2 → forge@1.20.1 · 16 total · 0 this release · [v0.5.13 (16)](verification-0.5.13-forge1201.json), [v0.5.10 (16)](verification-0.5.10-forge1201.json)
-- fabric@1.20.1 → fabric@1.21.1 · 1 total · 0 this release · [v0.5.12 (1)](verification-0.5.12-fabric.json)
-- forge@1.20.1 → forge@1.19.2 · 7 total · 0 this release · [v0.5.13 (7)](verification-0.5.13-forge1192-backport.json)
-- forge@1.20.1 → neoforge@1.21.1 · 11 total · 0 this release · [v0.5.1 (11)](strict-0.5.1.json), [v0.5.0 (11)](strict-0.5.0.json)
-- fabric@1.21.1 → neoforge@1.21.1 · 8 total · 4 this release · [v0.5.19 (4)](verification-0.5.19-fabric-to-neoforge-1211.json), [v0.5.16 (4)](verification-0.5.16-fabric-to-neoforge-1211.json)
-- fabric@1.21.1 → fabric@26.1.2 · 2 total · 0 this release · [v0.5.12 (2)](verification-0.5.12-fabric.json)
-- neoforge@1.21.1 → forge@1.20.1 · 2 total · 0 this release · [v0.5.14 (2)](verification-0.5.14-neo1211-backport.json)
-- neoforge@1.21.1 → neoforge@26.1.2 · 11 total · 0 this release · [v0.5.1 (11)](strict-0.5.1.json), [v0.5.0 (11)](strict-0.5.0.json)
-- neoforge@26.1.2 → neoforge@1.21.1 · 2 total · 0 this release · [v0.5.15 (2)](verification-0.5.15-neo2612-backport.json)
-- neoforge@26.2 → neoforge@26.1.2 · 4 total · 0 this release · [v0.5.18 (4)](verification-0.5.18-neoforge-262-to-2612.json), [v0.5.17 (4)](verification-0.5.17-neoforge-262-to-2612.json)
+- forge@1.7.10 → forge@1.8.9 · [v0.5.5](strict-0.5.5.json)
+- forge@1.8.9 → forge@1.12.2 · [v0.5.8](strict-0.5.8.json) · [v0.5.7](strict-0.5.7.json)
+- forge@1.12.2 → forge@1.16.5 · [v0.5.9](verification-0.5.9-forge1165.json)
+- forge@1.16.5 → forge@1.18.2 · [v0.5.8](strict-0.5.8-forge1182.json)
+- forge@1.18.2 → forge@1.19.2 · [v0.5.11](strict-0.5.11-forge1192.json)
+- forge@1.19.2 → forge@1.20.1 · [v0.5.13](verification-0.5.13-forge1201.json) · [v0.5.10](verification-0.5.10-forge1201.json)
+- fabric@1.20.1 → fabric@1.21.1 · [v0.5.12](verification-0.5.12-fabric.json)
+- forge@1.20.1 → forge@1.19.2 · [v0.5.13](verification-0.5.13-forge1192-backport.json)
+- forge@1.20.1 → neoforge@1.21.1 · [v0.5.1](strict-0.5.1.json) · [v0.5.0](strict-0.5.0.json)
+- fabric@1.21.1 → neoforge@1.21.1 · [v0.5.19](verification-0.5.19-fabric-to-neoforge-1211.json) · [v0.5.16](verification-0.5.16-fabric-to-neoforge-1211.json)
+- fabric@1.21.1 → fabric@26.1.2 · [v0.5.12](verification-0.5.12-fabric.json)
+- neoforge@1.21.1 → forge@1.20.1 · [v0.5.14](verification-0.5.14-neo1211-backport.json)
+- neoforge@1.21.1 → neoforge@26.1.2 · [v0.5.1](strict-0.5.1.json) · [v0.5.0](strict-0.5.0.json)
+- neoforge@26.1.2 → neoforge@1.21.1 · [v0.5.15](verification-0.5.15-neo2612-backport.json)
+- neoforge@26.2 → neoforge@26.1.2 · [v0.5.18](verification-0.5.18-neoforge-262-to-2612.json) · [v0.5.17](verification-0.5.17-neoforge-262-to-2612.json)
 <!-- modporter:auto:arch-validation:end -->
 
 Automatic multi-edge composition inside a single `port` invocation and

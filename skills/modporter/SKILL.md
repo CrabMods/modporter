@@ -10,7 +10,7 @@ Use `modporter` to run deterministic, rule-based migrations of Minecraft mod sou
 ## Supported Routes
 
 <!-- modporter:auto:skill-routes:start -->
-**15 bundled routes** · **98 distinct projects** with published checks · **4 projects** recorded for v0.5.19.
+[Search tested mods by name](https://crabmods.com/tools/modporter/mods)
 
 | From | To | Status | Target Stack | CLI Flags |
 | --- | --- | --- | --- | --- |

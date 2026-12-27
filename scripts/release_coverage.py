@@ -167,32 +167,13 @@ def build(docs, record, routes, catalog):
 
 
 def release_summary(coverage, *, compact=False):
-    n = len(coverage["routes"])
-    count = coverage["projectCount"]
-    this = coverage["thisReleaseCount"]
-    strict = coverage["strictProjectCount"]
-    text = (f"**{n} bundled routes** · **{count} distinct projects** with published checks "
-            f"· **{this} projects** recorded for {coverage['tag']}.")
-    if compact:
-        return text
-    return (text + "\n\n" +
-            f"Across releases, {strict} projects have a Strict or GameTest record. "
-            f"The remaining {count - strict} have scoped checks only. "
-            "Counts include tested libraries and prepared inputs. Each project counts once overall "
-            "and once on each route where it was checked. A recorded check covers the linked scenario "
-            "and does not guarantee complete gameplay or compatibility with another build.")
-
-
-def route_counts(row):
-    return f"{len(row['projects'])} total · {len(row['thisRelease'])} this release"
+    return "[Search tested mods by name](https://crabmods.com/tools/modporter/mods)"
 
 
 def summarize_route(row, prefix="docs/"):
-    links = []
-    for report in row["reports"]:
-        label = report["tag"] + " (" + str(len(report["projects"])) + ")"
-        links.append(f"[{label}]({prefix}{report['file']})")
-    return route_counts(row) + (" · " + ", ".join(links) if links else "")
+    if not row["reports"]:
+        return "No published tests"
+    return " · ".join(f"[{report['tag']}]({prefix}{report['file']})" for report in row["reports"])
 
 
 def project_table(coverage, routes, catalog):
@@ -204,18 +185,16 @@ def project_table(coverage, routes, catalog):
             continue
         for slug in row["projects"]:
             latest = next(r for r in row["reports"] if slug in r["projects"])
-            kind = latest["projects"][slug]
-            label = f"{route['from']} → {route['to']} · {latest['tag']} · {kind}"
+            label = f"{route['from']} → {route['to']}"
             matches[slug].append(f"[{label}](docs/{latest['file']})")
     lines = [
-        f"See the [release index](docs/distribution.json) for all {coverage['routeProjectCount']} project and route pairs.",
-        "The [project catalog](docs/tested-mods.json) also records attribution and licensing where available.",
-        "", "<details>", f"<summary>Browse all {len(matches)} projects</summary>", "",
-        "| Original project | Latest published check on each route |", "| --- | --- |"
+        "[Find your mod](https://crabmods.com/tools/modporter/mods) or browse the list below. "
+        "Select a version pair to see what was tested.",
+        "", "| Mod | Tested versions |", "| --- | --- |"
     ]
     for slug in sorted(matches, key=lambda s: (coverage["names"][s].casefold(), s)):
         title = coverage["names"][slug].replace("|", "&#124;")
         url = profiles.get(slug, {}).get("upstreamUrl")
         label = f"[{title}]({url})" if url else title
         lines.append(f"| {label} | {'<br>'.join(matches[slug])} |")
-    return "\n".join([*lines, "", "</details>"])
+    return "\n".join(lines)
