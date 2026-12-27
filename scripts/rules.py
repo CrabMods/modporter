@@ -21,6 +21,10 @@ MINECRAFT_STEPS = (
     ("1.19.2",), ("1.20.1",), ("1.21.1",), ("26.1.2",), ("26.2",),
 )
 STEP_BY_VERSION = {version: i for i, step in enumerate(MINECRAFT_STEPS) for version in step}
+# Insert the Fabric step without invalidating Forge's existing 1.16.5 to 1.18.2 hop.
+_fabric_split = MINECRAFT_STEPS.index(("1.16.5",)) + 1
+FABRIC_STEPS = MINECRAFT_STEPS[:_fabric_split] + (("1.17.1",),) + MINECRAFT_STEPS[_fabric_split:]
+FABRIC_STEP_BY_VERSION = {version: i for i, step in enumerate(FABRIC_STEPS) for version in step}
 # Existing reporting call. This is a debt baseline, not permission to emit a new fallback.
 LEGACY = ("backends/forge-1.20.1-to-neoforge-1.21.1/src/main/kotlin/com/modporter/core/"
           "transforms/text/TextReplacementPass.kt",
@@ -35,8 +39,9 @@ def check_adjacent_versions(edge):
     source, target = edge["from"], edge["to"]
     s_loader, _, s_ver = source.partition("@")
     t_loader, _, t_ver = target.partition("@")
-    start = STEP_BY_VERSION.get(s_ver)
-    end = STEP_BY_VERSION.get(t_ver)
+    steps = FABRIC_STEP_BY_VERSION if s_loader == t_loader == "fabric" else STEP_BY_VERSION
+    start = steps.get(s_ver)
+    end = steps.get(t_ver)
     require(start is not None and end is not None and (abs(start - end) == 1 or (start == end and s_ver == t_ver and s_loader != t_loader)),
             f"{edge['id']}: expected adjacent Minecraft versions or same-version cross-loader, got {source} -> {target}")
 
