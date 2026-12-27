@@ -3,6 +3,9 @@ package com.modporter.rules.fabric1182to1192
 import com.modporter.core.pipeline.Pipeline
 import java.nio.file.Files
 import java.nio.file.Path
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import kotlin.io.path.exists
@@ -84,6 +87,133 @@ class Fabric1182MigrationTest {
     private fun snapshot(root: Path): Map<String, List<Byte>?> = Files.walk(root).use { paths ->
         paths.toList().associate { file ->
             root.relativize(file).toString() to if (Files.isDirectory(file)) null else Files.readAllBytes(file).toList()
+        }
+    }
+
+    @Test
+    fun `reject removed filter messages in declarations calls and static imports before writing`() {
+        val pipeline = Pipeline(Fabric1182ToFabric1192RulePackProvider().passes(Fabric1182SdkContext()))
+        val examples = listOf(
+            "import net.minecraft.server.filter.TextStream; class Chat { void accept(TextStream.Message m) {} }",
+            "import net.minecraft.server.filter.TextStream; class Chat { Object m = TextStream.Message.permitted(\"ok\"); }",
+            "import net.minecraft.server.filter.TextStream.Message; class Chat { Message m; }",
+            "import static net.minecraft.server.filter.TextStream.Message.permitted; class Chat { Object m = permitted(\"ok\"); }",
+            "class Chat { net.minecraft.server.filter.TextStream.Message m; }",
+        )
+        for ((i, java) in examples.withIndex()) {
+            val root = tempDir.resolve("chat-$i")
+            writeSyntheticProject(root, migratableJava + ("Chat.java" to java))
+            val before = snapshot(root)
+            val result = pipeline.run(root)
+            assertTrue(result.passResults.flatMap { it.refusals }.any {
+                it.ruleId == "fabric.1182.refusal.non-lossless" && "TextStream.Message" in it.reason
+            }, java)
+            assertEquals(before, snapshot(root))
+        }
+    }
+
+    @Test
+    fun `keep TextStream itself and unrelated nested messages unchanged`() {
+        val root = tempDir.resolve("unrelated-chat")
+        writeSyntheticProject(root, mapOf("Chat.java" to """
+            import net.minecraft.server.filter.TextStream;
+            class Chat {
+                TextStream stream;
+                String name = "TextStream.Message";
+                static class Local {
+                    static class TextStream {
+                        static class Message { static Message permitted(String s) { return new Message(); } }
+                    }
+                    TextStream.Message message = TextStream.Message.permitted("ok");
+                }
+            }
+        """.trimIndent()))
+        val before = snapshot(root)
+        val result = Fabric1182TypedApiPass(Fabric1182SdkContext()).apply(root)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertEquals(before, snapshot(root))
+    }
+
+    private fun minecraftDependency(root: Path) =
+        Json.parseToJsonElement(root.resolve("src/main/resources/fabric.mod.json").readText())
+            .jsonObject.getValue("depends").jsonObject.getValue("minecraft")
+
+    @Test
+    fun `preserve patch operators lower bounds and the order of Fabric alternatives`() {
+        val ranges = mapOf(
+            "1.18.2" to "1.19.2",
+            "=1.18.2" to "=1.19.2",
+            "~1.18.2" to "~1.19.2",
+            ">=1.18.2 <1.19" to ">=1.19.2 <1.20",
+            ">=1.18.2    <1.19.0" to ">=1.19.2    <1.20.0",
+            ">=1.18 <1.19" to ">=1.19 <1.20",
+            "1.18.x" to "~1.19",
+        )
+        val pass = Fabric1182ResourceAndValidationPass(Fabric1182SdkContext())
+        for ((i, pair) in ranges.entries.withIndex()) {
+            val root = tempDir.resolve("range-$i")
+            writeSyntheticProject(root, emptyMap(), mcDependsJson = JsonPrimitive(pair.key).toString())
+            val result = pass.apply(root)
+            assertEquals(0, result.errorCount)
+            assertEquals(JsonPrimitive(pair.value), minecraftDependency(root))
+            assertEquals("fabric.1182.fabric-mod-json", result.changes.single().ruleId)
+            assertTrue(pass.apply(root).changes.isEmpty())
+        }
+        val array = tempDir.resolve("alternatives")
+        writeSyntheticProject(array, emptyMap(), mcDependsJson = """["=1.18.2","~1.18.2"]""")
+        assertEquals(0, pass.apply(array).errorCount)
+        assertEquals(Json.parseToJsonElement("""["=1.19.2","~1.19.2"]"""), minecraftDependency(array))
+    }
+
+    @Test
+    fun `do not change open requirements placeholders or unrelated version strings`() {
+        val pass = Fabric1182ResourceAndValidationPass(Fabric1182SdkContext())
+        for ((i, range) in listOf("*", ">=1.18.2", ">=1.17", "\${minecraft_version}", "1.19.2").withIndex()) {
+            val root = tempDir.resolve("unrelated-$i")
+            writeSyntheticProject(root, emptyMap(), mcDependsJson = JsonPrimitive(range).toString())
+            val file = root.resolve("src/main/resources/fabric.mod.json")
+            file.writeText(file.readText().replace("\"fabric-api\": \"*\"", "\"fabric-api\": \"*\", \"other\": \"1.18.2\""))
+            val before = snapshot(root)
+            val result = pass.apply(root)
+            assertEquals(0, result.errorCount)
+            assertTrue(result.changes.isEmpty())
+            assertEquals(before, snapshot(root))
+        }
+    }
+
+    @Test
+    fun `refuse ambiguous alternatives and invalid ranges without publishing any pass`() {
+        val pipeline = Pipeline(Fabric1182ToFabric1192RulePackProvider().passes(Fabric1182SdkContext()))
+        val invalid = listOf(
+            """["1.18.2", "1.17.1"]""", """["1.18.2", "*"]""", """["1.18.2", false]""",
+            "\">=1.18.2 <1.19.4\"", "\"1.18.20\"", "\">1.18.2 <=1.18.2\"",
+            "[]", "{}", "null", "\"\"",
+        )
+        for ((i, range) in invalid.withIndex()) {
+            val root = tempDir.resolve("invalid-$i")
+            writeSyntheticProject(root, migratableJava, mcDependsJson = range)
+            val before = snapshot(root)
+            val result = pipeline.run(root)
+            assertTrue(result.passResults.flatMap { it.refusals }.any {
+                it.ruleId == "fabric.1182.fabric-mod-json" && "[AMBIGUOUS_TARGET]" in it.reason
+            }, range)
+            assertEquals(before, snapshot(root))
+        }
+    }
+
+    @Test
+    fun `malformed metadata refuses after earlier build and Java edits have been planned`() {
+        val pipeline = Pipeline(Fabric1182ToFabric1192RulePackProvider().passes(Fabric1182SdkContext()))
+        for ((i, text) in listOf("{invalid", """{"id":"example","depends":[]}""").withIndex()) {
+            val root = tempDir.resolve("invalid-metadata-$i")
+            writeSyntheticProject(root, migratableJava)
+            root.resolve("src/main/resources/fabric.mod.json").writeText(text)
+            val before = snapshot(root)
+            val result = pipeline.run(root)
+            assertTrue(result.passResults.flatMap { it.refusals }.any {
+                it.ruleId == "fabric.1182.fabric-mod-json" && "[INVALID_METADATA]" in it.reason
+            })
+            assertEquals(before, snapshot(root))
         }
     }
 
@@ -218,7 +348,7 @@ class Fabric1182MigrationTest {
         assertTrue(java.contains("import net.minecraft.text.MutableText"), java)
 
         val fmj = proj.resolve("src/main/resources/fabric.mod.json").readText()
-        assertTrue(fmj.contains("\"minecraft\": \"~1.19\""), fmj)
+        assertTrue(fmj.contains("\"minecraft\": \"~1.19.2\""), fmj)
         val mcmeta = proj.resolve("src/main/resources/pack.mcmeta").readText()
         assertTrue(mcmeta.contains("\"pack_format\": 9"), mcmeta)
     }
@@ -546,8 +676,7 @@ class Fabric1182MigrationTest {
         assertTrue(structJson.contains("\"terrain_adaptation\": \"beard_thin\""), structJson)
         assertTrue(structJson.contains("\"start_pool\": \"synthdemo:start\""), structJson)
 
-        val fmj = proj.resolve("src/main/resources/fabric.mod.json").readText()
-        assertTrue(fmj.contains("\"minecraft\": \"~1.19\""), fmj)
+        assertEquals(Json.parseToJsonElement("""["1.19.2"]"""), minecraftDependency(proj))
     }
 
     @Test

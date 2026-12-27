@@ -59,11 +59,32 @@ internal class Fabric1182ResourceAndValidationPass(
         ) + Fabric1182Mappings.classRenames.keys
     }
 
-    private fun isPinned118Range(range: String): Boolean {
-        val r = range.trim()
-        if (r in setOf("1.18.2", "=1.18.2", "1.18.x", "~1.18.2", "~1.18", "~1.18.x", "1.18.*")) return true
-        if (r.contains("1.18") && (r.contains("<1.19") || r.contains("<=1.18"))) return true
-        return false
+    // Fabric arrays are alternatives. Keep their shape and never turn a patch pin into
+    // permission to load on every 1.19 release. Null means we cannot prove the rewrite.
+    private fun migrateMinecraftDependency(value: JsonElement): JsonElement? {
+        val alternatives = if (value is JsonArray) value else listOf(value)
+        if (alternatives.isEmpty()) return null
+        val migrated = alternatives.map { entry ->
+            if (entry !is JsonPrimitive || !entry.isString) return null
+            val range = entry.content.trim()
+            when {
+                range.isEmpty() -> return null
+                range in setOf("1.18.2", "=1.18.2", "~1.18.2") ->
+                    JsonPrimitive(range.replace("1.18.2", "1.19.2"))
+                range in setOf("1.18.x", "1.18.*", "~1.18", "~1.18.x") -> JsonPrimitive("~1.19")
+                Regex(""">=1\.18(?:\.[012])?\s+<1\.19(?:\.0)?""").matches(range) ->
+                    JsonPrimitive(range.replace("<1.19", "<1.20").replace(">=1.18", ">=1.19"))
+                Regex(""">=1\.18(?:\.[012])?""").matches(range) -> entry
+                Regex("""\b1\.18\b""").containsMatchIn(range) -> return null
+                else -> entry
+            }
+        }
+        // An unchanged alternative could expand the target range or advertise an old
+        // version for code compiled against the new SDK. Do not guess at that union.
+        val changed = migrated.indices.count { migrated[it] != alternatives[it] }
+        if (changed == 0) return value
+        if (changed != alternatives.size) return null
+        return if (value is JsonArray) JsonArray(migrated) else migrated.single()
     }
 
     override fun isApplicable(projectDir: Path): Boolean = Fabric1182ProjectLayout.isFabricProject(projectDir)
@@ -81,42 +102,27 @@ internal class Fabric1182ResourceAndValidationPass(
         val notes = mutableListOf<ReportNote>()
         val accepted = mutableListOf<String>()
 
-        // 1. Update fabric.mod.json minecraft dependency range if it pins 1.18.x
+        // 1. Only the required Minecraft dependency belongs to this rule.
         val fmj = info.fabricModJson
         if (fmj != null && fmj.isRegularFile()) {
-            val orig = fmj.readText()
-            val obj = runCatching { Json.parseToJsonElement(orig).jsonObject.toMutableMap() }.getOrNull()
-            if (obj != null) {
-                var changed = false
-                val depsMap = (obj["depends"] as? JsonObject)?.toMutableMap()
-                if (depsMap != null) {
-                    val mcEl = depsMap["minecraft"]
-                    if (mcEl is JsonPrimitive && mcEl.isString && isPinned118Range(mcEl.content)) {
-                        depsMap["minecraft"] = JsonPrimitive("~1.19")
-                        changed = true
-                    } else if (mcEl is JsonArray && mcEl.isNotEmpty() && mcEl.all { it is JsonPrimitive && it.isString && isPinned118Range(it.content) }) {
-                        depsMap["minecraft"] = JsonPrimitive("~1.19")
-                        changed = true
-                    }
-                    if (changed) {
-                        obj["depends"] = JsonObject(depsMap)
-                    }
-                }
-                if (changed) {
-                    val rendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(obj)) + "\n"
-                    changes.add(
-                        Change(
-                            fmj,
-                            1,
-                            "Update fabric.mod.json minecraft dependency range for Fabric 1.19.2",
-                            "fabric.mod.json (1.18.2)",
-                            "fabric.mod.json (~1.19)",
-                            Confidence.HIGH,
-                            "fabric.1182.fabric-mod-json",
-                        )
-                    )
-                    accepted.add("fabric.1182.fabric-mod-json")
-                    edits.replace(fmj, rendered)
+            val obj = runCatching { Json.parseToJsonElement(fmj.readText()).jsonObject }.getOrNull()
+            val dependencies = obj?.get("depends")
+            val deps = dependencies as? JsonObject
+            val original = deps?.get("minecraft")
+            val migrated = original?.let(::migrateMinecraftDependency)
+            val rule = "fabric.1182.fabric-mod-json"
+            when {
+                obj == null || (dependencies != null && deps == null) ->
+                    refusals.add(RuleRefusal(rule, fmj, 1, "[INVALID_METADATA] Expected fabric.mod.json and depends to be objects."))
+                original != null && migrated == null ->
+                    refusals.add(RuleRefusal(rule, fmj, 1, "[AMBIGUOUS_TARGET] Cannot safely migrate depends.minecraft: $original"))
+                deps != null && migrated != null && migrated != original -> {
+                    val updatedDeps = JsonObject(deps + ("minecraft" to migrated))
+                    val updated = JsonObject(obj + ("depends" to updatedDeps))
+                    edits.replace(fmj, prettyJson.encodeToString(JsonObject.serializer(), updated) + "\n")
+                    changes.add(Change(fmj, 1, "Retarget the Minecraft version requirement for Fabric 1.19.2",
+                        "depends.minecraft=$original", "depends.minecraft=$migrated", Confidence.HIGH, rule))
+                    accepted.add(rule)
                 }
             }
         }

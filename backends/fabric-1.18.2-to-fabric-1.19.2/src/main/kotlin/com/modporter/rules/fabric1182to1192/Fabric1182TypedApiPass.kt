@@ -198,7 +198,12 @@ internal class Fabric1182TypedApiPass(
             MethodRenameSpec("net.minecraft.tag.TagKey", "stringCodec", 1, "unprefixedCodec", isStatic = true),
         )
 
+        private const val FILTER_MESSAGE = "net.minecraft.server.filter.TextStream.Message"
+        private const val FILTER_MESSAGE_REASON =
+            "TextStream.Message was removed. The 1.19.2 filter returns a future of FilteredMessage and signed chat requires separate handling."
+
         private val NON_LOSSLESS_REMOVED_TYPES = mapOf(
+            FILTER_MESSAGE to FILTER_MESSAGE_REASON,
             "net.minecraft.world.biome.Biome.Category" to "Biome.Category was removed in 1.19.2 with no lossless 1-to-1 enum equivalent (replaced by biome tags).",
             "net.minecraft.tag.Tag" to "net.minecraft.tag.Tag was removed in 1.19.2 tag-loading overhaul with no drop-in equivalent.",
             "net.minecraft.client.option.Option" to "net.minecraft.client.option.Option was replaced by SimpleOption in 1.19.2 with incompatible codec/widget semantics.",
@@ -425,6 +430,10 @@ internal class Fabric1182TypedApiPass(
             }
 
             for (imp in cu.imports) {
+                if (imp.isStatic && (imp.nameAsString == FILTER_MESSAGE || imp.nameAsString.startsWith("$FILTER_MESSAGE."))) {
+                    addUniqueRefusal("fabric.1182.refusal.non-lossless", imp.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] $FILTER_MESSAGE: $FILTER_MESSAGE_REASON")
+                }
                 if (imp.isStatic || imp.isAsterisk) continue
                 val fqn = imp.nameAsString
                 val line = imp.begin.map { it.line }.orElse(1)
@@ -451,6 +460,10 @@ internal class Fabric1182TypedApiPass(
                 val line = mc.begin.map { it.line }.orElse(1)
                 val sc = mc.scope.orElse(null) ?: continue
                 val staticScope = resolver.resolveStaticTypeExpr(sc)?.replace('$', '.')
+                if (staticScope == FILTER_MESSAGE) {
+                    addUniqueRefusal("fabric.1182.refusal.non-lossless", line,
+                        "[NON_LOSSLESS_FEATURE] $FILTER_MESSAGE: $FILTER_MESSAGE_REASON")
+                }
                 if (mc.nameAsString == "getCategory" && mc.arguments.size == 1 && staticScope == "net.minecraft.world.biome.Biome") {
                     addUniqueRefusal(
                         "fabric.1182.refusal.non-lossless",

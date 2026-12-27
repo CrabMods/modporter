@@ -871,6 +871,8 @@ internal class Fabric1182AstResolver(
                     "net.fabricmc.fabric.api.networking.v1.ClientPlayNetworking",
                     "net.fabricmc.fabric.api.networking.v1.PacketSender",
                     "net.minecraft.server.network.ServerPlayNetworkHandler",
+                    "net.minecraft.server.filter.TextStream",
+                    "net.minecraft.server.filter.TextStream.Message",
                     "net.minecraft.server.network.ServerLoginNetworkHandler",
                     "net.minecraft.client.network.ClientPlayNetworkHandler",
                     "net.minecraft.network.PacketByteBuf",
