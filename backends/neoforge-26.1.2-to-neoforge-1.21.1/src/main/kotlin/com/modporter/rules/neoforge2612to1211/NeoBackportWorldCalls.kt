@@ -86,7 +86,10 @@ internal object NeoBackportWorldCalls {
                     method.getParam(0).type.asReferenceType().qualifiedName == KEY &&
                     call.arguments.size == 1 && call.getArgument(0).isFieldAccessExpr) { "Unproved loot parameter read" }
                 val key = call.getArgument(0).asFieldAccessExpr()
-                require(key.nameAsString == "ATTACKING_ENTITY" && key.resolve().asField().declaringType().qualifiedName == PARAMS) {
+                val field = key.resolve().asField()
+                require(field.isStatic && field.declaringType().qualifiedName == PARAMS &&
+                    field.type.asReferenceType().qualifiedName == KEY &&
+                    key.nameAsString in setOf("ATTACKING_ENTITY", "THIS_ENTITY")) {
                     "Loot parameter lacks a verified 1.21.1 counterpart"
                 }
                 edits += Edit(offset, name, "getParamOrNull")

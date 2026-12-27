@@ -296,9 +296,13 @@ final class NeoBackportRecipeIngredients {
     }
 
     private static JsonObject readObject(String text, String name, boolean recipe) throws IOException {
+        return obj(readDocument(text, recipe), name);
+    }
+
+    static JsonElement readDocument(String text, boolean recipe) throws IOException {
         try (var reader = new JsonReader(new StringReader(text))) {
             reader.setLenient(false);
-            JsonObject result = obj(read(reader, 0, recipe, false), name);
+            JsonElement result = read(reader, 0, recipe, false);
             require(reader.peek() == JsonToken.END_DOCUMENT, "trailing JSON data");
             return result;
         }

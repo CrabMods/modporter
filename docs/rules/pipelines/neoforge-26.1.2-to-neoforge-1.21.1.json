@@ -16,6 +16,7 @@
     "Neo2612To1211MetadataPass.kt",
     "Neo2612To1211ResourcesPass.kt",
     "NeoBackportEnchantment.kt",
+    "NeoBackportLootPredicates.kt",
     "NeoBackportExplosionInjection.kt",
     "NeoBackportStagingBuffer.kt"
   ]

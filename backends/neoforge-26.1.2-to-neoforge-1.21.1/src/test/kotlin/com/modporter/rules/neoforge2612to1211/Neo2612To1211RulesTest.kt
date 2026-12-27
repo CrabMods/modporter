@@ -76,6 +76,79 @@ class Neo2612To1211RulesTest {
         }
     }
 
+    @Test
+    fun `a single applied Groovy plugin can bind an exact ModDevGradle property`() {
+        val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.76\nmoddev_version=2.0.141\n"
+        val build = """
+            plugins {
+                id 'java'
+                id 'net.neoforged.moddev' version "${'$'}{moddev_version}"
+            }
+        """.trimIndent()
+        fun run(properties: String, script: String) = runPipeline(mapOf(
+            "gradle.properties" to properties, "build.gradle" to script
+        ))
+        val (project, result) = run(pins, build)
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
+        assertTrue(project.resolve("gradle.properties").readText().endsWith("moddev_version=2.0.140\n"))
+        assertEquals(build, project.resolve("build.gradle").readText())
+        for ((properties, script) in listOf(
+            pins + "moddev_version: 2.0.141\n" to build,
+            pins.replace("2.0.141", "2.0.+") to build,
+            pins to build.replace("version \"", "version \"prefix"),
+            pins to build.replace("\"\n}", "\" apply false\n}"),
+            pins to build + "\nprintln moddev_version",
+            pins to build.replace("plugins {", "subprojects {")
+        )) {
+            val (failed, report) = run(properties, script)
+            assertTrue(report.totalErrors > 0, script)
+            assertEquals(properties, failed.resolve("gradle.properties").readText())
+            assertEquals(script, failed.resolve("build.gradle").readText())
+        }
+    }
+
+    @Test
+    fun `calendar year Minecraft bound narrows to the tested patch without accepting adjacent ranges`() {
+        val path = "gradle.properties"
+        val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.76\n"
+        val year = "minecraft_version_range=[26.1.2,27)\n"
+        val (project, report) = runPipeline(mapOf(path to pins + year))
+        assertEquals(0, report.totalErrors)
+        assertTrue(project.resolve(path).readText().endsWith("minecraft_version_range=[1.21.1]\n"))
+        for (unproved in listOf(year.replace("27)", "27]"), year.replace("27)", "27.1)"),
+            year + "minecraft_version_range: [26.1.2]\n")) {
+            val (failed, result) = runPipeline(mapOf(path to pins + unproved))
+            assertTrue(result.totalErrors > 0)
+            assertEquals(pins + unproved, failed.resolve(path).readText())
+        }
+    }
+
+    @Test
+    fun `entity climate variants block nested loot conditions atomically`() {
+        val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.126\n"
+        for (key in listOf("minecraft:cow/variant", "pig/variant", "minecraft:chicken/var\\u0069ant")) {
+            val path = "src/main/resources/data/demo/loot_table/entities/sample.json"
+            val text = """{"pools":[{"conditions":[{"condition":"minecraft:entity_properties",
+                "entity":"this","predicate":{"components":{"$key":"minecraft:warm"}}}]}]}"""
+            val (project, report) = runPipeline(mapOf("gradle.properties" to pins, path to text))
+            assertTrue(report.passResults.flatMap { it.errors }.any { "Entity variant component" in it })
+            assertEquals(text, project.resolve(path).readText())
+            assertEquals(pins, project.resolve("gradle.properties").readText())
+        }
+    }
+
+    @Test
+    fun `independent variant names and unrelated loot conditions remain intact`() {
+        val path = "src/generated/resources/data/demo/predicate/check.json"
+        val text = """[{"condition":"entity_properties","predicate":{"components":{"example:pig/variant":1}}},
+            {"condition":"demo:entity_properties","predicate":{"components":{"minecraft:pig/variant":1}}}]"""
+        val (project, result) = runPipeline(mapOf(path to text))
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
+        assertEquals(text, project.resolve(path).readText())
+        val (_, bad) = runPipeline(mapOf(path to text.replace("example:", "minecraft:")))
+        assertTrue(bad.totalErrors > 0)
+    }
+
     private val lootingPath = "src/main/resources/data/minecraft/enchantment/looting.json"
     private val looting = """
         {
@@ -332,7 +405,7 @@ class Neo2612To1211RulesTest {
         """)
         sdk("net.minecraft.world.level.storage.loot.parameters.LootContextParams", """
             public class LootContextParams {
-                public static net.minecraft.util.context.ContextKey<Object> ATTACKING_ENTITY, OTHER;
+                public static net.minecraft.util.context.ContextKey<Object> ATTACKING_ENTITY, THIS_ENTITY, OTHER;
             }
         """)
         val solver = CombinedTypeSolver()
@@ -365,6 +438,15 @@ class Neo2612To1211RulesTest {
         assertEquals(source.replace("mob.dropLeash()", "mob.dropLeash(true, true)")
             .replace("mob.removeLeash()", "mob.dropLeash(true, false)")
             .replace("getOptionalParameter", "getParamOrNull"), rewrite(source))
+        val self = source.replace("ATTACKING_ENTITY", "THIS_ENTITY")
+        assertTrue("context.getParamOrNull(LootContextParams.THIS_ENTITY)" in rewrite(self))
+        val foreign = self.replace("class Example {", """
+            class Example {
+                static class Other {
+                    static net.minecraft.util.context.ContextKey<Object> THIS_ENTITY;
+                }
+        """).replace("LootContextParams.THIS_ENTITY", "Other.THIS_ENTITY")
+        assertFailsWith<IllegalArgumentException> { rewrite(foreign) }
         assertFailsWith<IllegalArgumentException> { rewrite(source.replace("ATTACKING_ENTITY", "OTHER")) }
         assertFailsWith<IllegalArgumentException> { rewrite(source.replace("mob.dropLeash()", "mob.dropLeash(/* keep */)")) }
     }

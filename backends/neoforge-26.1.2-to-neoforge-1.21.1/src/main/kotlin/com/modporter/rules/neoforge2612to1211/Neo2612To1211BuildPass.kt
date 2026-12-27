@@ -67,6 +67,7 @@ internal class Neo2612To1211BuildPass(
             }
         }
 
+        var propertyPlugin = false
         try {
             if (propsFile.isRegularFile()) {
                 edit(propsFile) { before ->
@@ -107,6 +108,15 @@ internal class Neo2612To1211BuildPass(
                         val tested = "[${requireNotNull(context.target.loaderVersion)}]"
                         next = replaceExactPin(next, loaderKeys, bounded, tested)
                         require(uniqueProperty(next, loaderKeys) == tested) { "Ambiguous NeoForge range" }
+                    }
+                    // Do not transfer a calendar-year upper bound to a different version scheme.
+                    val gameKeys = listOf("minecraft_version_range")
+                    val gameRange = uniqueProperty(next, gameKeys)
+                    if (gameRange != null && gameRange.startsWith("[26.1.2,27")) {
+                        require(gameRange == "[26.1.2,27)") { "Unverified Minecraft year range" }
+                        val tested = "[${context.target.coordinate.minecraft}]"
+                        next = replaceExactPin(next, gameKeys, gameRange, tested)
+                        require(uniqueProperty(next, gameKeys) == tested) { "Ambiguous Minecraft year range" }
                     }
                     // A closed patch interval covering the source permits only the tested target patch.
                     val closedPatch = Regex("""(?m)^[ \t]*minecraft_version_range[ \t]*=[ \t]*\[26\.1,26\.1\.""")
@@ -151,7 +161,27 @@ internal class Neo2612To1211BuildPass(
                     }
                     val groovy = project.resolve("build.gradle")
                     if (groovy.isRegularFile() && !groovy.isSymbolicLink()) {
-                        val syntax = SourceMask.mask(groovy.readText())
+                        val build = groovy.readText()
+                        val syntax = SourceMask.mask(build)
+                        val pluginKey = "moddev_version"
+                        val declaration = Regex("""(?m)^[ \t]*id[ \t]+(['"])net\.neoforged\.moddev\1[ \t]+version[ \t]+"[$][{]moddev_version[}]"[ \t]*\r?$""")
+                        val pins = declaration.findAll(SourceMask.appliedBuildCode(build)).toList()
+                        if (pins.isNotEmpty()) {
+                            val block = Regex("""^\s*plugins\s*\{[^{}]*}""").find(syntax)
+                            val pin = pins.singleOrNull()
+                            require(pin != null && block != null && pin.range.first in block.range &&
+                                Regex("""id\s+version""").matches(syntax.substring(pin.range).trim()) &&
+                                !Files.exists(project.resolve("build.gradle.kts"))) { "Unproved ModDevGradle plugin block" }
+                            val keys = listOf(pluginKey)
+                            val version = uniqueProperty(before, keys)
+                            require(version != null && Regex("""2\.0\.1[2-5]\d""").matches(version)) {
+                                "Unverified ModDevGradle property version"
+                            }
+                            val target = if (version.substringAfterLast('.').toInt() > 140) "2.0.140" else version
+                            next = replaceExactPin(next, keys, version, target)
+                            require(uniqueProperty(next, keys) == target) { "Unbound ModDevGradle version" }
+                            propertyPlugin = true
+                        }
                         val property = "mod_java_version"
                         val toolchain = Regex("""(?m)^[ \t]*java\.toolchain\.languageVersion[ \t]*=[ \t]*JavaLanguageVersion\.of\([ \t]*mod_java_version[ \t]+as[ \t]+int[ \t]*\)[ \t]*\r?$""")
                         if (toolchain.containsMatchIn(syntax)) {
@@ -195,7 +225,7 @@ internal class Neo2612To1211BuildPass(
                 }
             }
 
-            var pluginPins = 0
+            var pluginPins = if (propertyPlugin) 1 else 0
             var settingsRepoPluginPins = 0
             var unversionedBuildModdev = false
             val jspecifyPlan = NeoBackportJSpecify.detect(project)
@@ -215,6 +245,13 @@ internal class Neo2612To1211BuildPass(
                             }.toList()
 
                             val isSettings = script.fileName.toString().startsWith("settings.gradle")
+                            if (propertyPlugin) {
+                                val expected = if (script == project.resolve("build.gradle")) 1 else 0
+                                require(Regex("""\bmoddev_version\b""").findAll(code).count() == expected &&
+                                    Regex("""net\.neoforged\.moddev\b""").findAll(code).count() == expected) {
+                                    "Conflicting ModDevGradle property or plugin declaration"
+                                }
+                            }
                             if (!isSettings && unversionedModdev.syntaxMatches().isNotEmpty()) {
                                 unversionedBuildModdev = true
                             }

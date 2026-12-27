@@ -103,6 +103,12 @@ internal class Neo2612To1211ResourcesPass(
             errors += "enchantments: ${e.message ?: e::class.java.simpleName}"
         }
 
+        try {
+            NeoBackportLootPredicates.check(project)
+        } catch (e: Exception) {
+            errors += "loot predicates: ${e.message ?: e::class.java.simpleName}"
+        }
+
         val itemModelPlan = NeoBackportItemModelResources.plan(project)
         for (edit in itemModelPlan.modelEdits) {
             plannedWrites += PlannedTextWrite(edit.file, edit.before, edit.after, isNewFile = edit.before.isEmpty())
