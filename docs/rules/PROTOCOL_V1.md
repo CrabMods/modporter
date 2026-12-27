@@ -116,10 +116,27 @@ block existing and new routes.
 | `hardcoded_target` | Literal project ID or package comparisons, including reversed operands, membership, Kotlin `when` and Java `switch` | Prove ownership and match the applicable API. Metadata values alone and standard platform package prefixes do not select projects. |
 | `early_mutation` | A file write, move, copy, creation or deletion followed by a validation, acceptance or refusal gate in the same method | Stage the entire change, validate it, then publish atomically. The finding gives the write line and the first later gate line. |
 
+The checker resolves simple Kotlin and Java string constants, including
+same-package and imported fields, inside registration sets and set unions.
+Unknown, cyclic or ambiguous references in those sets fail the audit.
+The scorecard's `literalRegistrations` counts distinct resolved IDs per route.
+Repeats within direct registrations or within named sets fail. A named set
+can also advertise a direct pass's ID on the same route. The checker counts
+that overlap in `informational.namedSetOverlaps` and compares the full union
+against other routes and tables. `conflictingRegistrations` counts those conflicts.
+
+The checker recognizes a single typed Kotlin `Pass by delegate` wrapper for
+registration only. It still checks each pass and scans the wrapper for writes.
+Private Gradle script tokenizers count as `BESPOKE` even alongside the shared
+parser. SDK package guards for `org.spongepowered`, `cpw.mods` and `org.joml` do
+not exempt mod ID or resource namespace dispatch.
+
 The checker accounts for argument evaluation, explicitly named temporary
 destinations and separate braced success and refusal arms. Moving a temporary
-file onto an input counts as publication. These patterns cannot resolve
-aliases, prove that a staging path is private or follow calls into helpers.
+file onto an input counts as publication. Only paired stale-input and recovery
+checks on journaled atomic replacements with reverse restoration and rethrow
+are excluded. A later rule refusal still blocks. These patterns cannot prove
+that a staging path is private or follow arbitrary aliases and helper calls.
 Verify those properties with the provider's refusal and rollback tests.
 
 The optional `reviewedFindings` list records pre-existing source patterns
@@ -189,7 +206,7 @@ Invalid arguments produce a short JSON error without echoing supplied paths.
   returns `None`, `host_path` or `invalid_summary`.
 
 Static checks inspect component and pipeline declarations, v2 documents,
-direct literal registrations, production source patterns and the emitted
+statically resolved registrations, production source patterns and the emitted
 scorecard. They cannot establish runtime control flow, dynamic ID coverage,
 the contents of arbitrary generated reports or zero mutation. Internal
 reference data is distinct from emitted protocol artifacts. Verify report

@@ -189,6 +189,145 @@ class ProtocolTest(unittest.TestCase):
         write(self.gradle.with_name("NewGradleScanner.kt"), 'val pattern = Regex("dependencies")')
         self.check(False, "adopted GradleDslParser regressed")
 
+    def test_constant_registrations_collide_across_real_catalog_entries(self):
+        other = "forge-1.8.9-to-forge-1.7.10"
+        backend = self.root / "backends" / other
+        edge = {"id": other, "from": TARGET, "to": SOURCE, "status": "EXPERIMENTAL",
+                "validationProfile": "test", "rulePacks": ["reverse"]}
+        write(backend / "component.json", {
+            "module": "backend-reverse", "api": 1, "version": "1.0.0", "routes": [edge],
+            "providers": {"reverse": "reverse.Provider"}, "profiles": [{"platform": SOURCE}, {"platform": TARGET}],
+            "packs": [{"id": "reverse", "from": TARGET, "to": SOURCE, "revision": 1}],
+            "smoke": {other: {"adapter": "legacy"}}})
+        write(self.pipeline.with_name(other + ".json"), dict(id=other, packs=["reverse"], tables={}, directionSpecific=[]))
+        provider = '''package reverse
+            import api.JavaMigration
+            internal const val META: String = "forge2fabric.metadata"
+            class Provider : Pass {
+                override val registeredRuleIds = setOf(META, Keys.SDK) + JavaMigration.RULES
+                fun migrate(text: String) = GradleDslParser.parse(text)
+            }'''
+        write(backend / "src/main/kotlin/reverse/Provider.kt", provider)
+        write(backend / "src/main/kotlin/reverse/Keys.kt",
+              'package reverse\nobject Keys { const val SDK = "forge2fabric.sdk" }')
+        write(backend / "src/main/java/api/JavaMigration.java", '''package api;
+            final class JavaMigration {
+                static final String PREFIX = "forge2fabric.", API = PREFIX + "entrypoint";
+                static final Set<String> RULES = Set.of(API, Subscriber.TICK,
+                    Subscriber.RENDER, Subscriber.TOOLTIP);
+            }''')
+        write(backend / "src/main/java/api/Subscriber.java", '''package api;
+            final class Subscriber {
+                static final String TICK = "forge2fabric.tick", RENDER = "forge2fabric.render",
+                    TOOLTIP = "forge2fabric.tooltip";
+            }''')
+        write(backend / "src/main/java/other/Subscriber.java", '''package other;
+            class Subscriber { static final String TICK = "wrong"; }''')
+        self.assertTrue(protocol.audit(self.root)["ok"])
+        write(self.gradle, '''package example
+            import ids.Keys as Imported
+            class GradlePass : Pass {
+                override val registeredRuleIds = setOf(META, Imported.SDK) + Imported.API_IDS
+                companion object { const val META = "forge2fabric.metadata" }
+                fun read(source: String) = GradleDslParser.parse(source)
+            }''')
+        write(self.main / "kotlin/ids/Keys.kt", '''package ids
+            object Keys {
+                const val SDK = "forge2fabric.sdk"
+                val API_IDS = setOf("forge2fabric.entrypoint", "forge2fabric.tick",
+                                    "forge2fabric.render", "forge2fabric.tooltip")
+            }''')
+        status, report = self.run_cli("--json")
+        self.assertEqual(1, status)
+        first, second = report["routes"]
+        self.assertEqual((6, 6), (first["literalRegistrations"], second["literalRegistrations"]))
+        self.assertEqual(6, second["conflictingRegistrations"])
+        self.assertIn("duplicate rule ID in pass registration", second["required_black_box"])
+        self.assertNotIn("forge2fabric.", json.dumps(report))
+
+    def test_constant_sets_reject_unknown_ambiguous_cyclic_duplicate_and_blank_ids(self):
+        for source in [
+            'const val A = "pilot.type"', 'const val A = " "',
+            'const val A = B\nconst val B = A', 'const val A = "one"\nconst val A = "two"',
+            '// const val A = "fake"', 'const val A = computed()',
+        ]:
+            with self.subTest(source=source):
+                write(self.gradle, source + "\n" + GRADLE.replace('"build"', 'A'))
+                self.check(False, "rule ID")
+        write(self.gradle, 'const val A = "build"\n' + GRADLE.replace('"build"', 'A, "build"'))
+        self.check(False, "duplicate rule ID")
+        write(self.gradle, GRADLE.replace('setOf("build")', 'setOf("build") + Absent.RULES'))
+        self.check(False, "unresolved")
+
+    def test_field_ownership_import_ambiguity_and_local_shadows(self):
+        write(self.main / "kotlin/api/Ids.kt", 'package api\nobject Ids { const val PREFIX = "pilot." }')
+        write(self.main / "kotlin/alt/Ids.kt", 'package alt\nobject Ids { const val PREFIX = "other." }')
+        source = '''package example
+            import api.Ids.PREFIX
+            class GradlePass internal constructor(val context: Context) : Pass {
+                override val registeredRuleIds = setOf(PREFIX + SUFFIX)
+                fun read(text: String) {
+                    val PREFIX = "local."
+                    GradleDslParser.parse(text)
+                }
+                companion object { const val SUFFIX = "type" }
+            }'''
+        write(self.gradle, source)
+        self.check(False, "duplicate rule ID")
+        write(self.gradle, source.replace("api.Ids", "alt.Ids"))
+        self.check(True)
+        write(self.gradle, source.replace("import api.Ids.PREFIX", "import api.Ids.*\nimport alt.Ids.*"))
+        self.check(False, "unresolved")
+
+    def test_java_getter_and_named_set_membership(self):
+        java = '''package api;
+            import static rules.Ids.BUILD;
+            class JavaPass implements Pass {
+                public Set<String> getRegisteredRuleIds() { return Set.of(BUILD); }
+            }'''
+        write(self.main / "java/api/JavaPass.java", java)
+        write(self.main / "java/rules/Ids.java", '''package rules;
+            class Ids { public static final String BUILD = "build"; }''')
+        self.check(False, "duplicate rule ID")
+        write(self.gradle, 'object Ids { val ALL = setOf("build") }\n' + GRADLE.replace('setOf("build")', 'Ids.ALL'))
+        row = self.check(True)
+        self.assertEqual(1, row["literalRegistrations"])
+        self.assertEqual(1, row["informational"]["namedSetOverlaps"])
+        write(self.gradle, 'object Ids { val ALL = setOf("build", "build") }\n' +
+              GRADLE.replace('setOf("build")', 'Ids.ALL'))
+        self.check(False, "duplicate rule ID")
+
+    def test_single_pass_delegation_checks_the_forwarded_pass_and_publication(self):
+        wrapper = '''class Staging {
+            fun wrap(pass: Pass): Pass = object : Pass by pass, ProjectScopedPass {
+                override fun apply(projectDir: Path): PassResult {
+                    val result = pass.apply(scratch)
+                    check(result.errorCount == 0)
+                    Files.move(scratch, projectDir)
+                    return result
+                }
+            }
+        }'''
+        path = self.provider.with_name("Staging.kt")
+        write(path, wrapper)
+        self.assertEqual(1, self.check(True)["literalRegistrations"])
+        write(self.gradle, GRADLE.replace('registeredRuleIds', 'other'))
+        self.check(False, "missing registeredRuleIds")
+        write(self.gradle, GRADLE.replace('"build"', '"pilot.type"'))
+        self.check(False, "duplicate rule ID")
+        write(self.gradle, GRADLE)
+        write(path, wrapper.replace("return result", "validateFinal(); return result"))
+        self.check(False, "early mutation")
+        write(path, 'class Forward(private val delegate: Pass) : Pass by delegate')
+        self.check(True)
+        for bad in [wrapper.replace('by pass', 'by other'), wrapper.replace('by pass', 'by pass, Other by other'),
+                    wrapper.replace('by pass', ''), wrapper.replace('pass: Pass', 'pass: Any'),
+                    wrapper.replace('override fun apply', 'override val registeredRuleIds = emptySet()\n override fun apply'),
+                    wrapper + '\nclass Bare : Pass {}']:
+            with self.subTest(source=bad):
+                write(path, bad)
+                self.check(False, "missing registeredRuleIds")
+
     def test_orphan_backend_fails(self):
         write(self.root / "backends/orphan/src/main/kotlin/Pass.kt", GRADLE)
         self.check(False, "without component registration")
@@ -321,6 +460,21 @@ class ProtocolTest(unittest.TestCase):
         ''')
         self.check(True)
 
+    def test_sdk_package_guards_do_not_exempt_mod_or_namespace_dispatch(self):
+        write(self.provider.with_name("Guard.kt"), '''
+            require(!pkg.startsWith("org.spongepowered") && !pkg.startsWith("cpw.mods"))
+            if (wpkg == "org.joml" && simple in setOf("Vector3f", "Vector3d")) inspect()
+            if ("org.spongepowered.asm".equals(packageName)) inspect()
+            when (targetPackage) { "cpw.mods.fml", "org.joml" -> inspect() }
+        ''')
+        self.check(True)
+        for body in ['modId == "org.joml"', '"cpw.mods".equals(mod.id)',
+                     'namespace == "org.spongepowered"', 'packageModId == "org.joml"',
+                     'pkg.startsWith("org.spongepoweredmod")', 'wpkg == "org.jomlextra"',
+                     'packageName == "cpw.modsclone"', 'modId in setOf("minecraft", "example")']:
+            with self.subTest(body=body):
+                self.assert_source_violation("hardcoded_target", f"if ({body}) edit()")
+
     def test_write_before_late_refusal_validation_or_acceptance(self):
         self.floor(None)
         for mutation, gate in [
@@ -343,6 +497,81 @@ class ProtocolTest(unittest.TestCase):
         self.assert_source_violation("early_mutation",
             "class X { void publish() throws IOException { Files.write(path, data); check(plan); } }",
             "Candidate.java")
+
+    def test_reverse_rollback_only_exempts_the_paired_stale_and_restore_probes(self):
+        source = '''fun publish() {
+            val applied = mutableListOf<String>()
+            fun unchanged(key: String): Boolean {
+                val file = root.resolve(key)
+                return Files.isRegularFile(file) && Files.readString(file) == before.getValue(key)
+            }
+            try {
+                for ((key, temp) in staged) {
+                    val file = root.resolve(key)
+                    if (key == JSON) {
+                        Files.createLink(file, temp)
+                    } else {
+                        check(unchanged(key))
+                        Files.move(temp, file, ATOMIC_MOVE, REPLACE_EXISTING)
+                    }
+                    applied.add(key)
+                }
+                check(unchanged(TOML)) { "stale" }
+                Files.delete(root.resolve(TOML))
+            } catch (failure: Exception) {
+                applied.asReversed().forEach { key ->
+                    try {
+                        val file = root.resolve(key)
+                        check(Files.readString(file) == edits.getValue(key))
+                        if (key == JSON) {
+                            check(Files.isSameFile(file, staged.getValue(key)))
+                            Files.delete(file)
+                        } else {
+                            Files.move(stage(key, before.getValue(key)), file, ATOMIC_MOVE, REPLACE_EXISTING)
+                        }
+                    } catch (rollback: Exception) {
+                        failure.addSuppressed(rollback)
+                    }
+                }
+                throw IOException("failed", failure)
+            }
+        }'''
+        write(self.provider.with_name("Publish.kt"), source)
+        self.check(True)
+        for before, after in [
+            ("applied.asReversed()", "other.asReversed()"), ("applied.asReversed()", "applied"),
+            ("applied.add(key)", "applied.add(other)"), ("ATOMIC_MOVE,", ""),
+            ("throw IOException", "log"), ("stage(key, before", "stage(key, edits"),
+            ("Files.move(stage", "if (false) Files.move(stage"),
+            ("Files.createLink(file", "Files.createLink(other"),
+            ("return Files.isRegularFile", "return ruleAccepted() && Files.isRegularFile"),
+            ("check(unchanged(TOML))", "check(validRule(TOML))"),
+            ("check(unchanged(TOML))", "if (!ok) return refuse(rule)\n check(unchanged(TOML))"),
+            ("check(Files.isSameFile", "verifyOwnership(); check(Files.isSameFile"),
+            ("val applied =", "target.writeText(bytes)\n val applied ="),
+            ('throw IOException("failed", failure)', 'throw IOException("failed", failure)\n } finally { validateAll()'),
+        ]:
+            with self.subTest(change=after):
+                self.assert_source_violation("early_mutation", source.replace(before, after))
+
+    def test_atomic_restoration_readback_does_not_excuse_a_later_rule_check(self):
+        source = '''fun publish() {
+            try { publishAll() } catch (failure: Exception) {
+                applied.asReversed().forEach { key ->
+                    val file = root.resolve(key)
+                    Files.move(stage(key, before.getValue(key)), file, ATOMIC_MOVE, REPLACE_EXISTING)
+                    check(Files.readString(file) == before.getValue(key))
+                }
+                throw failure
+            }
+        }'''
+        write(self.provider.with_name("Rollback.kt"), source)
+        self.check(True)
+        for unsafe in [source.replace("== before", "== other"), source.replace("asReversed().", ""),
+                       source.replace("ATOMIC_MOVE,", ""), source.replace("throw failure", "return"),
+                       source.replace("throw failure", "verifyRules(); throw failure"),
+                       source.replace("check(Files", "if (!ok) return refuse(id)\n check(Files")]:
+            self.assert_source_violation("early_mutation", unsafe)
 
     def test_staging_opposite_branches_arguments_and_independent_methods_are_safe(self):
         self.floor(None)
@@ -417,6 +646,32 @@ class ProtocolTest(unittest.TestCase):
                      GRADLE + "\nfun tokenizeGradleDsl() = Unit", GRADLE.replace("GradleDslParser", "Local")]:
             write(self.gradle, code)
             self.check(False, "adopted GradleDslParser regressed")
+
+    def test_legacy_build_script_tokenizer_is_bespoke_even_with_shared_call(self):
+        self.floor(None)
+        legacy = self.provider.with_name("LegacyBuild.kt")
+        source = '''internal object LegacyBuild {
+            private val token = Regex("""[{};]|[a-z]+""")
+            fun script(source: String) {
+                var at = 0
+                while (at < source.length) {
+                    val match = token.matchAt(source, at) ?: error("Unsupported Groovy syntax")
+                    at = match.range.last + 1
+                }
+            }
+        }'''
+        write(self.gradle, GRADLE.replace("GradleDslParser", "Local"))
+        write(legacy, source)
+        row = self.check(False, "new route requires shared GradleDslParser")
+        self.assertEqual(("BESPOKE", False), (row["gradle"], row["parserUsed"]))
+        self.assertEqual(["kotlin/example/LegacyBuild.kt"], row["scannerCandidates"])
+        write(self.gradle, GRADLE)
+        self.assertEqual("BESPOKE", self.check(False)["gradle"])
+        write(legacy, '''fun script(source: String) = GradleDslParser.parse(source)
+            // token.matchAt(source, 0)
+            val note = "tokenizeScript(source)"''')
+        write(self.provider.with_name("ItemNames.kt"), 'fun tokenize(name: String) = token.matchAt(name, 0)')
+        self.assertEqual("SHARED", self.check(True)["gradle"])
 
     def test_optional_v2_keeps_schema_checks_without_prescribing_handler_syntax(self):
         self.table["rules"] += [rl_rule(id="pilot.custom", kind="CUSTOM_AST",

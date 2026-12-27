@@ -1,6 +1,6 @@
 """Option 1. Audit the pipeline boundary without prescribing a backend rule engine."""
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict, namedtuple
 import json
 from pathlib import Path
 import re
@@ -22,10 +22,12 @@ FALLBACK = re.compile(r'\b(?:acceptFallback|RuleFallback)\s*(?:\(|\{)|::\s*(?:ac
 DECLARATION = re.compile(r'^(?:(?:internal|abstract|private|public|open|final|data|sealed)\s+)*'
                          r'(?:class|object)\s+(\w+)', re.M)
 PASS = re.compile(r'\boverride\s+fun\s+apply\s*\(\s*\w+\s*:\s*Path\b|\bPassResult\s+apply\s*\('
-                  r'|(?:\:\s*|\bimplements\s+)(?:\w+\.)*(?:Pass|ProjectScopedPass|OutcomeGatePass|PlannedChangesAwarePass)\s*[{,]')
+                  r'|(?:\:\s*|\bimplements\s+)(?:\w+\.)*(?:Pass|ProjectScopedPass|OutcomeGatePass|PlannedChangesAwarePass)\s*(?:[{,]|\bby\b)')
 REGISTRATION = re.compile(r'\boverride\s+(?:val|var)\s+registeredRuleIds\b|\bgetRegisteredRuleIds\s*\(\s*\)\s*\{')
 PARSER = re.compile(r'\bGradleDslParser\s*\.\s*parse\s*\(')
 SCANNER = re.compile(r'\b(?:Regex|toRegex|Pattern\s*\.\s*compile)\s*\(|\b(?:scan|tokenize|lex|parse)\w*Gradle\w*\s*\(')
+SCRIPT_SCANNER = re.compile(r'\b(?:(?:tokenize|lex)(?:Script|Groovy|KotlinDsl)?|(?:scan|parse)(?:Script|Groovy|KotlinDsl))\s*\('
+                            r'|\b(?:token|lexer|tokens)\s*\.\s*(?:matchAt|findAll|matcher)\s*\(')
 HOST = re.compile(
     r'\b[a-z]:[\\/]|\\\\[^\\/\s]+[\\/]|'
     r'(?<![\w.-])(?:[\\/](?:home|Users|var/lib|tmp|mnt|opt|private|root|Documents and Settings)[\\/]'
@@ -142,6 +144,7 @@ EQUALS = re.compile(r'\b(?:Objects|Intrinsics)\s*\.\s*(?:equals|areEqual)\s*\(\s
 PLATFORM_ID = {"minecraft", "forge", "neoforge", "fabric", "fabricloader", "fabric-api", "java"}
 PLATFORM_PACKAGE = ("net.minecraft", "net.minecraftforge", "net.neoforged", "net.fabricmc",
                     "com.mojang", "com.modporter.generated", "java", "javax", "kotlin")
+SDK_PACKAGE = ("org.spongepowered", "cpw.mods", "org.joml")
 
 
 def target_literals(text, code, pairs):
@@ -167,7 +170,11 @@ def target_literals(text, code, pairs):
             continue
         if re.search(r'\bmatches\s*\(', comparison, re.I) and not re.fullmatch(r'[\w.-]+', literal):
             continue
-        if re.search(r'package|pkg', comparison, re.I) or ("." in literal and "namespace" in comparison.lower()):
+        identity = re.findall(IDENTITY, comparison, re.I)[-1].lower()
+        if re.search(r'package(?:name)?\b|pkg\b', identity) or ("." in literal and "namespace" in identity):
+            if ("namespace" not in identity and
+                    any(literal == prefix or literal.startswith(prefix + ".") for prefix in SDK_PACKAGE)):
+                continue
             if (literal in {"net", "org", "client", "client."} or re.fullmatch(r'\.\w+', literal)
                     or any(literal == prefix or literal.startswith(prefix + ".") for prefix in PLATFORM_PACKAGE)):
                 continue
@@ -195,6 +202,76 @@ STAGING = r'\b(?:tmp|temp|temporary|stage|staged|staging|scratch)(?:File|Path|Di
 STAGE_ARGUMENT = re.compile(r'\s*' + STAGING)
 STAGE_RECEIVER = re.compile(STAGING + r'(?:\s*\.\s*resolve\([^()]*\))?\s*\.\s*$')
 ELSE_BLOCK = re.compile(r'\}\s*else\s*\{')
+ATOMIC_REPLACE = r'(?:\w+\.)*ATOMIC_MOVE\s*,\s*(?:\w+\.)*REPLACE_EXISTING\s*\)'
+REPLACE_AND_RETIRE = re.compile(
+    r'Files\.move\(\s*\w+\s*,\s*(?P<file>\w+)\s*,\s*' + ATOMIC_REPLACE +
+    r'\s*}?\s*(?P<journal>\w+)\.add\(\s*(?P<key>\w+)\s*\)\s*}\s*'
+    r'(?P<stale>check\(\s*(?P<test>\w+)\(\s*(?P<old>\w+)\s*\)\s*\))\s*(?:\{\s*@\s*}\s*)?'
+    r'(?P<retire>Files\.delete\(\s*(?P<root>\w+)\.resolve\(\s*(?P=old)\s*\)\s*\))')
+REVERSE_CATCH = re.compile(
+    r'\s*catch\s*\(\s*(?P<failure>\w+)\s*:\s*(?:Exception|Throwable)\s*\)\s*(?P<body>\{)\s*'
+    r'(?P<journal>\w+)\.asReversed\(\)\.forEach\s*(?P<loop>\{)\s*(?P<key>\w+)\s*->')
+RESTORE = re.compile(r'Files\.move\(\s*\w+\(\s*(?P<key>\w+)\s*,\s*(?P<before>\w+)\.getValue\((?P=key)\)'
+                     r'\s*\)\s*,\s*(?P<file>\w+)\s*,\s*' + ATOMIC_REPLACE)
+
+
+def recovery_checks(code, pairs, scope):
+    """Pair a journalled atomic replace with its own stale-input and restoration probes only."""
+    for attempt in re.finditer(r'\btry\s*\{', code):
+        end = pairs.get(attempt.end() - 1)
+        catch = REVERSE_CATCH.match(code, end + 1) if end is not None else None
+        if not catch:
+            continue
+        reverse_end = pairs.get(catch.start("loop"))
+        catch_end = pairs.get(catch.start("body"))
+        if reverse_end is None or catch_end is None or not re.fullmatch(
+                rf'\s*throw\s+(?:\w+\(\s*@\s*,\s*{catch["failure"]}\s*\)|{catch["failure"]})\s*;?\s*',
+                code[reverse_end + 1:catch_end]):
+            continue
+        restore = RESTORE.search(code, catch.end(), reverse_end)
+        if not restore or restore["key"] != catch["key"]:
+            continue
+        key, file, before = restore["key"], restore["file"], restore["before"]
+        readback = re.compile(rf'\s*(?P<check>check\(\s*Files\.readString\({file}\)\s*==\s*'
+                              rf'{before}\.getValue\({key}\)\s*\))').match(code, restore.end(), reverse_end)
+        if readback:
+            yield restore.start(), readback.start("check")
+        owner = scope(attempt.start())
+        publish = REPLACE_AND_RETIRE.search(code, attempt.end(), end)
+        if (not owner or not publish or publish["journal"] != catch["journal"] or publish["key"] != key
+                or publish["file"] != file or code[publish.end():end].strip()):
+            continue
+        destination = rf'val\s+{file}\s*=\s*{publish["root"]}\.resolve\({key}\)'
+        publishing = code[attempt.end():publish.start()]
+        if not re.search(destination, publishing):
+            continue
+        # Require a direct restore or the exact opposite arm of a link/delete pair.
+        # A restore hidden behind a second condition cannot protect publication.
+        rollback = re.fullmatch(
+            r'\s*(?:try\s*\{\s*)?' + destination + r'\s*'
+            rf'(?:(?P<bytes>check\(\s*Files\.readString\({file}\)\s*==\s*\w+\.getValue\({key}\)\s*\))'
+            r'\s*(?:\{\s*@\s*}\s*)?)?'
+            rf'(?:if\s*\(\s*{key}\s*==\s*(?P<link>\w+)\s*\)\s*\{{\s*'
+            rf'(?P<same>check\(\s*Files\.isSameFile\({file},\s*\w+\.getValue\({key}\)\)\s*\))\s*'
+            rf'Files\.delete\({file}\)\s*}}\s*else\s*\{{\s*)?', code[catch.end():restore.start()])
+        if not rollback or (rollback["link"] and not re.search(
+                rf'if\s*\(\s*{key}\s*==\s*{rollback["link"]}\s*\)\s*\{{\s*Files\.createLink\({file},\s*\w+\)'
+                r'\s*}\s*else\s*\{', publishing)):
+            continue
+        # The stale check must read the same preimage used to restore the replaced file.
+        probe = (rf'\bfun\s+{publish["test"]}\(\s*{key}\s*:\s*String\s*\)\s*:\s*Boolean\s*\{{\s*'
+                 + destination + rf'\s*return\s+(?:Files\.isRegularFile\({file}(?:,\s*NOFOLLOW_LINKS)?\)\s*&&\s*)?'
+                 + rf'(?:{file}\.toRealPath\(\)\s*==\s*{file}\s*&&\s*)?'
+                 + rf'Files\.readString\({file}\)\s*==\s*{before}\.getValue\({key}\)\s*}}')
+        if not re.search(probe, code[owner[0]:attempt.start()]):
+            continue
+        yield publish.start(), publish.start("stale")
+        probes = [catch.end() + rollback.start(name) for name in ("bytes", "same") if rollback[name]]
+        if readback:
+            probes.append(readback.start("check"))
+        for check in probes:
+            for write in (publish.start(), publish.start("retire")):
+                yield write, check
 
 
 def early_mutations(code, pairs):
@@ -220,6 +297,7 @@ def early_mutations(code, pairs):
     def scope(pos):
         return next((span for span in reversed(methods) if span[0] <= pos < span[1]), None)
 
+    recovery = set(recovery_checks(code, pairs, scope)) if "asReversed" in code else set()
     # A write in the success arm cannot reach a refusal confined to the opposite arm.
     opening = {end: start for start, end in pairs.items()}
     alternatives = [(opening[m.start()], m.start(), pairs[m.end() - 1])
@@ -237,6 +315,8 @@ def early_mutations(code, pairs):
             if gate.start() <= pairs.get(write.end() - 1, write.start()) or scope(gate.start()) != owner:
                 continue
             if any(start < write.start() < split < gate.start() < end for start, split, end in alternatives):
+                continue
+            if (write.start(), gate.start()) in recovery:
                 continue
             yield write.start(), gate.end()
             break
@@ -266,18 +346,181 @@ def finding_key(rel, kind, text, start, end):
     return f"{kind}:{rel}#{digest(signature.encode('utf-8'))}"
 
 
-def literal_registrations(sources):
-    """Collect only direct literal declarations. Runtime checks cover calculated ID sets."""
+REFERENCE = r'\w+(?:\s*\.\s*\w+)*'
+SET_CALL = re.compile(r'(?:(?:kotlin\.collections\.)?(?:setOf|linkedSetOf|mutableSetOf)(?:\s*<\s*String\s*>)?'
+                      r'|(?:java\.util\.)?Set\s*\.\s*of)\s*\(')
+TERM = re.compile(SET_CALL.pattern + r'[^()]*\)|@|' + REFERENCE)
+VALUE = re.compile(r'(?:' + TERM.pattern + r')(?:\s*\+\s*(?:' + TERM.pattern + r'))*(?=[ \t\r]*(?:[,;}\n]|$))')
+FIELD = re.compile(r'\b(?:const\s+)?val\s+(\w+)\s*(?::\s*(?:String|Set\s*<\s*String\s*>)\s*)?=\s*'
+                   r'|\b(?:static\s+final|final\s+static)\s+(?:String|(?:java\.util\.)?Set\s*<\s*String\s*>)\s+(\w+)\s*=\s*')
+IDS = re.compile(r'\boverride\s+(?:val|var)\s+registeredRuleIds\b[^=\n{]*(?:\s*get\s*\(\s*\))?\s*=\s*'
+                 r'|\bgetRegisteredRuleIds\s*\(\s*\)\s*\{\s*return\s+')
+TYPE = re.compile(r'\b(?:class|object|interface)\s+(\w+)\s*(?:<[^{}()]*>\s*)?'
+                  r'(?:(?:(?:private|protected|internal|public)\s+)?constructor\s*)?')
+TYPE_BODY = re.compile(r'\s*(?:(?::|implements\b|extends\b)[^{};]*)?\{')
+CHOICE = re.compile(r'if\s*\(\s*\w+\s*\)\s*(\w+)\s+else\s+(\w+)(?=[ \t\r]*(?:[;}\n]|$))')
+Expression = namedtuple("Expression", "text code pos package owners imports")
+
+
+def registration_index(sources):
+    """Index definitions per component. Bind references in the declaring file's scope."""
+    fields, registrations = defaultdict(list), []
     for text, code in sources.values():
-        for decl in re.finditer(r'\boverride\s+val\s+registeredRuleIds\b[^=\n]*=\s*setOf\s*\(', code):
-            end = code.find(")", decl.end())
-            for token in LEXEME.finditer(text, decl.end(), end):
-                if token[0].startswith('"') and "$" not in token[0]:
-                    yield token[0][1:-1]
+        if not re.search(r'\b(?:registeredRuleIds|getRegisteredRuleIds|const\s+val|static\s+final|final\s+static|'
+                         r'val\s+\w+\s*(?::\s*Set\b|=\s*(?:setOf|linkedSetOf|mutableSetOf)))', code):
+            continue
+        package = re.search(r'\bpackage\s+([\w.]+)', code)
+        package = package[1] + "." if package else ""
+        imports = re.findall(r'\bimport\s+(?:static\s+)?([\w.]+(?:\*)?)(?:\s+as\s+(\w+))?', code)
+        pairs = delimiters(code)
+        types = {m.end() - 1: "" for m in re.finditer(r'\bcompanion\s+object\s*\{', code)}
+        for header in TYPE.finditer(code):
+            start = header.end()
+            if code.startswith("(", start) and start in pairs:
+                start = pairs[start] + 1
+            body = TYPE_BODY.match(code, start)
+            if body:
+                types[body.end() - 1] = header[1]
+        owners = [(start, pairs[start], name) for start, name in sorted(types.items()) if name and start in pairs]
+
+        def context(pos):
+            classes = tuple(name for begin, end, name in owners if begin <= pos < end)
+            return Expression(text, code, pos, package, classes, imports)
+
+        # Exclude function locals, including shadows of imported constants.
+        blocks = iter(sorted((start, end) for start, end in pairs.items() if code[start] == "{" and start not in types))
+        block = next(blocks, None)
+        for decl in FIELD.finditer(code):
+            while block and block[1] < decl.start():
+                block = next(blocks, None)
+            name = decl[1] or decl[2]
+            if name == "registeredRuleIds" or (block and block[0] < decl.start()):
+                continue
+            entry = context(decl.end())
+            prefix = package + "".join(n + "." for n in entry.owners)
+            fields[prefix + name].append(entry)
+            if decl[2]:  # Java permits several field declarators after a single type.
+                end = code.find(";", decl.end())
+                for extra in re.finditer(r',\s*(\w+)\s*=\s*', code[decl.end():end]):
+                    fields[prefix + extra[1]].append(context(decl.end() + extra.end()))
+        for decl in IDS.finditer(code):
+            # Dynamic builders and method calls still need runtime registration evidence.
+            if SET_CALL.match(code, decl.end()) or VALUE.match(code, decl.end()):
+                registrations.append(context(decl.end()))
+    return fields, registrations
+
+
+def registration_groups(sources, errors=None):
+    """Resolve the static subset of registration expressions without executing backend code."""
+    definitions, registrations = registration_index(sources)
+
+    def resolve(name, ctx, stack):
+        name = re.sub(r'\s+', '', name)
+        first, _, rest = name.partition(".")
+        explicit = {path + name[len(first):] for path, alias in ctx.imports
+                    if (alias or path.split(".")[-1]) == first}
+        require(len(explicit) <= 1, "ambiguous import")
+        local = [{ctx.package + ".".join(ctx.owners[:i]) + "." + name} for i in range(len(ctx.owners), 0, -1)]
+        stars = {path[:-1] + name for path, _ in ctx.imports if path.endswith(".*")}
+        groups = [*local, explicit] if explicit else [*local, {ctx.package + name}, stars, {name} if rest else set()]
+        for group in groups:
+            matches = [key for key in group if key in definitions]
+            if matches:
+                require(len(matches) == 1, "ambiguous or missing import")
+                key = matches[0]
+                require(key not in stack and len(definitions[key]) == 1, "cyclic or ambiguous field")
+                return evaluate(definitions[key][0], stack | {key})
+        raise ValueError("unknown field")
+
+    def atom(ctx, pos, end, stack):
+        if ctx.code[pos] == "@":
+            token = LEXEME.match(ctx.text, pos)
+            require(token is not None, "invalid string")
+            token = token[0]
+            require(token.startswith('"') and "$" not in token, "nonconstant string")
+            return token[3:-3] if token.startswith('"""') else json.loads(token)
+        return resolve(ctx.code[pos:end], ctx, stack)
+
+    def evaluate(ctx, stack):
+        code, pos = ctx.code, ctx.pos
+        # A field may select one of two constant IDs. Both must be unique across routes.
+        choice = CHOICE.match(code, pos)
+        if choice:
+            return tuple(resolve(name, ctx, stack) for name in choice.groups())
+        expr = VALUE.match(code, pos)
+        require(expr is not None, "unsupported constant expression")
+        result = None
+        for term in TERM.finditer(code, pos, expr.end()):
+            if "(" in term[0]:
+                values = []
+                begin = code.index("(", term.start()) + 1
+                for arg in re.finditer(r'[^,]+', code[begin:term.end() - 1]):
+                    operand = arg[0].strip()
+                    if not operand:
+                        continue
+                    start = begin + arg.start() + arg[0].index(operand)
+                    part = r'(?:@|' + REFERENCE + r')'
+                    require(re.fullmatch(part + r'(?:\s*\+\s*' + part + r')*', operand), "unsupported set element")
+                    parts = [atom(ctx, start + m.start(), start + m.end(), stack) for m in re.finditer(part, operand)]
+                    if len(parts) > 1:
+                        require(all(isinstance(i, str) for i in parts), "invalid string concatenation")
+                    item = parts[0] if len(parts) == 1 else "".join(parts)
+                    values.extend(item if isinstance(item, tuple) else (item,))
+                value = tuple(values)
+            else:
+                value = atom(ctx, term.start(), term.end(), stack)
+            if result is None:
+                result = value
+            elif isinstance(result, tuple):
+                result += value if isinstance(value, tuple) else (value,)
+            else:
+                require(isinstance(value, str), "invalid string concatenation")
+                result += value
+        return result
+
+    for ctx in registrations:
+        try:
+            values = evaluate(ctx, set())
+            require(isinstance(values, tuple) and values and all(isinstance(v, str) for v in values),
+                    "empty or invalid set")
+            expr = VALUE.match(ctx.code, ctx.pos)
+            yield bool(expr and re.fullmatch(REFERENCE, expr[0])), values
+        except (ValueError, RecursionError):
+            if errors is None:
+                raise
+            errors.append("unresolved or empty rule ID in pass registration")
+
+
+def literal_registrations(sources):
+    for _, values in registration_groups(sources):
+        yield from values
+
+
+DELEGATE = re.compile(
+    r'\b(?:fun|class)\s+\w+\s*\(\s*(?:(?:private\s+)?val\s+)?(?P<pass>\w+)\s*:\s*(?:\w+\.)*Pass\s*,?\s*\)'
+    r'\s*(?:(?::\s*(?:\w+\.)*Pass\s*)?=\s*object\s*)?:\s*(?:\w+\.)*Pass\s+by\s+(?P=pass)\b'
+    r'(?:\s*,\s*(?:\w+\.)*ProjectScopedPass)?\s*(?P<body>\{|(?=\n|$))')
+
+
+def delegated_wrappers(code):
+    """Remove only the forwarding object from the registration check, never from source checks."""
+    if not re.search(r'\bPass\s+by\b', code):
+        return code
+    pairs = delimiters(code)
+    for wrapper in DELEGATE.finditer(code):
+        end = pairs.get(wrapper.end() - 1) if wrapper["body"] else wrapper.end()
+        if end is None:
+            continue
+        body = code[wrapper.end():end]
+        if REGISTRATION.search(body) or re.search(r'\b(?:class|object)\b', body):
+            continue
+        code = code[:wrapper.start()] + " " * (end - wrapper.start()) + code[end:]
+    return code
 
 
 def unregistered_passes(code):
     """Check each top-level class separately, including multiple passes sharing one file."""
+    code = delegated_wrappers(code)
     declarations = list(DECLARATION.finditer(code))
     boundaries = [d.start() for d in declarations] + [len(code)]
     for index, decl in enumerate(declarations):
@@ -390,10 +633,14 @@ def scan(root, main):
                 errors.append(f"unauthorized fallback in {rel} at line {text.count(chr(10), 0, match.start()) + 1}")
         missing.extend(f"{rel}#{name}" for name in unregistered_passes(code))
         shared |= bool(PARSER.search(code))
-        if (re.search(r'Gradle|Build(?:System)?Pass', path.stem, re.I)
-                or re.search(r'(?:build|settings)\.gradle|\b(?:scan|tokenize|parse)\w*Gradle', text)):
-            if SCANNER.search(code):
-                scanners.append(rel)
+        gradle_source = (re.search(r'Gradle|Build(?:System)?Pass', path.stem, re.I)
+                         or re.search(r'(?:build|settings)\.gradle|\b(?:scan|tokenize|parse)\w*Gradle', text))
+        # A private Groovy lexer need not mention a file name (e.g. LegacyBuild.script).
+        script_source = (gradle_source or re.search(r'\b\w*Gradle\w*\b', code)
+                         or re.search(r'\bfun\s+(?:script|settings)\s*\(', code)
+                         and re.search(r'Build(?:Script)?$', path.stem))
+        if gradle_source and SCANNER.search(code) or script_source and SCRIPT_SCANNER.search(code):
+            scanners.append(rel)
     gradle = "BESPOKE" if scanners else "SHARED" if shared else "UNVERIFIED"
     return sources, sorted(missing), sorted(scanners), shared, gradle, fallbacks, errors, sorted(formats)
 
@@ -478,10 +725,16 @@ def audit_route(root, catalog, key, floor, seen):
             ids.add(rid)
             if rule["kind"] == "CUSTOM_AST":
                 custom.add(rid)
-    literals = list(literal_registrations(sources))
+    # An entire named set can also advertise an ID owned by a direct pass in this route.
+    # Keep duplicate checks within both inventories and compare their union across routes.
+    direct, named = [], []
+    for reference, values in registration_groups(sources, errors):
+        (named if reference else direct).extend(values)
+    literals = set(direct) | set(named)
+    collisions = literals & (seen | ids)
     if any(not value.strip() for value in literals):
         errors.append("blank rule ID in pass registration")
-    if len(literals) != len(set(literals)) or set(literals) & (seen | ids):
+    if len(direct) != len(set(direct)) or len(named) != len(set(named)) or collisions:
         errors.append("duplicate rule ID in pass registration")
     seen.update(ids)
     seen.update(literals)
@@ -501,9 +754,10 @@ def audit_route(root, catalog, key, floor, seen):
     day_one = ["new route requires shared GradleDslParser"] if new_route and gradle != "SHARED" else []
     return dict(id=key, tier=tier, registered=True, rules=len(ids), newRoute=new_route,
                 required_black_box=required, new_route_required=day_one, adopted=sorted(adopted),
-                informational=dict(formats=formats, baseline=existing.get("informational"), reviewedFindings=known),
+                informational=dict(formats=formats, baseline=existing.get("informational"), reviewedFindings=known,
+                                   namedSetOverlaps=len(set(direct) & set(named))),
                 findings=findings,
-                literalRegistrations=len(literals),
+                literalRegistrations=len(literals), conflictingRegistrations=len(collisions),
                 gradle=gradle, parserUsed=shared, scannerCandidates=scanners,
                 missingRegistrations=missing, fallbacks=fallbacks, customAst=len(custom),
                 errors=required + day_one)
