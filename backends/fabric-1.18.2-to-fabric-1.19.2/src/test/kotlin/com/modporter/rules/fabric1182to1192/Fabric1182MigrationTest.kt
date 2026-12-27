@@ -1,6 +1,9 @@
 package com.modporter.rules.fabric1182to1192
 
 import com.modporter.core.pipeline.Pipeline
+import com.modporter.core.pipeline.Confidence
+import com.modporter.report.ReportGenerator
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlinx.serialization.json.Json
@@ -176,8 +179,50 @@ class Fabric1182MigrationTest {
             file.writeText(file.readText().replace("\"fabric-api\": \"*\"", "\"fabric-api\": \"*\", \"other\": \"1.18.2\""))
             val before = snapshot(root)
             val result = pass.apply(root)
-            assertEquals(0, result.errorCount)
+            // Unexpanded metadata has no proof of the packaged Minecraft version.
+            assertEquals(if (range == "\${minecraft_version}") 1 else 0, result.errorCount)
             assertTrue(result.changes.isEmpty())
+            assertEquals(before, snapshot(root))
+        }
+    }
+
+    @Test
+    fun refusesUnprovableTargetIntervals() {
+        val passes = Fabric1182ToFabric1192RulePackProvider().passes(Fabric1182SdkContext())
+        val pipeline = Pipeline(passes)
+        val invalid = listOf(
+            """">=1.17 <1.19"""", """[">=1.16 <1.17",">=1.17 <1.19"]""",
+            """"<=1.19.1"""", """">=1.17 <1.19.2"""", """">1.19.2"""", """"~1.17.9"""",
+            """"1.17.x"""", """"^2.0"""", """"1.19.20"""", """">=1.17 <1.9"""",
+            """["*",">=1.17 ???"]""", """">=1.17\t<1.19"""", """"1.19.2-rc.1"""",
+            """">=999999999999.1"""",
+        )
+        for ((i, range) in invalid.withIndex()) {
+            val root = tempDir.resolve("exclude-$i")
+            writeSyntheticProject(root, migratableJava, mcDependsJson = range)
+            val before = snapshot(root)
+            val result = pipeline.run(root)
+            assertEquals(1, result.totalErrors, range)
+            assertEquals("fabric.1182.fabric-mod-json", result.passResults.flatMap { it.refusals }.single().ruleId)
+            assertEquals(0, result.totalChanges)
+            assertEquals(before, snapshot(root))
+        }
+    }
+
+    @Test
+    fun acceptsProvenBoundaryAndAlternativeWithoutRewriting() {
+        val pass = Fabric1182ResourceAndValidationPass(Fabric1182SdkContext())
+        val valid = listOf(
+            """[">=1.17 <1.19",">=1.19.2 <1.20"]""", """["~1.19.1","1.17"]""",
+            """">1.9.9 <=1.19.2"""", """">=1.19.2 <1.19.10"""", """"1.19.x"""", """"^1.17.2"""",
+        )
+        for ((i, range) in valid.withIndex()) {
+            val root = tempDir.resolve("include-$i")
+            writeSyntheticProject(root, emptyMap(), mcDependsJson = range)
+            val before = snapshot(root)
+            val result = pass.apply(root)
+            assertEquals(0, result.errorCount, range)
+            assertEquals(0, result.changeCount)
             assertEquals(before, snapshot(root))
         }
     }
@@ -339,6 +384,155 @@ class Fabric1182MigrationTest {
             assertTrue(failure.suppressed.isEmpty())
             assertEquals(before, snapshot(tempDir))
         }
+    }
+
+    @Test
+    fun rollsBackSecondInstallEvenAfterRename() {
+        val original = tempDir.resolve("source").also { it.writeText("from") }
+        val target = tempDir.resolve("new/nested/destination")
+        val build = tempDir.resolve("build.gradle").also { it.writeText("old") }
+        val before = snapshot(tempDir)
+        val edits = Fabric1182Edits()
+        edits.relocate(original, target, "relocated")
+        edits.replace(build, "new")
+        var installs = 0
+        val failure = assertFailsWith<IOException> {
+            edits.publish(tempDir) { from, to ->
+                Files.move(from, to)
+                if (to == target || to == build) {
+                    assertEquals(to.parent, from.parent.parent)
+                    if (++installs == 2) {
+                        assertEquals("relocated", target.readText())
+                        assertEquals("new", build.readText())
+                        throw IOException("second install")
+                    }
+                }
+            }
+        }
+        assertEquals("second install", failure.message)
+        assertTrue(failure.suppressed.isEmpty())
+        assertEquals(before, snapshot(tempDir))
+    }
+
+    @Test
+    fun rollsBackFinalDeleteWithEarlierBackupsAlreadyRemoved() {
+        val source = tempDir.resolve("old.json").also { it.writeText("source bytes") }
+        val build = tempDir.resolve("build.gradle").also { it.writeText("old build") }
+        val target = tempDir.resolve("generated/nested/data.json")
+        val edits = Fabric1182Edits()
+        edits.relocate(source, target, "new bytes")
+        edits.replace(build, "new build")
+        val before = snapshot(tempDir)
+        for (afterDelete in listOf(false, true)) {
+            var deleted = 0
+            val failure = assertFailsWith<IOException> {
+                edits.publish(tempDir, delete = { old ->
+                    if (++deleted == 2) {
+                        assertFalse(source.exists())
+                        assertEquals("new build", build.readText())
+                        assertEquals("new bytes", target.readText())
+                        if (afterDelete) Files.delete(old)
+                        throw IOException("final delete")
+                    }
+                    Files.delete(old)
+                })
+            }
+            assertEquals("final delete", failure.message)
+            assertTrue(failure.suppressed.isEmpty())
+            assertEquals(before, snapshot(tempDir))
+        }
+    }
+
+    @Test
+    fun retainsRecoveryWhenRestoreIsBlocked() {
+        val a = tempDir.resolve("a").also { it.writeText("first") }
+        val b = tempDir.resolve("b").also { it.writeText("second") }
+        val edits = Fabric1182Edits()
+        edits.replace(a, "changed first")
+        edits.replace(b, "changed second")
+        val failure = assertFailsWith<IOException> {
+            edits.publish(tempDir) { from, to ->
+                if (to == b) {
+                    b.writeText("concurrent writer")
+                    throw IOException("blocked install")
+                }
+                Files.move(from, to)
+            }
+        }
+        assertTrue(failure.suppressed.any { it is java.nio.file.FileAlreadyExistsException })
+        assertEquals("first", a.readText())
+        assertEquals("concurrent writer", b.readText())
+        val recovery = Files.walk(tempDir).use { paths ->
+            paths.filter { it.fileName.toString().startsWith("recover-") }.toList().single()
+        }
+        assertEquals("second", recovery.readText())
+    }
+
+    @Test
+    fun onlyCommittedChangesReachAppliedCounts() {
+        val passes = Fabric1182ToFabric1192RulePackProvider().passes(Fabric1182SdkContext())
+        val pipeline = Pipeline(passes)
+        val expected = passes.flatMap { it.registeredRuleIds }.toSet()
+        assertTrue(expected.containsAll(setOf("fabric.1182.gradle-wrapper", "fabric.1182.text-component-factory",
+            "fabric.1182.pack-mcmeta")))
+        val veto = tempDir.resolve("veto")
+        writeSyntheticProject(veto, migratableJava, extraResources = mapOf("pack.mcmeta" to "{}"))
+        val before = snapshot(veto)
+        val result = pipeline.run(veto)
+        assertEquals(0, result.totalChanges)
+        assertEquals(before, snapshot(veto))
+        assertEquals(expected, result.passResults.flatMap { it.registeredRuleIds }.toSet())
+        assertEquals("fabric.1182.pack-mcmeta", result.passResults.flatMap { it.refusals }.single().ruleId)
+        assertTrue(result.passResults.flatMap { it.ruleOutcomes() }.all {
+            it.changes == 0 && it.hiddenChanges == 0 && it.accepted == 0
+        })
+        val ok = tempDir.resolve("commit")
+        writeSyntheticProject(ok, migratableJava)
+        val preview = Pipeline(passes, dryRun = true).run(ok)
+        val committed = pipeline.run(ok)
+        assertEquals(0, committed.totalErrors)
+        assertTrue(committed.totalChanges > 0)
+        assertEquals(preview.passResults.flatMap { it.changes }, committed.passResults.flatMap { it.changes })
+        assertTrue(committed.passResults.flatMap { it.changes }.all { it.ruleId in expected && !it.file.isAbsolute })
+        assertTrue(committed.passResults.flatMap { it.ruleOutcomes() }.all { it.registered })
+    }
+
+    @Test
+    fun reportsAreIdenticalAcrossDisjointRoots() {
+        val pipeline = Pipeline(Fabric1182ToFabric1192RulePackProvider().passes(Fabric1182SdkContext()))
+        val generator = ReportGenerator()
+        fun reports(canary: String, veto: Boolean): Pair<String, String> {
+            val root = tempDir.resolve(canary).resolve(if (veto) "refuse" else "accept")
+            val secret = "secret-$canary"
+            val invalid = """{"pack": invalid, "token": "$secret", "home": "$root"}"""
+            writeSyntheticProject(root, migratableJava,
+                extraResources = if (veto) mapOf("pack.mcmeta" to invalid) else emptyMap())
+            Files.writeString(root.resolve("gradle.properties"), "org.gradle.java.home=$root\npassword=$secret\n",
+                java.nio.file.StandardOpenOption.APPEND)
+            val result = pipeline.run(root)
+            assertEquals(if (veto) 1 else 0, result.totalErrors)
+            val locations = result.passResults.flatMap { pass ->
+                pass.changes.map { it.file } + pass.refusals.map { it.file }
+            }
+            assertTrue(locations.isNotEmpty() && locations.all {
+                !it.isAbsolute && !it.startsWith("..") && '\\' !in it.toString()
+            })
+            // Exercise Markdown's detailed change section even for these high-confidence rules.
+            val visible = result.copy(passResults = result.passResults.map { pass ->
+                pass.copy(changes = pass.changes.map { it.copy(confidence = Confidence.MEDIUM) })
+            })
+            val json = root.resolve("rules.json").also { generator.generateRuleReport(visible, it) }.readText()
+            val md = root.resolve("report.md").also { generator.generate(visible, it) }.readText()
+            Json.parseToJsonElement(json)
+            for (text in listOf(md, json)) {
+                assertFalse(canary in text || secret in text || tempDir.toString() in text)
+                if (veto) assertTrue("src/main/resources/pack.mcmeta" in text && "fabric.1182.pack-mcmeta" in text)
+            }
+            if (veto) assertTrue("**Total changes**: 0" in md)
+            else assertTrue("src/main/java/Demo.java" in md)
+            return json to md
+        }
+        for (veto in listOf(false, true)) assertEquals(reports("host-alpha", veto), reports("host-beta", veto))
     }
 
     @Test

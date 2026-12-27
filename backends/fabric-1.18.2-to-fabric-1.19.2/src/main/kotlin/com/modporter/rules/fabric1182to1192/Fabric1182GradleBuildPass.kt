@@ -342,7 +342,7 @@ internal class Fabric1182GradleBuildPass(
                                     "fabric.1182.dependency-coord",
                                     buildFile,
                                     1,
-                                    "[MISSING_TARGET_SDK] Missing target SDK JAR for dependency coordinate '$oldPrefix$oldVer' (mod id '$modId')."
+                                    "[MISSING_TARGET_SDK] Missing target SDK JAR for dependency '$oldPrefix' (mod id '$modId')."
                                 )
                             )
                         }

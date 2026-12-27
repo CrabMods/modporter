@@ -329,8 +329,9 @@ internal class Fabric1182TypedApiPass(
         for (file in info.allJavaFiles) {
             val res = parser.parse(file)
             if (!res.isSuccessful || res.result.isEmpty) {
-                val msg = res.problems.joinToString("; ") { it.message }
-                refusals.add(RuleRefusal("fabric.1182.text-component-factory", file, 1, "Failed to parse Java source: $msg"))
+                refusals.add(RuleRefusal("fabric.1182.text-component-factory", file,
+                    res.problems.firstOrNull()?.location?.orElse(null)?.begin?.range?.orElse(null)?.begin?.line ?: 1,
+                    "Failed to parse Java source (${res.problems.size} parser diagnostics)."))
                 continue
             }
             parsed[file] = res.result.get()

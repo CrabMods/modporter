@@ -82,10 +82,47 @@ internal class Fabric1182ResourceAndValidationPass(
         // An unchanged alternative could expand the target range or advertise an old
         // version for code compiled against the new SDK. Do not guess at that union.
         val changed = migrated.indices.count { migrated[it] != alternatives[it] }
-        if (changed == 0) return value
-        if (changed != alternatives.size) return null
+        if (changed != 0 && changed != alternatives.size) return null
+        // Parse every branch, including unchanged ones. A malformed branch can invalidate
+        // the entire dependency even when another branch would match.
+        val admitsTarget = migrated.map { admitsMinecraft1192(it.jsonPrimitive.content) ?: return null }
+        if (admitsTarget.none { it }) return null
         return if (value is JsonArray) JsonArray(migrated) else migrated.single()
     }
+
+    // Fabric Loader 0.16.10 splits predicates on spaces (AND), zero-fills missing
+    // components, and treats ~ and ^ as minor and major floors respectively.
+    // Restrict the proof to numeric releases. Null means unsupported, not a match.
+    private fun admitsMinecraft1192(requirement: String): Boolean? {
+        val target = listOf(1, 19, 2)
+        var matches = true
+        for (term in requirement.trim(' ').split(' ')) {
+            if (term.isEmpty() || term == "*") continue
+            val match = versionTerm.matchEntire(term) ?: return null
+            val (operator, version) = match.destructured
+            val parts = version.split('.')
+            val wildcard = parts.last() in setOf("x", "X", "*")
+            if (wildcard && operator !in setOf("", "=")) return null
+            val components = (if (wildcard) parts.dropLast(1) else parts).map { it.toIntOrNull() ?: return null }
+            val comparison = target.indices.firstNotNullOfOrNull { i ->
+                target[i].compareTo(components.getOrElse(i) { 0 }).takeIf { it != 0 }
+            } ?: 0
+            val satisfied = when {
+                wildcard -> target.take(components.size) == components
+                operator == ">=" -> comparison >= 0
+                operator == ">" -> comparison > 0
+                operator == "<=" -> comparison <= 0
+                operator == "<" -> comparison < 0
+                operator == "^" -> comparison >= 0 && target[0] == components[0]
+                operator == "~" -> comparison >= 0 && target.take(2) == components.take(2)
+                else -> comparison == 0
+            }
+            if (!satisfied) matches = false
+        }
+        return matches
+    }
+
+    private val versionTerm = Regex("""(>=|<=|>|<|=|~|\^)?([0-9]+(?:\.[0-9]+)?(?:\.(?:[0-9]+|[xX*]))?)""")
 
     override fun isApplicable(projectDir: Path): Boolean = Fabric1182ProjectLayout.isFabricProject(projectDir)
 
@@ -115,7 +152,7 @@ internal class Fabric1182ResourceAndValidationPass(
                 obj == null || (dependencies != null && deps == null) ->
                     refusals.add(RuleRefusal(rule, fmj, 1, "[INVALID_METADATA] Expected fabric.mod.json and depends to be objects."))
                 original != null && migrated == null ->
-                    refusals.add(RuleRefusal(rule, fmj, 1, "[AMBIGUOUS_TARGET] Cannot safely migrate depends.minecraft: $original"))
+                    refusals.add(RuleRefusal(rule, fmj, 1, "[AMBIGUOUS_TARGET] Cannot prove a safe depends.minecraft requirement admitting 1.19.2."))
                 deps != null && migrated != null && migrated != original -> {
                     val updatedDeps = JsonObject(deps + ("minecraft" to migrated))
                     val updated = JsonObject(obj + ("depends" to updatedDeps))
@@ -160,13 +197,13 @@ internal class Fabric1182ResourceAndValidationPass(
             if (!metadata.isRegularFile()) continue
             val document = try {
                 Json.parseToJsonElement(metadata.readText()).jsonObject
-            } catch (ex: Exception) {
+            } catch (_: IllegalArgumentException) {
                 refusals.add(
                     RuleRefusal(
                         "fabric.1182.pack-mcmeta",
                         metadata,
                         1,
-                        "Invalid pack.mcmeta JSON: ${ex.message}"
+                        "Invalid pack.mcmeta JSON. Expected a JSON object."
                     )
                 )
                 continue
@@ -178,7 +215,7 @@ internal class Fabric1182ResourceAndValidationPass(
                         "fabric.1182.pack-mcmeta",
                         metadata,
                         1,
-                        "Missing 'pack' object in pack.mcmeta: $metadata"
+                        "Missing 'pack' object in pack.mcmeta."
                     )
                 )
                 continue
@@ -281,7 +318,7 @@ internal class Fabric1182ResourceAndValidationPass(
 
         edits.conflict()?.let { conflict ->
             refusals.add(RuleRefusal("fabric.1182.worldgen-layout", conflict, 1,
-                "[AMBIGUOUS_TARGET] Conflicting project file or resource destination: $conflict"))
+                "[AMBIGUOUS_TARGET] Conflicting project file or resource destination."))
         }
 
         // Validate proposed Java, including unchanged files, before any pass touches disk.

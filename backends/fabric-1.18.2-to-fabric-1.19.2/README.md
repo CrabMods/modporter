@@ -16,8 +16,12 @@ proposed Java and publishes edits only after every pass has accepted the project
   must agree in both SDKs. Only unused enclosing captures can be removed.
   An explicit selector follows the target descriptor even without captures.
 - The final pass checks destination parents and planned paths before writing.
-  It stages files and restores prior files and newly created directories in
-  reverse order if publication fails.
+  It verifies replacements and recovery copies beside each destination.
+  If installation or source removal fails, it reverses the moves and removes
+  new paths. A failed restoration retains its recovery copy for inspection.
+- Applied changes and accepted matches appear at publication. A veto keeps
+  the original rule IDs and refusals, with zero applied changes. Report
+  locations are relative to the project root.
 
 ## Minecraft requirements
 
@@ -31,11 +35,16 @@ an array in the original order.
 | `~1.18.2` | `~1.19.2` |
 | `1.18.x`, `1.18.*`, `~1.18` or `~1.18.x` | `~1.19` |
 | `>=1.18.2 <1.19` | `>=1.19.2 <1.20` |
-| `>=1.18.2`, `*` or a Gradle version placeholder | Unchanged |
+| `>=1.18.2`, `*` or `>=1.17 <1.20` | Unchanged |
+| `>=1.17 <1.19` or an unresolved placeholder | Blocking refusal |
 
 For the bounded form, the lower endpoint may omit the patch or use 0, 1 or 2.
 The upper endpoint may end in `.0`. Unsupported 1.18 predicates, mixed migrated
 and unchanged alternatives, and malformed requirements cause a refusal.
+Each retained alternative must parse. At least one must admit 1.19.2 under
+all of its space-separated predicates. Numeric releases support exact
+versions, inequalities, major and minor floors, and trailing wildcards.
+An array of only old intervals fails even if none mentions 1.18.
 
 ## Chat filtering
 
