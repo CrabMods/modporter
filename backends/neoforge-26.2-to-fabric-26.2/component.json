@@ -1,0 +1,77 @@
+{
+  "module": "backend-neoforge262-to-fabric262",
+  "api": 1,
+  "version": "1.0.0",
+  "order": 28,
+  "routes": [
+    {
+      "id": "neoforge-26.2-to-fabric-26.2",
+      "from": "neoforge@26.2",
+      "to": "fabric@26.2",
+      "rulePacks": [
+        "neoforge262-fabric262"
+      ],
+      "validationProfile": "fabric-26.2",
+      "status": "EXPERIMENTAL",
+      "note": "Unobfuscated Java 25 cross-loader route. Use --experimental and --sdk-lock with unobfuscated neoforge@26.2 and fabric@26.2 SDKs."
+    }
+  ],
+  "packs": [
+    {
+      "id": "neoforge262-fabric262",
+      "revision": 1,
+      "requiresSdkPair": true,
+      "from": "neoforge@26.2",
+      "to": "fabric@26.2",
+      "previewOnProjectCopy": false,
+      "validationPatterns": [
+        "net.neoforged.",
+        "net.minecraftforge."
+      ]
+    }
+  ],
+  "profiles": [
+    {
+      "platform": "neoforge@26.2",
+      "javaRelease": 25,
+      "mappingMode": "unobfuscated",
+      "loaderVersion": "26.2.0.95",
+      "gradleVersion": "9.2.1",
+      "buildPlugin": "net.neoforged.moddev",
+      "buildPluginVersion": "2.0.151",
+      "minecraftRange": "[26.2]",
+      "loaderRange": "[26.2.0.95,)",
+      "dataPackFormat": 107,
+      "dataPackMinor": 1,
+      "resourcePackFormat": 88,
+      "resourcePackMinor": 0,
+      "gradleDistributionSha256": "72f44c9f8ebcb1af43838f45ee5c4aa9c5444898b3468ab3f4af7b6076c5bc3f"
+    },
+    {
+      "platform": "fabric@26.2",
+      "javaRelease": 25,
+      "mappingMode": "unobfuscated",
+      "loaderVersion": "0.19.5",
+      "gradleVersion": "9.5.0",
+      "buildPlugin": "net.fabricmc.fabric-loom",
+      "buildPluginVersion": "1.17.21",
+      "minecraftRange": "26.2",
+      "loaderRange": ">=0.19.0",
+      "dataPackFormat": 107,
+      "dataPackMinor": 1,
+      "resourcePackFormat": 88,
+      "resourcePackMinor": 0,
+      "gradleDistributionSha256": "553c78f50dafcd54d65b9a444649057857469edf836431389695608536d6b746"
+    }
+  ],
+  "providers": {
+    "neoforge262-fabric262": "com.modporter.rules.neoforge262tofabric262.NeoToFabric262RulePackProvider"
+  },
+  "smoke": {
+    "neoforge-26.2-to-fabric-26.2": {
+      "adapter": "component",
+      "runner": "validation/smoke_runner.py"
+    }
+  },
+  "isolated": true
+}

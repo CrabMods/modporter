@@ -1,0 +1,142 @@
+package com.modporter.rules.neoforge262tofabric262
+
+import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.body.ConstructorDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.TypeDeclaration
+import com.github.javaparser.ast.expr.*
+
+private const val LIFE = "net.fabricmc.fabric.api.event.lifecycle.v1"
+private const val COMMAND = "net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback"
+private const val CLIENT = "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents"
+private const val EVENT = "Lnet/fabricmc/fabric/api/event/Event;"
+private const val NEO = "net.neoforged.neoforge"
+private const val SERVER = "net.minecraft.server.MinecraftServer"
+
+private data class Binding(val source: String, val api: String, val field: String, val rule: Rule = Rule.EVENT)
+
+private val bindings = mapOf(
+    "ServerStartingEvent" to Binding("$NEO.event.server.ServerStartingEvent", "$LIFE.ServerLifecycleEvents", "SERVER_STARTING"),
+    "ServerStartedEvent" to Binding("$NEO.event.server.ServerStartedEvent", "$LIFE.ServerLifecycleEvents", "SERVER_STARTED"),
+    "ServerStoppingEvent" to Binding("$NEO.event.server.ServerStoppingEvent", "$LIFE.ServerLifecycleEvents", "SERVER_STOPPING"),
+    "ServerStoppedEvent" to Binding("$NEO.event.server.ServerStoppedEvent", "$LIFE.ServerLifecycleEvents", "SERVER_STOPPED"),
+    "ServerTickEvent.Pre" to Binding("$NEO.event.tick.ServerTickEvent", "$LIFE.ServerTickEvents", "START_SERVER_TICK"),
+    "ServerTickEvent.Post" to Binding("$NEO.event.tick.ServerTickEvent", "$LIFE.ServerTickEvents", "END_SERVER_TICK"),
+    "ClientTickEvent.Pre" to Binding("$NEO.client.event.ClientTickEvent", CLIENT, "START_CLIENT_TICK", Rule.CLIENT),
+    "ClientTickEvent.Post" to Binding("$NEO.client.event.ClientTickEvent", CLIENT, "END_CLIENT_TICK", Rule.CLIENT),
+    "RegisterCommandsEvent" to Binding("$NEO.event.RegisterCommandsEvent", COMMAND, "EVENT", Rule.COMMAND),
+)
+
+internal class EventPass {
+    private val rewritten = mutableSetOf<String>()
+    private val listenerRefs = mutableListOf<MethodReferenceExpr>()
+
+    fun subscriber(file: JavaSource, client: Boolean): List<String> {
+        val calls = mutableListOf<String>()
+        for (method in file.owner.methods) {
+            val annotations = method.annotations.filter { it.nameAsString == "SubscribeEvent" }
+            if (annotations.isEmpty()) continue
+            val marker = annotations.single()
+            file.bind(SUBSCRIBE, marker)
+            file.locate(Rule.EVENT, method)
+            require(marker is MarkerAnnotationExpr && method.isPublic && method.isStatic) {
+                "Subscriber needs an unprioritized public static handler"
+            }
+            val binding = rewrite(file, method, client)
+            file.edit(marker, "", binding.rule)
+            calls.add("${binding.api}.${binding.field}.register(${file.owner.nameAsString}::${method.nameAsString});")
+        }
+        require(calls.isNotEmpty()) { "No supported static subscriber handlers" }
+        return calls
+    }
+
+    fun listeners(file: JavaSource, ctor: ConstructorDeclaration, client: Boolean) {
+        for (statement in ctor.body.statements) {
+            if (!statement.isExpressionStmt) continue
+            val call = statement.asExpressionStmt().expression as? MethodCallExpr ?: continue
+            if (call.nameAsString != "addListener") continue
+            val bus = call.scope.orElse(null)?.unwrap() as? FieldAccessExpr ?: continue
+            if (bus.scope.unwrap().toString() != "NeoForge" || bus.nameAsString != "EVENT_BUS") continue
+            file.bind("$NEO.common.NeoForge", call)
+            file.locate(Rule.EVENT, call)
+            val ref = call.arguments.single().unwrap() as? MethodReferenceExpr
+            require(ref != null && ref.scope.toString() == "this" && !ref.typeArguments.isPresent &&
+                !call.typeArguments.isPresent) { "Expected a direct this::handler listener" }
+            val method = file.owner.methods.single { it.nameAsString == ref.identifier }
+            require(method.isPrivate && !method.isStatic && method.annotations.isEmpty()) { "Ambiguous listener ownership" }
+            listenerRefs.add(ref)
+            val binding = rewrite(file, method, client)
+            file.edit(call, "${binding.api}.${binding.field}.register(this::${ref.identifier})", binding.rule)
+        }
+    }
+
+    private fun rewrite(file: JavaSource, method: MethodDeclaration, client: Boolean): Binding {
+        file.locate(Rule.EVENT, method)
+        val param = method.parameters.single()
+        val body = method.body.get()
+        require(method.type.isVoidType && method.typeParameters.isEmpty() && method.thrownExceptions.isEmpty() &&
+            !param.isVarArgs && param.annotations.isEmpty() && param.modifiers.isEmpty() &&
+            file.owner.methods.count { it.nameAsString == method.nameAsString } == 1 &&
+            body.findAll(TypeDeclaration::class.java).isEmpty() &&
+            body.findAll(ObjectCreationExpr::class.java).none { it.anonymousClassBody.isPresent }) {
+            "Unsupported callback signature, nested scope or overload"
+        }
+        val binding = requireNotNull(bindings[param.typeAsString]) { "Unmapped event ${param.typeAsString}" }
+        file.bind(binding.source, param)
+        file.locate(binding.rule, param)
+        require(client == (binding.rule == Rule.CLIENT)) { "Event and subscriber distribution disagree" }
+        file.locate(Rule.SDK, param)
+        if ('.' in param.typeAsString) file.plan.sdk.source(binding.source + "$" + param.typeAsString.substringAfter('.'))
+        file.plan.sdk.target(binding.api, binding.field, EVENT, true)
+        file.plan.sdk.target("net.fabricmc.fabric.api.event.Event", "register", "(Ljava/lang/Object;)V")
+        val name = param.nameAsString
+        file.unshadowed(name, param, param)
+        val getters: Map<String, String>
+        val signature: String
+        when (binding.rule) {
+            Rule.COMMAND -> {
+                val context = "mpBuildContext"
+                val selection = "mpSelection"
+                file.locate(Rule.COMMAND, method)
+                require(file.unit.findAll(SimpleName::class.java).none { it.identifier in setOf(context, selection) }) {
+                    "Generated command callback name is shadowed"
+                }
+                signature = "com.mojang.brigadier.CommandDispatcher<net.minecraft.commands.CommandSourceStack> $name, " +
+                    "net.minecraft.commands.CommandBuildContext $context, net.minecraft.commands.Commands.CommandSelection $selection"
+                getters = mapOf("getDispatcher" to name, "getBuildContext" to context, "getCommandSelection" to selection)
+            }
+            Rule.CLIENT -> {
+                signature = "net.minecraft.client.Minecraft $name"
+                getters = emptyMap()
+            }
+            else -> {
+                signature = "$SERVER $name"
+                getters = mapOf("getServer" to name)
+            }
+        }
+        file.locate(binding.rule, param)
+        require(body.findAll(MethodReferenceExpr::class.java).none { it.scope.unwrap().toString() == name }) {
+            "Event captured by a method reference"
+        }
+        file.edit(param, signature, binding.rule)
+        for (use in body.findAll(NameExpr::class.java).filter { it.nameAsString == name }) {
+            file.locate(binding.rule, use)
+            var receiver: Node = use
+            while (receiver.parentNode.orElse(null) is EnclosedExpr) receiver = receiver.parentNode.get()
+            val call = receiver.parentNode.orElse(null) as? MethodCallExpr
+            require(call != null && call.scope.orElse(null) === receiver && call.arguments.isEmpty() &&
+                !call.typeArguments.isPresent && call.nameAsString in getters) { "Event escapes its proven getter at $use" }
+            file.edit(call, getters.getValue(call.nameAsString), binding.rule)
+        }
+        rewritten.add(method.nameAsString)
+        return binding
+    }
+
+    fun checkReferences(file: JavaSource) {
+        // A direct caller, even in a different compilation unit, may rely on the old signature.
+        require(file.unit.findAll(MethodCallExpr::class.java).none { it.nameAsString in rewritten } &&
+            file.unit.findAll(MethodReferenceExpr::class.java).none { ref ->
+                ref.identifier in rewritten && listenerRefs.none { it === ref }
+            }) { "External or ambiguous call to rewritten callback" }
+    }
+}

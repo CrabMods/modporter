@@ -1,0 +1,16 @@
+{
+  "id": "neoforge-26.2-to-fabric-26.2",
+  "packs": [
+    "neoforge262-fabric262"
+  ],
+  "tables": {},
+  "directionSpecific": [
+    "NeoToFabric262RulePackProvider.kt",
+    "SdkSymbols.kt",
+    "GradlePass.kt",
+    "MetadataPass.kt",
+    "JavaPass.kt",
+    "EventPass.kt",
+    "RegistryPass.kt"
+  ]
+}
