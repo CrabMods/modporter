@@ -1,8 +1,11 @@
 package com.modporter.rules.forge1165tofabric1165;
 
 import com.sun.source.tree.*;
+import com.sun.source.util.TreePath;
+import com.sun.source.util.TreePathScanner;
 
 import javax.lang.model.element.Element;
+import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
 import javax.lang.model.element.VariableElement;
 import java.util.*;
@@ -16,7 +19,8 @@ final class RegistryPass {
     private static final String REGISTRIES = "net.minecraftforge.registries.ForgeRegistries";
     private static final String BUS = "net.minecraftforge.eventbus.api.IEventBus";
     private static final String CONTEXT = "net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext";
-    static final Set<String> OWNERS = Set.of(DEFERRED, OBJECT, REGISTRIES, BUS, CONTEXT);
+    static final String COMMON_SETUP = "net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent";
+    static final Set<String> OWNERS = Set.of(DEFERRED, OBJECT, REGISTRIES, BUS, CONTEXT, COMMON_SETUP);
 
     private final Unit unit;
     private final String id;
@@ -60,8 +64,9 @@ final class RegistryPass {
             require(registry == null, unit.type, "Missing registry bus binding");
             return "";
         }
-        // Fabric constructs the main initializer. Keep an ordinary constructor in place.
-        if (registry == null) return "";
+        // Fabric constructs the main initializer. Keep an ordinary constructor in place,
+        // or lower a direct unused FMLCommonSetupEvent mod-bus listener into onInitialize().
+        if (registry == null) return convertCommonSetupListener(constructor);
         for (var member : unit.type.getMembers()) {
             require(!(member instanceof BlockTree), member, "Initializer ordering relative to registry binding");
             if (member instanceof VariableTree field && !(unit.symbol(field) instanceof VariableElement v
@@ -169,6 +174,65 @@ final class RegistryPass {
                 .append("net.minecraft.util.registry.Registry.").append(kind)
                 .append(", new net.minecraft.util.Identifier(\"").append(id).append("\", \"")
                 .append(value).append("\"), ").append(expression).append(");\n");
+    }
+
+    private String convertCommonSetupListener(MethodTree constructor) {
+        List<StatementTree> stmts = new ArrayList<>();
+        for (var st : constructor.getBody().getStatements()) {
+            if (unit.end(st) >= 0) stmts.add(st);
+        }
+        if (stmts.size() != 1) return "";
+        StatementTree st = stmts.get(0);
+        if (!(st instanceof ExpressionStatementTree expr &&
+                expr.getExpression() instanceof MethodInvocationTree call &&
+                call.getTypeArguments().isEmpty() && call.getArguments().size() == 1 &&
+                call.getMethodSelect() instanceof MemberSelectTree sel &&
+                sel.getIdentifier().contentEquals("addListener") &&
+                isModBus(sel.getExpression()))) {
+            return "";
+        }
+        var arg = call.getArguments().get(0);
+        unit.require(arg instanceof MemberReferenceTree ref &&
+                ref.getMode() == MemberReferenceTree.ReferenceMode.INVOKE &&
+                ref.getQualifierExpression() instanceof IdentifierTree recv &&
+                recv.getName().contentEquals("this") &&
+                unit.symbol(ref) instanceof ExecutableElement target,
+                SubscriberPass.LIFECYCLE, arg, "Expected this::setup FMLCommonSetupEvent listener");
+        ExecutableElement target = (ExecutableElement) unit.symbol(arg);
+        MethodTree method = unit.trees.getTree(target);
+        unit.require(target.getEnclosingElement().equals(unit.symbol(unit.type)) &&
+                !target.getModifiers().contains(Modifier.STATIC) &&
+                !target.getModifiers().contains(Modifier.ABSTRACT) &&
+                target.getTypeParameters().isEmpty() &&
+                target.getThrownTypes().isEmpty() &&
+                target.getAnnotationMirrors().isEmpty() &&
+                target.getParameters().size() == 1 &&
+                method != null &&
+                method.getReturnType() != null &&
+                method.getReturnType().toString().equals("void") &&
+                method.getBody() != null,
+                SubscriberPass.LIFECYCLE, arg, "Unsupported FMLCommonSetupEvent listener signature");
+        VariableTree param = method.getParameters().get(0);
+        unit.require(COMMON_SETUP.equals(unit.typeName(param.getType())) &&
+                param.getModifiers().getAnnotations().isEmpty(),
+                SubscriberPass.LIFECYCLE, param, "Only FMLCommonSetupEvent addListener is supported");
+        unit.require(unit.type.getMembers().stream().noneMatch(other -> other != method &&
+                other instanceof MethodTree m && m.getName().contentEquals(method.getName())),
+                SubscriberPass.LIFECYCLE, method, "Overloaded FMLCommonSetupEvent listener");
+        Element paramElement = unit.symbol(param);
+        new TreePathScanner<Void, Void>() {
+            @Override public Void visitIdentifier(IdentifierTree use, Void unused) {
+                unit.require(!paramElement.equals(unit.trees.getElement(getCurrentPath())),
+                        SubscriberPass.LIFECYCLE, use, "FMLCommonSetupEvent parameter use requires explicit mapping");
+                return null;
+            }
+        }.scan(TreePath.getPath(unit.tree, method.getBody()), null);
+        unit.claim(st);
+        unit.claim(param);
+        unit.replace(st, "", SubscriberPass.LIFECYCLE);
+        unit.replace(param, "", SubscriberPass.LIFECYCLE);
+        matches.add(SubscriberPass.LIFECYCLE);
+        return "        this." + target.getSimpleName() + "();\n";
     }
 
     private void require(boolean ok, Tree node, String reason) {

@@ -44,9 +44,11 @@ final class JavaMigration {
 
     record SourceEdit(String path, int line, String rule, String before, String after) {}
     record Result(Map<String, String> sources, List<String> main, List<String> client,
-                  List<String> matches, List<SourceEdit> edits) {}
+                  List<String> matches, List<SourceEdit> edits, boolean hasServerOnlyHooks) {}
 
     private final String id;
+    final boolean officialMappings;
+    boolean hasServerOnlyHooks;
     private final List<String> main = new ArrayList<>(), client = new ArrayList<>();
     final List<String> matches = new ArrayList<>();
     private final List<SourceEdit> edits = new ArrayList<>();
@@ -56,13 +58,15 @@ final class JavaMigration {
     private final Map<Element, Refusal> keyReads = new LinkedHashMap<>();
     private String entry;
 
-    private JavaMigration(String id) {
+    private JavaMigration(String id, boolean officialMappings) {
         this.id = id;
+        this.officialMappings = officialMappings;
     }
 
-    static Result migrate(Map<String, String> sources, String id, List<Path> forge, List<Path> fabric)
+    static Result migrate(Map<String, String> sources, String id, List<Path> forge, List<Path> fabric,
+                          boolean officialMappings)
             throws IOException {
-        var migration = new JavaMigration(id);
+        var migration = new JavaMigration(id, officialMappings);
         var output = migration.attribute(sources, forge, false);
         if (migration.entry == null) throw new Refusal(API, "src/main/java", 1, "Missing @Mod entrypoint");
         for (var read : migration.keyReads.entrySet()) {
@@ -72,7 +76,8 @@ final class JavaMigration {
         migration.client.sort(String::compareTo);
         migration.main.add(0, migration.entry);
         migration.attribute(output, fabric, true);
-        return new Result(output, migration.main, migration.client, migration.matches, migration.edits);
+        return new Result(output, migration.main, migration.client, migration.matches, migration.edits,
+                migration.hasServerOnlyHooks);
     }
 
     private static final class Source extends SimpleJavaFileObject {
@@ -303,6 +308,8 @@ final class JavaMigration {
                 require(!name.startsWith("org.spongepowered.asm.") && !name.startsWith("net.neoforged.") &&
                         !name.startsWith("cpw.mods.") && (target || !name.startsWith("net.fabricmc.")),
                         SCOPE, imp, "Unexpected loader import " + name);
+                require(target || !migration.officialMappings || !name.startsWith("net.minecraft."),
+                        SCOPE, imp, "Official Mojang mappings require a Mojmap SDK; cannot remap " + name);
                 require(!name.startsWith("net.minecraft.") || target || TYPES.containsKey(name),
                         SCOPE, imp, "Unreviewed MCP import " + name);
                 require(!target || !name.startsWith("net.minecraftforge."), SCOPE, imp, "Residual Forge import");
@@ -422,6 +429,8 @@ final class JavaMigration {
                             (!owner.startsWith("net.minecraftforge.") || (!target && allowedForge(owner))),
                             SCOPE, node, "Unsupported loader symbol " + owner);
                     if (!target && owner.startsWith("net.minecraftforge.")) forgeUses.add(node);
+                    require(target || !migration.officialMappings || !owner.startsWith("net.minecraft."),
+                            SCOPE, node, "Official Mojang mappings require a Mojmap SDK; cannot remap " + owner);
                     require(target || !owner.startsWith("net.minecraft.") || TYPES.containsKey(owner),
                             SCOPE, node, "Unreviewed MCP type " + owner);
                     if (!target && TYPES.containsKey(owner)) {

@@ -203,8 +203,8 @@ class ForgeToFabric1165Test {
             "gradle.properties" to "mod_id=second",
             "gradle.properties" to "loader_version=0.16.10",
             "build.gradle" to "mixin { add sourceSets.main, 'refmap.json' }",
-            "build.gradle" to "// keep this license",
-            "gradle.properties" to "# keep this note",
+            "build.gradle" to "apply from: 'extra.gradle'",
+            "gradle.properties" to "extra=trailing\\",
             WRAPPER to "distributionUrl=https://example.invalid/gradle.zip"
         )) {
             val path = project(root)
@@ -227,7 +227,7 @@ class ForgeToFabric1165Test {
     @Test fun rejectsLossyMetadata(@TempDir root: Path) {
         for ((from, to) in listOf("modId=\"forge\"" to "modId=\"library\"", "mandatory=true" to "mandatory=false",
             "side=\"BOTH\"" to "side=\"CLIENT\"", "displayName" to "mixinConfigs", "[[mods]]" to "[[mods]]\n[[mods]]",
-            "license=\"MIT\"" to "license=\"MIT\" # keep this note",
+            "license=\"MIT\"" to "license=\"MIT\" extra",
             "signal_lamp" to "another_id", "version=\"1.2.3\"" to "version=\"${'$'}{file.jarVersion}\"")) {
             val path = project(root)
             path.edit(TOML, from, to)
@@ -384,7 +384,7 @@ class ForgeToFabric1165Test {
 
     @Test fun rechecksAllInputsAfterPreviewAndRejectsWrongJavaOrMappings(@TempDir root: Path) {
         for ((from, to) in listOf("'1.8'" to "'17'", "20210309-1.16.5" to "20201028-1.16.3",
-            "4.1.+" to "5.1.+", "net.minecraftforge.gradle:ForgeGradle" to "org.spongepowered:mixingradle")) {
+            "4.1.+" to "2.3.+", "net.minecraftforge.gradle:ForgeGradle" to "org.spongepowered:mixingradle")) {
             val path = project(root)
             path.edit("build.gradle", from, to)
             refused(path, GRADLE)
@@ -541,5 +541,232 @@ class ForgeToFabric1165Test {
         assertEquals("external edit", Files.readString(path.resolve(JSON)))
         assertTrue(Files.isRegularFile(path.resolve(TOML)))
         assertTrue("ForgeGradle" in Files.readString(path.resolve("build.gradle")))
+    }
+
+    @Test fun preservesCommentsAndAcceptsOfficialForgeMdkWithProvenExpansions(@TempDir root: Path) {
+        val path = project(root)
+        Files.delete(path.resolve("settings.gradle"))
+        Files.writeString(path.resolve("build.gradle"), """
+            // keep this license
+            buildscript {
+                repositories {
+                    maven { url = 'https://maven.minecraftforge.net' }
+                    mavenCentral()
+                }
+                dependencies {
+                    classpath group: 'net.minecraftforge.gradle', name: 'ForgeGradle', version: '5.1.+', changing: true
+                }
+            }
+            apply plugin: 'net.minecraftforge.gradle'
+            archivesBaseName = "${'$'}{mod_id}-Forge-${'$'}{minecraft_version}"
+            java.toolchain.languageVersion = JavaLanguageVersion.of(8)
+            minecraft {
+                mappings channel: 'snapshot', version: '20210309-1.16.5'
+                runs {
+                    client {
+                        workingDirectory project.file('run')
+                        mods {
+                            signal_lamp {
+                                source sourceSets.main
+                            }
+                        }
+                    }
+                }
+            }
+            dependencies {
+                minecraft "net.minecraftforge:forge:${'$'}{minecraft_version}-${'$'}{forge_version}"
+            }
+            jar {
+                manifest {
+                    attributes([
+                        "Implementation-Version": "${'$'}{version}"
+                    ])
+                }
+            }
+            processResources {
+                def buildProps = project.properties.clone()
+                buildProps.put('file', [jarVersion: project.version])
+                filesMatching(['META-INF/mods.toml', 'pack.mcmeta']) {
+                    expand buildProps
+                }
+            }
+            jar.finalizedBy('reobfJar')
+        """.trimIndent())
+        Files.writeString(path.resolve("gradle.properties"), """
+            # keep this note
+            org.gradle.jvmargs=-Xmx2G
+            org.gradle.daemon=false
+            group=org.example
+            version=1.2.3
+            mod_id=signal_lamp
+            minecraft_version=1.16.5
+            forge_version=36.2.39
+        """.trimIndent())
+        Files.writeString(path.resolve(WRAPPER), """
+            distributionBase=GRADLE_USER_HOME
+            distributionPath=wrapper/dists
+            distributionUrl=https\://services.gradle.org/distributions/gradle-7.3.3-bin.zip
+            zipStoreBase=GRADLE_USER_HOME
+            zipStorePath=wrapper/dists
+        """.trimIndent())
+        val logo = path.resolve("src/main/resources/lamp.png")
+        Files.write(logo, byteArrayOf(1, 2, 3))
+        Files.writeString(path.resolve(TOML), """
+            modLoader="javafml"
+            loaderVersion="[36,]"
+            issueTrackerURL="https://example.invalid/issues"
+            license="MIT" # keep this note
+            [[mods]]
+            modId="signal_lamp"
+            version="${'$'}{file.jarVersion}"
+            displayName="Signal Lamp"
+            displayURL="https://example.invalid/home"
+            logoFile="lamp.png"
+            credits="Lamp Credits"
+            authors="Fixture Author"
+            description='''
+            A multiline lamp description.
+            '''
+            [[dependencies.signal_lamp]]
+            modId="forge"
+            mandatory=true
+            versionRange="[36,]"
+            ordering="NONE"
+            side="BOTH"
+            [[dependencies.signal_lamp]]
+            modId="minecraft"
+            mandatory=true
+            versionRange="[1.16.5]"
+            ordering="NONE"
+            side="BOTH"
+        """.trimIndent())
+
+        val result = pass().apply(path)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertTrue("// keep this license" in Files.readString(path.resolve("build.gradle")))
+        assertTrue("# keep this note" in Files.readString(path.resolve("gradle.properties")))
+        assertTrue(Files.isRegularFile(path.resolve("settings.gradle")))
+        val json = Json.parseToJsonElement(Files.readString(path.resolve(JSON))).jsonObject
+        assertEquals("1.2.3", json.getValue("version").jsonPrimitive.content)
+        assertEquals("lamp.png", json.getValue("icon").jsonPrimitive.content)
+        assertEquals("https://example.invalid/issues", json.getValue("contact").jsonObject.getValue("issues").jsonPrimitive.content)
+        assertEquals(listOf("# keep this note"),
+            json.getValue("custom").jsonObject.getValue("modporter:source_comments").jsonArray.map { it.jsonPrimitive.content })
+
+        val strayPng = project(root)
+        Files.write(strayPng.resolve("src/main/resources/stray.png"), byteArrayOf(1))
+        refused(strayPng, LAYOUT)
+
+        val computedVersion = project(root)
+        computedVersion.edit("build.gradle", "version = project.mod_version", "version = \"${'$'}{System.env.VERSION}\"")
+        refused(computedVersion, GRADLE)
+
+        val mixinRun = project(root)
+        mixinRun.edit("build.gradle", "mappings channel: 'snapshot', version: '20210309-1.16.5'", """
+            mappings channel: 'snapshot', version: '20210309-1.16.5'
+            runs { client { property 'mixin.env.remapRefMap', 'true' } }
+        """.trimIndent())
+        refused(mixinRun, GRADLE)
+    }
+
+    @Test fun mapsClientOnlyEnvironmentAndGuardsOfficialMappings(@TempDir root: Path) {
+        fun zeroMcProject(sideForge: String, sideMc: String): Path {
+            val path = project(root)
+            for (name in listOf(hooks, keys, display)) {
+                Files.writeString(path.resolve(name),
+                    "package org.example; public class ${name.substringAfterLast('/').removeSuffix(".java")} {}")
+            }
+            Files.writeString(path.resolve(lamp), """
+                package org.example;
+                import net.minecraftforge.fml.common.Mod;
+                @Mod("signal_lamp")
+                public class Lamp { public Lamp() {} }
+            """.trimIndent())
+            path.edit("build.gradle", "mappings channel: 'snapshot', version: '20210309-1.16.5'",
+                "mappings channel: 'official', version: '1.16.5'")
+            val toml = Files.readString(path.resolve(TOML))
+                .replaceFirst("side=\"BOTH\"", "side=\"$sideForge\"")
+                .replaceFirst("side=\"BOTH\"", "side=\"$sideMc\"")
+            Files.writeString(path.resolve(TOML), toml)
+            return path
+        }
+
+        val clientOnly = zeroMcProject("CLIENT", "CLIENT")
+        val res = pass().apply(clientOnly)
+        assertEquals(0, res.errorCount, res.refusals.toString())
+        val json = Json.parseToJsonElement(Files.readString(clientOnly.resolve(JSON))).jsonObject
+        assertEquals("client", json.getValue("environment").jsonPrimitive.content)
+
+        refused(zeroMcProject("CLIENT", "BOTH"), METADATA)
+
+        val officialWithMc = project(root)
+        officialWithMc.edit("build.gradle", "mappings channel: 'snapshot', version: '20210309-1.16.5'",
+            "mappings channel: 'official', version: '1.16.5'")
+        refused(officialWithMc, JavaMigration.SCOPE)
+    }
+
+    @Test fun convertsUnusedCommonSetupListenerAndRefusesUsedEventOrWrongSignature(@TempDir root: Path) {
+        fun setupProject(body: String, extra: String = ""): Path {
+            val path = project(root)
+            for (name in listOf(hooks, keys, display)) {
+                Files.writeString(path.resolve(name),
+                    "package org.example; public class ${name.substringAfterLast('/').removeSuffix(".java")} {}")
+            }
+            Files.writeString(path.resolve(lamp), """
+                package org.example;
+                import net.minecraftforge.fml.common.Mod;
+                import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
+                import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
+                @Mod("signal_lamp")
+                public class Lamp {
+                    public Lamp() {
+                        FMLJavaModLoadingContext.get().getModEventBus().addListener(this::setup);
+                    }
+                    private void setup(final FMLCommonSetupEvent event) { $body }
+                    $extra
+                }
+            """.trimIndent())
+            return path
+        }
+
+        val ok = setupProject("System.getProperty(\"user.dir\");")
+        val res = pass().apply(ok)
+        assertEquals(0, res.errorCount, res.refusals.toString())
+        val out = Files.readString(ok.resolve(lamp))
+        assertTrue("private void setup()" in out && "this.setup();" in out && "FMLCommonSetupEvent" !in out, out)
+        assertTrue(SubscriberPass.LIFECYCLE in res.acceptedMatches)
+
+        refused(setupProject("event.enqueueWork(() -> {});"), SubscriberPass.LIFECYCLE)
+        val wrongEvent = setupProject("")
+        wrongEvent.edit(lamp, "FMLCommonSetupEvent", "FMLClientSetupEvent")
+        refused(wrongEvent, SubscriberPass.LIFECYCLE)
+        refused(setupProject("", "private void setup() {}"), JavaMigration.SCOPE)
+    }
+
+    @Test fun allowsVanillaLootAndAdvancementConditionsWhileRefusingForgeConditions(@TempDir root: Path) {
+        val ok = project(root)
+        val loot = ok.resolve("src/main/resources/data/signal_lamp/loot_tables/blocks/lamp.json")
+        val adv = ok.resolve("src/main/resources/data/signal_lamp/advancements/recipes/lamp.json")
+        Files.createDirectories(loot.parent)
+        Files.createDirectories(adv.parent)
+        val lootText = """{"type":"minecraft:block","pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"signal_lamp:lamp"}],"conditions":[{"condition":"minecraft:survives_explosion"}]}]}"""
+        val advText = """{"criteria":{"has_lamp":{"trigger":"minecraft:inventory_changed","conditions":{"items":[{"item":"signal_lamp:lamp"}]}}}}"""
+        Files.writeString(loot, lootText)
+        Files.writeString(adv, advText)
+        assertEquals(0, pass().apply(ok).errorCount)
+        assertEquals(lootText, Files.readString(loot))
+        assertEquals(advText, Files.readString(adv))
+
+        val rootLootCond = project(root)
+        val badLoot = rootLootCond.resolve("src/main/resources/data/signal_lamp/loot_tables/blocks/lamp.json")
+        Files.createDirectories(badLoot.parent)
+        Files.writeString(badLoot, """{"conditions":[],"type":"minecraft:block"}""")
+        refused(rootLootCond, LAYOUT)
+
+        val forgeLootCond = project(root)
+        val badForgeLoot = forgeLootCond.resolve("src/main/resources/data/signal_lamp/loot_tables/blocks/lamp.json")
+        Files.createDirectories(badForgeLoot.parent)
+        Files.writeString(badForgeLoot, """{"type":"minecraft:block","pools":[{"forge:conditions":[]}]}""")
+        refused(forgeLootCond, LAYOUT)
     }
 }

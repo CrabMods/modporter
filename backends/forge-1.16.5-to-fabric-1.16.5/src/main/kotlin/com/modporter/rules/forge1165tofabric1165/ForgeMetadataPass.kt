@@ -6,63 +6,273 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
-/** Literal TOML subset. A table or key without an explicit destination blocks the transaction. */
-internal object ForgeMetadataPass {
-    private val field = Regex("""([a-zA-Z]+)\s*=\s*(?:"([^"\\$\p{Cntrl}]*)"|(true|false))\s*""")
+internal data class ModMetadata(
+    val id: String,
+    val version: String,
+    val license: String,
+    val displayName: String?,
+    val description: String?,
+    val authors: String?,
+    val credits: String?,
+    val displayUrl: String?,
+    val issueTrackerUrl: String?,
+    val logoFile: String?,
+    val environment: String?,
+    val preservedComments: List<String>
+)
 
-    fun parse(text: String, build: BuildPlan): Map<String, String> {
+/** Literal TOML subset with proven processResources expansion and verbatim comment preservation. */
+internal object ForgeMetadataPass {
+    private val MOD_ID_REGEX = Regex("""[a-z][a-z0-9_]{1,63}""")
+    private val FORGE_RANGE_REGEX = Regex("""\[3[2-6](?:\.\d+){0,2},[\]\)]""")
+    private val MC_RANGE_REGEX = Regex("""\[1\.16(?:\.[0-5])?(?:,1\.17\)|])""")
+    private val KEY_EQ = Regex("""^([a-zA-Z][a-zA-Z0-9_]*)\s*=\s*(.*)$""")
+    private val HEADER_TABLE = Regex("""^\[\[([a-zA-Z0-9_.-]+)]]$""")
+
+    private fun stripComment(line: String, comments: MutableList<String>): String {
+        var inDouble = false
+        var inSingle = false
+        var escaped = false
+        for (i in line.indices) {
+            val ch = line[i]
+            when {
+                escaped -> escaped = false
+                inDouble && ch == '\\' -> escaped = true
+                !inSingle && ch == '"' -> inDouble = !inDouble
+                !inDouble && ch == '\'' -> inSingle = !inSingle
+                !inDouble && !inSingle && ch == '#' -> {
+                    val comment = line.substring(i)
+                    comments.add(comment)
+                    return line.substring(0, i).trim()
+                }
+            }
+        }
+        return line.trim()
+    }
+
+    private fun expandProven(raw: String, build: BuildPlan, allowJarVersion: Boolean): String {
+        if ('$' !in raw) return raw
+        val sb = StringBuilder()
+        var i = 0
+        while (i < raw.length) {
+            if (raw[i] == '$') {
+                require(i + 1 < raw.length && raw[i + 1] == '{') { "Unsupported template syntax in mods.toml" }
+                val close = raw.indexOf('}', i + 2)
+                require(close > i + 2) { "Unclosed template placeholder in mods.toml" }
+                val key = raw.substring(i + 2, close)
+                val replacement = when (key) {
+                    "file.jarVersion" -> {
+                        require(allowJarVersion && build.jarVersionBound) {
+                            "Unbound \${file.jarVersion} without proven jar/processResources version binding"
+                        }
+                        build.version
+                    }
+                    else -> requireNotNull(build.resourceExpansions[key]) {
+                        "Unproven mods.toml template placeholder \${$key}"
+                    }
+                }
+                sb.append(replacement)
+                i = close + 1
+            } else {
+                sb.append(raw[i])
+                i++
+            }
+        }
+        require('$' !in sb) { "Nested template placeholder in mods.toml" }
+        return sb.toString()
+    }
+
+    fun parse(text: String, build: BuildPlan): ModMetadata {
         val header = linkedMapOf<String, String>()
         val mod = linkedMapOf<String, String>()
         val dependencies = mutableListOf<MutableMap<String, String>>()
-        var table = header
-        text.lineSequence().map { it.trim(' ', '\t') }.forEachIndexed { index, line ->
+        val depSectionIds = mutableListOf<String>()
+        val comments = mutableListOf<String>()
+
+        var table: MutableMap<String, String> = header
+        val rawLines = text.replace("\r\n", "\n").split('\n')
+        var idx = 0
+        while (idx < rawLines.size) {
+            val rawLine = rawLines[idx]
+            val trimmedRaw = rawLine.trim(' ', '\t')
+            if (trimmedRaw.isEmpty()) {
+                idx++
+                continue
+            }
+            if (trimmedRaw.startsWith('#')) {
+                comments.add(trimmedRaw)
+                idx++
+                continue
+            }
+
+            // Handle multiline triple-single-quoted strings ('''...''') before stripping comments inside them.
+            val mEq = KEY_EQ.matchEntire(trimmedRaw)
+            if (mEq != null && mEq.groupValues[2].startsWith("'''")) {
+                val key = mEq.groupValues[1]
+                val afterOpen = mEq.groupValues[2].removePrefix("'''")
+                val body = StringBuilder()
+                val closeSame = afterOpen.indexOf("'''")
+                if (closeSame >= 0) {
+                    body.append(afterOpen.substring(0, closeSame))
+                    val tail = afterOpen.substring(closeSame + 3).trim()
+                    if (tail.isNotEmpty()) {
+                        require(tail.startsWith('#')) { "Unexpected trailing text after multiline string at line ${idx + 1}" }
+                        comments.add(tail)
+                    }
+                } else {
+                    if (afterOpen.isNotEmpty()) body.append(afterOpen).append('\n')
+                    var closed = false
+                    idx++
+                    while (idx < rawLines.size) {
+                        val next = rawLines[idx]
+                        val closeIdx = next.indexOf("'''")
+                        if (closeIdx >= 0) {
+                            body.append(next.substring(0, closeIdx))
+                            val tail = next.substring(closeIdx + 3).trim()
+                            if (tail.isNotEmpty()) {
+                                require(tail.startsWith('#')) { "Unexpected trailing text after multiline string at line ${idx + 1}" }
+                                comments.add(tail)
+                            }
+                            closed = true
+                            break
+                        } else {
+                            body.append(next).append('\n')
+                            idx++
+                        }
+                    }
+                    require(closed) { "Unclosed multiline string in mods.toml" }
+                }
+                require(key !in table) { "Duplicate TOML key $key" }
+                table[key] = body.toString().trim()
+                idx++
+                continue
+            }
+
+            val line = stripComment(trimmedRaw, comments)
+            if (line.isEmpty()) {
+                idx++
+                continue
+            }
+            val expandedLine = if (line.startsWith("[[") && line.endsWith("]]")) {
+                expandProven(line, build, allowJarVersion = false)
+            } else line
+
+            val secMatch = HEADER_TABLE.matchEntire(expandedLine)
             when {
-                line.isEmpty() -> Unit
-                line == "[[mods]]" && table === header -> table = mod
-                line == "[[dependencies.${build.id}]]" && table !== header -> {
+                secMatch != null && secMatch.groupValues[1] == "mods" && table === header -> table = mod
+                secMatch != null && secMatch.groupValues[1].startsWith("dependencies.") && table !== header -> {
+                    depSectionIds.add(secMatch.groupValues[1].removePrefix("dependencies."))
                     table = linkedMapOf()
                     dependencies.add(table)
                 }
                 else -> {
-                    val match = requireNotNull(field.matchEntire(line)) { "Unsupported mods.toml line ${index + 1}" }
-                    val (key, value, bool) = match.destructured
-                    require((key == "mandatory") == bool.isNotEmpty() && key !in table) { "Invalid or duplicate $key" }
-                    table[key] = value + bool
+                    val eq = requireNotNull(KEY_EQ.matchEntire(line)) { "Unsupported mods.toml line ${idx + 1}" }
+                    val key = eq.groupValues[1]
+                    val rhs = eq.groupValues[2].trim()
+                    val value = when {
+                        rhs == "true" || rhs == "false" -> {
+                            require(key == "mandatory") { "Unexpected boolean key $key" }
+                            rhs
+                        }
+                        rhs.length >= 2 && rhs.startsWith('"') && rhs.endsWith('"') -> {
+                            require(key != "mandatory") { "Expected boolean for mandatory" }
+                            val inner = rhs.substring(1, rhs.length - 1)
+                            require(inner.none { it == '"' || it == '\\' || it.isISOControl() }) {
+                                "Unsupported string escape in mods.toml line ${idx + 1}"
+                            }
+                            inner
+                        }
+                        else -> error("Unsupported TOML value on line ${idx + 1}")
+                    }
+                    require(key !in table) { "Duplicate TOML key $key" }
+                    table[key] = value
                 }
             }
+            idx++
         }
-        require(header.keys == setOf("modLoader", "loaderVersion", "license") &&
-            header["modLoader"] == "javafml" && header["loaderVersion"] == "[36,)" &&
-            header.getValue("license").isNotBlank()) { "Expected javafml 36 and explicit license" }
-        require(mod["modId"] == build.id && mod["version"] == build.version &&
-            mod.keys.all { it in setOf("modId", "version", "displayName", "description", "authors") } &&
-            mod.values.none { it.isBlank() }) { "Expected one matching literal mod, version and supported metadata" }
+
+        val expandedHeader = header.mapValues { (_, v) -> expandProven(v, build, allowJarVersion = false) }
+        val allowedHeaderKeys = setOf("modLoader", "loaderVersion", "license", "issueTrackerURL")
+        require(expandedHeader.keys.all { it in allowedHeaderKeys } &&
+            expandedHeader["modLoader"] == "javafml" &&
+            expandedHeader["loaderVersion"]?.matches(FORGE_RANGE_REGEX) == true &&
+            expandedHeader["license"]?.isNotBlank() == true) {
+            "Expected javafml 36 and explicit license"
+        }
+
+        val expandedMod = mod.mapValues { (k, v) -> expandProven(v, build, allowJarVersion = (k == "version")) }
+        val modId = requireNotNull(expandedMod["modId"]) { "Missing modId in mods.toml" }
+        require(modId.matches(MOD_ID_REGEX) && modId !in setOf("minecraft", "forge", "fabric", "fabricloader", "java")) {
+            "Invalid modId $modId"
+        }
+        if (build.id != null) require(modId == build.id) { "Mismatched modId between build and mods.toml" }
+        val allowedModKeys = setOf("modId", "version", "displayName", "description", "authors", "credits", "displayURL", "logoFile")
+        require(expandedMod["version"] == build.version &&
+            expandedMod.keys.all { it in allowedModKeys } &&
+            expandedMod.values.none { it.isBlank() }) {
+            "Expected one matching literal mod, version and supported metadata"
+        }
+        expandedMod["logoFile"]?.let { logo ->
+            require(logo.matches(Regex("""[A-Za-z0-9_.-]+\.png"""))) { "Unsupported logoFile path $logo" }
+        }
+
+        require(depSectionIds.all { it == modId }) { "Dependency section targets foreign mod id" }
         val seen = mutableSetOf<String>()
+        val sides = mutableSetOf<String>()
         for (dep in dependencies) {
-            val id = dep.getValue("modId")
-            require(seen.add(id) && dep.keys == setOf("modId", "mandatory", "versionRange", "ordering", "side") &&
-                dep["mandatory"] == "true" && dep["ordering"] == "NONE" && dep["side"] == "BOTH" &&
+            val expDep = dep.mapValues { (_, v) -> expandProven(v, build, allowJarVersion = false) }
+            val id = expDep.getValue("modId")
+            val side = expDep.getValue("side")
+            require(seen.add(id) && expDep.keys == setOf("modId", "mandatory", "versionRange", "ordering", "side") &&
+                expDep["mandatory"] == "true" && expDep["ordering"] == "NONE" &&
+                side in setOf("BOTH", "CLIENT") &&
                 when (id) {
-                    "forge" -> dep["versionRange"] == "[36,)"
-                    "minecraft" -> dep["versionRange"] in setOf("[1.16.5]", "[1.16.5,1.17)")
+                    "forge" -> expDep["versionRange"]?.matches(FORGE_RANGE_REGEX) == true
+                    "minecraft" -> expDep["versionRange"]?.matches(MC_RANGE_REGEX) == true
                     else -> false
                 }) { "Unsupported dependency $id or constraint" }
+            sides.add(side)
         }
         require(seen == setOf("forge", "minecraft")) { "Expected explicit Forge and Minecraft constraints" }
-        return mod + ("license" to header.getValue("license"))
+        require(sides.size == 1) { "Conflicting or mixed dependency sides in mods.toml" }
+        val environment = if (sides.single() == "CLIENT") "client" else null
+
+        return ModMetadata(
+            id = modId,
+            version = expandedMod.getValue("version"),
+            license = expandedHeader.getValue("license"),
+            displayName = expandedMod["displayName"],
+            description = expandedMod["description"],
+            authors = expandedMod["authors"],
+            credits = expandedMod["credits"],
+            displayUrl = expandedMod["displayURL"],
+            issueTrackerUrl = expandedHeader["issueTrackerURL"],
+            logoFile = expandedMod["logoFile"],
+            environment = environment,
+            preservedComments = comments
+        )
     }
 
-    fun render(mod: Map<String, String>, main: List<String>, client: List<String>): String {
+    fun render(mod: ModMetadata, main: List<String>, client: List<String>): String {
         require(main.isNotEmpty())
         fun strings(values: List<String>) = buildJsonArray { values.forEach { add(JsonPrimitive(it)) } }
         return buildJsonObject {
             put("schemaVersion", 1)
-            put("id", mod.getValue("modId"))
-            put("version", mod.getValue("version"))
-            put("license", mod.getValue("license"))
-            mod["displayName"]?.let { put("name", it) }
-            mod["description"]?.let { put("description", it) }
-            mod["authors"]?.let { put("authors", strings(listOf(it))) }
+            put("id", mod.id)
+            put("version", mod.version)
+            put("license", mod.license)
+            mod.environment?.let { put("environment", it) }
+            mod.displayName?.let { put("name", it) }
+            mod.description?.let { put("description", it) }
+            mod.authors?.let { put("authors", strings(listOf(it))) }
+            mod.credits?.let { put("contributors", strings(listOf(it))) }
+            if (mod.displayUrl != null || mod.issueTrackerUrl != null) {
+                putJsonObject("contact") {
+                    mod.displayUrl?.let { put("homepage", it) }
+                    mod.issueTrackerUrl?.let { put("issues", it) }
+                }
+            }
+            mod.logoFile?.let { put("icon", it) }
             putJsonObject("entrypoints") {
                 put("main", strings(main))
                 if (client.isNotEmpty()) put("client", strings(client))
@@ -72,6 +282,11 @@ internal object ForgeMetadataPass {
                 put("java", ">=8")
                 put("fabricloader", ">=${ForgeGradlePass.LOADER}")
                 put("fabric", ForgeGradlePass.FABRIC)
+            }
+            if (mod.preservedComments.isNotEmpty()) {
+                putJsonObject("custom") {
+                    put("modporter:source_comments", strings(mod.preservedComments))
+                }
             }
         }.toString() + "\n"
     }

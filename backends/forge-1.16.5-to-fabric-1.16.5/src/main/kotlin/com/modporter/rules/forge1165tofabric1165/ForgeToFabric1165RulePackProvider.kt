@@ -34,6 +34,15 @@ internal const val METADATA = "forge1165.fabric1165.metadata"
 internal const val LAYOUT = "forge1165.fabric1165.layout"
 internal const val SDK = "forge1165.fabric1165.sdk"
 
+private val ROOT_RESOURCE_PNG = Regex("""src/main/resources/([A-Za-z0-9_.-]+\.png)""")
+private val VANILLA_LOOT_TABLE = Regex("""src/main/resources/data/[^/]+/loot_tables/.+\.json""")
+private val VANILLA_ADVANCEMENT = Regex("""src/main/resources/data/[^/]+/advancements/.+\.json""")
+
+private data class Inspection(
+    val files: Map<String, ReviewedFile>,
+    val rootPngs: Set<String>
+)
+
 /** One invocation owns the entire plan. No shared preview state or independently flushing subpass. */
 internal class ForgeToFabricPass(
     private val context: MigrationContext,
@@ -55,7 +64,7 @@ internal class ForgeToFabricPass(
         fun refused(reason: String, line: Int = 1) = PassResult(name, emptyList(),
             refusals = listOf(RuleRefusal(rule, Path.of(file), line, reason)), registeredRuleIds = registeredRuleIds)
 
-        val before: Map<String, ReviewedFile>
+        val before: Inspection
         val edits = linkedMapOf<String, String?>()
         val changes = mutableListOf<Change>()
         val result: JavaMigration.Result
@@ -64,25 +73,53 @@ internal class ForgeToFabricPass(
         }
         try {
             before = inspect(root) { file = it }
-            val input = before.mapValues { it.value.text }
+            val input = before.files.mapValues { it.value.text }
             rule = GRADLE
             file = "build.gradle"
             val build = ForgeGradlePass.plan(input, context)
-            build.files.forEach { (path, text) ->
-                edits[path] = text
-                change(path, 1, GRADLE, input.getValue(path), text)
-            }
             rule = METADATA
             file = TOML
             val metadata = ForgeMetadataPass.parse(input.getValue(TOML), build)
+            rule = LAYOUT
+            file = "src/main/resources"
+            for (png in before.rootPngs) {
+                require(png == "pack.png" || png == metadata.logoFile) {
+                    "Unreferenced root resource PNG src/main/resources/$png"
+                }
+            }
+            if (metadata.logoFile != null) {
+                rule = METADATA
+                file = TOML
+                require(metadata.logoFile in before.rootPngs) { "Declared logoFile missing: ${metadata.logoFile}" }
+            }
+            rule = GRADLE
+            file = "build.gradle"
+            val buildFiles = LinkedHashMap(build.files)
+            if ("settings.gradle" !in buildFiles) {
+                buildFiles["settings.gradle"] = ForgeGradlePass.renderSettings(metadata.id)
+            }
+            buildFiles.forEach { (path, text) ->
+                edits[path] = text
+                change(path, 1, GRADLE, input[path].orEmpty(), text)
+            }
             rule = SDK
             file = "."
             val pair = requireNotNull(sdk) { "Missing locked MCP Forge and Yarn Fabric SDK pair" }
             rule = JavaMigration.SCOPE
             file = "src/main/java"
             val sources = input.filterKeys { it.endsWith(".java") }
-            result = JavaMigration.migrate(sources, build.id,
-                listOf(pair.source) + pair.sourceClasspath, listOf(pair.target) + pair.targetClasspath)
+            result = JavaMigration.migrate(
+                sources,
+                metadata.id,
+                listOf(pair.source) + pair.sourceClasspath,
+                listOf(pair.target) + pair.targetClasspath,
+                build.mappingMode == MappingMode.OFFICIAL_1165
+            )
+            if (metadata.environment == "client" && result.hasServerOnlyHooks()) {
+                rule = METADATA
+                file = TOML
+                error("Client-only metadata conflicts with server-only hooks")
+            }
             result.edits().forEach { change(it.path(), it.line(), it.rule(), it.before(), it.after()) }
             result.sources().forEach { (path, text) -> if (text != input[path]) edits[path] = text }
             rule = METADATA
@@ -104,15 +141,17 @@ internal class ForgeToFabricPass(
             // Parser and filesystem exception messages can contain absolute host paths or input text.
             return refused("Unsupported or ambiguous input for $rule")
         }
-        if (write) publish(root, before, edits, beforePublish)
+        if (write) publish(root, before.files, edits, beforePublish)
         return PassResult(name, changes, acceptedMatches = result.matches(), registeredRuleIds = registeredRuleIds)
     }
 
-    private fun inspect(root: Path, inspecting: (String) -> Unit): Map<String, ReviewedFile> {
+    private fun inspect(root: Path, inspecting: (String) -> Unit): Inspection {
         require(root.toRealPath() == root && Files.isDirectory(root, NOFOLLOW_LINKS)) { "Indirect project root" }
         val read = linkedMapOf<String, ReviewedFile>()
+        val rootPngs = linkedSetOf<String>()
         val seen = mutableSetOf<String>()
-        val required = setOf("settings.gradle", "build.gradle", "gradle.properties", TOML, WRAPPER)
+        val required = setOf("build.gradle", TOML, WRAPPER)
+        val optionalBuild = setOf("settings.gradle", "gradle.properties")
         Files.walk(root).use { stream ->
             stream.sorted().forEach { path ->
                 val key = root.relativize(path).joinToString("/")
@@ -125,9 +164,11 @@ internal class ForgeToFabricPass(
                 val lower = key.lowercase()
                 require(key.none { it == '\\' || it == '%' || it == '?' || it == '#' }) { "Ambiguous path $key" }
                 val java = key.startsWith("src/main/java/") && key.endsWith(".java")
+                val rootPng = ROOT_RESOURCE_PNG.matchEntire(key)?.groupValues?.get(1)
                 when {
-                    key in required || java -> read[key] = review(path)
+                    key in required || key in optionalBuild || java -> read[key] = review(path)
                     key == "gradle/wrapper/gradle-wrapper.jar" -> Unit
+                    rootPng != null -> rootPngs.add(rootPng)
                     lower.endsWith(".mixins.json") || lower.endsWith(".mixin.json") ||
                         lower.endsWith("accesstransformer.cfg") || lower.endsWith("_at.cfg") ||
                         lower.endsWith("coremods.json") || lower.endsWith(".accesswidener") ||
@@ -142,7 +183,7 @@ internal class ForgeToFabricPass(
                     (key.startsWith("src/main/resources/assets/") || key.startsWith("src/main/resources/data/")) &&
                         lower.endsWith(".json") -> {
                         val resource = review(path)
-                        checkResource(resource.text, key.startsWith("src/main/resources/data/"))
+                        checkResource(resource.text, key)
                         read[key] = resource
                     }
                     key.startsWith("src/") -> require(key == "src/main/resources/pack.mcmeta" ||
@@ -156,11 +197,14 @@ internal class ForgeToFabricPass(
         require(read.keys.containsAll(required)) { "Missing ${required - read.keys}" }
         require(read.keys.any { it.endsWith(".java") }) { "No Java sources" }
         require(Files.notExists(root.resolve(JSON), NOFOLLOW_LINKS)) { "Fabric descriptor already exists" }
-        return read
+        return Inspection(read, rootPngs)
     }
 
     /** Inspect the token stream before a map can collapse duplicate or escaped keys. */
-    private fun checkResource(text: String, data: Boolean) {
+    private fun checkResource(text: String, key: String) {
+        val data = key.startsWith("src/main/resources/data/")
+        val vanillaLoot = VANILLA_LOOT_TABLE.matches(key)
+        val vanillaAdvancement = VANILLA_ADVANCEMENT.matches(key)
         JsonReader(text.reader()).use { reader ->
             fun visit(depth: Int) {
                 require(depth <= 128)
@@ -169,12 +213,13 @@ internal class ForgeToFabricPass(
                         reader.beginObject()
                         val keys = mutableSetOf<String>()
                         while (reader.hasNext()) {
-                            val key = reader.nextName()
-                            require(keys.add(key) && key !in setOf("fabric:load_conditions", "forge:conditions",
-                                "neoforge:conditions") && !(data && key == "conditions")) {
+                            val name = reader.nextName()
+                            val vanillaConditionsAllowed = (vanillaLoot && depth >= 1) || (vanillaAdvancement && depth >= 2)
+                            require(keys.add(name) && name !in setOf("fabric:load_conditions", "forge:conditions",
+                                "neoforge:conditions") && !(data && name == "conditions" && !vanillaConditionsAllowed)) {
                                 "Unverified conditional resource or duplicate property"
                             }
-                            if (key == "type" && reader.peek() == JsonToken.STRING) {
+                            if (name == "type" && reader.peek() == JsonToken.STRING) {
                                 require(reader.nextString() != "forge:conditional")
                             } else visit(depth + 1)
                         }

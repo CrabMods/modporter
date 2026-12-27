@@ -26,7 +26,8 @@ internal object FixtureSdks {
         """,
         "net.minecraftforge.api.distmarker.Dist" to "public enum Dist { CLIENT, DEDICATED_SERVER }",
         "net.minecraftforge.eventbus.api.SubscribeEvent" to "public @interface SubscribeEvent { boolean receiveCanceled() default false; }",
-        "net.minecraftforge.eventbus.api.IEventBus" to "public interface IEventBus {}",
+        "net.minecraftforge.eventbus.api.IEventBus" to "public interface IEventBus { <T> void addListener(java.util.function.Consumer<T> listener); }",
+        "net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent" to "public class FMLCommonSetupEvent { public void enqueueWork(Runnable r) {} }",
         "net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext" to """
             public class FMLJavaModLoadingContext {
                 public static FMLJavaModLoadingContext get() { return null; }
