@@ -1,0 +1,20 @@
+{
+  "id": "minecraft.fabric1171.nbt-list",
+  "route": "fabric-1.17.1-to-fabric-1.16.5",
+  "table": "nbt-types.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.nbt.NbtList",
+  "to": "net.minecraft.nbt.ListTag",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "preserve-comments"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "id": "fabric-1.17.1-to-fabric-1.16.5",
+  "packs": [
+    "fabric1171-fabric1165"
+  ],
+  "tables": {
+    "nbt-types.tsv": "type-pairs"
+  },
+  "directionSpecific": [
+    "Fabric1171ToFabric1165RulePackProvider.kt",
+    "DeferredPlan.kt",
+    "GradleBuildPass.kt",
+    "ResourcePass.kt",
+    "YarnBindings.kt",
+    "TypedApiPass.java"
+  ]
+}
