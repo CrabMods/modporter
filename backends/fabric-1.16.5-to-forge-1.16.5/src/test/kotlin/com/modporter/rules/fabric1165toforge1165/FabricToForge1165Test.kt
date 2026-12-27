@@ -23,8 +23,10 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
 import java.util.Base64
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -284,6 +286,95 @@ class FabricToForge1165Test {
         }
     }
 
+    @Test fun preflightCannotCreateALockOrAnyDestination() {
+        val root = project()
+        val lock = root.resolve(".modporter-fabric1165.lock")
+        val output = root.resolve(toml)
+        Files.setLastModifiedTime(root, FileTime.fromMillis(1000000000000L))
+        val before = tree(root)
+        val failed = assertFailsWith<IllegalArgumentException> {
+            Publication().commit(root, emptyMap(), mapOf(output to "new"), verify = {
+                assertTrue(Files.notExists(lock) && Files.notExists(output.parent))
+                throw IllegalArgumentException("stale input")
+            }, verifyPublishedLayout = { error("published") })
+        }
+        assertEquals("stale input", failed.message)
+        assertEquals(before, tree(root))
+
+        // Even a later occupied parent must be rejected before creating the earlier one.
+        val invalid = root.resolve("build.gradle/child")
+        assertFailsWith<IllegalArgumentException> {
+            Publication().commit(root, emptyMap(), linkedMapOf(output to "new", invalid to "bad"),
+                verify = {}, verifyPublishedLayout = { error("published") })
+        }
+        assertEquals(before, tree(root))
+    }
+
+    @Test fun failedRecheckUnderLockDiscardsOnlyStaging() {
+        val root = project()
+        val lock = root.resolve(".modporter-fabric1165.lock")
+        val output = root.resolve(toml)
+        val publication = Publication(deleteBackup = { error("committed cleanup during rollback") })
+        val failure = assertFailsWith<IOException> {
+            publication.commit(root, emptyMap(), mapOf(output to "new"), verify = {
+                if (Files.exists(lock)) {
+                    assertTrue(Files.notExists(output.parent))
+                    throw IOException("late change")
+                }
+            }, verifyPublishedLayout = { error("published") })
+        }
+        assertEquals("late change", failure.message)
+        assertTrue(failure.suppressed.isEmpty())
+        assertTrue(Files.notExists(lock) && Files.notExists(output.parent))
+    }
+
+    @Test fun damagedSecondStageStopsBeforeTheFirstClaim() {
+        val root = project()
+        val input = root.resolve("build.gradle")
+        val original = ReviewedFile.read(input)
+        val lock = root.resolve(".modporter-fabric1165.lock")
+        val output = root.resolve(toml)
+        var moved = false
+        val publication = Publication(moveOriginal = { path, backup ->
+            moved = true
+            Files.move(path, backup, ATOMIC_MOVE)
+        })
+        assertFailsWith<IllegalArgumentException> {
+            publication.commit(root, mapOf(input to original), linkedMapOf(input to "first", output to "second"),
+                verify = {
+                    if (Files.exists(lock)) {
+                        val second = Files.list(lock).use { paths ->
+                            paths.filter { Files.readString(it) == "second" }.toList().single()
+                        }
+                        Files.writeString(second, "damaged")
+                    }
+                }, verifyPublishedLayout = { error("published") })
+        }
+        assertFalse(moved)
+        assertTrue(original.matches(input) && Files.notExists(lock) && Files.notExists(output.parent))
+    }
+
+    @Test fun changedBackupAfterCommitIsRetainedWithoutRollingBack() {
+        val root = project()
+        val input = root.resolve("build.gradle")
+        val lock = root.resolve(".modporter-fabric1165.lock")
+        val publication = Publication(deleteBackup = { error("must retain changed backup") })
+        val warnings = publication.commit(root, mapOf(input to ReviewedFile.read(input)),
+            mapOf(input to "published"), verify = {}, verifyPublishedLayout = {
+                val backup = Files.list(lock).use { paths ->
+                    paths.filter { it.fileName.toString().endsWith(".bak") }.toList().single()
+                }
+                Files.writeString(backup, "external edit")
+            })
+        assertEquals("published", Files.readString(input))
+        val retained = Files.list(lock).use { it.toList().single() }
+        assertEquals("external edit", Files.readString(retained))
+        val note = warnings.single()
+        assertEquals("Cleanup warnings", note.section)
+        assertTrue("committed" in note.text && "IllegalArgumentException" in note.text &&
+            retained.fileName.toString() in note.text && root.fileName.toString() !in note.text)
+    }
+
     @Test fun cleanupFailureKeepsTheCommitAndRecoverableDescriptor() {
         val root = project()
         val original = root.read(json)
@@ -449,6 +540,111 @@ class FabricToForge1165Test {
         assertEquals(0, result.errorCount, result.refusals.toString())
         assertTrue("new Bootstrap().onInitialize();" in root.read(bridge))
         assertEquals("package org.example; class ClientHooks {}", root.read(client))
+    }
+
+    @Test fun scopedLoomRecipeAcceptsPinnedInterpolationOptionalRepositoriesAndReorderedDependencies() {
+        val root = project()
+        val props = root.read("gradle.properties").lines().filterNot { it.startsWith("archives_base_name=") }
+        root.put("gradle.properties", props.joinToString("\n") + "\nloom_version=1.8.13\norg.gradle.jvmargs=-Xmx2G\n")
+        val build = root.read("build.gradle").lines().filterNot { it.startsWith("base {") }.toMutableList()
+        val mapping = build.single { it.trimStart().startsWith("mappings ") }
+        build.remove(mapping)
+        build.add(build.indexOf("dependencies {") + 1, mapping)
+        root.put("build.gradle", build.joinToString("\r\n").replace("'1.8.13'", "\"\${loom_version}\""))
+        root.change("settings.gradle", "maven { url", "maven { name = \"Fabric\"\n            url")
+        root.change("settings.gradle", "gradlePluginPortal()", "mavenCentral()\n        gradlePluginPortal()")
+        root.change("settings.gradle", "'route-fixture'", "\"another.name-2\"")
+        val result = pass().apply(root)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertTrue("rootProject.name = \"another.name-2\"" in root.read("settings.gradle"))
+        assertFalse("archivesName" in root.read("build.gradle"))
+        assertFalse("loom_version" in root.read("gradle.properties"))
+        assertTrue("org.gradle.jvmargs=-Xmx2G" in root.read("gradle.properties"))
+    }
+
+    @Test fun onlyDirectCompleteLoomStatementsCanProveTheRecipe() {
+        val plugin = "id 'fabric-loom' version '1.8.13'"
+        val expand = "expand(version: project.version)"
+        for ((from, to) in listOf(
+            plugin to "/* $plugin */",
+            plugin to "\"$plugin\"",
+            plugin to "if (enabled) { $plugin }",
+            plugin to "$plugin apply false",
+            plugin to "id 'fabric-loom'version '1.8.13'",
+            plugin to "$plugin\n    $plugin",
+            plugin to "id 'fabric-loom' version '1.8.13",
+            "plugins {" to "plugins { ->",
+            "dependencies {" to "if (enabled) dependencies {",
+            "dependencies {" to "project.dependencies {",
+            "dependencies {" to "dependencies { cfg ->",
+            "dependencies {" to "dependencies {\n    minecraft \"com.mojang:minecraft:\${project.minecraft_version}\"",
+            "project.yarn_mappings" to "project.yarn_mappings.trim()",
+            "modImplementation \"" to "if (enabled) modImplementation \"",
+            "sourceCompatibility =" to "sourceCompatibility = (",
+            expand to "$expand { hidden() }",
+            expand to "$expand; hidden()",
+            expand to "$expand)",
+            expand to "if (enabled) { $expand }",
+        )) {
+            val root = project()
+            root.change("build.gradle", from, to)
+            refuse(root, "gradle")
+        }
+    }
+
+    @Test fun settingsRejectHiddenConditionalExtraAndMalformedResolution() {
+        val portal = "gradlePluginPortal()"
+        val name = "rootProject.name = 'route-fixture'"
+        for ((from, to) in listOf(
+            name to "// $name",
+            name to "\"$name\"",
+            name to "if (enabled) { $name }",
+            name to "rootProject.name = \"\${dynamic}\"",
+            name to "$name + suffix",
+            name to "$name\n$name",
+            name to "$name\n/*",
+            "repositories {" to "repositories { ->",
+            portal to "if (enabled) { $portal }",
+            portal to "mavenLocal()\n        $portal",
+            portal to "gradlePluginPortal(",
+            "https://maven.fabricmc.net/" to "https://unreviewed.invalid/",
+        )) {
+            val root = project()
+            root.change("settings.gradle", from, to)
+            refuse(root, "gradle")
+        }
+    }
+
+    @Test fun renderedScriptsMustStillMatchTheForgeRecipe() {
+        val root = project()
+        root.put("settings.gradle", "rootProject.name = 'minimal'\n")
+        val result = pass().apply(root)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        val build = root.read("build.gradle")
+        val settings = root.read("settings.gradle")
+        LoomBuild.verifyForgeBuild(build, archive = true)
+        LoomBuild.verifyForgeSettings(settings, "minimal")
+        for (bad in listOf(build + "}", build + "tasks.register('other')", build.replace("reobfJar", "other"),
+            build.replace("id 'java'", "id'java'"),
+            build.replace("project.forge_version", "project.loader_version"))) {
+            assertFailsWith<IllegalArgumentException> { LoomBuild.verifyForgeBuild(bad, archive = true) }
+        }
+        for (bad in listOf(settings + "/*", settings + "include 'child'", settings.replace("minimal", "changed"),
+            settings.replace("maven.minecraftforge.net", "maven.fabricmc.net"))) {
+            assertFailsWith<IllegalArgumentException> { LoomBuild.verifyForgeSettings(bad, "minimal") }
+        }
+    }
+
+    @Test fun propertyValidationKeepsAsciiAndHeapBoundaries() {
+        for (extra in listOf("org.gradle.jvmargs=-Xmx0G", "org.gradle.jvmargs=-Xmx2G -ea",
+            "org.gradle.jvmargs=-XmxG", "org.gradle.jvmargs=-Xmx10k", "bad key=ok")) {
+            val root = project()
+            root.put("gradle.properties", root.read("gradle.properties") + "\n$extra\n")
+            refuse(root, "properties")
+        }
+        val badGroup = project()
+        badGroup.change("gradle.properties", "maven_group=org.example", "maven_group=+org.example")
+        refuse(badGroup, "properties")
     }
 
     @Test fun ambiguousBuildsAndConflictingWrapperProofRefuseBeforeWriting() {
