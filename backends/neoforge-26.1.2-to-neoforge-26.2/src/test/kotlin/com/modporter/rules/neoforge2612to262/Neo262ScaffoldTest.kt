@@ -14,6 +14,98 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class Neo262ScaffoldTest {
+    private val developmentDependencies = """
+        plugins {
+            id 'net.neoforged.moddev' version '2.0.141'
+        }
+        configurations {
+            runtimeClasspath.extendsFrom localRuntime
+        }
+        dependencies {
+            compileOnly "mezz.jei:jei-${'$'}{jei_minecraft}-common-api:${'$'}{jei_version}"
+            compileOnly "mezz.jei:jei-${'$'}{jei_minecraft}-neoforge-api:${'$'}{jei_version}"
+            localRuntime "mezz.jei:jei-${'$'}{jei_minecraft}-neoforge:${'$'}{jei_version}"
+        }
+    """.trimIndent() + "\n"
+    private val developmentProperties =
+        "mc_version=26.1.2\r\njei_minecraft = 26.1.2\r\njei_version=29.5.0.26\r\n# jei_version=keep\r\n"
+
+    @Test
+    fun pairedDevelopmentCoordinatesPreserveScopesAndFormatting(@TempDir dir: Path) {
+        val gradle = dir.resolve("build.gradle")
+        val props = dir.resolve("gradle.properties")
+        val pass = Neo262BuildPass(context())
+        for (source in listOf("29.5.0.24", "29.5.0.26", "29.5.0.28", "29.6.2.31", "29.43.0.106", "29.47.0.110")) {
+            val withConfig = source in setOf("29.43.0.106", "29.47.0.110")
+            val script = developmentDependencies.lines().filterNot {
+                source == "29.47.0.110" && "common-api" in it
+            }.joinToString("\n").replace("dependencies {", "dependencies {\n    localRuntime \"org.example:other:1.0\"")
+            val original = developmentProperties.replace("29.5.0.26", source)
+            gradle.writeText(script)
+            props.writeText(original)
+            val preview = pass.analyze(dir)
+            assertEquals(1, preview.changes.count { it.ruleId == Neo262JeiDependencies.RULE })
+            assertEquals(original, props.readText())
+            val result = pass.apply(dir)
+            assertEquals(0, result.errorCount, result.refusals.toString())
+            val target = if (withConfig) "30.48.0.244" else "30.7.0.41"
+            assertEquals(original.replace("26.1.2", "26.2").replace(source, target), props.readText())
+            assertEquals(script.replace("2.0.141", "2.0.151"), gradle.readText())
+            val repeat = pass.apply(dir)
+            assertEquals(0, repeat.errorCount)
+            assertTrue(repeat.changes.isEmpty())
+        }
+    }
+
+    @Test
+    fun unrelatedDevelopmentCoordinatesAreUntouched(@TempDir dir: Path) {
+        val props = dir.resolve("gradle.properties")
+        val script = dir.resolve("build.gradle")
+        script.writeText(developmentDependencies.replace("mezz.jei:", "org.example:"))
+        props.writeText(developmentProperties)
+        val result = Neo262BuildPass(context()).apply(dir)
+        assertEquals(0, result.errorCount)
+        assertEquals(developmentProperties.replace("mc_version=26.1.2", "mc_version=26.2"), props.readText())
+        assertTrue(result.changes.none { it.ruleId == Neo262JeiDependencies.RULE })
+    }
+
+    @Test
+    fun ambiguousDevelopmentBindingsRefuseBeforeAnyBuildEdits(@TempDir dir: Path) {
+        val props = dir.resolve("gradle.properties")
+        val script = dir.resolve("build.gradle")
+        val metadata = dir.resolve("src/main/resources/META-INF/neoforge.mods.toml")
+        metadata.parent.createDirectories()
+        val literal = "[[dependencies.example]]\nmodId=\"minecraft\"\nversionRange=\"[26.1.2]\"\n"
+        metadata.writeText(literal)
+        fun rejected(build: String = developmentDependencies, values: String = developmentProperties) {
+            script.writeText(build)
+            props.writeText(values)
+            val result = Neo262BuildPass(context()).apply(dir)
+            assertEquals(Neo262JeiDependencies.REFUSAL, result.refusals.single().ruleId)
+            assertEquals(values, props.readText())
+            assertEquals(build, script.readText())
+            assertEquals(literal, metadata.readText())
+        }
+        rejected(values = "")
+        rejected(values = developmentProperties.replace("29.5.0.26", "29.+"))
+        rejected(values = developmentProperties.replace("29.5.0.26", "29.5.0.99"))
+        rejected(values = developmentProperties.replace("29.5.0.26", "30.7.0.41"))
+        rejected(values = developmentProperties + "jei_version:29.5.0.26\n")
+        rejected(values = developmentProperties + "jei\\_version=29.5.0.26\n")
+        rejected(values = developmentProperties + "jei_minecraft=26.1.2\n")
+        rejected(developmentDependencies.replace("localRuntime \"", "runtimeOnly \""))
+        rejected(developmentDependencies.replace("compileOnly", "//compileOnly"))
+        rejected(developmentDependencies.replace("dependencies {", "if (enabled) {\ndependencies {") + "}\n")
+        rejected(developmentDependencies.replace("dependencies {", "if (enabled)\ndependencies {"))
+        rejected(developmentDependencies.replace("dependencies {", "def example = /\ndependencies {") + "/\n")
+        rejected(developmentDependencies.replace("dependencies {", "/*\ndependencies {") + "*/\n")
+        rejected(developmentDependencies.replace("extendsFrom localRuntime", "extendsFrom other"))
+        rejected(developmentDependencies + "ext.other = jei_version\n")
+        rejected(developmentDependencies + "dependencies {\n    runtimeOnly \"mezz.jei:jei-26.2-neoforge:30.+\"\n}\n")
+        dir.resolve("settings.gradle").writeText("ext.jei_version = '29.5.0.26'\n")
+        rejected()
+    }
+
     private fun context(): MigrationContext {
         val route = requireNotNull(MigrationRoutes.get("neoforge-26.1.2-to-neoforge-26.2"))
         return MigrationContext(

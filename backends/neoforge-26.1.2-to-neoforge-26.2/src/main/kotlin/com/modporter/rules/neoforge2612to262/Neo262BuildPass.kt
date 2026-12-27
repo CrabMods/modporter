@@ -19,6 +19,8 @@ class Neo262BuildPass(private val context: MigrationContext) : ProjectScopedPass
         RULE_BUILD_SCRIPT,
         RULE_MODS_TOML,
         RULE_WRAPPER_REFUSED,
+        Neo262JeiDependencies.RULE,
+        Neo262JeiDependencies.REFUSAL,
     )
 
     init {
@@ -53,20 +55,19 @@ class Neo262BuildPass(private val context: MigrationContext) : ProjectScopedPass
 
         for (dir in modules) {
             val props = dir.resolve("gradle.properties")
-            if (props.isRegularFile()) {
-                val before = props.readText()
-                val after = migrateProperties(before)
-                record(props, before, after, "Update gradle.properties coordinates to NeoForge 26.2", RULE_PROPERTIES)
-            }
-
             val gradleScripts = Files.list(dir).use { entries ->
                 entries
                     .filter { it.isRegularFile() && (it.name.endsWith(".gradle") || it.name.endsWith(".gradle.kts")) }
                     .sorted()
                     .toList()
             }
-            for (script in gradleScripts) {
-                val before = script.readText()
+            val scripts = gradleScripts.associateWith { it.readText() }
+            val original = if (props.isRegularFile()) props.readText() else ""
+            val updated = migrateProperties(original)
+            record(props, original, updated, "Update gradle.properties coordinates to NeoForge 26.2", RULE_PROPERTIES)
+            val paired = Neo262JeiDependencies.migrate(dir, scripts, updated, refusals)
+            record(props, updated, paired, "Retarget paired JEI APIs and development runtime to 26.2", Neo262JeiDependencies.RULE)
+            for ((script, before) in scripts) {
                 val after = migrateBuildScript(before, script.name.endsWith(".kts"))
                 record(script, before, after, "Update Gradle plugin/version declarations to NeoForge 26.2", RULE_BUILD_SCRIPT)
             }
