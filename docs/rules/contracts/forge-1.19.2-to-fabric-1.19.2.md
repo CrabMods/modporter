@@ -22,7 +22,7 @@ a narrow subset of the Forge MDK and of Mojang to Yarn mappings.
 | Surface | Reviewed forward relationship | Examples that refuse the entire project |
 | --- | --- | --- |
 | Build | ForgeGradle 6.0 with official mappings, validated group, version, game and Forge properties, Gradle 8.8 wrapper. Emit Loom 1.8.13, Yarn 1.19.2+build.28, Loader 0.16.10, Fabric API 0.77.0+1.19.2 and checksummed Gradle 8.10.2. | Unknown DSL, extra modules, plugins, dependencies, scripts or properties, MixinGradle, access transformers and conflicting versions. |
-| Resources | Inspect JSON under both main data and asset trees and recheck the original text before staging. Keep vanilla loot predicates and advancement criteria in their own contexts. | Duplicate keys, malformed JSON, Forge conditional recipes, unproved `conditions`, loader condition keys such as `fabric:load_conditions` and loader predicates. |
+| Resources | Inspect JSON under both main data and asset trees. Keep vanilla loot predicates and advancement criteria in their own contexts. At descriptor retirement, compare all resource names, file identities and bytes, including opaque assets and `pack.mcmeta`. | Late additions, removals, replacements or edits, duplicate keys, malformed JSON, Forge conditional recipes, unproved `conditions`, loader condition keys such as `fabric:load_conditions` and loader predicates. |
 | Metadata | One literal javafml 43 descriptor. Bind its ID and version to the build. Carry license, name, description and author text into JSON. Require Minecraft and Forge dependencies with reviewed ranges, mandatory on both sides and no ordering. | Additional dependencies, duplicate or unknown keys, template values, mixin configs, coremods, access transformers, competing descriptors and occupied output. |
 | Entrypoints | A single public concrete `@Mod` class becomes the first main initializer. Explicitly bound top-level subscribers become separate initializers. Only `Dist.CLIENT` subscribers become client entrypoints. | Foreign namespace, ambiguous bus, subscriber instance initialization, priorities, cancellation policy or client references in common code. |
 | Registry | One private item or block deferred register, unique literal keys, direct vanilla factories and one proven mod-bus binding. Emit ordered `net.minecraft.util.registry.Registry.register` calls with `Registry.ITEM` or `Registry.BLOCK`. Map `Item.Properties` to `Item.Settings` and retain explicit `Material` in `AbstractBlock.Settings.of`. | Custom registries, settings or factories, dynamic IDs, side-effecting qualifiers, duplicate bindings, unreviewed material and handles escaping direct `.get()` reads. |
@@ -52,14 +52,20 @@ comment delimiters inside retired ranges and comments that the accepted
 build or TOML grammar cannot carry.
 
 The engine runs one project pass. Preview and apply each plan all files anew.
-A refusal returns no changes or accepted matches and performs no filesystem
-writes. The pass rechecks its inputs before staging. Publication requires
-same-directory atomic moves and hard-link support for exclusive creation of
-the Fabric descriptor. Only the parsed `META-INF/mods.toml` is retired, last.
-Before retirement, I/O failures trigger reverse-order restoration. Cleanup
-errors remain suppressed on the original publication error. After retirement,
-failure to unlink the staging name leaves the committed changes intact and
-produces a separate Markdown note identifying the remaining link.
+Planning refusals perform no writes. The pass rechecks its inputs before staging.
+Publication requires stable file keys, same-filesystem atomic moves and hard
+links. It moves the TOML and each file scheduled for replacement into a
+private journal, checks each moved file against its reviewed identity and
+bytes, and installs outputs only at vacant names. A recovery link keeps the
+TOML available until the final resource and input checks pass.
+
+On failure the pass withdraws outputs into the journal, verifies ownership
+and restores files in reverse order. A recovered conflict returns a refusal
+with no changes or accepted matches. If an editor has occupied a name, the
+pass preserves that save, retains the displaced file in the journal and
+reports the relative recovery path on the publication error. Cleanup errors
+remain suppressed on a failed publication. After commit, a cleanup failure
+leaves the edits intact and produces a Markdown note identifying the leftover.
 Multiple files cannot be committed atomically across a process crash. The
 CLI may independently create the requested output copy and reports.
 
@@ -75,8 +81,9 @@ rule. An enclosing edit consumes its inner rewrites once.
 
 The [fixture expectations](../../../backends/forge-1.19.2-to-fabric-1.19.2/src/test/resources/forge1192-outcomes.json)
 bind each rule to its match count and ordered source locations per file.
-JUnit checks the pass output. Packaged smoke compares the schema v1 JSON
-totals and the Markdown locations, retaining duplicate edits on the same line.
+JUnit checks the pass output. Packaged smoke rejects duplicate JSON fields
+at every nesting level and compares the schema v1 totals with the Markdown
+locations, retaining duplicate edits on the same line.
 Run the report controls independently with
 `python -B -m unittest discover -s backends/forge-1.19.2-to-fabric-1.19.2/validation -p test_smoke_runner.py`.
 
@@ -85,7 +92,9 @@ Run the report controls independently with
 The [JUnit suite](../../../backends/forge-1.19.2-to-fabric-1.19.2/src/test/kotlin/com/modporter/rules/forge1192tofabric1192/ForgeToFabric1192Test.kt)
 uses disjoint synthetic SDKs, including a late target failure. It compares
 the complete project tree, file identities, modification times and bytes on
-refusal. On Linux, compile and run `:backend-forge-to-fabric-1192:test`,
+planning refusal. Publication tests inject late resource writes, same-byte
+replacements and collisions during installation and recovery.
+On Linux, compile and run `:backend-forge-to-fabric-1192:test`,
 package the component and standalone producer, and run the
 [smoke runner](../../../backends/forge-1.19.2-to-fabric-1.19.2/validation/smoke_runner.py)
 with a private `FORGE1192_FABRIC1192_SDK_LOCK` or `--sdk-lock`,
