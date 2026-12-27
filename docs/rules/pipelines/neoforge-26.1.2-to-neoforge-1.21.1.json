@@ -10,6 +10,8 @@
   "directionSpecific": [
     "Neo2612SourceClasspath.kt",
     "Neo2612To1211BuildPass.kt",
+    "NeoBackportItemTagQueries.kt",
+    "NeoBackportWorldCalls.kt",
     "Neo2612To1211MetadataPass.kt",
     "Neo2612To1211ResourcesPass.kt",
     "NeoBackportStagingBuffer.kt"

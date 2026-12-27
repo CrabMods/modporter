@@ -353,6 +353,12 @@ internal class Neo2612To1211ApiPass(
                 } else emptyList()
                 val argb = if (mayMoveArgb) NeoBackportArgbScalar.edits(before, unit) else emptyList()
                 val itemIds = if (mayBindItemId) NeoBackportStaticItemFactories.inlineItemIds(before, unit, symbols.resolved) else emptyList()
+                val worldCalls = if (NeoBackportWorldCalls.candidate(before)) {
+                    NeoBackportWorldCalls.edits(before, unit, lineStarts, symbols.resolved)
+                } else emptyList()
+                val itemTags = if (symbols.resolved && "SPEARS" in before) {
+                    NeoBackportItemTagQueries.edits(before, unit, lineStarts) { screenUnits.values }
+                } else emptyList()
 
                 // Collect all existing edit ranges so reverse table edits never double-own a span.
                 val claimed = mutableListOf<NeoBackportItemPredicateOwner.Edit>()
@@ -377,6 +383,8 @@ internal class Neo2612To1211ApiPass(
                 claimed += overlay
                 claimed += argb
                 claimed += itemIds
+                claimed += worldCalls
+                claimed += itemTags
                 claimed += stockLookup.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) }
                 claimed += direction.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) }
                 claimed += keyQuery.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) }
@@ -456,6 +464,8 @@ internal class Neo2612To1211ApiPass(
                 }
 
                 if (original != after) {
+                    if (itemTags.isNotEmpty()) notes += ReportNote(NeoBackportItemTagQueries.SECTION,
+                        "${project.relativize(file)}: Query minecraft:spears in the target item registry. Membership depends on installed data packs.")
                     if (itemIds.isNotEmpty()) notes += ReportNote("backport-inline-item-id",
                         "${project.relativize(file)}: Preserved ${itemIds.size} DeferredRegister.Items factories with matching registration keys.")
                     if (resourceKey.isNotEmpty()) notes += ReportNote(NeoBackportResourceKey.SECTION, "${project.relativize(file)}: ${NeoBackportResourceKey.POLICY}")
@@ -486,7 +496,12 @@ internal class Neo2612To1211ApiPass(
                             (claimed.size - identifierOffsets.size - compound.size - compoundChild.size) > 0
                         }
                     ).joinToString("; ")
-                    val ruleId = if (itemIds.isNotEmpty() && itemIds.size == allEdits.size && !named) "backport-inline-item-id" else "backport-identifier"
+                    val ruleId = when {
+                        itemIds.isNotEmpty() && itemIds.size == allEdits.size && !named -> "backport-inline-item-id"
+                        worldCalls.isNotEmpty() && worldCalls.size == allEdits.size && !named -> NeoBackportWorldCalls.SECTION
+                        itemTags.isNotEmpty() && itemTags.size == allEdits.size && !named -> NeoBackportItemTagQueries.SECTION
+                        else -> "backport-identifier"
+                    }
                     edits += Projection(file, original, after, description, ruleId)
                 }
             } catch (err: RuntimeException) {

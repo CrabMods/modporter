@@ -57,6 +57,158 @@ class Neo2612To1211RulesTest {
     }
 
     @Test
+    fun `native leash flags and nullable loot calls preserve their resolved operation`() {
+        fun sdk(name: String, body: String) {
+            val path = temp.resolve(name.replace('.', '/') + ".java")
+            path.parent.createDirectories()
+            path.writeText("package ${name.substringBeforeLast('.')}; $body")
+        }
+        sdk("net.minecraft.world.entity.Leashable", """
+            public interface Leashable {
+                default void dropLeash() {}
+                default void removeLeash() {}
+            }
+        """)
+        sdk("net.minecraft.world.entity.Mob", "public class Mob implements Leashable {}")
+        sdk("net.minecraft.util.context.ContextKey", "public class ContextKey<T> {}")
+        sdk("net.minecraft.world.level.storage.loot.LootContext", """
+            public class LootContext {
+                public <T> T getOptionalParameter(net.minecraft.util.context.ContextKey<T> key) { return null; }
+            }
+        """)
+        sdk("net.minecraft.world.level.storage.loot.parameters.LootContextParams", """
+            public class LootContextParams {
+                public static net.minecraft.util.context.ContextKey<Object> ATTACKING_ENTITY, OTHER;
+            }
+        """)
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setTabSize(1).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(temp, config))
+        solver.add(ReflectionTypeSolver())
+        fun rewrite(text: String): String {
+            val unit = JavaParser(config).parse(text).result.orElseThrow()
+            val starts = listOf(0) + text.indices.filter { text[it] == '\n' }.map { it + 1 }
+            val changes = NeoBackportWorldCalls.edits(text, unit, starts, true)
+            return changes.sortedByDescending { it.offset() }.fold(text) { s, e ->
+                s.replaceRange(e.offset(), e.offset() + e.before().length, e.after())
+            }
+        }
+        val source = """
+            package demo;
+            import net.minecraft.world.entity.Mob;
+            import net.minecraft.world.level.storage.loot.LootContext;
+            import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
+            class Example {
+                void dropLeash() {}
+                Object read(Mob mob, LootContext context, Example foreign) {
+                    foreign.dropLeash();
+                    mob.dropLeash();
+                    mob.removeLeash();
+                    return context.getOptionalParameter(LootContextParams.ATTACKING_ENTITY);
+                }
+            }
+        """.trimIndent()
+        assertEquals(source.replace("mob.dropLeash()", "mob.dropLeash(true, true)")
+            .replace("mob.removeLeash()", "mob.dropLeash(true, false)")
+            .replace("getOptionalParameter", "getParamOrNull"), rewrite(source))
+        assertFailsWith<IllegalArgumentException> { rewrite(source.replace("ATTACKING_ENTITY", "OTHER")) }
+        assertFailsWith<IllegalArgumentException> { rewrite(source.replace("mob.dropLeash()", "mob.dropLeash(/* keep */)")) }
+    }
+
+    @Test
+    fun `native leash call without classpath refuses before writes`() {
+        val path = "src/main/java/demo/Leash.java"
+        val source = """
+            package demo;
+            import net.minecraft.world.entity.Mob;
+            import net.minecraft.resources.Identifier;
+            class Leash {
+                Identifier id;
+                void release(Mob mob) { mob.dropLeash(); }
+            }
+        """.trimIndent()
+        val (project, result) = runPipeline(mapOf(path to source))
+        assertTrue(result.passResults.flatMap { it.errors }.any { "Source classpath required for dropLeash" in it })
+        assertEquals(source, project.resolve(path).readText())
+    }
+
+    @Test
+    fun `only resolved stack membership keeps the spears resource key on the target`() {
+        fun sdk(name: String, body: String) {
+            val path = temp.resolve(name.replace('.', '/') + ".java")
+            path.parent.createDirectories()
+            path.writeText("package ${name.substringBeforeLast('.')}; $body")
+        }
+        sdk("net.minecraft.tags.TagKey", "public class TagKey<T> {}")
+        sdk("net.minecraft.world.item.Item", "public class Item {}")
+        sdk("net.minecraft.tags.ItemTags", """
+            public class ItemTags {
+                public static final TagKey<net.minecraft.world.item.Item> SPEARS = new TagKey<>();
+            }
+        """)
+        sdk("net.minecraft.core.TypedInstance", """
+            public interface TypedInstance<T> {
+                default boolean is(net.minecraft.tags.TagKey<T> tag) { return false; }
+            }
+        """)
+        sdk("net.minecraft.world.item.ItemStack", """
+            public class ItemStack implements net.minecraft.core.TypedInstance<Item> {
+                public boolean is(java.util.function.Predicate<Item> predicate) { return false; }
+            }
+        """)
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setTabSize(1).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(temp, config))
+        solver.add(ReflectionTypeSolver())
+        fun rewrite(text: String): String {
+            val unit = JavaParser(config).parse(text).result.orElseThrow()
+            val starts = listOf(0) + text.indices.filter { text[it] == '\n' }.map { it + 1 }
+            val changes = NeoBackportItemTagQueries.edits(text, unit, starts) { listOf(unit) }
+            return changes.sortedByDescending { it.offset() }.fold(text) { s, e ->
+                s.replaceRange(e.offset(), e.offset() + e.before().length, e.after())
+            }
+        }
+        val source = """
+            package demo;
+            import net.minecraft.tags.ItemTags;
+            import net.minecraft.world.item.*;
+            enum Check {
+                ANY;
+                static boolean test(ItemStack s) {
+                    return s.is(ItemTags./* key */SPEARS) || s.is(ItemTags.SPEARS);
+                }
+            }
+        """.trimIndent()
+        val expected = source.replace("SPEARS", "create(net.minecraft.resources.ResourceLocation.withDefaultNamespace(\"spears\"))")
+        assertEquals(expected, rewrite(source))
+        val foreign = source.replace("net.minecraft.tags.ItemTags", "example.ItemTags")
+        assertEquals(foreign, rewrite(foreign))
+        val escape = source.replace("return s.is(ItemTags./* key */SPEARS) || s.is(ItemTags.SPEARS);",
+            "Object key = ItemTags.SPEARS; return key != null;")
+        assertEquals(escape, rewrite(escape))
+        assertFailsWith<IllegalArgumentException> { rewrite(source.replace("ANY;", "ANY; static Object net;")) }
+        assertFailsWith<IllegalArgumentException> { rewrite(source.replace("ItemStack s", "Object s")) }
+    }
+
+    @Test
+    fun `unresolved spears membership refuses atomically even beside a known rewrite`() {
+        val path = "src/main/java/demo/Query.java"
+        val source = """
+            package demo;
+            import net.minecraft.tags.ItemTags;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.resources.Identifier;
+            class Query {
+                Identifier key;
+                boolean test(ItemStack stack) { return stack.is(ItemTags.SPEARS); }
+            }
+        """.trimIndent()
+        val (project, result) = runPipeline(mapOf(path to source))
+        assertTrue(result.passResults.flatMap { it.errors }.any { "ItemTags#SPEARS" in it })
+        assertEquals(source, project.resolve(path).readText())
+    }
+
+    @Test
     fun `inline item factories preserve the function and remove only the matching registry identity`() {
         fun sdk(name: String, body: String) {
             val path = temp.resolve(name.replace('.', '/') + ".java")
