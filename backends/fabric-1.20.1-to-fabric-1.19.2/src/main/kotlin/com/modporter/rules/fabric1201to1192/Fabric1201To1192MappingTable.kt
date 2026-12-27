@@ -43,7 +43,32 @@ internal class Fabric1201To1192MappingTable(
     val targetFields: Set<Pair<String, String>> = emptySet(),
     val targetHierarchy: Map<String, Set<String>> = emptyMap(),
     val targetFieldDescriptors: Map<Pair<String, String>, String> = emptyMap(),
+    private val injectionTargets: InjectionTargets? = null,
 ) {
+    /** Bare Intermediary selectors need an exact join, independent of the arity-based Java index. */
+    internal class InjectionTargets(
+        private val source: Path,
+        private val target: Path,
+        private val names: Map<Pair<String, String>, Pair<String, String>>,
+    ) {
+        fun resolve(owner: String, id: String): String? {
+            val (from, to) = names[owner to id] ?: return null
+            if (!declares(source, owner, from, id) || !declares(target, owner, to, id)) return null
+            return "${to}()V"
+        }
+
+        private fun declares(jar: Path, owner: String, name: String, id: String): Boolean =
+            JarFile(jar.toFile()).use { jf ->
+                val entry = jf.getJarEntry(owner.replace('.', '/') + ".class") ?: return false
+                val cf = DataInputStream(jf.getInputStream(entry).buffered()).use { ClassFile(it) }
+                if (cf.name != owner || cf.methods.any { it.name == id }) return false
+                val method = cf.methods.singleOrNull { it.name == name && it.descriptor == "()V" } ?: return false
+                method.accessFlags and (AccessFlag.STATIC or AccessFlag.ABSTRACT or AccessFlag.NATIVE) == 0
+            }
+    }
+
+    fun resolveIntermediaryInjection(owner: String, id: String): String? = injectionTargets?.resolve(owner, id)
+
     fun lookupTargetFieldDescriptor(ownerFqn: String, fieldName: String): String? {
         val clean = ownerFqn.replace('$', '.')
         val visited = mutableSetOf<String>()
@@ -200,6 +225,7 @@ internal class Fabric1201To1192MappingTable(
             val interMethodToNamed: Map<Triple<String, String, Int>, String>,
             val interMethodNamedWithArity: List<Triple<String, String, Pair<String, Int>>>,
             val interFieldEntries: List<Triple<String, String, String>>,
+            val voidMethods: Map<Pair<String, String>, String>,
         )
 
         private fun parseTinyYarn(jar: Path): TinyYarn? {
@@ -209,15 +235,20 @@ internal class Fabric1201To1192MappingTable(
             val methods = HashMap<Triple<String, String, Int>, String>(65536)
             val methodList = ArrayList<Triple<String, String, Pair<String, Int>>>(65536)
             val fieldList = ArrayList<Triple<String, String, String>>(32768)
+            val voidMethods = mutableMapOf<Pair<String, String>, String>()
+            val seen = mutableSetOf<Pair<String, String>>()
+            var validForSelectors = true
             JarFile(jar.toFile()).use { jf ->
                 val entry = jf.getJarEntry("mappings/mappings.tiny") ?: return null
                 jf.getInputStream(entry).bufferedReader(UTF_8).useLines { lines ->
                     var curInter = ""
-                    for (line in lines) {
+                    for ((index, line) in lines.withIndex()) {
+                        if (index == 0 && line != "tiny\t2\t0\tintermediary\tnamed") validForSelectors = false
                         if (line.startsWith("c\t")) {
                             val parts = line.split('\t')
                             if (parts.size >= 3) {
                                 curInter = parts[1]
+                                if (curInter in classes) validForSelectors = false
                                 classes[curInter] = parts[2]
                             }
                         } else if (curInter.isNotEmpty() && line.startsWith("\tf\t")) {
@@ -232,12 +263,15 @@ internal class Fabric1201To1192MappingTable(
                                 val arity = countDescriptorParams(parts[2])
                                 methods[Triple(curInter, parts[3], arity)] = parts[4]
                                 methodList.add(Triple(curInter, parts[3], parts[4] to arity))
+                                val key = curInter to parts[3]
+                                if (!seen.add(key)) voidMethods.remove(key)
+                                else if (parts[2] == "()V") voidMethods[key] = parts[4]
                             }
                         }
                     }
                 }
             }
-            return TinyYarn(classes, fields, methods, methodList, fieldList)
+            return TinyYarn(classes, fields, methods, methodList, fieldList, if (validForSelectors) voidMethods else emptyMap())
         }
 
         internal fun countDescriptorParams(desc: String): Int {
@@ -415,6 +449,17 @@ internal class Fabric1201To1192MappingTable(
             }
             ambigMth.forEach { mthMap.remove(it); unchMth.remove(it) }
 
+            val injectionNames = mutableMapOf<Pair<String, String>, Pair<String, String>>()
+            val ambiguous = mutableSetOf<Pair<String, String>>()
+            for ((key, from) in srcTiny.voidMethods) {
+                val to = tgtTiny.voidMethods[key] ?: continue
+                val owner = srcTiny.interToNamedClass[key.first] ?: continue
+                if (owner != tgtTiny.interToNamedClass[key.first]) continue
+                val selector = owner.replace('/', '.') to key.second
+                if (injectionNames.put(selector, from to to) != null) ambiguous.add(selector)
+            }
+            ambiguous.forEach(injectionNames::remove)
+
             return Fabric1201To1192MappingTable(
                 yarn1201To1192Class = clsMap,
                 ambiguousClasses = ambigCls,
@@ -435,6 +480,9 @@ internal class Fabric1201To1192MappingTable(
                 targetFields = tgtFields,
                 targetHierarchy = tgtHierarchy,
                 targetFieldDescriptors = tgtFieldDescs,
+                injectionTargets = if (sourceClasspath.count { it.fileName.toString().startsWith("yarn-1.20.1") } == 1 &&
+                    targetClasspath.count { it.fileName.toString().startsWith("yarn-1.19.2") } == 1
+                ) InjectionTargets(source, target, injectionNames) else null,
             )
         }
 

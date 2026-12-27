@@ -57,6 +57,172 @@ class Fabric1201To1192MigrationTest {
         }
     }
 
+    private fun refmapProject(name: String, refmap: String): Path {
+        val dir = tempDir.resolve(name)
+        writeProject(dir, mapOf("demo/Hook.java" to "package demo; class Hook {}"))
+        val resources = dir.resolve("src/main/resources")
+        val fmj = resources.resolve("fabric.mod.json")
+        fmj.writeText(fmj.readText().replace("\"schemaVersion\"", "\"mixins\": [\"demo.mixins.json\"], \"schemaVersion\""))
+        resources.resolve("demo.mixins.json").writeText(
+            """{"package":"demo","mixins":["Hook"],"refmap":"$refmap"}"""
+        )
+        return dir
+    }
+
+    @Test
+    fun `binds Loom to the literal main refmap while preserving config comments and strings`() {
+        val dir = refmapProject("declared", "demo.refmap.json")
+        val build = dir.resolve("build.gradle")
+        build.writeText(build.readText() + "// mixin { defaultRefmapName = 'ignored' }\ndef note = 'sourceSets'\n")
+        val config = dir.resolve("src/main/resources/demo.mixins.json")
+        val original = config.readText()
+        val ctx = Fabric1201To1192SdkContext()
+        val pass = Fabric1201To1192GradleBuildPass(ctx).apply(dir)
+        assertTrue(pass.refusals.isEmpty(), "${pass.refusals}")
+        assertTrue(Fabric1201To1192ValidationPass(ctx).apply(dir).refusals.isEmpty())
+        assertTrue("defaultRefmapName.set('demo.refmap.json')" in build.readText())
+        assertTrue("// mixin { defaultRefmapName = 'ignored' }" in build.readText())
+        assertEquals(original, config.readText())
+    }
+
+    @Test
+    fun `refuses unsafe ambiguous and pre-owned refmaps before any write`() {
+        for (mode in listOf("path", "interpolation", "split", "manual", "resource", "multiple")) {
+            val dir = refmapProject(mode, when (mode) {
+                "path" -> "../demo.refmap.json"
+                "interpolation" -> "\${name}.refmap.json"
+                else -> "demo.refmap.json"
+            })
+            val build = dir.resolve("build.gradle")
+            val resources = dir.resolve("src/main/resources")
+            when (mode) {
+                "manual" -> build.writeText(build.readText() + "loom { mixin { defaultRefmapName.set('other.json') } }")
+                "split" -> Files.createDirectories(dir.resolve("src/client/java"))
+                "resource" -> resources.resolve("demo.refmap.json").writeText("{}")
+                "multiple" -> {
+                    val fmj = resources.resolve("fabric.mod.json")
+                    fmj.writeText(fmj.readText().replace("[\"demo.mixins.json\"]", "[\"demo.mixins.json\", \"other.mixins.json\"]"))
+                    resources.resolve("other.mixins.json").writeText("""{"refmap":"other.refmap.json"}""")
+                }
+            }
+            val prior = build.readText()
+            val ctx = Fabric1201To1192SdkContext()
+            val pass = Fabric1201To1192GradleBuildPass(ctx).apply(dir)
+            assertTrue(pass.refusals.any { it.ruleId == "fabric.b1201.loom-refmap" }, mode)
+            assertTrue(ctx.stagedWrites.isEmpty())
+            assertEquals(prior, build.readText())
+            assertFalse(Files.exists(dir.resolve("settings.gradle")))
+        }
+    }
+
+    private fun injectionTable(
+        extraRow: String = "",
+        targetDescriptor: String = "()V",
+        targetFlags: Int = 0,
+    ): Fabric1201To1192MappingTable {
+        val owner = "net.minecraft.entity.Example"
+        fun archive(name: String, entry: String, bytes: ByteArray): Path {
+            val jar = tempDir.resolve(name)
+            java.util.zip.ZipOutputStream(Files.newOutputStream(jar)).use {
+                it.putNextEntry(java.util.zip.ZipEntry(entry))
+                it.write(bytes)
+            }
+            return jar
+        }
+        fun minecraft(name: String, method: String, descriptor: String, flags: Int): Path {
+            val cf = javassist.bytecode.ClassFile(false, owner, null)
+            cf.addMethod(javassist.bytecode.MethodInfo(cf.constPool, method, descriptor).apply { accessFlags = flags })
+            val bytes = java.io.ByteArrayOutputStream()
+            cf.write(java.io.DataOutputStream(bytes))
+            return archive(name, "net/minecraft/entity/Example.class", bytes.toByteArray())
+        }
+        fun yarn(version: String, method: String, extra: String): Path {
+            val data = "tiny\t2\t0\tintermediary\tnamed\nc\tnet/minecraft/class_42\tnet/minecraft/entity/Example\n" +
+                "\tm\t()V\tmethod_101\t$method\n$extra"
+            return archive("yarn-$version-v2.jar", "mappings/mappings.tiny", data.toByteArray())
+        }
+        return Fabric1201To1192MappingTable.load(
+            minecraft("from.jar", "update", "()V", 0),
+            minecraft("to.jar", "step", targetDescriptor, targetFlags),
+            listOf(yarn("1.20.1", "update", "")),
+            listOf(yarn("1.19.2", "step", extraRow)),
+        )
+    }
+
+    private fun injectionSource(selector: String = "method_101") = """
+        package demo;
+        import net.minecraft.entity.Example;
+        import org.spongepowered.asm.mixin.Mixin;
+        import org.spongepowered.asm.mixin.injection.Inject;
+        import org.spongepowered.asm.mixin.injection.At;
+        import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+        @Mixin(Example.class)
+        class Hook {
+            String unrelated = "$selector";
+            @Inject(method = "$selector", at = @At("HEAD"))
+            private void hook(CallbackInfo ci) {}
+        }
+    """.trimIndent()
+
+    @Test
+    fun `bare Inject joins exact intermediary owner and descriptor in both SDKs and changes only the selector`() {
+        val dir = tempDir.resolve("inject")
+        writeProject(dir, mapOf("demo/Hook.java" to injectionSource()))
+        val ctx = Fabric1201To1192SdkContext(mappingTableOverride = injectionTable())
+        val pass = Fabric1201To1192TypedApiPass(ctx).apply(dir)
+        assertTrue(pass.refusals.isEmpty(), "${pass.refusals}")
+        assertTrue(Fabric1201To1192ValidationPass(ctx).apply(dir).refusals.isEmpty())
+        val text = dir.resolve("src/main/java/demo/Hook.java").readText()
+        assertTrue("method = \"step()V\"" in text, text)
+        assertTrue("unrelated = \"method_101\"" in text, text)
+    }
+
+    @Test
+    fun `leaves unrelated annotations and explicitly non remapped selectors untouched`() {
+        val cases = listOf(
+            injectionSource().replace("org.spongepowered.asm.mixin.injection.Inject", "demo.other.Inject"),
+            injectionSource().replace("org.spongepowered.asm.mixin.Mixin", "demo.other.Mixin"),
+            injectionSource().replace("@Inject(", "@Inject(remap = false, "),
+            injectionSource().replace("@Mixin(Example.class)", "@Mixin(value = Example.class, remap = false)"),
+            injectionSource().replace("net.minecraft.entity.Example", "demo.other.Example"),
+        )
+        val table = injectionTable()
+        for ((i, source) in cases.withIndex()) {
+            val dir = tempDir.resolve("untouched-$i")
+            writeProject(dir, mapOf("demo/Hook.java" to source))
+            val ctx = Fabric1201To1192SdkContext(mappingTableOverride = table)
+            val pass = Fabric1201To1192TypedApiPass(ctx).apply(dir)
+            assertTrue(pass.refusals.isEmpty(), "case $i: ${pass.refusals}")
+            assertTrue(ctx.stagedWrites.isEmpty())
+        }
+    }
+
+    @Test
+    fun `rejects missing conflicting and non instance intermediary targets without flushing earlier edits`() {
+        val cases = listOf(
+            injectionSource("method_102") to { injectionTable() },
+            injectionSource() to { injectionTable(extraRow = "\tm\t(I)V\tmethod_101\tother\n") },
+            injectionSource() to { injectionTable(targetDescriptor = "()I") },
+            injectionSource() to { injectionTable(targetFlags = javassist.bytecode.AccessFlag.STATIC) },
+            injectionSource().replace("Example.class", "{Example.class, Missing.class}") to { injectionTable() },
+            injectionSource().replace("CallbackInfo ci", "int arg, CallbackInfo ci") to { injectionTable() },
+        )
+        for ((i, case) in cases.withIndex()) {
+            val dir = tempDir.resolve("refusal-$i")
+            writeProject(dir, mapOf("demo/Hook.java" to case.first))
+            val ctx = Fabric1201To1192SdkContext(mappingTableOverride = case.second())
+            val original = dir.resolve("gradle.properties").readText()
+            Fabric1201To1192GradleBuildPass(ctx).apply(dir)
+            assertTrue(ctx.stagedWrites.isNotEmpty())
+            val pass = Fabric1201To1192TypedApiPass(ctx).apply(dir)
+            assertTrue(pass.refusals.any { it.ruleId == "fabric.b1201.mixin-intermediary-inject" }, "case $i")
+            assertTrue(ctx.stagedWrites.isEmpty())
+            assertEquals(original, dir.resolve("gradle.properties").readText())
+            assertEquals(case.first, dir.resolve("src/main/java/demo/Hook.java").readText())
+            assertFalse(Files.exists(dir.resolve("settings.gradle")))
+        }
+    }
+
     @Test
     fun `backports Registries RegistryKeys SoundEvent BlockPos command feedback class renames and datapack cleanly`() {
         val proj = tempDir.resolve("ok-1201-to-1192")

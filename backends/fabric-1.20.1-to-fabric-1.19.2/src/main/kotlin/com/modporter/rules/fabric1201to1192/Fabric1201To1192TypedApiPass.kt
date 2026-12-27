@@ -9,6 +9,7 @@ import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.ClassExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.LambdaExpr
@@ -67,10 +68,16 @@ internal class Fabric1201To1192TypedApiPass(
         "fabric.b1201.entity-and-block-api",
         "fabric.b1201.advancement-predicate",
         "fabric.b1201.yarn-member-rename",
+        "fabric.b1201.mixin-intermediary-inject",
         "fabric.b1201.refuse-unsupported-1201-feature",
     )
 
     companion object {
+        private val INTERMEDIARY_METHOD = Regex("method_[0-9]+")
+        private const val MIXIN = "org.spongepowered.asm.mixin.Mixin"
+        private const val INJECT = "org.spongepowered.asm.mixin.injection.Inject"
+        private const val CALLBACK = "org.spongepowered.asm.mixin.injection.callback.CallbackInfo"
+
         /** Verified directly against `javap net.minecraft.util.registry.Registry` in minecraft-1.19.2-yarn.jar. */
         private val SUPPORTED_1192_REGISTRY_FIELDS = setOf(
             "REGISTRIES",
@@ -289,6 +296,7 @@ internal class Fabric1201To1192TypedApiPass(
         }
 
         val knownTypes = buildSet {
+            addAll(listOf(MIXIN, INJECT, CALLBACK))
             addAll(combinedClassMap.keys)
             addAll(combinedClassMap.values)
             addAll(ALWAYS_UNSUPPORTED_1201_TYPES)
@@ -458,6 +466,36 @@ internal class Fabric1201To1192TypedApiPass(
 
             // === PHASE B: Reversible 1.20.1 -> 1.19.2 AST rewrites ===
             var needUtilRegistryImport = false
+
+            // Resolve the selector before any type or descriptor edits. Never match unrelated strings
+            // (including @At targets), remap=false, or a partial set of Mixin targets.
+            for (td in cu.findAll(TypeDeclaration::class.java)) {
+                if (MIXIN in allTypes || INJECT in allTypes || CALLBACK in allTypes) continue
+                val mixin = td.annotations.singleOrNull { r.resolveTypeName(it.nameAsString, it) == MIXIN } ?: continue
+                if (mixin is NormalAnnotationExpr && mixin.pairs.any { it.nameAsString == "remap" }) continue
+                val literal = (mixin as? SingleMemberAnnotationExpr)?.memberValue as? ClassExpr
+                val owner = literal?.let { r.resolveTypeFqn(it.type) }
+                for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                    for (ann in md.annotations.filterIsInstance<NormalAnnotationExpr>()) {
+                        if (r.resolveTypeName(ann.nameAsString, ann) != INJECT) continue
+                        if (ann.pairs.any { it.nameAsString == "remap" }) continue
+                        val selector = ann.pairs.singleOrNull { it.nameAsString == "method" }?.value as? StringLiteralExpr ?: continue
+                        if (!INTERMEDIARY_METHOD.matches(selector.value)) continue
+                        if (owner != null && !owner.startsWith("net.minecraft.")) continue
+                        val callback = md.parameters.singleOrNull()
+                        val mapped = if (owner != null && owner !in allTypes && !md.isStatic && md.type.isVoidType &&
+                            callback != null && !callback.isVarArgs && r.resolveTypeFqn(callback.type) == CALLBACK
+                        ) table.resolveIntermediaryInjection(owner, selector.value) else null
+                        if (mapped == null) {
+                            refuse("fabric.b1201.mixin-intermediary-inject", selector.begin.map { it.line }.orElse(1),
+                                "[AMBIGUOUS_TARGET] Cannot prove a unique instance ()V @Inject target for ${selector.value} on $owner in both SDKs.")
+                        } else {
+                            selector.setString(mapped)
+                            hitRules.add("fabric.b1201.mixin-intermediary-inject")
+                        }
+                    }
+                }
+            }
 
             // 1. Registries.<FIELD> -> Registry.<FIELD> (strictly validated against 1.19.2 Registry fields)
             for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {

@@ -39,6 +39,7 @@ internal class Fabric1201To1192GradleBuildPass(
         "fabric.b1201.dependency-coord",
         "fabric.b1201.fabric-mod-json",
         "fabric.b1201.mixin-compat-level",
+        "fabric.b1201.loom-refmap",
         "fabric.b1201.pack-mcmeta",
         "fabric.b1201.datapack-loot-alternative",
         "fabric.b1201.datapack-weather-duration",
@@ -503,6 +504,7 @@ internal class Fabric1201To1192GradleBuildPass(
                 }
             }
 
+            bindDeclaredRefmap(info, buildParsed, pluginDecls, buildFile, buildEdits, changes, execution)
             val updated = Fabric1201To1192GradleDsl.applyEdits(origBuildText, buildEdits)
             if (updated != origBuildText) pendingWrites[buildFile.toAbsolutePath().normalize()] = updated
         }
@@ -713,6 +715,49 @@ internal class Fabric1201To1192GradleBuildPass(
             for ((path, content) in pendingWrites) sdk.stageWrite(path, content)
         }
         return passResult
+    }
+
+    /** Loom's generated archive-name-refmap.json need not match a config's explicit resource. */
+    private fun bindDeclaredRefmap(
+        info: Fabric1201To1192ProjectLayout.ProjectInfo,
+        script: Fabric1201To1192GradleDsl.ParsedScript,
+        plugins: List<Fabric1201To1192GradleDsl.PluginDeclaration>,
+        file: Path,
+        edits: MutableList<Fabric1201To1192GradleDsl.TextEdit>,
+        changes: MutableList<Change>,
+        execution: RuleExecution,
+    ) {
+        val declared = info.mixinDeclarations.mapNotNull { decl ->
+            val cfg = decl.configPath ?: return@mapNotNull null
+            Json.parseToJsonElement(cfg.readText()).jsonObject["refmap"]
+        }
+        if (declared.isEmpty()) return
+        val rule = "fabric.b1201.loom-refmap"
+        val refmap = (declared.singleOrNull() as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val config = info.mixinDeclarations.singleOrNull()
+        val resources = info.root.resolve("src/main/resources")
+        val manual = setOf("mixin", "sourceSets", "splitEnvironmentSourceSets", "compilerArgs",
+            "annotationProcessor", "apply", "useLegacyMixinAp", "defaultRefmapName", "remapJar")
+        val customBuild = script.codeTokens.any {
+            (it.kind == Fabric1201To1192GradleDsl.TokenKind.IDENT && it.text in manual) ||
+                it.stringContent?.contains("-AoutRefMapFile") == true
+        }
+        if (refmap == null || !refmap.matches(Regex("""[A-Za-z0-9_][A-Za-z0-9_.-]*refmap\.json""")) ||
+            config == null || !config.configName.matches(Regex("""[A-Za-z0-9_.-]+\.mixins\.json""")) ||
+            config.configPath != resources.resolve(config.configName) || Files.exists(resources.resolve(refmap)) ||
+            info.resourceRoots != listOf(resources) || info.javaRoots != listOf(info.root.resolve("src/main/java")) ||
+            script.isKts || customBuild || plugins.count { it.pluginId in LOOM_PLUGIN_IDS } != 1 ||
+            plugins.any { it.pluginId !in LOOM_PLUGIN_IDS && it.pluginId !in setOf("java", "maven-publish") }
+        ) {
+            execution.match(rule, file, 1).refuse(
+                "[AMBIGUOUS_TARGET] Cannot prove a unique Loom-generated refmap for the declared Mixin config."
+            )
+            return
+        }
+        val binding = "\nloom {\n    mixin {\n        defaultRefmapName.set('$refmap')\n    }\n}\n"
+        edits.add(Fabric1201To1192GradleDsl.TextEdit(script.source.length, script.source.length, binding))
+        changes.add(Change(file, 1, "Bind Loom output to the declared Mixin refmap", "(implicit)", refmap, Confidence.HIGH, rule))
+        execution.match(rule, file, 1).accept()
     }
 
     private fun collectLoomPluginEdits(
