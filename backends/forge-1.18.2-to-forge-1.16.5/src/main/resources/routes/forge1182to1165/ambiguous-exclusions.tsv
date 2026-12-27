@@ -1,0 +1,26 @@
+CLASS_CONFLICT	net.minecraft.client.gui.components.AbstractWidget	net.minecraft.client.gui.screen.IScreen,net.minecraft.client.gui.widget.Widget	Multiple 1.16.5 MCP classes map to this 1.18.2 class
+CLASS_CONFLICT	net.minecraft.server.packs.resources.ReloadableResourceManager	net.minecraft.resources.IReloadableResourceManager,net.minecraft.resources.SimpleReloadableResourceManager	Multiple 1.16.5 MCP classes map to this 1.18.2 class
+CLASS_SEMANTIC	net.minecraft.data.worldgen.features.FeatureUtils	net.minecraft.world.gen.feature.Features	1.18.2 Holder-based FeatureUtils differs from 1.16.5 Features
+CLASS_SEMANTIC	net.minecraft.tags.TagKey	net.minecraft.tags.ITag$INamedTag	ITag$INamedTag differs in generic/factory/registry-key contract from 1.18.2 TagKey
+CLASS_SEMANTIC	net.minecraft.util.valueproviders.UniformInt	net.minecraft.world.gen.feature.FeatureSpread	1.18.2 UniformInt has different factory/codec contract vs 1.16.5 FeatureSpread/RangedInteger
+CLASS_SEMANTIC	net.minecraft.world.item.MobBucketItem	net.minecraft.item.FishBucketItem	1.16.5 FishBucketItem accepts EntityType directly vs 1.18.2 Supplier<EntityType>
+CLASS_SEMANTIC	net.minecraft.world.level.block.entity.BlockEntityTicker	net.minecraft.tileentity.ITickableTileEntity	ITickableTileEntity uses no-arg tick(); 1.18.2 BlockEntityTicker is a static functional interface
+CLASS_SEMANTIC	net.minecraft.world.level.storage.loot.IntRange	net.minecraft.util.RangedInteger	1.18.2 IntRange factory/codec differs from 1.16.5 RangedInteger
+CLASS_SEMANTIC	net.minecraft.world.level.storage.loot.providers.number.BinomialDistributionGenerator	net.minecraft.loot.BinomialRange	1.18.2 NumberProvider hierarchy differs from 1.16.5 BinomialRange
+CLASS_SEMANTIC	net.minecraft.world.level.storage.loot.providers.number.BinomialDistributionGenerator$Serializer	net.minecraft.loot.BinomialRange$Serializer	1.18.2 NumberProvider serializer hierarchy differs from 1.16.5 BinomialRange$Serializer
+METHOD_CONFLICT	net.minecraft.world.level.pathfinder.FlyNodeEvaluator#getBlockPathType(Lnet/minecraft/world/level/BlockGetter;III)Lnet/minecraft/world/level/pathfinder/BlockPathTypes;	getFloorNodeType,getPathNodeType	Multiple 1.16.5 MCP methods map to this 1.18.2 method
+METHOD_SRG_CONFLICT	net.minecraft.advancements.critereon.LocationPredicate#matches(Lnet/minecraft/server/level/ServerLevel;DDD)Z	func_193452_a,func_193453_a	Multiple 1.16.5 SRG methods map to this 1.18.2 method
+METHOD_SRG_CONFLICT	net.minecraft.client.renderer.chunk.VisGraph#floodFill(I)Ljava/util/Set;	func_178604_a,func_178609_b	Multiple 1.16.5 SRG methods map to this 1.18.2 method
+METHOD_SRG_CONFLICT	net.minecraft.core.Vec3i#closerThan(Lnet/minecraft/core/Vec3i;D)Z	func_218137_a,func_218141_a	Multiple 1.16.5 SRG methods map to this 1.18.2 method
+METHOD_SRG_CONFLICT	net.minecraft.data.models.BlockModelGenerators#family(Lnet/minecraft/world/level/block/Block;)Lnet/minecraft/data/models/BlockModelGenerators$BlockFamilyProvider;	func_239905_a_,func_239984_f_	Multiple 1.16.5 SRG methods map to this 1.18.2 method
+METHOD_SRG_CONFLICT	net.minecraft.data.recipes.ShapedRecipeBuilder#save(Ljava/util/function/Consumer;Lnet/minecraft/resources/ResourceLocation;)V	func_200466_a,func_200467_a	Multiple 1.16.5 SRG methods map to this 1.18.2 method
+METHOD_SRG_CONFLICT	net.minecraft.data.recipes.ShapelessRecipeBuilder#save(Ljava/util/function/Consumer;Lnet/minecraft/resources/ResourceLocation;)V	func_200484_a,func_200485_a	Multiple 1.16.5 SRG methods map to this 1.18.2 method
+METHOD_SRG_CONFLICT	net.minecraft.data.recipes.SimpleCookingRecipeBuilder#save(Ljava/util/function/Consumer;Lnet/minecraft/resources/ResourceLocation;)V	func_218632_a,func_218635_a	Multiple 1.16.5 SRG methods map to this 1.18.2 method
+METHOD_SRG_CONFLICT	net.minecraft.data.recipes.SingleItemRecipeBuilder#save(Ljava/util/function/Consumer;Lnet/minecraft/resources/ResourceLocation;)V	func_218645_a,func_218647_a	Multiple 1.16.5 SRG methods map to this 1.18.2 method
+METHOD_SRG_CONFLICT	net.minecraft.util.Mth#sqrt(F)F	func_76129_c,func_76133_a	Multiple 1.16.5 SRG methods map to this 1.18.2 method
+METHOD_SRG_CONFLICT	net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity#getBoundingBox(Lnet/minecraft/world/level/block/state/BlockState;)Lnet/minecraft/world/phys/AABB;	func_190584_a,func_190587_b	Multiple 1.16.5 SRG methods map to this 1.18.2 method
+METHOD_SRG_CONFLICT	net.minecraft.world.level.chunk.GlobalPalette#read(Lnet/minecraft/network/FriendlyByteBuf;)V	func_186038_a,func_196968_a	Multiple 1.16.5 SRG methods map to this 1.18.2 method
+METHOD_SRG_CONFLICT	net.minecraft.world.level.chunk.HashMapPalette#read(Lnet/minecraft/network/FriendlyByteBuf;)V	func_186038_a,func_196968_a	Multiple 1.16.5 SRG methods map to this 1.18.2 method
+METHOD_SRG_CONFLICT	net.minecraft.world.level.chunk.HashMapPalette#write(Lnet/minecraft/network/FriendlyByteBuf;)V	func_186037_b,func_196969_b	Multiple 1.16.5 SRG methods map to this 1.18.2 method
+METHOD_SRG_CONFLICT	net.minecraft.world.level.chunk.LinearPalette#read(Lnet/minecraft/network/FriendlyByteBuf;)V	func_186038_a,func_196968_a	Multiple 1.16.5 SRG methods map to this 1.18.2 method
+METHOD_SRG_CONFLICT	net.minecraft.world.level.chunk.Palette#read(Lnet/minecraft/network/FriendlyByteBuf;)V	func_186038_a,func_196968_a	Multiple 1.16.5 SRG methods map to this 1.18.2 method
