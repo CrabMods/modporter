@@ -1,9 +1,12 @@
 """Offline controls for the exact smoke fixture and structured producer evidence."""
 import copy
+import hashlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import unittest
+import zipfile
 
 spec = importlib.util.spec_from_file_location("forge1201_smoke", Path(__file__).with_name("smoke_runner.py"))
 runner = importlib.util.module_from_spec(spec)
@@ -11,6 +14,21 @@ spec.loader.exec_module(runner)
 
 
 class RuleReportTest(unittest.TestCase):
+    def test_icon_requires_exact_filename_and_png_bytes(self):
+        with zipfile.ZipFile(io.BytesIO(), "w") as archive:
+            descriptor = {"icon": runner.ICON}
+            with self.assertRaises(RuntimeError):
+                runner.verify_icon(archive, descriptor)
+            archive.writestr(runner.ICON, runner.PNG)
+            self.assertEqual(hashlib.sha256(runner.PNG).hexdigest(), runner.verify_icon(archive, descriptor))
+            for wrong in ({}, {"icon": runner.ICON.lower()}, {"icon": {"1": runner.ICON}}):
+                with self.assertRaises(RuntimeError):
+                    runner.verify_icon(archive, wrong)
+        with zipfile.ZipFile(io.BytesIO(), "w") as archive:
+            archive.writestr(runner.ICON, runner.PNG[:-1])
+            with self.assertRaises(RuntimeError):
+                runner.verify_icon(archive, descriptor)
+
     def setUp(self):
         rules = [dict(ruleId=name, registered=True, changes=changes, accepted=accepted, hiddenChanges=0,
                       fallbacks=0, refused=0) for name, (changes, accepted) in runner.EXPECTED.items()]

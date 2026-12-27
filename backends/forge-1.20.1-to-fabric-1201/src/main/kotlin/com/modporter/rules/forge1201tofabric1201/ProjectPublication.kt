@@ -35,12 +35,13 @@ private fun stamp(path: Path, consume: (ByteArray) -> Unit = {}): Stamp {
 private val required = setOf("settings.gradle", "build.gradle", "gradle.properties", TOML, WRAPPER)
 private val ignored = setOf(".git", ".gradle", "build", "out", "run")
 
-internal data class ProjectInventory(val inputs: Map<String, String>, val entries: Map<String, Stamp>) {
+internal data class ProjectInventory(val inputs: Map<String, String>, val entries: Map<String, Stamp>, val logo: String?) {
     companion object {
         fun inspect(root: Path, journal: Path? = null): ProjectInventory {
             require(Files.isDirectory(root, NOFOLLOW_LINKS) && root.toRealPath() == root) { "Indirect project root" }
             val read = linkedMapOf<String, String>()
             val entries = linkedMapOf<String, Stamp>()
+            var logo: String? = null
             Files.walk(root).use { stream ->
                 stream.sorted().forEach { path ->
                     val key = root.relativize(path).joinToString("/")
@@ -62,6 +63,11 @@ internal data class ProjectInventory(val inputs: Map<String, String>, val entrie
                                 lower.endsWith(".class") || lower.endsWith(".java") || lower.endsWith(".kt") ||
                                 lower.endsWith(".groovy") || lower.endsWith(".scala") ->
                                 error("Unsupported module, build logic or loader resource $key")
+                            ForgeLogo.path.matches(key) -> {
+                                require(logo == null) { "Multiple root PNG resources" }
+                                ForgeLogo.verify(bytes)
+                                logo = key.substringAfterLast('/')
+                            }
                             key.startsWith("src/") -> {
                                 require(key == "src/main/resources/pack.mcmeta" ||
                                     key.startsWith("src/main/resources/assets/") || key.startsWith("src/main/resources/data/")) {
@@ -76,7 +82,7 @@ internal data class ProjectInventory(val inputs: Map<String, String>, val entrie
             require(read.keys.containsAll(required)) { "Missing ${required - read.keys}" }
             require(read.keys.any { it.endsWith(".java") }) { "No Java sources" }
             require(journal != null || JSON !in entries) { "Fabric descriptor already exists" }
-            return ProjectInventory(read, entries)
+            return ProjectInventory(read, entries, logo)
         }
 
         // Count raw keys too: a duplicate ancestor must not hide a conditional subtree in the decoded map.

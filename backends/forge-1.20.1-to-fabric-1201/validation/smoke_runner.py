@@ -1,5 +1,6 @@
 """Standalone component gate. Requires a prepared route-specific private SDK lock."""
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -11,6 +12,9 @@ import zipfile
 
 ROUTE = "forge-1.20.1-to-fabric-1.20.1"
 BACKEND = Path(__file__).resolve().parents[1]
+ICON = "Signal-lamp.png"
+# A one-pixel RGB PNG. Exercise resource copying through the CLI and Loom.
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGN4dVYYAARvActYKF6UAAAAAElFTkSuQmCC")
 PASS = "Forge 1.20.1 to Fabric 1.20.1 (PROTOCOL_V1)"
 # (visible edits, accepted source constructs) for the bundled fixture.
 EXPECTED = {"forge2fabric." + name: counts for name, counts in {
@@ -116,6 +120,13 @@ def verify_refusal(command, src, work, env):
     return {"rule": "forge2fabric.scope", "snapshot": before, "modes": ["preview", "apply"]}
 
 
+def verify_icon(archive, descriptor):
+    if (descriptor.get("icon") != ICON or archive.namelist().count(ICON) != 1
+            or archive.read(ICON) != PNG):
+        raise RuntimeError("Expected the declared, byte-identical root icon in the remapped jar")
+    return hashlib.sha256(PNG).hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--route", required=True, choices=[ROUTE])
@@ -143,6 +154,10 @@ def main():
     if any(p.exists() for p in (src, out, report, rules, args.result)):
         raise FileExistsError("Smoke requires fresh input, output, report and result paths")
     shutil.copytree(BACKEND / "src/test/resources/forge1201", src)
+    resources = src / "src/main/resources"
+    toml = resources / "META-INF/mods.toml"
+    toml.write_text(toml.read_text().replace("[[mods]]", f'[[mods]]\nlogoFile="{ICON}"'))
+    (resources / ICON).write_bytes(PNG)
     wrapper = "gradle/wrapper/gradle-wrapper.jar"
     shutil.copy2(BACKEND.parents[1] / wrapper, src / wrapper)
     command = [java, "-jar", producer, "port", "--experimental", "--from", "forge@1.20.1",
@@ -169,6 +184,7 @@ def main():
             if not f.name.endswith(("-sources.jar", "-dev.jar", "-javadoc.jar"))]
     with zipfile.ZipFile(jar) as archive:
         descriptor = read_json(archive.read("fabric.mod.json"))
+        icon_hash = verify_icon(archive, descriptor)
         entries = descriptor["entrypoints"]
         if ("META-INF/mods.toml" in archive.namelist() or not entries["main"] or not entries["client"]
                 or any(name.replace(".", "/") + ".class" not in archive.namelist()
@@ -179,7 +195,7 @@ def main():
     receipt = dict(passed=True, producer=producer_hash, sdkLock=lock_hash, project="ported",
                    report="report.md", built=[jar.relative_to(work).as_posix()], builtSha256=digest(jar),
                    ruleReport="rules.json", ruleReportSha256=digest(rules), rules=applied["rules"],
-                   atomicRefusal=refusal)
+                   atomicRefusal=refusal, iconSha256=icon_hash)
     with args.result.open("x", encoding="utf-8") as stream:
         json.dump(receipt, stream, indent=2)
         stream.write("\n")

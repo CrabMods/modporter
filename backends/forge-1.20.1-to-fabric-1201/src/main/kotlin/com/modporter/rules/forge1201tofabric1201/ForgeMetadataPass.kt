@@ -10,7 +10,7 @@ import kotlinx.serialization.json.putJsonObject
 internal object ForgeMetadataPass {
     private val field = Regex("""([a-zA-Z]+)\s*=\s*(?:"([^"\\$\p{Cntrl}]*)"|(true|false))\s*(?:#.*)?""")
 
-    fun parse(text: String, build: BuildPlan): Map<String, String> {
+    fun parse(text: String, build: BuildPlan, logo: String?): Map<String, String> {
         val header = linkedMapOf<String, String>()
         val mod = linkedMapOf<String, String>()
         val dependencies = mutableListOf<MutableMap<String, String>>()
@@ -34,8 +34,10 @@ internal object ForgeMetadataPass {
         require(header.keys == setOf("modLoader", "loaderVersion", "license") &&
             header["modLoader"] == "javafml" && header["loaderVersion"] == "[47,)" &&
             header.getValue("license").isNotBlank()) { "Expected javafml 47 and explicit license" }
+        // Compare with the inventoried filename. Never resolve a descriptor-supplied path.
+        require(mod["logoFile"] == logo) { "Expected logoFile to match the sole root PNG exactly" }
         require(mod["modId"] == build.id && mod["version"] == build.version &&
-            mod.keys.all { it in setOf("modId", "version", "displayName", "description", "authors") } &&
+            mod.keys.all { it in setOf("modId", "version", "displayName", "description", "authors", "logoFile") } &&
             mod.values.none { it.isBlank() }) { "Expected one matching literal mod, version and supported metadata" }
         val seen = mutableSetOf<String>()
         for (dep in dependencies) {
@@ -60,6 +62,7 @@ internal object ForgeMetadataPass {
             put("version", mod.getValue("version"))
             put("license", mod.getValue("license"))
             mod["displayName"]?.let { put("name", it) }
+            mod["logoFile"]?.let { put("icon", it) }
             mod["description"]?.let { put("description", it) }
             mod["authors"]?.let { put("authors", strings(listOf(it))) }
             putJsonObject("entrypoints") {

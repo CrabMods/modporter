@@ -9,6 +9,7 @@
     "ProjectPublication.kt",
     "ForgeGradlePass.kt",
     "ForgeMetadataPass.kt",
+    "ForgeLogo.kt",
     "JavaMigration.java",
     "RegistryPass.java",
     "SubscriberPass.java"

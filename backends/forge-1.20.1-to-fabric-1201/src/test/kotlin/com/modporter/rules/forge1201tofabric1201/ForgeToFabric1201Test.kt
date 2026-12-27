@@ -18,12 +18,17 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.io.TempDir
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.nio.ByteBuffer
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.util.Base64
+import java.util.zip.CRC32
+import javax.imageio.ImageIO
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -208,6 +213,94 @@ class ForgeToFabric1201Test {
             Files.writeString(path.resolve(file), "{}")
             refused(path, LAYOUT)
         }
+    }
+
+    private fun png(width: Int = 2, type: Int = BufferedImage.TYPE_INT_ARGB): ByteArray {
+        val bytes = ByteArrayOutputStream()
+        check(ImageIO.write(BufferedImage(width, 2, type), "png", bytes))
+        return bytes.toByteArray()
+    }
+
+    private fun Path.declareLogo(name: String) = edit(TOML, "[[mods]]", "[[mods]]\nlogoFile = \"$name\"")
+
+    @Test fun keepsExactRootLogoThroughPublication(@TempDir root: Path) {
+        for (type in listOf(BufferedImage.TYPE_INT_RGB, BufferedImage.TYPE_INT_ARGB, BufferedImage.TYPE_BYTE_INDEXED)) {
+            val path = project(root)
+            val name = "Signal-lamp_2.png"
+            path.declareLogo(name)
+            val file = Files.write(path.resolve("src/main/resources/$name"), png(type = type))
+            val original = snapshot(path)
+            val preview = pass().analyze(path)
+            assertEquals(original, snapshot(path))
+            val result = pass().apply(path)
+            assertEquals(0, result.errorCount, result.refusals.toString())
+            assertEquals(preview.changes, result.changes)
+            assertEquals(original[path.relativize(file)], snapshot(path)[path.relativize(file)])
+            val json = Json.parseToJsonElement(Files.readString(path.resolve(JSON))).jsonObject
+            assertEquals(name, json.getValue("icon").jsonPrimitive.content)
+        }
+    }
+
+    @Test fun refusesMissingEscapingDynamicOrUnownedLogos(@TempDir root: Path) {
+        for (name in listOf("missing.png", "../logo.png", "/logo.png", "C:/logo.png", "file:logo.png",
+            "./logo.png", "assets/signal_lamp/logo.png", "Logo.png", "${'$'}{mod_id}.png", "logo.gif", "logo\\.png", "")) {
+            val path = project(root)
+            path.declareLogo(name)
+            if (name != "missing.png") Files.write(path.resolve("src/main/resources/logo.png"), png())
+            refused(path, METADATA)
+        }
+        for (line in listOf("", "logoFile=\"logo.png\"\nlogoBlur=false", "logoFile=\"logo.png\"\nlogoFile=\"logo.png\"")) {
+            val path = project(root)
+            Files.write(path.resolve("src/main/resources/logo.png"), png())
+            path.edit(TOML, "[[mods]]", "[[mods]]\n$line")
+            refused(path, METADATA)
+        }
+    }
+
+    @Test fun refusesAnimatedDamagedOrNonSquareLogos(@TempDir root: Path) {
+        val good = png()
+        fun chunk(type: String): ByteArray {
+            val body = type.toByteArray() + ByteBuffer.allocate(8).putInt(2).putInt(0).array()
+            val crc = CRC32().apply { update(body) }.value.toInt()
+            return ByteBuffer.allocate(20).putInt(8).put(body).putInt(crc).array()
+        }
+        val corrupt = good.clone().apply { this[lastIndex] = (last().toInt() xor 1).toByte() }
+        val animated = listOf("acTL", "fcTL", "fdAT").map {
+            good.copyOfRange(0, 33) + chunk(it) + good.copyOfRange(33, good.size)
+        }
+        for (bytes in animated + listOf(png(3), corrupt, good.copyOf(33), good + 0.toByte(), "GIF89a".toByteArray())) {
+            val path = project(root)
+            path.declareLogo("logo.png")
+            Files.write(path.resolve("src/main/resources/logo.png"), bytes)
+            refused(path, LAYOUT)
+        }
+    }
+
+    @Test fun refusesExtraLogoSidecarAndIndirectLogo(@TempDir root: Path) {
+        for (extra in listOf("other.png", "logo.png.mcmeta", "logo.mixins.json")) {
+            val path = project(root)
+            path.declareLogo("logo.png")
+            Files.write(path.resolve("src/main/resources/logo.png"), png())
+            Files.write(path.resolve("src/main/resources/$extra"), png())
+            refused(path, LAYOUT)
+        }
+        val path = project(root)
+        path.declareLogo("logo.png")
+        val external = Files.write(root.resolve("external.png"), png())
+        Files.createSymbolicLink(path.resolve("src/main/resources/logo.png"), external)
+        refused(path, LAYOUT)
+        assertTrue(Files.readAllBytes(external).contentEquals(png()))
+    }
+
+    @Test fun rollsBackWhenLogoChangesDuringPublication(@TempDir root: Path) {
+        val path = project(root)
+        path.declareLogo("logo.png")
+        val file = Files.write(path.resolve("src/main/resources/logo.png"), png())
+        val before = snapshot(path)
+        val replacement = png(type = BufferedImage.TYPE_INT_RGB)
+        val pipeline = ForgeToFabricPass(context, sdk) { if (it == TOML) Files.write(file, replacement) }
+        assertFailsWith<IOException> { pipeline.apply(path) }
+        assertEquals(before + (path.relativize(file) to Base64.getEncoder().encodeToString(replacement)), snapshot(path))
     }
 
     @Test fun rejectsLossyMetadata(@TempDir root: Path) {

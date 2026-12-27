@@ -90,7 +90,7 @@ internal class ForgeToFabricPass(
             build.files.forEach { (path, text) -> plan(path, text, GRADLE) }
             rule = METADATA
             file = TOML
-            val metadata = ForgeMetadataPass.parse(before.inputs.getValue(TOML), build)
+            val metadata = ForgeMetadataPass.parse(before.inputs.getValue(TOML), build, before.logo)
             rule = SDK
             file = "src/main/java"
             val pair = requireNotNull(sdk) { "Missing locked Forge and Yarn Fabric SDK pair" }

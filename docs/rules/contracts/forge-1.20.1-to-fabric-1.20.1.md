@@ -34,6 +34,17 @@ general Forge MDKs, arbitrary Groovy and complete mapping translation.
 | Client events | Direct key and entity renderer registrations on the mod bus, or guarded client ticks, post-HUD and three-argument tooltip callbacks on the Forge bus | Wrong side, wrong bus, unsupported event getters or renderer callback |
 | Java ownership | Resolved SDK owners, exact parameter identity, explicit imports and an attributable target snapshot | Wildcard imports, nested classes, captured event variables, generated-name collisions, capabilities, SimpleChannel and unmapped Forge hooks |
 | Resources | Inspect JSON under data and assets and check pack metadata. Preserve the inventory through descriptor retirement. | Loader conditions, ambiguous keys, unknown resources, late additions or edits |
+| Icon | Match a literal `[[mods]].logoFile` to the sole regular PNG at the resource root. Emit its exact name as the Fabric `icon` string and retain the bytes. | Missing or extra files, indirect paths, templates, `logoBlur`, sidecars, APNG, non-square or corrupt images |
+
+The [Forge source set](https://docs.minecraftforge.net/en/1.20.1/gettingstarted/modfiles/#mod-properties)
+and [Fabric icon](https://wiki.fabricmc.net/documentation:fabric_mod_json#metadata)
+share a limited representation. The inventory accepts ASCII letters, digits,
+underscore and hyphen with a lowercase `.png` suffix. It checks the chunk
+sequence, CRCs, compressed stream and decoded pixels for non-interlaced
+8-bit RGB, RGBA or indexed images up to 2048 pixels per side and 8 MiB.
+Unrecognized chunks block conversion. The descriptor never supplies a
+filesystem lookup. No image is resized or re-encoded. This direction does
+not infer a Forge logo from a Fabric size map.
 
 Before editing any compilation unit, check the source bindings for references
 to listener methods and initializer overloads on entrypoints and subclasses.
